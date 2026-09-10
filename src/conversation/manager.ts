@@ -686,6 +686,7 @@ export interface CodexBridge {
   startTurn(params: {
     profile: ProfileName;
     threadId: string;
+    triggerOpenId?: string;
     input: CodexTurnInput;
     currentThreadName?: string;
     cwd: string;
@@ -756,6 +757,7 @@ export interface CodexBridge {
   runGoal?(params: {
     profile: ProfileName;
     threadId: string;
+    triggerOpenId?: string;
     cwd: string;
     objective: string;
     onTurnStarted?: (turnId: string) => Promise<void> | void;
@@ -774,6 +776,7 @@ export interface CodexBridge {
   resumeGoal?(params: {
     profile: ProfileName;
     threadId: string;
+    triggerOpenId?: string;
     cwd: string;
     onTurnStarted?: (turnId: string) => Promise<void> | void;
     onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
@@ -5549,6 +5552,7 @@ export class ConversationManager {
         const result = await this.options.codex.startTurn({
           profile: active.profile,
           threadId: activeRuntimeThreadId(active),
+          triggerOpenId: active.triggerOpenId,
           input: await inputFactory(),
           cwd: active.workspace,
           approvalPolicy: "never",
@@ -6872,7 +6876,7 @@ export class ConversationManager {
         text: formatConfirmedPlanProgress(supplementalInstruction),
         processOnly: true
       }
-    ]);
+    ], action.operatorOpenId);
   }
 
   private async recordMenuActionBestEffort(
@@ -8000,7 +8004,8 @@ export class ConversationManager {
     context: MessageContext,
     messages: PendingMessage[],
     inputOverride?: CodexTurnInput,
-    initialCardMessages?: TwinnyAgentCardMessage[]
+    initialCardMessages?: TwinnyAgentCardMessage[],
+    triggerOpenId?: string
   ): Promise<void> {
     if (messages.length === 0) {
       return;
@@ -8016,7 +8021,8 @@ export class ConversationManager {
       threadId: resolved.threadId,
       workspace: resolved.workspace,
       input: inputOverride ?? await this.formatPendingMessagesForThreadCodexInput(resolved.threadId, messages),
-      initialCardMessages
+      initialCardMessages,
+      triggerOpenId
     });
   }
 
@@ -8157,6 +8163,7 @@ export class ConversationManager {
     const runGoal = async (): Promise<void> => {
       try {
         const callbacks = {
+          triggerOpenId: active.triggerOpenId,
           onTurnStarted: (turnId: string) => this.handleTurnStarted(state, active, turnId),
           onAgentMessage: (agentMessage: CodexAgentMessage) => this.replyAgentMessageForActiveBestEffort(state, active, agentMessage),
           onCodexError: (error: CodexErrorNotification) => this.recordCodexErrorForActiveBestEffort(state, active, error),
@@ -8364,6 +8371,7 @@ export class ConversationManager {
     params: {
       messages: PendingMessage[];
       associatedMessages?: PendingMessage[];
+      triggerOpenId?: string;
       profile: ProfileName;
       threadId: string;
       workspace: string;
@@ -8410,7 +8418,7 @@ export class ConversationManager {
       kind: "normal",
       runId: ++state.nextRunId,
       profile: params.profile,
-      triggerOpenId: activeMessages[0]!.original.senderOpenId,
+      triggerOpenId: params.triggerOpenId ?? activeMessages[0]!.original.senderOpenId,
       threadId: params.threadId,
       workspace: params.workspace,
       conversationKey: context.conversationKey,
@@ -8461,6 +8469,7 @@ export class ConversationManager {
         const result = await this.options.codex.startTurn({
           profile: params.profile,
           threadId: active.threadId,
+          triggerOpenId: active.triggerOpenId,
           input,
           currentThreadName,
           cwd: params.workspace,
@@ -12184,6 +12193,7 @@ export class ConversationManager {
         const result = await this.options.codex.resumeGoal!({
           profile: active.profile,
           threadId: active.threadId,
+          triggerOpenId: active.triggerOpenId,
           cwd: active.workspace,
           onTurnStarted: (turnId) => active.kind === "side"
             ? this.handleSideTurnStarted(state, active, turnId)

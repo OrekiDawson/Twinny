@@ -61,6 +61,7 @@ export interface ThreadGoalClearParams {
 
 export interface GoalRunOptions {
   threadId: string;
+  triggerOpenId?: string;
   cwd: string;
   objective?: string;
   onTurnStarted?: (turnId: string) => Promise<void> | void;
@@ -188,7 +189,7 @@ export async function resumeCodexThreadGoal(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
-    await resumeCodexThread(protocol, options.threadId, { cwd: options.cwd });
+    await resumeCodexThread(protocol, options.threadId, { cwd: options.cwd, config: options.config });
     const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
     if (!goal) {
       throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");

@@ -2424,6 +2424,11 @@ function matches(trigger, message, method, nth) {
 }
 
 function defaultResult(message, method, nth) {
+  if (method === "hooks/list") {
+    const raw = process.argv.find(arg => arg.startsWith("hooks.PreToolUse="));
+    const command = JSON.parse(raw.split("command=")[1].split(",timeout=")[0]);
+    return { data: [{ hooks: [{ key: "twinny-context", currentHash: "sha256:context", command, source: "sessionFlags", matcher: "^Bash$", enabled: true }] }] };
+  }
   if (method === "initialize") {
     return {
       userAgent: "fake-codex",

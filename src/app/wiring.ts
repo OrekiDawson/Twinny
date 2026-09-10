@@ -1005,6 +1005,7 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
     startTurn: async ({
       profile,
       threadId,
+      triggerOpenId,
       input,
       currentThreadName,
       cwd,
@@ -1024,6 +1025,7 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       profile: ProfileName;
       threadId: string;
       input: CodexTurnInput;
+      triggerOpenId?: string;
       currentThreadName?: string;
       cwd: string;
       mode?: CodexThreadMode;
@@ -1044,6 +1046,7 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
     }) =>
       pool.get(profile).startTurn({
         threadId,
+        triggerOpenId,
         ...(typeof input === "string" ? { text: input } : { input }),
         currentThreadName,
         cwd,

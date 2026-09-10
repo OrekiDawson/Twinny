@@ -80,6 +80,25 @@ const config: TwinnyConfig = {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 describe("ConversationManager", () => {
+  it("passes the turn initiator to Codex, preserves it across steering, and updates it for queued turns", async () => {
+    const { repository } = createRepository(groupConversationRecord());
+    const { codex, turns } = createDeferredCodex();
+    const manager = createManager({ repository, codex, config: cardModeConfig() });
+    manager.submitIncoming(groupMessage("ctx1", "first", { senderOpenId: "ou_first" }));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    expect(turns[0]!.params.triggerOpenId).toBe("ou_first");
+    manager.submitIncoming(groupMessage("ctx2", "/steer more context", { senderOpenId: "ou_second" }));
+    await waitForExpect(() => expect(codex.steerTurn).toHaveBeenCalledTimes(1));
+    expect(turns[0]!.params.triggerOpenId).toBe("ou_first");
+    manager.submitIncoming(groupMessage("ctx3", "/queue next task", { senderOpenId: "ou_second" }));
+    await waitForExpect(() => expect(manager.queueDepth("group_oc_group")).toBe(1));
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    expect(turns[1]!.params.triggerOpenId).toBe("ou_second");
+    turns[1]!.resolve(completed("thread_1", "turn_2"));
+    await waitForDelay();
+  });
+
   it("emits message telemetry with internal route kinds and hashed insert ids", async () => {
     const { codex, turns } = createDeferredCodex();
     const telemetry = createTelemetry();
@@ -4068,7 +4087,8 @@ describe("ConversationManager", () => {
       expect.objectContaining({
         profile: "guest",
         threadId: "thread_1",
-        objective: "implement the queued target"
+        objective: "implement the queued target",
+        triggerOpenId: "ou_guest"
       })
     );
 
@@ -13247,7 +13267,7 @@ describe("ConversationManager", () => {
 
     manager.submitCardAction({
       eventId: "event_plan_implement",
-      operatorOpenId: "ou_guest",
+      operatorOpenId: "ou_owner",
       openMessageId: "card_m1_1",
       openChatId: "oc_ignored",
       actionTag: "button",
@@ -13262,6 +13282,7 @@ describe("ConversationManager", () => {
 
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
     expect(turns[1]!.params.input).toBe("Implement this plan");
+    expect(turns[1]!.params.triggerOpenId).toBe("ou_owner");
     expect(turns[1]!.params.mode).toBe("default");
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(2));
     const implementationCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;

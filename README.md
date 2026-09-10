@@ -10,7 +10,7 @@
 
 - macOS、Linux、WSL2 或 Windows。installer 在 macOS 上管理 LaunchAgent（或 `--system-daemon` LaunchDaemon），在 Linux/启用 systemd 的 WSL2 上管理 systemd user service，在 Windows 上管理用户级计划任务。
 - Node.js 22.18.0 或更新版本。Twinny 使用 Node.js 内置 `node:sqlite` 模块，不需要额外安装 SQLite native addon。
-- `PATH` 中有 Codex CLI 0.134.0 或更新版本，或者设置 `CODEX_BINARY`；如果缺少 Codex，installer 可以自动安装。
+- `PATH` 中有 Codex CLI 0.153.4 或更新版本（需要 `hooks/list` 和线程级 hook 信任覆盖），或者设置 `CODEX_BINARY`；如果缺少 Codex，installer 可以自动安装。
 - 一个已配置下方权限和事件订阅的 Feishu/Lark 机器人应用。
 
 ## 安装
@@ -208,6 +208,18 @@ Twinny 运行在 owner 的本地机器上。请把它当作本地自动化桥接
 - 除非群成员范围非常可控，否则优先使用 `owner_at` 或 `owner`，不要直接使用 `all` 或 `all_at`。
 
 ## 进阶配置
+
+### Bash 中的 turn 上下文
+
+Twinny 自动向 Codex 的 Bash/shell 命令注入以下环境变量：
+
+| 变量 | 含义 |
+| --- | --- |
+| `TWINNY_THREAD_ID` | 实际执行命令的 Codex thread ID；side/fork 使用其运行线程 ID。 |
+| `TWINNY_TURN_ID` | 当前 Codex turn ID；goal 每次续跑都会更新。 |
+| `TWINNY_TRIGGER_OPEN_ID` | 触发本轮任务的飞书/Lark 用户 open_id。合并消息批次沿用首条触发消息；steer 不改变原触发者，下一轮队列任务使用自己的触发者。 |
+
+通过动态 `PreToolUse` hook 注入，仅在线程配置中按 key/hash 信任 Twinny 自己的 hook；不会开启全局 `bypass_hook_trust` 或写入持久化 hook 信任配置。并发 profile/thread 的上下文彼此隔离，turn 结束后清理临时上下文文件。没有已知 Lark 触发者的非 Twinny 托管 turn 或 Codex 子 agent，`TWINNY_TRIGGER_OPEN_ID` 为空；不会继承上一轮用户身份。环境变量是上下文元数据，不是身份认证凭据；已有 PTY/后台进程的环境不会被追溯修改。
 
 Twinny 从 `TWINNY_HOME` 读取 `config.toml`。
 

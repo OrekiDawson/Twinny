@@ -7,6 +7,7 @@ export interface ThreadRuntimeParams {
   cwd: string;
   approvalPolicy: CodexApprovalPolicy;
   persistExtendedHistory: boolean;
+  config?: Record<string, unknown>;
 }
 
 export interface ThreadStartParams extends ThreadRuntimeParams {
@@ -437,6 +438,7 @@ export interface ThreadTurn {
 export interface ThreadRuntimeOptions {
   cwd: string;
   developerInstructions?: string;
+  config?: Record<string, unknown>;
 }
 
 export interface ThreadStartOptions extends ThreadRuntimeOptions {
@@ -466,6 +468,7 @@ export function buildThreadStartParams(options: ThreadStartOptions): ThreadStart
   if (options.effort) {
     params.config = { model_reasoning_effort: options.effort };
   }
+  if (options.config) params.config = { ...params.config, ...options.config };
   return params;
 }
 
@@ -474,7 +477,8 @@ export function buildThreadResumeParams(threadId: string, options: ThreadRuntime
     threadId,
     cwd: options.cwd,
     approvalPolicy: "never",
-    persistExtendedHistory: true
+    persistExtendedHistory: true,
+    ...(options.config ? { config: options.config } : {})
   };
 }
 
@@ -499,6 +503,7 @@ export function buildThreadForkParams(threadId: string, options: ThreadForkOptio
   if (options.effort) {
     params.config = { model_reasoning_effort: options.effort };
   }
+  if (options.config) params.config = { ...params.config, ...options.config };
   return params;
 }
 

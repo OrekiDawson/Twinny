@@ -291,6 +291,12 @@ describe("CodexAppServer", () => {
       await expect(server.interruptTurn({ threadId: "thread-existing", turnId: "turn-1" })).resolves.toBeUndefined();
 
       const sent = readCapturedMessages(captureFile);
+      for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
+        expect(message).toMatchObject({ params: { config: { "hooks.state": {
+          "twinny-context": { trusted_hash: "sha256:context" }
+        } } } });
+        expect(JSON.stringify(message)).not.toContain("bypass_hook_trust");
+      }
       expect(sent[0]).toMatchObject({
         method: "initialize",
         params: {
@@ -812,6 +818,12 @@ rl.on("line", (line) => {
     });
     return;
   }
+  if (message.method === "hooks/list") {
+    const raw = process.argv.find(arg => arg.startsWith("hooks.PreToolUse="));
+    const command = JSON.parse(raw.split("command=")[1].split(",timeout=")[0]);
+    send({ id: message.id, result: { data: [{ hooks: [{ key: "twinny-context", currentHash: "sha256:context", command, source: "sessionFlags", matcher: "^Bash$", enabled: true }] }] } });
+    return;
+  }
   if (message.method === "thread/start") {
     send({ id: message.id, result: { thread: { id: "thread-start" } } });
     send({ method: "thread/name/updated", params: { thread_id: "thread-start", thread_name: "Started thread title" } });
@@ -1003,6 +1015,12 @@ rl.on("line", (line) => {
     if (run === 1) {
       setTimeout(() => process.exit(42), 5);
     }
+    return;
+  }
+  if (message.method === "hooks/list") {
+    const raw = process.argv.find(arg => arg.startsWith("hooks.PreToolUse="));
+    const command = JSON.parse(raw.split("command=")[1].split(",timeout=")[0]);
+    send({ id: message.id, result: { data: [{ hooks: [{ key: "twinny-context", currentHash: "sha256:context", command, source: "sessionFlags", matcher: "^Bash$", enabled: true }] }] } });
     return;
   }
   if (message.method === "thread/start") {

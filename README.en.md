@@ -10,7 +10,7 @@
 
 - macOS, Linux, WSL2, or Windows. The installer manages a macOS LaunchAgent, or a `--system-daemon` LaunchDaemon, on macOS, a systemd user service on Linux/WSL2 with systemd enabled, and a user-level scheduled task on Windows.
 - Node.js 22.18.0 or newer. Twinny uses Node.js' built-in `node:sqlite` module and does not require an extra SQLite native addon.
-- Codex CLI 0.134.0 or newer in `PATH`, or set `CODEX_BINARY`; the installer can install Codex automatically if it is missing.
+- Codex CLI 0.153.4 or newer in `PATH` (requires `hooks/list` and per-thread hook trust overrides), or set `CODEX_BINARY`; the installer can install Codex automatically if it is missing.
 - A Feishu/Lark bot app with the permissions and event subscriptions listed below.
 
 ## Installation
@@ -211,6 +211,12 @@ Before using Twinny in shared groups:
 - Use `owner_at` or `owner` instead of `all` or `all_at` unless the group is tightly controlled.
 
 ## Advanced Configuration
+
+### Bash turn context
+
+Twinny injects `TWINNY_THREAD_ID`, `TWINNY_TURN_ID`, and `TWINNY_TRIGGER_OPEN_ID` into Codex Bash/shell commands. IDs identify the actual executing thread/turn, including side/fork threads and goal continuation turns. The trigger is the Lark open ID from the initial message (the first message in a batch); steering does not replace it, and queued turns use their own initiator.
+
+The dynamic `PreToolUse` hook is trusted individually by key/hash through thread config overrides. Twinny neither enables global `bypass_hook_trust` nor persists hook trust. Context files are isolated by app-server/thread/turn and cleaned up after each run. Unmanaged turns and Codex subagents without a known Lark initiator receive an empty `TWINNY_TRIGGER_OPEN_ID`, never a previous user's identity. These variables are context metadata, not authentication credentials. Existing PTYs/background processes retain their original environment.
 
 Twinny reads `config.toml` from `TWINNY_HOME`.
 

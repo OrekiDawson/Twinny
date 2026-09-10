@@ -8,6 +8,17 @@ import {
 } from "./thread.js";
 
 describe("codex thread payloads", () => {
+  it("preserves the scoped hook trust override on start, fork and resume alongside model effort", () => {
+    const config = { "hooks.state": { target: { trusted_hash: "sha256:reviewed" } } };
+    expect(buildThreadStartParams({ cwd: "/workspace", effort: "high", config }).config).toEqual({
+      model_reasoning_effort: "high", ...config
+    });
+    expect(buildThreadForkParams("thread", { cwd: "/workspace", effort: "medium", config }).config).toEqual({
+      model_reasoning_effort: "medium", ...config
+    });
+    expect(buildThreadResumeParams("thread", { cwd: "/workspace", config }).config).toEqual(config);
+  });
+
   it("builds thread/start with Twinny's thread runtime overrides", () => {
     expect(buildThreadStartParams({ cwd: "/tmp/twinny/workspaces/p2p_ou_1" })).toEqual({
       cwd: "/tmp/twinny/workspaces/p2p_ou_1",

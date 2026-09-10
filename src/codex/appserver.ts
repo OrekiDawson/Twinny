@@ -19,6 +19,7 @@ import {
   type InitializeResponse
 } from "./protocol.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
+import { CodexBashContext } from "./bash-context.js";
 import {
   clearCodexThreadGoal,
   getCodexThreadGoal,
@@ -141,6 +142,7 @@ export class CodexAppServer extends EventEmitter {
   private initializeResponse: InitializeResponse | undefined;
   private startPromise: Promise<InitializeResponse> | undefined;
   private codexVersion: string | undefined;
+  private bashContext: CodexBashContext | undefined;
 
   constructor(private readonly options: CodexAppServerOptions) {
     super();
@@ -186,7 +188,9 @@ export class CodexAppServer extends EventEmitter {
       return this.initializeResponse;
     }
 
-    const invocation = commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://"]);
+    const bashContext = new CodexBashContext();
+    this.bashContext = bashContext;
+    const invocation = commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
     const spawnOptions = buildCodexAppServerSpawnOptions({
       cwd: this.options.cwd ?? process.cwd(),
       env: buildCodexAppServerEnv(this.options.codexHome, this.options.env ?? process.env)
@@ -208,6 +212,8 @@ export class CodexAppServer extends EventEmitter {
     this.initializeResponse = undefined;
     this.attachProtocolHealth(protocol, child, processTree);
     child.on("exit", (code, signal) => {
+      bashContext.close();
+      if (this.bashContext === bashContext) this.bashContext = undefined;
       const isCurrent = this.child === child && this.processTree === processTree;
       const cleanup = this.terminateProcessTreeBestEffort(processTree, "SIGKILL", "exit");
       if (!isCurrent) {
@@ -231,6 +237,7 @@ export class CodexAppServer extends EventEmitter {
       this.codexVersion = codexVersion;
       return this.initializeResponse;
     } catch (error) {
+      bashContext.close();
       protocol.close();
       await this.terminateProcessTreeBestEffort(processTree, "SIGTERM", "start failure");
       await this.terminateProcessTreeBestEffort(processTree, "SIGKILL", "start failure");
@@ -310,13 +317,14 @@ export class CodexAppServer extends EventEmitter {
       cwd,
       developerInstructions: options.developerInstructions,
       model: options.model,
-      effort: options.effort
+      effort: options.effort,
+      config: await this.bashContextConfig(cwd)
     });
   }
 
   async resumeThread(threadId: string, cwd: string): Promise<ThreadResumeResponse> {
     await this.prepareThreadWorkspace(cwd);
-    return resumeCodexThread(this.protocol, threadId, { cwd });
+    return resumeCodexThread(this.protocol, threadId, { cwd, config: await this.bashContextConfig(cwd) });
   }
 
   async forkThread(
@@ -325,7 +333,7 @@ export class CodexAppServer extends EventEmitter {
     options: { ephemeral?: boolean; developerInstructions?: string; model?: string; effort?: string } = {}
   ): Promise<ThreadForkResponse> {
     await this.prepareThreadWorkspace(cwd);
-    return forkCodexThread(this.protocol, threadId, { cwd, ...options });
+    return forkCodexThread(this.protocol, threadId, { cwd, ...options, config: await this.bashContextConfig(cwd) });
   }
 
   async injectThreadItems(threadId: string, items: unknown[]): Promise<void> {
@@ -365,9 +373,9 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
-    return startCodexTurn(this.protocol, this.buildTurnStartOptions(options), {
+    return this.requireBashContext().run(this.buildTurnStartOptions(options), (tracked) => startCodexTurn(this.protocol, tracked, {
       requestTimeoutMs: this.options.requestTimeoutMs
-    });
+    }));
   }
 
   async compactThread(options: ThreadCompactStartOptions & { cwd?: string }): Promise<import("../types.js").CodexTurnResult> {
@@ -408,14 +416,16 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
-    return runCodexThreadGoal(this.protocol, options, { requestTimeoutMs: this.options.requestTimeoutMs });
+    return this.requireBashContext().run(options, (tracked) =>
+      runCodexThreadGoal(this.protocol, tracked, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
-    return resumeCodexThreadGoal(this.protocol, options, { requestTimeoutMs: this.options.requestTimeoutMs });
+    return this.requireBashContext().run({ ...options, config: await this.bashContextConfig(options.cwd) }, (tracked) =>
+      resumeCodexThreadGoal(this.protocol, tracked, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
@@ -470,6 +480,15 @@ export class CodexAppServer extends EventEmitter {
       return;
     }
     await ensureProjectTrust(this.options.codexHome, cwd);
+  }
+
+  private requireBashContext(): CodexBashContext {
+    if (!this.bashContext) throw new Error("Codex app-server Bash context is not initialized");
+    return this.bashContext;
+  }
+
+  private bashContextConfig(cwd: string): Promise<Record<string, unknown>> {
+    return this.requireBashContext().threadConfig(this.protocol, cwd);
   }
 
   private buildTurnStartOptions(options: TurnStartOptions): TurnStartOptions {

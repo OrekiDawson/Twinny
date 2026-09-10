@@ -55,6 +55,7 @@ export const FINAL_ANSWER_COMPLETION_FALLBACK_MS = 30_000;
 
 export interface TurnStartOptions {
   threadId: string;
+  triggerOpenId?: string;
   text?: string;
   input?: CodexTurnInput;
   currentThreadName?: string;
