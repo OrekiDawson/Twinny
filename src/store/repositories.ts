@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { HumanTurnTrigger } from "../conversation/trigger-identity.js";
 
 import { TwinnyError } from "../errors.js";
 import type {
@@ -158,6 +159,7 @@ interface CronJobRow {
   thread_id: string;
   cron_expression: string;
   message_text: string;
+  silent: number;
   timezone: string;
   last_run_at: number | null;
   last_lark_message_id: string | null;
@@ -307,6 +309,7 @@ export interface CreateCronJobInput {
   threadId: string;
   cronExpression: string;
   messageText: string;
+  silent?: boolean;
   timezone: string;
   createdByOpenId: string;
 }
@@ -1186,6 +1189,7 @@ export class ConversationRepository {
         thread_id,
         cron_expression,
         message_text,
+        silent,
         timezone,
         last_run_at,
         last_lark_message_id,
@@ -1197,6 +1201,7 @@ export class ConversationRepository {
         @threadId,
         @cronExpression,
         @messageText,
+        @silent,
         @timezone,
         NULL,
         NULL,
@@ -1930,6 +1935,37 @@ export class ConversationRepository {
     this.markLarkMessagesTerminal(larkMessageIds, this.updateLarkMessageClearedStatement);
   }
 
+  recordHumanTurnTrigger(trigger: HumanTurnTrigger): void {
+    this.db.prepare<[string, string, string, number]>(`
+      INSERT INTO human_turn_triggers (thread_id, turn_id, open_id, started_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT(thread_id, turn_id) DO NOTHING
+    `).run(trigger.threadId, trigger.turnId, trigger.openId, trigger.startedAt);
+  }
+
+  getLatestHumanTurnTrigger(threadId: string, before: number, botOpenId = ""): HumanTurnTrigger | undefined {
+    // Historical messages provide a conservative fallback for turns predating provenance storage.
+    // Only an explicitly human initial sender qualifies; steers and synthetic triggers do not.
+    return this.db.prepare<[string, number, string, string, number, string], HumanTurnTrigger>(`
+      SELECT threadId, turnId, openId, startedAt FROM (
+        SELECT thread_id AS threadId, turn_id AS turnId, open_id AS openId, started_at AS startedAt
+        FROM human_turn_triggers WHERE thread_id = ? AND started_at <= ? AND open_id != ?
+        UNION ALL
+        SELECT m.thread_id, m.codex_turn_id, m.lark_user_id, COALESCE(m.processing_started_at, m.received_at)
+        FROM lark_messages m
+        WHERE m.thread_id = ? AND COALESCE(m.processing_started_at, m.received_at) <= ?
+          AND m.codex_turn_id IS NOT NULL AND m.lark_user_id != ?
+          AND m.lark_user_id != 'MISSING_BOT_OPENID'
+          AND m.route_kind IN ('message', 'queued_message', 'goal_message', 'side_message', 'doc_comment')
+          AND COALESCE(json_extract(CASE WHEN json_valid(m.raw_event_json) THEN m.raw_event_json ELSE '{}' END, '$.sender.sender_type'),
+                       json_extract(CASE WHEN json_valid(m.raw_event_json) THEN m.raw_event_json ELSE '{}' END, '$.event.sender.sender_type')) = 'user'
+          AND m.event_id NOT LIKE 'thread_reply:dynamic_new_thread:%'
+          AND NOT EXISTS (SELECT 1 FROM human_turn_triggers h WHERE h.thread_id = m.thread_id AND h.turn_id = m.codex_turn_id)
+          AND NOT EXISTS (SELECT 1 FROM lark_messages earlier WHERE earlier.thread_id = m.thread_id
+            AND earlier.codex_turn_id = m.codex_turn_id AND earlier.id < m.id)
+      ) WHERE openId != '' ORDER BY startedAt DESC, turnId DESC LIMIT 1
+    `).get(threadId, before, botOpenId, threadId, before, botOpenId);
+  }
+
   createCronJob(input: CreateCronJobInput): CronJobRecord {
     validateCreateCronJobInput(input);
     const now = this.now();
@@ -1938,6 +1974,7 @@ export class ConversationRepository {
       threadId: input.threadId,
       cronExpression: input.cronExpression,
       messageText: input.messageText,
+      silent: input.silent === true ? 1 : 0,
       timezone: input.timezone,
       createdByOpenId: input.createdByOpenId,
       createdAt: now,
@@ -2285,6 +2322,7 @@ function mapRequiredCronJobRow(row: CronJobRow): CronJobRecord {
     threadId: row.thread_id,
     cronExpression: row.cron_expression,
     messageText: row.message_text,
+    silent: row.silent === 1,
     timezone: row.timezone,
     lastRunAt: row.last_run_at ?? undefined,
     lastLarkMessageId: row.last_lark_message_id ?? undefined,

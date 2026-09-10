@@ -212,9 +212,15 @@ Before using Twinny in shared groups:
 
 ## Advanced Configuration
 
+### Cron and thread control tools
+
+- `add_cron(cron_exp, msg, thread_id?, silent?)` defaults `silent` to `false`. With `true`, work still runs, but Twinny suppresses trigger messages, reactions, progress/result cards and automatic failure replies. Explicit message-sending tools remain available. `list_cron` includes `silent`; silent runs have a null `last_lark_message_id`. Upgrading migrates legacy standalone `TWINNY_SILENT_CRON=true` markers into the field; new jobs use the parameter.
+- `tell_thread(thread_id, msg, mode?)` supports only `queue` (default, schedule a new turn) and `steer` (inject into the active turn or start one when idle).
+- `stop_thread(thread_id)` acts like `/stop` in the target: interrupts the current turn and clears queued messages without starting work or stopping side sessions. It returns `previous_state` (`status`, `turn_id`, `mode`, `queued_message_count`), `interrupted`, and `cleared_messages` (each with `message_id`, `sender_open_id`, `text`). The target must be the current conversation's main thread or a normal Lark-linked thread, and cannot be the caller. Replace the former `interrupt` mode by calling `stop_thread`, then `tell_thread` with the replacement task.
+
 ### Bash turn context
 
-Twinny injects `TWINNY_THREAD_ID`, `TWINNY_TURN_ID`, and `TWINNY_TRIGGER_OPEN_ID` into Codex Bash/shell commands. IDs identify the actual executing thread/turn, including side/fork threads and goal continuation turns. The trigger is the Lark open ID from the initial message (the first message in a batch); steering does not replace it, and queued turns use their own initiator.
+Twinny injects `TWINNY_THREAD_ID`, `TWINNY_TURN_ID`, and `TWINNY_TRIGGER_OPEN_ID` into Codex Bash/shell commands. IDs identify the actual executing thread/turn, including side/fork threads and goal continuation turns. Human-started turns use the initial human sender (the first message in a batch); steering does not replace it. Cron, bot and cross-thread messages inherit the target thread's latest human-started turn. If none exists, Twinny walks `parent_thread`, limiting each ancestor lookup to the time its child was created. If no confirmed human exists in that ancestry, the open ID is empty.
 
 The dynamic `PreToolUse` hook is trusted individually by key/hash through thread config overrides. Twinny neither enables global `bypass_hook_trust` nor persists hook trust. Context files are isolated by app-server/thread/turn and cleaned up after each run. Unmanaged turns and Codex subagents without a known Lark initiator receive an empty `TWINNY_TRIGGER_OPEN_ID`, never a previous user's identity. These variables are context metadata, not authentication credentials. Existing PTYs/background processes retain their original environment.
 

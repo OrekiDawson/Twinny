@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { humanMessageOpenId, inheritedHumanTrigger, type TriggerIdentityRepository } from "./trigger-identity.js";
 import { CronExpressionParser } from "cron-parser";
 import type { Logger } from "pino";
 import { TwinnyError, toErrorMessage } from "../errors.js";
@@ -243,7 +244,7 @@ const CRON_TIMER_MAX_DELAY_MS = 2_147_483_647;
 const MISSING_BOT_OPEN_ID = "MISSING_BOT_OPENID";
 const MISSING_THREAD_WORK_CONTENT = "工作内容缓存已丢失，无法显示该 thread 的工作过程。";
 
-export interface ConversationRepository {
+export interface ConversationRepository extends TriggerIdentityRepository {
   findByConversationKey(conversationKey: string): Promise<ConversationRecord | null> | ConversationRecord | null;
   create(record: NewConversationRecord): Promise<ConversationRecord> | ConversationRecord;
   updateThreadBinding(
@@ -406,6 +407,7 @@ export interface ConversationRepository {
     threadId: string;
     cronExpression: string;
     messageText: string;
+    silent?: boolean;
     timezone: string;
     createdByOpenId: string;
   }): Promise<CronJobRecord> | CronJobRecord;
@@ -996,11 +998,11 @@ interface ConversationActor {
 
 type ThreadRelationship = "parent" | "sibling" | "child" | "other";
 
-type SyntheticMessageDeliveryMode = "queue" | "steer" | "interrupt";
+type SyntheticMessageDeliveryMode = "queue" | "steer";
 
 type SyntheticMessageEnvelope =
   | { kind: "message_from_other_thread"; sourceThreadId: string; threadRelationship: ThreadRelationship }
-  | { kind: "cron_message"; cronId: number }
+  | { kind: "cron_message"; cronId: number; silent?: boolean }
   | { kind: "greeting_message"; source: "p2p_chat_create" | "bot_added_to_chat" | "manual_activate" | "manual_pair" };
 
 interface PendingMessage {
@@ -1076,6 +1078,7 @@ interface ActiveTurn {
   sideSessionId?: string;
   profile: ProfileName;
   triggerOpenId: string;
+  humanTriggerOpenId?: string;
   threadId: string;
   runtimeThreadId?: string;
   workspace: string;
@@ -1914,14 +1917,15 @@ export class ConversationManager {
         conversation,
         target,
         cronId: job.id,
+        silent: job.silent,
         messageId,
         larkText,
         createTime,
         larkThreadId
       }),
-      syntheticEnvelope: { kind: "cron_message", cronId: job.id }
+      syntheticEnvelope: { kind: "cron_message", cronId: job.id, silent: job.silent }
     });
-    await this.options.repository.updateCronJobLastRun(job.id, dueAt, result.larkMessageId);
+    await this.options.repository.updateCronJobLastRun(job.id, dueAt, job.silent ? undefined : result.larkMessageId);
   }
 
   async suspendActiveTurnsForCodexAppServerExit(profile: ProfileName, options: ConversationQueueOptions = {}): Promise<number> {
@@ -2287,7 +2291,7 @@ export class ConversationManager {
     raw: unknown
   ): Promise<SyntheticMessageEnvelope | undefined> {
     if (record.routeKind === "cron_message") {
-      return { kind: "cron_message", cronId: recoveredCronId(raw) };
+      return { kind: "cron_message", cronId: recoveredCronId(raw), silent: isRecord(raw) && raw.silent === true };
     }
     if (record.routeKind !== "thread_message") {
       return undefined;
@@ -5454,7 +5458,7 @@ export class ConversationManager {
       sideSessionId,
       runId: ++state.nextRunId,
       profile: params.profile,
-      triggerOpenId: message.original.senderOpenId,
+      ...(await this.resolveTurnTrigger(params.sourceThreadId, message)),
       threadId: params.sourceThreadId,
       runtimeThreadId: forkedThreadId,
       workspace: params.workspace,
@@ -5501,7 +5505,7 @@ export class ConversationManager {
       profile: params.profile,
       workspace: params.workspace,
       context,
-      triggerOpenId: message.original.senderOpenId,
+      triggerOpenId: active.triggerOpenId,
       model: modelSettings.model,
       effort: modelSettings.effort,
       mode: "default",
@@ -6293,13 +6297,20 @@ export class ConversationManager {
   private async stopConversationState(
     state: ConversationState,
     options: { cancelledByOpenId?: string } = {}
-  ): Promise<{ cleared: number; interrupted: boolean }> {
+  ): Promise<{ cleared: number; clearedMessages: PendingMessage[]; interrupted: boolean }> {
     state.queueNextMessage = false;
     const clearedMessages = await this.clearPendingMessagesBestEffort(state);
     await this.markPendingMessagesClearedBestEffort(clearedMessages);
+    let interrupted = await this.cancelActiveTurn(state, { cancelledByOpenId: options.cancelledByOpenId });
+    // A /stop during app-server recovery must also prevent the suspended turn from resuming.
+    for (const suspended of state.suspendedActiveTurns.splice(0)) {
+      state.active = suspended;
+      interrupted = await this.cancelActiveTurn(state, { cancelledByOpenId: options.cancelledByOpenId }) || interrupted;
+    }
     return {
       cleared: clearedMessages.length,
-      interrupted: await this.cancelActiveTurn(state, { cancelledByOpenId: options.cancelledByOpenId })
+      clearedMessages,
+      interrupted
     };
   }
 
@@ -6547,6 +6558,7 @@ export class ConversationManager {
       runId: ++state.nextRunId,
       profile: session.profile,
       triggerOpenId: input.operatorOpenId || session.triggerOpenId,
+      humanTriggerOpenId: input.operatorOpenId || undefined,
       threadId: session.sourceThreadId,
       runtimeThreadId: session.runtimeThreadId,
       workspace: session.workspace,
@@ -7352,9 +7364,6 @@ export class ConversationManager {
       await this.schedulePendingMessage(state, context, message);
       return initialStatus;
     }
-    if (mode === "interrupt") {
-      return await this.interruptThenStartPendingMessage(state, context, message);
-    }
     return await this.forceSteerPendingMessage(state, context, message);
   }
 
@@ -7385,37 +7394,6 @@ export class ConversationManager {
     await this.markPendingMessagesQueuedBestEffort([message]);
     await this.tryStartRunnableQueueHead(state, context);
     return "queued";
-  }
-
-  private async interruptThenStartPendingMessage(
-    state: ConversationState,
-    context: MessageContext,
-    message: PendingMessage
-  ): Promise<LarkMessageStatus> {
-    const active = state.active;
-    if (!active && state.suspendedActiveTurns.length === 0) {
-      await this.startImmediatePendingMessages(state, context, [message]);
-      return state.active?.messagesById.has(message.messageId) ? "processing" : "queued";
-    }
-    if (!active) {
-      await this.addQueuedReactionBestEffort(message);
-      state.pendingBatch.unshift(message);
-      await this.markPendingMessagesQueuedBestEffort([message]);
-      return "queued";
-    }
-    state.waitingInterruptBatch = {
-      context,
-      messages: [message],
-      allowAnySameUserMessage: true
-    };
-    await this.markPendingMessagesQueuedBestEffort([message]);
-    if (!active.cancelRequested) {
-      await this.cancelActiveTurn(state, { waitForCompletion: true });
-    }
-    if (!state.active) {
-      await this.startWaitingInterruptBatch(state);
-    }
-    return state.active?.messagesById.has(message.messageId) ? "processing" : "queued";
   }
 
   private async tryRunPendingMessageDirectly(
@@ -7751,7 +7729,7 @@ export class ConversationManager {
       kind: "compact",
       runId: ++state.nextRunId,
       profile: params.profile,
-      triggerOpenId: message.original.senderOpenId,
+      ...(await this.resolveTurnTrigger(params.threadId, message)),
       threadId: params.threadId,
       workspace: params.workspace,
       conversationKey: context.conversationKey,
@@ -8113,7 +8091,7 @@ export class ConversationManager {
       kind: "goal",
       runId: ++state.nextRunId,
       profile: params.profile,
-      triggerOpenId: goalMessage.original.senderOpenId,
+      ...(await this.resolveTurnTrigger(params.threadId, goalMessage)),
       threadId: params.threadId,
       workspace: params.workspace,
       conversationKey: context.conversationKey,
@@ -8418,7 +8396,7 @@ export class ConversationManager {
       kind: "normal",
       runId: ++state.nextRunId,
       profile: params.profile,
-      triggerOpenId: params.triggerOpenId ?? activeMessages[0]!.original.senderOpenId,
+      ...(await this.resolveTurnTrigger(params.threadId, activeMessages[0]!, params.triggerOpenId)),
       threadId: params.threadId,
       workspace: params.workspace,
       conversationKey: context.conversationKey,
@@ -8607,7 +8585,24 @@ export class ConversationManager {
     await this.notifyThreadReplacementBestEffort(active.replyMessageId, previousThreadId, active.threadId);
   }
 
+  private async resolveTurnTrigger(threadId: string, message: PendingMessage, explicitHumanOpenId?: string): Promise<{ triggerOpenId: string; humanTriggerOpenId?: string }> {
+    const human = explicitHumanOpenId && explicitHumanOpenId !== this.options.botOpenId && explicitHumanOpenId !== MISSING_BOT_OPEN_ID
+      ? explicitHumanOpenId
+      : !message.syntheticEnvelope ? humanMessageOpenId(message.original, this.options.botOpenId) : undefined;
+    return human
+      ? { triggerOpenId: human, humanTriggerOpenId: human }
+      : { triggerOpenId: await inheritedHumanTrigger(this.options.repository, threadId, Date.now(), this.options.botOpenId) };
+  }
+
+  private async recordHumanTrigger(active: ActiveTurn, turnId: string): Promise<void> {
+    if (!active.humanTriggerOpenId) return;
+    await this.options.repository.recordHumanTurnTrigger({
+      threadId: activeRuntimeThreadId(active), turnId, openId: active.humanTriggerOpenId, startedAt: active.startedAt
+    });
+  }
+
   private async handleTurnStarted(state: ConversationState, active: ActiveTurn, turnId: string): Promise<void> {
+    await this.recordHumanTrigger(active, turnId);
     await state.controlQueue.enqueue(async () => {
       active.turnId = turnId;
       if (active.cancelRequested) {
@@ -8634,6 +8629,7 @@ export class ConversationManager {
   }
 
   private async handleSideTurnStarted(state: ConversationState, active: ActiveTurn, turnId: string): Promise<void> {
+    await this.recordHumanTrigger(active, turnId);
     await state.controlQueue.enqueue(async () => {
       active.turnId = turnId;
       this.log.info(
@@ -8864,6 +8860,8 @@ export class ConversationManager {
           return await this.handleSendThreadRefToolCall(active, request);
         case "tell_thread":
           return await this.handleTellThreadToolCall(active, request);
+        case "stop_thread":
+          return await this.handleStopThreadToolCall(active, request);
         case "add_cron":
           return await this.handleAddCronToolCall(active, request);
         case "list_cron":
@@ -9498,7 +9496,8 @@ export class ConversationManager {
   }): Promise<{ larkMessageId: string; status: LarkMessageStatus }> {
     const targetContext = createMessageContextForThread(input.conversation, input.target);
     const targetState = this.getState(targetContext.stateKey);
-    const sent = input.target.larkThreadId
+    const silent = input.syntheticEnvelope.kind === "cron_message" && input.syntheticEnvelope.silent === true;
+    const sent = silent ? undefined : input.target.larkThreadId
       ? await this.options.lark.replyText(input.target.cardMessageId ?? input.target.larkThreadId, input.larkText, {
           replyInThread: true,
           uuid: input.uuid
@@ -9506,7 +9505,7 @@ export class ConversationManager {
       : input.conversation.type === "p2p"
         ? await this.options.lark.sendTextToOpenId(input.conversation.chatId, input.larkText, { uuid: input.uuid })
         : await this.options.lark.sendTextToChatId(input.conversation.chatId, input.larkText, { uuid: input.uuid });
-    const larkMessageId = nonEmptyString(sent?.messageId);
+    const larkMessageId = silent ? `twinny-silent-cron:${input.eventIdPrefix}` : nonEmptyString(sent?.messageId);
     if (!larkMessageId) {
       throw new TwinnyError("Lark synthetic message response did not include message_id", "LARK_MESSAGE_SEND_FAILED");
     }
@@ -9536,6 +9535,7 @@ export class ConversationManager {
       forceQueueWhenActive: input.deliveryMode === undefined || input.deliveryMode === "queue",
       excludeFromParticipants: true,
       skipQueuedRefresh: true,
+      skipReaction: silent,
       syntheticEnvelope: input.syntheticEnvelope
     });
     const deliveryMode = input.deliveryMode ?? "queue";
@@ -9545,9 +9545,7 @@ export class ConversationManager {
       const initialStatus =
         deliveryMode === "queue"
           ? this.willProcessPendingMessageImmediately(targetState, pending) ? "processing" : "queued"
-          : deliveryMode === "steer"
-            ? this.pendingMessageWouldForceSteerImmediately(targetState) ? "processing" : "queued"
-            : targetState.active || targetState.suspendedActiveTurns.length > 0 ? "queued" : "processing";
+          : this.pendingMessageWouldForceSteerImmediately(targetState) ? "processing" : "queued";
       await this.options.repository.insertLarkMessage({
         larkMessageId: proxyMessage.messageId,
         eventId: proxyMessage.eventId,
@@ -9677,6 +9675,46 @@ export class ConversationManager {
     });
   }
 
+  private async handleStopThreadToolCall(
+    active: ActiveTurn,
+    request: Extract<CodexTwinnyDynamicToolRequest, { tool: "stop_thread" }>
+  ): Promise<CodexDynamicToolCallResponse> {
+    if (request.targetThreadId === active.threadId) {
+      return dynamicToolErrorResponse("STOP_SELF_NOT_ALLOWED", "stop_thread cannot target the calling thread.");
+    }
+    const conversation = await this.options.repository.findByConversationKey(active.conversationKey);
+    const target = await this.options.repository.getCodexThreadById(request.targetThreadId);
+    if (!conversation || !target || target.conversationKey !== active.conversationKey) {
+      return dynamicToolErrorResponse("THREAD_NOT_MANAGED", `Thread ${request.targetThreadId} is not in the current conversation.`);
+    }
+    if (!threadIsDeliverable(conversation, target)) {
+      return dynamicToolErrorResponse("THREAD_NOT_DELIVERABLE", "Target must be the current main thread or a normal Lark-linked thread.");
+    }
+    const context = createMessageContextForThread(conversation, target);
+    const state = this.getState(context.stateKey);
+    return state.controlQueue.enqueue(async () => {
+      const running = state.active ?? state.suspendedActiveTurns[0];
+      const previousState = {
+        status: state.suspendedActiveTurns.length > 0 ? "suspended" : running ? running.waiting ? "waiting" : "working" : "idle",
+        turn_id: running?.turnId ?? null,
+        mode: running?.mode ?? target.mode,
+        queued_message_count: state.pendingBatch.length + (state.waitingInterruptBatch?.messages.length ?? 0)
+      };
+      const result = await this.stopConversationState(state, { cancelledByOpenId: active.triggerOpenId });
+      return dynamicToolJsonResponse(true, {
+        ok: true,
+        thread_id: target.codexThreadId,
+        previous_state: previousState,
+        interrupted: result.interrupted,
+        cleared_messages: result.clearedMessages.map((message) => ({
+          message_id: message.messageId,
+          sender_open_id: message.original.senderOpenId,
+          text: message.text
+        }))
+      });
+    });
+  }
+
   private async handleAddCronToolCall(
     active: ActiveTurn,
     request: Extract<CodexTwinnyDynamicToolRequest, { tool: "add_cron" }>
@@ -9709,7 +9747,8 @@ export class ConversationManager {
       cronExpression,
       messageText,
       timezone,
-      createdByOpenId: active.triggerOpenId
+      createdByOpenId: active.triggerOpenId,
+      silent: request.silent ?? false
     });
     this.cronNextRuns.set(job.id, computeNextCronRun(job, Date.now()));
     this.scheduleNextCronTimer();
@@ -11660,6 +11699,9 @@ export class ConversationManager {
   }
 
   private async addReactionBestEffort(messageId: string): Promise<LarkReactionHandle | null> {
+    if (messageId.startsWith("twinny-silent-cron:")) {
+      return null;
+    }
     try {
       return await this.options.lark.addTypingReaction(messageId);
     } catch (error) {
@@ -11669,6 +11711,9 @@ export class ConversationManager {
   }
 
   private async addQueuedReactionBestEffort(message: PendingMessage): Promise<void> {
+    if (isSilentCronMessage(message)) {
+      return;
+    }
     if (message.queuedReaction) {
       return;
     }
@@ -11826,6 +11871,9 @@ export class ConversationManager {
   }
 
   private async replyControlBestEffort(messageId: string, text: string): Promise<void> {
+    if (messageId.startsWith("twinny-silent-cron:")) {
+      return;
+    }
     try {
       await this.options.lark.replyText(messageId, text);
     } catch (error) {
@@ -11899,6 +11947,9 @@ export class ConversationManager {
   }
 
   private async replyErrorBestEffort(messageId: string, error: unknown): Promise<void> {
+    if (messageId.startsWith("twinny-silent-cron:")) {
+      return;
+    }
     try {
       await this.options.lark.replyText(messageId, `处理失败：${toErrorMessage(error)}`);
     } catch (replyError) {
@@ -12308,6 +12359,10 @@ export class ConversationManager {
   }
 
   private async createAgentCardBestEffort(state: ConversationState, active: ActiveTurn): Promise<boolean> {
+    if (isSilentCronActive(active)) {
+      active.card = undefined;
+      return false;
+    }
     const card = active.card;
     if (!card || card.fallbackPlain) {
       return false;
@@ -13057,6 +13112,9 @@ export class ConversationManager {
     messageId: string,
     agentMessage: CodexAgentMessage
   ): Promise<void> {
+    if (isSilentCronActive(active)) {
+      return;
+    }
     const text = agentMessage.text.trim();
     if (text.length === 0) {
       return;
@@ -14593,7 +14651,15 @@ function isSameDocCommentBlock(
 }
 
 function needsPlainFailureFallback(active: ActiveTurn): boolean {
-  return !active.card?.messageId || active.card.fallbackPlain;
+  return !isSilentCronActive(active) && (!active.card?.messageId || active.card.fallbackPlain);
+}
+
+function isSilentCronMessage(message: PendingMessage): boolean {
+  return message.syntheticEnvelope?.kind === "cron_message" && message.syntheticEnvelope.silent === true;
+}
+
+function isSilentCronActive(active: ActiveTurn): boolean {
+  return [...active.messagesById.values()].some(isSilentCronMessage);
 }
 
 function firstActiveTurnMessage(active: ActiveTurn): PendingMessage | undefined {
@@ -15322,6 +15388,7 @@ function cronJobToolJson(job: CronJobRecord, nextRunAt: number | undefined): Rec
   return {
     cron_id: job.id,
     cron_expression: job.cronExpression,
+    silent: job.silent,
     message: job.messageText,
     thread_id: job.threadId,
     timezone: job.timezone,
@@ -15510,6 +15577,7 @@ function createDynamicThreadToolMessage(
     chatType,
     messageType: "text",
     senderOpenId: input.senderOpenId,
+    senderType: "bot",
     senderName: input.senderName,
     larkGroupId: isGroupConversationType(chatType) ? conversation.chatId : undefined,
     larkThreadId: context.larkThreadId,
@@ -15573,6 +15641,7 @@ function cronMessageRawContext(input: {
   conversation: ConversationRecord;
   target: CodexThreadRecord;
   cronId: number;
+  silent: boolean;
   messageId: string;
   larkText: string;
   createTime: number;
@@ -15582,6 +15651,7 @@ function cronMessageRawContext(input: {
     kind: "cron_message",
     conversation_key: input.conversation.conversationKey,
     cron_id: input.cronId,
+    silent: input.silent,
     cron: {
       id: input.cronId
     },
@@ -15872,7 +15942,7 @@ function createThreadReplyMessage(
       },
       sender: {
         sender_id: { open_id: message.senderOpenId },
-        sender_type: "user",
+        sender_type: message.senderType ?? "unknown",
         name: message.senderName
       },
       message: {

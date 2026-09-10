@@ -152,7 +152,7 @@ describe("ConversationRepository", () => {
       )
       .all()
       .map((row) => row.name);
-    expect(tables).toEqual(["conversations", "cron_jobs", "lark_doc_watcher", "lark_messages", "threads"]);
+    expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
   });
 
   it("defaults, updates, and lists codex thread workspaces", () => {
@@ -225,6 +225,26 @@ describe("ConversationRepository", () => {
     expect(repo.listRecentThreadWorkspaces(1350, 10)).toEqual([topicWorkspaceNew]);
   });
 
+  it("persists human turn identities and filters historical bot, synthetic and steer senders", () => {
+    const repo = createConversationRepository(db, { now: () => now });
+    const add = (id: string, sender: string, senderType: string, routeKind: "message" | "cron_message" | "steered_message") => {
+      now += 100;
+      repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: sender, codexThreadId: "identity-thread",
+        routeKind, status: "processing", text: "work", rawEventJson: JSON.stringify({ sender: { sender_type: senderType } }) });
+      repo.markLarkMessagesProcessing([id], { codexThreadId: "identity-thread", codexTurnId: `turn-${id}` });
+    };
+    add("human", "ou_human", "user", "message");
+    const humanTime = now;
+    add("bot", "ou_bot", "app", "message");
+    add("cron", "ou_bot", "user", "cron_message");
+    add("steer", "ou_other", "user", "steered_message");
+    expect(repo.getLatestHumanTurnTrigger("identity-thread", now, "ou_bot")).toMatchObject({ openId: "ou_human" });
+    repo.recordHumanTurnTrigger({ threadId: "identity-thread", turnId: "turn-card", openId: "ou_clicker", startedAt: now });
+    expect(repo.getLatestHumanTurnTrigger("identity-thread", now)?.openId).toBe("ou_clicker");
+    expect(repo.getLatestHumanTurnTrigger("identity-thread", humanTime)?.openId).toBe("ou_human");
+    expect(repo.getLatestHumanTurnTrigger("identity-thread", humanTime - 1)).toBeUndefined();
+  });
+
   it("creates, lists, updates, and deletes cron jobs", () => {
     const repo = createConversationRepository(db, { now: () => now });
 
@@ -242,6 +262,7 @@ describe("ConversationRepository", () => {
       threadId: "thread-2",
       cronExpression: "0 9 * * 1",
       messageText: "weekly",
+      silent: true,
       timezone: "Asia/Shanghai",
       createdByOpenId: "ou_owner"
     });
@@ -254,12 +275,14 @@ describe("ConversationRepository", () => {
       messageText: "standup",
       timezone: "Asia/Shanghai",
       createdByOpenId: "ou_owner",
+      silent: false,
       createdAt: 1000,
       updatedAt: 1000
     });
     expect(repo.listCronJobsByConversation("group_oc_group").map((job) => job.id)).toEqual([1, 2]);
     expect(repo.listCronJobs().map((job) => job.id)).toEqual([1, 2]);
     expect(repo.getCronJobByConversationAndId("group_oc_group", second.id)).toEqual(second);
+    expect(repo.getCronJobByConversationAndId("group_oc_group", second.id)?.silent).toBe(true);
 
     now = 3000;
     expect(repo.updateCronJobLastRun(first.id, 2500, "om_cron")).toMatchObject({

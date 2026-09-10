@@ -15,11 +15,32 @@ interface TableColumnRow {
 }
 
 describe("store migrations", () => {
+  it("migrates legacy silent cron markers once while ordinary jobs stay audible", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 9) });
+      const insert = db.prepare<[string]>(`INSERT INTO cron_jobs
+        (conversation_key, thread_id, cron_expression, message_text, timezone, created_by_open_id, created_at, updated_at)
+        VALUES ('group_test', 'thread_test', '* * * * *', ?, 'UTC', 'ou_test', 1, 1)`);
+      for (const text of ["TWINNY_SILENT_CRON=true\nwork", "work\r\nTWINNY_SILENT_CRON=true", "explain TWINNY_SILENT_CRON=true", "ordinary"]) {
+        insert.run(text);
+      }
+      runStoreMigrations(db);
+      expect(db.prepare('SELECT silent, message_text FROM cron_jobs ORDER BY id').all()).toEqual([
+        { silent: 1, message_text: "work" }, { silent: 1, message_text: "work" },
+        { silent: 0, message_text: "explain TWINNY_SILENT_CRON=true" }, { silent: 0, message_text: "ordinary" }
+      ]);
+      expect(() => db.exec('UPDATE cron_jobs SET silent = 2')).toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(9);
-    expect(migrations).toHaveLength(9);
+    expect(currentStoreSchemaVersion).toBe(11);
+    expect(migrations).toHaveLength(11);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"
@@ -70,7 +91,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["conversations", "cron_jobs", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
 
       const conversationColumns = db.prepare<[], TableColumnRow>("PRAGMA table_info(conversations)").all().map((row) => ({
         name: row.name,
@@ -257,7 +278,8 @@ describe("store migrations", () => {
         { name: "last_lark_message_id", type: "TEXT", notnull: 0, pk: 0 },
         { name: "created_by_open_id", type: "TEXT", notnull: 1, pk: 0 },
         { name: "created_at", type: "INTEGER", notnull: 1, pk: 0 },
-        { name: "updated_at", type: "INTEGER", notnull: 1, pk: 0 }
+        { name: "updated_at", type: "INTEGER", notnull: 1, pk: 0 },
+        { name: "silent", type: "INTEGER", notnull: 1, pk: 0 }
       ]);
 
       const cronIndexes = db
@@ -354,7 +376,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["conversations", "cron_jobs", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
     } finally {
       db.close();
     }

@@ -185,7 +185,7 @@ export const TELL_THREAD_TOOL_SPEC: DynamicToolSpec = {
   namespace: "twinny",
   name: "tell_thread",
   description:
-    "Send a text message to another Twinny-managed thread in the current conversation. The target thread receives the message through its Lark thread, or the conversation chat for the main thread. mode defaults to queue. queue creates a new queued item, preserving the existing behavior. steer injects into the target's current active turn; if the target has no active turn, it starts a new turn. interrupt interrupts the target's active turn if present, then starts a new turn.",
+    "Send a text message to a Twinny-managed thread in the current conversation through its Lark thread, or the conversation chat for the main thread. mode defaults to queue, which schedules a new turn. steer injects into the current active turn, or starts a new turn when idle. To stop work and discard queued messages, call stop_thread separately.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -193,8 +193,22 @@ export const TELL_THREAD_TOOL_SPEC: DynamicToolSpec = {
     properties: {
       thread_id: { type: "string", minLength: 1 },
       msg: { type: "string", minLength: 1 },
-      mode: { type: "string", enum: ["queue", "steer", "interrupt"], default: "queue" }
+      mode: { type: "string", enum: ["queue", "steer"], default: "queue" }
     }
+  },
+  deferLoading: false
+};
+
+export const STOP_THREAD_TOOL_SPEC: DynamicToolSpec = {
+  namespace: "twinny",
+  name: "stop_thread",
+  description:
+    "Stop another Twinny-managed thread in the current conversation, equivalent to /stop in that thread: interrupt its current turn and clear queued messages without starting new work. Returns previous_state (status, turn_id, mode, queued_message_count), interrupted, and cleared_messages (message_id, sender_open_id, text). Only the current main thread or a normal Lark-linked thread can be targeted. Does not stop side sessions. Cannot target the calling thread.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["thread_id"],
+    properties: { thread_id: { type: "string", minLength: 1 } }
   },
   deferLoading: false
 };
@@ -203,7 +217,7 @@ export const ADD_CRON_TOOL_SPEC: DynamicToolSpec = {
   namespace: "twinny",
   name: "add_cron",
   description:
-    "Create a cron job in the current conversation. The job sends msg to the current thread by default, or to thread_id when provided. Cron expressions use the local timezone.",
+    "Create a cron job in the current conversation targeting the current thread by default, or thread_id when provided. Cron expressions use the local timezone. silent defaults to false. With silent=true, the job still runs but Twinny suppresses its trigger message, reactions, progress/result cards and automatic replies, including failure replies. Explicit message-sending tools remain available. Results from add_cron and list_cron include silent; silent runs have no last_lark_message_id.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -211,7 +225,8 @@ export const ADD_CRON_TOOL_SPEC: DynamicToolSpec = {
     properties: {
       cron_exp: { type: "string", minLength: 1 },
       msg: { type: "string", minLength: 1 },
-      thread_id: { type: "string", minLength: 1 }
+      thread_id: { type: "string", minLength: 1 },
+      silent: { type: "boolean", default: false }
     }
   },
   deferLoading: false
@@ -221,7 +236,7 @@ export const LIST_CRON_TOOL_SPEC: DynamicToolSpec = {
   namespace: "twinny",
   name: "list_cron",
   description:
-    "List cron jobs in the current conversation. Results include cron_id, cron expression, message, target thread, next run time, last run time, and last Lark message id.",
+    "List cron jobs in the current conversation. Results include cron_id, cron expression, message, target thread, silent, next run time, last run time, and last Lark message id (null for silent runs).",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -329,6 +344,7 @@ export const TWINNY_DYNAMIC_TOOL_SPECS: DynamicToolSpec[] = [
   WAIT_FOR_THREADS_TOOL_SPEC,
   SEND_THREAD_REF_TOOL_SPEC,
   TELL_THREAD_TOOL_SPEC,
+  STOP_THREAD_TOOL_SPEC,
   ADD_CRON_TOOL_SPEC,
   LIST_CRON_TOOL_SPEC,
   DEL_CRON_TOOL_SPEC,

@@ -98,7 +98,7 @@ describe("codex thread payloads", () => {
       inputSchema: expect.objectContaining({
         properties: expect.objectContaining({
           mode: expect.objectContaining({
-            enum: ["queue", "steer", "interrupt"],
+            enum: ["queue", "steer"],
             default: "queue"
           })
         })
@@ -116,7 +116,12 @@ describe("codex thread payloads", () => {
         })
       })
     });
-    expect(buildThreadStartParams({ cwd: "/tmp/twinny/workspaces/p2p_ou_1" }).dynamicTools).toHaveLength(14);
+    const tools = buildThreadStartParams({ cwd: "/tmp/twinny/workspaces/p2p_ou_1" }).dynamicTools;
+    expect(tools).toHaveLength(15);
+    expect(tools).toContainEqual(expect.objectContaining({ name: "stop_thread", deferLoading: false }));
+    expect(tools.find((tool) => tool.name === "add_cron")?.inputSchema).toMatchObject({
+      properties: { silent: { type: "boolean", default: false } }
+    });
   });
 
   it("builds thread/resume with the persisted thread id and the same thread overrides", () => {

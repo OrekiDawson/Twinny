@@ -14,7 +14,7 @@ export interface RunMigrationsOptions {
   migrations?: StoreMigration[];
 }
 
-export const currentStoreSchemaVersion = 9;
+export const currentStoreSchemaVersion = 11;
 
 const baselineMigrationFile = fileURLToPath(new URL("../../migrations/0001_initial.sql", import.meta.url));
 const larkDocWatcherMigrationFile = fileURLToPath(new URL("../../migrations/0002_lark_doc_watcher.sql", import.meta.url));
@@ -22,6 +22,8 @@ const larkMessageDocCommentIdMigrationFile = fileURLToPath(new URL("../../migrat
 const threadWorkspaceMigrationFile = fileURLToPath(new URL("../../migrations/0004_thread_workspace.sql", import.meta.url));
 const threadCreateMethodMigrationFile = fileURLToPath(new URL("../../migrations/0005_thread_create_method.sql", import.meta.url));
 const cronJobsMigrationFile = fileURLToPath(new URL("../../migrations/0006_cron_jobs.sql", import.meta.url));
+const cronSilentMigrationFile = fileURLToPath(new URL("../../migrations/0010_cron_silent.sql", import.meta.url));
+const humanTurnTriggersMigrationFile = fileURLToPath(new URL("../../migrations/0011_human_turn_triggers.sql", import.meta.url));
 const threadForkBaseTokenUsageMigrationFile = fileURLToPath(new URL("../../migrations/0007_thread_fork_base_token_usage.sql", import.meta.url));
 const larkDocWatcherRemoveNoneMigrationFile = fileURLToPath(new URL("../../migrations/0008_lark_doc_watcher_remove_none.sql", import.meta.url));
 const larkDocWatcherFourModesMigrationFile = fileURLToPath(new URL("../../migrations/0009_lark_doc_watcher_four_modes.sql", import.meta.url));
@@ -72,6 +74,16 @@ export function loadStoreMigrations(): StoreMigration[] {
       version: 9,
       name: "0009_lark_doc_watcher_four_modes",
       sql: fs.readFileSync(larkDocWatcherFourModesMigrationFile, "utf8")
+    },
+    {
+      version: 10,
+      name: "0010_cron_silent",
+      sql: fs.readFileSync(cronSilentMigrationFile, "utf8")
+    },
+    {
+      version: 11,
+      name: "0011_human_turn_triggers",
+      sql: fs.readFileSync(humanTurnTriggersMigrationFile, "utf8")
     }
   ];
 }
@@ -275,6 +287,7 @@ function validateBaselineSchema(db: TwinnyDatabase): void {
         "conversation_key",
         "thread_id",
         "cron_expression",
+        "silent",
         "message_text",
         "timezone",
         "last_run_at",

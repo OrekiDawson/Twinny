@@ -453,6 +453,7 @@ describe("handleTurnServerRequest", () => {
       callId: "call_add_cron",
       tool: "add_cron",
       cronExpression: "*/5 * * * *",
+      silent: false,
       message: "ping",
       targetThreadId: "thread_target",
       rawArguments: { cron_exp: "*/5 * * * *", msg: "ping", thread_id: "thread_target" }
@@ -634,6 +635,30 @@ describe("handleTurnServerRequest", () => {
     });
   });
 
+  it.each([
+    { tool: "stop_thread", args: { thread_id: "target" }, expected: { tool: "stop_thread", targetThreadId: "target" } },
+    { tool: "stop_thread", args: {}, error: "thread_id is required" },
+    { tool: "add_cron", args: { cron_exp: "* * * * *", msg: "work", silent: true }, expected: { silent: true } },
+    { tool: "add_cron", args: { cron_exp: "* * * * *", msg: "work", silent: "true" }, error: "silent must be a boolean" }
+  ])("validates new tool inputs: $tool $args", async ({ tool, args, expected, error }) => {
+    const protocol = new FakeProtocol();
+    const onDynamicToolCall = vi.fn(async () => ({ success: true, contentItems: [] }));
+    handleTurnServerRequest(protocol as unknown as CodexProtocolClient,
+      { threadId: "thread_123", text: "work", cwd: "/tmp", onDynamicToolCall },
+      { id: "request_new", method: "item/tool/call", params: {
+        threadId: "thread_123", turnId: "turn_1", callId: "call_new", namespace: "twinny", tool, arguments: args
+      } });
+    await Promise.resolve();
+    if (error) {
+      expect(onDynamicToolCall).not.toHaveBeenCalled();
+      expect(protocol.respondMock).toHaveBeenCalledWith("request_new", expect.objectContaining({
+        success: false, contentItems: [{ type: "inputText", text: expect.stringContaining(error) }]
+      }));
+    } else {
+      expect(onDynamicToolCall).toHaveBeenCalledWith(expect.objectContaining(expected));
+    }
+  });
+
   it("validates Twinny dynamic tool arguments before dispatch", () => {
     const protocol = new FakeProtocol();
     const onDynamicToolCall = vi.fn();
@@ -782,7 +807,7 @@ describe("handleTurnServerRequest", () => {
           callId: "call_tell_mode",
           namespace: "twinny",
           tool: "tell_thread",
-          arguments: { thread_id: "thread_target", msg: "hello", mode: "later" }
+          arguments: { thread_id: "thread_target", msg: "hello", mode: "interrupt" }
         }
       }
     );
@@ -792,7 +817,7 @@ describe("handleTurnServerRequest", () => {
       success: false,
       contentItems: [{
         type: "inputText",
-        text: "Invalid tell_thread arguments: mode must be queue, steer, or interrupt."
+        text: "Invalid tell_thread arguments: mode must be queue or steer. Use stop_thread to stop a thread."
       }]
     });
 

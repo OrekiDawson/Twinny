@@ -178,7 +178,7 @@ export interface CodexSendThreadRefToolRequest extends CodexDynamicToolRequestBa
   targetThreadId: string;
 }
 
-export type CodexTellThreadMode = "queue" | "steer" | "interrupt";
+export type CodexTellThreadMode = "queue" | "steer";
 
 export interface CodexTellThreadToolRequest extends CodexDynamicToolRequestBase {
   tool: "tell_thread";
@@ -187,9 +187,15 @@ export interface CodexTellThreadToolRequest extends CodexDynamicToolRequestBase 
   mode: CodexTellThreadMode;
 }
 
+export interface CodexStopThreadToolRequest extends CodexDynamicToolRequestBase {
+  tool: "stop_thread";
+  targetThreadId: string;
+}
+
 export interface CodexAddCronToolRequest extends CodexDynamicToolRequestBase {
   tool: "add_cron";
   cronExpression: string;
+  silent?: boolean;
   message: string;
   targetThreadId?: string;
 }
@@ -237,6 +243,7 @@ export type CodexTwinnyDynamicToolRequest =
   | CodexWaitForThreadsToolRequest
   | CodexSendThreadRefToolRequest
   | CodexTellThreadToolRequest
+  | CodexStopThreadToolRequest
   | CodexAddCronToolRequest
   | CodexListCronToolRequest
   | CodexDelCronToolRequest
@@ -1315,7 +1322,7 @@ function parseTwinnyDynamicToolRequest(
       }
       const mode = parseTellThreadMode(params.arguments.mode);
       if (!mode) {
-        return "Invalid tell_thread arguments: mode must be queue, steer, or interrupt.";
+        return "Invalid tell_thread arguments: mode must be queue or steer. Use stop_thread to stop a thread.";
       }
       return {
         requestId,
@@ -1329,6 +1336,21 @@ function parseTwinnyDynamicToolRequest(
         rawArguments: params.arguments
       };
     }
+    case "stop_thread": {
+      const targetThreadId = isRecord(params.arguments) ? trimmedString(params.arguments.thread_id) : undefined;
+      if (!targetThreadId) {
+        return "Invalid stop_thread arguments: thread_id is required.";
+      }
+      return {
+        requestId,
+        threadId: params.threadId,
+        turnId: params.turnId,
+        callId: params.callId,
+        tool: "stop_thread",
+        targetThreadId,
+        rawArguments: params.arguments
+      };
+    }
     case "add_cron": {
       if (!isRecord(params.arguments)) {
         return "Invalid add_cron arguments: expected an object.";
@@ -1339,6 +1361,9 @@ function parseTwinnyDynamicToolRequest(
       if (!cronExpression || !message) {
         return "Invalid add_cron arguments: cron_exp and msg are required.";
       }
+      if (params.arguments.silent !== undefined && typeof params.arguments.silent !== "boolean") {
+        return "Invalid add_cron arguments: silent must be a boolean.";
+      }
       return {
         requestId,
         threadId: params.threadId,
@@ -1346,6 +1371,7 @@ function parseTwinnyDynamicToolRequest(
         callId: params.callId,
         tool: "add_cron",
         cronExpression,
+        silent: params.arguments.silent === true,
         message,
         ...(targetThreadId ? { targetThreadId } : {}),
         rawArguments: params.arguments
@@ -1567,7 +1593,7 @@ function parseTellThreadMode(value: unknown): CodexTellThreadMode | undefined {
   if (value === undefined || value === null) {
     return "queue";
   }
-  return value === "queue" || value === "steer" || value === "interrupt" ? value : undefined;
+  return value === "queue" || value === "steer" ? value : undefined;
 }
 
 function parseLarkDocWatchMode(value: unknown): LarkDocWatchMode | undefined {

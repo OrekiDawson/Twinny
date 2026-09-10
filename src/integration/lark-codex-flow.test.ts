@@ -2149,6 +2149,8 @@ function adaptConversationRepository(repository: StoreConversationRepository): M
     updateConversationWorkspace: repository.updateConversationWorkspace.bind(repository),
     markThreadHasRollout: repository.markThreadHasRollout.bind(repository),
     getCodexThreadById: repository.getCodexThreadById.bind(repository),
+    getLatestHumanTurnTrigger: repository.getLatestHumanTurnTrigger.bind(repository),
+    recordHumanTurnTrigger: repository.recordHumanTurnTrigger.bind(repository),
     hasUserMessageForCodexThread: repository.hasUserMessageForCodexThread.bind(repository),
     getCodexThreadByConversationAndLarkThread: repository.getCodexThreadByConversationAndLarkThread.bind(repository),
     listCodexThreadIds: repository.listCodexThreadIds.bind(repository),

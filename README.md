@@ -209,6 +209,12 @@ Twinny 运行在 owner 的本地机器上。请把它当作本地自动化桥接
 
 ## 进阶配置
 
+### 定时任务与跨线程控制工具
+
+- `add_cron(cron_exp, msg, thread_id?, silent?)` 的 `silent` 默认 `false`。设置为 `true` 时照常执行任务，但不发送触发消息、reaction、过程/结果卡片或自动错误回复；模型主动调用消息工具仍可发送通知。`list_cron` 返回 `silent`，静默运行的 `last_lark_message_id` 为 `null`。升级时会把旧的 `TWINNY_SILENT_CRON=true` 独立行标记迁移成字段，新任务请使用参数。
+- `tell_thread(thread_id, msg, mode?)` 只支持 `queue`（默认，排队开启新 turn）和 `steer`（注入当前 turn，空闲时开启新 turn）。
+- `stop_thread(thread_id)` 等同于在目标线程执行 `/stop`：停止当前 turn 并清空队列，不启动新任务，也不停止 side 会话。返回 `previous_state`（`status`、`turn_id`、`mode`、`queued_message_count`）、`interrupted` 和 `cleared_messages`（每条含 `message_id`、`sender_open_id`、`text`）。目标必须是当前 conversation 的主线程或关联飞书话题的普通线程，不能是调用者自身。替代旧 `interrupt` 模式时，先调用 `stop_thread`，再用 `tell_thread` 发送新任务。
+
 ### Bash 中的 turn 上下文
 
 Twinny 自动向 Codex 的 Bash/shell 命令注入以下环境变量：
@@ -217,7 +223,7 @@ Twinny 自动向 Codex 的 Bash/shell 命令注入以下环境变量：
 | --- | --- |
 | `TWINNY_THREAD_ID` | 实际执行命令的 Codex thread ID；side/fork 使用其运行线程 ID。 |
 | `TWINNY_TURN_ID` | 当前 Codex turn ID；goal 每次续跑都会更新。 |
-| `TWINNY_TRIGGER_OPEN_ID` | 触发本轮任务的飞书/Lark 用户 open_id。合并消息批次沿用首条触发消息；steer 不改变原触发者，下一轮队列任务使用自己的触发者。 |
+| `TWINNY_TRIGGER_OPEN_ID` | 人类触发者的飞书/Lark open_id。人类消息开启的 turn 使用该用户（批次首条，steer 不改变）；cron、bot 或跨线程消息先取目标 thread 最近的人类触发 turn，找不到则沿 `parent_thread` 递归查找，每一层只看子 thread 创建时间及之前的记录。父链没有可确认的人类记录时为空。 |
 
 通过动态 `PreToolUse` hook 注入，仅在线程配置中按 key/hash 信任 Twinny 自己的 hook；不会开启全局 `bypass_hook_trust` 或写入持久化 hook 信任配置。并发 profile/thread 的上下文彼此隔离，turn 结束后清理临时上下文文件。没有已知 Lark 触发者的非 Twinny 托管 turn 或 Codex 子 agent，`TWINNY_TRIGGER_OPEN_ID` 为空；不会继承上一轮用户身份。环境变量是上下文元数据，不是身份认证凭据；已有 PTY/后台进程的环境不会被追溯修改。
 

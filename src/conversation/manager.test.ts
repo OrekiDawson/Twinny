@@ -2596,6 +2596,31 @@ describe("ConversationManager", () => {
     await waitForDelay();
   });
 
+  it("uses the target's latest human rather than the sending thread or bot for tell_thread", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }), {
+      codexThreads: [codexThreadRecord({ codexThreadId: "thread_topic", conversationKey: "group_oc_group",
+        category: "thread", larkThreadId: "topic_identity", cardMessageId: "card_identity", parentCodexThreadId: "thread_main" })]
+    });
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyText).mockResolvedValue({ messageId: "proxy_identity", raw: { data: { thread_id: "topic_identity" } } });
+    const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
+    manager.submitIncoming(groupMessage("identity_target", "target work", { senderOpenId: "ou_target",
+      chatType: "topic_group", larkThreadId: "topic_identity" }));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(groupMessage("identity_source", "source work", { senderOpenId: "ou_source" }));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    await turns[1]!.params.onDynamicToolCall!({ requestId: "req_identity", threadId: "thread_main", turnId: "turn_2",
+      callId: "call_identity", tool: "tell_thread", targetThreadId: "thread_topic", message: "automated work", mode: "queue", rawArguments: {} });
+    turns[0]!.resolve(completed("thread_topic", "turn_1"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(3));
+    expect(turns[2]!.params.triggerOpenId).toBe("ou_target");
+    turns[2]!.resolve(completed("thread_topic", "turn_3"));
+    turns[1]!.resolve(completed("thread_main", "turn_2"));
+    await waitForDelay();
+    expect(repository.recordHumanTurnTrigger).toHaveBeenCalledTimes(2);
+  });
+
   it("queues tell_thread proxy messages while the target thread is active", async () => {
     const { codex, turns } = createDeferredCodex();
     const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }), {
@@ -2732,7 +2757,7 @@ describe("ConversationManager", () => {
     await waitForDelay();
   });
 
-  it("interrupts the target before delivering tell_thread mode interrupt", async () => {
+  it("stops a target thread and reports its previous state and cleared queue without starting work", async () => {
     const { codex, turns } = createDeferredCodex();
     const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }), {
       codexThreads: [
@@ -2748,10 +2773,6 @@ describe("ConversationManager", () => {
       ]
     });
     const lark = createLarkResponder();
-    vi.mocked(lark.replyText).mockResolvedValueOnce({
-      messageId: "proxy_interrupt",
-      raw: { data: { thread_id: "topic_1" } }
-    });
     const manager = createManager({ repository, codex, lark });
 
     manager.submitIncoming(groupMessage("topic_msg", "target work", { chatType: "topic_group", larkThreadId: "topic_1" }));
@@ -2759,32 +2780,43 @@ describe("ConversationManager", () => {
     manager.submitIncoming(groupMessage("main_msg", "main work"));
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
 
+    manager.submitIncoming(groupMessage("queued_stop", "/queue do this later", { chatType: "topic_group", larkThreadId: "topic_1" }));
+    await waitForExpect(() => expect(repository.getLarkMessageById("queued_stop")).toMatchObject({ status: "queued" }));
     const payload = dynamicToolPayload(await turns[1]!.params.onDynamicToolCall!({
-      requestId: "req_tell",
+      requestId: "req_stop",
       threadId: "thread_main",
       turnId: "turn_2",
-      callId: "call_tell_interrupt",
-      tool: "tell_thread",
+      callId: "call_stop",
+      tool: "stop_thread",
       targetThreadId: "thread_topic",
-      message: "replace current work",
-      mode: "interrupt",
-      rawArguments: { thread_id: "thread_topic", msg: "replace current work", mode: "interrupt" }
+      rawArguments: { thread_id: "thread_topic" }
     }));
 
-    expect(payload).toMatchObject({ ok: true, mode: "interrupt", status: "queued" });
+    expect(payload).toMatchObject({
+      ok: true, interrupted: true,
+      previous_state: { status: "working", turn_id: "turn_1", queued_message_count: 1 },
+      cleared_messages: [{ message_id: "queued_stop", sender_open_id: "ou_guest", text: "do this later" }]
+    });
+    expect(repository.getLarkMessageById("queued_stop")).toMatchObject({ status: "cleared" });
+    const idle = dynamicToolPayload(await turns[1]!.params.onDynamicToolCall!({
+      requestId: "req_stop_again", threadId: "thread_main", turnId: "turn_2", callId: "call_stop_again",
+      tool: "stop_thread", targetThreadId: "thread_topic", rawArguments: { thread_id: "thread_topic" }
+    }));
+    expect(idle).toMatchObject({ interrupted: false, previous_state: { status: "idle", turn_id: null }, cleared_messages: [] });
+    for (const [targetThreadId, code] of [["thread_main", "STOP_SELF_NOT_ALLOWED"], ["unknown", "THREAD_NOT_MANAGED"]]) {
+      expect(dynamicToolPayload(await turns[1]!.params.onDynamicToolCall!({
+        requestId: "req_stop_invalid", threadId: "thread_main", turnId: "turn_2", callId: "call_stop_invalid",
+        tool: "stop_thread", targetThreadId: targetThreadId!, rawArguments: { thread_id: targetThreadId }
+      }))).toMatchObject({ error: { code } });
+    }
     expect(codex.interruptTurn).toHaveBeenCalledWith(
       expect.objectContaining({ threadId: "thread_topic", turnId: "turn_1" })
     );
     expect(codex.steerTurn).not.toHaveBeenCalled();
 
     turns[0]!.resolve(completed("thread_topic", "turn_1", "interrupted"));
-    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(3));
-    expect(codex.startTurn).toHaveBeenNthCalledWith(
-      3,
-      expect.objectContaining({ threadId: "thread_topic", input: expect.stringContaining("replace current work") })
-    );
-
-    turns[2]!.resolve(completed("thread_topic", "turn_3"));
+    await waitForDelay();
+    expect(codex.startTurn).toHaveBeenCalledTimes(2);
     turns[1]!.resolve(completed("thread_main", "turn_2"));
     await waitForDelay();
   });
@@ -2970,7 +3002,7 @@ describe("ConversationManager", () => {
     expect(lark.getMessageReadOpenIds).not.toHaveBeenCalled();
   });
 
-  it("recovers queued cron messages by parsing slash command payloads", async () => {
+  it.each([false, true])("recovers queued cron messages by parsing slash commands, silent=%s", async (silent) => {
     const proxyRecord = larkMessageRecord({
       larkMessageId: "cron_recovered",
       eventId: "cron_message:7:100:cron_recovered",
@@ -2984,6 +3016,7 @@ describe("ConversationManager", () => {
       rawEventJson: JSON.stringify({
         kind: "cron_message",
         cron_id: 7,
+        silent,
         message: {
           message_id: "cron_recovered",
           create_time: "100",
@@ -2999,7 +3032,8 @@ describe("ConversationManager", () => {
     });
     const { codex, turns } = createDeferredCodex();
     const larkMessages = createLarkMessageReader(new Error("cron_message should not be refreshed"));
-    const manager = createManager({ repository, codex, larkMessages });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, larkMessages, lark });
 
     await manager.recoverUnfinishedMessages();
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
@@ -3016,6 +3050,10 @@ describe("ConversationManager", () => {
 
     turns[0]!.resolve(completed("thread_main", "turn_1"));
     await waitForExpect(() => expect(repository.getLarkMessageById("cron_recovered")).toMatchObject({ status: "completed" }));
+    if (silent) {
+      expect(lark.replyCard).not.toHaveBeenCalled();
+      expect(lark.replyPost).not.toHaveBeenCalled();
+    }
   });
 
   it("manages cron jobs from the /cron command without exposing tool-only last run fields", async () => {
@@ -3075,7 +3113,8 @@ describe("ConversationManager", () => {
         tool: "add_cron",
         cronExpression: "*/10 * * * *",
         message: "dynamic ping",
-        rawArguments: { cron_exp: "*/10 * * * *", msg: "dynamic ping" }
+        silent: true,
+        rawArguments: { cron_exp: "*/10 * * * *", msg: "dynamic ping", silent: true }
       }));
       expect(addPayload).toMatchObject({
         ok: true,
@@ -3084,6 +3123,7 @@ describe("ConversationManager", () => {
           cron_expression: "*/10 * * * *",
           message: "dynamic ping",
           thread_id: "thread_main",
+          silent: true,
           last_run_at: null,
           last_lark_message_id: null
         }
@@ -3236,6 +3276,38 @@ describe("ConversationManager", () => {
       turn.resolve(completed("thread_main", "turn_1"));
       await turn.promise;
       await manager.shutdown();
+    }
+  });
+
+  it.each(["completed", "failed", "interrupted"] as const)("runs silent cron without automatic Lark output when %s", async (status) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-29T00:00:00+08:00"));
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }));
+    const lark = createLarkResponder();
+    const job = await repository.createCronJob({
+      conversationKey: "group_oc_group", threadId: "thread_main", cronExpression: "* * * * *",
+      messageText: "quiet work", silent: true, timezone: "Asia/Shanghai", createdByOpenId: "ou_owner"
+    });
+    const manager = createManager({ repository, codex, lark });
+    try {
+      await manager.startCronScheduler();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(codex.startTurn).toHaveBeenCalledTimes(1);
+      await turns[0]!.params.onAgentMessage?.({ id: "quiet-output", text: "Finished quietly", phase: "final_answer" });
+      turns[0]!.resolve({ ...completed("thread_main", "turn_1", status), ...(status === "failed" ? { error: "test failure" } : {}) });
+      await vi.advanceTimersByTimeAsync(0);
+      const id = `twinny-silent-cron:cron_message:${job.id}:${Date.now()}`;
+      expect(repository.getLarkMessageById(id)).toMatchObject({ text: "quiet work", rawEventJson: expect.stringContaining('"silent":true') });
+      expect(lark.sendTextToChatId).not.toHaveBeenCalled();
+      expect(lark.replyText).not.toHaveBeenCalled();
+      expect(lark.replyPost).not.toHaveBeenCalled();
+      expect(lark.replyCard).not.toHaveBeenCalled();
+      expect(lark.addTypingReaction).not.toHaveBeenCalled();
+      expect((await repository.listCronJobs())[0]).toMatchObject({ silent: true, lastRunAt: Date.now(), lastLarkMessageId: undefined });
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
     }
   });
 
@@ -15070,6 +15142,7 @@ function createRepository(initial?: ConversationRecord, options: {
   const codexThreads = new Map<string, CodexThreadRecord>();
   const larkDocWatchers = new Map<string, LarkDocWatcherRecord>();
   const cronJobs = new Map<number, CronJobRecord>();
+  const humanTriggers = new Map<string, import("./trigger-identity.js").HumanTurnTrigger>();
   let nextCodexThreadId = 1;
   let nextLarkDocWatcherId = 1;
   let nextCronJobId = 1;
@@ -15183,6 +15256,12 @@ function createRepository(initial?: ConversationRecord, options: {
       return row;
     },
     repository: {
+      recordHumanTurnTrigger: vi.fn((trigger) => {
+        humanTriggers.set(`${trigger.threadId}:${trigger.turnId}`, trigger);
+      }),
+      getLatestHumanTurnTrigger: vi.fn((threadId, before, botOpenId) => [...humanTriggers.values()]
+        .filter((trigger) => trigger.threadId === threadId && trigger.startedAt <= before && trigger.openId !== botOpenId)
+        .sort((a, b) => b.startedAt - a.startedAt)[0]),
       findByConversationKey: (conversationKey) => row?.conversationKey === conversationKey ? row : null,
       getCodexThreadById: vi.fn((codexThreadId) => codexThreads.get(codexThreadId)),
       getCodexThreadByConversationAndLarkThread: vi.fn(getCodexThreadByLarkThread),
@@ -15565,6 +15644,7 @@ function createRepository(initial?: ConversationRecord, options: {
           threadId: input.threadId,
           cronExpression: input.cronExpression,
           messageText: input.messageText,
+          silent: input.silent ?? false,
           timezone: input.timezone,
           createdByOpenId: input.createdByOpenId,
           createdAt: now,
@@ -15944,6 +16024,7 @@ function message(messageId: string, text: string, overrides: Partial<IncomingLar
     chatType: "p2p",
     messageType: "text",
     senderOpenId: "ou_guest",
+    senderType: "user",
     senderName: "Guest User",
     text,
     createTime: 1234,

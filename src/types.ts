@@ -323,6 +323,7 @@ export interface CronJobRecord {
   threadId: string;
   cronExpression: string;
   messageText: string;
+  silent: boolean;
   timezone: string;
   lastRunAt?: number;
   lastLarkMessageId?: string;
