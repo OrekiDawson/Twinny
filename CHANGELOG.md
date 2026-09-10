@@ -1,3 +1,29 @@
+# 1.6.0
+
+Beta 发布：2026/09/10
+
+## 新增功能
+
+- `add_cron` 新增 `silent` 布尔参数，默认关闭；静默任务照常执行，但不发送触发消息、reaction、过程/结果卡片及自动失败回复。`list_cron` 返回静默配置，升级会迁移旧部署中的静默 cron 标记。
+- 新增 `stop_thread` 工具，行为等同于目标线程的 `/stop`：停止当前 turn、清空消息队列，并返回停止前状态和被清空的消息列表。
+- Bash/shell 命令自动获得 `TWINNY_THREAD_ID`、`TWINNY_TURN_ID` 和 `TWINNY_TRIGGER_OPEN_ID`。使用启动时动态 hook 和单 hook 的 key/hash 信任，不开启全局 hook 信任 bypass。
+- 触发者 openid 仅来自人类。定时任务、bot 和跨线程消息继承目标线程最近的人类触发 turn；没有记录时沿父线程回溯，每层以子线程创建时间为截点。新增持久化人类 turn 来源记录，并兼容可确认人类身份的历史消息。
+
+## 兼容性变更
+
+- `tell_thread` 移除 `interrupt` 模式，仅保留 `queue` 和 `steer`。替换运行任务时，先调用 `stop_thread`，再用 `tell_thread` 发送新任务。
+- Codex CLI 最低要求更新为 0.153.4，以支持 hooks/list 和线程级 hook 信任覆盖。
+- 数据库 schema 升级到 11，新增 cron 静默字段和人类 turn 来源表。
+
+## Bug 修复
+
+- 修复 Codex app-server 无响应、异常退出后的恢复，重新 resume 原线程并恢复队列；忽略超时请求迟到的响应。
+- 修复 app-server 子进程清理，以及 macOS 进程组收到 EPERM 时的清理升级处理。
+- 修复 steer 遇到无 active turn 时队列无法继续，以及 final answer 与 steer 状态不同步的问题。
+- 修复富文本规范化后的指令 token 解码，避免转义符影响指令识别。
+- 群聊中的 bot 消息必须 @ 当前 bot 才触发处理，减少机器人之间互相唤起。
+- `/stop` 和 `stop_thread` 同时取消等待 app-server 恢复的 turn，防止停止后又自动续跑。
+
 # 1.5.2
 
 发布时间：2026/06/11
