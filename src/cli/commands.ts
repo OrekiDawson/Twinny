@@ -4,7 +4,7 @@ import { TWINNY_VERSION } from "../version.js";
 export async function runCli(argv: string[]): Promise<void> {
   const program = new Command();
   program
-    .name("twinny")
+    .name("codex-twinny-bridge")
     .description("Bridge Lark p2p messages to Codex app-server threads.")
     .version(TWINNY_VERSION);
 

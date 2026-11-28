@@ -52,7 +52,7 @@ describe("install wizard helpers", () => {
   });
 
   it("shows the Twinny rabbit in the install intro", () => {
-    expect(installWizardIntro).toBe("🐰 Twinny install");
+    expect(installWizardIntro).toBe("🐰 Codex Twinny Bridge install");
   });
 
   it("parses and compares Codex versions", () => {
@@ -193,7 +193,7 @@ describe("install wizard helpers", () => {
         return { stdout: "/usr/local/bin/codex\n", stderr: "", exitCode: 0 };
       }
       if (args[0] === "--version") {
-        return { stdout: "codex-cli 0.133.0", stderr: "", exitCode: 0 };
+        return { stdout: "codex-cli 0.153.4", stderr: "", exitCode: 0 };
       }
       if (args.join(" ") === "login status") {
         return { stdout: "Logged in using ChatGPT", stderr: "", exitCode: 0 };
@@ -203,7 +203,7 @@ describe("install wizard helpers", () => {
 
     await expect(detectCodexBinary({}, { runCommand: runCommand as unknown as CodexCommandRunner })).resolves.toEqual({
       binary: "/usr/local/bin/codex",
-      version: "0.133.0"
+      version: "0.153.4"
     });
     await expect(checkCodexLoginStatus("/usr/local/bin/codex", { runCommand: runCommand as unknown as CodexCommandRunner })).resolves.toEqual({
       loggedIn: true
@@ -238,14 +238,14 @@ describe("install wizard helpers", () => {
   });
 
   it("detects npx entrypoints", () => {
-    expect(isNpxEntrypoint(path.join(os.tmpdir(), "_npx", "abc", "node_modules", ".bin", "twinny"))).toBe(true);
+    expect(isNpxEntrypoint(path.join(os.tmpdir(), "_npx", "abc", "node_modules", ".bin", "codex-twinny-bridge"))).toBe(true);
     expect(isNpxEntrypoint("C:\\Users\\tester\\AppData\\Local\\npm-cache\\_npx\\abc\\node_modules\\.bin\\twinny.cmd")).toBe(true);
     expect(isNpxEntrypoint("/usr/local/bin/twinny")).toBe(false);
   });
 
   it("installs npx runner without writing through the active spinner", async () => {
     const home = await tempHome();
-    const entrypoint = path.join(os.tmpdir(), "_npx", "abc", "node_modules", ".bin", "twinny");
+    const entrypoint = path.join(os.tmpdir(), "_npx", "abc", "node_modules", ".bin", "codex-twinny-bridge");
     const runNpmInstallMock = vi.fn(async () => undefined);
     const packageJson = JSON.parse(await fs.readFile(new URL("../../package.json", import.meta.url), "utf8")) as {
       name: string;
@@ -257,7 +257,7 @@ describe("install wizard helpers", () => {
       runNpmInstall: runNpmInstallMock as unknown as NpmInstallRunner
     });
 
-    expect(result).toBe(path.join(home, "runner", "node_modules", ".bin", "twinny"));
+    expect(result).toBe(path.join(home, "runner", "node_modules", ".bin", "codex-twinny-bridge"));
     expect(runNpmInstallMock).toHaveBeenCalledWith(
       "npm",
       ["install", "--prefix", path.join(home, "runner"), "--omit=dev", "--no-audit", "--no-fund", `${packageJson.name}@${packageJson.version}`],
@@ -276,7 +276,7 @@ describe("install wizard helpers", () => {
       runNpmInstall: runNpmInstallMock as unknown as NpmInstallRunner
     });
 
-    expect(result).toBe(path.join(home, "runner", "node_modules", ".bin", "twinny.cmd"));
+    expect(result).toBe(path.join(home, "runner", "node_modules", ".bin", "codex-twinny-bridge.cmd"));
   });
 
   it("detects missing lark-cli without installing it", async () => {
@@ -343,7 +343,7 @@ describe("install wizard helpers", () => {
         return { stdout: "/usr/local/bin/codex\n", stderr: "", exitCode: 0 };
       }
       if (command === "/usr/local/bin/codex" && args[0] === "--version") {
-        return { stdout: "codex-cli 0.133.0", stderr: "", exitCode: 0 };
+        return { stdout: "codex-cli 0.153.4", stderr: "", exitCode: 0 };
       }
       if (command === "/usr/local/bin/codex" && args.join(" ") === "login status") {
         return { stdout: "Logged in using ChatGPT", stderr: "", exitCode: 0 };
@@ -467,7 +467,7 @@ describe("install wizard helpers", () => {
         launch_environment_choice: "default",
         lark_cli_profile_add_result: "succeeded"
       }),
-      expect.objectContaining({ codexVersion: "0.133.0" })
+      expect.objectContaining({ codexVersion: "0.153.4" })
     );
   });
 
@@ -758,7 +758,7 @@ async function runAgentInstallForSecretStorage(input: {
       return { stdout: "/usr/local/bin/codex\n", stderr: "", exitCode: 0 };
     }
     if (command === "/usr/local/bin/codex" && args[0] === "--version") {
-      return { stdout: "codex-cli 0.133.0", stderr: "", exitCode: 0 };
+      return { stdout: "codex-cli 0.153.4", stderr: "", exitCode: 0 };
     }
     if (command === "/usr/local/bin/codex" && args.join(" ") === "login status") {
       return { stdout: "Logged in using ChatGPT", stderr: "", exitCode: 0 };

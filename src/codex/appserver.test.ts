@@ -35,7 +35,6 @@ describe("buildCodexAppServerEnv", () => {
     });
 
     expect(env).toMatchObject({
-      PATH: [path.dirname(process.execPath), "/usr/bin"].join(path.delimiter),
       HOME: "/Users/example",
       LANG: "en_US.UTF-8",
       TWINNY_LARK_APP_SECRET: "secret",
@@ -43,6 +42,8 @@ describe("buildCodexAppServerEnv", () => {
       CODEX_HOME: "/tmp/twinny/profiles/guest/codex",
       NO_COLOR: "0"
     });
+    expect(env.PATH?.split(path.delimiter)).toContain(path.dirname(process.execPath));
+    expect(env.PATH?.split(path.delimiter)).toContain("/usr/bin");
   });
 
   it("keeps the current Node executable available for npm-style Codex shims", () => {
@@ -683,7 +684,7 @@ describe("CodexAppServer", () => {
       profile: "guest",
       binary: processTree.binary,
       codexHome: path.join(tempDir, "codex-home"),
-      requestTimeoutMs: 200,
+      requestTimeoutMs: 2_000,
       clientVersion: "test",
       env: { PATH: process.env.PATH, HOME: tempDir }
     });

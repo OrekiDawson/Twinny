@@ -75,12 +75,12 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
   const launchAgentUsesRunner = managedServiceUsesRunner;
   const shouldRestart = options.restart ?? true;
   if (!shouldRestart) {
-    output.write("Skipped restart. Run `twinny restart` when you are ready to use the updated runner.\n");
+    output.write("Skipped restart. Run `codex-twinny-bridge restart` when you are ready to use the updated runner.\n");
     return { home, runnerDir, runnerBinary, packageSpec, managedServiceUsesRunner, launchAgentUsesRunner, restarted: false };
   }
   if (!managedServiceUsesRunner) {
     output.write(`Skipped restart because the current ${managedServiceLabel(serviceKind)} does not use the Twinny runner.\n`);
-    output.write("Re-run `twinny install` with npx if you want managed service updates to use this runner.\n");
+    output.write("Re-run `codex-twinny-bridge install` with npx if you want managed service updates to use this runner.\n");
     return { home, runnerDir, runnerBinary, packageSpec, managedServiceUsesRunner, launchAgentUsesRunner, restarted: false };
   }
 

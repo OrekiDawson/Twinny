@@ -25,8 +25,8 @@ afterEach(async () => {
 });
 
 describe("Twinny config loading and bootstrap", () => {
-  it("defaults TWINNY_HOME to ~/.twinny", () => {
-    expect(resolveTwinnyHome({ env: {}, homeDir: "/Users/tester" })).toBe("/Users/tester/.twinny");
+  it("defaults TWINNY_HOME to ~/.codex-twinny-bridge", () => {
+    expect(resolveTwinnyHome({ env: {}, homeDir: "/Users/tester" })).toBe("/Users/tester/.codex-twinny-bridge");
   });
 
   it("writes and reloads config.toml, auth.json, and runtime/home-random", async () => {

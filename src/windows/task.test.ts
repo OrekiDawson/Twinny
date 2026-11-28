@@ -17,25 +17,25 @@ afterEach(async () => {
 
 describe("Windows scheduled task support", () => {
   it("creates a stable per-home scheduled task name", () => {
-    expect(windowsTaskNameForHomeRandom("A".repeat(32))).toMatch(/^\\Twinny\\twinny-[a-f0-9]{16}$/);
+    expect(windowsTaskNameForHomeRandom("A".repeat(32))).toMatch(/^\\CodexTwinnyBridge\\codex-twinny-bridge-[a-f0-9]{16}$/);
     expect(windowsTaskNameForHomeRandom("A".repeat(32))).toBe(windowsTaskNameForHomeRandom("a".repeat(32)));
   });
 
   it("writes a launcher that runs Twinny and redirects logs", () => {
     const launcher = createWindowsTaskLauncher({
       twinnyHome: "C:\\Users\\tester\\.twinny",
-      entrypoint: "C:\\Users\\tester\\.twinny\\runner\\node_modules\\.bin\\twinny.cmd",
+      entrypoint: "C:\\Users\\tester\\.twinny\\runner\\node_modules\\.bin\\codex-twinny-bridge.cmd",
       environment: {
         PATH: "C:\\Tools",
         TWINNY_HOME: "ignored",
         INVALID_KEY_NAME: "ignored"
       },
-      logPath: "C:\\Users\\tester\\AppData\\Local\\Twinny\\logs\\twinny-task.log"
+      logPath: "C:\\Users\\tester\\AppData\\Local\\Codex Twinny Bridge\\logs\\codex-twinny-bridge-task.log"
     });
 
     expect(launcher).toContain("set \"TWINNY_HOME=C:\\Users\\tester\\.twinny\"");
-    expect(launcher).toContain("call \"C:\\Users\\tester\\.twinny\\runner\\node_modules\\.bin\\twinny.cmd\" run");
-    expect(launcher).toContain(">> \"C:\\Users\\tester\\AppData\\Local\\Twinny\\logs\\twinny-task.log\" 2>&1");
+    expect(launcher).toContain("call \"C:\\Users\\tester\\.twinny\\runner\\node_modules\\.bin\\codex-twinny-bridge.cmd\" run");
+    expect(launcher).toContain(">> \"C:\\Users\\tester\\AppData\\Local\\Codex Twinny Bridge\\logs\\codex-twinny-bridge-task.log\" 2>&1");
   });
 
   it("detects whether a task launcher uses the runner binary", async () => {

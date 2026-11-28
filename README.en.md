@@ -1,15 +1,33 @@
-# Twinny
+<div align="center">
 
-![Twinny banner](./configs/banner.png)
+<img src="./configs/banner.png" alt="Codex Twinny Bridge" width="760">
 
-[![npm version](https://img.shields.io/npm/v/twinny.svg)](https://www.npmjs.com/package/twinny)
+# Codex Twinny Bridge
 
-[简体中文](./README.md)
+**Bring Codex CLI into Feishu / Lark and continue your Codex sessions from chat.**
+
+[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/codex-twinny-bridge)](https://github.com/OrekiDawson/codex-twinny-bridge/releases)
+[![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
+
+Choose the Codex executable, credentials and session directory, and use third-party API providers or model aggregators.
+
+[Quick install](#installation) · [Features](#features) · [Agent install guide](./agent_installation_guide.md) · [简体中文](./README.md)
+
+</div>
+
+> Based on [Twinny](https://github.com/hachiwii/twinny), modified and redistributed under the MIT License.
+
+## Features
+
+- **Use Codex in Feishu / Lark**: direct messages, group chats, topics, and multiple Codex profiles.
+- **Choose your Codex environment**: select the CLI path and `CODEX_HOME` during setup to isolate credentials, sessions, and model configuration.
+- **Use third-party APIs**: reuse an OpenAI-compatible provider without signing in to an official Codex account.
+- **Run in the background**: managed services for macOS, Linux, WSL2, and Windows.
 
 ## Requirements
 
 - macOS, Linux, WSL2, or Windows. The installer manages a macOS LaunchAgent, or a `--system-daemon` LaunchDaemon, on macOS, a systemd user service on Linux/WSL2 with systemd enabled, and a user-level scheduled task on Windows.
-- Node.js 22.18.0 or newer. Twinny uses Node.js' built-in `node:sqlite` module and does not require an extra SQLite native addon.
+- Node.js 22.18.0 or newer. Codex Twinny Bridge uses Node.js' built-in `node:sqlite` module and does not require an extra SQLite native addon.
 - Codex CLI 0.153.4 or newer in `PATH` (requires `hooks/list` and per-thread hook trust overrides), or set `CODEX_BINARY`; the installer can install Codex automatically if it is missing.
 - A Feishu/Lark bot app with the permissions and event subscriptions listed below.
 
@@ -20,37 +38,40 @@
 Copy this prompt into Codex and let it run the agent installer:
 
 ```text
-Read https://raw.githubusercontent.com/hachiwii/twinny/master/agent_installation_guide.md and follow instructions in it.
+Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agent_installation_guide.md and follow instructions in it.
 ```
 
 ### Install Manually
 
-Run the interactive installer with `npx`:
+Install the public Release tarball, then run the interactive installer:
 
 ```sh
-npx twinny@latest install
+npm install -g https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v0.1.0/codex-twinny-bridge-0.1.0.tgz
+codex-twinny-bridge install
 ```
+
+The installer asks for the Codex CLI executable, the credentials/session directory (`CODEX_HOME`), and the authentication mode. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in that directory’s `config.toml` first. The installer validates and uses that directory’s Codex credentials and sessions.
 
 On macOS, Twinny installs as a LaunchAgent in the current GUI session by default. In SSH, CI, or another environment without a GUI LaunchAgent, the installer exits and asks you to use system daemon mode:
 
 ```sh
-npx twinny@latest install --system-daemon
+codex-twinny-bridge install --system-daemon
 ```
 
 `--system-daemon` writes the plist to `/Library/LaunchDaemons` through `sudo` and sets `UserName` to the current user. Later `start`, `stop`, `restart`, and `status` commands keep using LaunchDaemon based on the service settings in `config.toml`.
 
-Native Windows installs create a user-level Task Scheduler task that starts when the user logs in. If WSL2 does not have systemd enabled, the installer does not create a managed service; run Twinny in the foreground with `TWINNY_HOME=/path/to/home twinny run`, or enable WSL systemd and reinstall.
+Native Windows installs create a user-level Task Scheduler task that starts when the user logs in. If WSL2 does not have systemd enabled, the installer does not create a managed service; run Twinny in the foreground with `TWINNY_HOME=/path/to/home codex-twinny-bridge run`, or enable WSL systemd and reinstall.
 
 Useful service commands:
 
 ```sh
-npx twinny@latest doctor
-npx twinny@latest status
-npx twinny@latest update
-npx twinny@latest start
-npx twinny@latest stop
-npx twinny@latest restart
-npx twinny@latest uninstall
+codex-twinny-bridge doctor
+codex-twinny-bridge status
+codex-twinny-bridge update
+codex-twinny-bridge start
+codex-twinny-bridge stop
+codex-twinny-bridge restart
+codex-twinny-bridge uninstall
 ```
 
 Use `TWINNY_HOME=/path/to/home` with any command when you are not using the default home.
@@ -318,18 +339,18 @@ Version ordering compares `major.minor.patch` first. For the same base version, 
 
 Auto-upgrade first checks the npm dist-tag, then downloads the target package into a temporary `runtime/upgrade` runner directory. A detached Node helper performs the replacement: stop the current daemon, back up the whole sqlite directory, back up and replace the runner, start the new runner, and wait up to 2 minutes for the new version to write runtime status. If startup times out or fails, the helper restores the sqlite directory and old runner, then starts the old version again. The sqlite backup includes `-wal` and `-shm` files; even after the daemon stops, WAL may contain committed transactions that have not been checkpointed, so copying the whole sqlite directory is the safest backup.
 
-macOS LaunchAgent, macOS LaunchDaemon, systemd user service, and Windows Task Scheduler are supported through the detached helper. For LaunchDaemon installs, the helper uses a sentinel file plus the current runtime pid and launchd KeepAlive instead of depending on interactive `sudo`. Foreground `twinny run` has no managed supervisor and is not supported for automatic replacement restarts.
+macOS LaunchAgent, macOS LaunchDaemon, systemd user service, and Windows Task Scheduler are supported through the detached helper. For LaunchDaemon installs, the helper uses a sentinel file plus the current runtime pid and launchd KeepAlive instead of depending on interactive `sudo`. Foreground `codex-twinny-bridge run` has no managed supervisor and is not supported for automatic replacement restarts.
 
 ## Multiple Instances With `TWINNY_HOME`
 
 Run multiple isolated Twinny instances by giving each instance its own home:
 
 ```sh
-TWINNY_HOME="$HOME/.twinny-work" npx twinny@latest install
-TWINNY_HOME="$HOME/.twinny-personal" npx twinny@latest install
+TWINNY_HOME="$HOME/.codex-twinny-bridge-work" codex-twinny-bridge install
+TWINNY_HOME="$HOME/.codex-twinny-bridge-personal" codex-twinny-bridge install
 
-TWINNY_HOME="$HOME/.twinny-work" npx twinny@latest status
-TWINNY_HOME="$HOME/.twinny-personal" npx twinny@latest logs
+TWINNY_HOME="$HOME/.codex-twinny-bridge-work" codex-twinny-bridge status
+TWINNY_HOME="$HOME/.codex-twinny-bridge-personal" codex-twinny-bridge logs
 ```
 
 Each home gets separate config and needs a separate Feishu bot app.
@@ -360,7 +381,7 @@ enabled = false
 Or disable it for a process with an environment variable:
 
 ```sh
-TWINNY_TELEMETRY_ENABLED=false npx twinny@latest start
+TWINNY_TELEMETRY_ENABLED=false codex-twinny-bridge start
 ```
 
 ## License

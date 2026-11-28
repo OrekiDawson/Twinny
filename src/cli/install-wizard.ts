@@ -49,8 +49,8 @@ import { TWINNY_VERSION } from "../version.js";
 import { openInstallGuidePageBestEffort, writeInstallGuidePage } from "./install-guide.js";
 import type { LarkBrand, ServiceConfig, TelemetryConfig, TwinnyConfig } from "../types.js";
 
-const minimumCodexVersion = "0.130.0";
-export const installWizardIntro = "🐰 Twinny install";
+const minimumCodexVersion = "0.153.4";
+export const installWizardIntro = "🐰 Codex Twinny Bridge install";
 export const installWizardLarkBrand: LarkBrand = "feishu";
 const larkCliInstallRecommendation = "建议安装 lark-cli (https://github.com/larksuite/cli) 以获得更好体验";
 
@@ -89,7 +89,8 @@ export type InstallAgentAutoPreference = "auto" | "never";
 type CodexDetectResult = "not_started" | "found" | "missing" | "version_failed" | "error";
 type CodexInstallChoice = "not_prompted" | "accepted" | "declined";
 type CodexInstallResult = "not_attempted" | "succeeded" | "failed";
-type CodexLoginResult = "not_checked" | "logged_in" | "not_logged_in" | "error";
+type CodexLoginResult = "not_checked" | "logged_in" | "custom_provider" | "not_logged_in" | "error";
+type CodexCredentialMode = "codex_login" | "third_party_api";
 type LarkCliDetectResult = "not_started" | "found" | "missing" | "error";
 type LarkCliInstallChoice = "not_prompted" | "accepted" | "declined";
 type LarkCliInstallResult = "not_attempted" | "succeeded" | "failed";
@@ -323,16 +324,19 @@ export async function runInstallWizard(options: RunInstallWizardOptions = {}): P
 
     p.intro(installWizardIntro);
     await assertInstallHomeIsEmpty(home);
+    const codexSetup = await promptCodexInstallOptions(env);
+    if (!codexSetup.env.CODEX_BINARY) delete env.CODEX_BINARY;
+    Object.assign(env, codexSetup.env);
     codex = await promptCodexSetup(env, installTelemetry, { platform });
     p.log.success(`Codex ${codex.version} (${codex.binary})`);
-    await ensureCodexLogin(codex.binary, installTelemetry, { platform });
+    await ensureCodexLogin(codex.binary, installTelemetry, { platform, env, credentialMode: codexSetup.credentialMode });
 
     botSetup = await promptBotCredentials();
     const bot = botSetup.credentials;
     ownerSetup = await promptOwnerIdentity(bot);
     const owner = ownerSetup.identity;
     serviceEnvironment = await promptServiceEnvironment(home, env, installTelemetry, installManagedServiceDisplayName(platform, service, serviceKind));
-    codexDefaults = await readCodexDefaults();
+    codexDefaults = await readCodexDefaults(os.homedir(), env);
 
     config = createTwinnyConfig({
       home,
@@ -348,6 +352,7 @@ export async function runInstallWizard(options: RunInstallWizardOptions = {}): P
       telemetry: installTelemetryConfigFromEnv(env),
       profiles: {
         host: {
+          codexHome: resolveCodexHome(env),
           defaultModel: codexDefaults.model,
           defaultEffort: codexDefaults.effort
         },
@@ -539,6 +544,7 @@ export async function runInstallAgent(options: RunInstallAgentOptions = {}): Pro
     await ensureCodexLogin(codex.binary, installTelemetry, {
       runCommand: options.runCommand,
       platform,
+      env,
       interactive: false
     });
     progress("codex_login", "completed");
@@ -566,7 +572,7 @@ export async function runInstallAgent(options: RunInstallAgentOptions = {}): Pro
     });
 
     progress("codex_defaults", "started");
-    codexDefaults = await (options.readCodexDefaults ?? readCodexDefaults)();
+    codexDefaults = await (options.readCodexDefaults ?? (() => readCodexDefaults(os.homedir(), env)))();
     progress("codex_defaults", "completed", {
       default_model: codexDefaults.model,
       default_effort: codexDefaults.effort
@@ -586,6 +592,7 @@ export async function runInstallAgent(options: RunInstallAgentOptions = {}): Pro
       telemetry: installTelemetryConfigFromEnv(env),
       profiles: {
         host: {
+          codexHome: resolveCodexHome(env),
           defaultModel: codexDefaults.model,
           defaultEffort: codexDefaults.effort
         },
@@ -1010,6 +1017,7 @@ export async function assertInstallHomeIsEmpty(home: string): Promise<void> {
 interface CodexCommandOptions {
   runCommand?: CommandRunner;
   platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
 }
 
 export async function detectCodexBinary(
@@ -1071,6 +1079,36 @@ async function promptCodexSetup(
   const codex = await detectCodexBinary(env, options);
   telemetry.codexDetectResult = "found";
   return codex;
+}
+
+async function promptCodexInstallOptions(env: NodeJS.ProcessEnv): Promise<{ env: NodeJS.ProcessEnv; credentialMode: CodexCredentialMode }> {
+  const detectedBinary = env.CODEX_BINARY?.trim() || await resolveExecutable("codex", { env }).catch(() => undefined);
+  const binary = await cancelable(p.text({
+    message: "Codex CLI 可执行文件路径（留空则从 PATH 查找）",
+    placeholder: detectedBinary ?? "codex",
+    defaultValue: detectedBinary ?? "",
+    validate: (value) => value?.trim() && !path.isAbsolute(expandHomePath(value.trim()))
+      ? "请输入可执行文件的绝对路径，或留空从 PATH 查找"
+      : undefined
+  }));
+  const codexHome = await cancelable(p.text({
+    message: "Codex 凭据与会话目录（CODEX_HOME）",
+    placeholder: "~/.codex",
+    defaultValue: env.CODEX_HOME?.trim() || "~/.codex",
+    validate: (value) => value?.trim() ? undefined : "目录不能为空"
+  }));
+  const credentialMode = await cancelable(p.select<CodexCredentialMode>({
+    message: "选择 Codex 凭据方式",
+    options: [
+      { value: "codex_login", label: "Codex 官方登录", hint: "检查 codex login 状态" },
+      { value: "third_party_api", label: "第三方 API / 聚合模型", hint: "使用该目录 config.toml 中的 provider 配置" }
+    ]
+  }));
+  const nextEnv = { ...env };
+  if (binary.trim()) nextEnv.CODEX_BINARY = path.resolve(expandHomePath(binary.trim()));
+  else delete nextEnv.CODEX_BINARY;
+  nextEnv.CODEX_HOME = path.resolve(expandHomePath(codexHome.trim()));
+  return { env: nextEnv, credentialMode };
 }
 
 async function detectOrInstallCodexForAgent(
@@ -1141,22 +1179,54 @@ export async function checkCodexLoginStatus(
   options: CodexCommandOptions = {}
 ): Promise<{ loggedIn: boolean }> {
   const invocation = commandForPlatform(binary, ["login", "status"], options.platform);
-  const result = await (options.runCommand ?? execa)(invocation.command, invocation.args, { reject: false });
+  const result = await (options.runCommand ?? execa)(invocation.command, invocation.args, { reject: false, env: options.env });
   return { loggedIn: result.exitCode === 0 };
+}
+
+export async function hasUnauthenticatedCustomProviderConfig(codexHome: string): Promise<boolean> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(path.join(codexHome, "config.toml"), "utf8");
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) return false;
+    throw error;
+  }
+  const config = parse(raw);
+  const providerName = stringField(config, "model_provider");
+  if (!providerName) return false;
+  const providers = config.model_providers;
+  if (!providers || typeof providers !== "object" || Array.isArray(providers)) return false;
+  const provider = (providers as Record<string, unknown>)[providerName];
+  if (!provider || typeof provider !== "object" || Array.isArray(provider)) return false;
+  const providerConfig = provider as Record<string, unknown>;
+  return providerConfig.requires_openai_auth === false && typeof providerConfig.base_url === "string" && providerConfig.base_url.trim().length > 0;
 }
 
 async function ensureCodexLogin(
   binary: string,
   telemetry: InstallTelemetryState,
-  options: CodexCommandOptions & { interactive?: boolean } = {}
+  options: CodexCommandOptions & { interactive?: boolean; credentialMode?: CodexCredentialMode } = {}
 ): Promise<void> {
   try {
-    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform });
+    if (options.credentialMode === "third_party_api") {
+      if (!(await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env)))) {
+        throw new InstallExitError("codex_login_required", `在 ${resolveCodexHome(options.env)}/config.toml 中未找到第三方 provider 配置（需设置 model_provider、base_url 和 requires_openai_auth = false）。`);
+      }
+      telemetry.codexLoginResult = "custom_provider";
+      if (options.interactive !== false) p.log.success("将使用所选 Codex 目录中的第三方 API provider 配置");
+      return;
+    }
+    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform, env: options.env });
     if (status.loggedIn) {
       telemetry.codexLoginResult = "logged_in";
       if (options.interactive !== false) {
         p.log.success("Codex 已登录");
       }
+      return;
+    }
+    if (!options.credentialMode && await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env))) {
+      telemetry.codexLoginResult = "custom_provider";
+      if (options.interactive !== false) p.log.success("检测到无需 OpenAI 登录的第三方 Codex provider 配置");
       return;
     }
     telemetry.codexLoginResult = "not_logged_in";
@@ -1241,9 +1311,14 @@ export function buildServiceEnvironmentForChoice(
   return { environment: result, stats: buildServiceEnvironmentStats(env, result) };
 }
 
-export async function readCodexDefaults(homeDir = os.homedir()): Promise<CodexDefaults> {
+export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string {
+  const configuredHome = env.CODEX_HOME?.trim();
+  return path.resolve(configuredHome ? expandHomePath(configuredHome, homeDir) : path.join(homeDir, ".codex"));
+}
+
+export async function readCodexDefaults(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<CodexDefaults> {
   const fallback = { model: "gpt-5.5", effort: "medium" };
-  const configPath = path.join(homeDir, ".codex", "config.toml");
+  const configPath = path.join(resolveCodexHome(env, homeDir), "config.toml");
   let raw: string;
   try {
     raw = await fs.readFile(configPath, "utf8");

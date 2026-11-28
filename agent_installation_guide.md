@@ -1,37 +1,38 @@
 # Twinny Agent Installation Guide
 
-Twinny ([https://github.com/hachiwii/twinny](https://github.com/hachiwii/twinny)) is a bridge between Feishu and Codex.
+Twinny ([https://github.com/OrekiDawson/codex-twinny-bridge](https://github.com/OrekiDawson/codex-twinny-bridge)) is a bridge between Feishu and Codex.
 
-This guide is for a coding agent that is installing Twinny for a user through the non-interactive installer.
+This guide is for a coding agent installing Codex Twinny Bridge through the non-interactive installer.
 
 ## Goal
 
-Install Twinny with:
+Install Codex Twinny Bridge with:
 
 ```sh
-npx twinny@latest install agent
+npm install -g https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v0.1.0/codex-twinny-bridge-0.1.0.tgz
+codex-twinny-bridge install agent
 ```
 
-Use the same npm tag for follow-up commands.
+Use the installed `codex-twinny-bridge` command for follow-up actions.
 
 ## Before Running
 
 Run the installer in a background non-TTY shell process so stdout can be parsed as NDJSON.
 
-Node.js 22.18.0 or newer with npm is required because the entrypoint is `npx` and Twinny uses Node.js' built-in `node:sqlite` module.
+Node.js 22.18.0 or newer with npm is required. Codex Twinny Bridge uses Node.js' built-in `node:sqlite` module.
 
 ## Recommended Command
 
-Use the default home unless the user requests another isolated instance:
+Use the default homes unless the user requests another isolated instance:
 
 ```sh
-npx twinny@latest install agent
+codex-twinny-bridge install agent
 ```
 
 For a custom home:
 
 ```sh
-TWINNY_HOME="$HOME/.twinny-work" npx twinny@latest install agent
+TWINNY_HOME="$HOME/.codex-twinny-bridge-work" CODEX_HOME="$HOME/.codex-3rdparty" codex-twinny-bridge install agent
 ```
 
 Default agent-mode choices are:
@@ -39,7 +40,7 @@ Default agent-mode choices are:
 - `--env-mode default`: import all recommended launch environment variables.
 - `--install-codex auto`: install Codex CLI with npm if it is missing.
 - `--install-lark-cli auto`: install lark-cli after Twinny resources are uploaded if it is missing.
-- `--start true`: start the managed service after installation. In WSL2 without systemd, the installer cannot start a managed service and reports the foreground `twinny run` command instead.
+- `--start true`: start the managed service after installation. In WSL2 without systemd, the installer cannot start a managed service and reports the foreground `codex-twinny-bridge run` command instead.
 - `--system-daemon`: on macOS, install as a sudo-managed LaunchDaemon with `UserName` set to the current user. Use this when the installer reports that the current environment has no GUI LaunchAgent.
 
 On native Windows, the installer creates a user-level Task Scheduler task. On Linux and WSL2 with systemd enabled, it creates a systemd user service.
@@ -47,7 +48,7 @@ On native Windows, the installer creates a user-level Task Scheduler task. On Li
 Only override these when the user explicitly asks. For manual environment import, pass one `--env-key` per variable:
 
 ```sh
-npx twinny@latest install agent --env-mode manual --env-key HTTP_PROXY --env-key HTTPS_PROXY
+codex-twinny-bridge install agent --env-mode manual --env-key HTTP_PROXY --env-key HTTPS_PROXY
 ```
 
 ## Handling Installer Events
@@ -87,8 +88,8 @@ If the user cannot open the local page, read the file behind `guide_file_url` an
 Then verify:
 
 ```sh
-npx twinny@latest status
-npx twinny@latest doctor
+codex-twinny-bridge status
+codex-twinny-bridge doctor
 ```
 
 If a custom home was used, pass the same `TWINNY_HOME` to every follow-up command.
@@ -98,11 +99,11 @@ If a custom home was used, pass the same `TWINNY_HOME` to every follow-up comman
 Update the installed Twinny runner with the same npm tag you want to install:
 
 ```sh
-npx twinny@latest update
+codex-twinny-bridge update
 ```
 
 The update command restarts Twinny automatically when the current managed service uses the installed runner. To update without restart:
 
 ```sh
-npx twinny@latest update --no-restart
+codex-twinny-bridge update --no-restart
 ```

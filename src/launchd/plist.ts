@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
-export const legacyLaunchAgentLabel = "com.twinny.daemon";
-export const launchAgentLabelPrefix = "com.twinny.daemon";
+export const legacyLaunchAgentLabel = "com.codextwinnybridge.daemon";
+export const launchAgentLabelPrefix = "com.codextwinnybridge.daemon";
 
 export interface CreateLaunchAgentPlistOptions {
   label?: string;
@@ -16,9 +16,9 @@ export interface CreateLaunchAgentPlistOptions {
 export function createLaunchAgentPlist(options: CreateLaunchAgentPlistOptions = {}): string {
   const label = options.label ?? legacyLaunchAgentLabel;
   const entrypoint = options.entrypoint ? path.resolve(options.entrypoint) : process.argv[1] ? path.resolve(process.argv[1]) : process.execPath;
-  const logsDir = path.join(os.homedir(), "Library", "Logs", "twinny");
+  const logsDir = path.join(os.homedir(), "Library", "Logs", "codex-twinny-bridge");
   const stdout = path.join(logsDir, `${label}.log`);
-  const twinnyHome = options.twinnyHome ?? process.env.TWINNY_HOME ?? path.join(os.homedir(), ".twinny");
+  const twinnyHome = options.twinnyHome ?? process.env.TWINNY_HOME ?? path.join(os.homedir(), ".codex-twinny-bridge");
   const args = entrypoint === process.execPath ? [process.execPath, "run"] : [process.execPath, entrypoint, "run"];
   const userNameEntry = options.userName ? `  <key>UserName</key>\n  <string>${escapeXml(options.userName)}</string>\n` : "";
   const environment = normalizeEnvironment({

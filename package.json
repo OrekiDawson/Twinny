@@ -1,7 +1,7 @@
 {
-  "name": "twinny",
-  "version": "1.1.0",
-  "description": "Local Feishu/Lark-to-Codex bridge with per-profile Codex agent threads.",
+  "name": "codex-twinny-bridge",
+  "version": "0.1.0",
+  "description": "A Feishu/Lark bridge for Codex CLI with configurable Codex homes and third-party API providers.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -13,16 +13,16 @@
     }
   },
   "bin": {
-    "twinny": "dist/main.js"
+    "codex-twinny-bridge": "dist/main.js"
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/hachiwii/twinny.git"
+    "url": "git+https://github.com/OrekiDawson/codex-twinny-bridge.git"
   },
   "bugs": {
-    "url": "https://github.com/hachiwii/twinny/issues"
+    "url": "https://github.com/OrekiDawson/codex-twinny-bridge/issues"
   },
-  "homepage": "https://github.com/hachiwii/twinny#readme",
+  "homepage": "https://github.com/OrekiDawson/codex-twinny-bridge#readme",
   "keywords": [
     "codex",
     "feishu",

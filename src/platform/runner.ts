@@ -6,5 +6,5 @@ export function twinnyRunnerDir(home: string): string {
 }
 
 export function twinnyRunnerBinaryPath(home: string, platform: NodeJS.Platform = process.platform): string {
-  return path.join(twinnyRunnerDir(home), "node_modules", ".bin", npmBinNameForPlatform("twinny", platform));
+  return path.join(twinnyRunnerDir(home), "node_modules", ".bin", npmBinNameForPlatform("codex-twinny-bridge", platform));
 }

@@ -1,3 +1,12 @@
+# 0.1.0
+
+Initial Codex Twinny Bridge release, based on [Twinny](https://github.com/hachiwii/twinny) under the MIT License.
+
+- Renamed the package, executable, default data directory, and managed services so the fork can be installed separately.
+- Added install-time prompts for Codex CLI path, `CODEX_HOME`, and official-login versus third-party API provider configuration.
+- Reuses Codex model and reasoning defaults from the selected Codex home and supports third-party providers that do not require OpenAI login.
+- Requires Codex CLI 0.153.4 or newer.
+
 # 1.6.0
 
 Beta 发布：2026/09/10

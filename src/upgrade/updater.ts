@@ -21,7 +21,7 @@ import { compareTwinnyVersions, isExpectedTwinnyVersion, upgradeTagForChannel } 
 
 type CommandRunner = typeof execa;
 
-const DEFAULT_PACKAGE_NAME = "twinny";
+const DEFAULT_PACKAGE_NAME = "codex-twinny-bridge";
 const DEFAULT_STARTUP_TIMEOUT_MS = 2 * 60 * 1000;
 const DEFAULT_HELPER_DELAY_MS = 1_500;
 

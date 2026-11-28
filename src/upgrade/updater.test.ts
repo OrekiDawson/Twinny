@@ -40,7 +40,7 @@ describe("Twinny updater", () => {
     });
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
-      ["view", "twinny", "dist-tags", "time", "versions", "--json", "--registry", "https://registry.example.test"],
+      ["view", "codex-twinny-bridge", "dist-tags", "time", "versions", "--json", "--registry", "https://registry.example.test"],
       expect.objectContaining({ stdio: "pipe" })
     );
   });
@@ -104,7 +104,7 @@ describe("Twinny updater", () => {
         "--omit=dev",
         "--no-audit",
         "--no-fund",
-        "twinny@1.2.0",
+        "codex-twinny-bridge@1.2.0",
         "--registry",
         "https://registry.example.test"
       ],

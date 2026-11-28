@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
-export const systemdUnitNamePrefix = "twinny";
+export const systemdUnitNamePrefix = "codex-twinny-bridge";
 
 export interface CreateSystemdUserServiceUnitOptions {
   unitName?: string;
@@ -14,7 +14,7 @@ export interface CreateSystemdUserServiceUnitOptions {
 export function createSystemdUserServiceUnit(options: CreateSystemdUserServiceUnitOptions = {}): string {
   const unitName = options.unitName ?? `${systemdUnitNamePrefix}.service`;
   const entrypoint = options.entrypoint ? path.resolve(options.entrypoint) : process.argv[1] ? path.resolve(process.argv[1]) : process.execPath;
-  const twinnyHome = options.twinnyHome ?? process.env.TWINNY_HOME ?? path.join(os.homedir(), ".twinny");
+  const twinnyHome = options.twinnyHome ?? process.env.TWINNY_HOME ?? path.join(os.homedir(), ".codex-twinny-bridge");
   const args = entrypoint === process.execPath ? [process.execPath, "run"] : [process.execPath, entrypoint, "run"];
   const environment = normalizeEnvironment({
     ...(options.environment ?? {}),
@@ -22,7 +22,7 @@ export function createSystemdUserServiceUnit(options: CreateSystemdUserServiceUn
   });
 
   return `[Unit]
-Description=Twinny daemon (${escapeSystemdText(unitName)})
+Description=Codex Twinny Bridge daemon (${escapeSystemdText(unitName)})
 After=network-online.target
 Wants=network-online.target
 

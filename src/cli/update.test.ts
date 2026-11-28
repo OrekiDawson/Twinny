@@ -53,7 +53,7 @@ describe("update command", () => {
     await expect(runUpdateCommand({
       home,
       platform: "darwin",
-      packageSpec: "twinny@latest",
+      packageSpec: "codex-twinny-bridge@latest",
       runCommand: runCommand as unknown as UpdateCommandRunner,
       restartLaunchAgent: restartLaunchAgent as unknown as RestartLaunchAgent,
       stdout: output.writer,
@@ -62,14 +62,14 @@ describe("update command", () => {
       home,
       runnerDir: twinnyRunnerDir(home),
       runnerBinary: twinnyRunnerBinaryPath(home),
-      packageSpec: "twinny@latest",
+      packageSpec: "codex-twinny-bridge@latest",
       launchAgentUsesRunner: true,
       restarted: true
     });
 
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
-      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", "twinny@latest"],
+      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", "codex-twinny-bridge@latest"],
       expect.objectContaining({ stdio: "pipe" })
     );
     expect(restartLaunchAgent).toHaveBeenCalledWith({ home });
@@ -87,13 +87,13 @@ describe("update command", () => {
       home,
       platform: "darwin",
       restart: false,
-      packageSpec: "twinny@next",
+      packageSpec: "codex-twinny-bridge@next",
       runCommand: runCommand as unknown as UpdateCommandRunner,
       restartLaunchAgent: restartLaunchAgent as unknown as RestartLaunchAgent,
       stdout: output.writer,
       launchAgentPlistPath: path.join(home, "missing.plist")
     })).resolves.toMatchObject({
-      packageSpec: "twinny@next",
+      packageSpec: "codex-twinny-bridge@next",
       launchAgentUsesRunner: false,
       restarted: false
     });
@@ -110,12 +110,12 @@ describe("update command", () => {
       home,
       platform: "darwin",
       restart: false,
-      packageSpec: "twinny@latest",
+      packageSpec: "codex-twinny-bridge@latest",
       runCommand: runCommand as unknown as UpdateCommandRunner,
       stdout: createOutput().writer,
       launchAgentPlistPath: path.join(home, "missing.plist")
     })).resolves.toMatchObject({
-      packageSpec: "twinny@latest"
+      packageSpec: "codex-twinny-bridge@latest"
     });
 
     expect(runCommand).toHaveBeenCalledWith(
@@ -127,7 +127,7 @@ describe("update command", () => {
         "--omit=dev",
         "--no-audit",
         "--no-fund",
-        "twinny@latest",
+        "codex-twinny-bridge@latest",
         "--registry",
         "https://registry.example.test"
       ],
@@ -145,7 +145,7 @@ describe("update command", () => {
     await expect(runUpdateCommand({
       home,
       platform: "darwin",
-      packageSpec: "twinny@latest",
+      packageSpec: "codex-twinny-bridge@latest",
       runCommand: runCommand as unknown as UpdateCommandRunner,
       restartLaunchAgent: restartLaunchAgent as unknown as RestartLaunchAgent,
       stdout: output.writer,
@@ -174,7 +174,7 @@ describe("update command", () => {
     await expect(runUpdateCommand({
       home,
       platform: "win32",
-      packageSpec: "twinny@latest",
+      packageSpec: "codex-twinny-bridge@latest",
       runCommand: runCommand as unknown as UpdateCommandRunner,
       restartManagedService: restartManagedService as unknown as RestartManagedService,
       stdout: createOutput().writer

@@ -31,7 +31,7 @@ interface WindowsTaskRuntime {
 
 export function windowsTaskNameForHomeRandom(homeRandom: string): string {
   const homeId = createHash("sha256").update(homeRandom.trim().toLowerCase()).digest("hex").slice(0, 16);
-  return `\\Twinny\\twinny-${homeId}`;
+  return `\\CodexTwinnyBridge\\codex-twinny-bridge-${homeId}`;
 }
 
 export function windowsTaskLauncherPath(home: string): string {
@@ -39,7 +39,7 @@ export function windowsTaskLauncherPath(home: string): string {
 }
 
 export function windowsTaskLogPath(home: string, env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(env.LOCALAPPDATA?.trim() || path.join(home, "runtime"), "Twinny", "logs", "twinny-task.log");
+  return path.join(env.LOCALAPPDATA?.trim() || path.join(home, "runtime"), "Codex Twinny Bridge", "logs", "codex-twinny-bridge-task.log");
 }
 
 export function createWindowsTaskLauncher(options: {

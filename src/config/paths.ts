@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimePaths } from "../types.js";
 
-export const DEFAULT_TWINNY_HOME = "~/.twinny";
+export const DEFAULT_TWINNY_HOME = "~/.codex-twinny-bridge";
 
 export interface ResolveHomeOptions {
   env?: NodeJS.ProcessEnv;
@@ -54,12 +54,12 @@ export function createRuntimePaths(home = resolveTwinnyHome()): RuntimePaths {
 
 function resolveLogsDir(): string {
   if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Logs", "twinny");
+    return path.join(os.homedir(), "Library", "Logs", "codex-twinny-bridge");
   }
   if (process.platform === "win32") {
     return path.join(process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), "AppData", "Local"), "Twinny", "logs");
   }
-  return path.join(process.env.XDG_STATE_HOME?.trim() || path.join(os.homedir(), ".local", "state"), "twinny", "logs");
+  return path.join(process.env.XDG_STATE_HOME?.trim() || path.join(os.homedir(), ".local", "state"), "codex-twinny-bridge", "logs");
 }
 
 export function resolveBundledLogoPath(): string {

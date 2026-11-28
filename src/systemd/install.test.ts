@@ -8,15 +8,15 @@ describe("systemd user service helpers", () => {
     const unit = createSystemdUserServiceUnit({
       unitName,
       twinnyHome: "/home/tester/.twinny",
-      entrypoint: "/home/tester/.twinny/runner/node_modules/.bin/twinny",
+      entrypoint: "/home/tester/.twinny/runner/node_modules/.bin/codex-twinny-bridge",
       environment: {
         PATH: "/usr/bin",
         TWINNY_LARK_APP_SECRET: undefined
       }
     });
 
-    expect(unit).toContain(`[Unit]\nDescription=Twinny daemon (${unitName})`);
-    expect(unit).toContain(`ExecStart="${process.execPath}" "${path.resolve("/home/tester/.twinny/runner/node_modules/.bin/twinny")}" "run"`);
+    expect(unit).toContain(`[Unit]\nDescription=Codex Twinny Bridge daemon (${unitName})`);
+    expect(unit).toContain(`ExecStart="${process.execPath}" "${path.resolve("/home/tester/.twinny/runner/node_modules/.bin/codex-twinny-bridge")}" "run"`);
     expect(unit).toContain('Environment="PATH=/usr/bin" "TWINNY_HOME=/home/tester/.twinny"');
     expect(unit).not.toContain("TWINNY_LARK_APP_SECRET");
     expect(unit).toContain("WantedBy=default.target");
@@ -29,7 +29,7 @@ describe("systemd user service helpers", () => {
     expect(systemdUnitNameForHomeRandom(firstRandom)).toBe(systemdUnitNameForHomeRandom(firstRandom));
     expect(systemdUnitNameForHomeRandom(firstRandom)).not.toBe(systemdUnitNameForHomeRandom(secondRandom));
     expect(systemdUnitNameForHomeRandom(firstRandom)).not.toContain(firstRandom);
-    expect(systemdUnitNameForHomeRandom(firstRandom)).toMatch(/^twinny-[a-f0-9]{16}\.service$/);
+    expect(systemdUnitNameForHomeRandom(firstRandom)).toMatch(/^codex-twinny-bridge-[a-f0-9]{16}\.service$/);
   });
 
   it("escapes systemd specifiers while preserving environment dollars", () => {

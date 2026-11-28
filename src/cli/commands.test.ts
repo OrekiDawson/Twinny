@@ -15,7 +15,7 @@ afterEach(() => {
 
 describe("CLI command parsing", () => {
   it("passes system-daemon to the agent installer when set on the parent install command", async () => {
-    await runCli(["node", "twinny", "install", "--system-daemon", "agent", "--start", "false"]);
+    await runCli(["node", "codex-twinny-bridge", "install", "--system-daemon", "agent", "--start", "false"]);
 
     expect(runInstallAgent).toHaveBeenCalledWith(expect.objectContaining({
       systemDaemon: true,
@@ -24,7 +24,7 @@ describe("CLI command parsing", () => {
   });
 
   it("passes system-daemon to the agent installer when set on the agent subcommand", async () => {
-    await runCli(["node", "twinny", "install", "agent", "--system-daemon", "--start", "false"]);
+    await runCli(["node", "codex-twinny-bridge", "install", "agent", "--system-daemon", "--start", "false"]);
 
     expect(runInstallAgent).toHaveBeenCalledWith(expect.objectContaining({
       systemDaemon: true,
@@ -33,7 +33,7 @@ describe("CLI command parsing", () => {
   });
 
   it("inherits disable-keychain from the parent install command for agent installs", async () => {
-    await runCli(["node", "twinny", "install", "--disable-keychain", "agent", "--start", "false"]);
+    await runCli(["node", "codex-twinny-bridge", "install", "--disable-keychain", "agent", "--start", "false"]);
 
     expect(runInstallAgent).toHaveBeenCalledWith(expect.objectContaining({
       disableKeychain: true

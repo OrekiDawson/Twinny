@@ -1,15 +1,33 @@
-# Twinny
+<div align="center">
 
-![Twinny banner](./configs/banner.png)
+<img src="./configs/banner.png" alt="Codex Twinny Bridge" width="760">
 
-[![npm version](https://img.shields.io/npm/v/twinny.svg)](https://www.npmjs.com/package/twinny)
+# Codex Twinny Bridge
 
-[English Version](./README.en.md)
+**把 Codex CLI 接入飞书 / Lark，在聊天中继续你的 Codex 会话。**
+
+[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/codex-twinny-bridge)](https://github.com/OrekiDawson/codex-twinny-bridge/releases)
+[![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
+
+支持自选 Codex 程序路径、凭据与会话目录，也支持第三方 API 和聚合模型。
+
+[快速安装](#安装) · [功能介绍](#功能) · [Agent 安装指南](./agent_installation_guide.md) · [English](./README.en.md)
+
+</div>
+
+> 本项目基于 [Twinny](https://github.com/hachiwii/twinny)，按 MIT License 修改并重新发布。
+
+## 功能
+
+- **在飞书 / Lark 使用 Codex**：私聊、群聊、话题和多个 Codex profile。
+- **自己选择 Codex 环境**：安装时指定 CLI 路径与 `CODEX_HOME`，隔离凭据、会话和模型配置。
+- **支持第三方 API**：使用已有的 OpenAI 兼容 provider 配置，无需 Codex 官方账号登录。
+- **后台常驻**：macOS、Linux、WSL2 和 Windows 均可安装为托管服务。
 
 ## 环境要求
 
 - macOS、Linux、WSL2 或 Windows。installer 在 macOS 上管理 LaunchAgent（或 `--system-daemon` LaunchDaemon），在 Linux/启用 systemd 的 WSL2 上管理 systemd user service，在 Windows 上管理用户级计划任务。
-- Node.js 22.18.0 或更新版本。Twinny 使用 Node.js 内置 `node:sqlite` 模块，不需要额外安装 SQLite native addon。
+- Node.js 22.18.0 或更新版本。Codex Twinny Bridge 使用 Node.js 内置 `node:sqlite` 模块，不需要额外安装 SQLite native addon。
 - `PATH` 中有 Codex CLI 0.153.4 或更新版本（需要 `hooks/list` 和线程级 hook 信任覆盖），或者设置 `CODEX_BINARY`；如果缺少 Codex，installer 可以自动安装。
 - 一个已配置下方权限和事件订阅的 Feishu/Lark 机器人应用。
 
@@ -20,37 +38,40 @@
 把下面这段内容复制给你的 Codex，让它按指南完成 agent 安装：
 
 ```text
-Read https://raw.githubusercontent.com/hachiwii/twinny/master/agent_installation_guide.md and follow instructions in it.
+Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agent_installation_guide.md and follow instructions in it.
 ```
 
 ### 手动安装
 
-通过 `npx` 运行交互式 installer：
+从公开 Release 安装包安装后运行交互式 installer：
 
 ```sh
-npx twinny@latest install
+npm install -g https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v0.1.0/codex-twinny-bridge-0.1.0.tgz
+codex-twinny-bridge install
 ```
+
+安装向导会询问 Codex CLI 可执行文件路径、Codex 凭据/会话目录（`CODEX_HOME`）以及凭据方式。选择“第三方 API / 聚合模型”时，请先在所选目录的 `config.toml` 配好 `model_provider`、`base_url` 和 `requires_openai_auth = false`；向导会验证配置并沿用该目录的会话与凭据。
 
 macOS 默认安装为当前 GUI session 的 LaunchAgent。如果在 SSH、CI 或其他没有 GUI LaunchAgent 的环境中安装，installer 会退出并提示改用 system daemon 模式：
 
 ```sh
-npx twinny@latest install --system-daemon
+codex-twinny-bridge install --system-daemon
 ```
 
 `--system-daemon` 会通过 `sudo` 把 plist 写入 `/Library/LaunchDaemons`，并用当前用户写入 `UserName`；后续 `start`、`stop`、`restart`、`status` 会根据 `config.toml` 中的 service 配置继续操作 LaunchDaemon。
 
-Windows 原生安装会创建用户级 Task Scheduler 任务，随用户登录启动。WSL2 如果没有启用 systemd，installer 不会安装托管服务；这种环境需要用 `TWINNY_HOME=/path/to/home twinny run` 前台运行，或先启用 WSL systemd 后重新安装。
+Windows 原生安装会创建用户级 Task Scheduler 任务，随用户登录启动。WSL2 如果没有启用 systemd，installer 不会安装托管服务；这种环境需要用 `TWINNY_HOME=/path/to/home codex-twinny-bridge run` 前台运行，或先启用 WSL systemd 后重新安装。
 
 常用服务命令：
 
 ```sh
-npx twinny@latest doctor
-npx twinny@latest status
-npx twinny@latest update
-npx twinny@latest start
-npx twinny@latest stop
-npx twinny@latest restart
-npx twinny@latest uninstall
+codex-twinny-bridge doctor
+codex-twinny-bridge status
+codex-twinny-bridge update
+codex-twinny-bridge start
+codex-twinny-bridge stop
+codex-twinny-bridge restart
+codex-twinny-bridge uninstall
 ```
 
 如果不使用默认 home，给任意命令加上 `TWINNY_HOME=/path/to/home`。
@@ -319,18 +340,18 @@ Twinny 只在当前运行版本符合 `a.b.c` 或 `a.b.c-数字时间字符串` 
 
 自动更新会先查询 npm dist-tag，再把目标版本下载到 `runtime/upgrade` 临时目录。真正替换由 detached Node helper 完成：停止当前 daemon、备份整个 sqlite 目录、备份并替换 runner、启动新 runner，并在 2 分钟内等待新版本写入运行状态。超时或失败时 helper 会恢复 sqlite 目录和旧 runner，再启动旧版本。sqlite 备份会包含 `-wal` 和 `-shm` 文件；daemon 已停机后 WAL 里仍可能有尚未 checkpoint 的已提交事务，复制整个 sqlite 目录是最稳妥的做法。
 
-macOS LaunchAgent、macOS LaunchDaemon、systemd user service 和 Windows Task Scheduler 都通过 detached helper 调度。LaunchDaemon 场景下 helper 会用哨兵文件和当前进程信号配合 launchd 的 KeepAlive，避免依赖交互式 `sudo`。前台 `twinny run` 没有托管 supervisor，不支持自动替换重启。
+macOS LaunchAgent、macOS LaunchDaemon、systemd user service 和 Windows Task Scheduler 都通过 detached helper 调度。LaunchDaemon 场景下 helper 会用哨兵文件和当前进程信号配合 launchd 的 KeepAlive，避免依赖交互式 `sudo`。前台 `codex-twinny-bridge run` 没有托管 supervisor，不支持自动替换重启。
 
 ## 通过 `TWINNY_HOME` 多实例部署
 
 给每个实例指定独立 home，就可以运行多个隔离的 Twinny 实例：
 
 ```sh
-TWINNY_HOME="$HOME/.twinny-work" npx twinny@latest install
-TWINNY_HOME="$HOME/.twinny-personal" npx twinny@latest install
+TWINNY_HOME="$HOME/.codex-twinny-bridge-work" codex-twinny-bridge install
+TWINNY_HOME="$HOME/.codex-twinny-bridge-personal" codex-twinny-bridge install
 
-TWINNY_HOME="$HOME/.twinny-work" npx twinny@latest status
-TWINNY_HOME="$HOME/.twinny-personal" npx twinny@latest logs
+TWINNY_HOME="$HOME/.codex-twinny-bridge-work" codex-twinny-bridge status
+TWINNY_HOME="$HOME/.codex-twinny-bridge-personal" codex-twinny-bridge logs
 ```
 
 每个 home 都有独立的 config，并且需要一个独立的飞书机器人应用。
@@ -361,7 +382,7 @@ enabled = false
 也可以用环境变量关闭当前进程：
 
 ```sh
-TWINNY_TELEMETRY_ENABLED=false npx twinny@latest start
+TWINNY_TELEMETRY_ENABLED=false codex-twinny-bridge start
 ```
 
 ## License
