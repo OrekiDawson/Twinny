@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const systemdUnitNamePrefix = "codex-twinny-bridge";
+const codexDesktopPolicyEnvKeys = new Set(["CODEX_PERMISSION_PROFILE", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"]);
 
 export interface CreateSystemdUserServiceUnitOptions {
   unitName?: string;
@@ -32,6 +33,7 @@ WorkingDirectory=${escapeSystemdPath(twinnyHome)}
 ExecStart=${args.map(quoteSystemdCommandArgument).join(" ")}
 Restart=always
 RestartSec=5
+UnsetEnvironment=CODEX_PERMISSION_PROFILE CODEX_INTERNAL_ORIGINATOR_OVERRIDE
 ${Object.keys(environment).length > 0 ? `Environment=${Object.entries(environment).map(([key, value]) => quoteSystemdEnvironmentAssignment(`${key}=${value}`)).join(" ")}\n` : ""}StandardOutput=journal
 StandardError=journal
 
@@ -48,7 +50,7 @@ export function systemdUnitNameForHomeRandom(homeRandom: string): string {
 function normalizeEnvironment(environment: Record<string, string | undefined>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(environment)
-      .filter(([key, value]) => isSystemdEnvironmentKey(key) && value !== undefined)
+      .filter(([key, value]) => isSystemdEnvironmentKey(key) && value !== undefined && !codexDesktopPolicyEnvKeys.has(key))
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, value]) => [key, String(value)])
   );

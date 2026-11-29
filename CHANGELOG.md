@@ -1,3 +1,8 @@
+# 0.1.1
+
+- Prevent systemd user services from inheriting Codex Desktop's permission profile and originator identity, including when those variables were manually selected during installation.
+- Exclude those Desktop-specific policy variables from the installer's default environment import.
+
 # 0.1.0
 
 Initial Codex Twinny Bridge release, based on [Twinny](https://github.com/hachiwii/twinny) under the MIT License.

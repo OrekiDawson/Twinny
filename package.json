@@ -1,6 +1,6 @@
 {
   "name": "codex-twinny-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A Feishu/Lark bridge for Codex CLI with configurable Codex homes and third-party API providers.",
   "type": "module",
   "license": "MIT",
