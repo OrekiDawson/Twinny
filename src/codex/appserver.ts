@@ -315,6 +315,7 @@ export class CodexAppServer extends EventEmitter {
     await this.prepareThreadWorkspace(cwd);
     return startCodexThread(this.protocol, {
       cwd,
+      sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
       developerInstructions: options.developerInstructions,
       model: options.model,
       effort: options.effort,
@@ -324,7 +325,11 @@ export class CodexAppServer extends EventEmitter {
 
   async resumeThread(threadId: string, cwd: string): Promise<ThreadResumeResponse> {
     await this.prepareThreadWorkspace(cwd);
-    return resumeCodexThread(this.protocol, threadId, { cwd, config: await this.bashContextConfig(cwd) });
+    return resumeCodexThread(this.protocol, threadId, {
+      cwd,
+      config: await this.bashContextConfig(cwd),
+      sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
+    });
   }
 
   async forkThread(
@@ -417,7 +422,11 @@ export class CodexAppServer extends EventEmitter {
       await this.prepareThreadWorkspace(options.cwd);
     }
     return this.requireBashContext().run(options, (tracked) =>
-      runCodexThreadGoal(this.protocol, tracked, { requestTimeoutMs: this.options.requestTimeoutMs }));
+      runCodexThreadGoal(this.protocol, {
+        ...tracked,
+        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
+        sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
+      }, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
@@ -425,7 +434,11 @@ export class CodexAppServer extends EventEmitter {
       await this.prepareThreadWorkspace(options.cwd);
     }
     return this.requireBashContext().run({ ...options, config: await this.bashContextConfig(options.cwd) }, (tracked) =>
-      resumeCodexThreadGoal(this.protocol, tracked, { requestTimeoutMs: this.options.requestTimeoutMs }));
+      resumeCodexThreadGoal(this.protocol, {
+        ...tracked,
+        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
+        sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
+      }, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {

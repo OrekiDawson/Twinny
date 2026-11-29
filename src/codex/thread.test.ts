@@ -133,6 +133,17 @@ describe("codex thread payloads", () => {
     });
   });
 
+  it("includes the supported danger-full-access override for a host thread", () => {
+    expect(buildThreadStartParams({
+      cwd: "/tmp/twinny/workspaces/p2p_ou_owner",
+      sandbox: "danger-full-access"
+    })).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(buildThreadResumeParams("thread_owner", {
+      cwd: "/tmp/twinny/workspaces/p2p_ou_owner",
+      sandbox: "danger-full-access"
+    })).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+  });
+
   it("includes optional thread/start developer instructions", () => {
     expect(
       buildThreadStartParams({

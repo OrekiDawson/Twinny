@@ -2,10 +2,12 @@ import type { CodexThreadTokenUsageUpdate } from "../types.js";
 import type { CodexNotificationMessage, CodexProtocolClient } from "./protocol.js";
 
 export type CodexApprovalPolicy = "never";
+export type CodexThreadSandbox = "read-only" | "workspace-write" | "danger-full-access";
 
 export interface ThreadRuntimeParams {
   cwd: string;
   approvalPolicy: CodexApprovalPolicy;
+  sandbox?: CodexThreadSandbox;
   persistExtendedHistory: boolean;
   config?: Record<string, unknown>;
 }
@@ -455,6 +457,7 @@ export interface ThreadRuntimeOptions {
   cwd: string;
   developerInstructions?: string;
   config?: Record<string, unknown>;
+  sandbox?: CodexThreadSandbox;
 }
 
 export interface ThreadStartOptions extends ThreadRuntimeOptions {
@@ -485,6 +488,7 @@ export function buildThreadStartParams(options: ThreadStartOptions): ThreadStart
     params.config = { model_reasoning_effort: options.effort };
   }
   if (options.config) params.config = { ...params.config, ...options.config };
+  if (options.sandbox) params.sandbox = options.sandbox;
   return params;
 }
 
@@ -494,7 +498,8 @@ export function buildThreadResumeParams(threadId: string, options: ThreadRuntime
     cwd: options.cwd,
     approvalPolicy: "never",
     persistExtendedHistory: true,
-    ...(options.config ? { config: options.config } : {})
+    ...(options.config ? { config: options.config } : {}),
+    ...(options.sandbox ? { sandbox: options.sandbox } : {})
   };
 }
 

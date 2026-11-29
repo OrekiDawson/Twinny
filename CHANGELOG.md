@@ -1,3 +1,8 @@
+# 0.1.2
+
+- Force the supported `danger-full-access` sandbox override for owner host-profile `thread/start` and `thread/resume`, so newly created and recovered owner threads do not inherit a restricted sandbox. Guest profiles retain their existing policy.
+- Keep the owner `turn/start` full-access override in place and cover the thread overrides with app-server tests.
+
 # 0.1.1
 
 - Prevent systemd user services from inheriting Codex Desktop's permission profile and originator identity, including when those variables were manually selected during installation.

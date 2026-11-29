@@ -11,7 +11,8 @@ import type {
   CodexDynamicToolCallResponse,
   CodexRequestUserInputResponder,
   CodexSetThreadNameToolRequest,
-  CodexTwinnyDynamicToolRequest
+  CodexTwinnyDynamicToolRequest,
+  CodexSandboxPolicy
 } from "./turn.js";
 import {
   codexErrorMatchesRun,
@@ -63,6 +64,8 @@ export interface GoalRunOptions {
   threadId: string;
   triggerOpenId?: string;
   cwd: string;
+  sandbox?: ThreadRuntimeOptions["sandbox"];
+  sandboxPolicy?: CodexSandboxPolicy;
   objective?: string;
   onTurnStarted?: (turnId: string) => Promise<void> | void;
   onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
@@ -189,7 +192,11 @@ export async function resumeCodexThreadGoal(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
-    await resumeCodexThread(protocol, options.threadId, { cwd: options.cwd, config: options.config });
+    await resumeCodexThread(protocol, options.threadId, {
+      cwd: options.cwd,
+      config: options.config,
+      sandbox: options.sandbox
+    });
     const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
     if (!goal) {
       throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
@@ -526,6 +533,7 @@ function goalOptionsAsTurnOptions(options: GoalRunOptions): {
   threadId: string;
   cwd: string;
   mode: CodexThreadMode;
+  sandboxPolicy?: CodexSandboxPolicy;
   onRequestUserInput?: (
     request: CodexRequestUserInputRequest,
     responder: CodexRequestUserInputResponder
@@ -537,6 +545,7 @@ function goalOptionsAsTurnOptions(options: GoalRunOptions): {
     threadId: options.threadId,
     cwd: options.cwd,
     mode: "default",
+    sandboxPolicy: options.sandboxPolicy,
     onRequestUserInput: options.onRequestUserInput,
     onSetThreadName: options.onSetThreadName,
     onDynamicToolCall: options.onDynamicToolCall

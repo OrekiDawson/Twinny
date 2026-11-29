@@ -527,6 +527,10 @@ describe("CodexAppServer", () => {
 
     try {
       await expect(server.start()).resolves.toMatchObject({ userAgent: "fake-codex" });
+      await expect(server.startThread(workspace)).resolves.toMatchObject({ thread: { id: "thread-start" } });
+      await expect(server.resumeThread("thread-existing", workspace)).resolves.toMatchObject({
+        thread: { id: "thread-existing" }
+      });
       await expect(
         server.startTurn({
           threadId: "thread-existing",
@@ -540,6 +544,21 @@ describe("CodexAppServer", () => {
       });
 
       const sent = readCapturedMessages(captureFile);
+      expect(sent.find((message) => message.method === "thread/start")).toMatchObject({
+        params: {
+          cwd: workspace,
+          approvalPolicy: "never",
+          sandbox: "danger-full-access"
+        }
+      });
+      expect(sent.find((message) => message.method === "thread/resume")).toMatchObject({
+        params: {
+          threadId: "thread-existing",
+          cwd: workspace,
+          approvalPolicy: "never",
+          sandbox: "danger-full-access"
+        }
+      });
       expect(sent.find((message) => message.method === "turn/start")).toMatchObject({
         params: {
           threadId: "thread-existing",
