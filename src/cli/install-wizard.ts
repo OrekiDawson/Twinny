@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 18498)
-Total output lines: 2077
-
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -575,7 +572,938 @@ export async function runInstallAgent(options: RunInstallAgentOptions = {}): Pro
     });
 
     progress("codex_defaults", "started");
-    codexDefaults = await (options.readCodexDefaults ?? (() => readCodexDefaults(os.homedir(), env…8498 tokens truncated…uthorization({
+    codexDefaults = await (options.readCodexDefaults ?? (() => readCodexDefaults(os.homedir(), env)))();
+    progress("codex_defaults", "completed", {
+      default_model: codexDefaults.model,
+      default_effort: codexDefaults.effort
+    });
+
+    config = createTwinnyConfig({
+      home,
+      homeRandom,
+      codex: { binary: codex.binary },
+      auth: {
+        larkAppId: bot.appId,
+        larkBrand: bot.brand,
+        ownerOpenId: owner.openId,
+        displayName: owner.displayName
+      },
+      service,
+      telemetry: installTelemetryConfigFromEnv(env),
+      profiles: {
+        host: {
+          codexHome: resolveCodexHome(env),
+          defaultModel: codexDefaults.model,
+          defaultEffort: codexDefaults.effort
+        },
+        guest: {}
+      }
+    });
+
+    await finalizeInstall({
+      config,
+      appSecret: bot.appSecret,
+      environment: serviceEnvironment.environment,
+      result: finalizeResult,
+      telemetry: installTelemetry,
+      secretStore: options.secretStore,
+      interactive: false,
+      runCommand: options.runCommand,
+      resolveServiceEntrypoint: options.resolveServiceEntrypoint,
+      installManagedService: options.installManagedService,
+      uploadBundledAssets: options.uploadBundledAssets,
+      onProgress: progress,
+      platform,
+      serviceKind,
+      disableKeychain: options.disableKeychain
+    });
+
+    progress("install_guide", "started");
+    const guidePage = await writeInstallGuidePage(bot.appId, { outputDir: path.join(home, "install-guide") });
+    guideFileUrl = guidePage.fileUrl;
+    progress("install_guide", "completed", { file_url: guideFileUrl });
+
+    startedAfterInstall = serviceKind === "manual" ? false : options.start ?? true;
+    if (startedAfterInstall) {
+      progress("start", "started");
+      await (options.startManagedService ?? startManagedService)({ home, platform });
+      progress("start", "completed");
+    } else {
+      progress("start", "skipped", serviceKind === "manual" ? { reason: "manual_service" } : undefined);
+    }
+
+    telemetry.capture(
+      "twinny_install",
+      installTelemetryProperties({
+        install_mode: "agent",
+        install_status: "completed",
+        install_duration_ms: Date.now() - startedAt,
+        terminal,
+        serviceEnvironment,
+        finalizeResult,
+        installTelemetry,
+        started_after_install: startedAfterInstall,
+        codex_binary_id: telemetry.hashId("codex_binary", codex.binary),
+        lark_cli_profile_name_id: telemetry.hashId("lark_cli_profile", installTelemetry.larkCliProfileName),
+        default_model: codexDefaults.model,
+        default_effort: codexDefaults.effort,
+        bot_setup_method: botSetup.method,
+        owner_setup_method: ownerSetup.method
+      }),
+      {
+        insertId: `twinny_install:${telemetry.hashId("install_event", homeRandom)}`,
+        codexVersion: codex.version
+      }
+    );
+
+    currentStep = "complete";
+    events.emit({
+      type: "completed",
+      home,
+      started: startedAfterInstall,
+      app_id: bot.appId,
+      guide_file_url: guideFileUrl,
+      ...(installTelemetry.larkCliProfileName ? { lark_cli_profile: installTelemetry.larkCliProfileName } : {})
+    });
+  } catch (error) {
+    const reason = installExitReason(error, currentStep);
+    telemetry?.capture(
+      "twinny_install_fail",
+      installTelemetryProperties({
+        install_mode: "agent",
+        install_status: "failed",
+        install_duration_ms: Date.now() - startedAt,
+        terminal,
+        serviceEnvironment,
+        finalizeResult,
+        installTelemetry,
+        started_after_install: startedAfterInstall,
+        codex_binary_id: codex && telemetry ? telemetry.hashId("codex_binary", codex.binary) : null,
+        lark_cli_profile_name_id: telemetry?.hashId("lark_cli_profile", installTelemetry.larkCliProfileName) ?? null,
+        default_model: codexDefaults?.model ?? null,
+        default_effort: codexDefaults?.effort ?? null,
+        bot_setup_method: botSetup?.method ?? null,
+        owner_setup_method: ownerSetup?.method ?? null,
+        install_exit_reason: reason
+      }),
+      {
+        insertId: `twinny_install_fail:${telemetry?.hashId("install_event", homeRandom) ?? "unknown"}`,
+        codexVersion: codex?.version
+      }
+    );
+    telemetry?.captureError(error, {
+      errorType: "install",
+      errorSite: "cli.runInstallAgent",
+      operation: "install",
+      fatal: true,
+      codexVersion: codex?.version,
+      properties: {
+        ...installTelemetryProperties({
+          install_mode: "agent",
+          install_status: "failed",
+          install_duration_ms: Date.now() - startedAt,
+          terminal,
+          serviceEnvironment,
+          finalizeResult,
+          installTelemetry,
+          started_after_install: startedAfterInstall,
+          codex_binary_id: codex && telemetry ? telemetry.hashId("codex_binary", codex.binary) : null,
+          lark_cli_profile_name_id: telemetry?.hashId("lark_cli_profile", installTelemetry.larkCliProfileName) ?? null,
+          default_model: codexDefaults?.model ?? null,
+          default_effort: codexDefaults?.effort ?? null,
+          bot_setup_method: botSetup?.method ?? null,
+          owner_setup_method: ownerSetup?.method ?? null,
+          install_exit_reason: reason
+        })
+      }
+    });
+    events.emit({
+      type: "failed",
+      step: currentStep,
+      reason,
+      retryable: retryableInstallFailure(reason),
+      message: error instanceof Error ? error.message : String(error)
+    });
+    throw error;
+  } finally {
+    await telemetry?.shutdown?.();
+  }
+}
+
+class InstallExitError extends Error {
+  constructor(readonly reason: InstallExitReason, message: string) {
+    super(message);
+    this.name = "InstallExitError";
+  }
+}
+
+class CodexNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CodexNotFoundError";
+  }
+}
+
+class InstallAgentEventWriter {
+  constructor(private readonly output: InstallAgentOutput) {}
+
+  emit(event: InstallAgentEvent): void {
+    this.output.write(`${JSON.stringify(event)}\n`);
+  }
+}
+
+function installServiceConfig(input: {
+  platform: NodeJS.Platform;
+  systemDaemon?: boolean;
+  env: NodeJS.ProcessEnv;
+}): { launchd: { mode: "daemon"; userName: string } } | undefined {
+  if (input.platform !== "darwin" || !input.systemDaemon) {
+    return undefined;
+  }
+  return {
+    launchd: {
+      mode: "daemon",
+      userName: currentLaunchDaemonUserName(input.env)
+    }
+  };
+}
+
+function installManagedServiceDisplayName(
+  platform: NodeJS.Platform,
+  service?: Partial<ServiceConfig>,
+  serviceKind?: ManagedServiceKind
+): string {
+  if (platform === "darwin" && service?.launchd?.mode === "daemon") {
+    return "LaunchDaemon";
+  }
+  if (serviceKind) {
+    return managedServiceDisplayNameForKind(serviceKind);
+  }
+  return managedServiceDisplayName(platform);
+}
+
+async function assertInstallGuiLaunchAgentAvailable(input: {
+  platform: NodeJS.Platform;
+  systemDaemon?: boolean;
+  assertGuiLaunchAgentAvailable?: AssertGuiLaunchAgentAvailableFn;
+}): Promise<void> {
+  if (input.platform !== "darwin" || input.systemDaemon) {
+    return;
+  }
+  try {
+    await (input.assertGuiLaunchAgentAvailable ?? assertLaunchdGuiSessionAvailable)();
+  } catch (error) {
+    throw new InstallExitError("launchd_gui_unavailable", error instanceof Error ? error.message : String(error));
+  }
+}
+
+function currentLaunchDaemonUserName(env: NodeJS.ProcessEnv): string {
+  const sudoUser = env.SUDO_USER?.trim();
+  if (sudoUser && sudoUser !== "root") {
+    return sudoUser;
+  }
+  return os.userInfo().username;
+}
+
+function createInstallTelemetryConfig(home: string, homeRandom: string, env: NodeJS.ProcessEnv): TwinnyConfig {
+  return createTwinnyConfig({
+    home,
+    homeRandom,
+    codex: { binary: "codex" },
+    auth: {
+      larkAppId: "",
+      larkBrand: installWizardLarkBrand,
+      ownerOpenId: "",
+      displayName: ""
+    },
+    telemetry: installTelemetryConfigFromEnv(env),
+    profiles: {
+      host: {},
+      guest: {}
+    }
+  });
+}
+
+function createInitialInstallTelemetryState(): InstallTelemetryState {
+  return {
+    codexDetectResult: "not_started",
+    codexInstallChoice: "not_prompted",
+    codexInstallResult: "not_attempted",
+    codexLoginResult: "not_checked",
+    serviceEnvironmentChoice: "not_prompted",
+    assetUploadResult: "not_attempted",
+    larkCliDetectResult: "not_started",
+    larkCliInstallChoice: "not_prompted",
+    larkCliInstallResult: "not_attempted",
+    larkCliProfileListResult: "not_started",
+    larkCliProfileAddResult: "not_attempted"
+  };
+}
+
+function createInitialFinalizeInstallResult(): FinalizeInstallResult {
+  return {
+    homeCreated: false,
+    wroteHomeRandom: false,
+    wroteConfig: false,
+    wroteAuth: false,
+    serviceInstalled: false,
+    assetUploadAttempted: false,
+    larkCliProfilePersisted: false
+  };
+}
+
+function installExitReason(error: unknown, step?: InstallAgentStep): InstallExitReason {
+  if (error instanceof InstallExitError) {
+    return error.reason;
+  }
+  if (error instanceof Error && /TWINNY_HOME is not empty/.test(error.message)) {
+    return "home_not_empty";
+  }
+  if (step === "bot_registration") {
+    return "bot_registration_failed";
+  }
+  if (step === "owner_authorization") {
+    return "owner_authorization_failed";
+  }
+  return "error";
+}
+
+function retryableInstallFailure(reason: InstallExitReason): boolean {
+  return [
+    "codex_missing",
+    "codex_install_declined",
+    "codex_login_required",
+    "launchd_gui_unavailable",
+    "bot_registration_failed",
+    "owner_authorization_failed",
+    "error"
+  ].includes(reason);
+}
+
+function installTelemetryProperties(input: {
+  install_mode: InstallMode;
+  install_status: "completed" | "failed";
+  install_duration_ms: number;
+  terminal: InstallTerminalSnapshot;
+  serviceEnvironment: ServiceEnvironmentSelection | undefined;
+  finalizeResult: FinalizeInstallResult;
+  installTelemetry: InstallTelemetryState;
+  started_after_install: boolean;
+  codex_binary_id: string | null;
+  lark_cli_profile_name_id: string | null;
+  default_model: string | null;
+  default_effort: string | null;
+  bot_setup_method: BotChoice | null;
+  owner_setup_method: OwnerChoice | null;
+  install_exit_reason?: InstallExitReason;
+}): TelemetryProperties {
+  return {
+    install_mode: input.install_mode,
+    install_status: input.install_status,
+    install_exit_reason: input.install_exit_reason ?? null,
+    install_duration_ms: input.install_duration_ms,
+    stdin_is_tty: input.terminal.stdinIsTty,
+    stdout_is_tty: input.terminal.stdoutIsTty,
+    tty_mode: input.terminal.ttyMode,
+    imported_env_key_count: input.serviceEnvironment?.stats.importedEnvKeyCount ?? null,
+    candidate_env_key_count: input.serviceEnvironment?.stats.candidateEnvKeyCount ?? null,
+    default_included_env_key_count: input.serviceEnvironment?.stats.defaultIncludedEnvKeyCount ?? null,
+    launch_environment_choice: input.installTelemetry.serviceEnvironmentChoice,
+    started_after_install: input.started_after_install,
+    home_created: input.finalizeResult.homeCreated,
+    wrote_home_random: input.finalizeResult.wroteHomeRandom,
+    wrote_config: input.finalizeResult.wroteConfig,
+    wrote_auth: input.finalizeResult.wroteAuth,
+    service_installed: input.finalizeResult.serviceInstalled,
+    launch_agent_installed: input.finalizeResult.serviceInstalled,
+    service_manager: safeManagedServiceDisplayName(),
+    asset_upload_attempted: input.finalizeResult.assetUploadAttempted,
+    asset_upload_result: input.installTelemetry.assetUploadResult,
+    codex_detect_result: input.installTelemetry.codexDetectResult,
+    codex_install_choice: input.installTelemetry.codexInstallChoice,
+    codex_install_result: input.installTelemetry.codexInstallResult,
+    codex_login_result: input.installTelemetry.codexLoginResult,
+    codex_binary_id: input.codex_binary_id,
+    lark_cli_detect_result: input.installTelemetry.larkCliDetectResult,
+    lark_cli_install_choice: input.installTelemetry.larkCliInstallChoice,
+    lark_cli_install_result: input.installTelemetry.larkCliInstallResult,
+    lark_cli_profile_list_result: input.installTelemetry.larkCliProfileListResult,
+    lark_cli_profile_add_result: input.installTelemetry.larkCliProfileAddResult,
+    lark_cli_profile_persisted: input.finalizeResult.larkCliProfilePersisted,
+    lark_cli_profile_name_id: input.lark_cli_profile_name_id,
+    default_model: input.default_model,
+    default_effort: input.default_effort,
+    bot_setup_method: input.bot_setup_method,
+    owner_setup_method: input.owner_setup_method
+  };
+}
+
+export function resolveInstallHome(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveTwinnyHome({ env });
+}
+
+function installTerminalSnapshot(options: RunInstallWizardOptions): InstallTerminalSnapshot {
+  const stdinIsTty = options.stdinIsTTY ?? Boolean(process.stdin.isTTY);
+  const stdoutIsTty = options.stdoutIsTTY ?? Boolean(process.stdout.isTTY);
+  return {
+    stdinIsTty,
+    stdoutIsTty,
+    ttyMode: stdinIsTty && stdoutIsTty ? "tty" : "non_tty"
+  };
+}
+
+function installTelemetryConfigFromEnv(env: NodeJS.ProcessEnv): Partial<TelemetryConfig> | undefined {
+  const posthogProjectToken =
+    optionalEnv(env.TWINNY_TELEMETRY_POSTHOG_PROJECT_TOKEN) ??
+    optionalEnv(env.TWINNY_POSTHOG_PROJECT_TOKEN);
+  const posthogHost = optionalEnv(env.TWINNY_TELEMETRY_POSTHOG_HOST) ?? optionalEnv(env.TWINNY_POSTHOG_HOST);
+  const enabled = booleanEnv(env.TWINNY_TELEMETRY_ENABLED);
+  if (posthogProjectToken === undefined && posthogHost === undefined && enabled === undefined) {
+    return undefined;
+  }
+  return {
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(posthogProjectToken ? { posthogProjectToken } : {}),
+    ...(posthogHost ? { posthogHost } : {})
+  };
+}
+
+function optionalEnv(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function booleanEnv(value: string | undefined): boolean | undefined {
+  const normalized = optionalEnv(value)?.toLowerCase();
+  if (normalized === undefined) {
+    return undefined;
+  }
+  if (["1", "true", "yes", "on"].includes(normalized)) {
+    return true;
+  }
+  if (["0", "false", "no", "off"].includes(normalized)) {
+    return false;
+  }
+  return undefined;
+}
+
+function safeManagedServiceDisplayName(): string {
+  try {
+    return managedServiceDisplayName();
+  } catch {
+    return "unsupported";
+  }
+}
+
+export async function assertInstallHomeIsEmpty(home: string): Promise<void> {
+  let stat;
+  try {
+    stat = await fs.stat(home);
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) {
+      return;
+    }
+    throw error;
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`TWINNY_HOME must be a directory: ${home}`);
+  }
+  const entries = await fs.readdir(home);
+  if (entries.length > 0) {
+    throw new Error(`TWINNY_HOME is not empty: ${home}. Choose an empty directory and retry with TWINNY_HOME=/path twinny install.`);
+  }
+}
+
+interface CodexCommandOptions {
+  runCommand?: CommandRunner;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+}
+
+export async function detectCodexBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  options: CodexCommandOptions = {}
+): Promise<CodexDetection> {
+  const runCommand = options.runCommand ?? execa;
+  const platform = options.platform ?? process.platform;
+  const binary = env.CODEX_BINARY?.trim()
+    ? path.resolve(expandHomePath(env.CODEX_BINARY.trim()))
+    : await resolveExecutable("codex", { env, platform, runCommand });
+  if (!binary) {
+    throw new CodexNotFoundError(`codex was not found in PATH. Install Codex ${minimumCodexVersion}+ or set CODEX_BINARY.`);
+  }
+  const invocation = commandForPlatform(binary, ["--version"], platform);
+  const result = await runCommand(invocation.command, invocation.args, { reject: false });
+  if (result.exitCode !== 0) {
+    throw new Error(`failed to run ${binary} --version: ${result.stderr || `exit ${result.exitCode}`}`);
+  }
+  const version = parseCodexVersion(result.stdout.trim());
+  if (!version || compareSemver(version, minimumCodexVersion) < 0) {
+    throw new Error(`Codex ${minimumCodexVersion}+ is required. Found: ${result.stdout.trim() || "unknown"}. Install a newer Codex or set CODEX_BINARY.`);
+  }
+  return { binary, version };
+}
+
+async function promptCodexSetup(
+  env: NodeJS.ProcessEnv,
+  telemetry: InstallTelemetryState,
+  options: CodexCommandOptions = {}
+): Promise<CodexDetection> {
+  try {
+    const codex = await detectCodexBinary(env, options);
+    telemetry.codexDetectResult = "found";
+    return codex;
+  } catch (error) {
+    if (!(error instanceof CodexNotFoundError) || env.CODEX_BINARY?.trim()) {
+      telemetry.codexDetectResult = error instanceof Error && /Codex .* is required/.test(error.message) ? "version_failed" : "error";
+      throw error;
+    }
+    telemetry.codexDetectResult = "missing";
+  }
+
+  const shouldInstall = await cancelable(
+    p.confirm({
+      message: "未检测到 Codex。是否自动安装 @openai/codex？",
+      initialValue: true
+    })
+  );
+  if (!shouldInstall) {
+    telemetry.codexInstallChoice = "declined";
+    throw new InstallExitError(
+      "codex_install_declined",
+      "未检测到 Codex。请先安装 Codex，或通过 CODEX_BINARY 环境变量手动指定 Codex 路径。"
+    );
+  }
+  telemetry.codexInstallChoice = "accepted";
+  await installCodexCli({ telemetry });
+  const codex = await detectCodexBinary(env, options);
+  telemetry.codexDetectResult = "found";
+  return codex;
+}
+
+async function promptCodexInstallOptions(env: NodeJS.ProcessEnv): Promise<{ env: NodeJS.ProcessEnv; credentialMode: CodexCredentialMode }> {
+  const detectedBinary = env.CODEX_BINARY?.trim() || await resolveExecutable("codex", { env }).catch(() => undefined);
+  const binary = await cancelable(p.text({
+    message: "Codex CLI 可执行文件路径（留空则从 PATH 查找）",
+    placeholder: detectedBinary ?? "codex",
+    defaultValue: detectedBinary ?? "",
+    validate: (value) => value?.trim() && !path.isAbsolute(expandHomePath(value.trim()))
+      ? "请输入可执行文件的绝对路径，或留空从 PATH 查找"
+      : undefined
+  }));
+  const codexHome = await cancelable(p.text({
+    message: "Codex 凭据与会话目录（CODEX_HOME）",
+    placeholder: "~/.codex",
+    defaultValue: env.CODEX_HOME?.trim() || "~/.codex",
+    validate: (value) => value?.trim() ? undefined : "目录不能为空"
+  }));
+  const credentialMode = await cancelable(p.select<CodexCredentialMode>({
+    message: "选择 Codex 凭据方式",
+    options: [
+      { value: "codex_login", label: "Codex 官方登录", hint: "检查 codex login 状态" },
+      { value: "third_party_api", label: "第三方 API / 聚合模型", hint: "使用该目录 config.toml 中的 provider 配置" }
+    ]
+  }));
+  const nextEnv = { ...env };
+  if (binary.trim()) nextEnv.CODEX_BINARY = path.resolve(expandHomePath(binary.trim()));
+  else delete nextEnv.CODEX_BINARY;
+  nextEnv.CODEX_HOME = path.resolve(expandHomePath(codexHome.trim()));
+  return { env: nextEnv, credentialMode };
+}
+
+async function detectOrInstallCodexForAgent(
+  env: NodeJS.ProcessEnv,
+  telemetry: InstallTelemetryState,
+  options: {
+    installCodex: InstallAgentAutoPreference;
+    runCommand?: CommandRunner;
+    platform?: NodeJS.Platform;
+    progress: (
+      step: InstallAgentStep,
+      status: "started" | "completed" | "skipped",
+      detail?: Record<string, unknown>
+    ) => void;
+  }
+): Promise<CodexDetection> {
+  try {
+    const codex = await detectCodexBinary(env, { runCommand: options.runCommand, platform: options.platform });
+    telemetry.codexDetectResult = "found";
+    return codex;
+  } catch (error) {
+    if (!(error instanceof CodexNotFoundError) || env.CODEX_BINARY?.trim()) {
+      telemetry.codexDetectResult = error instanceof Error && /Codex .* is required/.test(error.message) ? "version_failed" : "error";
+      throw error;
+    }
+    telemetry.codexDetectResult = "missing";
+  }
+
+  if (options.installCodex === "never") {
+    telemetry.codexInstallChoice = "declined";
+    throw new InstallExitError(
+      "codex_missing",
+      "未检测到 Codex。请先安装 Codex，或通过 CODEX_BINARY 环境变量手动指定 Codex 路径。"
+    );
+  }
+
+  telemetry.codexInstallChoice = "accepted";
+  options.progress("codex_install", "started");
+  await installCodexCli({ telemetry, runCommand: options.runCommand, interactive: false });
+  options.progress("codex_install", "completed");
+  const codex = await detectCodexBinary(env, { runCommand: options.runCommand, platform: options.platform });
+  telemetry.codexDetectResult = "found";
+  return codex;
+}
+
+export async function installCodexCli(options: {
+  runCommand?: CommandRunner;
+  telemetry?: InstallTelemetryState;
+  interactive?: boolean;
+} = {}): Promise<void> {
+  const runCommand = options.runCommand ?? execa;
+  const s = options.interactive === false ? undefined : p.spinner();
+  s?.start("安装 Codex CLI");
+  try {
+    await runCommand("npm", ["i", "-g", "@openai/codex"], { stdio: "pipe" });
+    options.telemetry && (options.telemetry.codexInstallResult = "succeeded");
+    s?.stop("Codex CLI 已安装");
+  } catch (error) {
+    options.telemetry && (options.telemetry.codexInstallResult = "failed");
+    s?.error("Codex CLI 安装失败");
+    const output = childProcessErrorOutput(error);
+    throw new Error(output ? `failed to install @openai/codex:\n${output}` : "failed to install @openai/codex", { cause: error });
+  }
+}
+
+export async function checkCodexLoginStatus(
+  binary: string,
+  options: CodexCommandOptions = {}
+): Promise<{ loggedIn: boolean }> {
+  const invocation = commandForPlatform(binary, ["login", "status"], options.platform);
+  const result = await (options.runCommand ?? execa)(invocation.command, invocation.args, { reject: false, env: options.env });
+  return { loggedIn: result.exitCode === 0 };
+}
+
+export async function hasUnauthenticatedCustomProviderConfig(codexHome: string): Promise<boolean> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(path.join(codexHome, "config.toml"), "utf8");
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) return false;
+    throw error;
+  }
+  const config = parse(raw);
+  const providerName = stringField(config, "model_provider");
+  if (!providerName) return false;
+  const providers = config.model_providers;
+  if (!providers || typeof providers !== "object" || Array.isArray(providers)) return false;
+  const provider = (providers as Record<string, unknown>)[providerName];
+  if (!provider || typeof provider !== "object" || Array.isArray(provider)) return false;
+  const providerConfig = provider as Record<string, unknown>;
+  return providerConfig.requires_openai_auth === false && typeof providerConfig.base_url === "string" && providerConfig.base_url.trim().length > 0;
+}
+
+async function ensureCodexLogin(
+  binary: string,
+  telemetry: InstallTelemetryState,
+  options: CodexCommandOptions & { interactive?: boolean; credentialMode?: CodexCredentialMode } = {}
+): Promise<void> {
+  try {
+    if (options.credentialMode === "third_party_api") {
+      if (!(await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env)))) {
+        throw new InstallExitError("codex_login_required", `在 ${resolveCodexHome(options.env)}/config.toml 中未找到第三方 provider 配置（需设置 model_provider、base_url 和 requires_openai_auth = false）。`);
+      }
+      telemetry.codexLoginResult = "custom_provider";
+      if (options.interactive !== false) p.log.success("将使用所选 Codex 目录中的第三方 API provider 配置");
+      return;
+    }
+    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform, env: options.env });
+    if (status.loggedIn) {
+      telemetry.codexLoginResult = "logged_in";
+      if (options.interactive !== false) {
+        p.log.success("Codex 已登录");
+      }
+      return;
+    }
+    if (!options.credentialMode && await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env))) {
+      telemetry.codexLoginResult = "custom_provider";
+      if (options.interactive !== false) p.log.success("检测到无需 OpenAI 登录的第三方 Codex provider 配置");
+      return;
+    }
+    telemetry.codexLoginResult = "not_logged_in";
+  } catch (error) {
+    telemetry.codexLoginResult = "error";
+    throw error;
+  }
+  throw new InstallExitError(
+    "codex_login_required",
+    "Codex 尚未登录。请先执行 `codex login` 完成登录，然后重新运行 `twinny install`。"
+  );
+}
+
+export function parseCodexVersion(output: string): string | undefined {
+  return /(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)/.exec(output)?.[1];
+}
+
+export function compareSemver(left: string, right: string): number {
+  const leftParts = left.replace(/[-+].*$/, "").split(".").map((part) => Number(part));
+  const rightParts = right.replace(/[-+].*$/, "").split(".").map((part) => Number(part));
+  for (let index = 0; index < 3; index += 1) {
+    const diff = (leftParts[index] ?? 0) - (rightParts[index] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
+}
+
+export function buildEnvSelection(env: NodeJS.ProcessEnv): { options: { value: string; label: string; hint?: string }[]; initialValues: string[] } {
+  const keys = Object.keys(env)
+    .filter((key) => !key.startsWith("TWINNY_") && env[key] !== undefined)
+    .sort((left, right) => left.localeCompare(right));
+  return {
+    options: keys.map((key) => ({
+      value: key,
+      label: key,
+      hint: defaultIncludeEnvKey(key) ? undefined : "默认排除"
+    })),
+    initialValues: keys.filter(defaultIncludeEnvKey)
+  };
+}
+
+export function buildServiceEnvironmentStats(
+  env: NodeJS.ProcessEnv,
+  environment: Record<string, string | undefined>
+): ServiceEnvironmentStats {
+  const selection = buildEnvSelection(env);
+  return {
+    importedEnvKeyCount: Object.keys(environment).filter((key) => environment[key] !== undefined).length,
+    candidateEnvKeyCount: selection.options.length,
+    defaultIncludedEnvKeyCount: selection.initialValues.length
+  };
+}
+
+export function defaultIncludeEnvKey(key: string): boolean {
+  return !sensitiveEnvPattern.test(key) && !terminalEnvKeys.has(key) && !codexDesktopPolicyEnvKeys.has(key);
+}
+
+const codexDesktopPolicyEnvKeys = new Set(["CODEX_PERMISSION_PROFILE", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"]);
+
+export function buildServiceEnvironmentForChoice(
+  home: string,
+  env: NodeJS.ProcessEnv,
+  choice: ServiceEnvironmentChoice,
+  selectedKeys: string[] = []
+): ServiceEnvironmentSelection {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (key.startsWith("TWINNY_") && value !== undefined) {
+      result[key] = value;
+    }
+  }
+  result.TWINNY_HOME = home;
+
+  const keys = choice === "default" ? buildEnvSelection(env).initialValues : choice === "manual" ? selectedKeys : [];
+  for (const key of keys) {
+    const value = env[key];
+    if (value !== undefined) {
+      result[key] = value;
+    }
+  }
+  result.TWINNY_HOME = home;
+  return { environment: result, stats: buildServiceEnvironmentStats(env, result) };
+}
+
+export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string {
+  const configuredHome = env.CODEX_HOME?.trim();
+  return path.resolve(configuredHome ? expandHomePath(configuredHome, homeDir) : path.join(homeDir, ".codex"));
+}
+
+export async function readCodexDefaults(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<CodexDefaults> {
+  const fallback = { model: "gpt-5.5", effort: "medium" };
+  const configPath = path.join(resolveCodexHome(env, homeDir), "config.toml");
+  let raw: string;
+  try {
+    raw = await fs.readFile(configPath, "utf8");
+  } catch (error) {
+    if (isNodeError(error, "ENOENT")) {
+      return fallback;
+    }
+    throw error;
+  }
+  const parsed = parse(raw);
+  return {
+    model: stringField(parsed, "model") ?? fallback.model,
+    effort: stringField(parsed, "model_reasoning_effort") ?? fallback.effort
+  };
+}
+
+async function promptBotCredentials(): Promise<BotSetupResult> {
+  for (;;) {
+    const choice = await cancelable(
+      p.select<BotChoice>({
+        message: "使用什么飞书机器人？",
+        options: [
+          { value: "auto", label: "一键创建/选择", hint: "推荐" },
+          { value: "manual", label: "手动输入 AppID / AppSecret" }
+        ],
+        initialValue: "auto"
+      })
+    );
+    try {
+      const credentials = choice === "auto" ? await createBotWithBrowser() : await promptManualBotCredentials();
+      await validateBotCredentials(credentials);
+      return { credentials, method: choice };
+    } catch (error) {
+      p.log.error(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
+async function createBotWithBrowser(): Promise<BotCredentials> {
+  const begin = await requestLarkAppRegistration(installWizardLarkBrand);
+  const verificationUrl = buildLarkVerificationUrl(begin.verificationUriComplete, TWINNY_VERSION);
+  p.note(verificationUrl, "在浏览器中完成机器人创建/选择");
+  await openBrowserBestEffort(verificationUrl);
+  const result = await pollWithEscape("等待浏览器内操作完成，按 Esc 返回上一步", (signal) =>
+    pollLarkAppRegistration(installWizardLarkBrand, begin.deviceCode, {
+      interval: begin.interval,
+      expiresIn: begin.expiresIn,
+      signal
+    })
+  );
+  if (!result) {
+    throw new Error("已返回机器人选择");
+  }
+  if (result.brand !== installWizardLarkBrand) {
+    throw new Error("Twinny install wizard currently only supports Feishu apps.");
+  }
+  return {
+    appId: result.appId,
+    appSecret: result.appSecret,
+    brand: installWizardLarkBrand
+  };
+}
+
+async function createBotWithBrowserForAgent(
+  events: InstallAgentEventWriter,
+  auth: RunInstallAgentOptions["auth"] = {}
+): Promise<BotCredentials> {
+  const requestAppRegistration = auth.requestAppRegistration ?? requestLarkAppRegistration;
+  const pollAppRegistration = auth.pollAppRegistration ?? pollLarkAppRegistration;
+  const begin = await requestAppRegistration(installWizardLarkBrand);
+  const verificationUrl = buildLarkVerificationUrl(begin.verificationUriComplete, TWINNY_VERSION);
+  events.emit({
+    type: "action_required",
+    step: "bot_registration",
+    verification_url: verificationUrl,
+    user_code: begin.userCode,
+    expires_in: begin.expiresIn
+  });
+  const result = await pollAppRegistration(installWizardLarkBrand, begin.deviceCode, {
+    interval: begin.interval,
+    expiresIn: begin.expiresIn
+  });
+  if (result.brand !== installWizardLarkBrand) {
+    throw new Error("Twinny install currently only supports Feishu apps.");
+  }
+  return {
+    appId: result.appId,
+    appSecret: result.appSecret,
+    brand: installWizardLarkBrand
+  };
+}
+
+async function promptManualBotCredentials(): Promise<BotCredentials> {
+  const appId = await cancelable(
+    p.text({
+      message: "App ID",
+      validate: (value) => (value?.trim() ? undefined : "App ID is required")
+    })
+  );
+  const appSecret = await cancelable(
+    p.password({
+      message: "App Secret",
+      validate: (value) => (value?.trim() ? undefined : "App Secret is required")
+    })
+  );
+  return {
+    appId: appId.trim(),
+    appSecret: appSecret.trim(),
+    brand: installWizardLarkBrand
+  };
+}
+
+async function validateBotCredentials(credentials: BotCredentials, options: { interactive?: boolean } = {}): Promise<void> {
+  const s = options.interactive === false ? undefined : p.spinner();
+  s?.start("校验机器人凭据");
+  try {
+    const tokenManager = createTenantAccessTokenManager(credentials);
+    await tokenManager.getTenantAccessToken({ forceRefresh: true });
+    s?.stop("机器人凭据可用");
+  } catch (error) {
+    s?.error("机器人凭据校验失败");
+    throw error;
+  }
+}
+
+async function promptOwnerIdentity(bot: BotCredentials): Promise<OwnerSetupResult> {
+  for (;;) {
+    const choice = await cancelable(
+      p.select<OwnerChoice>({
+        message: "获取 owner 信息",
+        options: [
+          { value: "browser", label: "通过浏览器授权", hint: "推荐" },
+          { value: "manual", label: "手动设置" }
+        ],
+        initialValue: "browser"
+      })
+    );
+    try {
+      const identity = choice === "browser" ? await authorizeOwnerInBrowser(bot) : await promptManualOwner(bot);
+      return { identity, method: choice };
+    } catch (error) {
+      p.log.error(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
+async function authorizeOwnerInBrowser(bot: BotCredentials): Promise<OwnerIdentity> {
+  const authorization = await requestLarkDeviceAuthorization({
+    appId: bot.appId,
+    appSecret: bot.appSecret,
+    brand: bot.brand
+  });
+  p.note(authorization.verificationUriComplete, "在浏览器中完成 owner 授权");
+  await openBrowserBestEffort(authorization.verificationUriComplete);
+  const token = await pollWithEscape("等待 owner 授权完成，按 Esc 返回上一步", (signal) =>
+    pollLarkDeviceToken(
+      {
+        appId: bot.appId,
+        appSecret: bot.appSecret,
+        brand: bot.brand,
+        deviceCode: authorization.deviceCode,
+        interval: authorization.interval,
+        expiresIn: authorization.expiresIn
+      },
+      { signal }
+    )
+  );
+  if (!token) {
+    throw new Error("已返回 owner 选择");
+  }
+  const user = await getLarkBrowserUserInfo({ accessToken: token.accessToken, brand: bot.brand });
+  return { openId: user.openId, displayName: user.name };
+}
+
+async function authorizeOwnerInBrowserForAgent(
+  bot: BotCredentials,
+  events: InstallAgentEventWriter,
+  auth: RunInstallAgentOptions["auth"] = {}
+): Promise<OwnerIdentity> {
+  const requestDeviceAuthorization = auth.requestDeviceAuthorization ?? requestLarkDeviceAuthorization;
+  const pollDeviceToken = auth.pollDeviceToken ?? pollLarkDeviceToken;
+  const getBrowserUserInfo = auth.getBrowserUserInfo ?? getLarkBrowserUserInfo;
+  const authorization = await requestDeviceAuthorization({
     appId: bot.appId,
     appSecret: bot.appSecret,
     brand: bot.brand
