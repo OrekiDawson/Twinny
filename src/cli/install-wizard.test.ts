@@ -79,16 +79,28 @@ describe("install wizard helpers", () => {
     const selection = buildEnvSelection({
       FOO: "bar",
       OPENAI_API_KEY: "secret",
+      CODEX_PERMISSION_PROFILE: ":danger-full-access",
+      CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex Desktop",
       PATH: "/usr/bin",
       PWD: "/tmp",
       TERM: "xterm-256color",
       TWINNY_HOME: "/tmp/twinny"
     });
 
-    expect(selection.options.map((option) => option.value)).toEqual(["FOO", "OPENAI_API_KEY", "PATH", "PWD", "TERM"]);
+    expect(selection.options.map((option) => option.value)).toEqual([
+      "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+      "CODEX_PERMISSION_PROFILE",
+      "FOO",
+      "OPENAI_API_KEY",
+      "PATH",
+      "PWD",
+      "TERM"
+    ]);
     expect(selection.initialValues).toEqual(["FOO", "PATH"]);
     expect(defaultIncludeEnvKey("OPENAI_API_KEY")).toBe(false);
     expect(defaultIncludeEnvKey("TERM")).toBe(false);
+    expect(defaultIncludeEnvKey("CODEX_PERMISSION_PROFILE")).toBe(false);
+    expect(defaultIncludeEnvKey("CODEX_INTERNAL_ORIGINATOR_OVERRIDE")).toBe(false);
   });
 
   it("builds default, manual, and empty managed service environments", () => {

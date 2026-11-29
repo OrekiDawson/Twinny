@@ -11,6 +11,8 @@ describe("systemd user service helpers", () => {
       entrypoint: "/home/tester/.twinny/runner/node_modules/.bin/codex-twinny-bridge",
       environment: {
         PATH: "/usr/bin",
+        CODEX_PERMISSION_PROFILE: ":danger-full-access",
+        CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex Desktop",
         TWINNY_LARK_APP_SECRET: undefined
       }
     });
@@ -19,6 +21,7 @@ describe("systemd user service helpers", () => {
     expect(unit).toContain(`ExecStart="${process.execPath}" "${path.resolve("/home/tester/.twinny/runner/node_modules/.bin/codex-twinny-bridge")}" "run"`);
     expect(unit).toContain('Environment="PATH=/usr/bin" "TWINNY_HOME=/home/tester/.twinny"');
     expect(unit).not.toContain("TWINNY_LARK_APP_SECRET");
+    expect(unit).toContain("UnsetEnvironment=CODEX_PERMISSION_PROFILE CODEX_INTERNAL_ORIGINATOR_OVERRIDE");
     expect(unit).toContain("WantedBy=default.target");
   });
 

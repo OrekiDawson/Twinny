@@ -1283,8 +1283,10 @@ export function buildServiceEnvironmentStats(
 }
 
 export function defaultIncludeEnvKey(key: string): boolean {
-  return !sensitiveEnvPattern.test(key) && !terminalEnvKeys.has(key);
+  return !sensitiveEnvPattern.test(key) && !terminalEnvKeys.has(key) && !codexDesktopPolicyEnvKeys.has(key);
 }
+
+const codexDesktopPolicyEnvKeys = new Set(["CODEX_PERMISSION_PROFILE", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"]);
 
 export function buildServiceEnvironmentForChoice(
   home: string,
