@@ -87,6 +87,7 @@ export interface GoalRunOptions {
 
 export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions {
   objective?: undefined;
+  beforeThreadResume?: (threadId: string) => void;
   onThreadResumed?: (threadId: string) => void;
   afterResume?: () => Promise<boolean>;
   afterSettingsValidated?: () => Promise<void> | void;
@@ -235,6 +236,7 @@ export async function resumeCodexThreadGoal(
       const pausedGoal = await setCodexThreadGoalStatus(protocol, options.threadId, "paused", requestOptions);
       await options.afterGoalPaused?.(pausedGoal);
     }
+    options.beforeThreadResume?.(options.threadId);
     const resumed = await resumeCodexThread(protocol, options.threadId, {
       cwd: options.cwd,
       model: options.model,

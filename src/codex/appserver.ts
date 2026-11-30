@@ -538,6 +538,7 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
+        beforeThreadResume: (threadId) => this.appliedThreadModelSettings.delete(threadId),
         onThreadResumed: (threadId) => this.appliedThreadModelSettings.delete(threadId),
         goalResumeWasPending: goalResumePausedAt !== undefined,
         goalResumePausedAt,
