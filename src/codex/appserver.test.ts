@@ -270,33 +270,50 @@ describe("CodexAppServer", () => {
     const codexHome = makeTempDir();
     const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
     const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    const read = () => (server as unknown as { readPendingGoalResumes(): Promise<Record<string, number>> }).readPendingGoalResumes();
+    const read = async () => (await (server as unknown as { readPendingGoalResumeState(): Promise<{ pending: Record<string, number> }> }).readPendingGoalResumeState()).pending;
     await expect(read()).resolves.toEqual({});
     fs.writeFileSync(marker, '{"thread":1}');
     await expect(read()).resolves.toEqual({ thread: 1 });
-    for (const invalid of ['{"thread":', '{"thread":"legacy"}', '[]']) {
+    for (const invalid of ['{"thread":', '{"thread":"legacy"}', '[7]']) {
       fs.writeFileSync(marker, invalid);
       await expect(read()).rejects.toThrow();
       expect(fs.readFileSync(marker, "utf8")).toBe(invalid);
     }
-    fs.writeFileSync(marker, '["legacy-thread"]');
-    await expect(read()).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
-    expect(fs.readFileSync(marker, "utf8")).toBe('["legacy-thread"]');
     fs.rmSync(marker);
     fs.mkdirSync(marker);
     await expect(read()).rejects.toThrow();
     expect(fs.statSync(marker).isDirectory()).toBe(true);
   });
 
+  it("preserves legacy recovery records while unrelated Goals use a separate store", async () => {
+    const codexHome = makeTempDir();
+    const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
+    const legacy = '["legacy-thread"]';
+    fs.writeFileSync(marker, legacy);
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
+    type RecoveryStore = { pendingGoalResumeAt(id: string): Promise<number | undefined>; markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void> };
+    const store = server as unknown as RecoveryStore;
+    await expect(store.pendingGoalResumeAt("legacy-thread")).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
+    await expect(store.markPendingGoalResume("legacy-thread", 1)).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
+    await store.markPendingGoalResume("other-thread", 42);
+    expect(fs.readFileSync(marker, "utf8")).toBe(legacy);
+    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBe(42);
+    fs.renameSync(marker, `${marker}.backup`);
+    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBe(42);
+    await store.clearPendingGoalResume("other-thread");
+    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBeUndefined();
+    expect(fs.readFileSync(`${marker}.backup`, "utf8")).toBe(legacy);
+  });
+
   it("serializes concurrent recovery marker updates without losing entries", async () => {
     const codexHome = makeTempDir();
     const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
-    type RecoveryStore = { markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void>; readPendingGoalResumes(): Promise<Record<string, number>> };
+    type RecoveryStore = { markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void>; readPendingGoalResumeState(): Promise<{ pending: Record<string, number> }> };
     const [a, b] = servers as unknown as [RecoveryStore, RecoveryStore];
     await Promise.all([a.markPendingGoalResume("one", 1), b.markPendingGoalResume("two", 2)]);
-    expect(await a.readPendingGoalResumes()).toEqual({ one: 1, two: 2 });
+    expect((await a.readPendingGoalResumeState()).pending).toEqual({ one: 1, two: 2 });
     await Promise.all([a.clearPendingGoalResume("one"), b.markPendingGoalResume("three", 3)]);
-    expect(await a.readPendingGoalResumes()).toEqual({ two: 2, three: 3 });
+    expect((await a.readPendingGoalResumeState()).pending).toEqual({ two: 2, three: 3 });
   });
 
   it("excludes concurrent recovery for the same Goal across app-server instances", async () => {

@@ -746,31 +746,50 @@ export class CodexAppServer extends EventEmitter {
     }
   }
 
-  private async readPendingGoalResumes(): Promise<Record<string, number>> {
-    try {
-      const parsed: unknown = JSON.parse(await fs.readFile(this.pendingGoalResumeFile(), "utf8"));
-      if (Array.isArray(parsed) && parsed.every((value) => typeof value === "string")) {
-        throw new TwinnyError(
-          "Legacy pending Goal recovery records need manual review; the file was preserved and paused Goals were not restarted.",
-          "CODEX_GOAL_RECOVERY_LEGACY"
-        );
+  private async readPendingGoalResumeState(): Promise<{ pending: Record<string, number>; legacy: string[]; file: string }> {
+    const original = this.pendingGoalResumeFile();
+    const separate = `${original}.v2`;
+    const read = async (file: string): Promise<unknown> => {
+      try {
+        return JSON.parse(await fs.readFile(file, "utf8"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
       }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
-          Object.values(parsed).some((value) => typeof value !== "number" || !Number.isFinite(value))) {
-        throw new Error("Invalid pending Goal recovery state");
-      }
-      return parsed as Record<string, number>;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw error;
+    };
+    const primary = await read(original);
+    const secondary = await read(separate);
+    const legacy = Array.isArray(primary) && primary.every((value) => typeof value === "string") ? primary : [];
+    const hasLegacy = Array.isArray(primary) && primary.every((value) => typeof value === "string");
+    if (!hasLegacy && primary !== undefined && secondary !== undefined) {
+      throw new Error("Conflicting pending Goal recovery state files");
+    }
+    const file = hasLegacy || secondary !== undefined ? separate : original;
+    const parsed = file === separate ? secondary : primary;
+    if (parsed === undefined) return { pending: {}, legacy, file };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+        Object.values(parsed).some((value) => typeof value !== "number" || !Number.isFinite(value))) {
+      throw new Error("Invalid pending Goal recovery state");
+    }
+    return { pending: parsed as Record<string, number>, legacy, file };
+  }
+
+  private assertGoalNotInLegacyRecords(threadId: string, legacy: string[]): void {
+    if (legacy.includes(threadId)) {
+      throw new TwinnyError(
+        "This Goal has a legacy recovery record requiring manual review; the original file was preserved.",
+        "CODEX_GOAL_RECOVERY_LEGACY"
+      );
     }
   }
 
   private async pendingGoalResumeAt(threadId: string): Promise<number | undefined> {
-    return (await this.readPendingGoalResumes())[threadId];
+    const state = await this.readPendingGoalResumeState();
+    this.assertGoalNotInLegacyRecords(threadId, state.legacy);
+    return state.pending[threadId];
   }
 
-  private async updatePendingGoalResumes(update: (pending: Record<string, number>) => void): Promise<void> {
+  private async updatePendingGoalResumes(threadId: string, update: (pending: Record<string, number>) => void): Promise<void> {
     await fs.mkdir(this.options.codexHome, { recursive: true });
     const lockTarget = path.join(this.options.codexHome, "twinny-goal-resume-state.locktarget");
     await fs.appendFile(lockTarget, "", { mode: 0o600 });
@@ -778,22 +797,23 @@ export class CodexAppServer extends EventEmitter {
       realpath: false,
       retries: { retries: 100, minTimeout: 20, maxTimeout: 100 }
     });
-    const file = this.pendingGoalResumeFile();
-    const temporary = `${file}.${randomUUID()}.tmp`;
+    let temporary: string | undefined;
     try {
-      const pending = await this.readPendingGoalResumes();
-      update(pending);
+      const state = await this.readPendingGoalResumeState();
+      this.assertGoalNotInLegacyRecords(threadId, state.legacy);
+      temporary = `${state.file}.${randomUUID()}.tmp`;
+      update(state.pending);
       const handle = await fs.open(temporary, "wx", 0o600);
       try {
-        await handle.writeFile(JSON.stringify(pending), "utf8");
+        await handle.writeFile(JSON.stringify(state.pending), "utf8");
         await handle.sync();
       } finally {
         await handle.close();
       }
-      await fs.rename(temporary, file);
+      await fs.rename(temporary, state.file);
     } finally {
       try {
-        await fs.rm(temporary, { force: true });
+        if (temporary) await fs.rm(temporary, { force: true });
       } finally {
         await release();
       }
@@ -801,11 +821,11 @@ export class CodexAppServer extends EventEmitter {
   }
 
   private async markPendingGoalResume(threadId: string, pausedAt: number): Promise<void> {
-    await this.updatePendingGoalResumes((pending) => { pending[threadId] = pausedAt; });
+    await this.updatePendingGoalResumes(threadId, (pending) => { pending[threadId] = pausedAt; });
   }
 
   private async clearPendingGoalResume(threadId: string): Promise<void> {
-    await this.updatePendingGoalResumes((pending) => { delete pending[threadId]; });
+    await this.updatePendingGoalResumes(threadId, (pending) => { delete pending[threadId]; });
   }
 
   private requireBashContext(): CodexBashContext {
