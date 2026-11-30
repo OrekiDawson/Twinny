@@ -359,7 +359,11 @@ export class CodexAppServer extends EventEmitter {
       this.appliedThreadModelSettings.delete(threadId);
       throw new TwinnyError("Codex resumed this thread with a different model or provider; the turn was not started.", "CODEX_MODEL_SETTINGS_MISMATCH");
     }
-    if (settingsUpdateSucceeded || (response.model === modelSettings.model && response.modelProvider === modelSettings.modelProvider)) {
+    const updateMethodUnsupported = this.threadSettingsUpdateSupported === false;
+    const responseConfirmsSettings = response.model === modelSettings.model &&
+      response.modelProvider === modelSettings.modelProvider &&
+      response.reasoningEffort === modelSettings.effort;
+    if (settingsUpdateSucceeded || (updateMethodUnsupported && responseConfirmsSettings)) {
       this.rememberThreadModelSettings(threadId, modelSettings, config);
     } else {
       this.appliedThreadModelSettings.delete(threadId);
@@ -508,6 +512,7 @@ export class CodexAppServer extends EventEmitter {
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
+    const goalResumeWasPending = await this.hasPendingGoalResume(options.threadId);
     return this.requireBashContext().run({
       ...options,
       ...modelSettings,
@@ -515,15 +520,18 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
+        goalResumeWasPending,
+        beforeGoalPause: () => this.markPendingGoalResume(options.threadId),
+        afterGoalActivated: () => this.clearPendingGoalResume(options.threadId),
         afterResume: async () => {
           const updated = await this.updateThreadModelSettings(options.threadId, modelSettings);
           if (!updated && this.threadSettingsUpdateSupported === false) {
             return false;
           }
           if (!updated) throw new TwinnyError("Could not apply the active model settings to the resumed Goal.", "CODEX_MODEL_SETTINGS_UNCONFIRMED");
-          this.rememberThreadModelSettings(options.threadId, modelSettings, config);
           return true;
         },
+        afterSettingsValidated: () => this.rememberThreadModelSettings(options.threadId, modelSettings, config),
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
       }, { requestTimeoutMs: this.options.requestTimeoutMs }));
@@ -659,13 +667,17 @@ export class CodexAppServer extends EventEmitter {
         "CODEX_MODEL_SETTINGS_MISMATCH"
       );
     }
-    if (!settingsUpdateSucceeded && (!response.model || !response.modelProvider)) {
+    const updateMethodUnsupported = this.threadSettingsUpdateSupported === false;
+    const responseConfirmsSettings = response.model === modelSettings.model &&
+      response.modelProvider === modelSettings.modelProvider &&
+      response.reasoningEffort === modelSettings.effort;
+    if (!settingsUpdateSucceeded && (!updateMethodUnsupported || !responseConfirmsSettings)) {
       throw new TwinnyError(
-        "Codex could not confirm the active model and provider for this resumed thread; the turn was not started.",
+        "Codex could not confirm the active model, provider, and reasoning effort for this resumed thread; the turn was not started.",
         "CODEX_MODEL_SETTINGS_UNCONFIRMED"
       );
     }
-    if (settingsUpdateSucceeded || (response.model === modelSettings.model && response.modelProvider === modelSettings.modelProvider)) {
+    if (settingsUpdateSucceeded || (updateMethodUnsupported && responseConfirmsSettings)) {
       this.appliedThreadModelSettings.set(threadId, signature);
     }
   }
@@ -691,6 +703,41 @@ export class CodexAppServer extends EventEmitter {
       }
       return false;
     }
+  }
+
+  private pendingGoalResumeFile(): string {
+    return path.join(this.options.codexHome, "twinny-pending-goal-resumes.json");
+  }
+
+  private async readPendingGoalResumes(): Promise<string[]> {
+    try {
+      const parsed: unknown = JSON.parse(await fs.readFile(this.pendingGoalResumeFile(), "utf8"));
+      return Array.isArray(parsed) ? parsed.filter((threadId): threadId is string => typeof threadId === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async hasPendingGoalResume(threadId: string): Promise<boolean> {
+    return (await this.readPendingGoalResumes()).includes(threadId);
+  }
+
+  private async markPendingGoalResume(threadId: string): Promise<void> {
+    const pending = new Set(await this.readPendingGoalResumes());
+    pending.add(threadId);
+    await fs.mkdir(this.options.codexHome, { recursive: true });
+    await fs.writeFile(this.pendingGoalResumeFile(), JSON.stringify([...pending]), "utf8");
+  }
+
+  private async clearPendingGoalResume(threadId: string): Promise<void> {
+    const pending = new Set(await this.readPendingGoalResumes());
+    pending.delete(threadId);
+    await fs.mkdir(this.options.codexHome, { recursive: true });
+    if (pending.size === 0) {
+      await fs.rm(this.pendingGoalResumeFile(), { force: true });
+      return;
+    }
+    await fs.writeFile(this.pendingGoalResumeFile(), JSON.stringify([...pending]), "utf8");
   }
 
   private requireBashContext(): CodexBashContext {

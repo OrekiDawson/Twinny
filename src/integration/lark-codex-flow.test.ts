@@ -1012,6 +1012,13 @@ describe("Lark to Codex integration flow", () => {
       data: receiveMessageEvent({ eventId: "e_goal_restart", messageId: "m_goal_restart", text: "/goal keep goal running" })
     }));
     await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "goal set before restart");
+    const goalThreadId = codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params.threadId;
+    expect(typeof goalThreadId).toBe("string");
+    const settingsPath = `${harness.traceFile}.thread-settings.guest.json`;
+    const persistedSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
+    persistedSettings[goalThreadId as string] = { model: "deepseek-flash", modelProvider: "old-provider" };
+    fs.writeFileSync(settingsPath, JSON.stringify(persistedSettings), "utf8");
+    const updatesBeforeRecovery = codexOut(harness.readTrace(), "thread/settings/update").length;
 
     await harness.dispatchLarkJsonl(jsonl({
       event: "im.message.receive_v1",
@@ -1022,7 +1029,12 @@ describe("Lark to Codex integration flow", () => {
     });
 
     await harness.recoverCodexAppServer("guest");
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/get").length === 1, "goal recovered after restart");
+    await harness.waitForTrace((trace) =>
+      codexOut(trace, "thread/settings/update").length > updatesBeforeRecovery &&
+      codexOut(trace, "thread/goal/set").some((entry) => entry.message.params.status === "active"),
+    "goal recovered after restart");
+    const recoveredSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
+    expect(recoveredSettings[goalThreadId as string]).toEqual({ model: "gpt-5.5", modelProvider: "openai" });
     await harness.waitForTrace(
       (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("已实现目标")),
       "recovered goal completed"
@@ -2388,7 +2400,6 @@ import readline from "node:readline";
 
 const traceFile = ${JSON.stringify(traceFile)};
 const scriptFile = ${JSON.stringify(scriptFile)};
-const settingsFile = traceFile + ".thread-settings.json";
 if (process.argv.includes("--version")) {
   process.stdout.write("fake-codex 1.2.3\\n");
   process.exit(0);
@@ -2399,6 +2410,7 @@ const script = fs.readFileSync(scriptFile, "utf8")
   .filter(Boolean)
   .map((line) => JSON.parse(line));
 const profile = process.env.CODEX_HOME && process.env.CODEX_HOME.includes("/host/") ? "host" : "guest";
+const settingsFile = traceFile + ".thread-settings." + profile + ".json";
 const counts = new Map();
 const goals = new Map();
 const threadSettings = new Map(Object.entries(fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, "utf8")) : {}));
