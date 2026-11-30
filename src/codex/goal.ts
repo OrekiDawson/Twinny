@@ -197,6 +197,11 @@ export async function resumeCodexThreadGoal(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
+    await updateCodexThreadSettings(protocol, {
+      threadId: options.threadId,
+      model: options.model,
+      effort: options.effort ?? null
+    });
     await resumeCodexThread(protocol, options.threadId, {
       cwd: options.cwd,
       model: options.model,
@@ -204,11 +209,6 @@ export async function resumeCodexThreadGoal(
       modelProvider: options.modelProvider,
       config: options.config,
       sandbox: options.sandbox
-    });
-    await updateCodexThreadSettings(protocol, {
-      threadId: options.threadId,
-      model: options.model,
-      effort: options.effort ?? null
     });
     const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
     if (!goal) {

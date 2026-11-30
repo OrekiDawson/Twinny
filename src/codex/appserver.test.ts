@@ -307,6 +307,10 @@ describe("CodexAppServer", () => {
       const sent = readCapturedMessages(captureFile);
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
       expect(resumeRequests).toHaveLength(4);
+      for (const resumeRequest of resumeRequests) {
+        const resumeIndex = sent.indexOf(resumeRequest);
+        expect(sent[resumeIndex - 1]).toMatchObject({ method: "thread/settings/update" });
+      }
       const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
       expect(settingsUpdates).toHaveLength(4);
       expect(settingsUpdates[0]).toMatchObject({
@@ -928,7 +932,14 @@ rl.on("line", (line) => {
     return;
   }
   if (message.method === "thread/resume") {
-    send({ id: message.id, result: { thread: { id: message.params.threadId } } });
+    send({
+      id: message.id,
+      result: {
+        thread: { id: message.params.threadId },
+        model: message.params.model,
+        modelProvider: message.params.modelProvider
+      }
+    });
     return;
   }
   if (message.method === "thread/settings/update") {

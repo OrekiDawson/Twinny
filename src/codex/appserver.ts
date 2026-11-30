@@ -339,14 +339,24 @@ export class CodexAppServer extends EventEmitter {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
+    let settingsUpdateSucceeded = false;
+    try {
+      await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
+      settingsUpdateSucceeded = true;
+    } catch {
+      this.appliedThreadModelSettings.delete(threadId);
+    }
     const response = await resumeCodexThread(this.protocol, threadId, {
       cwd,
       ...modelSettings,
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
-    await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
-    this.rememberThreadModelSettings(threadId, modelSettings, config);
+    if (settingsUpdateSucceeded && response.model === modelSettings.model && response.modelProvider === modelSettings.modelProvider) {
+      this.rememberThreadModelSettings(threadId, modelSettings, config);
+    } else {
+      this.appliedThreadModelSettings.delete(threadId);
+    }
     return response;
   }
 
@@ -615,14 +625,31 @@ export class CodexAppServer extends EventEmitter {
     if (this.appliedThreadModelSettings.get(threadId) === signature) {
       return;
     }
-    await resumeCodexThread(this.protocol, threadId, {
+    let settingsUpdateSucceeded = false;
+    try {
+      await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
+      settingsUpdateSucceeded = true;
+    } catch {
+      this.appliedThreadModelSettings.delete(threadId);
+    }
+    const response = await resumeCodexThread(this.protocol, threadId, {
       cwd,
       ...modelSettings,
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
-    await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
-    this.appliedThreadModelSettings.set(threadId, signature);
+    if (
+      (response.model && response.model !== modelSettings.model) ||
+      (response.modelProvider && response.modelProvider !== modelSettings.modelProvider)
+    ) {
+      throw new TwinnyError(
+        `Codex resumed thread with ${response.modelProvider ?? "unknown provider"}/${response.model ?? "unknown model"}, expected ${modelSettings.modelProvider}/${modelSettings.model}.`,
+        "CODEX_MODEL_SETTINGS_MISMATCH"
+      );
+    }
+    if (settingsUpdateSucceeded) {
+      this.appliedThreadModelSettings.set(threadId, signature);
+    }
   }
 
   private requireBashContext(): CodexBashContext {
