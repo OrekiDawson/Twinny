@@ -531,8 +531,6 @@ export class CodexAppServer extends EventEmitter {
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     const goalResumePausedAt = await this.pendingGoalResumeAt(options.threadId);
-    // A resume can return a different thread and reset its settings as well.
-    this.appliedThreadModelSettings.clear();
     return this.requireBashContext().run({
       ...options,
       ...modelSettings,
@@ -540,6 +538,7 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
+        onThreadResumed: (threadId) => this.appliedThreadModelSettings.delete(threadId),
         goalResumeWasPending: goalResumePausedAt !== undefined,
         goalResumePausedAt,
         beforeGoalPause: () => this.markPendingGoalResume(options.threadId, -1),

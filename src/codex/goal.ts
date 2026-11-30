@@ -87,6 +87,7 @@ export interface GoalRunOptions {
 
 export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions {
   objective?: undefined;
+  onThreadResumed?: (threadId: string) => void;
   afterResume?: () => Promise<boolean>;
   afterSettingsValidated?: () => Promise<void> | void;
   goalResumeWasPending?: boolean;
@@ -242,6 +243,7 @@ export async function resumeCodexThreadGoal(
       config: options.config,
       sandbox: options.sandbox
     });
+    options.onThreadResumed?.(resumed.thread.id);
     if (resumed.thread.id !== options.threadId) {
       throw new TwinnyError("Codex resumed a different thread; the Goal was not continued.", "CODEX_THREAD_RESUME_MISMATCH");
     }

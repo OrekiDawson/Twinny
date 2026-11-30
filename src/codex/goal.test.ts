@@ -28,17 +28,21 @@ class FakeGoalProtocol extends EventEmitter {
 describe("runCodexThreadGoal", () => {
   it("does not reactivate a Goal if resume returns another thread", async () => {
     const protocol = new FakeGoalProtocol();
+    const cached = new Map<string, string>();
     const original = protocol.request.bind(protocol);
     protocol.request = async (method, params) => {
       if (method === "thread/resume") {
         protocol.requests.push({ method, params });
+        cached.set("different-thread", "concurrently refreshed signature");
         return { thread: { id: "different-thread" }, model: "gpt-6.1-terra", modelProvider: "custom" } as never;
       }
       return original(method, params);
     };
     await expect(resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
-      threadId: "thread_1", cwd: "/tmp", model: "gpt-6.1-terra", modelProvider: "custom"
+      threadId: "thread_1", cwd: "/tmp", model: "gpt-6.1-terra", modelProvider: "custom",
+      onThreadResumed: (threadId) => { cached.delete(threadId); }
     })).rejects.toThrow("different thread");
+    expect(cached.has("different-thread")).toBe(false);
     expect(protocol.currentGoal.status).toBe("paused");
     expect(protocol.requests.map((request) => request.method)).toEqual(["thread/goal/get", "thread/goal/set", "thread/resume"]);
   });
