@@ -50,13 +50,37 @@ describe("codex turn payloads", () => {
         threadId: "thread_123",
         text: "implement",
         cwd: "/tmp/twinny/workspaces/p2p_ou_1",
+        model: "gpt-6.1-terra",
+        effort: "high",
         mode: "default"
       })
     ).toMatchObject({
       collaborationMode: {
         mode: "default",
         settings: {
+          model: "gpt-6.1-terra",
+          reasoning_effort: "high",
           developer_instructions: null
+        }
+      }
+    });
+  });
+
+  it("sends the active Codex model on turns that resume an existing thread", () => {
+    expect(
+      buildTurnStartParams({
+        threadId: "thread_resumed",
+        text: "continue",
+        cwd: "/tmp/twinny/workspaces/p2p_ou_1",
+        model: "gpt-6.1-terra",
+        effort: "high"
+      })
+    ).toMatchObject({
+      collaborationMode: {
+        mode: "default",
+        settings: {
+          model: "gpt-6.1-terra",
+          reasoning_effort: "high"
         }
       }
     });

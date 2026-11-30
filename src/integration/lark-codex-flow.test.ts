@@ -2347,6 +2347,14 @@ function adaptLarkSender(sender: LarkMessageSender, config: TwinnyConfig): LarkR
 }
 
 function createIntegrationConfig(tempDir: string, fakeCodexBinary: string): TwinnyConfig {
+  const codexHomes = ["host", "guest"].map((profile) => path.join(tempDir, "profiles", profile, "codex"));
+  for (const codexHome of codexHomes) {
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(
+      path.join(codexHome, "config.toml"),
+      'model = "gpt-5.5"\nmodel_provider = "openai"\nmodel_reasoning_effort = "medium"\n'
+    );
+  }
   return createTwinnyConfig({
     home: tempDir,
     homeRandom: "0123456789abcdef0123456789abcdef",

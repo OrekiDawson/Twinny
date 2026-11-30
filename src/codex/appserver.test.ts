@@ -191,6 +191,7 @@ describe("CodexAppServer", () => {
     const codexHome = path.join(tempDir, "codex-home");
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_1");
     fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
 
     const server = new CodexAppServer({
       profile: "guest",
@@ -260,6 +261,12 @@ describe("CodexAppServer", () => {
         status: "completed",
         durationMs: 7
       });
+      fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "gpt-6.1-terra"\n');
+      await expect(server.startTurn({
+        threadId: "thread-existing",
+        text: "after provider switch",
+        cwd: workspace
+      })).resolves.toMatchObject({ threadId: "thread-existing", status: "completed" });
       await expect(server.compactThread({ threadId: "thread-existing", cwd: workspace })).resolves.toMatchObject({
         threadId: "thread-existing",
         turnId: "turn-compact",
@@ -290,8 +297,44 @@ describe("CodexAppServer", () => {
         })
       ).resolves.toBeUndefined();
       await expect(server.interruptTurn({ threadId: "thread-existing", turnId: "turn-1" })).resolves.toBeUndefined();
+      await expect(server.unsubscribeThread("thread-existing")).resolves.toBeUndefined();
+      await expect(server.startTurn({
+        threadId: "thread-existing",
+        text: "after unsubscribe",
+        cwd: workspace
+      })).resolves.toMatchObject({ threadId: "thread-existing", status: "completed" });
 
       const sent = readCapturedMessages(captureFile);
+      const resumeRequests = sent.filter((message) => message.method === "thread/resume");
+      expect(resumeRequests).toHaveLength(4);
+      expect(resumeRequests[0]).toMatchObject({
+          params: {
+            model: "gpt-6.1-terra",
+            modelProvider: "custom",
+            config: {
+              model_provider: "custom",
+              model_reasoning_effort: "high",
+              agents: {
+                default_subagent_model: "gpt-6.1-terra",
+                default_subagent_reasoning_effort: "high"
+              }
+            }
+          }
+        });
+      expect(resumeRequests[1]).toMatchObject({
+        params: {
+          modelProvider: "openai",
+          config: {
+            model_provider: "openai",
+            model_reasoning_effort: null,
+            agents: {
+              default_subagent_model: "gpt-6.1-terra",
+              default_subagent_reasoning_effort: null
+            }
+          }
+        }
+      });
+      expect(resumeRequests[3]).toMatchObject({ params: { modelProvider: "openai" } });
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         expect(message).toMatchObject({ params: { config: { "hooks.state": {
           "twinny-context": { trusted_hash: "sha256:context" }
@@ -310,6 +353,14 @@ describe("CodexAppServer", () => {
         params: {
           cwd: workspace,
           approvalPolicy: "never",
+          model: "gpt-6.1-terra",
+          config: {
+            model_reasoning_effort: "high",
+            agents: {
+              default_subagent_model: "gpt-6.1-terra",
+              default_subagent_reasoning_effort: "high"
+            }
+          },
           persistExtendedHistory: true,
           developerInstructions: "main instructions",
           dynamicTools: expect.arrayContaining([
@@ -362,8 +413,8 @@ describe("CodexAppServer", () => {
           excludeTurns: true,
           ephemeral: true,
           developerInstructions: "side instructions",
-          model: "gpt-5.5",
-          config: { model_reasoning_effort: "medium" }
+          model: "gpt-6.1-terra",
+          config: { model_reasoning_effort: "high" }
         }
       });
       expect(sent.find((message) => message.method === "thread/inject_items")).toMatchObject({
@@ -381,7 +432,11 @@ describe("CodexAppServer", () => {
           threadId: "thread-existing",
           input: [{ type: "text", text: "hello from lark", text_elements: [] }],
           cwd: workspace,
-          approvalPolicy: "never"
+          approvalPolicy: "never",
+          collaborationMode: {
+            mode: "default",
+            settings: { model: "gpt-6.1-terra", reasoning_effort: "high" }
+          }
         }
       });
       expect(guestTurnStart?.params).not.toHaveProperty("sandboxPolicy");
@@ -512,6 +567,7 @@ describe("CodexAppServer", () => {
     const codexHome = path.join(tempDir, "host-codex-home");
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_owner");
     fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
 
     const server = new CodexAppServer({
       profile: "host",
@@ -565,6 +621,10 @@ describe("CodexAppServer", () => {
           input: [{ type: "text", text: "host work", text_elements: [] }],
           cwd: workspace,
           approvalPolicy: "never",
+          collaborationMode: {
+            mode: "default",
+            settings: { model: "gpt-6.1-terra", reasoning_effort: "high" }
+          },
           sandboxPolicy: { type: "dangerFullAccess" }
         }
       });
@@ -580,6 +640,7 @@ describe("CodexAppServer", () => {
     const codexHome = path.join(tempDir, "codex-home");
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_1");
     fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
 
     const server = new CodexAppServer({
       profile: "host",
@@ -771,6 +832,7 @@ describe("ProfileCodexAppServerPool", () => {
       }
     });
     const host = pool.get("host");
+    writeCodexModelConfig(path.join(tempDir, "host-codex-home"));
 
     try {
       const exited = onceExit(host);
@@ -795,6 +857,14 @@ function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-codex-test-"));
   tempDirs.push(dir);
   return dir;
+}
+
+function writeCodexModelConfig(codexHome: string): void {
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, "config.toml"),
+    'model = "gpt-6.1-terra"\nmodel_provider = "custom"\nmodel_reasoning_effort = "high"\n'
+  );
 }
 
 function createFakeCodexBinary(

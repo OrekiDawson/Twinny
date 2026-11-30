@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { CodexProtocolClient } from "./protocol.js";
 import { readCodexRuntimeConfig } from "./config.js";
@@ -40,5 +43,18 @@ describe("Codex runtime config", () => {
       model: "vendor/model-with-punctuation.v2",
       modelProvider: "vendor-proxy"
     });
+  });
+
+  it("treats a missing config.toml as an empty config", async () => {
+    const codexHome = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-empty-codex-home-"));
+    try {
+      await expect(readCodexRuntimeConfig(
+        { request: vi.fn() } as unknown as CodexProtocolClient,
+        undefined,
+        codexHome
+      )).resolves.toEqual({});
+    } finally {
+      await fs.rm(codexHome, { recursive: true, force: true });
+    }
   });
 });

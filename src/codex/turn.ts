@@ -63,7 +63,8 @@ export interface TurnStartOptions {
   sandboxPolicy?: CodexSandboxPolicy;
   mode?: CodexThreadMode;
   model?: string;
-  effort?: string;
+  effort?: string | null;
+  beforeStart?: () => Promise<void>;
   onTurnStarted?: (turnId: string) => Promise<void> | void;
   onAgentMessage?: (message: CompletedAgentMessage) => Promise<void> | void;
   onImageGeneration?: (image: CodexImageGeneration) => Promise<void> | void;
@@ -282,6 +283,7 @@ export interface TurnInterruptParams {
 
 export interface ThreadCompactStartOptions {
   threadId: string;
+  beforeCompact?: () => Promise<void>;
   onTurnStarted?: (turnId: string) => Promise<void> | void;
   onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
 }
@@ -341,12 +343,12 @@ export function buildTurnStartParams(options: TurnStartOptions): TurnStartParams
   if (options.sandboxPolicy) {
     params.sandboxPolicy = options.sandboxPolicy;
   }
-  if (options.mode) {
+  if (options.model) {
     params.collaborationMode = {
-      mode: options.mode,
+      mode: options.mode ?? "default",
       settings: {
-        model: options.model ?? "gpt-5.5",
-        reasoning_effort: options.effort ?? "medium",
+        model: options.model,
+        reasoning_effort: options.effort ?? null,
         developer_instructions: null
       }
     };
@@ -401,6 +403,7 @@ export async function startCodexTurn(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
+    await options.beforeStart?.();
     const response = await protocol.request<TurnStartResponse, TurnStartParams>(
       "turn/start",
       buildTurnStartParams(options),
@@ -431,6 +434,24 @@ export async function compactCodexThread(
   options: ThreadCompactStartOptions,
   requestOptions: TurnRequestOptions = {}
 ): Promise<CodexTurnResult> {
+  const onResumeServerRequest = (request: CodexRequestMessage): void => {
+    if (
+      !requestMatchesThread(request, options.threadId) ||
+      (activeTurnAccumulators.get(protocol)?.get(options.threadId)?.size ?? 0) > 0
+    ) {
+      return;
+    }
+    protocol.respondError(request.id, {
+      code: "TWINNY_UNSUPPORTED_SERVER_REQUEST",
+      message: `Twinny does not implement Codex server request ${request.method} during compact`
+    });
+  };
+  protocol.on("serverRequest", onResumeServerRequest);
+  try {
+    await options.beforeCompact?.();
+  } finally {
+    protocol.off("serverRequest", onResumeServerRequest);
+  }
   const accumulator = new TurnOutputAccumulator(options.threadId, undefined, {
     onTurnStarted: options.onTurnStarted,
     onTokenUsage: options.onTokenUsage

@@ -65,7 +65,7 @@ export interface GoalRunOptions {
   triggerOpenId?: string;
   cwd: string;
   model?: string;
-  effort?: string;
+  effort?: string | null;
   modelProvider?: string;
   sandbox?: ThreadRuntimeOptions["sandbox"];
   sandboxPolicy?: CodexSandboxPolicy;
@@ -82,6 +82,7 @@ export interface GoalRunOptions {
   ) => Promise<void> | void;
   onSetThreadName?: (request: CodexSetThreadNameToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
   onDynamicToolCall?: (request: CodexTwinnyDynamicToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
+  beforeRun?: () => Promise<void>;
 }
 
 export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions {
@@ -155,6 +156,7 @@ export async function runCodexThreadGoal(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
+    await options.beforeRun?.();
     if (options.objective !== undefined) {
       const goal = await setCodexThreadGoal(protocol, {
         threadId: options.threadId,
