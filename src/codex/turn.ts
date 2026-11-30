@@ -434,6 +434,7 @@ export async function compactCodexThread(
   options: ThreadCompactStartOptions,
   requestOptions: TurnRequestOptions = {}
 ): Promise<CodexTurnResult> {
+  await options.beforeCompact?.();
   const accumulator = new TurnOutputAccumulator(options.threadId, undefined, {
     onTurnStarted: options.onTurnStarted,
     onTokenUsage: options.onTokenUsage
@@ -454,7 +455,6 @@ export async function compactCodexThread(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
-    await options.beforeCompact?.();
     await protocol.request<Record<string, never>, ThreadCompactStartParams>(
       "thread/compact/start",
       { threadId: options.threadId },

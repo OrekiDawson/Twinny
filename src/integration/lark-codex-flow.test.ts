@@ -235,7 +235,7 @@ describe("Lark to Codex integration flow", () => {
 
     await harness.recoverCodexAppServer("guest");
     await harness.waitForTrace(
-      (trace) => codexOut(trace, "thread/resume").length >= 2 && codexOut(trace, "turn/start").length === 2,
+      (trace) => codexOut(trace, "thread/resume").length === 1 && codexOut(trace, "turn/start").length === 2,
       "thread resumed before recovered turn"
     );
     await harness.waitForTrace(

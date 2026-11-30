@@ -144,6 +144,7 @@ export class CodexAppServer extends EventEmitter {
   private startPromise: Promise<InitializeResponse> | undefined;
   private codexVersion: string | undefined;
   private bashContext: CodexBashContext | undefined;
+  private readonly appliedThreadModelSettings = new Map<string, string>();
 
   constructor(private readonly options: CodexAppServerOptions) {
     super();
@@ -224,6 +225,7 @@ export class CodexAppServer extends EventEmitter {
       this.child = undefined;
       this.protocolClient = undefined;
       this.initializeResponse = undefined;
+      this.appliedThreadModelSettings.clear();
       void cleanup.then(() => {
         if (this.processTree === processTree) {
           this.processTree = undefined;
@@ -251,6 +253,7 @@ export class CodexAppServer extends EventEmitter {
       if (this.protocolClient === protocol) {
         this.protocolClient = undefined;
         this.initializeResponse = undefined;
+        this.appliedThreadModelSettings.clear();
       }
       throw error;
     }
@@ -316,13 +319,15 @@ export class CodexAppServer extends EventEmitter {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
-    return startCodexThread(this.protocol, {
+    const response = await startCodexThread(this.protocol, {
       cwd,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
       developerInstructions: options.developerInstructions,
       ...modelSettings,
       config
     });
+    this.rememberThreadModelSettings(response.thread.id, modelSettings, config);
+    return response;
   }
 
   async resumeThread(
@@ -333,12 +338,14 @@ export class CodexAppServer extends EventEmitter {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
-    return resumeCodexThread(this.protocol, threadId, {
+    const response = await resumeCodexThread(this.protocol, threadId, {
       cwd,
       ...modelSettings,
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
+    this.rememberThreadModelSettings(threadId, modelSettings, config);
+    return response;
   }
 
   async forkThread(
@@ -355,12 +362,14 @@ export class CodexAppServer extends EventEmitter {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
-    return forkCodexThread(this.protocol, threadId, {
+    const response = await forkCodexThread(this.protocol, threadId, {
       cwd,
       ...options,
       ...modelSettings,
       config
     });
+    this.rememberThreadModelSettings(response.thread.id, modelSettings, config);
+    return response;
   }
 
   async readConfig(cwd?: string): Promise<CodexRuntimeConfig> {
@@ -409,12 +418,7 @@ export class CodexAppServer extends EventEmitter {
     return this.requireBashContext().run(this.buildTurnStartOptions({
       ...options,
       ...modelSettings,
-      beforeStart: () => resumeCodexThread(this.protocol, options.threadId, {
-        cwd: options.cwd,
-        ...modelSettings,
-        config,
-        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
-      }).then(() => undefined)
+      beforeStart: () => this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config)
     }), (tracked) => startCodexTurn(this.protocol, tracked, {
       requestTimeoutMs: this.options.requestTimeoutMs
     }));
@@ -431,12 +435,7 @@ export class CodexAppServer extends EventEmitter {
     return compactCodexThread(this.protocol, {
       ...options,
       beforeCompact: async () => {
-        await resumeCodexThread(this.protocol, options.threadId, {
-          cwd: threadCwd,
-          ...modelSettings,
-          config,
-          sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
-        });
+        await this.ensureThreadModelSettings(options.threadId, threadCwd, modelSettings, config);
       }
     }, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
@@ -477,12 +476,7 @@ export class CodexAppServer extends EventEmitter {
     return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
       runCodexThreadGoal(this.protocol, {
         ...tracked,
-        beforeRun: () => resumeCodexThread(this.protocol, options.threadId, {
-          cwd: options.cwd,
-          ...modelSettings,
-          config,
-          sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
-        }).then(() => undefined),
+        beforeRun: () => this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config),
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
       }, { requestTimeoutMs: this.options.requestTimeoutMs }));
@@ -507,6 +501,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
+    this.appliedThreadModelSettings.clear();
     const child = this.child;
     const processTree = this.processTree;
     this.protocolClient?.close();
@@ -597,6 +592,33 @@ export class CodexAppServer extends EventEmitter {
         default_subagent_reasoning_effort: modelSettings.effort
       }
     };
+  }
+
+  private rememberThreadModelSettings(
+    threadId: string,
+    modelSettings: { model: string; effort: string | null; modelProvider: string },
+    config: Record<string, unknown>
+  ): void {
+    this.appliedThreadModelSettings.set(threadId, JSON.stringify({ ...modelSettings, config }));
+  }
+
+  private async ensureThreadModelSettings(
+    threadId: string,
+    cwd: string,
+    modelSettings: { model: string; effort: string | null; modelProvider: string },
+    config: Record<string, unknown>
+  ): Promise<void> {
+    const signature = JSON.stringify({ ...modelSettings, config });
+    if (this.appliedThreadModelSettings.get(threadId) === signature) {
+      return;
+    }
+    await resumeCodexThread(this.protocol, threadId, {
+      cwd,
+      ...modelSettings,
+      config,
+      sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
+    });
+    this.appliedThreadModelSettings.set(threadId, signature);
   }
 
   private requireBashContext(): CodexBashContext {

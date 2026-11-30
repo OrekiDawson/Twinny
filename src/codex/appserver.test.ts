@@ -261,6 +261,12 @@ describe("CodexAppServer", () => {
         status: "completed",
         durationMs: 7
       });
+      fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "gpt-6.1-terra"\n');
+      await expect(server.startTurn({
+        threadId: "thread-existing",
+        text: "after provider switch",
+        cwd: workspace
+      })).resolves.toMatchObject({ threadId: "thread-existing", status: "completed" });
       await expect(server.compactThread({ threadId: "thread-existing", cwd: workspace })).resolves.toMatchObject({
         threadId: "thread-existing",
         turnId: "turn-compact",
@@ -294,12 +300,14 @@ describe("CodexAppServer", () => {
 
       const sent = readCapturedMessages(captureFile);
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
-      expect(resumeRequests.length).toBeGreaterThanOrEqual(2);
-      for (const message of resumeRequests) {
-        expect(message).toMatchObject({
+      expect(resumeRequests).toHaveLength(3);
+      expect(resumeRequests[0]).toMatchObject({
           params: {
             model: "gpt-6.1-terra",
+            modelProvider: "custom",
             config: {
+              model_provider: "custom",
+              model_reasoning_effort: "high",
               agents: {
                 default_subagent_model: "gpt-6.1-terra",
                 default_subagent_reasoning_effort: "high"
@@ -307,7 +315,19 @@ describe("CodexAppServer", () => {
             }
           }
         });
-      }
+      expect(resumeRequests[1]).toMatchObject({
+        params: {
+          modelProvider: "openai",
+          config: {
+            model_provider: "openai",
+            model_reasoning_effort: null,
+            agents: {
+              default_subagent_model: "gpt-6.1-terra",
+              default_subagent_reasoning_effort: null
+            }
+          }
+        }
+      });
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         expect(message).toMatchObject({ params: { config: { "hooks.state": {
           "twinny-context": { trusted_hash: "sha256:context" }
