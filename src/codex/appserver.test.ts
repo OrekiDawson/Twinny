@@ -233,6 +233,30 @@ describe("CodexAppServer", () => {
     }
   });
 
+  it("applies settings to the thread returned by resume when its ID changes", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resumeThreadId: "thread-new", resetSettingsOnResume: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      const resumed = await server.resumeThread("thread-existing", workspace);
+      expect(resumed).toMatchObject({ thread: { id: "thread-new" }, model: "gpt-6.1-terra", reasoningEffort: "high" });
+      const updates = readCapturedMessages(captureFile).filter((request) => request.method === "thread/settings/update");
+      expect(updates.map((request) => (request.params as { threadId: string }).threadId)).toEqual(["thread-existing", "thread-new"]);
+      await server.startTurn({ threadId: "thread-new", text: "hello", cwd: workspace });
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("preserves a successful resume but blocks a turn when post-resume settings cannot be confirmed", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");
@@ -1096,7 +1120,7 @@ function writeCodexModelConfig(codexHome: string): void {
 function createFakeCodexBinary(
   tempDir: string,
   captureFile: string,
-  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string; resetSettingsOnResume?: boolean; failSettingsAfterResume?: boolean } = {}
+  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string; resetSettingsOnResume?: boolean; failSettingsAfterResume?: boolean; resumeThreadId?: string } = {}
 ): string {
   const binary = path.join(tempDir, "fake-codex.mjs");
   fs.writeFileSync(
@@ -1166,7 +1190,7 @@ rl.on("line", (line) => {
     send({
       id: message.id,
       result: {
-        thread: { id: message.params.threadId },
+        thread: { id: ${JSON.stringify(options.resumeThreadId ?? null)} || message.params.threadId },
         model,
         reasoningEffort: effectiveEffort,
         modelProvider: message.params.modelProvider

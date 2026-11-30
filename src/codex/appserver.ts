@@ -357,9 +357,11 @@ export class CodexAppServer extends EventEmitter {
       this.appliedThreadModelSettings.delete(threadId);
       throw error;
     }
+    const resumedThreadId = response.thread.id;
+    this.appliedThreadModelSettings.delete(resumedThreadId);
     let updatedAfterResume = false;
     if (this.threadSettingsUpdateSupported !== false) {
-      settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
+      settingsUpdateSucceeded = await this.updateThreadModelSettings(resumedThreadId, modelSettings);
       updatedAfterResume = settingsUpdateSucceeded;
     }
     if ((!updatedAfterResume && response.model !== modelSettings.model) || response.modelProvider !== modelSettings.modelProvider) {
@@ -371,7 +373,7 @@ export class CodexAppServer extends EventEmitter {
       response.modelProvider === modelSettings.modelProvider &&
       (response.reasoningEffort === modelSettings.effort || (modelSettings.effort === null && (response.reasoningEffort === null || response.reasoningEffort === undefined)));
     if (settingsUpdateSucceeded || (updateMethodUnsupported && responseConfirmsSettings)) {
-      this.rememberThreadModelSettings(threadId, modelSettings, config);
+      this.rememberThreadModelSettings(resumedThreadId, modelSettings, config);
     } else {
       this.appliedThreadModelSettings.delete(threadId);
     }
@@ -673,6 +675,9 @@ export class CodexAppServer extends EventEmitter {
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
+    if (response.thread.id !== threadId) {
+      throw new TwinnyError("Codex resumed a different thread; the turn was not started.", "CODEX_THREAD_RESUME_MISMATCH");
+    }
     let updatedAfterResume = false;
     if (this.threadSettingsUpdateSupported !== false) {
       settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
