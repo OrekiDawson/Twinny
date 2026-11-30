@@ -2451,7 +2451,14 @@ function defaultResult(message, method, nth) {
     return { thread: { id: profile + "_thread_" + nth } };
   }
   if (method === "thread/resume") {
-    return { thread: { id: message.params.threadId } };
+    return {
+      thread: { id: message.params.threadId },
+      model: message.params.model,
+      modelProvider: message.params.modelProvider
+    };
+  }
+  if (method === "thread/settings/update") {
+    return {};
   }
   if (method === "thread/goal/set") {
     const goal = {
