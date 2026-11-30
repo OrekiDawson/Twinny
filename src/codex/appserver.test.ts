@@ -384,7 +384,11 @@ describe("CodexAppServer", () => {
           threadId: "thread-existing",
           input: [{ type: "text", text: "hello from lark", text_elements: [] }],
           cwd: workspace,
-          approvalPolicy: "never"
+          approvalPolicy: "never",
+          collaborationMode: {
+            mode: "default",
+            settings: { model: "gpt-6.1-terra", reasoning_effort: "high" }
+          }
         }
       });
       expect(guestTurnStart?.params).not.toHaveProperty("sandboxPolicy");
@@ -569,6 +573,10 @@ describe("CodexAppServer", () => {
           input: [{ type: "text", text: "host work", text_elements: [] }],
           cwd: workspace,
           approvalPolicy: "never",
+          collaborationMode: {
+            mode: "default",
+            settings: { model: "gpt-6.1-terra", reasoning_effort: "high" }
+          },
           sandboxPolicy: { type: "dangerFullAccess" }
         }
       });

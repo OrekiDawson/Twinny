@@ -341,9 +341,9 @@ export function buildTurnStartParams(options: TurnStartOptions): TurnStartParams
   if (options.sandboxPolicy) {
     params.sandboxPolicy = options.sandboxPolicy;
   }
-  if (options.mode && options.model) {
+  if (options.model) {
     params.collaborationMode = {
-      mode: options.mode,
+      mode: options.mode ?? "default",
       settings: {
         model: options.model,
         reasoning_effort: options.effort ?? null,
