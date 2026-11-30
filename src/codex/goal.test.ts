@@ -69,6 +69,37 @@ describe("runCodexThreadGoal", () => {
     await expect(resultPromise).resolves.toMatchObject({ status: "completed" });
   });
 
+  it("does not pause a Goal when the recovery intent cannot be persisted", async () => {
+    const protocol = new FakeGoalProtocol();
+    await expect(resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
+      threadId: "thread_1", cwd: "/tmp", model: "gpt-6.1-terra", modelProvider: "custom",
+      beforeGoalPause: async () => { throw new Error("storage unavailable"); }
+    })).rejects.toThrow("storage unavailable");
+    expect(protocol.currentGoal.status).toBe("active");
+    expect(protocol.requests.map((request) => request.method)).toEqual(["thread/goal/get"]);
+  });
+
+  it("fails closed when a pause succeeds but its response is lost", async () => {
+    const protocol = new FakeGoalProtocol();
+    const original = protocol.request.bind(protocol);
+    const intent = vi.fn();
+    protocol.request = async (method, params) => {
+      if (method === "thread/goal/set" && (params as { status?: string }).status === "paused") {
+        await original(method, params);
+        throw new Error("response lost");
+      }
+      return original(method, params);
+    };
+    const options = { threadId: "thread_1", cwd: "/tmp", model: "gpt-6.1-terra", modelProvider: "custom", beforeGoalPause: intent };
+    await expect(resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, options)).rejects.toThrow("response lost");
+    expect(intent).toHaveBeenCalledOnce();
+    expect(protocol.currentGoal.status).toBe("paused");
+    await expect(resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
+      ...options, goalResumeWasPending: true, goalResumePausedAt: -1
+    })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_PAUSED" });
+    expect(protocol.requests.filter((request) => request.method === "thread/goal/set")).toHaveLength(1);
+  });
+
   it("waits for the current turn final answer when a terminal goal update has no turn id", async () => {
     const protocol = new FakeGoalProtocol();
     const resultPromise = runCodexThreadGoal(

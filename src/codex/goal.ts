@@ -91,6 +91,7 @@ export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions 
   afterSettingsValidated?: () => Promise<void> | void;
   goalResumeWasPending?: boolean;
   goalResumePausedAt?: number;
+  beforeGoalPause?: () => Promise<void> | void;
   afterGoalPaused?: (goal: ThreadGoal) => Promise<void> | void;
   afterGoalActivated?: () => Promise<void> | void;
 }
@@ -229,6 +230,7 @@ export async function resumeCodexThreadGoal(
     }
     goalWasActive = persistedGoal.status === "active" || isTemporaryPause;
     if (goalWasActive) {
+      if (!isTemporaryPause) await options.beforeGoalPause?.();
       const pausedGoal = await setCodexThreadGoalStatus(protocol, options.threadId, "paused", requestOptions);
       await options.afterGoalPaused?.(pausedGoal);
     }

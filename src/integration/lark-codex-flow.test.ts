@@ -929,12 +929,12 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "thread/goal/get", nth: 1 },
+        after: { method: "thread/goal/set", nth: 2 },
         notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_after_restart" } } }
       },
       {
         profile: "guest",
-        after: { method: "thread/goal/get", nth: 1 },
+        after: { method: "thread/goal/set", nth: 2 },
         delayMs: 60,
         notify: {
           method: "turn/completed",
@@ -951,7 +951,7 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "thread/goal/get", nth: 1 },
+        after: { method: "thread/goal/set", nth: 2 },
         delayMs: 70,
         notify: {
           method: "thread/goal/updated",
@@ -1019,6 +1019,7 @@ describe("Lark to Codex integration flow", () => {
     persistedSettings[goalThreadId as string] = { model: "deepseek-flash", modelProvider: "old-provider" };
     fs.writeFileSync(settingsPath, JSON.stringify(persistedSettings), "utf8");
     const updatesBeforeRecovery = codexOut(harness.readTrace(), "thread/settings/update").length;
+    const goalsBeforeRecovery = codexOut(harness.readTrace(), "thread/goal/set").length;
 
     await harness.dispatchLarkJsonl(jsonl({
       event: "im.message.receive_v1",
@@ -1029,10 +1030,24 @@ describe("Lark to Codex integration flow", () => {
     });
 
     await harness.recoverCodexAppServer("guest");
-    await harness.waitForTrace((trace) =>
-      codexOut(trace, "thread/settings/update").length > updatesBeforeRecovery &&
-      codexOut(trace, "thread/goal/set").some((entry) => (entry.message.params as { status?: unknown }).status === "active"),
-    "goal recovered after restart");
+    await harness.waitForTrace((trace) => {
+      const updates = codexOut(trace, "thread/settings/update").slice(updatesBeforeRecovery);
+      const goals = codexOut(trace, "thread/goal/set").slice(goalsBeforeRecovery);
+      return updates.some((entry) => (entry.message.params as { threadId?: unknown }).threadId === goalThreadId) &&
+        goals.some((entry) => {
+          const params = entry.message.params as { threadId?: unknown; status?: unknown };
+          return params.threadId === goalThreadId && params.status === "active";
+        });
+    }, "goal recovered after restart");
+    const recoveryTrace = harness.readTrace();
+    const recoveryUpdate = codexOut(recoveryTrace, "thread/settings/update").slice(updatesBeforeRecovery)
+      .find((entry) => (entry.message.params as { threadId?: unknown }).threadId === goalThreadId);
+    const recoveryGoal = codexOut(recoveryTrace, "thread/goal/set").slice(goalsBeforeRecovery)
+      .find((entry) => {
+        const params = entry.message.params as { threadId?: unknown; status?: unknown };
+        return params.threadId === goalThreadId && params.status === "active";
+      });
+    expect(recoveryTrace.indexOf(recoveryUpdate!)).toBeLessThan(recoveryTrace.indexOf(recoveryGoal!));
     const recoveredSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
     expect(recoveredSettings[goalThreadId as string]).toEqual({ model: "gpt-5.5", modelProvider: "openai" });
     await harness.waitForTrace(

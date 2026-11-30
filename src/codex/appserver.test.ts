@@ -176,12 +176,120 @@ describe("Codex app-server process tree", () => {
 });
 
 describe("CodexAppServer", () => {
+  it("retries model settings after loading a cold thread", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { coldThread: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await server.resumeThread("thread-existing", workspace);
+      await server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace });
+      const requests = readCapturedMessages(captureFile);
+      const methods = requests.map((request) => request.method);
+      const resume = methods.indexOf("thread/resume");
+      expect(methods.indexOf("thread/settings/update")).toBeLessThan(resume);
+      expect(methods.lastIndexOf("thread/settings/update")).toBeGreaterThan(resume);
+      expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("turn/start"));
+      expect(requests.find((request) => request.method === "turn/start")).toBeDefined();
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("retries settings before starting a turn on a cold thread", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { coldThread: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace }))
+        .resolves.toMatchObject({ status: "completed" });
+      const methods = readCapturedMessages(captureFile).map((request) => request.method);
+      expect(methods.filter((method) => method === "thread/settings/update")).toHaveLength(2);
+      expect(methods.indexOf("thread/resume")).toBeLessThan(methods.lastIndexOf("thread/settings/update"));
+      expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("turn/start"));
+    } finally {
+      await server.stop();
+    }
+  });
   it("parses Codex CLI version output for initialize masquerading", () => {
     expect(parseCodexCliVersionOutput("codex 0.130.0")).toBe("0.130.0");
     expect(parseCodexCliVersionOutput("codex-cli 0.131.2+build.4")).toBe("0.131.2+build.4");
     expect(parseCodexCliVersionOutput("unknown")).toBeUndefined();
     expect(resolveCodexTuiClientInfoVersion("codex-cli 0.135.0")).toBe("0.135.0");
     expect(resolveCodexTuiClientInfoVersion("不可用")).toBe("");
+  });
+
+  it("preserves unreadable or invalid pending Goal recovery records", async () => {
+    const codexHome = makeTempDir();
+    const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
+    const read = () => (server as unknown as { readPendingGoalResumes(): Promise<Record<string, number>> }).readPendingGoalResumes();
+    await expect(read()).resolves.toEqual({});
+    fs.writeFileSync(marker, '{"thread":1}');
+    await expect(read()).resolves.toEqual({ thread: 1 });
+    for (const invalid of ['{"thread":', '{"thread":"legacy"}', '[]']) {
+      fs.writeFileSync(marker, invalid);
+      await expect(read()).rejects.toThrow();
+      expect(fs.readFileSync(marker, "utf8")).toBe(invalid);
+    }
+    fs.writeFileSync(marker, '["legacy-thread"]');
+    await expect(read()).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
+    expect(fs.readFileSync(marker, "utf8")).toBe('["legacy-thread"]');
+    fs.rmSync(marker);
+    fs.mkdirSync(marker);
+    await expect(read()).rejects.toThrow();
+    expect(fs.statSync(marker).isDirectory()).toBe(true);
+  });
+
+  it("serializes concurrent recovery marker updates without losing entries", async () => {
+    const codexHome = makeTempDir();
+    const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
+    type RecoveryStore = { markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void>; readPendingGoalResumes(): Promise<Record<string, number>> };
+    const [a, b] = servers as unknown as [RecoveryStore, RecoveryStore];
+    await Promise.all([a.markPendingGoalResume("one", 1), b.markPendingGoalResume("two", 2)]);
+    expect(await a.readPendingGoalResumes()).toEqual({ one: 1, two: 2 });
+    await Promise.all([a.clearPendingGoalResume("one"), b.markPendingGoalResume("three", 3)]);
+    expect(await a.readPendingGoalResumes()).toEqual({ two: 2, three: 3 });
+  });
+
+  it("excludes concurrent recovery for the same Goal across app-server instances", async () => {
+    const codexHome = makeTempDir();
+    const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
+    type GoalLock = { withGoalResumeLock<T>(id: string, run: () => Promise<T>): Promise<T> };
+    const [a, b] = servers as unknown as [GoalLock, GoalLock];
+    let entered!: () => void;
+    let unblock!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const first = a.withGoalResumeLock("one", async () => { entered(); await gate; });
+    await started;
+    try {
+      await expect(b.withGoalResumeLock("one", async () => undefined)).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
+      await expect(b.withGoalResumeLock("two", async () => "ok")).resolves.toBe("ok");
+    } finally {
+      unblock();
+      await first;
+    }
+    await expect(b.withGoalResumeLock("one", async () => "released")).resolves.toBe("released");
+    await expect(a.withGoalResumeLock("one", async () => { throw new Error("failure"); })).rejects.toThrow("failure");
+    await expect(b.withGoalResumeLock("one", async () => "released again")).resolves.toBe("released again");
   });
 
   it("handshakes with a fake stdio app-server and emits Twinny's constrained requests", async () => {
@@ -887,7 +995,7 @@ function writeCodexModelConfig(codexHome: string): void {
 function createFakeCodexBinary(
   tempDir: string,
   captureFile: string,
-  options: { versionOutput?: string; versionExitCode?: number } = {}
+  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean } = {}
 ): string {
   const binary = path.join(tempDir, "fake-codex.mjs");
   fs.writeFileSync(
@@ -904,6 +1012,8 @@ if (process.argv.includes("--version")) {
 
 const rl = readline.createInterface({ input: process.stdin });
 const goals = new Map();
+let coldThread = ${JSON.stringify(options.coldThread ?? false)};
+let effectiveModel = "old-model";
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\\n");
@@ -937,17 +1047,24 @@ rl.on("line", (line) => {
     return;
   }
   if (message.method === "thread/resume") {
+    const model = coldThread ? effectiveModel : message.params.model;
+    coldThread = false;
     send({
       id: message.id,
       result: {
         thread: { id: message.params.threadId },
-        model: message.params.model,
+        model,
         modelProvider: message.params.modelProvider
       }
     });
     return;
   }
   if (message.method === "thread/settings/update") {
+    if (coldThread) {
+      send({ id: message.id, error: { code: -32600, message: "thread not loaded" } });
+      return;
+    }
+    effectiveModel = message.params.model;
     send({ id: message.id, result: {} });
     return;
   }
