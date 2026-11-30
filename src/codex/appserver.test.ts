@@ -308,8 +308,13 @@ describe("CodexAppServer", () => {
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
       expect(resumeRequests).toHaveLength(4);
       for (const resumeRequest of resumeRequests) {
-        const resumeIndex = sent.indexOf(resumeRequest);
-        expect(sent[resumeIndex - 1]).toMatchObject({ method: "thread/settings/update" });
+        const params = resumeRequest.params as {
+          model?: string;
+          modelProvider?: string;
+          config?: { model_provider?: string };
+        };
+        expect(params).toMatchObject({ model: "gpt-6.1-terra" });
+        expect(params.config?.model_provider).toBe(params.modelProvider);
       }
       const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
       expect(settingsUpdates).toHaveLength(4);

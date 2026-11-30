@@ -146,6 +146,7 @@ export class CodexAppServer extends EventEmitter {
   private codexVersion: string | undefined;
   private bashContext: CodexBashContext | undefined;
   private readonly appliedThreadModelSettings = new Map<string, string>();
+  private threadSettingsUpdateSupported: boolean | undefined;
 
   constructor(private readonly options: CodexAppServerOptions) {
     super();
@@ -227,6 +228,7 @@ export class CodexAppServer extends EventEmitter {
       this.protocolClient = undefined;
       this.initializeResponse = undefined;
       this.appliedThreadModelSettings.clear();
+      this.threadSettingsUpdateSupported = undefined;
       void cleanup.then(() => {
         if (this.processTree === processTree) {
           this.processTree = undefined;
@@ -339,20 +341,25 @@ export class CodexAppServer extends EventEmitter {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
-    let settingsUpdateSucceeded = false;
+    this.appliedThreadModelSettings.delete(threadId);
+    const settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
+    let response: ThreadResumeResponse;
     try {
-      await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
-      settingsUpdateSucceeded = true;
-    } catch {
+      response = await resumeCodexThread(this.protocol, threadId, {
+        cwd,
+        ...modelSettings,
+        config,
+        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
+      });
+    } catch (error) {
       this.appliedThreadModelSettings.delete(threadId);
+      throw error;
     }
-    const response = await resumeCodexThread(this.protocol, threadId, {
-      cwd,
-      ...modelSettings,
-      config,
-      sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
-    });
-    if (settingsUpdateSucceeded && response.model === modelSettings.model && response.modelProvider === modelSettings.modelProvider) {
+    if (response.model !== modelSettings.model || response.modelProvider !== modelSettings.modelProvider) {
+      this.appliedThreadModelSettings.delete(threadId);
+      throw new TwinnyError("Codex resumed this thread with a different model or provider; the turn was not started.", "CODEX_MODEL_SETTINGS_MISMATCH");
+    }
+    if (settingsUpdateSucceeded || (response.model === modelSettings.model && response.modelProvider === modelSettings.modelProvider)) {
       this.rememberThreadModelSettings(threadId, modelSettings, config);
     } else {
       this.appliedThreadModelSettings.delete(threadId);
@@ -508,6 +515,15 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
+        afterResume: async () => {
+          const updated = await this.updateThreadModelSettings(options.threadId, modelSettings);
+          if (!updated && this.threadSettingsUpdateSupported === false) {
+            return false;
+          }
+          if (!updated) throw new TwinnyError("Could not apply the active model settings to the resumed Goal.", "CODEX_MODEL_SETTINGS_UNCONFIRMED");
+          this.rememberThreadModelSettings(options.threadId, modelSettings, config);
+          return true;
+        },
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
       }, { requestTimeoutMs: this.options.requestTimeoutMs }));
@@ -515,6 +531,7 @@ export class CodexAppServer extends EventEmitter {
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
     this.appliedThreadModelSettings.clear();
+    this.threadSettingsUpdateSupported = undefined;
     const child = this.child;
     const processTree = this.processTree;
     this.protocolClient?.close();
@@ -625,13 +642,8 @@ export class CodexAppServer extends EventEmitter {
     if (this.appliedThreadModelSettings.get(threadId) === signature) {
       return;
     }
-    let settingsUpdateSucceeded = false;
-    try {
-      await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
-      settingsUpdateSucceeded = true;
-    } catch {
-      this.appliedThreadModelSettings.delete(threadId);
-    }
+    this.appliedThreadModelSettings.delete(threadId);
+    const settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
     const response = await resumeCodexThread(this.protocol, threadId, {
       cwd,
       ...modelSettings,
@@ -647,8 +659,37 @@ export class CodexAppServer extends EventEmitter {
         "CODEX_MODEL_SETTINGS_MISMATCH"
       );
     }
-    if (settingsUpdateSucceeded) {
+    if (!settingsUpdateSucceeded && (!response.model || !response.modelProvider)) {
+      throw new TwinnyError(
+        "Codex could not confirm the active model and provider for this resumed thread; the turn was not started.",
+        "CODEX_MODEL_SETTINGS_UNCONFIRMED"
+      );
+    }
+    if (settingsUpdateSucceeded || (response.model === modelSettings.model && response.modelProvider === modelSettings.modelProvider)) {
       this.appliedThreadModelSettings.set(threadId, signature);
+    }
+  }
+
+  private async updateThreadModelSettings(
+    threadId: string,
+    modelSettings: { model: string; effort: string | null; modelProvider: string }
+  ): Promise<boolean> {
+    if (this.threadSettingsUpdateSupported === false) {
+      return false;
+    }
+    try {
+      await updateCodexThreadSettings(this.protocol, {
+        threadId,
+        model: modelSettings.model,
+        effort: modelSettings.effort
+      });
+      this.threadSettingsUpdateSupported = true;
+      return true;
+    } catch (error) {
+      if (isCodexMethodUnavailable(error)) {
+        this.threadSettingsUpdateSupported = false;
+      }
+      return false;
     }
   }
 
@@ -717,6 +758,14 @@ export class CodexAppServer extends EventEmitter {
     }
     return "";
   }
+}
+
+function isCodexMethodUnavailable(error: unknown): boolean {
+  if (!(error instanceof TwinnyError) || error.code !== "CODEX_REQUEST_FAILED") return false;
+  const cause = error.cause;
+  if (!cause || typeof cause !== "object") return false;
+  const details = cause as { code?: unknown; message?: unknown };
+  return details.code === -32601 || (typeof details.message === "string" && /method.*not found|unknown method/i.test(details.message));
 }
 
 export class ProfileCodexAppServerPool {

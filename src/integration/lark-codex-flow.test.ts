@@ -2388,6 +2388,7 @@ import readline from "node:readline";
 
 const traceFile = ${JSON.stringify(traceFile)};
 const scriptFile = ${JSON.stringify(scriptFile)};
+const settingsFile = traceFile + ".thread-settings.json";
 if (process.argv.includes("--version")) {
   process.stdout.write("fake-codex 1.2.3\\n");
   process.exit(0);
@@ -2400,7 +2401,12 @@ const script = fs.readFileSync(scriptFile, "utf8")
 const profile = process.env.CODEX_HOME && process.env.CODEX_HOME.includes("/host/") ? "host" : "guest";
 const counts = new Map();
 const goals = new Map();
+const threadSettings = new Map(Object.entries(fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, "utf8")) : {}));
 const rl = readline.createInterface({ input: process.stdin });
+
+function saveThreadSettings() {
+  fs.writeFileSync(settingsFile, JSON.stringify(Object.fromEntries(threadSettings)));
+}
 
 function append(entry) {
   fs.appendFileSync(traceFile, JSON.stringify({ ...entry, at: Date.now() }) + "\\n");
@@ -2448,16 +2454,25 @@ function defaultResult(message, method, nth) {
     };
   }
   if (method === "thread/start") {
-    return { thread: { id: profile + "_thread_" + nth } };
+    const id = profile + "_thread_" + nth;
+    threadSettings.set(id, { model: message.params.model ?? "gpt-6.1-terra", modelProvider: message.params.modelProvider ?? "openai" });
+    saveThreadSettings();
+    return { thread: { id } };
   }
   if (method === "thread/resume") {
+    const stored = threadSettings.get(message.params.threadId) ?? { model: message.params.model, modelProvider: message.params.modelProvider };
+    const settings = { model: stored.model, modelProvider: message.params.modelProvider ?? stored.modelProvider };
+    threadSettings.set(message.params.threadId, settings);
+    saveThreadSettings();
     return {
       thread: { id: message.params.threadId },
-      model: message.params.model,
-      modelProvider: message.params.modelProvider
+      ...settings
     };
   }
   if (method === "thread/settings/update") {
+    const stored = threadSettings.get(message.params.threadId) ?? {};
+    threadSettings.set(message.params.threadId, { ...stored, model: message.params.model });
+    saveThreadSettings();
     return {};
   }
   if (method === "thread/goal/set") {

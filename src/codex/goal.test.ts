@@ -1,27 +1,74 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import type { CodexProtocolClient } from "./protocol.js";
-import { runCodexThreadGoal, type ThreadGoal } from "./goal.js";
+import { resumeCodexThreadGoal, runCodexThreadGoal, type ThreadGoal } from "./goal.js";
 
 class FakeGoalProtocol extends EventEmitter {
   readonly requests: Array<{ method: string; params: unknown }> = [];
+  currentGoal = goal({ threadId: "thread_1", objective: "calculate pi", status: "active" });
 
   async request<TResult = unknown, TParams = unknown>(method: string, params?: TParams): Promise<TResult> {
     this.requests.push({ method, params });
     if (method === "thread/goal/set") {
+      this.currentGoal = { ...this.currentGoal, ...(params as Partial<ThreadGoal>) };
       return {
-        goal: goal({
-          threadId: "thread_1",
-          objective: "calculate pi",
-          status: "active"
-        })
+        goal: this.currentGoal
       } as TResult;
     }
+    if (method === "thread/goal/get") return { goal: this.currentGoal } as TResult;
+    if (method === "thread/resume") return {
+      thread: { id: "thread_1" }, model: "gpt-6.1-terra", modelProvider: "custom"
+    } as TResult;
+    if (method === "thread/settings/update") return {} as TResult;
     throw new Error(`Unexpected request: ${method}`);
   }
 }
 
 describe("runCodexThreadGoal", () => {
+  it("pauses an active Goal until the resumed thread has the current model settings", async () => {
+    const protocol = new FakeGoalProtocol();
+    const resultPromise = resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
+      threadId: "thread_1",
+      cwd: "/tmp/twinny/workspaces/p2p_ou_1",
+      model: "gpt-6.1-terra",
+      effort: "high",
+      modelProvider: "custom",
+      config: { model_provider: "custom" }
+    }, { completionTimeoutMs: 1_000 });
+
+    for (let index = 0; index < 8 && protocol.requests.length < 5; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const sequence = protocol.requests.map((request) => request.method === "thread/goal/set"
+      ? `${request.method}:${(request.params as { status: string }).status}`
+      : request.method);
+    expect(sequence).toEqual([
+      "thread/goal/get",
+      "thread/goal/set:paused",
+      "thread/resume",
+      "thread/settings/update",
+      "thread/goal/set:active"
+    ]);
+
+    protocol.emit("notification", {
+      method: "turn/started",
+      params: { threadId: "thread_1", turn: { id: "turn_1" } }
+    });
+    protocol.emit("notification", {
+      method: "item/completed",
+      params: { threadId: "thread_1", turnId: "turn_1", item: { type: "agentMessage", id: "final_1", text: "done", phase: "final_answer" } }
+    });
+    protocol.emit("notification", {
+      method: "turn/completed",
+      params: { threadId: "thread_1", turn: { id: "turn_1", status: "completed", durationMs: 1, items: [] } }
+    });
+    protocol.emit("notification", {
+      method: "thread/goal/updated",
+      params: { threadId: "thread_1", goal: goal({ threadId: "thread_1", objective: "calculate pi", status: "complete" }) }
+    });
+    await expect(resultPromise).resolves.toMatchObject({ status: "completed" });
+  });
+
   it("waits for the current turn final answer when a terminal goal update has no turn id", async () => {
     const protocol = new FakeGoalProtocol();
     const resultPromise = runCodexThreadGoal(
