@@ -90,7 +90,8 @@ export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions 
   afterResume?: () => Promise<boolean>;
   afterSettingsValidated?: () => Promise<void> | void;
   goalResumeWasPending?: boolean;
-  beforeGoalPause?: () => Promise<void> | void;
+  goalResumePausedAt?: number;
+  afterGoalPaused?: (goal: ThreadGoal) => Promise<void> | void;
   afterGoalActivated?: () => Promise<void> | void;
 }
 
@@ -221,13 +222,15 @@ export async function resumeCodexThreadGoal(
     if (!persistedGoal) {
       throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
     }
-    if (persistedGoal.status === "paused" && !options.goalResumeWasPending) {
+    const isTemporaryPause = persistedGoal.status === "paused" && options.goalResumeWasPending === true &&
+      options.goalResumePausedAt === persistedGoal.updatedAt;
+    if (persistedGoal.status === "paused" && !isTemporaryPause) {
       throw new TwinnyError("This Goal is paused and was not resumed.", "CODEX_THREAD_GOAL_PAUSED");
     }
-    goalWasActive = persistedGoal.status === "active" || (persistedGoal.status === "paused" && options.goalResumeWasPending === true);
+    goalWasActive = persistedGoal.status === "active" || isTemporaryPause;
     if (goalWasActive) {
-      await options.beforeGoalPause?.();
-      await setCodexThreadGoalStatus(protocol, options.threadId, "paused", requestOptions);
+      const pausedGoal = await setCodexThreadGoalStatus(protocol, options.threadId, "paused", requestOptions);
+      await options.afterGoalPaused?.(pausedGoal);
     }
     const resumed = await resumeCodexThread(protocol, options.threadId, {
       cwd: options.cwd,
@@ -250,7 +253,9 @@ export async function resumeCodexThreadGoal(
     }
     if (
       resumed.modelProvider !== options.modelProvider ||
-      (!settingsUpdated && (resumed.model !== options.model || resumed.reasoningEffort !== (options.effort ?? null)))
+      (!settingsUpdated && (resumed.model !== options.model ||
+        !(resumed.reasoningEffort === (options.effort ?? null) || ((options.effort ?? null) === null &&
+          (resumed.reasoningEffort === null || resumed.reasoningEffort === undefined)))))
     ) {
       throw new TwinnyError("Codex could not confirm the active model and provider for this Goal; it was not continued.", "CODEX_MODEL_SETTINGS_MISMATCH");
     }

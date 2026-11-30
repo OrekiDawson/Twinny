@@ -362,7 +362,7 @@ export class CodexAppServer extends EventEmitter {
     const updateMethodUnsupported = this.threadSettingsUpdateSupported === false;
     const responseConfirmsSettings = response.model === modelSettings.model &&
       response.modelProvider === modelSettings.modelProvider &&
-      response.reasoningEffort === modelSettings.effort;
+      (response.reasoningEffort === modelSettings.effort || (modelSettings.effort === null && (response.reasoningEffort === null || response.reasoningEffort === undefined)));
     if (settingsUpdateSucceeded || (updateMethodUnsupported && responseConfirmsSettings)) {
       this.rememberThreadModelSettings(threadId, modelSettings, config);
     } else {
@@ -512,7 +512,7 @@ export class CodexAppServer extends EventEmitter {
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
-    const goalResumeWasPending = await this.hasPendingGoalResume(options.threadId);
+    const goalResumePausedAt = await this.pendingGoalResumeAt(options.threadId);
     return this.requireBashContext().run({
       ...options,
       ...modelSettings,
@@ -520,8 +520,9 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
-        goalResumeWasPending,
-        beforeGoalPause: () => this.markPendingGoalResume(options.threadId),
+        goalResumeWasPending: goalResumePausedAt !== undefined,
+        goalResumePausedAt,
+        afterGoalPaused: (goal) => this.markPendingGoalResume(options.threadId, goal.updatedAt),
         afterGoalActivated: () => this.clearPendingGoalResume(options.threadId),
         afterResume: async () => {
           const updated = await this.updateThreadModelSettings(options.threadId, modelSettings);
@@ -670,7 +671,7 @@ export class CodexAppServer extends EventEmitter {
     const updateMethodUnsupported = this.threadSettingsUpdateSupported === false;
     const responseConfirmsSettings = response.model === modelSettings.model &&
       response.modelProvider === modelSettings.modelProvider &&
-      response.reasoningEffort === modelSettings.effort;
+      (response.reasoningEffort === modelSettings.effort || (modelSettings.effort === null && (response.reasoningEffort === null || response.reasoningEffort === undefined)));
     if (!settingsUpdateSucceeded && (!updateMethodUnsupported || !responseConfirmsSettings)) {
       throw new TwinnyError(
         "Codex could not confirm the active model, provider, and reasoning effort for this resumed thread; the turn was not started.",
@@ -709,35 +710,36 @@ export class CodexAppServer extends EventEmitter {
     return path.join(this.options.codexHome, "twinny-pending-goal-resumes.json");
   }
 
-  private async readPendingGoalResumes(): Promise<string[]> {
+  private async readPendingGoalResumes(): Promise<Record<string, number>> {
     try {
       const parsed: unknown = JSON.parse(await fs.readFile(this.pendingGoalResumeFile(), "utf8"));
-      return Array.isArray(parsed) ? parsed.filter((threadId): threadId is string => typeof threadId === "string") : [];
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
     } catch {
-      return [];
+      return {};
     }
   }
 
-  private async hasPendingGoalResume(threadId: string): Promise<boolean> {
-    return (await this.readPendingGoalResumes()).includes(threadId);
+  private async pendingGoalResumeAt(threadId: string): Promise<number | undefined> {
+    return (await this.readPendingGoalResumes())[threadId];
   }
 
-  private async markPendingGoalResume(threadId: string): Promise<void> {
-    const pending = new Set(await this.readPendingGoalResumes());
-    pending.add(threadId);
+  private async markPendingGoalResume(threadId: string, pausedAt: number): Promise<void> {
+    const pending = await this.readPendingGoalResumes();
+    pending[threadId] = pausedAt;
     await fs.mkdir(this.options.codexHome, { recursive: true });
-    await fs.writeFile(this.pendingGoalResumeFile(), JSON.stringify([...pending]), "utf8");
+    await fs.writeFile(this.pendingGoalResumeFile(), JSON.stringify(pending), { encoding: "utf8", mode: 0o600 });
   }
 
   private async clearPendingGoalResume(threadId: string): Promise<void> {
-    const pending = new Set(await this.readPendingGoalResumes());
-    pending.delete(threadId);
+    const pending = await this.readPendingGoalResumes();
+    delete pending[threadId];
     await fs.mkdir(this.options.codexHome, { recursive: true });
-    if (pending.size === 0) {
+    if (Object.keys(pending).length === 0) {
       await fs.rm(this.pendingGoalResumeFile(), { force: true });
       return;
     }
-    await fs.writeFile(this.pendingGoalResumeFile(), JSON.stringify([...pending]), "utf8");
+    await fs.writeFile(this.pendingGoalResumeFile(), JSON.stringify(pending), { encoding: "utf8", mode: 0o600 });
   }
 
   private requireBashContext(): CodexBashContext {
