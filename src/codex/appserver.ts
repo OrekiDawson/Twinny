@@ -358,7 +358,7 @@ export class CodexAppServer extends EventEmitter {
       throw error;
     }
     let updatedAfterResume = false;
-    if (!settingsUpdateSucceeded && this.threadSettingsUpdateSupported !== false) {
+    if (this.threadSettingsUpdateSupported !== false) {
       settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
       updatedAfterResume = settingsUpdateSucceeded;
     }
@@ -672,7 +672,7 @@ export class CodexAppServer extends EventEmitter {
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
     let updatedAfterResume = false;
-    if (!settingsUpdateSucceeded && this.threadSettingsUpdateSupported !== false) {
+    if (this.threadSettingsUpdateSupported !== false) {
       settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
       updatedAfterResume = settingsUpdateSucceeded;
     }
