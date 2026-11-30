@@ -297,10 +297,16 @@ describe("CodexAppServer", () => {
         })
       ).resolves.toBeUndefined();
       await expect(server.interruptTurn({ threadId: "thread-existing", turnId: "turn-1" })).resolves.toBeUndefined();
+      await expect(server.unsubscribeThread("thread-existing")).resolves.toBeUndefined();
+      await expect(server.startTurn({
+        threadId: "thread-existing",
+        text: "after unsubscribe",
+        cwd: workspace
+      })).resolves.toMatchObject({ threadId: "thread-existing", status: "completed" });
 
       const sent = readCapturedMessages(captureFile);
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
-      expect(resumeRequests).toHaveLength(3);
+      expect(resumeRequests).toHaveLength(4);
       expect(resumeRequests[0]).toMatchObject({
           params: {
             model: "gpt-6.1-terra",
@@ -328,6 +334,7 @@ describe("CodexAppServer", () => {
           }
         }
       });
+      expect(resumeRequests[3]).toMatchObject({ params: { modelProvider: "openai" } });
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         expect(message).toMatchObject({ params: { config: { "hooks.state": {
           "twinny-context": { trusted_hash: "sha256:context" }

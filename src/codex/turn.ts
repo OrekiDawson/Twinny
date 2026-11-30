@@ -434,7 +434,21 @@ export async function compactCodexThread(
   options: ThreadCompactStartOptions,
   requestOptions: TurnRequestOptions = {}
 ): Promise<CodexTurnResult> {
-  await options.beforeCompact?.();
+  const onResumeServerRequest = (request: CodexRequestMessage): void => {
+    if (!requestMatchesThread(request, options.threadId)) {
+      return;
+    }
+    protocol.respondError(request.id, {
+      code: "TWINNY_UNSUPPORTED_SERVER_REQUEST",
+      message: `Twinny does not implement Codex server request ${request.method} during compact`
+    });
+  };
+  protocol.on("serverRequest", onResumeServerRequest);
+  try {
+    await options.beforeCompact?.();
+  } finally {
+    protocol.off("serverRequest", onResumeServerRequest);
+  }
   const accumulator = new TurnOutputAccumulator(options.threadId, undefined, {
     onTurnStarted: options.onTurnStarted,
     onTokenUsage: options.onTokenUsage

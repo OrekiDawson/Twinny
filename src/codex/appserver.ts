@@ -382,6 +382,7 @@ export class CodexAppServer extends EventEmitter {
 
   async unsubscribeThread(threadId: string): Promise<void> {
     await unsubscribeCodexThread(this.protocol, threadId);
+    this.appliedThreadModelSettings.delete(threadId);
   }
 
   async setThreadName(threadId: string, name: string): Promise<void> {
