@@ -39,8 +39,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(11);
-    expect(migrations).toHaveLength(11);
+    expect(currentStoreSchemaVersion).toBe(12);
+    expect(migrations).toHaveLength(12);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"
@@ -164,7 +164,9 @@ describe("store migrations", () => {
         { name: "status", type: "TEXT", notnull: 1, pk: 0 },
         { name: "goal_status", type: "TEXT", notnull: 1, pk: 0 },
         { name: "goal_updated_at", type: "INTEGER", notnull: 0, pk: 0 },
-        { name: "fork_base_token_usage_json", type: "TEXT", notnull: 1, pk: 0 }
+        { name: "fork_base_token_usage_json", type: "TEXT", notnull: 1, pk: 0 },
+        { name: "model_provider", type: "TEXT", notnull: 0, pk: 0 },
+        { name: "model_override", type: "TEXT", notnull: 0, pk: 0 }
       ]);
 
       const threadIndexes = db

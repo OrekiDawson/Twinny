@@ -45,6 +45,7 @@ import {
 import { isLarkMessageUnavailableError } from "../lark/messages.js";
 import { logger as defaultLogger } from "../observability/logs.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
+import type { CodexRuntimeConfig } from "../codex/config.js";
 import {
   formatLarkFeatureCheckIssueText,
   type LarkFeatureCheckResult,
@@ -296,6 +297,8 @@ export interface ConversationRepository extends TriggerIdentityRepository {
     profile: ProfileName;
     model?: string;
     effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
     larkThreadId?: string;
     codexThreadHasRollout?: boolean;
     parentCodexThreadId?: string;
@@ -313,6 +316,8 @@ export interface ConversationRepository extends TriggerIdentityRepository {
       workspace?: string;
       model?: string;
       effort?: string;
+      modelProvider?: string;
+      modelOverride?: string;
       codexThreadHasRollout?: boolean;
     }
   ): Promise<CodexThreadRecord> | CodexThreadRecord;
@@ -347,6 +352,8 @@ export interface ConversationRepository extends TriggerIdentityRepository {
     codexThreadId: string;
     model: string;
     effort: string;
+    modelProvider?: string | null;
+    modelOverride?: string | null;
   }): Promise<CodexThreadRecord> | CodexThreadRecord;
   updateCodexThreadWorkspace(codexThreadId: string, workspace: string): Promise<CodexThreadRecord> | CodexThreadRecord;
   updateCodexThreadName(
@@ -643,12 +650,16 @@ export interface CodexBridge {
     developerInstructions?: string;
     model?: string;
     effort?: string;
+    modelProvider?: string;
   }): Promise<{ threadId: string }>;
   resumeThread(params: {
     profile: ProfileName;
     threadId: string;
     cwd: string;
     approvalPolicy: "never";
+    model?: string;
+    effort?: string;
+    modelProvider?: string;
   }): Promise<{ threadId: string }>;
   forkThread(params: {
     profile: ProfileName;
@@ -659,7 +670,12 @@ export interface CodexBridge {
     developerInstructions?: string;
     model?: string;
     effort?: string;
+    modelProvider?: string;
   }): Promise<{ threadId: string; model?: string; effort?: string; cwd?: string }>;
+  readConfig?(params: {
+    profile: ProfileName;
+    cwd?: string;
+  }): Promise<CodexRuntimeConfig>;
   readThread?(params: {
     profile: ProfileName;
     threadId: string;
@@ -762,6 +778,9 @@ export interface CodexBridge {
     triggerOpenId?: string;
     cwd: string;
     objective: string;
+    model?: string;
+    effort?: string;
+    modelProvider?: string;
     onTurnStarted?: (turnId: string) => Promise<void> | void;
     onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
     onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
@@ -780,6 +799,9 @@ export interface CodexBridge {
     threadId: string;
     triggerOpenId?: string;
     cwd: string;
+    model?: string;
+    effort?: string;
+    modelProvider?: string;
     onTurnStarted?: (turnId: string) => Promise<void> | void;
     onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
     onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
@@ -923,6 +945,8 @@ interface NewSessionTopicRequest {
   workspace?: string;
   model?: string;
   effort?: string;
+  modelProvider?: string;
+  modelOverride?: string;
   parentCodexThreadId?: string;
   createMethod?: CodexThreadRecord["createMethod"];
   createRequestText?: string;
@@ -933,6 +957,8 @@ interface NewSessionTopicCodexThread {
   workspace?: string;
   model?: string;
   effort?: string;
+  modelProvider?: string;
+  modelOverride?: string;
   codexThreadHasRollout: boolean;
   parentCodexThreadId?: string;
   forkedAt?: number;
@@ -1218,6 +1244,8 @@ type NonTerminalAgentCardStatus = Extract<
 interface CodexTurnModelSettings {
   model: string;
   effort: string;
+  modelProvider?: string;
+  modelOverride?: string;
 }
 
 type WorkspaceCommandTarget =
@@ -4213,6 +4241,8 @@ export class ConversationManager {
       workspace: sourceThread.workspace,
       model: sourceThread.model,
       effort: sourceThread.effort,
+      modelProvider: sourceThread.modelProvider,
+      modelOverride: sourceThread.modelOverride,
       parentCodexThreadId: sourceThread.threadId,
       createMethod: "fresh",
       createRequestText
@@ -4281,7 +4311,11 @@ export class ConversationManager {
       return;
     }
     const sourceWorkspace = sourceThread.workspace || sourceThread.record?.workspace || conversation.workspace;
-    const sourceModelSettings = this.threadModelSettings(sourceThread.record, sourceThread.record?.profile ?? conversation.profile);
+    const sourceModelSettings = await this.threadModelSettings(
+      sourceThread.record,
+      sourceThread.record?.profile ?? conversation.profile,
+      sourceWorkspace
+    );
     const sourceModel = sourceThread.model ?? sourceModelSettings.model;
     const sourceEffort = sourceThread.effort ?? sourceModelSettings.effort;
 
@@ -4304,7 +4338,8 @@ export class ConversationManager {
         approvalPolicy: "never",
         developerInstructions: twinnyThreadDeveloperInstructions(this.options.config, context),
         model: sourceModel,
-        effort: sourceEffort
+        effort: sourceEffort,
+        ...(sourceModelSettings.modelProvider ? { modelProvider: sourceModelSettings.modelProvider } : {})
       });
       forkedThreadId = forked.threadId;
     } catch (error) {
@@ -4327,6 +4362,8 @@ export class ConversationManager {
         workspace: sourceWorkspace,
         model: sourceModel,
         effort: sourceEffort,
+        modelProvider: sourceModelSettings.modelProvider,
+        modelOverride: sourceModelSettings.modelOverride,
         codexThreadHasRollout: true,
         parentCodexThreadId: sourceThread.threadId,
         forkedAt,
@@ -4531,7 +4568,7 @@ export class ConversationManager {
       return;
     }
 
-    const modelSettings = this.profileDefaultModelSettings(profile);
+    const modelSettings = await this.currentModelSettings(profile, workspace);
     const forkedAt = Date.now();
     let forked: { threadId: string; model?: string; effort?: string; cwd?: string };
     try {
@@ -4542,7 +4579,8 @@ export class ConversationManager {
         approvalPolicy: "never",
         developerInstructions: twinnyThreadDeveloperInstructions(this.options.config, context),
         model: modelSettings.model,
-        effort: modelSettings.effort
+        effort: modelSettings.effort,
+        ...(modelSettings.modelProvider ? { modelProvider: modelSettings.modelProvider } : {})
       });
     } catch (error) {
       if (!isMissingRolloutError(error)) {
@@ -4884,7 +4922,15 @@ export class ConversationManager {
     state: ConversationState,
     context: MessageContext,
     conversation: ConversationRecord
-  ): Promise<{ threadId?: string; record?: CodexThreadRecord; workspace?: string; model?: string; effort?: string }> {
+  ): Promise<{
+    threadId?: string;
+    record?: CodexThreadRecord;
+    workspace?: string;
+    model?: string;
+    effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
+  }> {
     return this.resolveThreadCreationSource(state, context, conversation);
   }
 
@@ -4892,18 +4938,28 @@ export class ConversationManager {
     state: ConversationState,
     context: MessageContext,
     conversation?: ConversationRecord
-  ): Promise<{ threadId?: string; record?: CodexThreadRecord; workspace?: string; model?: string; effort?: string }> {
+  ): Promise<{
+    threadId?: string;
+    record?: CodexThreadRecord;
+    workspace?: string;
+    model?: string;
+    effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
+  }> {
     const active = state.active;
     const activeThreadId = active?.threadId;
     if (activeThreadId) {
       const record = await this.options.repository.getCodexThreadById(activeThreadId);
-      const settings = this.threadModelSettings(record, record?.profile ?? active.profile);
+      const settings = await this.threadModelSettings(record, record?.profile ?? active.profile, active.workspace);
       return {
         threadId: activeThreadId,
         record,
         workspace: active.workspace,
         model: nonEmptyString(active.model) ?? settings.model,
-        effort: nonEmptyString(active.modelReasoningEffort) ?? settings.effort
+        effort: nonEmptyString(active.modelReasoningEffort) ?? settings.effort,
+        modelProvider: settings.modelProvider,
+        modelOverride: settings.modelOverride
       };
     }
 
@@ -4919,24 +4975,32 @@ export class ConversationManager {
       if (!record) {
         return {};
       }
-      const settings = this.threadModelSettings(record, record.profile);
+      const settings = await this.threadModelSettings(record, record.profile, record.workspace);
       return {
         threadId: record.codexThreadId,
         record,
         workspace: record.workspace,
         model: settings.model,
-        effort: settings.effort
+        effort: settings.effort,
+        modelProvider: settings.modelProvider,
+        modelOverride: settings.modelOverride
       };
     }
 
     const record = await this.options.repository.getCodexThreadById(binding.codexThreadId);
-    const settings = this.threadModelSettings(record, record?.profile ?? binding.profile);
+    const settings = await this.threadModelSettings(
+      record,
+      record?.profile ?? binding.profile,
+      record?.workspace ?? binding.workspace
+    );
     return {
       threadId: binding.codexThreadId,
       record,
       workspace: record?.workspace ?? binding.workspace,
       model: settings.model,
-      effort: settings.effort
+      effort: settings.effort,
+      modelProvider: settings.modelProvider,
+      modelOverride: settings.modelOverride
     };
   }
 
@@ -5095,8 +5159,10 @@ export class ConversationManager {
 
     const profile = conversation.profile;
     const workspace = request.codexThread?.workspace ?? request.workspace ?? conversation.workspace;
-    const modelSettings = this.profileDefaultModelSettings(profile);
-    const threadModel = request.codexThread?.model ?? request.model ?? modelSettings.model;
+    const modelSettings = await this.currentModelSettings(profile, workspace);
+    const modelOverride = request.codexThread?.modelOverride ?? request.modelOverride;
+    const modelProvider = request.codexThread?.modelProvider ?? request.modelProvider ?? modelSettings.modelProvider;
+    const threadModel = modelOverride ?? request.codexThread?.model ?? request.model ?? modelSettings.model;
     const threadEffort = request.codexThread?.effort ?? request.effort ?? modelSettings.effort;
     const thread = request.codexThread
       ? { threadId: request.codexThread.threadId }
@@ -5108,7 +5174,8 @@ export class ConversationManager {
           approvalPolicy: "never",
           developerInstructions: twinnyThreadDeveloperInstructions(this.options.config, context),
           model: threadModel,
-          effort: threadEffort
+          effort: threadEffort,
+          ...(modelProvider ? { modelProvider } : {})
         });
     const threadName = this.consumePendingThreadName(thread.threadId) ?? request.name;
     await this.options.repository.upsertCodexThread({
@@ -5118,6 +5185,8 @@ export class ConversationManager {
       profile,
       model: threadModel,
       effort: threadEffort,
+      modelProvider,
+      modelOverride,
       ...(threadName ? { name: threadName } : {}),
       codexThreadHasRollout: request.codexThread?.codexThreadHasRollout ?? false,
       parentCodexThreadId: request.codexThread?.parentCodexThreadId ?? request.parentCodexThreadId,
@@ -5413,7 +5482,11 @@ export class ConversationManager {
   ): Promise<void> {
     const message = params.message;
     const startedAt = Date.now();
-    const modelSettings = await this.readCodexTurnModelSettingsBestEffort(params.profile, params.sourceThreadId);
+    const modelSettings = await this.readCodexTurnModelSettingsBestEffort(
+      params.profile,
+      params.sourceThreadId,
+      params.workspace
+    );
     let forkedThreadId: string;
     try {
       const forked = await this.options.codex.forkThread({
@@ -5981,7 +6054,15 @@ export class ConversationManager {
     }
 
     const existing = await this.options.repository.getCodexThreadById(target.threadId);
-    const currentSettings = this.threadModelSettings(existing, existing?.profile ?? target.profile);
+    const currentSettings = await this.threadModelSettings(
+      existing,
+      existing?.profile ?? target.profile,
+      existing?.workspace ?? target.workspace
+    );
+    const currentCodexSettings = await this.currentModelSettings(
+      existing?.profile ?? target.profile,
+      existing?.workspace ?? target.workspace
+    );
     const nextEffort = parsed.effort ?? currentSettings.effort;
     if (!existing) {
       await this.recordCodexThreadBestEffort({
@@ -5998,7 +6079,9 @@ export class ConversationManager {
       await this.options.repository.updateCodexThreadModelSettings({
         codexThreadId: target.threadId,
         model: parsed.model,
-        effort: nextEffort
+        effort: nextEffort,
+        ...(currentCodexSettings.modelProvider ? { modelProvider: currentCodexSettings.modelProvider } : {}),
+        modelOverride: parsed.model
       });
     } catch (error) {
       this.log.warn({ error, threadId: target.threadId }, "failed to update codex thread model settings");
@@ -6035,7 +6118,15 @@ export class ConversationManager {
     }
 
     const existing = await this.options.repository.getCodexThreadById(target.threadId);
-    const currentSettings = this.threadModelSettings(existing, existing?.profile ?? target.profile);
+    const currentSettings = await this.threadModelSettings(
+      existing,
+      existing?.profile ?? target.profile,
+      existing?.workspace ?? target.workspace
+    );
+    const currentCodexSettings = await this.currentModelSettings(
+      existing?.profile ?? target.profile,
+      existing?.workspace ?? target.workspace
+    );
     if (!existing) {
       await this.recordCodexThreadBestEffort({
         conversationKey: context.conversationKey,
@@ -6051,7 +6142,11 @@ export class ConversationManager {
       await this.options.repository.updateCodexThreadModelSettings({
         codexThreadId: target.threadId,
         model: currentSettings.model,
-        effort: parsed.effort
+        effort: parsed.effort,
+        ...((currentSettings.modelProvider ?? currentCodexSettings.modelProvider)
+          ? { modelProvider: currentSettings.modelProvider ?? currentCodexSettings.modelProvider }
+          : {}),
+        modelOverride: currentSettings.model
       });
     } catch (error) {
       this.log.warn({ error, threadId: target.threadId }, "failed to update codex thread effort setting");
@@ -6112,7 +6207,11 @@ export class ConversationManager {
       : { userMessageCount: 0, turnCount: 0, totalWorkDurationMs: 0 };
     const conversationStats = await this.options.repository.getConversationStatusStats(context.conversationKey);
     const threadTokens = extractThreadTokenBreakdown(thread, { preferRecordFields: true });
-    const topicModelSettings = this.threadModelSettings(thread, thread?.profile ?? conversation?.profile ?? profile);
+    const topicModelSettings = await this.threadModelSettings(
+      thread,
+      thread?.profile ?? conversation?.profile ?? profile,
+      thread?.workspace ?? conversation?.workspace
+    );
     const threadWorkspace = active && active.threadId === threadId
       ? active.workspace
       : thread?.workspace ?? conversation?.workspace;
@@ -7717,7 +7816,7 @@ export class ConversationManager {
       codexThreadId: params.threadId
     });
     const [modelSettings, threadTokenUsage] = await Promise.all([
-      this.readCodexTurnModelSettingsBestEffort(params.profile, params.threadId),
+      this.readCodexTurnModelSettingsBestEffort(params.profile, params.threadId, params.workspace),
       this.readThreadTokenUsageBestEffort(params.threadId)
     ]);
     await this.addDocWorkingReactionsBestEffort([message]);
@@ -8081,7 +8180,7 @@ export class ConversationManager {
       codexThreadId: params.threadId
     });
     const [modelSettings, threadTokenUsage, threadRecord] = await Promise.all([
-      this.readCodexTurnModelSettingsBestEffort(params.profile, params.threadId),
+      this.readCodexTurnModelSettingsBestEffort(params.profile, params.threadId, params.workspace),
       this.readThreadTokenUsageBestEffort(params.threadId),
       this.options.repository.getCodexThreadById(params.threadId)
     ]);
@@ -8160,6 +8259,9 @@ export class ConversationManager {
               profile: params.profile,
               threadId: active.threadId,
               cwd: params.workspace,
+              model: modelSettings.model,
+              effort: modelSettings.effort,
+              modelProvider: modelSettings.modelProvider,
               ...callbacks
             })
           : await this.options.codex.runGoal!({
@@ -8366,7 +8468,7 @@ export class ConversationManager {
     const activeMessages = [...(params.associatedMessages ?? []), ...params.messages];
     const anchor = params.messages[params.messages.length - 1]!;
     const [modelSettings, threadTokenUsage] = await Promise.all([
-      this.readCodexTurnModelSettingsBestEffort(params.profile, params.threadId),
+      this.readCodexTurnModelSettingsBestEffort(params.profile, params.threadId, params.workspace),
       this.readThreadTokenUsageBestEffort(params.threadId)
     ]);
     const threadRecord = await this.options.repository.getCodexThreadById(params.threadId);
@@ -9056,8 +9158,14 @@ export class ConversationManager {
       return dynamicToolErrorResponse("WORKSPACE_INVALID", workspace.message);
     }
 
-    const model = request.model ?? active.model;
-    const effort = request.effort ?? active.modelReasoningEffort;
+    const sourceThread = await this.options.repository.getCodexThreadById(active.threadId);
+    const sourceSettings = await this.threadModelSettings(sourceThread, active.profile, workspace.workspace);
+    const requestedModel = nonEmptyString(request.model);
+    const requestedEffort = nonEmptyString(request.effort);
+    const model = requestedModel ?? sourceSettings.model ?? active.model;
+    const effort = requestedEffort ?? sourceSettings.effort ?? active.modelReasoningEffort;
+    const modelOverride = requestedModel ?? (requestedEffort ? model : sourceSettings.modelOverride);
+    const modelProvider = sourceSettings.modelProvider;
     const threadName = request.name ?? (request.fork ? "新分支会话" : "新会话");
     const initialMessage = request.initialMessage.trim();
     const syntheticMessage = createDynamicThreadToolMessage(conversation, active.context, {
@@ -9073,7 +9181,6 @@ export class ConversationManager {
 
     if (request.fork) {
       forkedFromThreadId = active.threadId;
-      const sourceThread = await this.options.repository.getCodexThreadById(active.threadId);
       if (sourceThread && !sourceThread.codexThreadHasRollout) {
         return dynamicToolErrorResponse("THREAD_NOT_FORKABLE", "Current Codex thread does not have rollout history to fork.");
       }
@@ -9087,7 +9194,8 @@ export class ConversationManager {
           approvalPolicy: "never",
           developerInstructions: twinnyThreadDeveloperInstructions(this.options.config, active.context),
           model,
-          effort
+          effort,
+          ...(modelProvider ? { modelProvider } : {})
         });
       } catch (error) {
         if (!isMissingRolloutError(error)) {
@@ -9106,6 +9214,8 @@ export class ConversationManager {
           workspace: forked.cwd ?? workspace.workspace,
           model: forked.model ?? model,
           effort: forked.effort ?? effort,
+          modelProvider,
+          modelOverride,
           codexThreadHasRollout: true,
           parentCodexThreadId: active.threadId,
           forkedAt,
@@ -9123,6 +9233,8 @@ export class ConversationManager {
         workspace: workspace.workspace,
         model,
         effort,
+        modelProvider,
+        modelOverride,
         parentCodexThreadId: active.threadId,
         createMethod: "fresh",
         createRequestText
@@ -10609,11 +10721,19 @@ export class ConversationManager {
 
   private async resumeSuspendedActiveThread(active: ActiveTurn): Promise<void> {
     try {
+      const settings = await this.readCodexTurnModelSettingsBestEffort(
+        active.profile,
+        active.threadId,
+        active.workspace
+      );
       const resumed = await this.options.codex.resumeThread({
         profile: active.profile,
         threadId: active.threadId,
         cwd: active.workspace,
-        approvalPolicy: "never"
+        approvalPolicy: "never",
+        model: settings.model,
+        effort: settings.effort,
+        modelProvider: settings.modelProvider
       });
       if (resumed.threadId !== active.threadId) {
         throw new Error(`Codex resumed unexpected thread ${resumed.threadId} instead of ${active.threadId}`);
@@ -10704,6 +10824,8 @@ export class ConversationManager {
     workspace?: string;
     model?: string;
     effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
     name?: string;
     larkThreadId?: string;
     codexThreadHasRollout?: boolean;
@@ -10721,11 +10843,13 @@ export class ConversationManager {
       } catch (error) {
         this.log.warn({ error, codexThreadId: params.codexThreadId }, "failed to read existing codex thread");
       }
-      const defaults = this.profileDefaultModelSettings(params.profile);
+      const defaults = await this.currentModelSettings(params.profile, params.workspace);
       await this.options.repository.upsertCodexThread({
         ...params,
         model: params.model ?? (existing ? undefined : defaults.model),
-        effort: params.effort ?? (existing ? undefined : defaults.effort)
+        effort: params.effort ?? (existing ? undefined : defaults.effort),
+        modelProvider: params.modelProvider ?? defaults.modelProvider,
+        modelOverride: params.modelOverride
       });
     } catch (error) {
       this.log.warn({ error, codexThreadId: params.codexThreadId }, "failed to record codex thread");
@@ -10809,12 +10933,14 @@ export class ConversationManager {
     workspace?: string;
     model?: string;
     effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
     larkThreadId: string;
     codexThreadHasRollout?: boolean;
     replaceExistingLarkThread?: boolean;
   }): Promise<void> {
     try {
-      const defaults = this.profileDefaultModelSettings(params.profile);
+      const defaults = await this.currentModelSettings(params.profile, params.workspace);
       let existing: CodexThreadRecord | undefined;
       if (!params.replaceExistingLarkThread) {
         try {
@@ -10825,6 +10951,7 @@ export class ConversationManager {
       }
       const model = params.model ?? (existing ? undefined : defaults.model);
       const effort = params.effort ?? (existing ? undefined : defaults.effort);
+      const modelProvider = params.modelProvider ?? (existing ? undefined : defaults.modelProvider);
       if (params.replaceExistingLarkThread && this.options.repository.replaceCodexThreadForLarkThread) {
         await this.options.repository.replaceCodexThreadForLarkThread(params.conversationKey, params.larkThreadId, {
           codexThreadId: params.codexThreadId,
@@ -10832,11 +10959,13 @@ export class ConversationManager {
           workspace: params.workspace,
           model,
           effort,
+          modelProvider,
+          modelOverride: params.modelOverride,
           codexThreadHasRollout: params.codexThreadHasRollout
         });
         return;
       }
-      await this.options.repository.upsertCodexThread({ ...params, model, effort });
+      await this.options.repository.upsertCodexThread({ ...params, model, effort, modelProvider });
     } catch (error) {
       this.log.warn(
         { error, codexThreadId: params.codexThreadId, larkThreadId: params.larkThreadId },
@@ -10997,17 +11126,50 @@ export class ConversationManager {
     };
   }
 
-  private threadModelSettings(thread: CodexThreadRecord | undefined, profile: ProfileName): CodexTurnModelSettings {
-    const defaults = this.profileDefaultModelSettings(profile);
+  private async currentModelSettings(profile: ProfileName, cwd?: string): Promise<CodexTurnModelSettings> {
+    const fallback = this.profileDefaultModelSettings(profile);
+    if (!this.options.codex.readConfig) {
+      return fallback;
+    }
+    try {
+      const current = await this.options.codex.readConfig({ profile, cwd });
+      return {
+        model: nonEmptyString(current.model) ?? fallback.model,
+        effort: nonEmptyString(current.modelReasoningEffort) ?? fallback.effort,
+        modelProvider: nonEmptyString(current.modelProvider)
+      };
+    } catch (error) {
+      this.log.warn({ error, profile, cwd }, "failed to read current Codex model config");
+      return fallback;
+    }
+  }
+
+  private async threadModelSettings(
+    thread: CodexThreadRecord | undefined,
+    profile: ProfileName,
+    cwd?: string
+  ): Promise<CodexTurnModelSettings> {
+    const current = await this.currentModelSettings(profile, cwd ?? thread?.workspace);
+    const override = nonEmptyString(thread?.modelOverride);
+    if (!override) {
+      return current;
+    }
+    const threadProvider = nonEmptyString(thread?.modelProvider);
+    if (threadProvider && current.modelProvider && threadProvider !== current.modelProvider) {
+      return current;
+    }
     return {
-      model: nonEmptyString(thread?.model) ?? defaults.model,
-      effort: nonEmptyString(thread?.effort) ?? defaults.effort
+      model: override,
+      effort: nonEmptyString(thread?.effort) ?? current.effort,
+      modelProvider: current.modelProvider ?? threadProvider,
+      modelOverride: override
     };
   }
 
   private async readCodexTurnModelSettingsBestEffort(
     profile: ProfileName,
     codexThreadId: string,
+    cwd?: string,
     threadRecord?: CodexThreadRecord
   ): Promise<CodexTurnModelSettings> {
     let thread = threadRecord;
@@ -11018,13 +11180,23 @@ export class ConversationManager {
         this.log.warn({ error, codexThreadId }, "failed to read codex thread model settings");
       }
     }
-    const settings = this.threadModelSettings(thread, thread?.profile ?? profile);
-    if (thread && (!nonEmptyString(thread.model) || !nonEmptyString(thread.effort))) {
+    const settings = await this.threadModelSettings(thread, thread?.profile ?? profile, cwd);
+    if (
+      thread &&
+      (
+        thread.model !== settings.model ||
+        thread.effort !== settings.effort ||
+        (thread.modelProvider ?? undefined) !== settings.modelProvider ||
+        (thread.modelOverride ?? undefined) !== settings.modelOverride
+      )
+    ) {
       try {
         await this.options.repository.updateCodexThreadModelSettings({
           codexThreadId,
           model: settings.model,
-          effort: settings.effort
+          effort: settings.effort,
+          ...(settings.modelProvider ? { modelProvider: settings.modelProvider } : {}),
+          modelOverride: settings.modelOverride
         });
       } catch (error) {
         this.log.warn({ error, codexThreadId }, "failed to backfill codex thread model settings");
@@ -11538,20 +11710,38 @@ export class ConversationManager {
     }
 
     try {
+      const settings = await this.threadModelSettings(thread, params.profile, workspace);
       const resumed = await this.options.codex.resumeThread({
         profile: params.profile,
         threadId: thread.codexThreadId,
         cwd: workspace,
-        approvalPolicy: "never"
+        approvalPolicy: "never",
+        model: settings.model,
+        effort: settings.effort,
+        ...(settings.modelProvider ? { modelProvider: settings.modelProvider } : {})
       });
+      if (resumed.threadId === thread.codexThreadId) {
+        try {
+          await this.options.repository.updateCodexThreadModelSettings({
+            codexThreadId: resumed.threadId,
+            model: settings.model,
+            effort: settings.effort,
+            ...(settings.modelProvider ? { modelProvider: settings.modelProvider } : {}),
+            modelOverride: settings.modelOverride
+          });
+        } catch (error) {
+          this.log.warn({ error, codexThreadId: resumed.threadId }, "failed to sync resumed thread model settings");
+        }
+      }
       if (resumed.threadId !== thread.codexThreadId) {
-        const settings = this.threadModelSettings(thread, params.profile);
         await this.replaceThreadBindingBestEffort({
           conversationKey: params.conversationKey,
           codexThreadId: resumed.threadId,
           profile: params.profile,
           model: settings.model,
           effort: settings.effort,
+          modelProvider: settings.modelProvider,
+          modelOverride: settings.modelOverride,
           workspace,
           larkThreadId: params.larkThreadId,
           codexThreadHasRollout: true,
@@ -11578,21 +11768,26 @@ export class ConversationManager {
         },
         "codex thread rollout missing; starting replacement thread"
       );
+      const settings = await this.threadModelSettings(thread, params.profile, workspace);
       const replacement = await this.options.codex.startThread({
         profile: params.profile,
         cwd: workspace,
         approvalPolicy: "never",
         developerInstructions: twinnyThreadDeveloperInstructions(this.options.config, params.context, {
           mainThread: params.larkThreadId === undefined
-        })
+        }),
+        model: settings.model,
+        effort: settings.effort,
+        modelProvider: settings.modelProvider
       });
-      const settings = this.threadModelSettings(thread, params.profile);
       await this.replaceThreadBindingBestEffort({
         conversationKey: params.conversationKey,
         codexThreadId: replacement.threadId,
         profile: params.profile,
         model: settings.model,
         effort: settings.effort,
+        modelProvider: settings.modelProvider,
+        modelOverride: settings.modelOverride,
         workspace,
         larkThreadId: params.larkThreadId,
         codexThreadHasRollout: false,
@@ -11613,6 +11808,8 @@ export class ConversationManager {
     profile: ProfileName;
     model?: string;
     effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
     workspace: string;
     larkThreadId?: string;
     codexThreadHasRollout: boolean;
@@ -11625,6 +11822,8 @@ export class ConversationManager {
         profile: params.profile,
         model: params.model,
         effort: params.effort,
+        modelProvider: params.modelProvider,
+        modelOverride: params.modelOverride,
         workspace: params.workspace,
         larkThreadId: params.larkThreadId,
         codexThreadHasRollout: params.codexThreadHasRollout,
@@ -11645,6 +11844,8 @@ export class ConversationManager {
       profile: params.profile,
       model: params.model,
       effort: params.effort,
+      modelProvider: params.modelProvider,
+      modelOverride: params.modelOverride,
       workspace: params.workspace,
       name: MAIN_THREAD_NAME,
       codexThreadHasRollout: params.codexThreadHasRollout
@@ -12241,11 +12442,19 @@ export class ConversationManager {
 
     const runGoal = async (): Promise<void> => {
       try {
+        const settings = await this.readCodexTurnModelSettingsBestEffort(
+          active.profile,
+          active.threadId,
+          active.workspace
+        );
         const result = await this.options.codex.resumeGoal!({
           profile: active.profile,
           threadId: active.threadId,
           triggerOpenId: active.triggerOpenId,
           cwd: active.workspace,
+          model: settings.model,
+          effort: settings.effort,
+          modelProvider: settings.modelProvider,
           onTurnStarted: (turnId) => active.kind === "side"
             ? this.handleSideTurnStarted(state, active, turnId)
             : this.handleTurnStarted(state, active, turnId),

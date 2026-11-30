@@ -18,6 +18,7 @@ import {
   type InitializeParams,
   type InitializeResponse
 } from "./protocol.js";
+import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
 import {
@@ -310,7 +311,7 @@ export class CodexAppServer extends EventEmitter {
 
   async startThread(
     cwd: string,
-    options: { developerInstructions?: string; model?: string; effort?: string } = {}
+    options: { developerInstructions?: string; model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadStartResponse> {
     await this.prepareThreadWorkspace(cwd);
     return startCodexThread(this.protocol, {
@@ -319,14 +320,22 @@ export class CodexAppServer extends EventEmitter {
       developerInstructions: options.developerInstructions,
       model: options.model,
       effort: options.effort,
+      modelProvider: options.modelProvider,
       config: await this.bashContextConfig(cwd)
     });
   }
 
-  async resumeThread(threadId: string, cwd: string): Promise<ThreadResumeResponse> {
+  async resumeThread(
+    threadId: string,
+    cwd: string,
+    options: { model?: string; effort?: string; modelProvider?: string } = {}
+  ): Promise<ThreadResumeResponse> {
     await this.prepareThreadWorkspace(cwd);
     return resumeCodexThread(this.protocol, threadId, {
       cwd,
+      model: options.model,
+      effort: options.effort,
+      modelProvider: options.modelProvider,
       config: await this.bashContextConfig(cwd),
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
@@ -335,10 +344,20 @@ export class CodexAppServer extends EventEmitter {
   async forkThread(
     threadId: string,
     cwd: string,
-    options: { ephemeral?: boolean; developerInstructions?: string; model?: string; effort?: string } = {}
+    options: {
+      ephemeral?: boolean;
+      developerInstructions?: string;
+      model?: string;
+      effort?: string;
+      modelProvider?: string;
+    } = {}
   ): Promise<ThreadForkResponse> {
     await this.prepareThreadWorkspace(cwd);
     return forkCodexThread(this.protocol, threadId, { cwd, ...options, config: await this.bashContextConfig(cwd) });
+  }
+
+  async readConfig(cwd?: string): Promise<CodexRuntimeConfig> {
+    return readCodexRuntimeConfig(this.protocol, cwd);
   }
 
   async injectThreadItems(threadId: string, items: unknown[]): Promise<void> {

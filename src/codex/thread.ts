@@ -16,11 +16,14 @@ export interface ThreadStartParams extends ThreadRuntimeParams {
   dynamicTools: DynamicToolSpec[];
   developerInstructions?: string;
   model?: string;
+  modelProvider?: string;
   config?: Record<string, unknown>;
 }
 
 export interface ThreadResumeParams extends ThreadRuntimeParams {
   threadId: string;
+  model?: string;
+  modelProvider?: string;
 }
 
 export interface ThreadForkParams extends ThreadRuntimeParams {
@@ -30,6 +33,7 @@ export interface ThreadForkParams extends ThreadRuntimeParams {
   developerInstructions?: string;
   ephemeral?: boolean;
   model?: string;
+  modelProvider?: string;
   config?: Record<string, unknown>;
 }
 
@@ -370,16 +374,25 @@ export interface CodexThread {
 
 export interface ThreadStartResponse {
   thread: CodexThread;
+  model?: string | null;
+  modelProvider?: string | null;
+  reasoningEffort?: string | null;
   [key: string]: unknown;
 }
 
 export interface ThreadResumeResponse {
   thread: CodexThread;
+  model?: string | null;
+  modelProvider?: string | null;
+  reasoningEffort?: string | null;
   [key: string]: unknown;
 }
 
 export interface ThreadForkResponse {
   thread: CodexThread;
+  model?: string | null;
+  modelProvider?: string | null;
+  reasoningEffort?: string | null;
   [key: string]: unknown;
 }
 
@@ -458,17 +471,15 @@ export interface ThreadRuntimeOptions {
   developerInstructions?: string;
   config?: Record<string, unknown>;
   sandbox?: CodexThreadSandbox;
-}
-
-export interface ThreadStartOptions extends ThreadRuntimeOptions {
   model?: string;
   effort?: string;
+  modelProvider?: string;
 }
+
+export interface ThreadStartOptions extends ThreadRuntimeOptions {}
 
 export interface ThreadForkOptions extends ThreadRuntimeOptions {
   ephemeral?: boolean;
-  model?: string;
-  effort?: string;
 }
 
 export function buildThreadStartParams(options: ThreadStartOptions): ThreadStartParams {
@@ -484,6 +495,9 @@ export function buildThreadStartParams(options: ThreadStartOptions): ThreadStart
   if (options.model) {
     params.model = options.model;
   }
+  if (options.modelProvider) {
+    params.modelProvider = options.modelProvider;
+  }
   if (options.effort) {
     params.config = { model_reasoning_effort: options.effort };
   }
@@ -493,14 +507,24 @@ export function buildThreadStartParams(options: ThreadStartOptions): ThreadStart
 }
 
 export function buildThreadResumeParams(threadId: string, options: ThreadRuntimeOptions): ThreadResumeParams {
-  return {
+  const params: ThreadResumeParams = {
     threadId,
     cwd: options.cwd,
     approvalPolicy: "never",
     persistExtendedHistory: true,
-    ...(options.config ? { config: options.config } : {}),
     ...(options.sandbox ? { sandbox: options.sandbox } : {})
   };
+  if (options.model) {
+    params.model = options.model;
+  }
+  if (options.modelProvider) {
+    params.modelProvider = options.modelProvider;
+  }
+  if (options.effort) {
+    params.config = { model_reasoning_effort: options.effort };
+  }
+  if (options.config) params.config = { ...params.config, ...options.config };
+  return params;
 }
 
 export function buildThreadForkParams(threadId: string, options: ThreadForkOptions): ThreadForkParams {
@@ -520,6 +544,9 @@ export function buildThreadForkParams(threadId: string, options: ThreadForkOptio
   }
   if (options.model) {
     params.model = options.model;
+  }
+  if (options.modelProvider) {
+    params.modelProvider = options.modelProvider;
   }
   if (options.effort) {
     params.config = { model_reasoning_effort: options.effort };

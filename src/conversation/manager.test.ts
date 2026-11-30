@@ -549,6 +549,100 @@ describe("ConversationManager", () => {
     await waitForDelay();
   });
 
+  it("inherits the current Codex model and provider instead of a legacy thread snapshot", async () => {
+    const legacyThread = codexThreadRecord({
+      codexThreadId: "thread_1",
+      conversationKey: "p2p_ou_guest",
+      profile: "guest",
+      model: "gpt-6.2-sol",
+      effort: "high"
+    });
+    const { repository } = createRepository(conversationRecord(), { codexThreads: [legacyThread] });
+    const storedLegacyThread = await repository.getCodexThreadById("thread_1");
+    if (storedLegacyThread) {
+      delete storedLegacyThread.modelOverride;
+      delete storedLegacyThread.modelProvider;
+    }
+    const { codex, turns } = createDeferredCodex();
+    codex.readConfig = vi.fn(async () => ({
+      model: "deepseek-flash",
+      modelProvider: "custom",
+      modelReasoningEffort: "high"
+    }));
+    const manager = createManager({ repository, codex });
+
+    manager.submitIncoming(message("m_current_config", "hello"));
+
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    expect(codex.resumeThread).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: "thread_1",
+      model: "deepseek-flash",
+      effort: "high",
+      modelProvider: "custom"
+    }));
+    expect(turns[0]!.params).toMatchObject({
+      model: "deepseek-flash",
+      effort: "high"
+    });
+    expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
+      codexThreadId: "thread_1",
+      model: "deepseek-flash",
+      effort: "high",
+      modelProvider: "custom",
+      modelOverride: undefined
+    });
+
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForDelay();
+  });
+
+  it("drops a thread model override when the Codex provider changes", async () => {
+    const { repository } = createRepository(conversationRecord(), {
+      codexThreads: [
+        codexThreadRecord({
+          codexThreadId: "thread_1",
+          conversationKey: "p2p_ou_guest",
+          profile: "guest",
+          model: "gpt-old-provider-model",
+          modelProvider: "old-provider",
+          modelOverride: "gpt-old-provider-model",
+          effort: "high"
+        })
+      ]
+    });
+    const { codex, turns } = createDeferredCodex();
+    codex.readConfig = vi.fn(async () => ({
+      model: "third-party-current",
+      modelProvider: "new-provider",
+      modelReasoningEffort: "medium"
+    }));
+    const manager = createManager({ repository, codex });
+
+    manager.submitIncoming(message("m_provider_switch", "hello"));
+
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    expect(codex.resumeThread).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: "thread_1",
+      model: "third-party-current",
+      effort: "medium",
+      modelProvider: "new-provider"
+    }));
+    expect(turns[0]!.params).toMatchObject({
+      model: "third-party-current",
+      effort: "medium"
+    });
+    expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
+      codexThreadId: "thread_1",
+      model: "third-party-current",
+      effort: "medium",
+      modelProvider: "new-provider",
+      modelOverride: undefined
+    });
+
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForDelay();
+  });
+
   it("updates the current thread model settings with /model for later turns", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();
@@ -561,7 +655,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_1",
         model: "gpt-5.4",
-        effort: "high"
+        effort: "high",
+        modelOverride: "gpt-5.4"
       })
     );
     expect(codex.startTurn).not.toHaveBeenCalled();
@@ -597,7 +692,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_1",
         model: "gpt-5.6-sol",
-        effort: "high"
+        effort: "high",
+        modelOverride: "gpt-5.6-sol"
       })
     );
     expect(lark.replyText).toHaveBeenCalledWith(
@@ -619,7 +715,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_1",
         model: "custom\\-model",
-        effort: "high"
+        effort: "high",
+        modelOverride: "custom\\-model"
       })
     );
   });
@@ -645,7 +742,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_1",
         model: "gpt-5.4",
-        effort: "xhigh"
+        effort: "xhigh",
+        modelOverride: "gpt-5.4"
       })
     );
     expect(lark.replyText).toHaveBeenCalledWith(
@@ -659,7 +757,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenLastCalledWith({
         codexThreadId: "thread_1",
         model: "gpt-5.4",
-        effort: "high"
+        effort: "high",
+        modelOverride: "gpt-5.4"
       })
     );
     expect(lark.replyText).toHaveBeenCalledWith(
@@ -694,7 +793,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_topic_model",
         model: "gpt-5.7",
-        effort: "high"
+        effort: "high",
+        modelOverride: "gpt-5.7"
       })
     );
     expect(codex.startThread).toHaveBeenCalledWith(expect.objectContaining({
@@ -736,7 +836,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_topic_effort",
         model: "gpt-5.5",
-        effort: "xhigh"
+        effort: "xhigh",
+        modelOverride: "gpt-5.5"
       })
     );
     expect(codex.startThread).toHaveBeenCalledTimes(1);
@@ -776,7 +877,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_1",
         model: "gpt-5.4",
-        effort: "xhigh"
+        effort: "xhigh",
+        modelOverride: "gpt-5.4"
       })
     );
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
@@ -3961,7 +4063,8 @@ describe("ConversationManager", () => {
     expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
       codexThreadId: "thread_1",
       model: "gpt-5.4",
-      effort: "xhigh"
+      effort: "xhigh",
+      modelOverride: "gpt-5.4"
     });
     expect(repository.updateCodexThreadMode).toHaveBeenCalledWith("p2p_ou_guest", "thread_1", "plan");
     expect(codex.startTurn).toHaveBeenNthCalledWith(
@@ -5728,7 +5831,8 @@ describe("ConversationManager", () => {
     expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
       codexThreadId: "thread_1",
       model: "gpt-5.4",
-      effort: "high"
+      effort: "high",
+      modelOverride: "gpt-5.4"
     });
     expect(repository.insertLarkMessage).toHaveBeenCalledTimes(1);
     expect(lark.replyText).toHaveBeenCalledWith(
@@ -6931,7 +7035,9 @@ describe("ConversationManager", () => {
       profile: "host",
       threadId: "thread_initial",
       cwd: "/tmp/twinny/workspaces/group_oc_group",
-      approvalPolicy: "never"
+      approvalPolicy: "never",
+      model: "gpt-5.5",
+      effort: "medium"
     });
     expect(codex.startTurn).toHaveBeenNthCalledWith(
       2,
@@ -7133,7 +7239,8 @@ describe("ConversationManager", () => {
       expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
         codexThreadId: "thread_post_model",
         model: "gpt-5.6-sol",
-        effort: "high"
+        effort: "high",
+        modelOverride: "gpt-5.6-sol"
       })
     );
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
@@ -7332,7 +7439,9 @@ describe("ConversationManager", () => {
       profile: "host",
       threadId: "thread_forked",
       cwd: "/tmp/twinny/workspaces/group_oc_group",
-      approvalPolicy: "never"
+      approvalPolicy: "never",
+      model: "gpt-5.6",
+      effort: "high"
     });
     expect(lark.sendCardToChatId).toHaveBeenCalledWith("oc_group", expect.any(Object), {
       uuid: expect.stringMatching(UUID_PATTERN)
@@ -7425,7 +7534,8 @@ describe("ConversationManager", () => {
     expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
       codexThreadId: "thread_forked_nested",
       model: "gpt-5.4",
-      effort: "xhigh"
+      effort: "xhigh",
+      modelOverride: "gpt-5.4"
     });
     expect(repository.updateCodexThreadMode).toHaveBeenCalledWith("group_oc_group", "thread_forked_nested", "plan");
     expect(codex.startTurn).toHaveBeenCalledWith(
@@ -10177,7 +10287,9 @@ describe("ConversationManager", () => {
       profile: "host",
       threadId: "thread_topic_1",
       cwd: "/tmp/twinny/workspaces/group_oc_group",
-      approvalPolicy: "never"
+      approvalPolicy: "never",
+      model: "gpt-5.5",
+      effort: "medium"
     });
     expect(codex.startTurn).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -14241,7 +14353,8 @@ describe("ConversationManager", () => {
     expect(repository.updateCodexThreadModelSettings).toHaveBeenCalledWith({
       codexThreadId: "thread_recovered",
       model: "gpt-5.6-sol",
-      effort: "high"
+      effort: "high",
+      modelOverride: "gpt-5.6-sol"
     });
     expect(codex.startTurn).toHaveBeenCalledWith(expect.objectContaining({
       threadId: "thread_recovered",
@@ -14664,7 +14777,9 @@ describe("ConversationManager", () => {
       profile: "guest",
       threadId: "thread_1",
       cwd: "/tmp/twinny/workspaces/p2p_ou_guest",
-      approvalPolicy: "never"
+      approvalPolicy: "never",
+      model: "gpt-5.5",
+      effort: "medium"
     });
     expect(vi.mocked(codex.resumeThread).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(codex.startTurn).mock.invocationCallOrder[1]!
@@ -15169,6 +15284,8 @@ function createRepository(initial?: ConversationRecord, options: {
     profile: ProfileName;
     model?: string;
     effort?: string;
+    modelProvider?: string;
+    modelOverride?: string;
     category?: CodexThreadRecord["category"];
     larkThreadId?: string;
     codexThreadHasRollout?: boolean;
@@ -15191,6 +15308,8 @@ function createRepository(initial?: ConversationRecord, options: {
       profile: input.profile,
       model: input.model ?? existing?.model,
       effort: input.effort ?? existing?.effort,
+      modelProvider: input.modelProvider ?? existing?.modelProvider,
+      modelOverride: input.modelOverride ?? existing?.modelOverride,
       parentCodexThreadId: input.parentCodexThreadId ?? existing?.parentCodexThreadId,
       forkedAt: input.forkedAt ?? existing?.forkedAt,
       createMethod: input.createMethod ?? existing?.createMethod ?? (input.larkThreadId ? "fresh" : "init_main"),
@@ -15211,6 +15330,8 @@ function createRepository(initial?: ConversationRecord, options: {
       workspace?: string;
       model?: string;
       effort?: string;
+      modelProvider?: string;
+      modelOverride?: string;
       codexThreadHasRollout?: boolean;
     }
   ): CodexThreadRecord => {
@@ -15229,6 +15350,8 @@ function createRepository(initial?: ConversationRecord, options: {
       profile: update.profile,
       model: update.model ?? existing?.model,
       effort: update.effort ?? existing?.effort,
+      modelProvider: update.modelProvider ?? existing?.modelProvider,
+      modelOverride: update.modelOverride ?? existing?.modelOverride,
       parentCodexThreadId: existing?.parentCodexThreadId,
       forkedAt: existing?.forkedAt,
       createMethod: existing?.createMethod ?? "fresh",
@@ -15465,6 +15588,8 @@ function createRepository(initial?: ConversationRecord, options: {
           profile: input.profile,
           model: input.model ?? existing?.model,
           effort: input.effort ?? existing?.effort,
+          modelProvider: input.modelProvider ?? existing?.modelProvider,
+          modelOverride: input.modelOverride ?? existing?.modelOverride,
           creatorOpenId: input.creatorOpenId ?? existing?.creatorOpenId,
           cardMessageId: input.cardMessageId ?? existing?.cardMessageId,
           codexThreadHasRollout: existing?.codexThreadHasRollout ?? false,
@@ -15480,6 +15605,8 @@ function createRepository(initial?: ConversationRecord, options: {
         }
         existing.model = input.model;
         existing.effort = input.effort;
+        existing.modelProvider = input.modelProvider ?? undefined;
+        existing.modelOverride = input.modelOverride ?? undefined;
         existing.updatedAt = Date.now();
         return existing;
       }),
@@ -15984,6 +16111,9 @@ function codexThreadRecord(overrides: Partial<CodexThreadRecord> = {}): CodexThr
   };
   const profile = overrides.profile ?? record.profile;
   record.profile = profile;
+  if (overrides.model !== undefined && overrides.modelOverride === undefined) {
+    record.modelOverride = overrides.model;
+  }
   return record;
 }
 

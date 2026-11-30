@@ -133,6 +133,20 @@ describe("codex thread payloads", () => {
     });
   });
 
+  it("overrides a resumed thread with the current provider, model, and effort", () => {
+    expect(buildThreadResumeParams("thread_123", {
+      cwd: "/tmp/twinny/workspaces/p2p_ou_1",
+      model: "third-party-model",
+      modelProvider: "custom-provider",
+      effort: "high"
+    })).toMatchObject({
+      threadId: "thread_123",
+      model: "third-party-model",
+      modelProvider: "custom-provider",
+      config: { model_reasoning_effort: "high" }
+    });
+  });
+
   it("includes the supported danger-full-access override for a host thread", () => {
     expect(buildThreadStartParams({
       cwd: "/tmp/twinny/workspaces/p2p_ou_owner",

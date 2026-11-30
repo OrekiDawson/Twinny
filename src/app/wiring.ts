@@ -936,20 +936,46 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       cwd,
       developerInstructions,
       model,
-      effort
+      effort,
+      modelProvider
     }: {
       profile: ProfileName;
       cwd: string;
       developerInstructions?: string;
       model?: string;
       effort?: string;
+      modelProvider?: string;
     }) => {
-      const response = await pool.get(profile).startThread(cwd, { developerInstructions, model, effort });
-      return { threadId: response.thread.id };
+      const response = await pool.get(profile).startThread(cwd, { developerInstructions, model, effort, modelProvider });
+      return {
+        threadId: response.thread.id,
+        model: typeof response.model === "string" ? response.model : undefined,
+        effort: typeof response.reasoningEffort === "string" ? response.reasoningEffort : undefined,
+        modelProvider: typeof response.modelProvider === "string" ? response.modelProvider : undefined
+      };
     },
-    resumeThread: async ({ profile, threadId, cwd }: { profile: ProfileName; threadId: string; cwd: string }) => {
-      const response = await pool.get(profile).resumeThread(threadId, cwd);
-      return { threadId: response.thread.id };
+    resumeThread: async ({
+      profile,
+      threadId,
+      cwd,
+      model,
+      effort,
+      modelProvider
+    }: {
+      profile: ProfileName;
+      threadId: string;
+      cwd: string;
+      model?: string;
+      effort?: string;
+      modelProvider?: string;
+    }) => {
+      const response = await pool.get(profile).resumeThread(threadId, cwd, { model, effort, modelProvider });
+      return {
+        threadId: response.thread.id,
+        model: typeof response.model === "string" ? response.model : undefined,
+        effort: typeof response.reasoningEffort === "string" ? response.reasoningEffort : undefined,
+        modelProvider: typeof response.modelProvider === "string" ? response.modelProvider : undefined
+      };
     },
     forkThread: async ({
       profile,
@@ -958,7 +984,8 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       ephemeral,
       developerInstructions,
       model,
-      effort
+      effort,
+      modelProvider
     }: {
       profile: ProfileName;
       threadId: string;
@@ -967,19 +994,25 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       developerInstructions?: string;
       model?: string;
       effort?: string;
+      modelProvider?: string;
     }) => {
       const response = await pool.get(profile).forkThread(threadId, cwd, {
         ephemeral,
         developerInstructions,
         model,
-        effort
+        effort,
+        modelProvider
       });
       return {
         threadId: response.thread.id,
         model: typeof response.model === "string" ? response.model : undefined,
         effort: typeof response.reasoningEffort === "string" ? response.reasoningEffort : undefined,
+        modelProvider: typeof response.modelProvider === "string" ? response.modelProvider : undefined,
         cwd: typeof response.cwd === "string" ? response.cwd : undefined
       };
+    },
+    readConfig: async ({ profile, cwd }: { profile: ProfileName; cwd?: string }) => {
+      return pool.get(profile).readConfig(cwd);
     },
     readThread: async ({
       profile,

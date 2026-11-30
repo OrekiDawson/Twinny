@@ -64,6 +64,9 @@ export interface GoalRunOptions {
   threadId: string;
   triggerOpenId?: string;
   cwd: string;
+  model?: string;
+  effort?: string;
+  modelProvider?: string;
   sandbox?: ThreadRuntimeOptions["sandbox"];
   sandboxPolicy?: CodexSandboxPolicy;
   objective?: string;
@@ -194,6 +197,9 @@ export async function resumeCodexThreadGoal(
   try {
     await resumeCodexThread(protocol, options.threadId, {
       cwd: options.cwd,
+      model: options.model,
+      effort: options.effort,
+      modelProvider: options.modelProvider,
       config: options.config,
       sandbox: options.sandbox
     });

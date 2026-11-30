@@ -262,6 +262,8 @@ export interface CodexThreadRecord {
   profile: ProfileName;
   model?: string;
   effort?: string;
+  modelProvider?: string;
+  modelOverride?: string;
   category: CodexThreadCategory;
   mode: CodexThreadMode;
   status: CodexThreadStatus;

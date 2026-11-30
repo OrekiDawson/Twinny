@@ -62,6 +62,8 @@ interface CodexThreadRow {
   profile: ProfileName;
   model: string | null;
   effort: string | null;
+  model_provider: string | null;
+  model_override: string | null;
   mode: CodexThreadMode;
   status: CodexThreadStatus;
   goal_status: CodexThreadGoalStatus;
@@ -176,6 +178,8 @@ export interface UpsertCodexThreadInput {
   name?: string;
   model?: string;
   effort?: string;
+  modelProvider?: string;
+  modelOverride?: string;
   larkThreadId?: string;
   codexThreadHasRollout?: boolean;
   parentCodexThreadId?: string;
@@ -274,6 +278,8 @@ export interface ReplaceCodexThreadForLarkThreadInput {
   profile: ProfileName;
   model?: string;
   effort?: string;
+  modelProvider?: string;
+  modelOverride?: string;
   codexThreadHasRollout?: boolean;
 }
 
@@ -281,6 +287,8 @@ export interface UpdateCodexThreadModelSettingsInput {
   codexThreadId: string;
   model: string;
   effort: string;
+  modelProvider?: string | null;
+  modelOverride?: string | null;
 }
 
 export interface UpdateConversationThreadBinding {
@@ -348,7 +356,14 @@ export class ConversationRepository {
   private readonly replaceCodexThreadForLarkThreadStatement: TwinnyStatement<[Record<string, unknown>]>;
   private readonly updateCodexThreadUsageStatement: TwinnyStatement<[Record<string, unknown>]>;
   private readonly updateCodexThreadCardStatement: TwinnyStatement<[Record<string, unknown>]>;
-  private readonly updateCodexThreadModelSettingsStatement: TwinnyStatement<[string, string, number, string]>;
+  private readonly updateCodexThreadModelSettingsStatement: TwinnyStatement<[
+    string,
+    string,
+    string | null,
+    string | null,
+    number,
+    string
+  ]>;
   private readonly updateCodexThreadWorkspaceStatement: TwinnyStatement<[string, number, string]>;
   private readonly updateCodexThreadNameStatement: TwinnyStatement<[string, number, string]>;
   private readonly updateCodexThreadModeStatement: TwinnyStatement<[CodexThreadMode, number, string, string]>;
@@ -491,6 +506,8 @@ export class ConversationRepository {
         profile,
         model,
         effort,
+        model_provider,
+        model_override,
         parent_thread,
         forked_at,
         create_method,
@@ -509,6 +526,8 @@ export class ConversationRepository {
         @profile,
         @model,
         @effort,
+        @modelProvider,
+        @modelOverride,
         @parentCodexThreadId,
         @forkedAt,
         COALESCE(@createMethod, CASE WHEN @larkThreadId IS NOT NULL THEN 'fresh' ELSE 'init_main' END),
@@ -527,6 +546,8 @@ export class ConversationRepository {
         profile = excluded.profile,
         model = COALESCE(excluded.model, threads.model),
         effort = COALESCE(excluded.effort, threads.effort),
+        model_provider = COALESCE(excluded.model_provider, threads.model_provider),
+        model_override = COALESCE(excluded.model_override, threads.model_override),
         parent_thread = COALESCE(excluded.parent_thread, threads.parent_thread),
         forked_at = COALESCE(excluded.forked_at, threads.forked_at),
         create_method = CASE
@@ -619,6 +640,8 @@ export class ConversationRepository {
           profile = @profile,
           model = @model,
           effort = @effort,
+          model_provider = @modelProvider,
+          model_override = @modelOverride,
           workspace = COALESCE(@workspace, workspace),
           input_tokens = 0,
           output_tokens = 0,
@@ -745,6 +768,8 @@ export class ConversationRepository {
       UPDATE threads
       SET model = ?,
           effort = ?,
+          model_provider = ?,
+          model_override = ?,
           updated_at = ?
       WHERE thread_id = ?
     `);
@@ -1380,6 +1405,8 @@ export class ConversationRepository {
       profile,
       model: input.model ?? null,
       effort: input.effort ?? null,
+      modelProvider: input.modelProvider ?? null,
+      modelOverride: input.modelOverride ?? null,
       parentCodexThreadId: input.parentCodexThreadId ?? null,
       forkedAt: input.forkedAt ?? null,
       createMethod: input.createMethod ?? null,
@@ -1492,6 +1519,8 @@ export class ConversationRepository {
       workspace?: string;
       model?: string;
       effort?: string;
+      modelProvider?: string;
+      modelOverride?: string;
       codexThreadHasRollout?: boolean;
     }
   ): CodexThreadRecord {
@@ -1503,6 +1532,8 @@ export class ConversationRepository {
       profile: update.profile,
       model: update.model,
       effort: update.effort,
+      modelProvider: update.modelProvider,
+      modelOverride: update.modelOverride,
       codexThreadHasRollout: update.codexThreadHasRollout
     };
     validateReplaceCodexThreadForLarkThread(input);
@@ -1526,6 +1557,8 @@ export class ConversationRepository {
           profile,
           model: input.model ?? null,
           effort: input.effort ?? null,
+          modelProvider: input.modelProvider ?? null,
+          modelOverride: input.modelOverride ?? null,
           parentCodexThreadId: null,
           forkedAt: null,
           createMethod: null,
@@ -1638,6 +1671,8 @@ export class ConversationRepository {
     const result = this.updateCodexThreadModelSettingsStatement.run(
       input.model,
       input.effort,
+      input.modelProvider ?? null,
+      input.modelOverride ?? null,
       this.now(),
       input.codexThreadId
     );
@@ -2222,6 +2257,8 @@ function mapCodexThreadRow(row: CodexThreadRow | undefined): CodexThreadRecord |
     profile: row.profile,
     model: row.model ?? undefined,
     effort: row.effort ?? undefined,
+    modelProvider: row.model_provider ?? undefined,
+    modelOverride: row.model_override ?? undefined,
     category: row.lark_thread_id ? "thread" : "previous_main",
     mode: validCodexThreadMode(row.mode) ? row.mode : "default",
     status: validCodexThreadStatus(row.status) ? row.status : "idle",
@@ -2359,6 +2396,12 @@ function validateCodexThreadInput(input: UpsertCodexThreadInput): void {
   }
   if (input.effort !== undefined) {
     assertNonEmpty(input.effort, "effort");
+  }
+  if (input.modelProvider !== undefined) {
+    assertNonEmpty(input.modelProvider, "modelProvider");
+  }
+  if (input.modelOverride !== undefined) {
+    assertNonEmpty(input.modelOverride, "modelOverride");
   }
   if (input.larkThreadId !== undefined) {
     assertNonEmpty(input.larkThreadId, "larkThreadId");
