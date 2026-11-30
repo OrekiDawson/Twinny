@@ -470,7 +470,7 @@ export interface ThreadRuntimeOptions {
   config?: Record<string, unknown>;
   sandbox?: CodexThreadSandbox;
   model?: string;
-  effort?: string;
+  effort?: string | null;
   modelProvider?: string;
 }
 
@@ -496,7 +496,7 @@ export function buildThreadStartParams(options: ThreadStartOptions): ThreadStart
   if (options.modelProvider) {
     params.modelProvider = options.modelProvider;
   }
-  if (options.effort) {
+  if (options.effort !== undefined) {
     params.config = { model_reasoning_effort: options.effort };
   }
   if (options.config) params.config = { ...params.config, ...options.config };
@@ -518,7 +518,7 @@ export function buildThreadResumeParams(threadId: string, options: ThreadRuntime
   if (options.modelProvider) {
     params.modelProvider = options.modelProvider;
   }
-  if (options.effort) {
+  if (options.effort !== undefined) {
     params.config = { model_reasoning_effort: options.effort };
   }
   if (options.config) params.config = { ...params.config, ...options.config };
@@ -546,7 +546,7 @@ export function buildThreadForkParams(threadId: string, options: ThreadForkOptio
   if (options.modelProvider) {
     params.modelProvider = options.modelProvider;
   }
-  if (options.effort) {
+  if (options.effort !== undefined) {
     params.config = { model_reasoning_effort: options.effort };
   }
   if (options.config) params.config = { ...params.config, ...options.config };

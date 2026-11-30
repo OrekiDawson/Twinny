@@ -63,7 +63,8 @@ export interface TurnStartOptions {
   sandboxPolicy?: CodexSandboxPolicy;
   mode?: CodexThreadMode;
   model?: string;
-  effort?: string;
+  effort?: string | null;
+  beforeStart?: () => Promise<void>;
   onTurnStarted?: (turnId: string) => Promise<void> | void;
   onAgentMessage?: (message: CompletedAgentMessage) => Promise<void> | void;
   onImageGeneration?: (image: CodexImageGeneration) => Promise<void> | void;
@@ -282,6 +283,7 @@ export interface TurnInterruptParams {
 
 export interface ThreadCompactStartOptions {
   threadId: string;
+  beforeCompact?: () => Promise<void>;
   onTurnStarted?: (turnId: string) => Promise<void> | void;
   onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
 }
@@ -401,6 +403,7 @@ export async function startCodexTurn(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
+    await options.beforeStart?.();
     const response = await protocol.request<TurnStartResponse, TurnStartParams>(
       "turn/start",
       buildTurnStartParams(options),
@@ -451,6 +454,7 @@ export async function compactCodexThread(
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
   try {
+    await options.beforeCompact?.();
     await protocol.request<Record<string, never>, ThreadCompactStartParams>(
       "thread/compact/start",
       { threadId: options.threadId },

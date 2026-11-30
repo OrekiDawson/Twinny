@@ -24,8 +24,15 @@ export async function readCodexRuntimeConfig(
   codexHome?: string
 ): Promise<CodexRuntimeConfig> {
   if (codexHome) {
-    const configText = await fs.readFile(path.join(codexHome, "config.toml"), "utf8");
-    return parseCodexRuntimeConfig(configText);
+    try {
+      const configText = await fs.readFile(path.join(codexHome, "config.toml"), "utf8");
+      return parseCodexRuntimeConfig(configText);
+    } catch (error) {
+      if (isMissingConfigFile(error)) {
+        return {};
+      }
+      throw error;
+    }
   }
   const response = await protocol.request<ConfigReadResponse, ConfigReadParams>("config/read", {
     ...(cwd ? { cwd } : {}),
@@ -37,6 +44,10 @@ export async function readCodexRuntimeConfig(
     modelProvider: nonEmptyString(config.model_provider),
     modelReasoningEffort: nonEmptyString(config.model_reasoning_effort)
   };
+}
+
+function isMissingConfigFile(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
 export function parseCodexRuntimeConfig(configText: string): CodexRuntimeConfig {
