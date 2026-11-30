@@ -190,7 +190,8 @@ describe("CodexAppServer", () => {
     });
     try {
       await server.start();
-      await server.resumeThread("thread-existing", workspace);
+      const resumed = await server.resumeThread("thread-existing", workspace);
+      expect(resumed).toMatchObject({ model: "gpt-6.1-terra", reasoningEffort: "high" });
       await server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace });
       const requests = readCapturedMessages(captureFile);
       const methods = requests.map((request) => request.method);
@@ -218,7 +219,8 @@ describe("CodexAppServer", () => {
     });
     try {
       await server.start();
-      await server.resumeThread("thread-existing", workspace);
+      const resumed = await server.resumeThread("thread-existing", workspace);
+      expect(resumed).toMatchObject({ model: "gpt-6.1-terra", reasoningEffort: "high" });
       await server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace });
       const requests = readCapturedMessages(captureFile);
       const methods = requests.map((request) => request.method);
@@ -1154,11 +1156,11 @@ rl.on("line", (line) => {
       send({ id: message.id, error: { code: -32600, message: "resume failed" } });
       return;
     }
-    const model = coldThread ? effectiveModel : message.params.model;
     if (${JSON.stringify(options.resetSettingsOnResume ?? false)}) {
       effectiveModel = "old-model";
       effectiveEffort = "low";
     }
+    const model = coldThread || ${JSON.stringify(options.resetSettingsOnResume ?? false)} ? effectiveModel : message.params.model;
     coldThread = false;
     resumedOnce = true;
     send({
@@ -1166,6 +1168,7 @@ rl.on("line", (line) => {
       result: {
         thread: { id: message.params.threadId },
         model,
+        reasoningEffort: effectiveEffort,
         modelProvider: message.params.modelProvider
       }
     });

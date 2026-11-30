@@ -375,7 +375,9 @@ export class CodexAppServer extends EventEmitter {
     } else {
       this.appliedThreadModelSettings.delete(threadId);
     }
-    return response;
+    return updatedAfterResume
+      ? { ...response, model: modelSettings.model, reasoningEffort: modelSettings.effort }
+      : response;
   }
 
   async forkThread(
