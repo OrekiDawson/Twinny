@@ -435,7 +435,10 @@ export async function compactCodexThread(
   requestOptions: TurnRequestOptions = {}
 ): Promise<CodexTurnResult> {
   const onResumeServerRequest = (request: CodexRequestMessage): void => {
-    if (!requestMatchesThread(request, options.threadId)) {
+    if (
+      !requestMatchesThread(request, options.threadId) ||
+      (activeTurnAccumulators.get(protocol)?.get(options.threadId)?.size ?? 0) > 0
+    ) {
       return;
     }
     protocol.respondError(request.id, {
