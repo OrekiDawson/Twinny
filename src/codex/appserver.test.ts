@@ -228,6 +228,36 @@ describe("CodexAppServer", () => {
       await server.stop();
     }
   });
+
+  it("invalidates cached settings when a model change is followed by a failed resume", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const failResumeFile = path.join(tempDir, "fail-resume");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { failResumeFile }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await server.resumeThread("thread-existing", workspace);
+      fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "different-model"\nmodel_provider = "custom"\n');
+      fs.writeFileSync(failResumeFile, "");
+      await expect(server.resumeThread("thread-existing", workspace)).rejects.toThrow();
+      writeCodexModelConfig(codexHome);
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace }))
+        .resolves.toMatchObject({ status: "completed" });
+      const requests = readCapturedMessages(captureFile);
+      expect(requests.filter((request) => request.method === "thread/settings/update")).toHaveLength(3);
+      expect(requests.filter((request) => request.method === "thread/resume")).toHaveLength(3);
+    } finally {
+      await server.stop();
+    }
+  });
   it("parses Codex CLI version output for initialize masquerading", () => {
     expect(parseCodexCliVersionOutput("codex 0.130.0")).toBe("0.130.0");
     expect(parseCodexCliVersionOutput("codex-cli 0.131.2+build.4")).toBe("0.131.2+build.4");
@@ -995,7 +1025,7 @@ function writeCodexModelConfig(codexHome: string): void {
 function createFakeCodexBinary(
   tempDir: string,
   captureFile: string,
-  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean } = {}
+  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string } = {}
 ): string {
   const binary = path.join(tempDir, "fake-codex.mjs");
   fs.writeFileSync(
@@ -1047,6 +1077,12 @@ rl.on("line", (line) => {
     return;
   }
   if (message.method === "thread/resume") {
+    const failResumeFile = ${JSON.stringify(options.failResumeFile ?? "")};
+    if (failResumeFile && fs.existsSync(failResumeFile)) {
+      fs.unlinkSync(failResumeFile);
+      send({ id: message.id, error: { code: -32600, message: "resume failed" } });
+      return;
+    }
     const model = coldThread ? effectiveModel : message.params.model;
     coldThread = false;
     send({

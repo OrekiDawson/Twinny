@@ -16,9 +16,10 @@ class FakeGoalProtocol extends EventEmitter {
       } as TResult;
     }
     if (method === "thread/goal/get") return { goal: this.currentGoal } as TResult;
-    if (method === "thread/resume") return {
-      thread: { id: "thread_1" }, model: "gpt-6.1-terra", modelProvider: "custom"
-    } as TResult;
+    if (method === "thread/resume") {
+      if (this.currentGoal.status === "active") throw new Error("active Goal scheduled before settings sync");
+      return { thread: { id: "thread_1" }, model: "gpt-6.1-terra", modelProvider: "custom" } as TResult;
+    }
     if (method === "thread/settings/update") return {} as TResult;
     throw new Error(`Unexpected request: ${method}`);
   }
