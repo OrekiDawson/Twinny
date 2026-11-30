@@ -1012,7 +1012,7 @@ describe("Lark to Codex integration flow", () => {
       data: receiveMessageEvent({ eventId: "e_goal_restart", messageId: "m_goal_restart", text: "/goal keep goal running" })
     }));
     await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "goal set before restart");
-    const goalThreadId = codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params.threadId;
+    const goalThreadId = (codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params as { threadId?: unknown } | undefined)?.threadId;
     expect(typeof goalThreadId).toBe("string");
     const settingsPath = `${harness.traceFile}.thread-settings.guest.json`;
     const persistedSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
@@ -1031,7 +1031,7 @@ describe("Lark to Codex integration flow", () => {
     await harness.recoverCodexAppServer("guest");
     await harness.waitForTrace((trace) =>
       codexOut(trace, "thread/settings/update").length > updatesBeforeRecovery &&
-      codexOut(trace, "thread/goal/set").some((entry) => entry.message.params.status === "active"),
+      codexOut(trace, "thread/goal/set").some((entry) => (entry.message.params as { status?: unknown }).status === "active"),
     "goal recovered after restart");
     const recoveredSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
     expect(recoveredSettings[goalThreadId as string]).toEqual({ model: "gpt-5.5", modelProvider: "openai" });
