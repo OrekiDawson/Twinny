@@ -357,9 +357,14 @@ export class CodexAppServer extends EventEmitter {
       this.appliedThreadModelSettings.delete(threadId);
       throw error;
     }
+    const resumedThreadId = response.thread.id;
+    this.appliedThreadModelSettings.delete(resumedThreadId);
+    if (response.modelProvider !== modelSettings.modelProvider) {
+      throw new TwinnyError("Codex resumed this thread with a different provider; the turn was not started.", "CODEX_MODEL_SETTINGS_MISMATCH");
+    }
     let updatedAfterResume = false;
-    if (!settingsUpdateSucceeded && this.threadSettingsUpdateSupported !== false) {
-      settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
+    if (this.threadSettingsUpdateSupported !== false) {
+      settingsUpdateSucceeded = await this.updateThreadModelSettings(resumedThreadId, modelSettings);
       updatedAfterResume = settingsUpdateSucceeded;
     }
     if ((!updatedAfterResume && response.model !== modelSettings.model) || response.modelProvider !== modelSettings.modelProvider) {
@@ -371,11 +376,13 @@ export class CodexAppServer extends EventEmitter {
       response.modelProvider === modelSettings.modelProvider &&
       (response.reasoningEffort === modelSettings.effort || (modelSettings.effort === null && (response.reasoningEffort === null || response.reasoningEffort === undefined)));
     if (settingsUpdateSucceeded || (updateMethodUnsupported && responseConfirmsSettings)) {
-      this.rememberThreadModelSettings(threadId, modelSettings, config);
+      this.rememberThreadModelSettings(resumedThreadId, modelSettings, config);
     } else {
       this.appliedThreadModelSettings.delete(threadId);
     }
-    return response;
+    return updatedAfterResume
+      ? { ...response, model: modelSettings.model, reasoningEffort: modelSettings.effort }
+      : response;
   }
 
   async forkThread(
@@ -531,6 +538,8 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
+        beforeThreadResume: (threadId) => this.appliedThreadModelSettings.delete(threadId),
+        onThreadResumed: (threadId) => this.appliedThreadModelSettings.delete(threadId),
         goalResumeWasPending: goalResumePausedAt !== undefined,
         goalResumePausedAt,
         beforeGoalPause: () => this.markPendingGoalResume(options.threadId, -1),
@@ -671,8 +680,15 @@ export class CodexAppServer extends EventEmitter {
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
+    if (response.thread.id !== threadId) {
+      this.appliedThreadModelSettings.delete(response.thread.id);
+      throw new TwinnyError("Codex resumed a different thread; the turn was not started.", "CODEX_THREAD_RESUME_MISMATCH");
+    }
+    if (response.modelProvider !== modelSettings.modelProvider) {
+      throw new TwinnyError("Codex resumed this thread with a different provider; the turn was not started.", "CODEX_MODEL_SETTINGS_MISMATCH");
+    }
     let updatedAfterResume = false;
-    if (!settingsUpdateSucceeded && this.threadSettingsUpdateSupported !== false) {
+    if (this.threadSettingsUpdateSupported !== false) {
       settingsUpdateSucceeded = await this.updateThreadModelSettings(threadId, modelSettings);
       updatedAfterResume = settingsUpdateSucceeded;
     }

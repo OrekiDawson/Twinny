@@ -190,7 +190,8 @@ describe("CodexAppServer", () => {
     });
     try {
       await server.start();
-      await server.resumeThread("thread-existing", workspace);
+      const resumed = await server.resumeThread("thread-existing", workspace);
+      expect(resumed).toMatchObject({ model: "gpt-6.1-terra", reasoningEffort: "high" });
       await server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace });
       const requests = readCapturedMessages(captureFile);
       const methods = requests.map((request) => request.method);
@@ -199,6 +200,129 @@ describe("CodexAppServer", () => {
       expect(methods.lastIndexOf("thread/settings/update")).toBeGreaterThan(resume);
       expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("turn/start"));
       expect(requests.find((request) => request.method === "turn/start")).toBeDefined();
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("reapplies model and effort after a warm resume resets server settings", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resetSettingsOnResume: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      const resumed = await server.resumeThread("thread-existing", workspace);
+      expect(resumed).toMatchObject({ model: "gpt-6.1-terra", reasoningEffort: "high" });
+      await server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace });
+      const requests = readCapturedMessages(captureFile);
+      const methods = requests.map((request) => request.method);
+      expect(methods.indexOf("thread/resume")).toBeLessThan(methods.lastIndexOf("thread/settings/update"));
+      expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("turn/start"));
+      expect(requests.find((request) => request.method === "observed/effective"))
+        .toMatchObject({ model: "gpt-6.1-terra", effort: "high" });
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("applies settings to the thread returned by resume when its ID changes", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resumeThreadId: "thread-new", resetSettingsOnResume: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      const resumed = await server.resumeThread("thread-existing", workspace);
+      expect(resumed).toMatchObject({ thread: { id: "thread-new" }, model: "gpt-6.1-terra", reasoningEffort: "high" });
+      const updates = readCapturedMessages(captureFile).filter((request) => request.method === "thread/settings/update");
+      expect(updates.map((request) => (request.params as { threadId: string }).threadId)).toEqual(["thread-existing", "thread-new"]);
+      await server.startTurn({ threadId: "thread-new", text: "hello", cwd: workspace });
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("does not update the returned thread when its provider differs", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resumeThreadId: "thread-new", resumeProvider: "other" }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await expect(server.resumeThread("thread-existing", workspace)).rejects.toThrow("different provider");
+      const updates = readCapturedMessages(captureFile).filter((request) => request.method === "thread/settings/update");
+      expect(updates.map((request) => (request.params as { threadId: string }).threadId)).toEqual(["thread-existing"]);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("invalidates the returned thread cache when implicit resume changes its ID", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resumeThreadId: "thread-new" }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      const cache = (server as unknown as { appliedThreadModelSettings: Map<string, string> }).appliedThreadModelSettings;
+      cache.set("thread-new", "old cached signature");
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace })).rejects.toThrow("different thread");
+      expect(cache.has("thread-new")).toBe(false);
+      expect(readCapturedMessages(captureFile).some((request) => request.method === "turn/start")).toBe(false);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("preserves a successful resume but blocks a turn when post-resume settings cannot be confirmed", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { failSettingsAfterResume: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await expect(server.resumeThread("thread-existing", workspace)).resolves.toMatchObject({
+        thread: { id: "thread-existing" }
+      });
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace }))
+        .rejects.toMatchObject({ code: "CODEX_MODEL_SETTINGS_UNCONFIRMED" });
+      expect(readCapturedMessages(captureFile).some((request) => request.method === "turn/start")).toBe(false);
     } finally {
       await server.stop();
     }
@@ -252,7 +376,7 @@ describe("CodexAppServer", () => {
       await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace }))
         .resolves.toMatchObject({ status: "completed" });
       const requests = readCapturedMessages(captureFile);
-      expect(requests.filter((request) => request.method === "thread/settings/update")).toHaveLength(3);
+      expect(requests.filter((request) => request.method === "thread/settings/update")).toHaveLength(5);
       expect(requests.filter((request) => request.method === "thread/resume")).toHaveLength(3);
     } finally {
       await server.stop();
@@ -472,7 +596,7 @@ describe("CodexAppServer", () => {
         expect(params.config?.model_provider).toBe(params.modelProvider);
       }
       const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
-      expect(settingsUpdates).toHaveLength(4);
+      expect(settingsUpdates).toHaveLength(7);
       expect(settingsUpdates[0]).toMatchObject({
         params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: "high" }
       });
@@ -504,7 +628,7 @@ describe("CodexAppServer", () => {
         }
       });
       expect(resumeRequests[3]).toMatchObject({ params: { modelProvider: "openai" } });
-      expect(settingsUpdates[1]).toMatchObject({
+      expect(settingsUpdates[2]).toMatchObject({
         params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: null }
       });
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
@@ -1042,7 +1166,7 @@ function writeCodexModelConfig(codexHome: string): void {
 function createFakeCodexBinary(
   tempDir: string,
   captureFile: string,
-  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string } = {}
+  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string; resetSettingsOnResume?: boolean; failSettingsAfterResume?: boolean; resumeThreadId?: string; resumeProvider?: string } = {}
 ): string {
   const binary = path.join(tempDir, "fake-codex.mjs");
   fs.writeFileSync(
@@ -1061,6 +1185,8 @@ const rl = readline.createInterface({ input: process.stdin });
 const goals = new Map();
 let coldThread = ${JSON.stringify(options.coldThread ?? false)};
 let effectiveModel = "old-model";
+let effectiveEffort = "low";
+let resumedOnce = false;
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\\n");
@@ -1100,24 +1226,35 @@ rl.on("line", (line) => {
       send({ id: message.id, error: { code: -32600, message: "resume failed" } });
       return;
     }
-    const model = coldThread ? effectiveModel : message.params.model;
+    if (${JSON.stringify(options.resetSettingsOnResume ?? false)}) {
+      effectiveModel = "old-model";
+      effectiveEffort = "low";
+    }
+    const model = coldThread || ${JSON.stringify(options.resetSettingsOnResume ?? false)} ? effectiveModel : message.params.model;
     coldThread = false;
+    resumedOnce = true;
     send({
       id: message.id,
       result: {
-        thread: { id: message.params.threadId },
+        thread: { id: ${JSON.stringify(options.resumeThreadId ?? null)} || message.params.threadId },
         model,
-        modelProvider: message.params.modelProvider
+        reasoningEffort: effectiveEffort,
+        modelProvider: ${JSON.stringify(options.resumeProvider ?? null)} || message.params.modelProvider
       }
     });
     return;
   }
   if (message.method === "thread/settings/update") {
+    if (${JSON.stringify(options.failSettingsAfterResume ?? false)} && resumedOnce) {
+      send({ id: message.id, error: { code: -32600, message: "settings update failed" } });
+      return;
+    }
     if (coldThread) {
       send({ id: message.id, error: { code: -32600, message: "thread not loaded" } });
       return;
     }
     effectiveModel = message.params.model;
+    effectiveEffort = message.params.effort;
     send({ id: message.id, result: {} });
     return;
   }
@@ -1196,6 +1333,9 @@ rl.on("line", (line) => {
     return;
   }
   if (message.method === "turn/start") {
+    if (${JSON.stringify(options.resetSettingsOnResume ?? false)}) {
+      fs.appendFileSync(captureFile, JSON.stringify({ method: "observed/effective", model: effectiveModel, effort: effectiveEffort }) + "\\n");
+    }
     send({ id: message.id, result: { turn: { id: "turn-1" } } });
     send({
       method: "turn/started",
