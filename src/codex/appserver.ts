@@ -314,13 +314,12 @@ export class CodexAppServer extends EventEmitter {
     options: { developerInstructions?: string; model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadStartResponse> {
     await this.prepareThreadWorkspace(cwd);
+    const modelSettings = await this.currentModelSettings(cwd);
     return startCodexThread(this.protocol, {
       cwd,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
       developerInstructions: options.developerInstructions,
-      model: options.model,
-      effort: options.effort,
-      modelProvider: options.modelProvider,
+      ...modelSettings,
       config: await this.bashContextConfig(cwd)
     });
   }
@@ -331,11 +330,11 @@ export class CodexAppServer extends EventEmitter {
     options: { model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadResumeResponse> {
     await this.prepareThreadWorkspace(cwd);
+    const modelSettings = await this.currentModelSettings(cwd);
     return resumeCodexThread(this.protocol, threadId, {
       cwd,
-      model: options.model,
-      effort: options.effort,
-      modelProvider: options.modelProvider,
+      ...options,
+      ...modelSettings,
       config: await this.bashContextConfig(cwd),
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
@@ -353,11 +352,17 @@ export class CodexAppServer extends EventEmitter {
     } = {}
   ): Promise<ThreadForkResponse> {
     await this.prepareThreadWorkspace(cwd);
-    return forkCodexThread(this.protocol, threadId, { cwd, ...options, config: await this.bashContextConfig(cwd) });
+    const modelSettings = await this.currentModelSettings(cwd);
+    return forkCodexThread(this.protocol, threadId, {
+      cwd,
+      ...options,
+      ...modelSettings,
+      config: await this.bashContextConfig(cwd)
+    });
   }
 
   async readConfig(cwd?: string): Promise<CodexRuntimeConfig> {
-    return readCodexRuntimeConfig(this.protocol, cwd);
+    return readCodexRuntimeConfig(this.protocol, cwd, this.options.codexHome);
   }
 
   async injectThreadItems(threadId: string, items: unknown[]): Promise<void> {
@@ -397,7 +402,11 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
-    return this.requireBashContext().run(this.buildTurnStartOptions(options), (tracked) => startCodexTurn(this.protocol, tracked, {
+    const modelSettings = await this.currentModelSettings(options.cwd);
+    return this.requireBashContext().run(this.buildTurnStartOptions({
+      ...options,
+      ...modelSettings
+    }), (tracked) => startCodexTurn(this.protocol, tracked, {
       requestTimeoutMs: this.options.requestTimeoutMs
     }));
   }
@@ -406,6 +415,7 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
+    await this.currentModelSettings(options.cwd);
     return compactCodexThread(this.protocol, options, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
 
@@ -440,7 +450,8 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
-    return this.requireBashContext().run(options, (tracked) =>
+    const modelSettings = await this.currentModelSettings(options.cwd);
+    return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
       runCodexThreadGoal(this.protocol, {
         ...tracked,
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
@@ -452,7 +463,12 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
-    return this.requireBashContext().run({ ...options, config: await this.bashContextConfig(options.cwd) }, (tracked) =>
+    const modelSettings = await this.currentModelSettings(options.cwd);
+    return this.requireBashContext().run({
+      ...options,
+      ...modelSettings,
+      config: await this.bashContextConfig(options.cwd)
+    }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
@@ -512,6 +528,25 @@ export class CodexAppServer extends EventEmitter {
       return;
     }
     await ensureProjectTrust(this.options.codexHome, cwd);
+  }
+
+  private async currentModelSettings(cwd?: string): Promise<{
+    model: string;
+    effort?: string;
+    modelProvider?: string;
+  }> {
+    const settings = await this.readConfig(cwd);
+    if (!settings.model) {
+      throw new TwinnyError(
+        "Codex config.toml has no current model. Choose a model in CC Switch before starting a Twinny turn.",
+        "CODEX_MODEL_NOT_CONFIGURED"
+      );
+    }
+    return {
+      model: settings.model,
+      ...(settings.modelReasoningEffort ? { effort: settings.modelReasoningEffort } : {}),
+      ...(settings.modelProvider ? { modelProvider: settings.modelProvider } : {})
+    };
   }
 
   private requireBashContext(): CodexBashContext {

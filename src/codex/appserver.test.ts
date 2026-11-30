@@ -191,6 +191,7 @@ describe("CodexAppServer", () => {
     const codexHome = path.join(tempDir, "codex-home");
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_1");
     fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
 
     const server = new CodexAppServer({
       profile: "guest",
@@ -310,6 +311,8 @@ describe("CodexAppServer", () => {
         params: {
           cwd: workspace,
           approvalPolicy: "never",
+          model: "gpt-6.1-terra",
+          config: { model_reasoning_effort: "high" },
           persistExtendedHistory: true,
           developerInstructions: "main instructions",
           dynamicTools: expect.arrayContaining([
@@ -362,8 +365,8 @@ describe("CodexAppServer", () => {
           excludeTurns: true,
           ephemeral: true,
           developerInstructions: "side instructions",
-          model: "gpt-5.5",
-          config: { model_reasoning_effort: "medium" }
+          model: "gpt-6.1-terra",
+          config: { model_reasoning_effort: "high" }
         }
       });
       expect(sent.find((message) => message.method === "thread/inject_items")).toMatchObject({
@@ -512,6 +515,7 @@ describe("CodexAppServer", () => {
     const codexHome = path.join(tempDir, "host-codex-home");
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_owner");
     fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
 
     const server = new CodexAppServer({
       profile: "host",
@@ -580,6 +584,7 @@ describe("CodexAppServer", () => {
     const codexHome = path.join(tempDir, "codex-home");
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_1");
     fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
 
     const server = new CodexAppServer({
       profile: "host",
@@ -771,6 +776,7 @@ describe("ProfileCodexAppServerPool", () => {
       }
     });
     const host = pool.get("host");
+    writeCodexModelConfig(path.join(tempDir, "host-codex-home"));
 
     try {
       const exited = onceExit(host);
@@ -795,6 +801,14 @@ function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-codex-test-"));
   tempDirs.push(dir);
   return dir;
+}
+
+function writeCodexModelConfig(codexHome: string): void {
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(
+    path.join(codexHome, "config.toml"),
+    'model = "gpt-6.1-terra"\nmodel_provider = "custom"\nmodel_reasoning_effort = "high"\n'
+  );
 }
 
 function createFakeCodexBinary(

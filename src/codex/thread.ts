@@ -133,14 +133,12 @@ export const NEW_THREAD_TOOL_SPEC: DynamicToolSpec = {
   namespace: "twinny",
   name: "new_thread",
   description:
-    "Create a new Twinny topic thread or fork in the current conversation. workspace, model, and effort default to the current thread when omitted. fork=false creates a fresh thread; fork=true forks the current thread. mode defaults to default, name defaults to Twinny's normal new thread/fork thread title, and initial_message defaults to empty. This operation automatically sends the topic to the user, so do not call send_thread_ref afterward.",
+    "Create a new Twinny topic thread or fork in the current conversation. The model and reasoning effort always come from the active Codex config selected in CC Switch. fork=false creates a fresh thread; fork=true forks the current thread. mode defaults to default, name defaults to Twinny's normal new thread/fork thread title, and initial_message defaults to empty. This operation automatically sends the topic to the user, so do not call send_thread_ref afterward.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       workspace: { type: "string", minLength: 1 },
-      model: { type: "string", minLength: 1 },
-      effort: { type: "string", minLength: 1 },
       fork: { type: "boolean", default: false },
       mode: { type: "string", enum: ["default", "plan"], default: "default" },
       name: { type: "string", minLength: 1, maxLength: 80 },

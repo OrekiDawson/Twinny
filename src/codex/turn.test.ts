@@ -50,12 +50,16 @@ describe("codex turn payloads", () => {
         threadId: "thread_123",
         text: "implement",
         cwd: "/tmp/twinny/workspaces/p2p_ou_1",
+        model: "gpt-6.1-terra",
+        effort: "high",
         mode: "default"
       })
     ).toMatchObject({
       collaborationMode: {
         mode: "default",
         settings: {
+          model: "gpt-6.1-terra",
+          reasoning_effort: "high",
           developer_instructions: null
         }
       }

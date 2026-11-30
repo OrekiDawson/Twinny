@@ -341,12 +341,12 @@ export function buildTurnStartParams(options: TurnStartOptions): TurnStartParams
   if (options.sandboxPolicy) {
     params.sandboxPolicy = options.sandboxPolicy;
   }
-  if (options.mode) {
+  if (options.mode && options.model) {
     params.collaborationMode = {
       mode: options.mode,
       settings: {
-        model: options.model ?? "gpt-5.5",
-        reasoning_effort: options.effort ?? "medium",
+        model: options.model,
+        reasoning_effort: options.effort ?? null,
         developer_instructions: null
       }
     };
