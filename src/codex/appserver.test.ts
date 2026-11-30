@@ -257,6 +257,52 @@ describe("CodexAppServer", () => {
     }
   });
 
+  it("does not update the returned thread when its provider differs", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resumeThreadId: "thread-new", resumeProvider: "other" }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await expect(server.resumeThread("thread-existing", workspace)).rejects.toThrow("different provider");
+      const updates = readCapturedMessages(captureFile).filter((request) => request.method === "thread/settings/update");
+      expect(updates.map((request) => (request.params as { threadId: string }).threadId)).toEqual(["thread-existing"]);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("invalidates the returned thread cache when implicit resume changes its ID", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { resumeThreadId: "thread-new" }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      const cache = (server as unknown as { appliedThreadModelSettings: Map<string, string> }).appliedThreadModelSettings;
+      cache.set("thread-new", "old cached signature");
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace })).rejects.toThrow("different thread");
+      expect(cache.has("thread-new")).toBe(false);
+      expect(readCapturedMessages(captureFile).some((request) => request.method === "turn/start")).toBe(false);
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("preserves a successful resume but blocks a turn when post-resume settings cannot be confirmed", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");
@@ -1120,7 +1166,7 @@ function writeCodexModelConfig(codexHome: string): void {
 function createFakeCodexBinary(
   tempDir: string,
   captureFile: string,
-  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string; resetSettingsOnResume?: boolean; failSettingsAfterResume?: boolean; resumeThreadId?: string } = {}
+  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string; resetSettingsOnResume?: boolean; failSettingsAfterResume?: boolean; resumeThreadId?: string; resumeProvider?: string } = {}
 ): string {
   const binary = path.join(tempDir, "fake-codex.mjs");
   fs.writeFileSync(
@@ -1193,7 +1239,7 @@ rl.on("line", (line) => {
         thread: { id: ${JSON.stringify(options.resumeThreadId ?? null)} || message.params.threadId },
         model,
         reasoningEffort: effectiveEffort,
-        modelProvider: message.params.modelProvider
+        modelProvider: ${JSON.stringify(options.resumeProvider ?? null)} || message.params.modelProvider
       }
     });
     return;

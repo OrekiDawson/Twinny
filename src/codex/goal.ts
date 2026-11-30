@@ -245,6 +245,9 @@ export async function resumeCodexThreadGoal(
     if (resumed.thread.id !== options.threadId) {
       throw new TwinnyError("Codex resumed a different thread; the Goal was not continued.", "CODEX_THREAD_RESUME_MISMATCH");
     }
+    if (resumed.modelProvider !== options.modelProvider) {
+      throw new TwinnyError("Codex resumed this Goal with a different provider; it was not continued.", "CODEX_MODEL_SETTINGS_MISMATCH");
+    }
     let settingsUpdated: boolean;
     if (options.afterResume) {
       settingsUpdated = await options.afterResume();
