@@ -315,12 +315,13 @@ export class CodexAppServer extends EventEmitter {
   ): Promise<ThreadStartResponse> {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
+    const config = await this.threadModelConfig(cwd, modelSettings);
     return startCodexThread(this.protocol, {
       cwd,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
       developerInstructions: options.developerInstructions,
       ...modelSettings,
-      config: await this.bashContextConfig(cwd)
+      config
     });
   }
 
@@ -331,11 +332,12 @@ export class CodexAppServer extends EventEmitter {
   ): Promise<ThreadResumeResponse> {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
+    const config = await this.threadModelConfig(cwd, modelSettings);
     return resumeCodexThread(this.protocol, threadId, {
       cwd,
       ...options,
       ...modelSettings,
-      config: await this.bashContextConfig(cwd),
+      config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
   }
@@ -353,11 +355,12 @@ export class CodexAppServer extends EventEmitter {
   ): Promise<ThreadForkResponse> {
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
+    const config = await this.threadModelConfig(cwd, modelSettings);
     return forkCodexThread(this.protocol, threadId, {
       cwd,
       ...options,
       ...modelSettings,
-      config: await this.bashContextConfig(cwd)
+      config
     });
   }
 
@@ -451,6 +454,12 @@ export class CodexAppServer extends EventEmitter {
       await this.prepareThreadWorkspace(options.cwd);
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
+    await resumeCodexThread(this.protocol, options.threadId, {
+      cwd: options.cwd,
+      ...modelSettings,
+      config: await this.threadModelConfig(options.cwd, modelSettings),
+      sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
+    });
     return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
       runCodexThreadGoal(this.protocol, {
         ...tracked,
@@ -464,10 +473,11 @@ export class CodexAppServer extends EventEmitter {
       await this.prepareThreadWorkspace(options.cwd);
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
+    const config = await this.threadModelConfig(options.cwd, modelSettings);
     return this.requireBashContext().run({
       ...options,
       ...modelSettings,
-      config: await this.bashContextConfig(options.cwd)
+      config
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
@@ -546,6 +556,24 @@ export class CodexAppServer extends EventEmitter {
       model: settings.model,
       ...(settings.modelReasoningEffort ? { effort: settings.modelReasoningEffort } : {}),
       ...(settings.modelProvider ? { modelProvider: settings.modelProvider } : {})
+    };
+  }
+
+  private async threadModelConfig(
+    cwd: string,
+    modelSettings: { model: string; effort?: string }
+  ): Promise<Record<string, unknown>> {
+    const config = await this.bashContextConfig(cwd);
+    const agents = config.agents && typeof config.agents === "object" && !Array.isArray(config.agents)
+      ? config.agents as Record<string, unknown>
+      : {};
+    return {
+      ...config,
+      agents: {
+        ...agents,
+        default_subagent_model: modelSettings.model,
+        ...(modelSettings.effort ? { default_subagent_reasoning_effort: modelSettings.effort } : {})
+      }
     };
   }
 

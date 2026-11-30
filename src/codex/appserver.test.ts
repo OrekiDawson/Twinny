@@ -293,6 +293,21 @@ describe("CodexAppServer", () => {
       await expect(server.interruptTurn({ threadId: "thread-existing", turnId: "turn-1" })).resolves.toBeUndefined();
 
       const sent = readCapturedMessages(captureFile);
+      const resumeRequests = sent.filter((message) => message.method === "thread/resume");
+      expect(resumeRequests.length).toBeGreaterThanOrEqual(2);
+      for (const message of resumeRequests) {
+        expect(message).toMatchObject({
+          params: {
+            model: "gpt-6.1-terra",
+            config: {
+              agents: {
+                default_subagent_model: "gpt-6.1-terra",
+                default_subagent_reasoning_effort: "high"
+              }
+            }
+          }
+        });
+      }
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         expect(message).toMatchObject({ params: { config: { "hooks.state": {
           "twinny-context": { trusted_hash: "sha256:context" }
@@ -312,7 +327,13 @@ describe("CodexAppServer", () => {
           cwd: workspace,
           approvalPolicy: "never",
           model: "gpt-6.1-terra",
-          config: { model_reasoning_effort: "high" },
+          config: {
+            model_reasoning_effort: "high",
+            agents: {
+              default_subagent_model: "gpt-6.1-terra",
+              default_subagent_reasoning_effort: "high"
+            }
+          },
           persistExtendedHistory: true,
           developerInstructions: "main instructions",
           dynamicTools: expect.arrayContaining([
