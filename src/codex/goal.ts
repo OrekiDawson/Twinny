@@ -22,7 +22,7 @@ import {
   parseCodexErrorNotification
 } from "./turn.js";
 import type { CodexNotificationMessage, CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
-import { resumeCodexThread, type ThreadRuntimeOptions } from "./thread.js";
+import { resumeCodexThread, updateCodexThreadSettings, type ThreadRuntimeOptions } from "./thread.js";
 
 export type ThreadGoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete";
 
@@ -204,6 +204,11 @@ export async function resumeCodexThreadGoal(
       modelProvider: options.modelProvider,
       config: options.config,
       sandbox: options.sandbox
+    });
+    await updateCodexThreadSettings(protocol, {
+      threadId: options.threadId,
+      model: options.model,
+      effort: options.effort ?? null
     });
     const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
     if (!goal) {

@@ -307,6 +307,11 @@ describe("CodexAppServer", () => {
       const sent = readCapturedMessages(captureFile);
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
       expect(resumeRequests).toHaveLength(4);
+      const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
+      expect(settingsUpdates).toHaveLength(4);
+      expect(settingsUpdates[0]).toMatchObject({
+        params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: "high" }
+      });
       expect(resumeRequests[0]).toMatchObject({
           params: {
             model: "gpt-6.1-terra",
@@ -335,6 +340,9 @@ describe("CodexAppServer", () => {
         }
       });
       expect(resumeRequests[3]).toMatchObject({ params: { modelProvider: "openai" } });
+      expect(settingsUpdates[1]).toMatchObject({
+        params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: null }
+      });
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         expect(message).toMatchObject({ params: { config: { "hooks.state": {
           "twinny-context": { trusted_hash: "sha256:context" }
@@ -921,6 +929,10 @@ rl.on("line", (line) => {
   }
   if (message.method === "thread/resume") {
     send({ id: message.id, result: { thread: { id: message.params.threadId } } });
+    return;
+  }
+  if (message.method === "thread/settings/update") {
+    send({ id: message.id, result: {} });
     return;
   }
   if (message.method === "thread/goal/set") {

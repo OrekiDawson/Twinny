@@ -26,6 +26,12 @@ export interface ThreadResumeParams extends ThreadRuntimeParams {
   modelProvider?: string;
 }
 
+export interface ThreadSettingsUpdateParams {
+  threadId: string;
+  model?: string;
+  effort?: string | null;
+}
+
 export interface ThreadForkParams extends ThreadRuntimeParams {
   threadId: string;
   excludeTurns: true;
@@ -574,6 +580,13 @@ export async function resumeCodexThread(
     "thread/resume",
     buildThreadResumeParams(threadId, options)
   );
+}
+
+export async function updateCodexThreadSettings(
+  protocol: CodexProtocolClient,
+  options: ThreadSettingsUpdateParams
+): Promise<void> {
+  await protocol.request<Record<string, never>, ThreadSettingsUpdateParams>("thread/settings/update", options);
 }
 
 export async function forkCodexThread(

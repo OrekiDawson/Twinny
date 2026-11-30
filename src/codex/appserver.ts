@@ -42,6 +42,7 @@ import {
   setCodexThreadName,
   startCodexThread,
   unsubscribeCodexThread,
+  updateCodexThreadSettings,
   type ThreadForkResponse,
   type ThreadListParams,
   type ThreadListResponse,
@@ -344,6 +345,7 @@ export class CodexAppServer extends EventEmitter {
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
+    await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
     this.rememberThreadModelSettings(threadId, modelSettings, config);
     return response;
   }
@@ -619,6 +621,7 @@ export class CodexAppServer extends EventEmitter {
       config,
       sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined
     });
+    await updateCodexThreadSettings(this.protocol, { threadId, model: modelSettings.model, effort: modelSettings.effort });
     this.appliedThreadModelSettings.set(threadId, signature);
   }
 
