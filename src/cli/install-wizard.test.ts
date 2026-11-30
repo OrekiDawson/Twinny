@@ -245,8 +245,8 @@ describe("install wizard helpers", () => {
     await fs.mkdir(path.join(home, ".codex"));
     await fs.writeFile(path.join(home, ".codex", "config.toml"), 'model = "gpt-5.4"\nmodel_reasoning_effort = "high"\n');
 
-    await expect(readCodexDefaults(home)).resolves.toEqual({ model: "gpt-5.4", effort: "high" });
-    await expect(readCodexDefaults(path.join(home, "missing"))).resolves.toEqual({ model: "gpt-5.5", effort: "medium" });
+    await expect(readCodexDefaults(home, {})).resolves.toEqual({ model: "gpt-5.4", effort: "high" });
+    await expect(readCodexDefaults(path.join(home, "missing"), {})).resolves.toEqual({ model: "gpt-5.5", effort: "medium" });
   });
 
   it("detects npx entrypoints", () => {

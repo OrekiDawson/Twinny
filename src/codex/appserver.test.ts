@@ -176,12 +176,167 @@ describe("Codex app-server process tree", () => {
 });
 
 describe("CodexAppServer", () => {
+  it("retries model settings after loading a cold thread", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { coldThread: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await server.resumeThread("thread-existing", workspace);
+      await server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace });
+      const requests = readCapturedMessages(captureFile);
+      const methods = requests.map((request) => request.method);
+      const resume = methods.indexOf("thread/resume");
+      expect(methods.indexOf("thread/settings/update")).toBeLessThan(resume);
+      expect(methods.lastIndexOf("thread/settings/update")).toBeGreaterThan(resume);
+      expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("turn/start"));
+      expect(requests.find((request) => request.method === "turn/start")).toBeDefined();
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("retries settings before starting a turn on a cold thread", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { coldThread: true }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace }))
+        .resolves.toMatchObject({ status: "completed" });
+      const methods = readCapturedMessages(captureFile).map((request) => request.method);
+      expect(methods.filter((method) => method === "thread/settings/update")).toHaveLength(2);
+      expect(methods.indexOf("thread/resume")).toBeLessThan(methods.lastIndexOf("thread/settings/update"));
+      expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("turn/start"));
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("invalidates cached settings when a model change is followed by a failed resume", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const failResumeFile = path.join(tempDir, "fail-resume");
+    const codexHome = path.join(tempDir, "codex-home");
+    const workspace = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile, { failResumeFile }),
+      codexHome, requestTimeoutMs: 2_000, clientVersion: "test",
+      env: { PATH: process.env.PATH, HOME: tempDir }
+    });
+    try {
+      await server.start();
+      await server.resumeThread("thread-existing", workspace);
+      fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "different-model"\nmodel_provider = "custom"\n');
+      fs.writeFileSync(failResumeFile, "");
+      await expect(server.resumeThread("thread-existing", workspace)).rejects.toThrow();
+      writeCodexModelConfig(codexHome);
+      await expect(server.startTurn({ threadId: "thread-existing", text: "hello", cwd: workspace }))
+        .resolves.toMatchObject({ status: "completed" });
+      const requests = readCapturedMessages(captureFile);
+      expect(requests.filter((request) => request.method === "thread/settings/update")).toHaveLength(3);
+      expect(requests.filter((request) => request.method === "thread/resume")).toHaveLength(3);
+    } finally {
+      await server.stop();
+    }
+  });
   it("parses Codex CLI version output for initialize masquerading", () => {
     expect(parseCodexCliVersionOutput("codex 0.130.0")).toBe("0.130.0");
     expect(parseCodexCliVersionOutput("codex-cli 0.131.2+build.4")).toBe("0.131.2+build.4");
     expect(parseCodexCliVersionOutput("unknown")).toBeUndefined();
     expect(resolveCodexTuiClientInfoVersion("codex-cli 0.135.0")).toBe("0.135.0");
     expect(resolveCodexTuiClientInfoVersion("不可用")).toBe("");
+  });
+
+  it("preserves unreadable or invalid pending Goal recovery records", async () => {
+    const codexHome = makeTempDir();
+    const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
+    const read = async () => (await (server as unknown as { readPendingGoalResumeState(): Promise<{ pending: Record<string, number> }> }).readPendingGoalResumeState()).pending;
+    await expect(read()).resolves.toEqual({});
+    fs.writeFileSync(marker, '{"thread":1}');
+    await expect(read()).resolves.toEqual({ thread: 1 });
+    for (const invalid of ['{"thread":', '{"thread":"legacy"}', '[7]']) {
+      fs.writeFileSync(marker, invalid);
+      await expect(read()).rejects.toThrow();
+      expect(fs.readFileSync(marker, "utf8")).toBe(invalid);
+    }
+    fs.rmSync(marker);
+    fs.mkdirSync(marker);
+    await expect(read()).rejects.toThrow();
+    expect(fs.statSync(marker).isDirectory()).toBe(true);
+  });
+
+  it("preserves legacy recovery records while unrelated Goals use a separate store", async () => {
+    const codexHome = makeTempDir();
+    const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
+    const legacy = '["legacy-thread"]';
+    fs.writeFileSync(marker, legacy);
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
+    type RecoveryStore = { pendingGoalResumeAt(id: string): Promise<number | undefined>; markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void> };
+    const store = server as unknown as RecoveryStore;
+    await expect(store.pendingGoalResumeAt("legacy-thread")).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
+    await expect(store.markPendingGoalResume("legacy-thread", 1)).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
+    await store.markPendingGoalResume("other-thread", 42);
+    expect(fs.readFileSync(marker, "utf8")).toBe(legacy);
+    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBe(42);
+    fs.renameSync(marker, `${marker}.backup`);
+    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBe(42);
+    await store.clearPendingGoalResume("other-thread");
+    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBeUndefined();
+    expect(fs.readFileSync(`${marker}.backup`, "utf8")).toBe(legacy);
+  });
+
+  it("serializes concurrent recovery marker updates without losing entries", async () => {
+    const codexHome = makeTempDir();
+    const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
+    type RecoveryStore = { markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void>; readPendingGoalResumeState(): Promise<{ pending: Record<string, number> }> };
+    const [a, b] = servers as unknown as [RecoveryStore, RecoveryStore];
+    await Promise.all([a.markPendingGoalResume("one", 1), b.markPendingGoalResume("two", 2)]);
+    expect((await a.readPendingGoalResumeState()).pending).toEqual({ one: 1, two: 2 });
+    await Promise.all([a.clearPendingGoalResume("one"), b.markPendingGoalResume("three", 3)]);
+    expect((await a.readPendingGoalResumeState()).pending).toEqual({ two: 2, three: 3 });
+  });
+
+  it("excludes concurrent recovery for the same Goal across app-server instances", async () => {
+    const codexHome = makeTempDir();
+    const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
+    type GoalLock = { withGoalResumeLock<T>(id: string, run: () => Promise<T>): Promise<T> };
+    const [a, b] = servers as unknown as [GoalLock, GoalLock];
+    let entered!: () => void;
+    let unblock!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    const first = a.withGoalResumeLock("one", async () => { entered(); await gate; });
+    await started;
+    try {
+      await expect(b.withGoalResumeLock("one", async () => undefined)).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
+      await expect(b.withGoalResumeLock("two", async () => "ok")).resolves.toBe("ok");
+    } finally {
+      unblock();
+      await first;
+    }
+    await expect(b.withGoalResumeLock("one", async () => "released")).resolves.toBe("released");
+    await expect(a.withGoalResumeLock("one", async () => { throw new Error("failure"); })).rejects.toThrow("failure");
+    await expect(b.withGoalResumeLock("one", async () => "released again")).resolves.toBe("released again");
   });
 
   it("handshakes with a fake stdio app-server and emits Twinny's constrained requests", async () => {
@@ -307,6 +462,20 @@ describe("CodexAppServer", () => {
       const sent = readCapturedMessages(captureFile);
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
       expect(resumeRequests).toHaveLength(4);
+      for (const resumeRequest of resumeRequests) {
+        const params = resumeRequest.params as {
+          model?: string;
+          modelProvider?: string;
+          config?: { model_provider?: string };
+        };
+        expect(params).toMatchObject({ model: "gpt-6.1-terra" });
+        expect(params.config?.model_provider).toBe(params.modelProvider);
+      }
+      const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
+      expect(settingsUpdates).toHaveLength(4);
+      expect(settingsUpdates[0]).toMatchObject({
+        params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: "high" }
+      });
       expect(resumeRequests[0]).toMatchObject({
           params: {
             model: "gpt-6.1-terra",
@@ -335,6 +504,9 @@ describe("CodexAppServer", () => {
         }
       });
       expect(resumeRequests[3]).toMatchObject({ params: { modelProvider: "openai" } });
+      expect(settingsUpdates[1]).toMatchObject({
+        params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: null }
+      });
       for (const message of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         expect(message).toMatchObject({ params: { config: { "hooks.state": {
           "twinny-context": { trusted_hash: "sha256:context" }
@@ -870,7 +1042,7 @@ function writeCodexModelConfig(codexHome: string): void {
 function createFakeCodexBinary(
   tempDir: string,
   captureFile: string,
-  options: { versionOutput?: string; versionExitCode?: number } = {}
+  options: { versionOutput?: string; versionExitCode?: number; coldThread?: boolean; failResumeFile?: string } = {}
 ): string {
   const binary = path.join(tempDir, "fake-codex.mjs");
   fs.writeFileSync(
@@ -887,6 +1059,8 @@ if (process.argv.includes("--version")) {
 
 const rl = readline.createInterface({ input: process.stdin });
 const goals = new Map();
+let coldThread = ${JSON.stringify(options.coldThread ?? false)};
+let effectiveModel = "old-model";
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\\n");
@@ -920,7 +1094,31 @@ rl.on("line", (line) => {
     return;
   }
   if (message.method === "thread/resume") {
-    send({ id: message.id, result: { thread: { id: message.params.threadId } } });
+    const failResumeFile = ${JSON.stringify(options.failResumeFile ?? "")};
+    if (failResumeFile && fs.existsSync(failResumeFile)) {
+      fs.unlinkSync(failResumeFile);
+      send({ id: message.id, error: { code: -32600, message: "resume failed" } });
+      return;
+    }
+    const model = coldThread ? effectiveModel : message.params.model;
+    coldThread = false;
+    send({
+      id: message.id,
+      result: {
+        thread: { id: message.params.threadId },
+        model,
+        modelProvider: message.params.modelProvider
+      }
+    });
+    return;
+  }
+  if (message.method === "thread/settings/update") {
+    if (coldThread) {
+      send({ id: message.id, error: { code: -32600, message: "thread not loaded" } });
+      return;
+    }
+    effectiveModel = message.params.model;
+    send({ id: message.id, result: {} });
     return;
   }
   if (message.method === "thread/goal/set") {

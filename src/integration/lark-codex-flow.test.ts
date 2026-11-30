@@ -929,12 +929,12 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "thread/goal/get", nth: 1 },
+        after: { method: "thread/goal/set", nth: 2 },
         notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_after_restart" } } }
       },
       {
         profile: "guest",
-        after: { method: "thread/goal/get", nth: 1 },
+        after: { method: "thread/goal/set", nth: 2 },
         delayMs: 60,
         notify: {
           method: "turn/completed",
@@ -951,7 +951,7 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "thread/goal/get", nth: 1 },
+        after: { method: "thread/goal/set", nth: 2 },
         delayMs: 70,
         notify: {
           method: "thread/goal/updated",
@@ -1012,6 +1012,14 @@ describe("Lark to Codex integration flow", () => {
       data: receiveMessageEvent({ eventId: "e_goal_restart", messageId: "m_goal_restart", text: "/goal keep goal running" })
     }));
     await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "goal set before restart");
+    const goalThreadId = (codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params as { threadId?: unknown } | undefined)?.threadId;
+    expect(typeof goalThreadId).toBe("string");
+    const settingsPath = `${harness.traceFile}.thread-settings.guest.json`;
+    const persistedSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
+    persistedSettings[goalThreadId as string] = { model: "deepseek-flash", modelProvider: "old-provider" };
+    fs.writeFileSync(settingsPath, JSON.stringify(persistedSettings), "utf8");
+    const updatesBeforeRecovery = codexOut(harness.readTrace(), "thread/settings/update").length;
+    const goalsBeforeRecovery = codexOut(harness.readTrace(), "thread/goal/set").length;
 
     await harness.dispatchLarkJsonl(jsonl({
       event: "im.message.receive_v1",
@@ -1022,7 +1030,26 @@ describe("Lark to Codex integration flow", () => {
     });
 
     await harness.recoverCodexAppServer("guest");
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/get").length === 1, "goal recovered after restart");
+    await harness.waitForTrace((trace) => {
+      const updates = codexOut(trace, "thread/settings/update").slice(updatesBeforeRecovery);
+      const goals = codexOut(trace, "thread/goal/set").slice(goalsBeforeRecovery);
+      return updates.some((entry) => (entry.message.params as { threadId?: unknown }).threadId === goalThreadId) &&
+        goals.some((entry) => {
+          const params = entry.message.params as { threadId?: unknown; status?: unknown };
+          return params.threadId === goalThreadId && params.status === "active";
+        });
+    }, "goal recovered after restart");
+    const recoveryTrace = harness.readTrace();
+    const recoveryUpdate = codexOut(recoveryTrace, "thread/settings/update").slice(updatesBeforeRecovery)
+      .find((entry) => (entry.message.params as { threadId?: unknown }).threadId === goalThreadId);
+    const recoveryGoal = codexOut(recoveryTrace, "thread/goal/set").slice(goalsBeforeRecovery)
+      .find((entry) => {
+        const params = entry.message.params as { threadId?: unknown; status?: unknown };
+        return params.threadId === goalThreadId && params.status === "active";
+      });
+    expect(recoveryTrace.indexOf(recoveryUpdate!)).toBeLessThan(recoveryTrace.indexOf(recoveryGoal!));
+    const recoveredSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
+    expect(recoveredSettings[goalThreadId as string]).toEqual({ model: "gpt-5.5", modelProvider: "openai" });
     await harness.waitForTrace(
       (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("已实现目标")),
       "recovered goal completed"
@@ -2398,9 +2425,15 @@ const script = fs.readFileSync(scriptFile, "utf8")
   .filter(Boolean)
   .map((line) => JSON.parse(line));
 const profile = process.env.CODEX_HOME && process.env.CODEX_HOME.includes("/host/") ? "host" : "guest";
+const settingsFile = traceFile + ".thread-settings." + profile + ".json";
 const counts = new Map();
 const goals = new Map();
+const threadSettings = new Map(Object.entries(fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, "utf8")) : {}));
 const rl = readline.createInterface({ input: process.stdin });
+
+function saveThreadSettings() {
+  fs.writeFileSync(settingsFile, JSON.stringify(Object.fromEntries(threadSettings)));
+}
 
 function append(entry) {
   fs.appendFileSync(traceFile, JSON.stringify({ ...entry, at: Date.now() }) + "\\n");
@@ -2448,10 +2481,26 @@ function defaultResult(message, method, nth) {
     };
   }
   if (method === "thread/start") {
-    return { thread: { id: profile + "_thread_" + nth } };
+    const id = profile + "_thread_" + nth;
+    threadSettings.set(id, { model: message.params.model ?? "gpt-6.1-terra", modelProvider: message.params.modelProvider ?? "openai" });
+    saveThreadSettings();
+    return { thread: { id } };
   }
   if (method === "thread/resume") {
-    return { thread: { id: message.params.threadId } };
+    const stored = threadSettings.get(message.params.threadId) ?? { model: message.params.model, modelProvider: message.params.modelProvider };
+    const settings = { model: stored.model, modelProvider: message.params.modelProvider ?? stored.modelProvider };
+    threadSettings.set(message.params.threadId, settings);
+    saveThreadSettings();
+    return {
+      thread: { id: message.params.threadId },
+      ...settings
+    };
+  }
+  if (method === "thread/settings/update") {
+    const stored = threadSettings.get(message.params.threadId) ?? {};
+    threadSettings.set(message.params.threadId, { ...stored, model: message.params.model });
+    saveThreadSettings();
+    return {};
   }
   if (method === "thread/goal/set") {
     const goal = {

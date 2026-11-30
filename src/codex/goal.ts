@@ -22,7 +22,7 @@ import {
   parseCodexErrorNotification
 } from "./turn.js";
 import type { CodexNotificationMessage, CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
-import { resumeCodexThread, type ThreadRuntimeOptions } from "./thread.js";
+import { resumeCodexThread, updateCodexThreadSettings, type ThreadRuntimeOptions } from "./thread.js";
 
 export type ThreadGoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete";
 
@@ -87,6 +87,13 @@ export interface GoalRunOptions {
 
 export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions {
   objective?: undefined;
+  afterResume?: () => Promise<boolean>;
+  afterSettingsValidated?: () => Promise<void> | void;
+  goalResumeWasPending?: boolean;
+  goalResumePausedAt?: number;
+  beforeGoalPause?: () => Promise<void> | void;
+  afterGoalPaused?: (goal: ThreadGoal) => Promise<void> | void;
+  afterGoalActivated?: () => Promise<void> | void;
 }
 
 export interface GoalRequestOptions {
@@ -123,6 +130,20 @@ export async function getCodexThreadGoal(
   const response = await protocol.request<ThreadGoalGetResponse, ThreadGoalGetParams>(
     "thread/goal/get",
     { threadId },
+    { timeoutMs: requestOptions.requestTimeoutMs }
+  );
+  return response.goal;
+}
+
+export async function setCodexThreadGoalStatus(
+  protocol: CodexProtocolClient,
+  threadId: string,
+  status: ThreadGoalStatus,
+  requestOptions: GoalRequestOptions = {}
+): Promise<ThreadGoal> {
+  const response = await protocol.request<ThreadGoalSetResponse, ThreadGoalSetParams>(
+    "thread/goal/set",
+    { threadId, status },
     { timeoutMs: requestOptions.requestTimeoutMs }
   );
   return response.goal;
@@ -196,8 +217,24 @@ export async function resumeCodexThreadGoal(
 
   protocol.on("notification", onNotification);
   protocol.on("serverRequest", onServerRequest);
+  let goalWasActive = false;
   try {
-    await resumeCodexThread(protocol, options.threadId, {
+    const persistedGoal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
+    if (!persistedGoal) {
+      throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
+    }
+    const isTemporaryPause = persistedGoal.status === "paused" && options.goalResumeWasPending === true &&
+      options.goalResumePausedAt === persistedGoal.updatedAt;
+    if (persistedGoal.status === "paused" && !isTemporaryPause) {
+      throw new TwinnyError("This Goal is paused and was not resumed.", "CODEX_THREAD_GOAL_PAUSED");
+    }
+    goalWasActive = persistedGoal.status === "active" || isTemporaryPause;
+    if (goalWasActive) {
+      if (!isTemporaryPause) await options.beforeGoalPause?.();
+      const pausedGoal = await setCodexThreadGoalStatus(protocol, options.threadId, "paused", requestOptions);
+      await options.afterGoalPaused?.(pausedGoal);
+    }
+    const resumed = await resumeCodexThread(protocol, options.threadId, {
       cwd: options.cwd,
       model: options.model,
       effort: options.effort,
@@ -205,11 +242,37 @@ export async function resumeCodexThreadGoal(
       config: options.config,
       sandbox: options.sandbox
     });
-    const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
-    if (!goal) {
-      throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
+    let settingsUpdated: boolean;
+    if (options.afterResume) {
+      settingsUpdated = await options.afterResume();
+    } else {
+      await updateCodexThreadSettings(protocol, {
+        threadId: options.threadId,
+        model: options.model,
+        effort: options.effort ?? null
+      });
+      settingsUpdated = true;
     }
-    accumulator.recordGoal(goal, null);
+    if (
+      resumed.modelProvider !== options.modelProvider ||
+      (!settingsUpdated && (resumed.model !== options.model ||
+        !(resumed.reasoningEffort === (options.effort ?? null) || ((options.effort ?? null) === null &&
+          (resumed.reasoningEffort === null || resumed.reasoningEffort === undefined)))))
+    ) {
+      throw new TwinnyError("Codex could not confirm the active model and provider for this Goal; it was not continued.", "CODEX_MODEL_SETTINGS_MISMATCH");
+    }
+    await options.afterSettingsValidated?.();
+    if (goalWasActive) {
+      const goal = await setCodexThreadGoalStatus(protocol, options.threadId, "active", requestOptions);
+      accumulator.recordGoal(goal, null);
+      await options.afterGoalActivated?.();
+    } else {
+      const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
+      if (!goal) {
+        throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
+      }
+      accumulator.recordGoal(goal, null);
+    }
     return await accumulator.wait(requestOptions.completionTimeoutMs);
   } catch (error) {
     throw error instanceof Error
