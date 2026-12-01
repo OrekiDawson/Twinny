@@ -12017,6 +12017,25 @@ describe("ConversationManager", () => {
     await manager.shutdown();
   });
 
+  it("retries a final fallback after an explicitly rejected send", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true }));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalledTimes(1));
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled(), { timeout: 4_000 });
+    expect(lark.replyMarkdown).toHaveBeenCalledTimes(2);
+    expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    await manager.shutdown();
+  });
+
   it("waits for fallback delivery state to be saved before sending the final reply", async () => {
     const { repository } = createRepository();
     const save = vi.fn();

@@ -13486,7 +13486,17 @@ export class ConversationManager {
               return false;
             }
           }
-          const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" });
+          let deliveryError: unknown;
+          const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; });
+          if (!delivered && deliveryError && !isUnknownLarkSendOutcome(deliveryError) && card.fallbackFinalOutcome) {
+            card.fallbackFinalOutcome = undefined;
+            try {
+              await this.saveAgentCardCheckpoint(active, card);
+            } catch (error) {
+              this.log.warn({ error, messageId: active.replyMessageId }, "failed to persist fallback delivery failure");
+            }
+            return false;
+          }
           if (delivered && card.fallbackFinalOutcome) {
             card.fallbackFinalOutcome = "delivered";
             try {
@@ -14350,7 +14360,8 @@ export class ConversationManager {
   private async replyAgentMessageBestEffort(
     active: ActiveTurn,
     messageId: string,
-    agentMessage: CodexAgentMessage
+    agentMessage: CodexAgentMessage,
+    onDeliveryError?: (error: unknown) => void
   ): Promise<boolean> {
     if (isSilentCronActive(active)) {
       return false;
@@ -14361,7 +14372,7 @@ export class ConversationManager {
     }
     const directDelivery = active.card?.delivery?.kind === "direct" ? active.card.delivery : undefined;
     if (directDelivery) {
-      return this.sendDirectAgentMessageBestEffort(active, directDelivery, agentMessage);
+      return this.sendDirectAgentMessageBestEffort(active, directDelivery, agentMessage, onDeliveryError);
     }
     const markdown = renderLocalPathMarkdownLinksAsCode(text);
     let delivered = false;
@@ -14408,6 +14419,7 @@ export class ConversationManager {
         }
       }
     } catch (error) {
+      if (!delivered) onDeliveryError?.(error);
       this.log.warn({ error, messageId, agentMessageId: agentMessage.id }, "failed to send agent message item to lark");
     }
     return delivered;
@@ -14416,7 +14428,8 @@ export class ConversationManager {
   private async sendDirectAgentMessageBestEffort(
     active: ActiveTurn,
     delivery: Extract<ActiveTurnCardDelivery, { kind: "direct" }>,
-    agentMessage: CodexAgentMessage
+    agentMessage: CodexAgentMessage,
+    onDeliveryError?: (error: unknown) => void
   ): Promise<boolean> {
     const text = agentMessage.text.trim();
     if (text.length === 0) {
@@ -14453,6 +14466,7 @@ export class ConversationManager {
       }
       return true;
     } catch (error) {
+      onDeliveryError?.(error);
       this.log.warn({ error, chatId: delivery.chatId, agentMessageId: agentMessage.id }, "failed to send direct agent message to lark");
       return false;
     }
