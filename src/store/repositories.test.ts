@@ -50,6 +50,9 @@ describe("ConversationRepository", () => {
     repo.saveAgentCardCheckpoint("processing", "state", "thread", '{"card":{"pendingTerminal":{}}}');
     repo.saveAgentCardCheckpoint("invalid", "state", "thread", "invalid json");
     expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["invalid", "pending"]);
+    expect(repo.listTerminalAgentCardCheckpoints("pending").map((row) => row.messageId)).toEqual(["pending"]);
+    expect(repo.listTerminalAgentCardCheckpoints("processing")).toEqual([]);
+    expect(repo.listTerminalAgentCardCheckpoints("done")).toEqual([]);
     const plan = db.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN
       SELECT c.message_id FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
       WHERE m.status NOT IN ('processing', 'queued', 'steered')

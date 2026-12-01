@@ -12583,6 +12583,44 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("recovers only the checkpoint whose deadline expired", async () => {
+    vi.useFakeTimers();
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    const storage = new SqliteConversationRepository(db);
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    for (const [id, delay] of [["m1", 60_000], ["m2", 120_000]] as const) {
+      db.prepare<[string, string]>("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES (?, ?, 'user', 'message', 'completed', 'history', 1, 1)").run(id, id);
+      storage.saveAgentCardCheckpoint(id, `state-${id}`, `thread-${id}`, JSON.stringify({ version: 1, card: {
+        anchorMessageId: id, messageId: `card-${id}`, startedAt: 1, messages: [], fallbackPlain: false,
+        pendingTerminal: { messageId: `card-${id}`, rendered: terminal, retryAfterAt: Date.now() + delay }
+      } }));
+    }
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = vi.fn(storage.getAgentCardCheckpoint.bind(storage));
+    repository.listTerminalAgentCardCheckpoints = vi.fn(storage.listTerminalAgentCardCheckpoints.bind(storage));
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    try {
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      vi.mocked(repository.listTerminalAgentCardCheckpoints).mockClear();
+      vi.mocked(repository.getAgentCardCheckpoint).mockClear();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(repository.listTerminalAgentCardCheckpoints).toHaveBeenCalledTimes(1);
+      expect(repository.listTerminalAgentCardCheckpoints).toHaveBeenCalledWith("m1");
+      expect(repository.getAgentCardCheckpoint).toHaveBeenCalledTimes(1);
+      expect(lark.patchCard).toHaveBeenCalledWith("card-m1", terminal);
+      expect(lark.patchCard).not.toHaveBeenCalledWith("card-m2", terminal);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lark.patchCard).toHaveBeenCalledWith("card-m2", terminal);
+    } finally {
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not resend a page whose delivery outcome is unknown", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();

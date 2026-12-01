@@ -342,19 +342,21 @@ export class ConversationRepository {
     `).get(messageId, stateKey, threadId)?.checkpoint_json;
   }
 
-  listTerminalAgentCardCheckpoints(): Array<{ messageId: string; stateKey: string; threadId: string; json: string }> {
-    return this.db.prepare<[], { messageId: string; stateKey: string; threadId: string; json: string }>(`
+  listTerminalAgentCardCheckpoints(messageId?: string): Array<{ messageId: string; stateKey: string; threadId: string; json: string }> {
+    const sql = `
       SELECT c.message_id AS messageId, c.state_key AS stateKey, c.thread_id AS threadId, c.checkpoint_json AS json
       FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
       WHERE m.status NOT IN ('processing', 'queued', 'steered')
+        ${messageId === undefined ? "" : "AND c.message_id = ?"}
         AND CASE WHEN json_valid(c.checkpoint_json) THEN
           json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
           OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
           OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
           OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
-        ELSE 1 END
-    `).all();
+        ELSE 1 END`;
+    type Row = { messageId: string; stateKey: string; threadId: string; json: string };
+    return messageId === undefined ? this.db.prepare<[], Row>(sql).all() : this.db.prepare<[string], Row>(sql).all(messageId);
   }
   private readonly now: () => number;
 
