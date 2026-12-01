@@ -70,6 +70,15 @@ describe("credential redaction", () => {
     expect(result).not.toContain("diagnostic omitted");
   });
 
+  it("does not mistake ordinary words ending in pin for PIN fields", () => {
+    expect(redactCredentialText('spin=enabled user_pin=123456')).toContain('spin=enabled');
+    const nested = JSON.stringify({ payload: JSON.stringify({ spin: "enabled", user_pin: 123456 }) });
+    const result = redactCredentialText(nested);
+    expect(result).toContain("enabled");
+    expect(result).not.toContain("123456");
+    expect(redactCredentials({ spin: "enabled", user_pin: 123456 })).toEqual({ spin: "enabled", user_pin: "[REDACTED]" });
+  });
+
   it("masks complete Digest and proxy authorization headers", () => {
     const text = 'Authorization: Digest username="fake-user", response="fake-response"\nProxy-Authorization: Custom fake-proxy';
     const result = redactCredentialText(text);

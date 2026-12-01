@@ -1,7 +1,7 @@
-const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password|pin))$/i;
-const ASSIGNMENT = /((?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password|pin)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
+const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|(?:.*[_.-])?pin|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
+const ASSIGNMENT = /((?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
-const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password|pin)(?:\\+["']\s*[:=]|["']?\s*[:=]\s*\\+["'])/i;
+const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)(?:\\+["']\s*[:=]|["']?\s*[:=]\s*\\+["'])/i;
 
 export function redactCredentialText(text: string): string {
   const serializedSensitive = SERIALIZED_SENSITIVE_VALUE.test(text);
@@ -53,7 +53,7 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
   let quoteRun = 0;
   let delimiterSlashes = 0;
   let slashes = 0;
-  const sensitiveSuffix = /(?:authorization|token|secret|api[-_]?key|password|pin)$/i;
+  const sensitiveSuffix = /(?:authorization|token|secret|api[-_]?key|password|(?:^|[_.-])pin)$/i;
   const scan = (char: string): void => {
     if (quote) {
       if (char === "\\") { slashes++; return; }
