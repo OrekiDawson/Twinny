@@ -1,0 +1,79 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parse } from "yaml";
+import { acceptanceRecord, expectedMetadata, platforms, verifyAttestation, verifyPackage, verifyRecords } from "./发行验收证明.mjs";
+
+const bytes = Buffer.from("original package");
+const env = {
+  RELEASE_VERSION: "0.1.3-alpha.123.1", ARCHIVE_SHA256: createHash("sha256").update(bytes).digest("hex"),
+  ARTIFACT_ID: "55", ARTIFACT_DIGEST: "b".repeat(64), GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1",
+  GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "OrekiDawson/codex-twinny-bridge"
+};
+
+test("三个平台记录必须绑定同一运行、尝试、原始产物和包摘要", () => {
+  const records = platforms.map(platform => acceptanceRecord({ ...env, ACCEPTANCE_OS: platform }));
+  assert.deepEqual(verifyRecords(records, expectedMetadata(env)).platforms, platforms);
+  assert.throws(() => verifyRecords(records.slice(1), expectedMetadata(env)));
+  assert.throws(() => verifyRecords([records[0], records[0], records[2]], expectedMetadata(env)));
+  for (const key of Object.keys(expectedMetadata(env))) {
+    const changed = structuredClone(records);
+    changed[1][key] = "invalid";
+    assert.throws(() => verifyRecords(changed, expectedMetadata(env)), key);
+  }
+  assert.throws(() => acceptanceRecord({ ...env, ACCEPTANCE_OS: "other" }));
+});
+
+test("包内容与构建摘要不一致时失败", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "twinny-proof-"));
+  try {
+    const file = path.join(dir, `codex-twinny-bridge-${env.RELEASE_VERSION}.tgz`);
+    writeFileSync(file, bytes);
+    verifyPackage(env, dir);
+    writeFileSync(file, "changed");
+    assert.throws(() => verifyPackage(env, dir), /differs/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("签名核验结果必须包含当前运行的完整验收声明", () => {
+  const expected = expectedMetadata(env);
+  const results = [{ verificationResult: { statement: { predicate: { ...expected, platforms } } } }];
+  verifyAttestation(results, expected);
+  assert.throws(() => verifyAttestation([], expected));
+  for (const key of [...Object.keys(expected), "platforms"]) {
+    const changed = structuredClone(results);
+    changed[0].verificationResult.statement.predicate[key] = "invalid";
+    assert.throws(() => verifyAttestation(changed, expected));
+  }
+});
+
+test("验收及证明均为发布前置条件且使用固定产物", () => {
+  const { jobs } = parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
+  assert.deepEqual(jobs.provenance.needs, ["build", "acceptance"]);
+  assert.deepEqual(jobs.tag.needs, ["build", "acceptance", "provenance"]);
+  assert.equal(jobs.provenance["continue-on-error"], undefined);
+  assert.equal(jobs.provenance.if, undefined);
+  assert.equal(jobs.tag.if, undefined);
+  assert.equal(jobs.acceptance["continue-on-error"], undefined);
+  assert.deepEqual(jobs.acceptance.strategy.matrix.os, platforms);
+  for (const job of ["acceptance", "provenance", "npm", "github"]) {
+    const download = jobs[job].steps.find(step => step.with?.["artifact-ids"]);
+    assert.equal(download.with["artifact-ids"], "${{ needs.build.outputs.artifact_id }}");
+    assert.equal(download.with["merge-multiple"], true);
+  }
+  const steps = jobs.acceptance.steps;
+  assert.ok(steps.findIndex(step => step.name === "记录本平台验收") > steps.findIndex(step => step.name === "校验并离线安装、重复安装和卸载"));
+  const attestations = jobs.provenance.steps.filter(step => step.uses?.startsWith("actions/attest@"));
+  assert.equal(attestations.length, 2);
+  assert.ok(attestations.some(step => step.with["predicate-path"] === "acceptance-predicate.json"));
+  for (const step of jobs.provenance.steps) {
+    assert.equal(step.if, undefined);
+    assert.equal(step["continue-on-error"], undefined);
+  }
+  const verification = jobs.provenance.steps.find(step => step.name === "验证来源和验收签名");
+  assert.match(verification.run, /gh attestation verify/);
+  assert.match(verification.run, /verify-attestation/);
+});
