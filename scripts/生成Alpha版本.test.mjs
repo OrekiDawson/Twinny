@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alphaVersion } from "./生成Alpha版本.mjs";
+import { prereleaseVersion } from "./生成Alpha版本.mjs";
 
 test("allocates a unique prerelease for each run and attempt", () => {
-  assert.equal(alphaVersion("0.1.2", "123", "1"), "0.1.3-alpha.123.1");
-  assert.notEqual(alphaVersion("0.1.2", "123", "1"), alphaVersion("0.1.2", "123", "2"));
-  assert.notEqual(alphaVersion("0.1.2", "123", "1"), alphaVersion("0.1.2", "124", "1"));
-  assert.equal(alphaVersion("1.2.99999999999999999999", "123", "1"), "1.2.100000000000000000000-alpha.123.1");
+  assert.equal(prereleaseVersion("1.0.0", "alpha", "123", "1"), "1.0.0-alpha.1230001");
+  assert.equal(prereleaseVersion("1.0.0", "rc", "123", "1"), "1.0.0-rc.1230001");
+  assert.notEqual(prereleaseVersion("1.0.0", "alpha", "123", "1"), prereleaseVersion("1.0.0", "alpha", "123", "2"));
+  assert.notEqual(prereleaseVersion("1.0.0", "alpha", "123", "9999"), prereleaseVersion("1.0.0", "alpha", "124", "1"));
 });
 
 test("rejects malformed base versions and run identifiers", () => {
   for (const args of [
-    ["0.1.2-alpha.1", "123", "1"], ["0.01.2", "123", "1"],
-    ["0.1.2", "0", "1"], ["0.1.2", "123", "01"], ["0.1.2", "123;bad", "1"]
-  ]) assert.throws(() => alphaVersion(...args));
+    ["1.0.0-alpha.1", "alpha", "123", "1"], ["01.0.0", "alpha", "123", "1"],
+    ["1.0.0", "beta", "123", "1"], ["1.0.0", "alpha", "0", "1"],
+    ["1.0.0", "alpha", "123", "01"], ["1.0.0", "rc", "123", "10000"]
+  ]) assert.throws(() => prereleaseVersion(...args));
 });

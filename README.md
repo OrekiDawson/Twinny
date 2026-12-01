@@ -64,6 +64,10 @@ Codex Twinny Bridge 把运行在自己电脑上的 Codex CLI 接入飞书（Feis
 
 在线安装：
 
+当前稳定版使用 npm `latest`；下一目标版本为 `1.0.0`，尚待完整验收。`1.0.0-alpha.N` 和 `1.0.0-rc.N` 为预发行版，使用 npm `next`，不会自动替换稳定版。
+
+同一版本的 RC 接管 `next` 后，后续 Alpha 不会回退该标签；详见发行恢复文档。
+
 ```sh
 npm install -g codex-twinny-bridge
 codex-twinny-bridge install
