@@ -13,10 +13,10 @@ function createContext(): CodexBashContext {
   return context;
 }
 
-async function hook(context: CodexBashContext, threadId: string, turnId: string) {
+async function hook(context: CodexBashContext, threadId: string, turnId: string, agentId?: string) {
   const result = await execa(process.execPath, [path.join(context.directory, "hook.cjs")], {
     input: JSON.stringify({
-      tool_name: "Bash", session_id: threadId, turn_id: turnId,
+      tool_name: "Bash", session_id: threadId, turn_id: turnId, agent_id: agentId,
       tool_input: { command: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify([process.env.TWINNY_THREAD_ID,process.env.TWINNY_TURN_ID,process.env.TWINNY_TRIGGER_OPEN_ID]))'` }
     })
   });
@@ -90,6 +90,20 @@ describe("Codex Bash turn context", () => {
     await context.run({ threadId: "managed" }, async (tracked) => {
       tracked.onTurnStarted!("turn");
       expect(await readEnv(context, "managed", "turn")).toEqual(["managed", "turn", ""]);
+    });
+  });
+
+  it.skipIf(process.platform === "win32")("uses a subagent's thread ID without attributing its turn to the active parent user", async () => {
+    const context = createContext();
+    await context.run({ threadId: "parent", triggerOpenId: "ou_parent" }, async (tracked) => {
+      tracked.onTurnStarted!("parent-turn");
+      const output = await hook(context, "parent", "child-turn", "child");
+      expect(output.permissionDecision).toBe("allow");
+      const result = await execa("/bin/bash", ["-c", output.updatedInput.command], {
+        env: { TWINNY_THREAD_ID: "stale", TWINNY_TURN_ID: "stale", TWINNY_TRIGGER_OPEN_ID: "stale" }
+      });
+      expect(JSON.parse(result.stdout)).toEqual(["child", "child-turn", ""]);
+      expect(await readEnv(context, "parent", "parent-turn")).toEqual(["parent", "parent-turn", "ou_parent"]);
     });
   });
 
