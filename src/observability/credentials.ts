@@ -4,11 +4,17 @@ const ASSIGNMENT = /((?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
 
 export function redactCredentialText(text: string): string {
-  return text
-    .replace(/\\(["'])/g, "$1")
+  const redact = (input: string) => input
     .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
     .replace(ASSIGNMENT, "$1[REDACTED]")
     .replace(AUTHORIZATION, "$1[REDACTED]");
+  // Redact quoted values before decoding each serialization layer, so escaped
+  // quotes inside a credential cannot expose the remainder of that value.
+  let result = redact(text);
+  while (/\\[\\"']/.test(result)) {
+    result = redact(result.replace(/\\([\\"'])/g, "$1"));
+  }
+  return result;
 }
 
 function hasUnclosedSensitiveQuote(text: string): boolean {
