@@ -243,6 +243,10 @@ jobs:
           SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
           RELEASE_VERSION: ${{ inputs.source_version }}
         run: node scripts/核验发行恢复.mjs
+      - name: 等待来源证明和标签保护
+        run: |
+          echo '::error::历史补发尚未验证原始构建来源证明和发行标签不可变保护，禁止发布。'
+          exit 1
 
   recovery-npm:
     name: 补发至 npm

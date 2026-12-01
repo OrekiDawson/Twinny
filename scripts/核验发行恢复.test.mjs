@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { validateRecovery } from "./核验发行恢复.mjs";
 
 function fixture() {
@@ -39,4 +40,12 @@ test("拒绝过期、重复、来源不符或缺少摘要的产物", () => {
     x => { x.artifacts[0].workflow_run.id = 456; }, x => { x.artifacts[0].workflow_run.head_sha = "c".repeat(40); },
     x => { x.artifacts[0].digest = null; }, x => { x.artifacts[0].name = "other"; }
   ]) { const input = fixture(); mutate(input); assert.throws(() => validateRecovery(input)); }
+});
+
+test("历史补发在保护措施完成前保持关闭", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+  const recovery = workflow.split("  recovery:\n")[1]?.split("  recovery-npm:\n")[0];
+  assert.match(recovery ?? "", /- name: 等待来源证明和标签保护\n\s+run: \|\n(?:[^\n]*\n)*?\s+exit 1/);
+  assert.match(workflow, /recovery-npm:\n[^]*?needs: recovery/);
+  assert.match(workflow, /recovery-github:\n[^]*?needs: \[recovery, recovery-npm\]/);
 });
