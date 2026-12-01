@@ -24,6 +24,22 @@ describe("ConversationRepository", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it("atomically stores a terminal card checkpoint and completes messages", () => {
+    const repo = createConversationRepository(db);
+    for (const id of ["one", "two"]) {
+      repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: "processing", text: id, rawEventJson: "{}" });
+    }
+    db.exec("CREATE TRIGGER fail_completion BEFORE UPDATE OF status ON lark_messages WHEN NEW.lark_message_id = 'two' BEGIN SELECT RAISE(ABORT, 'failed'); END");
+    expect(() => repo.completeLarkMessagesWithCardCheckpoint(["one", "two"], "one", "state", "thread", "{}" )).toThrow();
+    expect(repo.getLarkMessageById("one")?.status).toBe("processing");
+    expect(repo.getAgentCardCheckpoint("one", "state", "thread")).toBeUndefined();
+    db.exec("DROP TRIGGER fail_completion");
+    repo.completeLarkMessagesWithCardCheckpoint(["one", "two"], "one", "state", "thread", "{}");
+    expect(repo.getLarkMessageById("one")?.status).toBe("completed");
+    expect(repo.getLarkMessageById("two")?.status).toBe("completed");
+    expect(repo.getAgentCardCheckpoint("one", "state", "thread")).toBe("{}");
+  });
+
   it("creates and queries the P2P conversation mapping", () => {
     const repo = createConversationRepository(db, { now: () => now });
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_123");

@@ -156,6 +156,7 @@ const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD = 3;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
 const ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS = 120_000;
 const COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
+const TERMINAL_CHECKPOINT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000] as const;
 const SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS = 1_000;
 const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
 const RESUME_HISTORY_COLLAPSED_MESSAGE_LIMIT = 20;
@@ -298,6 +299,7 @@ export interface ConversationRepository extends TriggerIdentityRepository {
   ): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   listUnfinishedLarkMessages(): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   saveAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
+  completeLarkMessagesWithCardCheckpoint?(messageIds: string[], messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
   getAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string): Promise<string | undefined> | string | undefined;
   listTerminalAgentCardCheckpoints?(): Promise<Array<{ messageId: string; stateKey: string; threadId: string; json: string }>> | Array<{ messageId: string; stateKey: string; threadId: string; json: string }>;
   upsertCodexThread(input: {
@@ -835,7 +837,7 @@ export interface LarkResponder {
   replyText(messageId: string, text: string, options?: LarkReplyOptions): Promise<LarkReplyResult | void>;
   replyMarkdown(messageId: string, markdown: string, options?: LarkReplyOptions): Promise<LarkReplyResult | void>;
   replyPost(messageId: string, content: LarkPostContent, options?: LarkReplyOptions): Promise<LarkReplyResult | void>;
-  replyFile(messageId: string, fileKey: string): Promise<{ messageId?: string } | void>;
+  replyFile(messageId: string, fileKey: string, options?: LarkReplyOptions): Promise<{ messageId?: string } | void>;
   replyImage(messageId: string, imageKey: string): Promise<{ messageId?: string } | void>;
   sendTextToOpenId(openId: string, text: string, options?: { uuid?: string }): Promise<LarkSendMessageResult | void>;
   sendTextToChatId(chatId: string, text: string, options?: { uuid?: string }): Promise<LarkSendMessageResult | void>;
@@ -1162,6 +1164,8 @@ interface ActiveTurn {
   processingMessageIds: Set<string>;
   steeredMessageIds: Set<string>;
   telemetryTurnEndCaptured?: boolean;
+  terminalCheckpointRetryAttempt?: number;
+  terminalCheckpointRetryTimer?: NodeJS.Timeout;
   cancelRequested: boolean;
   cancelledByOpenId?: string;
 }
@@ -1199,7 +1203,18 @@ interface ActiveTurnCardState {
   paginatedPlanNotice?: string;
   pendingTerminal?: { messageId: string; rendered: LarkCardJson };
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
-  terminalResult?: { text: string; status: "finished" };
+  pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean }>;
+  terminalResult?: {
+    text: string;
+    status: "finished";
+    kind?: ActiveTurn["kind"];
+    goal?: ActiveGoalState;
+    finalAgentMessageText?: string;
+    sawAgentMessagePhase?: boolean;
+    generatedImagePaths?: string[];
+    processingMessageIds?: string[];
+    turnCompleted?: boolean;
+  };
   terminalPlan?: {
     pages: Array<{ start: number; end: number; rendered: LarkCardJson; archived: LarkCardJson }>;
     rendered: LarkCardJson;
@@ -1862,6 +1877,10 @@ export class ConversationManager {
 
     const cancelPromises: Promise<boolean>[] = [];
     for (const state of this.states.values()) {
+      if (state.active?.terminalCheckpointRetryTimer) {
+        clearTimeout(state.active.terminalCheckpointRetryTimer);
+        state.active.terminalCheckpointRetryTimer = undefined;
+      }
       state.submittedMessages.clear();
       state.processingMessage = undefined;
       state.queueNextMessage = false;
@@ -2394,9 +2413,27 @@ export class ConversationManager {
     const conversation = await this.getOrCreateRecoveryConversation(context, allRecords, anchor.original);
     const profile = conversation.profile;
     const recoveredThreadId = lastDefined(allRecords.map((record) => record.codexThreadId)) ?? conversation.codexThreadId;
-    const recoveredCard = await this.readAgentCardCheckpoint(context.stateKey, recoveredThreadId, allRecords);
+    const recoveredCard = await this.readAgentCardCheckpoint(context.stateKey, recoveredThreadId, [...records, ...associated.records]);
     const recoveredThread = await this.options.repository.getCodexThreadById(recoveredThreadId);
     const workspace = recoveredThread?.workspace || conversation.workspace;
+    const terminal = recoveredCard?.terminalResult;
+    const processingIds = records.flatMap((record) => record.larkMessageId ? [record.larkMessageId] : []);
+    const terminalMatchesMessages = terminal?.processingMessageIds
+      ? terminal.processingMessageIds.length === processingIds.length && terminal.processingMessageIds.every((id) => processingIds.includes(id))
+      : !!recoveredCard?.checkpointMessageId && processingIds.includes(recoveredCard.checkpointMessageId);
+    if (terminal?.status === "finished" && terminal.kind !== "side" && terminal.turnCompleted !== false && terminalMatchesMessages) {
+      await this.beginActiveTurn(state, context, {
+        messages,
+        associatedMessages: associated.messages,
+        profile,
+        threadId: recoveredThreadId,
+        workspace,
+        input: ConversationManager.recoveryPrompt,
+        card: recoveredCard,
+        recoveredTerminal: terminal
+      });
+      return;
+    }
     if (recoveredThread && isRecoverableGoalStatus(recoveredThread.goalStatus) && this.options.codex.getThreadGoal) {
       try {
         const goal = await this.options.codex.getThreadGoal({ profile, threadId: recoveredThread.codexThreadId });
@@ -8624,6 +8661,7 @@ export class ConversationManager {
       card?: ActiveTurnCardState;
       usageTargetMessageId?: string;
       usageCarryover?: LarkMessageTokenUsageSnapshot;
+      recoveredTerminal?: NonNullable<ActiveTurnCardState["terminalResult"]>;
     }
   ): Promise<void> {
     if (params.messages.length === 0) {
@@ -8685,7 +8723,7 @@ export class ConversationManager {
       messageTokenUsage: params.usageCarryover ?? emptyLarkMessageTokenUsageSnapshot(),
       generatedImagePaths: [],
       processMessages: [],
-      reaction: anchor.docComment || anchor.skipReaction ? undefined : await this.addReactionBestEffort(anchor.messageId),
+      reaction: params.recoveredTerminal || anchor.docComment || anchor.skipReaction ? undefined : await this.addReactionBestEffort(anchor.messageId),
       card: params.card ?? {
         anchorMessageId: cardDelivery?.kind === "reply"
           ? cardDelivery.messageId
@@ -8704,6 +8742,18 @@ export class ConversationManager {
     };
     bindAgentCardToActive(active);
     state.active = active;
+    if (params.recoveredTerminal) {
+      const terminal = params.recoveredTerminal;
+      active.kind = terminal.kind ?? "normal";
+      active.goal = terminal.goal;
+      active.completedStatus = "completed";
+      active.resultText = terminal.text;
+      active.finalAgentMessageText = terminal.finalAgentMessageText;
+      active.sawAgentMessagePhase = terminal.sawAgentMessagePhase;
+      active.generatedImagePaths = terminal.generatedImagePaths ?? [];
+      await this.finishActiveTurn(state, context.conversationKey, active);
+      return;
+    }
     await this.addDocWorkingReactionsBestEffort(params.messages);
     await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
 
@@ -10492,7 +10542,13 @@ export class ConversationManager {
       return;
     }
     if (active.completedStatus === "completed") {
-      await this.completeAgentCardBestEffort(state, active);
+      const canMarkCompleted = await this.completeAgentCardBestEffort(state, active);
+      if (!canMarkCompleted) {
+        state.active = active;
+        await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "waiting");
+        this.scheduleTerminalCheckpointRetry(state, active);
+        return;
+      }
       await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
       this.scheduleTerminalCardRecovery();
       await this.replyInitialDocCommentTerminalBestEffort(active, docCommentTerminalText(active));
@@ -10509,6 +10565,23 @@ export class ConversationManager {
     this.stopAgentCardTimer(active);
     await this.startPendingBatch(state, active.context);
     this.notifyThreadIdleWatchersBestEffort(active.threadId);
+  }
+
+  private scheduleTerminalCheckpointRetry(state: ConversationState, active: ActiveTurn): void {
+    const attempt = active.terminalCheckpointRetryAttempt ?? 0;
+    const delay = TERMINAL_CHECKPOINT_RETRY_DELAYS_MS[attempt];
+    if (this.shuttingDown || active.terminalCheckpointRetryTimer || delay === undefined) {
+      if (delay === undefined) this.log.error({ threadId: active.threadId }, "terminal checkpoint retries exhausted; turn remains waiting");
+      return;
+    }
+    active.terminalCheckpointRetryAttempt = attempt + 1;
+    active.terminalCheckpointRetryTimer = setTimeout(() => {
+      active.terminalCheckpointRetryTimer = undefined;
+      if (this.shuttingDown || state.active !== active || active.cancelRequested) return;
+      void state.controlQueue.enqueue(() => this.finishActiveTurn(state, active.conversationKey, active))
+        .catch((error) => this.log.warn({ error, threadId: active.threadId }, "failed to retry terminal checkpoint"));
+    }, delay);
+    active.terminalCheckpointRetryTimer.unref?.();
   }
 
   private async finishSideTurn(state: ConversationState, active: ActiveTurn): Promise<void> {
@@ -12934,10 +13007,13 @@ export class ConversationManager {
     const messageId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
     if (!messageId) return;
     card.checkpointMessageId = messageId;
+    await this.options.repository.saveAgentCardCheckpoint(messageId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+  }
+
+  private serializeAgentCardCheckpoint(card: ActiveTurnCardState): string {
     const { timer: _timer, completedPatchRetryTimer: _completed, acceptedPlanPatchTimer: _accepted,
       waitingNotificationTimer: _waiting, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
-    await this.options.repository.saveAgentCardCheckpoint(messageId, active.context.stateKey, active.threadId,
-      JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] }));
+    return JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] });
   }
 
   private async recoverTerminalAgentCardCheckpoints(): Promise<void> {
@@ -12977,6 +13053,7 @@ export class ConversationManager {
         const card = snapshot.card;
         if (snapshot.version !== 1 || !card || !Array.isArray(card.messages)) throw new Error("invalid card checkpoint");
         const save = () => repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
+        await this.deliverPendingAgentCardFiles(card, save);
         if (card.pendingTerminalReplacement) {
           await this.replaceUnavailableTerminalCard(card, card.pendingTerminalReplacement.rendered, row.threadId, save);
           return;
@@ -13349,11 +13426,21 @@ export class ConversationManager {
     state: ConversationState,
     active: ActiveTurn,
     options: { replyFiles?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<boolean> {
     const card = active.card;
     this.stopAgentCardTimer(active);
     if (card && !card.fallbackPlain) {
-      card.terminalResult = { status: "finished", text: active.resultText ?? active.finalAgentMessageText ?? "" };
+      card.terminalResult = {
+        status: "finished",
+        text: active.resultText ?? active.finalAgentMessageText ?? "",
+        kind: active.kind,
+        goal: active.goal,
+        finalAgentMessageText: active.finalAgentMessageText,
+        sawAgentMessagePhase: active.sawAgentMessagePhase,
+        generatedImagePaths: active.generatedImagePaths,
+        processingMessageIds: [...active.processingMessageIds],
+        turnCompleted: active.completedStatus === "completed" && !active.cancelRequested
+      };
       try {
         await this.saveAgentCardCheckpoint(active, card);
       } catch (error) {
@@ -13361,7 +13448,7 @@ export class ConversationManager {
       }
     }
     if (!card?.messageId || card.fallbackPlain || !isAgentCardOwnedByActive(active, card)) {
-      return;
+      return true;
     }
     let terminalPlanPersisted = false;
     try {
@@ -13384,6 +13471,8 @@ export class ConversationManager {
         });
       }
       this.prepareAgentCardPageMessages(state, active, card);
+      const finalPageId = `final-page:${active.runId}`;
+      card.pageMessages = card.pageMessages!.filter((message) => message.id !== finalPageId && !message.id.startsWith(`${finalPageId}:part:`));
       let finalElements = output.elements;
       let flush = false;
       const emptyFinal = this.renderAgentCard(state, active, "finished", finalElements, undefined, [], output.summaryText);
@@ -13392,7 +13481,7 @@ export class ConversationManager {
         if (finalElements.length !== 1 || finalElements[0]?.tag !== "markdown" || typeof finalElements[0]?.content !== "string") {
           throw new Error("Final card fixed content exceeds page budget");
         }
-        const message = { id: `final-page:${active.runId}`, text: finalElements[0].content };
+        const message = { id: finalPageId, text: finalElements[0].content };
         const parts = splitAgentCardMessageToFit(message, (part) => this.renderAgentCard(state, active, "finished", [markdownElement(part.displayText ?? part.text)], undefined, [], output.summaryText), { requestBytes: 12_000, taggedObjects: AGENT_CARD_PAGE_BUDGET.taggedObjects });
         card.pageMessages!.push(...parts.slice(0, -1));
         const last = parts.at(-1)!;
@@ -13424,12 +13513,31 @@ export class ConversationManager {
         pages: planPages,
         rendered: this.renderAgentCard(state, active, "finished", finalElements, undefined, planVisibleMessages, output.summaryText)
       };
-      await this.saveAgentCardCheckpoint(active, card);
+      const messageIds = [...active.processingMessageIds];
+      const checkpointId = card.checkpointMessageId ?? messageIds[0];
+      if (active.kind !== "side" && checkpointId && messageIds.length && this.options.repository.completeLarkMessagesWithCardCheckpoint) {
+        card.checkpointMessageId = checkpointId;
+        if ((options.replyFiles ?? true) && !card.pendingFiles && output.files.length > 0) {
+          const anchorMessageId = this.agentCardFollowupAnchorMessageId(active);
+          card.pendingFiles = output.files.map((file, index) => ({
+            ...file, anchorMessageId, outcomeUnknown: false,
+            uuid: createLarkUuid("twinny-card-file", active.threadId, checkpointId, String(index), file.fileKey)
+          }));
+        }
+        try {
+          await this.options.repository.completeLarkMessagesWithCardCheckpoint(messageIds, checkpointId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+        } catch (error) {
+          this.log.warn({ error, messageId: checkpointId }, "failed to persist completed turn and terminal card");
+          return false;
+        }
+      } else {
+        await this.saveAgentCardCheckpoint(active, card);
+      }
       terminalPlanPersisted = this.options.repository.saveAgentCardCheckpoint !== undefined;
       if (!(await this.advanceAgentCardPages(state, active, card, "finished", undefined, finalElements, output.summaryText, flush))) {
         this.log.warn({ messageId: card.messageId }, "unable to finish paging agent card history");
         await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
-        return;
+        return true;
       }
       const visibleMessages = activeCardMessagesForRender(active, "finished").filter((message) =>
         processIds.has(message.id) || final.processMessages.some((original) => message.id.startsWith(`${original.id}:part:`))
@@ -13445,7 +13553,7 @@ export class ConversationManager {
       if (shouldUpdateInPlace) {
         await this.updateCompletedAgentCardInPlace(state, active, card, previousMessageId, rendered);
         await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
-        return;
+        return true;
       }
       try {
         await this.resendCompletedAgentCard(active, card, previousMessageId, rendered);
@@ -13453,13 +13561,13 @@ export class ConversationManager {
         if (!isUnknownLarkSendOutcome(error)) throw error;
         this.log.warn({ error, messageId: active.replyMessageId }, "completed agent card delivery outcome unknown; avoiding duplicate reply");
         await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
-        return;
+        return true;
       }
       await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
     } catch (error) {
       if (card.terminalPlan && terminalPlanPersisted) {
         this.log.warn({ error, messageId: active.replyMessageId }, "failed to finalize agent card; retaining terminal checkpoint");
-        return;
+        return true;
       }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to finalize agent card; falling back to plain");
       card.fallbackPlain = true;
@@ -13469,6 +13577,7 @@ export class ConversationManager {
         phase: "final_answer"
       });
     }
+    return true;
   }
 
   private async replyAgentCardFilesOnceBestEffort(
@@ -13480,7 +13589,33 @@ export class ConversationManager {
       return;
     }
     active.agentCardFilesReplied = true;
+    if (active.card?.pendingFiles && this.options.repository.saveAgentCardCheckpoint) {
+      await this.deliverPendingAgentCardFiles(active.card, () => this.saveAgentCardCheckpoint(active, active.card!));
+      return;
+    }
     await this.replyAgentCardFilesBestEffort(this.agentCardFollowupAnchorMessageId(active), files);
+  }
+
+  private async deliverPendingAgentCardFiles(card: ActiveTurnCardState, save: () => Promise<void> | void): Promise<void> {
+    for (const file of [...(card.pendingFiles ?? [])]) {
+      if (file.outcomeUnknown || file.permanentFailure) continue;
+      file.outcomeUnknown = true;
+      await save();
+      try {
+        const result = await this.options.lark.replyFile(file.anchorMessageId, file.fileKey, { uuid: file.uuid });
+        if (!result?.messageId) continue;
+        card.pendingFiles = card.pendingFiles?.filter((item) => item !== file);
+        await save();
+      } catch (error) {
+        if (!isUnknownLarkSendOutcome(error)) {
+          file.outcomeUnknown = false;
+          const detail = error && typeof error === "object" ? (error as { detail?: { dispatched?: boolean; status?: number; retryable?: boolean } }).detail : undefined;
+          file.permanentFailure = detail?.dispatched !== false && detail?.status !== 429 && detail?.retryable !== true;
+          await save();
+        }
+        this.log.warn({ error, messageId: file.anchorMessageId }, "failed to send checkpointed file attachment");
+      }
+    }
   }
 
   private async shouldUpdateCompletedAgentCardInPlace(active: ActiveTurn, currentCardMessageId: string): Promise<boolean> {

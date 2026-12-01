@@ -352,6 +352,7 @@ export class ConversationRepository {
           OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
           OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
+          OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
         ELSE 1 END
     `).all();
   }
@@ -1984,6 +1985,17 @@ export class ConversationRepository {
 
   markLarkMessagesCompleted(larkMessageIds: string[]): void {
     this.markLarkMessagesTerminal(larkMessageIds, this.updateLarkMessageCompletedStatement);
+  }
+
+  completeLarkMessagesWithCardCheckpoint(
+    larkMessageIds: string[], messageId: string, stateKey: string, threadId: string, json: string
+  ): void {
+    validateLarkMessageIds(larkMessageIds);
+    const now = this.now();
+    this.db.transaction(() => {
+      this.saveAgentCardCheckpoint(messageId, stateKey, threadId, json);
+      for (const id of larkMessageIds) this.updateLarkMessageCompletedStatement.run(now, now, id);
+    })();
   }
 
   markLarkMessagesFailed(larkMessageIds: string[]): void {

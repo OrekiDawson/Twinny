@@ -11735,6 +11735,175 @@ describe("ConversationManager", () => {
     }
   });
 
+  it.each(["commit", "rollback"])("persists terminal state before delivering the card: %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    const commitTerminal = vi.fn(storage.completeLarkMessagesWithCardCheckpoint.bind(storage));
+    repository.completeLarkMessagesWithCardCheckpoint = commitTerminal;
+    if (mode === "rollback") db.exec("CREATE TRIGGER fail_completion BEFORE UPDATE OF status ON lark_messages BEGIN SELECT RAISE(ABORT, 'failed'); END");
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    let terminalPatch = false;
+    let statusAtPatch: string | undefined;
+    let planAtPatch: unknown;
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId, card) => {
+      if (JSON.stringify(card).includes("terminal result")) {
+        terminalPatch = true;
+        statusAtPatch = storage.getLarkMessageById("m1")?.status;
+        planAtPatch = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.terminalPlan;
+        throw { detail: { status: 503, retryable: true } };
+      }
+      return { messageId };
+    });
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(turns).toHaveLength(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const finalText = mode === "rollback" ? `${"long final answer\n".repeat(2_000)}terminal result` : "terminal result";
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: finalText });
+    if (mode === "commit") {
+      await waitForExpect(() => expect(terminalPatch).toBe(true));
+      expect(statusAtPatch).toBe("completed");
+      expect(planAtPatch).toBeDefined();
+      expect(storage.listUnfinishedLarkMessages()).toHaveLength(0);
+      await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
+      await manager.shutdown();
+      repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+      repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+      repository.listUnfinishedLarkMessages = storage.listUnfinishedLarkMessages.bind(storage);
+      const restartedCodex = createDeferredCodex();
+      const restartedLark = createLarkResponder();
+      const restarted = createManager({ repository, codex: restartedCodex.codex, lark: restartedLark, config: cardModeConfig() });
+      await restarted.recoverUnfinishedMessages();
+      expect(restartedCodex.codex.startTurn).not.toHaveBeenCalled();
+      expect(restartedLark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything());
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.terminalPlan).toBeUndefined();
+      await restarted.shutdown();
+    } else {
+      await waitForExpect(() => expect(commitTerminal).toHaveBeenCalledTimes(1));
+      await waitForExpect(() => expect(repository.updateCodexThreadStatus).toHaveBeenCalledWith("p2p_ou_guest", "thread_1", "waiting"));
+      const state = (manager as unknown as { getState(key: string): { active?: { completedStatus?: string } } }).getState("p2p_ou_guest");
+      expect(state.active?.completedStatus).toBe("completed");
+      expect(terminalPatch).toBe(false);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("processing");
+      expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+      const retryCard = (state.active as unknown as { card: { pageMessages: Array<{ id: string }> } }).card;
+      const firstParts = retryCard.pageMessages.filter((part) => part.id.startsWith("final-page:"));
+      expect(firstParts.length).toBeGreaterThan(1);
+      db.exec("DROP TRIGGER fail_completion");
+      await vi.waitFor(() => expect(storage.getLarkMessageById("m1")?.status).toBe("completed"), { timeout: 4_000 });
+      await vi.waitFor(() => expect(terminalPatch).toBe(true), { timeout: 4_000 });
+      expect(commitTerminal).toHaveBeenCalledTimes(2);
+      const retriedParts = retryCard.pageMessages.filter((part) => part.id.startsWith("final-page:"));
+      expect(retriedParts.map((part) => part.id)).toEqual(firstParts.map((part) => part.id));
+      expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    }
+    if (mode === "rollback") await manager.shutdown();
+    db.close();
+  });
+
+  it.each(["matching", "stale", "early"])("checks message identity when recovering a terminal result: %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({
+      version: 1,
+      card: {
+        anchorMessageId: "m1", messageId: "card_m1_1", startedAt: 1, messages: [], fallbackPlain: false,
+        terminalResult: { status: "finished", text: "saved final result", kind: "normal", processingMessageIds: [mode === "stale" ? "older_message" : "m1"], turnCompleted: mode !== "early" }
+      },
+      plainDeliveredMessageIds: []
+    }));
+    const record = larkMessageRecord({ codexThreadId: "thread_1" });
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [record] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    if (mode === "matching") {
+      expect(codex.startTurn).not.toHaveBeenCalled();
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("saved final result");
+    } else {
+      expect(codex.startTurn).toHaveBeenCalledTimes(1);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("processing");
+      expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).not.toContain("saved final result");
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "new final result" });
+      await waitForExpect(() => expect(storage.getLarkMessageById("m1")?.status).toBe("completed"));
+    }
+    await manager.shutdown();
+    db.close();
+  });
+
+  it("recovers unsent attachments without repeating unknown deliveries", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card_m1_1", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingFiles: [
+        { fileKey: "unsent", fileName: "a.txt", anchorMessageId: "m1", uuid: "uuid-a", outcomeUnknown: false },
+        { fileKey: "unknown", fileName: "b.txt", anchorMessageId: "m1", uuid: "uuid-b", outcomeUnknown: true }
+      ]
+    } }));
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    expect(lark.replyFile).toHaveBeenCalledTimes(1);
+    expect(lark.replyFile).toHaveBeenCalledWith("m1", "unsent", { uuid: "uuid-a" });
+    const saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(saved.card.pendingFiles).toEqual([{ fileKey: "unknown", fileName: "b.txt", anchorMessageId: "m1", uuid: "uuid-b", outcomeUnknown: true }]);
+    await manager.recoverUnfinishedMessages();
+    expect(lark.replyFile).toHaveBeenCalledTimes(1);
+    await manager.shutdown();
+    db.close();
+  });
+
+  it.each(["not dispatched", "unknown", "rate limited", "permanent"])("preserves file delivery outcome after %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card_m1_1", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingFiles: [{ fileKey: "file", fileName: "a.txt", anchorMessageId: "m1", uuid: "stable-id", outcomeUnknown: false }]
+    } }));
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    const failure = mode === "unknown" ? new Error("response lost") : mode === "rate limited"
+      ? { detail: { status: 429, retryable: true } }
+      : mode === "permanent" ? { detail: { status: 400, retryable: false } } : { detail: { dispatched: false } };
+    vi.mocked(lark.replyFile).mockRejectedValueOnce(failure);
+    const manager = createManager({ repository, lark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    let saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(saved.card.pendingFiles[0].outcomeUnknown).toBe(mode === "unknown");
+    expect(saved.card.pendingFiles[0].permanentFailure === true).toBe(mode === "permanent");
+    await manager.recoverUnfinishedMessages();
+    saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(lark.replyFile).toHaveBeenCalledTimes(mode === "unknown" || mode === "permanent" ? 1 : 2);
+    expect(vi.mocked(lark.replyFile).mock.calls.every((call) => call[2]?.uuid === "stable-id")).toBe(true);
+    expect(saved.card.pendingFiles).toHaveLength(mode === "unknown" || mode === "permanent" ? 1 : 0);
+    await manager.shutdown();
+    db.close();
+  });
+
   it("finishes the turn when saving the terminal card checkpoint fails", async () => {
     const { repository } = createRepository();
     const save = vi.fn();
@@ -11752,6 +11921,10 @@ describe("ConversationManager", () => {
   });
 
   it("delivers final attachments when terminal card pagination fails", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-card-file-"));
     const workspaceRoot = path.join(tempRoot, "workspaces");
     const workspace = path.join(workspaceRoot, "p2p_ou_guest");
@@ -11759,9 +11932,18 @@ describe("ConversationManager", () => {
     const filePath = path.join(workspace, "report.txt");
     fs.writeFileSync(filePath, "report");
     const { repository } = createRepository();
-    repository.saveAgentCardCheckpoint = vi.fn();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
+    const sendFile = vi.mocked(lark.replyFile);
+    const originalSendFile = sendFile.getMockImplementation()!;
+    let fileStateAtSend: unknown;
+    sendFile.mockImplementation(async (...args) => {
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      fileStateAtSend = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingFiles;
+      return originalSendFile(...args);
+    });
     const reply = vi.mocked(lark.replyCard);
     const original = reply.getMockImplementation()!;
     reply.mockImplementation(async (...args) => {
@@ -11782,8 +11964,12 @@ describe("ConversationManager", () => {
     turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: final });
     await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
     expect(reply.mock.calls.length).toBeGreaterThan(1);
-    expect(lark.replyFile).toHaveBeenCalledWith("m1", "file_uploaded");
+    expect(lark.replyFile).toHaveBeenCalledWith("m1", "file_uploaded", { uuid: expect.stringMatching(UUID_PATTERN) });
     expect(lark.replyFile).toHaveBeenCalledTimes(1);
+    expect(fileStateAtSend).toEqual([expect.objectContaining({ fileKey: "file_uploaded", outcomeUnknown: true })]);
+    expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingFiles).toEqual([]);
+    await manager.shutdown();
+    db.close();
   });
 
   it("keeps an unknown initial card send across restart without sending it again", async () => {
