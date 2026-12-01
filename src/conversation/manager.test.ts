@@ -12100,6 +12100,8 @@ describe("ConversationManager", () => {
       await vi.waitFor(() => expect(storage.getLarkMessageById("m1")?.status).toBe("completed"), { timeout: 4_000 });
       await vi.waitFor(() => expect(terminalPatch).toBe(true), { timeout: 4_000 });
       expect(commitTerminal).toHaveBeenCalledTimes(2);
+      const terminalCard = vi.mocked(lark.patchCard).mock.calls.map((call) => call[1]).find((card) => JSON.stringify(card).includes("terminal result"));
+      expect(JSON.stringify(terminalCard)).toContain("此卡仅显示答案末页");
       const retriedParts = retryCard.pageMessages.filter((part) => part.id.startsWith("final-page:"));
       expect(retriedParts.map((part) => part.id)).toEqual(firstParts.map((part) => part.id));
       expect(codex.startTurn).toHaveBeenCalledTimes(1);

@@ -13872,11 +13872,13 @@ export class ConversationManager {
           throw new Error("Final card fixed content exceeds page budget");
         }
         const message = { id: finalPageId, text: finalElements[0].content };
-        const parts = splitAgentCardMessageToFit(message, (part) => this.renderAgentCard(state, active, "finished", [markdownElement(part.displayText ?? part.text)], undefined, [], output.summaryText), { requestBytes: 12_000, taggedObjects: AGENT_CARD_PAGE_BUDGET.taggedObjects });
+        const notice = "此卡仅显示答案末页。请按消息顺序展开本轮前面的「历史进度」卡片，查看答案前文。";
+        const parts = splitAgentCardMessageToFit(message, (part) => this.renderAgentCard(state, active, "finished", [markdownElement(notice), markdownElement(part.displayText ?? part.text)], undefined, [], output.summaryText), { requestBytes: 12_000, taggedObjects: AGENT_CARD_PAGE_BUDGET.taggedObjects });
         card.pageMessages!.push(...parts.slice(0, -1));
         const last = parts.at(-1)!;
         finalElements = [markdownElement(last.displayText ?? last.text)];
         flush = parts.length > 1;
+        if (flush) finalElements.unshift(markdownElement(notice));
       }
       const processIds = new Set(final.processMessages.map((message) => message.id));
       const renderWorking = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "working", undefined, undefined, page);

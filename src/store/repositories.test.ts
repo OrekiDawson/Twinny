@@ -42,14 +42,15 @@ describe("ConversationRepository", () => {
 
   it("uses the pending checkpoint index and retains malformed snapshots for recovery", () => {
     const repo = createConversationRepository(db);
-    for (const id of ["done", "pending", "invalid", "processing"]) {
+    for (const id of ["done", "pending", "invalid", "processing", "fallback"]) {
       repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: id === "processing" ? "processing" : "completed", text: id, rawEventJson: "{}" });
     }
     repo.saveAgentCardCheckpoint("done", "state", "thread", '{"card":{"pendingArchives":[]}}');
     repo.saveAgentCardCheckpoint("pending", "state", "thread", '{"card":{"pendingTerminal":{}}}');
     repo.saveAgentCardCheckpoint("processing", "state", "thread", '{"card":{"pendingTerminal":{}}}');
     repo.saveAgentCardCheckpoint("invalid", "state", "thread", "invalid json");
-    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["invalid", "pending"]);
+    repo.saveAgentCardCheckpoint("fallback", "state", "thread", '{"card":{"fallbackFinalOutcome":"unknown"}}');
+    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["fallback", "invalid", "pending"]);
     expect(repo.listTerminalAgentCardCheckpoints("pending").map((row) => row.messageId)).toEqual(["pending"]);
     expect(repo.listTerminalAgentCardCheckpoints("processing")).toEqual([]);
     expect(repo.listTerminalAgentCardCheckpoints("done")).toEqual([]);
@@ -62,10 +63,11 @@ describe("ConversationRepository", () => {
           OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
           OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
+          OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
         ELSE 1 END`).all();
     expect(plan.some((row) => row.detail.includes("agent_card_checkpoints_pending"))).toBe(true);
     repo.saveAgentCardCheckpoint("pending", "state", "thread", '{"card":{"pendingArchives":[]}}');
-    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId)).toEqual(["invalid"]);
+    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["fallback", "invalid"]);
   });
 
   it("creates and queries the P2P conversation mapping", () => {
