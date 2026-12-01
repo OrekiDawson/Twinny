@@ -6739,6 +6739,10 @@ export class ConversationManager {
       cancelRequested: false
     };
     bindAgentCardToActive(active);
+    session.card.pendingTerminal = undefined;
+    session.card.terminalPlan = undefined;
+    session.card.terminalResult = undefined;
+    await this.saveAgentCardCheckpoint(active, session.card);
 
     session.status = "processing";
     session.active = active;

@@ -8956,6 +8956,8 @@ describe("ConversationManager", () => {
 
   it("does not let a stale completed side card retry overwrite a continued side session", async () => {
     const { repository } = createRepository(conversationRecord());
+    const saveCheckpoint = vi.fn();
+    repository.saveAgentCardCheckpoint = saveCheckpoint;
     const { codex, turns } = createDeferredCodex();
     vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
     const lark = createLarkResponder();
@@ -8982,6 +8984,8 @@ describe("ConversationManager", () => {
         await vi.advanceTimersByTimeAsync(0);
       }
       expect(rateLimitFirstCompletionPatch).toBe(false);
+      const before = JSON.parse(saveCheckpoint.mock.calls.at(-1)![3]);
+      expect(before.card.terminalPlan).toBeDefined();
 
       await manager.submitCardAction({
         eventId: "event_side_question",
@@ -9005,6 +9009,10 @@ describe("ConversationManager", () => {
       }
 
       expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      const after = JSON.parse(saveCheckpoint.mock.calls.at(-1)![3]);
+      expect(after.card.terminalPlan).toBeUndefined();
+      expect(after.card.pendingTerminal).toBeUndefined();
+      expect(JSON.stringify(after.card.messages)).toContain("first final");
       expect(codex.startTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({
         threadId: "thread_1_side",
         input: expect.stringContaining("second question")
