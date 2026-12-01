@@ -1028,9 +1028,7 @@ function processPanel(renderedMessages: string[], title = "工作过程"): LarkC
     },
     vertical_spacing: "8px",
     padding: "8px 8px 8px 8px",
-    elements: [markdownElement(renderedMessages.map(formatProcessItem).join(
-      renderedMessages.some((message) => /[\r\n]/.test(message)) ? "\n\n" : "\n"
-    ))]
+    elements: renderedMessages.map((message) => markdownElement(formatProcessItem(message)))
   };
 }
 
@@ -1736,7 +1734,7 @@ function resumeHistoryElements(messages: TwinnyResumeHistoryMessage[]): LarkCard
   const visibleMessages = messages.slice(visibleStart);
   return [
     ...(olderMessages.length > 0 ? [resumeHistoryPanel(olderMessages)] : []),
-    markdownElement(formatResumeHistoryMessages(visibleMessages))
+    ...visibleMessages.map(resumeHistoryMessageElement)
   ];
 }
 
@@ -1765,17 +1763,13 @@ function resumeHistoryPanel(messages: TwinnyResumeHistoryMessage[]): LarkCardEle
     },
     vertical_spacing: "8px",
     padding: "8px 8px 8px 8px",
-    elements: [markdownElement(formatResumeHistoryMessages(messages))]
+    elements: messages.map(resumeHistoryMessageElement)
   };
 }
 
-function formatResumeHistoryMessages(messages: TwinnyResumeHistoryMessage[]): string {
-  return messages
-    .map((message) => {
-      const text = message.text.replace(/\r\n?/g, "\n");
-      return `**${message.role === "user" ? "User" : "Assistant"}:**${text.includes("\n") ? "\n\n" : " "}${text}`;
-    })
-    .join("\n\n");
+function resumeHistoryMessageElement(message: TwinnyResumeHistoryMessage): LarkCardElement {
+  const text = message.text.replace(/\r\n?/g, "\n");
+  return markdownElement(`**${message.role === "user" ? "User" : "Assistant"}:**${text.includes("\n") ? "\n\n" : " "}${text}`);
 }
 
 function tableCell(value: string): string {

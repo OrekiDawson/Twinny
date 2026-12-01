@@ -186,7 +186,7 @@ describe("renderTwinnyAgentCard", () => {
         }
       }
     });
-    expect(historyPanel?.elements?.[0]?.content).toBe("- step 1\n- step 2");
+    expect(historyPanel?.elements?.map((element) => element.content)).toEqual(["- step 1", "- step 2"]);
     expect(visibleProgress).toEqual(Array.from({ length: 10 }, (_, index) => `- step ${index + 3}`));
   });
 
@@ -1015,11 +1015,22 @@ describe("renderTwinnyResumeHistoryCard", () => {
       }
     });
     expect(historyPanel.elements?.[0]?.content).toContain("**User:** message 1");
-    expect(historyPanel.elements?.[0]?.content).toContain("**Assistant:** message 2");
+    expect(historyPanel.elements?.[1]?.content).toContain("**Assistant:** message 2");
     const serialized = JSON.stringify(card);
     expect(serialized).not.toContain("**User: **");
     expect(serialized).toContain("**User:** message 3");
     expect(serialized).toContain("**Assistant:** message 12");
+  });
+
+  it("isolates unclosed code fences from following history messages", () => {
+    const card = renderTwinnyResumeHistoryCard({ messages: [
+      { role: "user", text: "```js\nunfinished" },
+      { role: "assistant", text: "next response" }
+    ] });
+    const elements = (card.body as { elements: Array<{ content?: string }> }).elements;
+    expect(elements.map((element) => element.content)).toEqual([
+      "**User:**\n\n```js\nunfinished", "**Assistant:** next response"
+    ]);
   });
 });
 
