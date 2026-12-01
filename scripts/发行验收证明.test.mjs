@@ -78,7 +78,7 @@ test("历史包必须通过签名核验并匹配原运行与验收产物", { ski
     const bin = path.join(dir, "bin"), artifact = path.join(dir, "recovery-artifact"), proof = path.join(dir, "模拟验收签名结果.json"), log = path.join(dir, "gh调用记录.log");
     mkdirSync(bin); mkdirSync(artifact);
     writeFileSync(path.join(artifact, `codex-twinny-bridge-${env.RELEASE_VERSION}.tgz`), bytes);
-    writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_LOG"\n[ "$TEST_GH_FAIL" != 1 ] || exit 1\ncase " $* " in *" --predicate-type "*) cat "$TEST_PROOF";; *) cat "$TEST_BUILD_PROOF";; esac\n', { mode: 0o755 });
+    writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nfirst=0\n[ -s "$TEST_LOG" ] || first=1\nprintf "%s\\n" "$*" >> "$TEST_LOG"\ncase " $* " in *" --predicate-type "*) cat "$TEST_PROOF";; *) cat "$TEST_BUILD_PROOF";; esac\n[ "$TEST_GH_FAIL" != 1 ] || [ "$first" != 1 ] || exit 1\n', { mode: 0o755 });
     const expected = expectedMetadata(env);
     const buildProof = path.join(dir, "模拟构建签名结果.json");
     writeFileSync(buildProof, JSON.stringify([{ verificationResult: { statement: { predicateType: "https://slsa.dev/provenance/v1", predicate: { runDetails: { metadata: { invocationId: `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/123/attempts/1` } } } } } }]));
@@ -86,7 +86,7 @@ test("历史包必须通过签名核验并匹配原运行与验收产物", { ski
     writeFileSync(proof, JSON.stringify(results));
     const testEnv = { ...process.env, ...env, RUNNER_TEMP: dir, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
       SOURCE_SHA: env.GITHUB_SHA, SOURCE_RUN_ID: env.GITHUB_RUN_ID, SOURCE_LAST_ATTEMPT: "1", TEST_BUILD_PROOF: buildProof, TEST_PROOF: proof, TEST_LOG: log };
-    const run = extra => spawnSync("bash", ["-c", step.run], {
+    const run = (extra, script = step.run) => spawnSync("bash", ["-c", script], {
       cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...testEnv, ...extra }, encoding: "utf8"
     });
     assert.equal(run({}).status, 0);
@@ -107,6 +107,13 @@ test("历史包必须通过签名核验并匹配原运行与验收产物", { ski
     writeFileSync(log, "");
     assert.notEqual(run({ TEST_GH_FAIL: "1" }).status, 0);
     assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+    // Prove the test fails if the first verifier's error is ignored: the fake
+    // verifier still emits a valid statement and subsequent verification succeeds.
+    const nonFatal = step.run.replace('> "$RUNNER_TEMP/已核验构建签名.json"', '> "$RUNNER_TEMP/已核验构建签名.json" || true');
+    assert.notEqual(nonFatal, step.run);
+    writeFileSync(log, "");
+    assert.equal(run({ TEST_GH_FAIL: "1" }, nonFatal).status, 0);
+    assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

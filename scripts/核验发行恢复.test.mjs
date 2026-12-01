@@ -46,7 +46,7 @@ test("恢复入口只接受指定尝试的任务响应", { skip: process.platfor
     const fixturePath = path.join(dir, "模拟运行数据.json");
     const callsPath = path.join(dir, "接口调用记录.log");
     const outputPath = path.join(dir, "output");
-    const preload = path.join(dir, "fetch-mock.mjs");
+    const preload = path.join(dir, "模拟接口.mjs");
     const git = path.join(dir, "git");
     writeFileSync(fixturePath, JSON.stringify(input));
     writeFileSync(outputPath, "");
