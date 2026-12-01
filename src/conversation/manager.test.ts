@@ -11774,6 +11774,24 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective })));
   });
 
+  it("preserves trailing whitespace when a goal is queued", async () => {
+    const { codex } = createDeferredGoalCodex();
+    const manager = createManager({ codex, lark: createLarkResponder(), config: cardModeConfig() });
+    const objective = "  排队目标😀\n\n保留尾部  \n";
+    manager.submitIncoming(message("m_queued_goal", `/queue /goal ${objective}`));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective })));
+  });
+
+  it("preserves the complete goal when creating a scheduled task", async () => {
+    const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }));
+    const manager = createManager({ repository, lark: createLarkResponder() });
+    const objective = "  定时😀\n\n<file>示例</file>  \n";
+    manager.submitIncoming(groupMessage("cron_goal", `/cron */5 * * * * /goal ${objective}`));
+    await waitForExpect(() => expect(repository.createCronJob).toHaveBeenCalledWith(expect.objectContaining({
+      messageText: `/goal ${objective}`
+    })));
+  });
+
   it("updates an active goal objective with /goal and refreshes the working card", async () => {
     const { codex, goals } = createDeferredGoalCodex();
     const lark = createLarkResponder();

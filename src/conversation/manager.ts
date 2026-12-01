@@ -14453,7 +14453,9 @@ function parseCommandProgramSteps(
     const name = normalizeSlashCommandName(command.name);
 
     if (name === "queue" || name === "steer") {
-      const tail = text.slice(afterCommand).trim();
+      const rawTail = text.slice(afterCommand);
+      const nestedProgram = rawTail.length > 0 ? parseCommandProgram(rawTail, { ...context, nested: true }) : undefined;
+      const tail = nestedProgram?.steps.some((step) => step.kind === "goal") ? rawTail : rawTail.trim();
       if (context.nested || commandIndex !== 0) {
         const messageText = text.slice(cursor).trim();
         if (messageText.length > 0) {
@@ -14467,14 +14469,16 @@ function parseCommandProgramSteps(
     }
 
     if (name === "thread" || name === "fork") {
-      const tail = text.slice(afterCommand).trim();
+      const rawTail = text.slice(afterCommand);
+      const nestedProgram = rawTail.length > 0 ? parseCommandProgram(rawTail, { ...context, nested: true }) : undefined;
+      const tail = nestedProgram?.steps.some((step) => step.kind === "goal") ? rawTail : rawTail.trim();
       const program = tail.length > 0 ? parseCommandProgram(tail, { ...context, nested: true }) : undefined;
       steps.push(name === "thread" ? { kind: "thread", text: tail, program } : { kind: "fork", text: tail, program });
       break;
     }
 
     if (name === "cron") {
-      const tail = text.slice(afterCommand).trim();
+      const tail = text.slice(afterCommand).trimStart();
       steps.push(parseCronProgramCommand(tail, context));
       break;
     }
@@ -15784,7 +15788,8 @@ function parseCronCommand(text: string, timezone: string):
   | { kind: "remove"; cronId: number }
   | { kind: "create"; cronExpression: string; messageText: string }
   | { kind: "invalid"; message: string } {
-  const trimmed = text.trim();
+  const input = text.trimStart();
+  const trimmed = input.trim();
   if (!trimmed) {
     return { kind: "list" };
   }
@@ -15799,11 +15804,13 @@ function parseCronCommand(text: string, timezone: string):
   if (/^rm\b/i.test(trimmed)) {
     return { kind: "invalid", message: "用法：/cron rm <id>" };
   }
-  const split = splitCronExpressionAndMessage(trimmed, timezone);
+  const split = splitCronExpressionAndMessage(input, timezone);
   if (split.kind === "invalid") {
     return { kind: "invalid", message: split.message };
   }
-  const messageText = simplifyCronMessageText(split.messageText);
+  const messageText = /^\/goal(?:\s|$)/i.test(split.messageText)
+    ? split.messageText
+    : simplifyCronMessageText(split.messageText);
   if (!messageText) {
     return { kind: "invalid", message: "cron 消息不能为空。" };
   }
@@ -15820,7 +15827,7 @@ function splitCronExpressionAndMessage(
   }
   if (tokens[0]?.startsWith("@")) {
     const cronExpression = tokens[0]!;
-    const messageText = text.slice(cronExpression.length).trim();
+    const messageText = text.slice(cronExpression.length).trimStart();
     const validation = validateCronExpression(cronExpression, timezone);
     return validation.kind === "valid"
       ? { kind: "valid", cronExpression, messageText }
@@ -15834,7 +15841,9 @@ function splitCronExpressionAndMessage(
     const cronExpression = tokens.slice(0, fieldCount).join(" ");
     const validation = validateCronExpression(cronExpression, timezone);
     if (validation.kind === "valid") {
-      return { kind: "valid", cronExpression, messageText: tokens.slice(fieldCount).join(" ") };
+      const fields = [...text.matchAll(/\S+/g)];
+      const messageStart = fields[fieldCount]?.index;
+      return { kind: "valid", cronExpression, messageText: messageStart === undefined ? "" : text.slice(messageStart) };
     }
   }
   return { kind: "invalid", message: "cron 表达式无效；支持 5/6 段 cron 或 @daily 这类别名。" };
