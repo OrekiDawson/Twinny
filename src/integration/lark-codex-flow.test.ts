@@ -2436,13 +2436,18 @@ const script = fs.readFileSync(scriptFile, "utf8")
   .map((line) => JSON.parse(line));
 const profile = process.env.CODEX_HOME && process.env.CODEX_HOME.includes("/host/") ? "host" : "guest";
 const settingsFile = traceFile + ".thread-settings." + profile + ".json";
+const goalsFile = traceFile + ".thread-goals." + profile + ".json";
 const counts = new Map();
-const goals = new Map();
+const goals = new Map(Object.entries(fs.existsSync(goalsFile) ? JSON.parse(fs.readFileSync(goalsFile, "utf8")) : {}));
 const threadSettings = new Map(Object.entries(fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, "utf8")) : {}));
 const rl = readline.createInterface({ input: process.stdin });
 
 function saveThreadSettings() {
   fs.writeFileSync(settingsFile, JSON.stringify(Object.fromEntries(threadSettings)));
+}
+
+function saveGoals() {
+  fs.writeFileSync(goalsFile, JSON.stringify(Object.fromEntries(goals)));
 }
 
 function append(entry) {
@@ -2513,17 +2518,19 @@ function defaultResult(message, method, nth) {
     return {};
   }
   if (method === "thread/goal/set") {
+    const previous = goals.get(message.params.threadId);
     const goal = {
       threadId: message.params.threadId,
-      objective: message.params.objective ?? "goal",
-      status: message.params.status ?? "active",
-      tokenBudget: message.params.tokenBudget ?? null,
-      tokensUsed: 0,
-      timeUsedSeconds: 0,
-      createdAt: 1,
+      objective: message.params.objective ?? previous?.objective ?? "goal",
+      status: message.params.status ?? previous?.status ?? "active",
+      tokenBudget: message.params.tokenBudget ?? previous?.tokenBudget ?? null,
+      tokensUsed: previous?.tokensUsed ?? 0,
+      timeUsedSeconds: previous?.timeUsedSeconds ?? 0,
+      createdAt: previous?.createdAt ?? 1,
       updatedAt: 1
     };
     goals.set(message.params.threadId, goal);
+    saveGoals();
     return { goal };
   }
   if (method === "thread/goal/get") {
@@ -2531,6 +2538,7 @@ function defaultResult(message, method, nth) {
   }
   if (method === "thread/goal/clear") {
     const cleared = goals.delete(message.params.threadId);
+    saveGoals();
     return { cleared };
   }
   if (method === "thread/fork") {
@@ -2613,6 +2621,7 @@ function emitDefaultGoalCompletion(message) {
   if (!current) return;
   const completed = { ...current, status: "complete", updatedAt: 2 };
   goals.set(threadId, completed);
+  saveGoals();
   send({ method: "thread/goal/updated", params: { threadId, turnId: "goal_turn_1", goal: completed } });
 }
 
@@ -2623,7 +2632,12 @@ function handleRequest(message) {
   if (custom?.error) {
     send({ id: message.id, error: custom.error });
   } else {
-    send({ id: message.id, result: custom?.reply ?? defaultResult(message, method, nth) });
+    const result = custom?.reply ?? defaultResult(message, method, nth);
+    if (custom?.reply?.goal && method === "thread/goal/set") {
+      goals.set(message.params.threadId, custom.reply.goal);
+      saveGoals();
+    }
+    send({ id: message.id, result });
   }
   if (!custom && method === "thread/goal/set") {
     emitDefaultGoalCompletion(message);
