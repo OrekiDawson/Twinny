@@ -13387,7 +13387,16 @@ describe("ConversationManager", () => {
     manager.submitIncoming(message("m1", "active"));
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
-    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("rejected", { status: 400, retryable: false }));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("关闭排队")) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { status: 400, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
     manager.submitCardAction({
       eventId: "event_queue_patch_failure", operatorOpenId: "ou_guest", openMessageId: "card_m1_1",
       openChatId: "oc_ignored", actionTag: "button",
@@ -13397,6 +13406,7 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(expect.objectContaining({
       eventId: "event_queue_patch_failure", routeKind: "card_action", status: "completed"
     })));
+    expect(rejected).toBe(true);
     manager.submitIncoming(message("m2", "queued after failure"));
     await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
     expect(codex.steerTurn).not.toHaveBeenCalled();
