@@ -13884,13 +13884,18 @@ export class ConversationManager {
 
   private async moveAgentCardBestEffort(state: ConversationState, active: ActiveTurn, anchorMessageId: string): Promise<void> {
     const card = active.card;
-    if (card?.messageId && !card.fallbackPlain && !(await this.advanceAgentCardPages(state, active, card))) {
-      return;
-    }
-    if (card?.delivery) {
-      if (card.messageId && !card.fallbackPlain) {
-        await this.patchAgentCardBestEffort(state, active, "working");
+    try {
+      if (card?.messageId && !card.fallbackPlain && !(await this.advanceAgentCardPages(state, active, card))) {
+        return;
       }
+      if (card?.delivery) {
+        if (card.messageId && !card.fallbackPlain) {
+          await this.patchAgentCardBestEffort(state, active, "working");
+        }
+        return;
+      }
+    } catch (error) {
+      this.log.warn({ error, messageId: card?.messageId, anchorMessageId }, "failed to update agent card after steer");
       return;
     }
     if (!card || card.anchorMessageId === anchorMessageId) {
@@ -13903,6 +13908,8 @@ export class ConversationManager {
     }
 
     const previousMessageId = card.messageId;
+    const previousRenderedJson = card.lastRenderedJson;
+    const previousLastAgentReplyMessageId = active.lastAgentReplyMessageId;
     try {
       const rendered = this.renderAgentCard(state, active, "working");
       const result = await this.options.lark.replyCard(anchorMessageId, rendered);
@@ -13915,6 +13922,7 @@ export class ConversationManager {
       card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = result.messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
+      await this.saveAgentCardCheckpoint(active, card);
       try {
         await this.options.lark.recallMessage(previousMessageId);
       } catch (error) {
@@ -13923,6 +13931,8 @@ export class ConversationManager {
     } catch (error) {
       card.messageId = previousMessageId;
       card.anchorMessageId = previousAnchorMessageId;
+      card.lastRenderedJson = previousRenderedJson;
+      active.lastAgentReplyMessageId = previousLastAgentReplyMessageId;
       this.log.warn({ error, anchorMessageId }, "failed to move agent card after steer; keeping previous card");
     }
   }

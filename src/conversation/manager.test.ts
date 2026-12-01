@@ -322,6 +322,45 @@ describe("ConversationManager", () => {
     );
   });
 
+  it("does not requeue a successful steer when card checkpointing fails", async () => {
+    const { repository } = createRepository();
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    save.mockImplementation(() => { throw new Error("checkpoint unavailable"); });
+    manager.submitIncoming(message("m2", "second"));
+    await waitForExpect(() => expect(codex.steerTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(save).toHaveBeenCalled());
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
+    expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    expect(lark.addQueuedReaction).not.toHaveBeenCalled();
+  });
+
+  it("persists a moved card before recalling the previous card", async () => {
+    const { repository } = createRepository();
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    let snapshotBeforeRecall: { card: { messageId: string; anchorMessageId: string } } | undefined;
+    vi.mocked(lark.recallMessage).mockImplementation(async () => {
+      snapshotBeforeRecall = JSON.parse(save.mock.calls.at(-1)![3]);
+    });
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "second"));
+    await waitForExpect(() => expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1"));
+    expect(snapshotBeforeRecall?.card).toMatchObject({ messageId: "card_m2_2", anchorMessageId: "m2" });
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it.each([
     ["no active turn", "no active turn to steer"],
     ["turn id mismatch", "expected active turn id `turn_1` but found `turn_0`"]
