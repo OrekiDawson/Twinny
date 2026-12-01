@@ -12682,7 +12682,7 @@ export class ConversationManager {
         : status === "working" && active.waiting?.kind === "plan"
           ? "waiting_plan"
           : status;
-    if (isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0)) {
+    if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0)) {
       return false;
     }
     const rendered = this.renderAgentCard(state, active, effectiveStatus, undefined, error);
