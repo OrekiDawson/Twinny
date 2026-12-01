@@ -17038,7 +17038,7 @@ function initialThreadNameForCommand(text: string, message: IncomingLarkMessage,
 function threadCreateRequestTextForCommand(text: string, message: IncomingLarkMessage): string | undefined {
   const nested = parseSlashCommand(text);
   const titleText = parsedCommandTitleText(nested) ?? text;
-  const content = goalContentForPendingMessage(toPendingMessage(message, titleText));
+  const content = compactInlineText(goalContentForPendingMessage(toPendingMessage(message, titleText)));
   return content || undefined;
 }
 
