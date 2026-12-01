@@ -2083,10 +2083,18 @@ export class ConversationManager {
   }
 
   async recoverUnfinishedMessages(options: { profile?: ProfileName } = {}): Promise<void> {
-    if (!options.profile) {
-      await this.recoverTerminalAgentCardCheckpoints();
-      this.scheduleTerminalCardRecovery();
+    try {
+      await this.recoverUnfinishedMessagesImpl(options);
+    } finally {
+      if (!options.profile) {
+        void this.recoverTerminalAgentCardCheckpoints()
+          .catch((error) => this.log.warn({ error }, "failed to recover terminal agent cards"));
+        this.scheduleTerminalCardRecovery();
+      }
     }
+  }
+
+  private async recoverUnfinishedMessagesImpl(options: { profile?: ProfileName }): Promise<void> {
     const records = await this.options.repository.listUnfinishedLarkMessages();
     if (records.length === 0) {
       return;

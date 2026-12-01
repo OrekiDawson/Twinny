@@ -11728,12 +11728,14 @@ describe("ConversationManager", () => {
     if (mode === "archive") vi.mocked(lark.patchCard).mockRejectedValueOnce(new Error("archive unavailable"));
     const restarted = createManager({ repository, lark, config: cardModeConfig() });
     await restarted.recoverUnfinishedMessages();
+    await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(vi.mocked(lark.replyCard).mock.calls[0]![2]!.uuid).toBe(before.card.pendingPage.uuid);
     let after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     if (mode === "unknown") {
       expect(after.card.pendingPage.outcomeUnknown).toBe(true);
       expect(after.card.pendingPage.uuid).toBe(before.card.pendingPage.uuid);
       await restarted.recoverUnfinishedMessages();
+      await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.replyCard).toHaveBeenCalledTimes(1);
       expect(lark.patchCard).not.toHaveBeenCalled();
     } else {
@@ -11743,6 +11745,7 @@ describe("ConversationManager", () => {
         expect(after.card.terminalPlan).toBeUndefined();
         const failedArchive = vi.mocked(lark.patchCard).mock.calls[0];
         await restarted.recoverUnfinishedMessages();
+        await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
         expect(vi.mocked(lark.patchCard).mock.calls.at(-1)).toEqual(failedArchive);
         after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
       }
@@ -11755,6 +11758,7 @@ describe("ConversationManager", () => {
       for (const [, card] of patches) expect(measureLarkCard(card).requestBytes).toBeLessThanOrEqual(24_000);
       const sends = vi.mocked(lark.replyCard).mock.calls.length;
       await restarted.recoverUnfinishedMessages();
+      await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.replyCard).toHaveBeenCalledTimes(sends);
     }
   });
@@ -11806,6 +11810,7 @@ describe("ConversationManager", () => {
       const restartedLark = createLarkResponder();
       const restarted = createManager({ repository, codex: restartedCodex.codex, lark: restartedLark, config: cardModeConfig() });
       await restarted.recoverUnfinishedMessages();
+      await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(restartedCodex.codex.startTurn).not.toHaveBeenCalled();
       expect(restartedLark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything());
       expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.terminalPlan).toBeUndefined();
@@ -11889,11 +11894,13 @@ describe("ConversationManager", () => {
     const lark = createLarkResponder();
     const manager = createManager({ repository, lark, config: cardModeConfig() });
     await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(lark.replyFile).toHaveBeenCalledTimes(1);
     expect(lark.replyFile).toHaveBeenCalledWith("m1", "unsent", { uuid: "uuid-a" });
     const saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     expect(saved.card.pendingFiles).toEqual([{ fileKey: "unknown", fileName: "b.txt", anchorMessageId: "m1", uuid: "uuid-b", outcomeUnknown: true }]);
     await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(lark.replyFile).toHaveBeenCalledTimes(1);
     await manager.shutdown();
     db.close();
@@ -11919,10 +11926,12 @@ describe("ConversationManager", () => {
     vi.mocked(lark.replyFile).mockRejectedValueOnce(failure);
     const manager = createManager({ repository, lark, config: cardModeConfig() });
     await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     let saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     expect(saved.card.pendingFiles[0].outcomeUnknown).toBe(mode === "unknown");
     expect(saved.card.pendingFiles[0].permanentFailure === true).toBe(mode === "permanent");
     await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     expect(lark.replyFile).toHaveBeenCalledTimes(mode === "unknown" || mode === "permanent" ? 1 : 2);
     expect(vi.mocked(lark.replyFile).mock.calls.every((call) => call[2]?.uuid === "stable-id")).toBe(true);
@@ -12115,6 +12124,33 @@ describe("ConversationManager", () => {
     second.turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
+  it("does not block startup on a slow terminal card recovery", async () => {
+    const { repository } = createRepository();
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => [{
+      messageId: "m1", stateKey: "p2p_ou_guest", threadId: "thread_1",
+      json: JSON.stringify({ version: 1, card: {
+        anchorMessageId: "m1", messageId: "card1", startedAt: 1, messages: [], fallbackPlain: false,
+        pendingTerminal: { messageId: "card1", rendered: terminal }
+      } })
+    }]);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      await pending;
+      return { messageId };
+    });
+    const manager = createManager({ repository, lark });
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledTimes(1));
+    expect(repository.listUnfinishedLarkMessages).toHaveBeenCalled();
+    release();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    await manager.shutdown();
+  });
+
   it("retries archived and terminal patches for completed messages after restart", async () => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);
@@ -12130,15 +12166,20 @@ describe("ConversationManager", () => {
     repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
     repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
     const lark = createLarkResponder();
-    await createManager({ repository, lark }).recoverUnfinishedMessages();
+    const manager = createManager({ repository, lark });
+    await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(lark.patchCard).toHaveBeenCalledWith("card1", archive);
     expect(lark.patchCard).toHaveBeenCalledWith("card2", terminal);
     const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     expect(after.card.messages[0].text).toBe("history");
     expect(after.card.pendingArchives).toEqual([]);
     expect(after.card.pendingTerminal).toBeUndefined();
-    await createManager({ repository, lark }).recoverUnfinishedMessages();
+    await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(lark.patchCard).toHaveBeenCalledTimes(2);
+    await manager.shutdown();
+    db.close();
   });
 
   it.each(["missing", "temporary"])("delivers the terminal card when archiving an old page fails: %s", async (mode) => {
@@ -12162,6 +12203,7 @@ describe("ConversationManager", () => {
     });
     const manager = createManager({ repository, lark });
     await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(lark.patchCard).toHaveBeenCalledWith("card2", terminal);
     const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     expect(after.card.pendingTerminal).toBeUndefined();
@@ -12208,6 +12250,7 @@ describe("ConversationManager", () => {
     if (mode === "unknown") vi.mocked(lark.replyCard).mockRejectedValueOnce(new Error("response lost"));
     const manager = createManager({ repository, lark });
     await manager.recoverUnfinishedMessages();
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     const before = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
     if (mode === "success") {
       expect(lark.replyCard).toHaveBeenCalledTimes(1);
@@ -12215,11 +12258,13 @@ describe("ConversationManager", () => {
       expect(before.card.pendingTerminal).toBeUndefined();
     } else if (mode === "unknown") {
       expect(before.card.pendingTerminalReplacement.outcomeUnknown).toBe(true);
-      await createManager({ repository, lark }).recoverUnfinishedMessages();
+      await manager.recoverUnfinishedMessages();
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.replyCard).toHaveBeenCalledTimes(1);
     } else {
       expect(lark.replyCard).toHaveBeenCalledTimes(mode === "checkpoint" ? 0 : 1);
-      await createManager({ repository, lark }).recoverUnfinishedMessages();
+      await manager.recoverUnfinishedMessages();
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.replyCard).toHaveBeenCalledTimes(mode === "checkpoint" ? 1 : 2);
       const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
       expect(after.card.pendingTerminal).toBeUndefined();
@@ -12248,6 +12293,7 @@ describe("ConversationManager", () => {
       vi.mocked(lark.patchCard).mockRejectedValueOnce(new Error("network unavailable"));
       const manager = createManager({ repository, lark });
       await manager.recoverUnfinishedMessages();
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.patchCard).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(lark.patchCard).toHaveBeenCalledTimes(2);
