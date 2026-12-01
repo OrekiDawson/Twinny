@@ -53,6 +53,14 @@ describe("credential redaction", () => {
     expect(largeResult).toContain("omitted");
   });
 
+  it("masks numeric passwords and PINs in nested serialized JSON", () => {
+    const input = JSON.stringify({ payload: JSON.stringify({ password: 12345678, pin: 987654 }) });
+    const result = redactCredentialText(input);
+    expect(result).not.toContain("12345678");
+    expect(result).not.toContain("987654");
+    expect(JSON.stringify(redactCredentials({ pin: 987654 }))).not.toContain("987654");
+  });
+
   it("masks complete Digest and proxy authorization headers", () => {
     const text = 'Authorization: Digest username="fake-user", response="fake-response"\nProxy-Authorization: Custom fake-proxy';
     const result = redactCredentialText(text);
