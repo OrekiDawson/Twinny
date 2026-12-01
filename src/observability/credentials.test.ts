@@ -82,6 +82,30 @@ describe("credential redaction", () => {
     }
   });
 
+  it("omits multiline diagnostics with an unclosed sensitive value", () => {
+    for (const separator of ["\n", "\r\n"]) {
+      for (const quote of ['"', "'"]) {
+        const text = `api_key=${quote}fake-first${separator}fake-second`;
+        expect(redactCredentialText(text)).toBe("[REDACTED] multiline diagnostic omitted");
+        expect(JSON.stringify(redactCredentials({ message: text }))).not.toContain("fake-second");
+      }
+    }
+  });
+
+  it("omits unclosed triple-quoted multiline sensitive values", () => {
+    const result = redactCredentialText('api_key="""fake-first\nfake-second');
+    expect(result).not.toContain("fake-first");
+    expect(result).not.toContain("fake-second");
+  });
+
+  it("preserves later diagnostic text after a closed JSON string value", () => {
+    for (const input of ['api_key="fake-secret"\nconnection failed', 'api_key="fake-secret" connection failed\n']) {
+      const result = redactCredentialText(input);
+      expect(result).not.toContain("fake-secret");
+      expect(result).toContain("connection failed");
+    }
+  });
+
   it("bounds deeply serialized and oversized sensitive diagnostics", () => {
     let nested = JSON.stringify({ api_key: "fake-deep-secret" });
     for (let i = 0; i < 10; i++) nested = JSON.stringify({ payload: nested });

@@ -19,6 +19,18 @@ export function redactCredentialText(text: string): string {
     }
     return "[diagnostic omitted: serialized sensitive value]";
   }
+  if (/[\r\n]/.test(text)) {
+    for (const match of text.matchAll(ASSIGNMENT)) {
+      const value = match[0].slice(match[1].length);
+      try {
+        if (/[\r\n]/.test(match[0]) || !value.startsWith('"') || typeof JSON.parse(value) !== "string" || text[match.index + match[0].length] === '"') {
+          return "[REDACTED] multiline diagnostic omitted";
+        }
+      } catch {
+        return "[REDACTED] multiline diagnostic omitted";
+      }
+    }
+  }
   const redact = (input: string) => input
     .replace(ASSIGNMENT, "$1[REDACTED]")
     .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
