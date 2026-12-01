@@ -6906,7 +6906,11 @@ export class ConversationManager {
 
   private async executeQueueAction(state: ConversationState, active: ActiveTurn): Promise<void> {
     state.queueNextMessage = !state.queueNextMessage;
-    await this.patchAgentCardBestEffort(state, active, "working");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "working");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update queue mode card");
+    }
   }
 
   private async executeRequestInputSubmitAction(

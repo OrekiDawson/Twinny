@@ -13379,6 +13379,32 @@ describe("ConversationManager", () => {
     expect(cardActions[2]).toMatchObject({ eventId: "event_card_queue_3", text: "/queue" });
   });
 
+  it("keeps queue mode enabled when its card update fails", async () => {
+    const { repository } = createRepository();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "active"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("rejected", { status: 400, retryable: false }));
+    manager.submitCardAction({
+      eventId: "event_queue_patch_failure", operatorOpenId: "ou_guest", openMessageId: "card_m1_1",
+      openChatId: "oc_ignored", actionTag: "button",
+      actionValue: { twinny: true, action: "queue", stateKey: "p2p_ou_guest", runId: 1 },
+      raw: { event_id: "event_queue_patch_failure" }
+    });
+    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: "event_queue_patch_failure", routeKind: "card_action", status: "completed"
+    })));
+    manager.submitIncoming(message("m2", "queued after failure"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    expect(codex.steerTurn).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    turns[1]!.resolve(completed("thread_1", "turn_2"));
+  });
+
   it("renders requestUserInput waiting card and submits form answers back to Codex", async () => {
     const { repository } = createRepository();
     const { codex, turns } = createDeferredCodex();
