@@ -13119,6 +13119,29 @@ describe("ConversationManager", () => {
     }
   });
 
+  it.each(["fallback", "card"])("does not recover a deleted %s checkpoint from the scan snapshot", async (kind) => {
+    const { repository } = createRepository();
+    const card = kind === "fallback" ? {
+      anchorMessageId: "m1", messages: [], fallbackFinalOutcome: "failed",
+      fallbackFinalDelivery: { uuid: "delivery", outcomeUnknown: false }, terminalResult: { text: "result" }
+    } : {
+      anchorMessageId: "m1", messageId: "card1", messages: [],
+      pendingTerminal: { messageId: "card1", rendered: { elements: [] } }
+    };
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => [{
+      messageId: "m1", stateKey: "p2p_ou_guest", threadId: "thread_1", json: JSON.stringify({ version: 1, card })
+    }]);
+    repository.getAgentCardCheckpointWithRevision = vi.fn(() => undefined);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    expect(repository.saveAgentCardCheckpoint).not.toHaveBeenCalled();
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(lark.patchCard).not.toHaveBeenCalled();
+    await manager.shutdown();
+  });
+
   it("does not rewrite an unchanged terminal checkpoint during backoff", async () => {
     const { repository } = createRepository();
     const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };

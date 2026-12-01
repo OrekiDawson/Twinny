@@ -13192,8 +13192,8 @@ export class ConversationManager {
         if (listed.card?.fallbackFinalOutcome === "unknown" || listed.card?.fallbackFinalOutcome === "failed") {
           const versioned = repository.getAgentCardCheckpointWithRevision
             ? await repository.getAgentCardCheckpointWithRevision(row.messageId, row.stateKey, row.threadId) : undefined;
-          const json = versioned?.json ?? (repository.getAgentCardCheckpoint
-            ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId) : row.json);
+          const json = repository.getAgentCardCheckpointWithRevision ? versioned?.json : repository.getAgentCardCheckpoint
+            ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId) : row.json;
           if (!json) return;
           const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
           const card = snapshot.card;
@@ -13272,7 +13272,9 @@ export class ConversationManager {
       try {
         const json = repository.getAgentCardCheckpoint
           ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId)
-          : row.json;
+          : repository.getAgentCardCheckpointWithRevision
+            ? (await repository.getAgentCardCheckpointWithRevision(row.messageId, row.stateKey, row.threadId))?.json
+            : row.json;
         if (!json) return;
         const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
         const card = snapshot.card;
