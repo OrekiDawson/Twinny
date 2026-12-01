@@ -63,6 +63,7 @@ export interface FetchResponseLike {
   readonly headers?: {
     get(name: string): string | null;
   };
+  readonly body?: { cancel(): Promise<void> } | null;
   json(): Promise<unknown>;
   text?(): Promise<string>;
   arrayBuffer?(): Promise<ArrayBuffer>;

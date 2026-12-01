@@ -44,6 +44,7 @@ import {
 } from "../lark/filters.js";
 import { isLarkMessageUnavailableError } from "../lark/messages.js";
 import { logger as defaultLogger } from "../observability/logs.js";
+import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
 import {
@@ -148,6 +149,8 @@ const RESUME_THREAD_PREVIEW_NAME_LIMIT = 20;
 const LARK_SINGLE_MESSAGE_UPDATE_FREQUENCY_LIMIT_CODE = 230020;
 const AGENT_CARD_TIMER_INTERVAL_MS = 10_000;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD = 3;
+const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
+const ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS = 120_000;
 const COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
 const SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS = 1_000;
 const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
@@ -1167,7 +1170,14 @@ interface ActiveTurnCardState {
   messages: TwinnyAgentCardMessage[];
   timer?: ActiveTurnCardTimer;
   completedPatchRetryTimer?: NodeJS.Timeout;
+  acceptedPlanPatchTimer?: NodeJS.Timeout;
+  waitingNotificationTimer?: NodeJS.Timeout;
+  sideFollowupPatchTimer?: ActiveTurnCardTimer;
   consecutiveRateLimitedPatches?: number;
+  unavailableCardReplacements?: number;
+  unavailableCardProbeAfterMs?: number;
+  plainDeliveredMessageIds?: Set<string>;
+  rateLimitedUntilMs?: number;
   fallbackPlain: boolean;
   lastRenderedJson?: string;
 }
@@ -6730,7 +6740,11 @@ export class ConversationManager {
     if (!card?.messageId || card.fallbackPlain) {
       return;
     }
+    if (card.sideFollowupPatchTimer?.ownerRunId === active.runId) return;
+    if (card.sideFollowupPatchTimer) clearTimeout(card.sideFollowupPatchTimer.handle);
     const timer = setTimeout(() => {
+      if (card.sideFollowupPatchTimer?.handle !== timer) return;
+      card.sideFollowupPatchTimer = undefined;
       void state.controlQueue.enqueue(async () => {
         if (!isSideTurnCurrent(state, active) || active.cancelRequested) {
           return;
@@ -6742,7 +6756,11 @@ export class ConversationManager {
       }).catch((error) => {
         this.log.warn({ error, messageId: card.messageId }, "failed to retry side follow-up card update");
       });
-    }, SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
+    }, Math.min(CRON_TIMER_MAX_DELAY_MS, Math.max(
+      SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS,
+      Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0) - Date.now()
+    )));
+    card.sideFollowupPatchTimer = { ownerRunId: active.runId, handle: timer };
     timer.unref?.();
   }
 
@@ -6901,7 +6919,11 @@ export class ConversationManager {
 
   private async executeQueueAction(state: ConversationState, active: ActiveTurn): Promise<void> {
     state.queueNextMessage = !state.queueNextMessage;
-    await this.patchAgentCardBestEffort(state, active, "working");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "working");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update queue mode card");
+    }
   }
 
   private async executeRequestInputSubmitAction(
@@ -6919,10 +6941,14 @@ export class ConversationManager {
       text: formatRequestUserInputAnswerProgress(waiting.request, response)
     });
     active.waiting = undefined;
-    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
-    await this.patchAgentCardBestEffort(state, active, "working");
-    this.startAgentCardTimer(state, active);
     waiting.responder.respond(response);
+    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "working");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update answered input card");
+    }
+    this.startAgentCardTimer(state, active);
   }
 
   private async executeRequestInputSkipAction(state: ConversationState, active: ActiveTurn): Promise<void> {
@@ -6936,10 +6962,14 @@ export class ConversationManager {
       text: formatRequestUserInputAnswerProgress(waiting.request, response)
     });
     active.waiting = undefined;
-    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
-    await this.patchAgentCardBestEffort(state, active, "working");
-    this.startAgentCardTimer(state, active);
     waiting.responder.respond(response);
+    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "working");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update skipped input card");
+    }
+    this.startAgentCardTimer(state, active);
   }
 
   private async executePlanImplementAction(
@@ -6959,7 +6989,26 @@ export class ConversationManager {
     state.active = undefined;
     active.cancelRequested = true;
     await this.clearReactionBestEffort(active);
-    await this.patchAgentCardBestEffort(state, active, "accepted_plan");
+    const card = active.card;
+    if (card?.messageId && Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+      this.scheduleAcceptedPlanCardPatch(state, active, card, card.messageId);
+    } else {
+      try {
+        await this.patchAgentCardBestEffort(state, active, "accepted_plan");
+      } catch (error) {
+        this.log.warn({ error, messageId: card?.messageId }, "failed to update accepted plan card");
+        const detail = error && typeof error === "object"
+          ? (error as { detail?: { status?: unknown; retryAfterMs?: unknown } }).detail
+          : undefined;
+        if (card?.messageId && (detail?.status === 429 || isLarkSingleMessageUpdateFrequencyLimit(error))) {
+          const delay = typeof detail?.retryAfterMs === "number" && Number.isFinite(detail.retryAfterMs)
+            ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, detail.retryAfterMs)
+            : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+          card.rateLimitedUntilMs = Date.now() + delay;
+          this.scheduleAcceptedPlanCardPatch(state, active, card, card.messageId);
+        }
+      }
+    }
     await this.setThreadModeBestEffort(active.conversationKey, active.threadId, "default");
     await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "idle");
     await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
@@ -6989,6 +7038,53 @@ export class ConversationManager {
         processOnly: true
       }
     ], action.operatorOpenId);
+  }
+
+  private scheduleAcceptedPlanCardPatch(
+    state: ConversationState,
+    active: ActiveTurn,
+    card: ActiveTurnCardState,
+    messageId: string,
+    attempt = 0,
+    expectedLastRenderedJson = card.lastRenderedJson,
+    deadlineMs = Date.now() + ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS
+  ): void {
+    if (!isAgentCardMessageCurrent(active, card, messageId) || card.lastRenderedJson !== expectedLastRenderedJson) return;
+    const delayMs = Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now());
+    if (delayMs > deadlineMs - Date.now()) {
+      this.log.warn({ messageId, delayMs }, "accepted plan card retry exceeds wait budget");
+      return;
+    }
+    if (card.acceptedPlanPatchTimer) clearTimeout(card.acceptedPlanPatchTimer);
+    card.acceptedPlanPatchTimer = setTimeout(() => {
+      card.acceptedPlanPatchTimer = undefined;
+      void state.controlQueue.enqueue(async () => {
+        if (!isAgentCardMessageCurrent(active, card, messageId) || card.lastRenderedJson !== expectedLastRenderedJson) return;
+        if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+          this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt, expectedLastRenderedJson, deadlineMs);
+          return;
+        }
+        try {
+          const rendered = this.renderAgentCard(state, active, "accepted_plan");
+          await this.options.lark.patchCard(messageId, rendered);
+          if (isAgentCardMessageCurrent(active, card, messageId) && card.lastRenderedJson === expectedLastRenderedJson) {
+            card.lastRenderedJson = JSON.stringify(rendered);
+            card.rateLimitedUntilMs = undefined;
+          }
+        } catch (error) {
+          this.log.warn({ error, messageId, attempt: attempt + 1 }, "failed to update deferred accepted plan card");
+          if (isRetryableAgentCardPatch(error) && attempt < 2) {
+            const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+            const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
+              ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, retryAfter)
+              : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+            card.rateLimitedUntilMs = Date.now() + delay;
+            this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt + 1, expectedLastRenderedJson, deadlineMs);
+          }
+        }
+      }).catch((error) => this.log.warn({ error, messageId }, "failed to enqueue deferred accepted plan card update"));
+    }, delayMs);
+    card.acceptedPlanPatchTimer.unref?.();
   }
 
   private async recordMenuActionBestEffort(
@@ -12523,6 +12619,13 @@ export class ConversationManager {
     }
     card.messages.push({ id: agentMessage.id, text });
 
+    if (Date.now() < (card.unavailableCardProbeAfterMs ?? 0)) {
+      if (await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage)) {
+        (card.plainDeliveredMessageIds ??= new Set()).add(agentMessage.id);
+      }
+      return;
+    }
+
     try {
       if (!card.messageId) {
         if (!(await this.createAgentCardBestEffort(state, active))) {
@@ -12535,10 +12638,37 @@ export class ConversationManager {
         await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
       }
     } catch (error) {
-      this.log.warn({ error, messageId: active.replyMessageId }, "failed to send or update agent card; falling back to plain");
-      card.fallbackPlain = true;
-      this.stopAgentCardTimer(active);
-      await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
+      const status = error && typeof error === "object"
+        ? (error as { detail?: { status?: unknown } }).detail?.status
+        : undefined;
+      if ((status === 403 || status === 404 || status === 410) && isAgentCardOwnedByActive(active, card)) {
+        if ((card.unavailableCardReplacements ?? 0) >= 1) {
+          card.unavailableCardProbeAfterMs = Date.now() + NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+          if (await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage)) {
+            (card.plainDeliveredMessageIds ??= new Set()).add(agentMessage.id);
+          }
+          return;
+        }
+        card.unavailableCardReplacements = (card.unavailableCardReplacements ?? 0) + 1;
+        if (card.delivery?.kind === "direct") {
+          card.delivery.uuid = createLarkUuid("twinny-card-replacement", card.delivery.uuid ?? "", card.messageId ?? "", active.threadId, String(active.runId));
+        }
+        card.messageId = undefined;
+        card.lastRenderedJson = undefined;
+        if (!(await this.createAgentCardBestEffort(state, active))) {
+          await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
+        }
+        return;
+      }
+      if (!isRetryableAgentCardPatch(error) && !isUnknownLarkSendOutcome(error) && isAgentCardOwnedByActive(active, card)) {
+        card.unavailableCardProbeAfterMs = Date.now() + NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+        this.log.warn({ error, messageId: card.messageId }, "agent card update rejected; sending progress temporarily as text");
+        if (await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage)) {
+          (card.plainDeliveredMessageIds ??= new Set()).add(agentMessage.id);
+        }
+        return;
+      }
+      this.log.warn({ error, messageId: active.replyMessageId }, "failed to update agent card; will retry on the next update");
     }
   }
 
@@ -12592,6 +12722,9 @@ export class ConversationManager {
         throw new Error("Lark card send did not return message_id");
       }
       card.messageId = result.messageId;
+      card.unavailableCardProbeAfterMs = undefined;
+      card.rateLimitedUntilMs = undefined;
+      card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = result.messageId;
       if (active.kind === "side") {
         await this.updateAgentCardMessageMetadataBestEffort(active.replyMessageId, { agentCardMessageId: result.messageId });
@@ -12640,6 +12773,9 @@ export class ConversationManager {
         : status === "working" && active.waiting?.kind === "plan"
           ? "waiting_plan"
           : status;
+    if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0)) {
+      return false;
+    }
     const rendered = this.renderAgentCard(state, active, effectiveStatus, undefined, error);
     const serialized = JSON.stringify(rendered);
     if (serialized === card.lastRenderedJson) {
@@ -12648,13 +12784,16 @@ export class ConversationManager {
     try {
       await this.options.lark.patchCard(card.messageId, rendered);
     } catch (patchError) {
-      if (isNonTerminalAgentCardStatus(effectiveStatus) && isLarkSingleMessageUpdateFrequencyLimit(patchError)) {
+      if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) && isLarkSingleMessageUpdateFrequencyLimit(patchError)) {
         this.recordNonTerminalAgentCardRateLimit(active, card, card.messageId, effectiveStatus, patchError);
         return false;
       }
       throw patchError;
     }
     card.consecutiveRateLimitedPatches = 0;
+    card.unavailableCardReplacements = 0;
+    card.unavailableCardProbeAfterMs = undefined;
+    card.rateLimitedUntilMs = undefined;
     card.lastRenderedJson = serialized;
     return true;
   }
@@ -12668,6 +12807,10 @@ export class ConversationManager {
   ): void {
     const consecutiveRateLimitedPatches = (card.consecutiveRateLimitedPatches ?? 0) + 1;
     card.consecutiveRateLimitedPatches = consecutiveRateLimitedPatches;
+    const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+    if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+      card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + retryAfter);
+    }
     if (consecutiveRateLimitedPatches < NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD) {
       this.log.warn(
         { error, messageId, status, consecutiveRateLimitedPatches },
@@ -12675,18 +12818,21 @@ export class ConversationManager {
       );
       return;
     }
+    const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
+      ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, retryAfter)
+      : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+    card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + delay);
     this.log.warn(
       { error, messageId, status, consecutiveRateLimitedPatches, threshold: NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD },
-      "Lark repeatedly rate limited non-terminal agent card update; falling back to plain"
+      "Lark repeatedly rate limited non-terminal agent card update; retaining the card for a later update"
     );
-    card.fallbackPlain = true;
-    this.stopAgentCardTimer(active);
   }
 
   private async notifyAgentCardBestEffort(
     state: ConversationState,
     active: ActiveTurn,
-    status: "waiting_input" | "waiting_plan"
+    status: "waiting_input" | "waiting_plan",
+    attempt = 0
   ): Promise<void> {
     const card = active.card;
     if (!card || card.fallbackPlain || !isAgentCardOwnedByActive(active, card)) {
@@ -12702,6 +12848,9 @@ export class ConversationManager {
           throw new Error("Lark card send did not return message_id");
         }
         card.messageId = result.messageId;
+        card.unavailableCardProbeAfterMs = undefined;
+        card.rateLimitedUntilMs = undefined;
+        card.consecutiveRateLimitedPatches = 0;
         active.lastAgentReplyMessageId = result.messageId;
         card.lastRenderedJson = serialized;
         return;
@@ -12719,6 +12868,10 @@ export class ConversationManager {
         state.pendingBatch.length > 0 ||
         (await this.shouldUpdateCompletedAgentCardInPlace(active, previousMessageId));
       if (shouldUpdateInPlace) {
+        if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+          this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
+          return;
+        }
         await this.options.lark.patchCard(previousMessageId, rendered);
         card.lastRenderedJson = serialized;
         active.lastAgentReplyMessageId = previousMessageId;
@@ -12731,16 +12884,54 @@ export class ConversationManager {
       }
       card.anchorMessageId = active.replyMessageId;
       card.messageId = waitingCardMessageId;
+      card.unavailableCardProbeAfterMs = undefined;
+      card.rateLimitedUntilMs = undefined;
+      card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = waitingCardMessageId;
       card.lastRenderedJson = serialized;
-      await this.options.lark.recallMessage(previousMessageId);
+      try {
+        await this.options.lark.recallMessage(previousMessageId);
+      } catch (error) {
+        this.log.warn({ error, messageId: previousMessageId }, "failed to recall previous waiting card");
+      }
     } catch (error) {
       if (card.messageId && isLarkSingleMessageUpdateFrequencyLimit(error)) {
         this.recordNonTerminalAgentCardRateLimit(active, card, card.messageId, status, error);
+        if (attempt < 2) {
+          card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
+          this.scheduleWaitingAgentCardNotification(state, active, status, attempt + 1);
+        }
         return;
       }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to notify waiting agent card");
     }
+  }
+
+  private scheduleWaitingAgentCardNotification(
+    state: ConversationState,
+    active: ActiveTurn,
+    status: "waiting_input" | "waiting_plan",
+    attempt: number
+  ): void {
+    const card = active.card;
+    const waiting = active.waiting;
+    const messageId = card?.messageId;
+    if (!card || !waiting || !messageId) return;
+    if (card.waitingNotificationTimer) clearTimeout(card.waitingNotificationTimer);
+    const delay = Math.min(CRON_TIMER_MAX_DELAY_MS, Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now()));
+    card.waitingNotificationTimer = setTimeout(() => {
+      card.waitingNotificationTimer = undefined;
+      void state.controlQueue.enqueue(async () => {
+        if (state.active !== active || active.cancelRequested || active.waiting !== waiting ||
+          !isAgentCardMessageCurrent(active, card, messageId)) return;
+        if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+          this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
+          return;
+        }
+        await this.notifyAgentCardBestEffort(state, active, status, attempt);
+      }).catch((error) => this.log.warn({ error, messageId }, "failed to enqueue waiting card notification"));
+    }, delay);
+    card.waitingNotificationTimer.unref?.();
   }
 
   private async completeAgentCardBestEffort(
@@ -12784,7 +12975,14 @@ export class ConversationManager {
         await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
         return;
       }
-      await this.resendCompletedAgentCard(active, card, previousMessageId, rendered);
+      try {
+        await this.resendCompletedAgentCard(active, card, previousMessageId, rendered);
+      } catch (error) {
+        if (!isUnknownLarkSendOutcome(error)) throw error;
+        this.log.warn({ error, messageId: active.replyMessageId }, "completed agent card delivery outcome unknown; avoiding duplicate reply");
+        await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
+        return;
+      }
       await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
     } catch (error) {
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to finalize agent card; falling back to plain");
@@ -12848,28 +13046,43 @@ export class ConversationManager {
       active.lastAgentReplyMessageId = messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
     } catch (error) {
-      if (!isLarkSingleMessageUpdateFrequencyLimit(error)) {
+      if (!isRetryableAgentCardPatch(error)) {
+        if (isUnknownLarkSendOutcome(error)) {
+          this.log.warn({ error, messageId }, "completed agent card update outcome unknown; avoiding duplicate reply");
+          return;
+        }
         throw error;
       }
-      this.log.warn({ error, messageId }, "Lark rate limited completed agent card update; retrying");
-      this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, 0);
+      this.log.warn({ error, messageId }, "transient completed agent card update failure; retrying");
+      await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, 0, error, isUnknownLarkSendOutcome(error));
     }
   }
 
-  private scheduleCompletedAgentCardPatchRetry(
+  private async scheduleCompletedAgentCardPatchRetry(
     state: ConversationState,
     active: ActiveTurn,
     card: ActiveTurnCardState,
     messageId: string,
     rendered: LarkCardJson,
-    attempt: number
-  ): void {
+    attempt: number,
+    error: unknown,
+    outcomeUnknown: boolean
+  ): Promise<void> {
     if (!isAgentCardMessageCurrent(active, card, messageId)) {
       return;
     }
-    const delayMs = COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS[attempt];
-    if (delayMs === undefined) {
-      this.log.warn({ messageId }, "exhausted completed agent card update retries after Lark rate limits");
+    const baseDelayMs = COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS[attempt];
+    if (baseDelayMs === undefined) {
+      this.log.warn({ messageId }, "exhausted completed agent card update retries");
+      return;
+    }
+    const retryAfter = error && typeof error === "object"
+      ? (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs
+      : undefined;
+    const delayMs = Math.max(baseDelayMs, typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : 0);
+    if (delayMs > 2_147_483_647) {
+      this.log.warn({ messageId, delayMs }, "completed agent card retry delay exceeds timer limit");
+      if (!outcomeUnknown) await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
       return;
     }
     if (card.completedPatchRetryTimer) {
@@ -12878,7 +13091,7 @@ export class ConversationManager {
     card.completedPatchRetryTimer = setTimeout(() => {
       card.completedPatchRetryTimer = undefined;
       void state.controlQueue.enqueue(() =>
-        this.retryCompletedAgentCardPatch(state, active, card, messageId, rendered, attempt)
+        this.retryCompletedAgentCardPatch(state, active, card, messageId, rendered, attempt, outcomeUnknown)
       ).catch((error) => {
         this.log.warn({ error, messageId }, "failed to enqueue completed agent card update retry");
       });
@@ -12892,7 +13105,8 @@ export class ConversationManager {
     card: ActiveTurnCardState,
     messageId: string,
     rendered: LarkCardJson,
-    attempt: number
+    attempt: number,
+    outcomeUnknown: boolean
   ): Promise<void> {
     if (!isAgentCardMessageCurrent(active, card, messageId)) {
       return;
@@ -12905,13 +13119,37 @@ export class ConversationManager {
       active.lastAgentReplyMessageId = messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
     } catch (error) {
-      if (isLarkSingleMessageUpdateFrequencyLimit(error)) {
-        this.log.warn({ error, messageId, attempt: attempt + 1 }, "Lark still rate limited completed agent card update");
-        this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt + 1);
+      outcomeUnknown ||= isUnknownLarkSendOutcome(error);
+      if (isRetryableAgentCardPatch(error)) {
+        this.log.warn({ error, messageId, attempt: attempt + 1 }, "completed agent card update retry failed transiently");
+        if (attempt + 1 >= COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS.length) {
+          if (outcomeUnknown) {
+            this.log.warn({ error, messageId }, "completed agent card update outcome unknown; avoiding duplicate reply");
+            return;
+          }
+          await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
+          return;
+        }
+        await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt + 1, error, outcomeUnknown);
         return;
       }
       this.log.warn({ error, messageId }, "failed to retry completed agent card update");
+      if (!outcomeUnknown) await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
     }
+  }
+
+  private async fallbackCompletedAgentCardBestEffort(
+    active: ActiveTurn,
+    card: ActiveTurnCardState,
+    messageId: string
+  ): Promise<void> {
+    if (!isAgentCardMessageCurrent(active, card, messageId)) return;
+    card.fallbackPlain = true;
+    await this.replyAgentMessageBestEffort(active, active.replyMessageId, {
+      id: "final",
+      text: active.resultText ?? active.finalAgentMessageText ?? "",
+      phase: "final_answer"
+    });
   }
 
   private async resendCompletedAgentCard(
@@ -13119,6 +13357,10 @@ export class ConversationManager {
 
   private startAgentCardTimer(state: ConversationState, active: ActiveTurn): void {
     const card = active.card;
+    if (card?.waitingNotificationTimer) {
+      clearTimeout(card.waitingNotificationTimer);
+      card.waitingNotificationTimer = undefined;
+    }
     if (!card || card.fallbackPlain || !card.messageId || !isAgentCardOwnedByActive(active, card)) {
       return;
     }
@@ -13130,7 +13372,12 @@ export class ConversationManager {
       card.timer = undefined;
     }
     const ownerRunId = active.runId;
+    let updatePending = false;
     const handle = setInterval(() => {
+      if (updatePending) {
+        return;
+      }
+      updatePending = true;
       void state.controlQueue
         .enqueue(async () => {
           if (
@@ -13146,6 +13393,9 @@ export class ConversationManager {
         })
         .catch((error) => {
           this.log.warn({ error, messageId: card.messageId }, "failed to update agent card elapsed time");
+        })
+        .finally(() => {
+          updatePending = false;
         });
     }, AGENT_CARD_TIMER_INTERVAL_MS);
     card.timer = { ownerRunId, handle };
@@ -13154,6 +13404,14 @@ export class ConversationManager {
 
   private stopAgentCardTimer(active: ActiveTurn): void {
     const card = active.card;
+    if (card?.sideFollowupPatchTimer?.ownerRunId === active.runId) {
+      clearTimeout(card.sideFollowupPatchTimer.handle);
+      card.sideFollowupPatchTimer = undefined;
+    }
+    if (card?.waitingNotificationTimer) {
+      clearTimeout(card.waitingNotificationTimer);
+      card.waitingNotificationTimer = undefined;
+    }
     const timer = card?.timer;
     if (!timer || timer.ownerRunId !== active.runId) {
       return;
@@ -13189,6 +13447,9 @@ export class ConversationManager {
         throw new Error("Lark card reply did not return message_id");
       }
       card.messageId = result.messageId;
+      card.unavailableCardProbeAfterMs = undefined;
+      card.rateLimitedUntilMs = undefined;
+      card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = result.messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
       try {
@@ -13212,7 +13473,8 @@ export class ConversationManager {
     messages?: TwinnyAgentCardMessage[],
     summaryText?: string
   ): LarkCardJson {
-    const renderedMessages = messages ?? activeCardMessagesForRender(active, status);
+    const renderedMessages = (messages ?? activeCardMessagesForRender(active, status))
+      .filter((message) => !active.card?.plainDeliveredMessageIds?.has(message.id));
     return renderTwinnyAgentCard({
       status,
       messages: renderedMessages,
@@ -13321,39 +13583,42 @@ export class ConversationManager {
     active: ActiveTurn,
     messageId: string,
     agentMessage: CodexAgentMessage
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (isSilentCronActive(active)) {
-      return;
+      return false;
     }
     const text = agentMessage.text.trim();
     if (text.length === 0) {
-      return;
+      return false;
     }
     const directDelivery = active.card?.delivery?.kind === "direct" ? active.card.delivery : undefined;
     if (directDelivery) {
-      await this.sendDirectAgentMessageBestEffort(active, directDelivery, agentMessage);
-      return;
+      return this.sendDirectAgentMessageBestEffort(active, directDelivery, agentMessage);
     }
     const markdown = renderLocalPathMarkdownLinksAsCode(text);
+    let delivered = false;
     try {
       const parseCodexAtTags = agentMessage.phase === "final_answer";
       const outbound = await this.prepareAgentReplyForLark(markdown, active.workspace, { parseCodexAtTags });
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
           const result = await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown));
+          delivered = true;
           if (result?.messageId) {
             active.lastAgentReplyMessageId = result.messageId;
           }
-          return;
+          return true;
         }
         const result = await this.options.lark.replyMarkdown(messageId, markdown);
+        delivered = true;
         if (result?.messageId) {
           active.lastAgentReplyMessageId = result.messageId;
         }
-        return;
+        return true;
       }
 
       const result = await this.options.lark.replyPost(messageId, outbound.postContent);
+      delivered = true;
       if (result?.messageId) {
         active.lastAgentReplyMessageId = result.messageId;
       }
@@ -13377,16 +13642,17 @@ export class ConversationManager {
     } catch (error) {
       this.log.warn({ error, messageId, agentMessageId: agentMessage.id }, "failed to send agent message item to lark");
     }
+    return delivered;
   }
 
   private async sendDirectAgentMessageBestEffort(
     active: ActiveTurn,
     delivery: Extract<ActiveTurnCardDelivery, { kind: "direct" }>,
     agentMessage: CodexAgentMessage
-  ): Promise<void> {
+  ): Promise<boolean> {
     const text = agentMessage.text.trim();
     if (text.length === 0) {
-      return;
+      return false;
     }
     const markdown = renderLocalPathMarkdownLinksAsCode(text);
     const parseCodexAtTags = agentMessage.phase === "final_answer";
@@ -13396,7 +13662,7 @@ export class ConversationManager {
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
           await this.sendDirectAgentPost(delivery, postContentForCodexAtText(markdown));
-          return;
+          return true;
         }
         const result = delivery.conversationType === "p2p"
           ? await this.options.lark.sendTextToOpenId(delivery.chatId, markdown, { uuid })
@@ -13404,7 +13670,7 @@ export class ConversationManager {
         if (result?.messageId) {
           active.lastAgentReplyMessageId = result.messageId;
         }
-        return;
+        return true;
       }
 
       const result = await this.sendDirectAgentPost(delivery, outbound.postContent);
@@ -13417,8 +13683,10 @@ export class ConversationManager {
           "direct agent message fallback omitted file attachments"
         );
       }
+      return true;
     } catch (error) {
       this.log.warn({ error, chatId: delivery.chatId, agentMessageId: agentMessage.id }, "failed to send direct agent message to lark");
+      return false;
     }
   }
 
@@ -14833,6 +15101,23 @@ function isLarkSingleMessageUpdateFrequencyLimit(error: unknown): boolean {
   return detail?.code === LARK_SINGLE_MESSAGE_UPDATE_FREQUENCY_LIMIT_CODE;
 }
 
+function isRetryableAgentCardPatch(error: unknown): boolean {
+  if (isLarkSingleMessageUpdateFrequencyLimit(error)) return true;
+  if (error instanceof TypeError && error.message === "fetch failed") return true;
+  return !!error && typeof error === "object" &&
+    (error as { detail?: { retryable?: unknown } }).detail?.retryable === true;
+}
+
+function isUnknownLarkSendOutcome(error: unknown): boolean {
+  if (error && typeof error === "object" && (error as { detail?: { dispatched?: boolean } }).detail?.dispatched === false) return false;
+  const detail = error && typeof error === "object"
+    ? (error as { detail?: { status?: unknown; code?: unknown } }).detail
+    : undefined;
+  const status = detail?.status;
+  if (typeof status === "number" && status >= 200 && status < 300 && typeof detail?.code === "number" && detail.code !== 0) return false;
+  return typeof status !== "number" || status < 400 || status === 408 || status >= 500;
+}
+
 function isNonTerminalAgentCardStatus(status: AgentCardPatchStatus): status is NonTerminalAgentCardStatus {
   return status === "working" || status === "waiting_input" || status === "waiting_plan" || status === "accepted_plan";
 }
@@ -15054,6 +15339,7 @@ function formatCodexErrorFailureText(error: CodexErrorNotification): string {
 }
 
 function truncateCodexErrorDetail(value: string): string {
+  value = redactCredentialText(value);
   const chars = Array.from(value);
   if (chars.length <= 500) {
     return value;
@@ -17475,7 +17761,10 @@ function cloneActiveTurnCardForRecovery(card: ActiveTurnCardState | undefined): 
     ...card,
     messages: [...card.messages],
     timer: undefined,
-    completedPatchRetryTimer: undefined
+    completedPatchRetryTimer: undefined,
+    acceptedPlanPatchTimer: undefined,
+    waitingNotificationTimer: undefined,
+    sideFollowupPatchTimer: undefined
   };
 }
 

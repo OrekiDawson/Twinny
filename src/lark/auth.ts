@@ -35,6 +35,7 @@ export class TenantAccessTokenManager {
   private readonly refreshSkewMs: number;
   private cachedToken?: TenantAccessTokenSnapshot;
   private inFlight?: Promise<string>;
+  private generation = 0;
 
   constructor(options: TenantAccessTokenManagerOptions) {
     this.appId = options.appId;
@@ -50,6 +51,7 @@ export class TenantAccessTokenManager {
   }
 
   clear(): void {
+    this.generation += 1;
     this.cachedToken = undefined;
     this.inFlight = undefined;
   }
@@ -58,12 +60,11 @@ export class TenantAccessTokenManager {
     if (!options.forceRefresh && this.cachedToken && this.isUsable(this.cachedToken)) {
       return this.cachedToken.token;
     }
-
-    if (!options.forceRefresh && this.inFlight) {
+    if (this.inFlight) {
       return this.inFlight;
     }
 
-    const refresh = this.fetchTenantAccessToken().finally(() => {
+    const refresh = this.fetchTenantAccessToken(this.generation).finally(() => {
       if (this.inFlight === refresh) {
         this.inFlight = undefined;
       }
@@ -76,12 +77,13 @@ export class TenantAccessTokenManager {
     return this.now() + this.refreshSkewMs < token.expiresAtMs;
   }
 
-  private async fetchTenantAccessToken(): Promise<string> {
+  private async fetchTenantAccessToken(generation: number): Promise<string> {
     const response = await this.fetch(`${this.baseUrl}/auth/v3/tenant_access_token/internal`, {
       method: "POST",
       headers: {
         "content-type": "application/json"
       },
+      signal: AbortSignal.timeout(20_000),
       body: JSON.stringify({
         app_id: this.appId,
         app_secret: this.appSecret
@@ -107,10 +109,12 @@ export class TenantAccessTokenManager {
       typeof record.expire === "number" && Number.isFinite(record.expire)
         ? record.expire
         : DEFAULT_TENANT_TOKEN_EXPIRE_SECONDS;
-    this.cachedToken = {
-      token,
-      expiresAtMs: this.now() + Math.max(0, expireSeconds) * 1000
-    };
+    if (generation === this.generation) {
+      this.cachedToken = {
+        token,
+        expiresAtMs: this.now() + Math.max(0, expireSeconds) * 1000
+      };
+    }
     return token;
   }
 }

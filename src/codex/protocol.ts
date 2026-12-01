@@ -103,6 +103,8 @@ export class CodexProtocolClient extends EventEmitter {
   private nextRequestId = 1;
   private readLoopDone: Promise<void> | undefined;
   private closed = false;
+  private resolveClosed!: () => void;
+  private readonly closedSignal = new Promise<void>((resolve) => { this.resolveClosed = resolve; });
 
   constructor(
     private readonly readable: Readable,
@@ -113,6 +115,8 @@ export class CodexProtocolClient extends EventEmitter {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
     this.requestIdPrefix = options.requestIdPrefix ?? "twinny";
     this.log = options.logger ?? defaultLogger;
+    this.writable.on("error", (error: Error) => this.failWritable(error));
+    this.writable.on("close", () => this.failWritable(new Error("Codex stdin closed")));
   }
 
   start(): void {
@@ -120,15 +124,20 @@ export class CodexProtocolClient extends EventEmitter {
       return;
     }
     this.readLoopDone = this.readLoop().catch((error: unknown) => {
-      const parsedError =
-        error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_PROTOCOL_READ_ERROR");
+      if (this.closed) return;
+      this.closed = true;
+      this.resolveClosed();
+      const parsedError = error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_CALLBACK_ERROR"
+        ? error
+        : new TwinnyError("Codex protocol read failed", "CODEX_PROTOCOL_READ_ERROR", error);
       this.failAllPending(parsedError);
-      this.emit("error", parsedError);
+      if (this.listenerCount("error") > 0) this.emit("error", parsedError);
+      this.emit("close");
     });
   }
 
   async waitForClose(): Promise<void> {
-    await this.readLoopDone;
+    if (this.readLoopDone || this.closed) await this.closedSignal;
   }
 
   async initialize(params: InitializeParams): Promise<InitializeResponse> {
@@ -165,12 +174,14 @@ export class CodexProtocolClient extends EventEmitter {
     try {
       this.writeJson(message);
     } catch (error) {
-      const pending = this.pending.get(id);
-      if (pending?.timeout) {
-        clearTimeout(pending.timeout);
+      if (error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_SERIALIZATION_ERROR") {
+        const pending = this.pending.get(id);
+        if (pending?.timeout) clearTimeout(pending.timeout);
+        this.pending.delete(id);
+        pending?.reject(error);
+      } else {
+        this.failWritable(error);
       }
-      this.pending.delete(id);
-      throw error;
     }
 
     return promise as Promise<TResult>;
@@ -195,6 +206,7 @@ export class CodexProtocolClient extends EventEmitter {
       return;
     }
     this.closed = true;
+    this.resolveClosed();
     this.writable.end();
     this.failAllPending(new TwinnyError("Codex protocol connection closed", "CODEX_PROTOCOL_CLOSED"));
   }
@@ -212,16 +224,27 @@ export class CodexProtocolClient extends EventEmitter {
       while (newlineIndex !== -1) {
         const line = buffer.slice(0, newlineIndex);
         buffer = buffer.slice(newlineIndex + 1);
-        this.handleLine(line);
+        this.dispatchLine(line);
         newlineIndex = buffer.indexOf("\n");
       }
     }
     if (buffer.trim().length > 0) {
-      this.handleLine(buffer);
+      this.dispatchLine(buffer);
     }
-    this.closed = true;
-    this.failAllPending(new TwinnyError("Codex protocol stream ended", "CODEX_PROTOCOL_CLOSED"));
-    this.emit("close");
+    if (!this.closed) {
+      this.closed = true;
+      this.resolveClosed();
+      this.failAllPending(new TwinnyError("Codex protocol stream ended", "CODEX_PROTOCOL_CLOSED"));
+      this.emit("close");
+    }
+  }
+
+  private dispatchLine(line: string): void {
+    try {
+      this.handleLine(line);
+    } catch (error) {
+      throw new TwinnyError("Codex protocol message handler failed", "CODEX_PROTOCOL_CALLBACK_ERROR", error);
+    }
   }
 
   private handleLine(line: string): void {
@@ -321,10 +344,25 @@ export class CodexProtocolClient extends EventEmitter {
     if (this.closed) {
       throw new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED");
     }
-    const line = `${JSON.stringify(message)}\n`;
-    if (!this.writable.write(line, "utf8")) {
-      this.writable.once("drain", () => undefined);
+    let line: string;
+    try {
+      line = `${JSON.stringify(message)}\n`;
+    } catch (error) {
+      throw new TwinnyError("Codex protocol message serialization failed", "CODEX_PROTOCOL_SERIALIZATION_ERROR", error);
     }
+    this.writable.write(line, "utf8", (error) => {
+      if (error) this.failWritable(error);
+    });
+  }
+
+  private failWritable(cause: unknown): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.resolveClosed();
+    const error = new TwinnyError("Codex app-server stdin write failed", "CODEX_PIPE_WRITE_ERROR", cause);
+    this.failAllPending(error);
+    if (this.listenerCount("error") > 0) this.emit("error", error);
+    this.emit("close");
   }
 
   private failAllPending(error: Error): void {

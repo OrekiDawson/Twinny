@@ -53,7 +53,7 @@ describe("LarkFileDownloader", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -105,7 +105,7 @@ describe("LarkFileDownloader", () => {
         authorization: "Bearer tenant-token"
       },
       body: expect.any(FormData),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -128,7 +128,7 @@ describe("LarkFileDownloader", () => {
         authorization: "Bearer tenant-token"
       },
       body: expect.any(FormData),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
