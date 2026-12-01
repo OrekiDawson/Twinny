@@ -22,6 +22,7 @@ describe("TenantAccessTokenManager", () => {
       headers: {
         "content-type": "application/json"
       },
+      signal: expect.any(AbortSignal),
       body: JSON.stringify({
         app_id: "cli_1234567890abcdef",
         app_secret: "secret"
@@ -53,6 +54,31 @@ describe("TenantAccessTokenManager", () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual(["token-1", "token-1"]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares concurrent forced refreshes", async () => {
+    let release!: (value: ReturnType<typeof jsonResponse>) => void;
+    const fetch = vi.fn(() => new Promise<ReturnType<typeof jsonResponse>>((resolve) => { release = resolve; })) satisfies FetchLike;
+    const manager = new TenantAccessTokenManager({ appId: "app", appSecret: "secret", fetch });
+    const first = manager.getTenantAccessToken({ forceRefresh: true });
+    const second = manager.getTenantAccessToken({ forceRefresh: true });
+    release(jsonResponse({ code: 0, tenant_access_token: "new", expire: 7200 }));
+    await expect(Promise.all([first, second])).resolves.toEqual(["new", "new"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache an old response after the token was cleared", async () => {
+    const releases: Array<(value: ReturnType<typeof jsonResponse>) => void> = [];
+    const fetch = vi.fn(() => new Promise<ReturnType<typeof jsonResponse>>((resolve) => { releases.push(resolve); })) satisfies FetchLike;
+    const manager = new TenantAccessTokenManager({ appId: "app", appSecret: "secret", fetch });
+    const old = manager.getTenantAccessToken();
+    manager.clear();
+    const current = manager.getTenantAccessToken();
+    releases[1]!(jsonResponse({ code: 0, tenant_access_token: "new", expire: 7200 }));
+    await expect(current).resolves.toBe("new");
+    releases[0]!(jsonResponse({ code: 0, tenant_access_token: "old", expire: 7200 }));
+    await expect(old).resolves.toBe("old");
+    expect(manager.snapshot?.token).toBe("new");
   });
 });
 

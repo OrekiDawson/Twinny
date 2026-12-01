@@ -8,6 +8,7 @@ export interface LarkOpenApiClientOptions {
   fetch?: FetchLike;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  requestTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -49,6 +50,7 @@ export class LarkOpenApiClient {
   private readonly fetch: FetchLike;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
+  private readonly requestTimeoutMs: number;
 
   constructor(options: LarkOpenApiClientOptions) {
     this.tokenManager = options.tokenManager;
@@ -56,22 +58,23 @@ export class LarkOpenApiClient {
     this.fetch = options.fetch ?? globalFetch;
     this.maxRetries = options.maxRetries ?? 2;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 100;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 20_000;
   }
 
   async request(pathname: string, options: LarkOpenApiRequestOptions = {}): Promise<unknown> {
-    const retry = options.retry ?? true;
+    const retry = options.retry ?? (options.method === undefined || options.method === "GET");
     const attempts = retry ? this.maxRetries + 1 : 1;
     let lastError: unknown;
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
-        return await this.requestOnce(pathname, options);
+        return await this.withTimeout(options.signal, (signal) => this.requestOnce(pathname, { ...options, signal }));
       } catch (error) {
         lastError = error;
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
           break;
         }
-        await sleep(this.retryBaseDelayMs * 2 ** attempt);
+        await sleep(this.retryBaseDelayMs * 2 ** attempt, options.signal);
       }
     }
 
@@ -85,13 +88,13 @@ export class LarkOpenApiClient {
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
-        return await this.downloadOnce(pathname, options);
+        return await this.withTimeout(options.signal, (signal) => this.downloadOnce(pathname, { ...options, signal }));
       } catch (error) {
         lastError = error;
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
           break;
         }
-        await sleep(this.retryBaseDelayMs * 2 ** attempt);
+        await sleep(this.retryBaseDelayMs * 2 ** attempt, options.signal);
       }
     }
 
@@ -104,27 +107,45 @@ export class LarkOpenApiClient {
     files: LarkOpenApiMultipartFile[],
     options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry"> = {}
   ): Promise<unknown> {
-    const retry = options.retry ?? true;
+    const retry = options.retry ?? false;
     const attempts = retry ? this.maxRetries + 1 : 1;
     let lastError: unknown;
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
-        return await this.uploadMultipartOnce(pathname, fields, files, options);
+        return await this.withTimeout(options.signal, (signal) => this.uploadMultipartOnce(pathname, fields, files, { ...options, signal }));
       } catch (error) {
         lastError = error;
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
           break;
         }
-        await sleep(this.retryBaseDelayMs * 2 ** attempt);
+        await sleep(this.retryBaseDelayMs * 2 ** attempt, options.signal);
       }
     }
 
     throw lastError;
   }
 
+  private async withTimeout<T>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      return await abortable(operation(combined), combined);
+    } catch (error) {
+      if (signal?.aborted) {
+        throw new LarkOpenApiError("Lark OpenAPI request aborted", { retryable: false }, error);
+      }
+      if (timeout.aborted) {
+        throw new LarkOpenApiError("Lark OpenAPI request timed out", { retryable: true }, error);
+      }
+      throw error;
+    }
+  }
+
   private async requestOnce(pathname: string, options: LarkOpenApiRequestOptions): Promise<unknown> {
+    options.signal?.throwIfAborted();
     const token = await this.tokenManager.getTenantAccessToken();
+    options.signal?.throwIfAborted();
     const response = await this.fetch(this.buildUrl(pathname, options.query), {
       method: options.method ?? "GET",
       headers: {
@@ -151,7 +172,9 @@ export class LarkOpenApiClient {
   }
 
   private async downloadOnce(pathname: string, options: LarkOpenApiRequestOptions): Promise<LarkOpenApiBinaryResponse> {
+    options.signal?.throwIfAborted();
     const token = await this.tokenManager.getTenantAccessToken();
+    options.signal?.throwIfAborted();
     const response = await this.fetch(this.buildUrl(pathname, options.query), {
       method: options.method ?? "GET",
       headers: {
@@ -193,7 +216,9 @@ export class LarkOpenApiClient {
     files: LarkOpenApiMultipartFile[],
     options: Pick<LarkOpenApiRequestOptions, "query" | "signal">
   ): Promise<unknown> {
+    options.signal?.throwIfAborted();
     const token = await this.tokenManager.getTenantAccessToken();
+    options.signal?.throwIfAborted();
     const form = new FormData();
     for (const [key, value] of Object.entries(fields)) {
       if (value !== undefined) {
@@ -244,7 +269,23 @@ function isRetryableError(error: unknown): boolean {
   if (error instanceof LarkOpenApiError) {
     return error.detail.retryable === true;
   }
-  return true;
+  return error instanceof TypeError && error.message === "fetch failed";
+}
+
+function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      void operation.catch(() => undefined);
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 function formatOpenApiFailure(response: { status: number; statusText: string }, body: Record<string, unknown>): string {
@@ -296,9 +337,21 @@ function toRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new LarkOpenApiError("Lark OpenAPI request aborted", { retryable: false }, signal.reason));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new LarkOpenApiError("Lark OpenAPI request aborted", { retryable: false }, signal?.reason));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 

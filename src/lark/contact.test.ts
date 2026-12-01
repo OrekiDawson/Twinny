@@ -21,7 +21,7 @@ describe("LarkUserDirectory", () => {
         "content-type": "application/json"
       },
       body: undefined,
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 });
@@ -43,7 +43,7 @@ describe("LarkChatDirectory", () => {
         "content-type": "application/json"
       },
       body: undefined,
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -73,7 +73,7 @@ describe("LarkChatDirectory", () => {
         "content-type": "application/json"
       },
       body: undefined,
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -108,7 +108,7 @@ describe("LarkChatDirectory", () => {
           owner_id: "ou_owner",
           user_id_list: ["ou_owner"]
         }),
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -131,7 +131,7 @@ describe("LarkChatDirectory", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -154,7 +154,7 @@ describe("LarkBotDirectory", () => {
         "content-type": "application/json"
       },
       body: undefined,
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 });

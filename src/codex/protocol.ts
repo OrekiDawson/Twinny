@@ -113,6 +113,8 @@ export class CodexProtocolClient extends EventEmitter {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
     this.requestIdPrefix = options.requestIdPrefix ?? "twinny";
     this.log = options.logger ?? defaultLogger;
+    this.writable.on("error", (error: Error) => this.failWritable(error));
+    this.writable.on("close", () => this.failWritable(new Error("Codex stdin closed")));
   }
 
   start(): void {
@@ -165,12 +167,7 @@ export class CodexProtocolClient extends EventEmitter {
     try {
       this.writeJson(message);
     } catch (error) {
-      const pending = this.pending.get(id);
-      if (pending?.timeout) {
-        clearTimeout(pending.timeout);
-      }
-      this.pending.delete(id);
-      throw error;
+      this.failWritable(error);
     }
 
     return promise as Promise<TResult>;
@@ -219,9 +216,11 @@ export class CodexProtocolClient extends EventEmitter {
     if (buffer.trim().length > 0) {
       this.handleLine(buffer);
     }
-    this.closed = true;
-    this.failAllPending(new TwinnyError("Codex protocol stream ended", "CODEX_PROTOCOL_CLOSED"));
-    this.emit("close");
+    if (!this.closed) {
+      this.closed = true;
+      this.failAllPending(new TwinnyError("Codex protocol stream ended", "CODEX_PROTOCOL_CLOSED"));
+      this.emit("close");
+    }
   }
 
   private handleLine(line: string): void {
@@ -322,9 +321,18 @@ export class CodexProtocolClient extends EventEmitter {
       throw new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED");
     }
     const line = `${JSON.stringify(message)}\n`;
-    if (!this.writable.write(line, "utf8")) {
-      this.writable.once("drain", () => undefined);
-    }
+    this.writable.write(line, "utf8", (error) => {
+      if (error) this.failWritable(error);
+    });
+  }
+
+  private failWritable(cause: unknown): void {
+    if (this.closed) return;
+    this.closed = true;
+    const error = new TwinnyError("Codex app-server stdin write failed", "CODEX_PIPE_WRITE_ERROR", cause);
+    this.failAllPending(error);
+    if (this.listenerCount("error") > 0) this.emit("error", error);
+    this.emit("close");
   }
 
   private failAllPending(error: Error): void {

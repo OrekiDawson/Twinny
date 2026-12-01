@@ -12535,10 +12535,7 @@ export class ConversationManager {
         await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
       }
     } catch (error) {
-      this.log.warn({ error, messageId: active.replyMessageId }, "failed to send or update agent card; falling back to plain");
-      card.fallbackPlain = true;
-      this.stopAgentCardTimer(active);
-      await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
+      this.log.warn({ error, messageId: active.replyMessageId }, "failed to update agent card; will retry on the next update");
     }
   }
 
@@ -12677,10 +12674,8 @@ export class ConversationManager {
     }
     this.log.warn(
       { error, messageId, status, consecutiveRateLimitedPatches, threshold: NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD },
-      "Lark repeatedly rate limited non-terminal agent card update; falling back to plain"
+      "Lark repeatedly rate limited non-terminal agent card update; retaining the card for a later update"
     );
-    card.fallbackPlain = true;
-    this.stopAgentCardTimer(active);
   }
 
   private async notifyAgentCardBestEffort(
@@ -12848,10 +12843,10 @@ export class ConversationManager {
       active.lastAgentReplyMessageId = messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
     } catch (error) {
-      if (!isLarkSingleMessageUpdateFrequencyLimit(error)) {
+      if (!isRetryableAgentCardPatch(error)) {
         throw error;
       }
-      this.log.warn({ error, messageId }, "Lark rate limited completed agent card update; retrying");
+      this.log.warn({ error, messageId }, "transient completed agent card update failure; retrying");
       this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, 0);
     }
   }
@@ -12869,7 +12864,7 @@ export class ConversationManager {
     }
     const delayMs = COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS[attempt];
     if (delayMs === undefined) {
-      this.log.warn({ messageId }, "exhausted completed agent card update retries after Lark rate limits");
+      this.log.warn({ messageId }, "exhausted completed agent card update retries");
       return;
     }
     if (card.completedPatchRetryTimer) {
@@ -12905,8 +12900,8 @@ export class ConversationManager {
       active.lastAgentReplyMessageId = messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
     } catch (error) {
-      if (isLarkSingleMessageUpdateFrequencyLimit(error)) {
-        this.log.warn({ error, messageId, attempt: attempt + 1 }, "Lark still rate limited completed agent card update");
+      if (isRetryableAgentCardPatch(error)) {
+        this.log.warn({ error, messageId, attempt: attempt + 1 }, "completed agent card update retry failed transiently");
         this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt + 1);
         return;
       }
@@ -13130,7 +13125,12 @@ export class ConversationManager {
       card.timer = undefined;
     }
     const ownerRunId = active.runId;
+    let updatePending = false;
     const handle = setInterval(() => {
+      if (updatePending) {
+        return;
+      }
+      updatePending = true;
       void state.controlQueue
         .enqueue(async () => {
           if (
@@ -13146,6 +13146,9 @@ export class ConversationManager {
         })
         .catch((error) => {
           this.log.warn({ error, messageId: card.messageId }, "failed to update agent card elapsed time");
+        })
+        .finally(() => {
+          updatePending = false;
         });
     }, AGENT_CARD_TIMER_INTERVAL_MS);
     card.timer = { ownerRunId, handle };
@@ -14831,6 +14834,13 @@ function isLarkSingleMessageUpdateFrequencyLimit(error: unknown): boolean {
     ? (error as { detail?: { code?: unknown } }).detail
     : undefined;
   return detail?.code === LARK_SINGLE_MESSAGE_UPDATE_FREQUENCY_LIMIT_CODE;
+}
+
+function isRetryableAgentCardPatch(error: unknown): boolean {
+  if (isLarkSingleMessageUpdateFrequencyLimit(error)) return true;
+  if (error instanceof TypeError && error.message === "fetch failed") return true;
+  return !!error && typeof error === "object" &&
+    (error as { detail?: { retryable?: unknown } }).detail?.retryable === true;
 }
 
 function isNonTerminalAgentCardStatus(status: AgentCardPatchStatus): status is NonTerminalAgentCardStatus {

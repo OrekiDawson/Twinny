@@ -4,6 +4,29 @@ import { TWINNY_VERSION } from "../version.js";
 import { CodexProtocolClient, createInitializeParams } from "./protocol.js";
 
 describe("CodexProtocolClient", () => {
+  it("rejects every pending request when stdin fails", async () => {
+    const readable = new PassThrough();
+    const writable = new PassThrough();
+    const protocol = new CodexProtocolClient(readable, writable, { requestTimeoutMs: 0 });
+    const errors = vi.fn();
+    const closed = vi.fn();
+    protocol.on("error", errors);
+    protocol.on("close", closed);
+    protocol.start();
+    const first = protocol.request("one");
+    const second = protocol.request("two");
+    const firstResult = expect(first).rejects.toMatchObject({ code: "CODEX_PIPE_WRITE_ERROR" });
+    const secondResult = expect(second).rejects.toMatchObject({ code: "CODEX_PIPE_WRITE_ERROR" });
+    writable.destroy(Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+    await Promise.all([firstResult, secondResult]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+    await expect(protocol.request("three")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+    readable.end();
+    await protocol.waitForClose();
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
   it("emits an error for unknown responses while open", async () => {
     const readable = new PassThrough();
     const writable = new PassThrough();

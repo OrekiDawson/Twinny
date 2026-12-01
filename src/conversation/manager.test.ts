@@ -11787,7 +11787,10 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
   });
 
-  it("retries a rate-limited completed card update while starting the queued batch", async () => {
+  it.each([
+    ["rate limit", larkSingleMessageUpdateRateLimitError()],
+    ["network failure", new TypeError("fetch failed")]
+  ])("retries a completed card update after %s while starting the queued batch", async (_kind, failure) => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     const manager = createManager({ codex, lark, config: cardModeConfig() });
@@ -11803,7 +11806,7 @@ describe("ConversationManager", () => {
     vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
       if (messageId === "card_m1_1" && rateLimitFirstCompletionPatch) {
         rateLimitFirstCompletionPatch = false;
-        throw larkSingleMessageUpdateRateLimitError();
+        throw failure;
       }
       return { messageId };
     });
@@ -11840,7 +11843,38 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("falls back to plain after three consecutive rate-limited non-terminal card updates", async () => {
+  it("coalesces timer updates while a card patch is blocked", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      await blocked;
+      return { messageId };
+    });
+    vi.useFakeTimers();
+    try {
+      manager.submitIncoming(message("m1", "first"));
+      for (let index = 0; index < 30 && vi.mocked(codex.startTurn).mock.calls.length < 1; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(codex.startTurn).toHaveBeenCalledTimes(1);
+      expect(lark.replyCard).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      turns[0]!.resolve(completed("thread_1", "turn_1"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains the card after consecutive rate limits and recovers on the next update", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     const manager = createManager({ codex, lark, config: cardModeConfig() });
@@ -11873,11 +11907,28 @@ describe("ConversationManager", () => {
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
 
     await turns[0]!.params.onAgentMessage?.({ id: "agent_5", text: "second streak three", phase: "commentary" });
-    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "second streak three");
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
 
     await turns[0]!.params.onAgentMessage?.({ id: "agent_6", text: "plain after fallback", phase: "commentary" });
-    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "plain after fallback");
-    expect(lark.patchCard).toHaveBeenCalledTimes(5);
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(lark.patchCard).toHaveBeenCalledTimes(6);
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("plain after fallback");
+  });
+
+  it("retains and updates a card after a transient patch failure", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new Error("network failed"));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("first progress");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("second progress");
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
   it("updates the completed card in place when all turn senders have not read the working card", async () => {

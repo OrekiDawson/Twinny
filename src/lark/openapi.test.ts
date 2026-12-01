@@ -21,6 +21,56 @@ describe("LarkOpenApiClient", () => {
       }
     } satisfies Partial<LarkOpenApiError>);
   });
+
+  it("does not repeat a POST when its response is lost", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => ({ code: 0, tenant_access_token: "token", expire: 7200 }) })
+      .mockRejectedValue(new TypeError("fetch failed"));
+    const client = createOpenApiClient(fetch);
+    await expect(client.request("/im/v1/messages/om_1/reply", { method: "POST", body: { content: "hello" } })).rejects.toThrow("fetch failed");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry an aborted request", async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => ({ code: 0, tenant_access_token: "token", expire: 7200 }) })
+      .mockImplementationOnce(async () => { controller.abort(); throw new DOMException("aborted", "AbortError"); });
+    const client = createOpenApiClient(fetch);
+    await expect(client.request("/im/v1/messages", { signal: controller.signal })).rejects.toMatchObject({
+      message: "Lark OpenAPI request aborted", detail: { retryable: false }
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries rate-limited and server-error reads", async () => {
+    const fetch = sequenceFetch([
+      { code: 0, tenant_access_token: "token", expire: 7200 },
+      textResponse(429, "Too Many Requests", ""),
+      textResponse(503, "Unavailable", ""),
+      { code: 0, data: { ok: true } }
+    ]);
+    await expect(createOpenApiClient(fetch).request("/im/v1/messages")).resolves.toEqual({ code: 0, data: { ok: true } });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("times out while waiting for a token and does not send later", async () => {
+    let release!: (value: unknown) => void;
+    const fetch = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const tokenManager = new TenantAccessTokenManager({ appId: "app", appSecret: "secret", fetch });
+    const client = new LarkOpenApiClient({ tokenManager, fetch, requestTimeoutMs: 20, maxRetries: 0 });
+    const keepAlive = setTimeout(() => undefined, 500);
+    try {
+      await expect(client.request("/im/v1/messages", { method: "POST" })).rejects.toMatchObject({
+        message: "Lark OpenAPI request timed out"
+      });
+      release({ ok: true, status: 200, statusText: "OK", json: async () => ({ code: 0, tenant_access_token: "token", expire: 7200 }) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      clearTimeout(keepAlive);
+    }
+  });
 });
 
 function createOpenApiClient(fetch: FetchLike) {
