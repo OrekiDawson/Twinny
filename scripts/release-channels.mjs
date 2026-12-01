@@ -46,7 +46,11 @@ export function compareVersions(a, b) {
 
 export async function publishTag(version, tag, base = registry, fetchImpl = fetch) {
   const response = await request(`${base}/-/package/${packageName}/dist-tags`, {}, fetchImpl);
-  if (!response) throw new Error("npm dist-tags unavailable");
+  if (!response) {
+    const packageResponse = await request(`${base}/${packageName}`, {}, fetchImpl);
+    if (packageResponse) throw new Error("npm dist-tags unavailable for existing package");
+    return tag;
+  }
   const tags = await response.json();
   if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new Error("Invalid npm dist-tags");
   const current = tags[tag];

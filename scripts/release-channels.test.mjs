@@ -44,6 +44,16 @@ test("older recovery does not move next or latest backwards", async () => {
   await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
 });
 
+test("first publication requires both tag and package metadata to be absent", async () => {
+  const missing = async () => new Response(null, { status: 404 });
+  assert.equal(await checkNpm(version, bytes, "https://registry.example", missing), false);
+  assert.equal(await publishTag(version, "next", "https://registry.example", missing), "next");
+  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
+    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response("{}")), /existing package/);
+  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
+    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response(null, { status: 503 })), /503/);
+});
+
 test("local artifact verification rejects tampering and invalid versions", () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "twinny-release-test-"));
   try {
