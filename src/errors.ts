@@ -29,13 +29,17 @@ function findStorageError(error: unknown): "EDQUOT" | "ENOSPC" | undefined {
   const seen = new Set<object>();
   while (error && typeof error === "object" && !seen.has(error)) {
     seen.add(error);
-    const candidate = error as { code?: unknown; errno?: unknown; cause?: unknown };
-    if (candidate.code === "EDQUOT" || candidate.code === "ENOSPC") return candidate.code;
-    if (process.platform === "linux" && typeof candidate.errno === "number") {
-      if (candidate.errno === -osConstants.errno.EDQUOT) return "EDQUOT";
-      if (candidate.errno === -osConstants.errno.ENOSPC) return "ENOSPC";
+    try {
+      const candidate = error as { code?: unknown; errno?: unknown; cause?: unknown };
+      if (candidate.code === "EDQUOT" || candidate.code === "ENOSPC") return candidate.code;
+      if (process.platform === "linux" && typeof candidate.errno === "number") {
+        if (candidate.errno === -osConstants.errno.EDQUOT) return "EDQUOT";
+        if (candidate.errno === -osConstants.errno.ENOSPC) return "ENOSPC";
+      }
+      error = candidate.cause;
+    } catch {
+      return undefined;
     }
-    error = candidate.cause;
   }
   return undefined;
 }

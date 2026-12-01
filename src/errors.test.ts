@@ -25,4 +25,10 @@ describe("storage error diagnostics", () => {
     const error = Object.assign(new Error("unknown error"), { code: "UNKNOWN", errno: -1 });
     expect(toErrorMessage(error)).toBe("unknown error");
   });
+
+  it.each(["code", "errno", "cause"])("retains the original message when %s access fails", (property) => {
+    const error = new Error("diagnostic failed");
+    Object.defineProperty(error, property, { get() { throw new Error("unavailable"); } });
+    expect(toErrorMessage(error)).toBe("diagnostic failed");
+  });
 });
