@@ -159,7 +159,13 @@ export class LarkOpenApiClient {
 
   private async requestOnce(pathname: string, options: LarkOpenApiRequestOptions, markDispatched: () => void): Promise<unknown> {
     options.signal?.throwIfAborted();
-    const token = await this.tokenManager.getTenantAccessToken();
+    let token: string;
+    try {
+      token = await this.tokenManager.getTenantAccessToken();
+    } catch (error) {
+      const detail = error instanceof LarkOpenApiError ? error.detail : { retryable: isRetryableError(error) };
+      throw new LarkOpenApiError("Lark OpenAPI token acquisition failed", { ...detail, dispatched: false }, error);
+    }
     options.signal?.throwIfAborted();
     markDispatched();
     const response = await this.fetch(this.buildUrl(pathname, options.query), {

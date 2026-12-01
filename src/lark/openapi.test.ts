@@ -100,6 +100,16 @@ describe("LarkOpenApiClient", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it("marks a failed token request as not dispatched", async () => {
+    const fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    const client = createOpenApiClient(fetch);
+    await expect(client.request("/im/v1/messages", { method: "POST" })).rejects.toMatchObject({
+      message: "Lark OpenAPI token acquisition failed",
+      detail: { dispatched: false }
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("times out while waiting for a token and does not send later", async () => {
     let release!: (value: unknown) => void;
     const fetch = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
