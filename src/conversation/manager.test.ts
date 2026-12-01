@@ -13285,14 +13285,18 @@ describe("ConversationManager", () => {
     await manager.shutdown();
   });
 
-  it("recovers archives and files even when the fallback reply permanently failed", async () => {
+  it.each(["permanent", "unknown", "backoff"] as const)("recovers archives and files while fallback delivery is %s", async (outcome) => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);
     db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
     const storage = new SqliteConversationRepository(db);
     const rendered = { elements: [] };
     storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
-      anchorMessageId: "m1", messages: [], fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true,
+      anchorMessageId: "m1", messages: [], fallbackFinalOutcome: outcome === "unknown" ? "unknown" : "failed",
+      fallbackFinalPermanentFailure: outcome === "permanent",
+      fallbackFinalRetryAfterAt: outcome === "backoff" ? Date.now() + 60_000 : undefined,
+      fallbackFinalDelivery: { uuid: "final-uuid", outcomeUnknown: outcome === "unknown", firstAttemptAt: Date.now() - 60 * 60_000 },
+      terminalResult: { status: "finished", text: "final" },
       pendingArchives: [{ messageId: "archive1", rendered }],
       pendingFiles: [{ fileKey: "file1", fileName: "a.txt", anchorMessageId: "m1", uuid: "file-uuid", outcomeUnknown: false }]
     } }));
@@ -13310,7 +13314,7 @@ describe("ConversationManager", () => {
       const result = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
       expect(result.card.pendingArchives).toEqual([]);
       expect(result.card.pendingFiles).toEqual([]);
-      expect(result.card.fallbackFinalPermanentFailure).toBe(true);
+      expect(result.card.fallbackFinalPermanentFailure).toBe(outcome === "permanent");
     } finally { await manager.shutdown(); db.close(); }
   });
 
