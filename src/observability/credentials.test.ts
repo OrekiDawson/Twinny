@@ -43,6 +43,14 @@ describe("credential redaction", () => {
     }
   });
 
+  it("masks unquoted bearer and basic credentials in sensitive assignments", () => {
+    for (const scheme of ["Bearer", "Basic"]) {
+      for (const key of ["api_key", "token", "authorization"]) {
+        expect(redactCredentialText(`${key}=${scheme} fake-unquoted-secret`)).not.toContain("fake-unquoted-secret");
+      }
+    }
+  });
+
   it("omits serialized sensitive values containing literal line breaks", () => {
     for (const text of ['api_key=\\"first-secret\nsecond-secret\\"', '{\\"api_key\\":\\"first-secret\nsecond-secret\\"}']) {
       const result = redactCredentialText(text);

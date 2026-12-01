@@ -1,5 +1,5 @@
 const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|(?:.*[_.-])?pin|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|id[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
-const ASSIGNMENT = /((?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
+const ASSIGNMENT = /((?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Bearer|Basic)\s+[^\s,;}"']+|[^\s,;}]+)/gi;
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
 const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)(?:\\+["']\s*[:=]|["']?\s*[:=]\s*\\+["'])/i;
 
