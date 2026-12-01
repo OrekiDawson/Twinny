@@ -11930,7 +11930,12 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
     manager.submitIncoming(message("m2", "/queue queued"));
     await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
-    vi.mocked(lark.patchCard).mockRejectedValue(new TypeError("fetch failed"));
+    let attempts = 0;
+    vi.mocked(lark.patchCard).mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("fetch failed");
+      throw new LarkOpenApiError("limited", { status: 429, retryable: true });
+    });
     vi.useFakeTimers();
     try {
       turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
