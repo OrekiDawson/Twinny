@@ -8,7 +8,7 @@ export const platforms = ["ubuntu-latest", "macos-latest", "windows-latest"];
 
 export function expectedMetadata(env) {
   const { RELEASE_VERSION: version, ARCHIVE_SHA256: archiveSha256, ARTIFACT_ID: artifactId,
-    ARTIFACT_DIGEST: artifactDigest, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt,
+    ARTIFACT_DIGEST: artifactDigest, GITHUB_RUN_ID: runId, SOURCE_ATTEMPT: attempt,
     GITHUB_SHA: sourceSha, GITHUB_REPOSITORY: repository } = env;
   releaseKind(version);
   if (!/^[a-f0-9]{64}$/.test(archiveSha256 ?? "")) throw new Error("Invalid archive digest");
@@ -61,12 +61,12 @@ function main() {
   if (mode === "package") return;
   if (mode === "record") {
     const record = acceptanceRecord(process.env);
-    writeFileSync(`acceptance-${record.platform}.json`, JSON.stringify(record));
+    writeFileSync(`发行验收记录-${record.platform}.json`, JSON.stringify(record));
     return;
   }
   if (mode === "verify") {
     const names = readdirSync("acceptance").sort();
-    const expectedNames = platforms.map(os => `acceptance-${os}.json`).sort();
+    const expectedNames = platforms.map(os => `发行验收记录-${os}.json`).sort();
     if (JSON.stringify(names) !== JSON.stringify(expectedNames)) throw new Error("Unexpected acceptance files");
     const records = names.map(name => JSON.parse(readFileSync(path.join("acceptance", name), "utf8")));
     writeFileSync("acceptance-predicate.json", JSON.stringify(verifyRecords(records, expectedMetadata(process.env))));

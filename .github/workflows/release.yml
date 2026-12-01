@@ -41,6 +41,7 @@ jobs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
       archive_sha256: ${{ steps.digest.outputs.sha256 }}
+      build_attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -158,11 +159,12 @@ jobs:
           ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
           ACCEPTANCE_OS: ${{ matrix.os }}
+          SOURCE_ATTEMPT: ${{ github.run_attempt }}
         run: node scripts/发行验收证明.mjs record
       - uses: actions/upload-artifact@v4
         with:
-          name: acceptance-${{ needs.build.outputs.version }}-${{ github.run_attempt }}-${{ matrix.os }}
-          path: acceptance-${{ matrix.os }}.json
+          name: 发行验收记录-${{ needs.build.outputs.version }}-${{ github.run_attempt }}-${{ matrix.os }}
+          path: 发行验收记录-${{ matrix.os }}.json
           if-no-files-found: error
           retention-days: 90
       - name: 稳定版完整启动和升级验收门禁
@@ -191,7 +193,7 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
-          pattern: acceptance-${{ needs.build.outputs.version }}-${{ github.run_attempt }}-*
+          pattern: 发行验收记录-${{ needs.build.outputs.version }}-${{ needs.build.outputs.build_attempt }}-*
           path: acceptance
           merge-multiple: true
       - name: 核验各平台记录与原包
@@ -200,6 +202,7 @@ jobs:
           ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
           ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          SOURCE_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
         run: node scripts/发行验收证明.mjs verify
       - name: 签发构建来源证明
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
@@ -218,6 +221,7 @@ jobs:
           ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
           ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          SOURCE_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
         run: |
           set -euo pipefail
           package="artifacts/codex-twinny-bridge-$RELEASE_VERSION.tgz"

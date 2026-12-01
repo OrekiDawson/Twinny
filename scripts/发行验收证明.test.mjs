@@ -10,7 +10,7 @@ import { acceptanceRecord, expectedMetadata, platforms, verifyAttestation, verif
 const bytes = Buffer.from("original package");
 const env = {
   RELEASE_VERSION: "0.1.3-alpha.123.1", ARCHIVE_SHA256: createHash("sha256").update(bytes).digest("hex"),
-  ARTIFACT_ID: "55", ARTIFACT_DIGEST: "b".repeat(64), GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1",
+  ARTIFACT_ID: "55", ARTIFACT_DIGEST: "b".repeat(64), GITHUB_RUN_ID: "123", SOURCE_ATTEMPT: "1",
   GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "OrekiDawson/codex-twinny-bridge"
 };
 
@@ -25,6 +25,7 @@ test("三个平台记录必须绑定同一运行、尝试、原始产物和包�
     assert.throws(() => verifyRecords(changed, expectedMetadata(env)), key);
   }
   assert.throws(() => acceptanceRecord({ ...env, ACCEPTANCE_OS: "other" }));
+  assert.equal(expectedMetadata({ ...env, GITHUB_RUN_ATTEMPT: "2" }).attempt, "1");
 });
 
 test("包内容与构建摘要不一致时失败", () => {
@@ -66,6 +67,11 @@ test("验收及证明均为发布前置条件且使用固定产物", () => {
   }
   const steps = jobs.acceptance.steps;
   assert.ok(steps.findIndex(step => step.name === "记录本平台验收") > steps.findIndex(step => step.name === "校验并离线安装、重复安装和卸载"));
+  assert.equal(jobs.build.outputs.build_attempt, "${{ github.run_attempt }}");
+  assert.match(jobs.provenance.steps.find(step => step.with?.pattern).with.pattern, /needs\.build\.outputs\.build_attempt/);
+  for (const name of ["核验各平台记录与原包", "验证来源和验收签名"]) {
+    assert.equal(jobs.provenance.steps.find(step => step.name === name).env.SOURCE_ATTEMPT, "${{ needs.build.outputs.build_attempt }}");
+  }
   const attestations = jobs.provenance.steps.filter(step => step.uses?.startsWith("actions/attest@"));
   assert.equal(attestations.length, 2);
   assert.ok(attestations.some(step => step.with["predicate-path"] === "acceptance-predicate.json"));
