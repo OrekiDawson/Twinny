@@ -45,6 +45,8 @@ Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agen
 
 Install from npm, then run the interactive installer:
 
+The stable channel is npm `latest`. The next target is `1.0.0`, pending full acceptance. `1.0.0-alpha.N` and `1.0.0-rc.N` are prereleases on npm `next` and do not automatically replace the stable release.
+
 ```sh
 npm install -g codex-twinny-bridge
 codex-twinny-bridge install

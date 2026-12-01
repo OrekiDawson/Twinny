@@ -28,9 +28,11 @@ test("npm publish receives a filesystem path for a relative artifact directory",
   assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
 });
 
-test("stable and alpha releases use distinct channels", () => {
+test("stable, alpha and RC releases use distinct channels", () => {
   assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", npmTag: "latest", prerelease: false });
   assert.deepEqual(releasePolicy(version), { kind: "alpha", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", npmTag: "next", prerelease: true });
   for (const invalid of ["1.2.3-beta.1", "01.2.3", "1.2.3+test", "1.2.3-alpha.1.0"]) {
     assert.throws(() => releasePolicy(invalid), /Invalid/);
   }
@@ -134,6 +136,20 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
   assert.equal(state.draft, true);
   assert.deepEqual(commands, []);
+});
+
+test("RC creates a GitHub prerelease with an RC title", async () => {
+  const rc = "1.0.0-rc.1230001";
+  let state = null;
+  const command = (_cmd, args) => {
+    if (args[1] === "create") {
+      assert.ok(args.includes("--prerelease"));
+      assert.ok(args.includes(`RC ${rc}`));
+      state = { id: 42, tag_name: `v${rc}`, prerelease: true, draft: true, assets: [] };
+    } else if (args.includes("PATCH")) state.draft = false;
+  };
+  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, command, upload: async () => {} });
+  assert.equal(state.draft, false);
 });
 
 test("failed upload requires manual inspection of starter assets before retry", async () => {

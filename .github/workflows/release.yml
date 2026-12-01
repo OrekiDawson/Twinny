@@ -2,6 +2,13 @@ name: 发行
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 选择候选发行或稳定版发行
+        type: choice
+        options: [rc, stable]
+        default: rc
+        required: true
   push:
     branches:
       - main
@@ -45,15 +52,23 @@ jobs:
       - name: 确定发行版本
         id: version
         shell: bash
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "stable" ]]; then
             version="$(node -p "require('./package.json').version")"
             VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/发行渠道.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
             echo "kind=stable" >> "$GITHUB_OUTPUT"
-          else
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "rc" ]]; then
+            version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" rc)"
+            echo "kind=rc" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
             echo "kind=alpha" >> "$GITHUB_OUTPUT"
+          else
+            echo '::error::无效的发行渠道。'
+            exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
