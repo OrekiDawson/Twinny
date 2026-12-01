@@ -58,6 +58,13 @@ describe("storage error diagnostics", () => {
     expect(message).not.toContain("secret-path");
   });
 
+  it("preserves quota guidance when errno is a Symbol", () => {
+    const error = Object.assign(new Error("/private/secret"), { code: "EDQUOT", errno: Symbol("private") });
+    const message = toErrorMessage(error);
+    expect(message).toContain("磁盘配额已用尽 (EDQUOT)");
+    expect(message).not.toContain("/private/secret");
+  });
+
   it.each(["errno", "syscall", "path"])("keeps the storage diagnosis when %s access fails", (property) => {
     const error = Object.assign(new Error("secret-path"), { code: "ENOSPC" });
     Object.defineProperty(error, property, { get() { throw new Error("unavailable"); } });
