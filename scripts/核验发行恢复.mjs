@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { alphaVersion } from "./生成Alpha版本.mjs";
+import { jobsForAttempt } from "./选择发行验收记录.mjs";
 
 const repo = "OrekiDawson/codex-twinny-bridge";
 const requiredJobs = ["构建并验收发行包", ...["ubuntu-latest", "macos-latest", "windows-latest"].map(os => `跨平台验收发行包 (${os})`), "创建发行标签"];
@@ -10,8 +11,9 @@ export function validateRecovery({ run, jobs, artifacts, tag, version, runId, at
   if (!/^[1-9]\d*$/.test(runId) || !/^[1-9]\d*$/.test(attempt)) throw new Error("Invalid run ID or attempt");
   if (version !== alphaVersion(baseVersion, runId, attempt)) throw new Error("Version does not match original run and attempt");
   if (String(run.id) !== runId || run.event !== "push" || run.head_branch !== "main" || run.path !== ".github/workflows/release.yml" || run.status !== "completed" || run.repository?.id !== repositoryId || run.head_repository?.id !== repositoryId || !/^[a-f0-9]{40}$/.test(run.head_sha)) throw new Error("Untrusted source run");
+  const queriedJobs = jobsForAttempt(jobs, Number(attempt));
   for (const name of requiredJobs) {
-    const matches = jobs.filter(job => job.name === name);
+    const matches = queriedJobs.filter(job => job.name === name);
     if (matches.length !== 1 || matches[0].status !== "completed" || matches[0].conclusion !== "success" || String(matches[0].run_attempt) !== attempt) throw new Error(`Required job did not succeed: ${name}`);
   }
   if (tag?.object?.type !== "commit" || tag.object.sha !== run.head_sha) throw new Error("Release tag does not point directly to source commit");

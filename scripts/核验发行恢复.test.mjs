@@ -24,6 +24,17 @@ test("接受可信运行的原始 Alpha 产物", () => {
   assert.deepEqual(validateRecovery(fixture()), { artifactId: 55, digest: "b".repeat(64), sha: "a".repeat(40), version: "0.1.3-alpha.123.1" });
 });
 
+test("使用查询的尝试号处理未返回 run_attempt 的历史任务", () => {
+  const input = fixture();
+  input.attempt = "2";
+  input.version = "0.1.3-alpha.123.2";
+  input.artifacts[0].name = `release-${input.version}`;
+  input.jobs = input.jobs.map(({ run_attempt, ...job }) => job);
+  assert.equal(validateRecovery(input).artifactId, 55);
+  input.jobs[0].conclusion = "failure";
+  assert.throws(() => validateRecovery(input), /Required job did not succeed/);
+});
+
 test("拒绝不可信来源、版本和标签", () => {
   for (const mutate of [
     x => { x.run.event = "pull_request"; }, x => { x.run.head_branch = "other"; },
