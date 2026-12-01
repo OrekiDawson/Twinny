@@ -11353,6 +11353,31 @@ describe("ConversationManager", () => {
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
+  it("redacts credentials from Codex error details rendered in a card", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+
+    await turns[0]!.params.onCodexError?.({
+      threadId: "thread_1",
+      turnId: "turn_1",
+      message: "Authorization: Basic fake-basic",
+      willRetry: true,
+      codexErrorInfo: null,
+      additionalDetails: 'api_key="fake-key"',
+      raw: {}
+    });
+    await waitForExpect(() => {
+      const cards = JSON.stringify(vi.mocked(lark.patchCard).mock.calls);
+      expect(cards).toContain("[REDACTED]");
+      expect(cards).not.toContain("fake-basic");
+      expect(cards).not.toContain("fake-key");
+    });
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("renders compact cards with fixed progress and completion text", async () => {
     const { codex, compacts } = createDeferredCompactCodex();
     const lark = createLarkResponder();

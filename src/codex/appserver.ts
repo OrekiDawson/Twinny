@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as properLockfile from "proper-lockfile";
 import { execa } from "execa";
 import { TwinnyError } from "../errors.js";
+import { createSafeStderrLogger } from "../observability/credentials.js";
 import { ensureGuestWorkspaceTrust, ensureProjectTrust } from "../profiles/index.js";
 import { commandForPlatform } from "../platform/commands.js";
 import { GUEST_PROFILE_NAME, HOST_PROFILE_NAME, type CodexThreadNameUpdate, type ProfileName } from "../types.js";
@@ -205,7 +206,9 @@ export class CodexAppServer extends EventEmitter {
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => this.emit("stderr", chunk));
+    const stderr = createSafeStderrLogger((line) => this.emit("stderr", line));
+    child.stderr.on("data", (chunk: string) => stderr.write(chunk));
+    child.stderr.on("end", () => stderr.end());
 
     const protocol = new CodexProtocolClient(child.stdout, child.stdin, {
       requestTimeoutMs: this.options.requestTimeoutMs,
