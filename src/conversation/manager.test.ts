@@ -8143,7 +8143,7 @@ describe("ConversationManager", () => {
     expect(historyCard.header).toBeUndefined();
     const bodyElements = (historyCard.body as { elements: Array<Record<string, unknown>> }).elements;
     const historyPanel = bodyElements[0] as { header?: unknown; elements?: Array<{ content?: string }> };
-    const visibleHistory = bodyElements[1] as { content?: string };
+    const visibleHistory = bodyElements.slice(1) as Array<{ content?: string }>;
     expect(historyPanel).toMatchObject({
       tag: "collapsible_panel",
       header: {
@@ -8153,12 +8153,14 @@ describe("ConversationManager", () => {
         }
       }
     });
-    expect(historyPanel.elements?.[0]?.content).toContain("**Assistant:** history 6");
-    expect(historyPanel.elements?.[0]?.content).toContain("**User:** history 25");
-    expect(historyPanel.elements?.[0]?.content).not.toContain("history 5");
-    expect(visibleHistory.content).toContain("**Assistant:** history 26");
-    expect(visibleHistory.content).toContain("**User:** history 35");
-    expect(visibleHistory.content).not.toContain("history 25");
+    const earlierHistory = historyPanel.elements?.map((element) => element.content).join("\n");
+    const latestHistory = visibleHistory.map((element) => element.content).join("\n");
+    expect(earlierHistory).toContain("**Assistant:** history 6");
+    expect(earlierHistory).toContain("**User:** history 25");
+    expect(earlierHistory).not.toContain("history 5");
+    expect(latestHistory).toContain("**Assistant:** history 26");
+    expect(latestHistory).toContain("**User:** history 35");
+    expect(latestHistory).not.toContain("history 25");
     expect(JSON.stringify(historyCard)).not.toContain("**User: **");
     expect(repository.getCodexThreadById("thread_resume_fork")).toMatchObject({
       codexThreadId: "thread_resume_fork",
