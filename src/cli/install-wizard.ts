@@ -1093,8 +1093,8 @@ async function promptCodexInstallOptions(env: NodeJS.ProcessEnv): Promise<{ env:
   }));
   const codexHome = await cancelable(p.text({
     message: "Codex 凭据与会话目录（CODEX_HOME）",
-    placeholder: "~/.codex",
-    defaultValue: env.CODEX_HOME?.trim() || "~/.codex",
+    placeholder: "~/.codex-3rdparty",
+    defaultValue: env.CODEX_HOME?.trim() || "~/.codex-3rdparty",
     validate: (value) => value?.trim() ? undefined : "目录不能为空"
   }));
   const credentialMode = await cancelable(p.select<CodexCredentialMode>({
@@ -1315,7 +1315,7 @@ export function buildServiceEnvironmentForChoice(
 
 export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string {
   const configuredHome = env.CODEX_HOME?.trim();
-  return path.resolve(configuredHome ? expandHomePath(configuredHome, homeDir) : path.join(homeDir, ".codex"));
+  return path.resolve(configuredHome ? expandHomePath(configuredHome, homeDir) : path.join(homeDir, ".codex-3rdparty"));
 }
 
 export async function readCodexDefaults(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<CodexDefaults> {

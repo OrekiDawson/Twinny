@@ -33,7 +33,7 @@ import {
   type UpgradeChannel,
   type UpgradeConfig
 } from "../types.js";
-import { createRuntimePaths, expandHomePath, resolveTwinnyHome, type ResolveHomeOptions } from "./paths.js";
+import { createRuntimePaths, DEFAULT_CODEX_HOME, expandHomePath, resolveTwinnyHome, type ResolveHomeOptions } from "./paths.js";
 import { larkAppSecretAccountForHomeRandom } from "./secrets.js";
 
 export const DEFAULT_PROFILE_MODEL = "gpt-5.5";
@@ -170,6 +170,7 @@ type RawProfileConfig = z.infer<typeof rawProfileSchema>;
 
 export interface CreateTwinnyConfigInput {
   home: string;
+  env?: NodeJS.ProcessEnv;
   auth: TwinnyAuthFileInput;
   homeRandom: string;
   codex?: {
@@ -214,7 +215,7 @@ export type LoadConfigOptions = ResolveHomeOptions & {
 export function createTwinnyConfig(input: CreateTwinnyConfigInput): TwinnyConfig {
   const home = path.resolve(expandHomePath(input.home));
   const homeIdentity = createTwinnyHomeIdentity(input.homeRandom);
-  const profiles = resolveProfiles(input.profiles, home);
+  const profiles = resolveProfiles(input.profiles, home, input.env);
   const config: TwinnyConfig = {
     home,
     codex: {
@@ -308,7 +309,9 @@ export async function readConfigStatus(options: LoadConfigOptions = {}): Promise
     home,
     auth: auth ?? emptyAuthFile(),
     homeIdentity: homeIdentity ?? createTwinnyHomeIdentity("0".repeat(32)),
-    larkCliProfile
+    larkCliProfile,
+    env: options.env,
+    homeDir: options.homeDir
   });
   issues.push(...validateTwinnyConfig(config));
 
@@ -326,7 +329,9 @@ export function parseTwinnyConfig(rawToml: string, options: LoadConfigOptions = 
   return createRuntimeConfig(parseTwinnyConfigFile(rawToml, { ...options, home }), {
     home,
     auth: emptyAuthFile(),
-    homeIdentity: createTwinnyHomeIdentity("0".repeat(32))
+    homeIdentity: createTwinnyHomeIdentity("0".repeat(32)),
+    env: options.env,
+    homeDir: options.homeDir
   });
 }
 
@@ -488,9 +493,9 @@ function parseTwinnyConfigFile(rawToml: string, options: LoadConfigOptions): z.i
 
 function createRuntimeConfig(
   parsed: z.infer<typeof rawConfigSchema>,
-  runtime: { home: string; auth: TwinnyAuthFile; homeIdentity: TwinnyHomeIdentity; larkCliProfile?: LarkCliProfileConfig }
+  runtime: { home: string; auth: TwinnyAuthFile; homeIdentity: TwinnyHomeIdentity; larkCliProfile?: LarkCliProfileConfig; env?: NodeJS.ProcessEnv; homeDir?: string }
 ): TwinnyConfig {
-  const profiles = resolveProfiles(rawProfilesToCamel(parsed.profiles), runtime.home);
+  const profiles = resolveProfiles(rawProfilesToCamel(parsed.profiles), runtime.home, runtime.env, runtime.homeDir);
   const auth = normalizeAuthFile(runtime.auth);
   return {
     home: runtime.home,
@@ -572,11 +577,13 @@ function rawProfilesToCamel(
 
 function resolveProfiles(
   input: Record<ProfileName, Partial<ProfileConfig>> | undefined,
-  home: string
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir?: string
 ): Record<ProfileName, ProfileConfig> {
   const hostInput = input?.[HOST_PROFILE_NAME] ?? {};
   const host: ProfileConfig = {
-    codexHome: resolveConfigPath(hostInput.codexHome ?? "~/.codex", home),
+    codexHome: resolveConfigPath(hostInput.codexHome ?? (env.CODEX_HOME?.trim() || DEFAULT_CODEX_HOME), home, homeDir),
     defaultModel: normalizeOptionalString(hostInput.defaultModel) ?? DEFAULT_PROFILE_MODEL,
     defaultEffort: normalizeOptionalString(hostInput.defaultEffort) ?? DEFAULT_PROFILE_EFFORT
   };
@@ -590,7 +597,7 @@ function resolveProfiles(
     }
     const profileInput = input?.[name] ?? {};
     result[name] = {
-      codexHome: resolveConfigPath(profileInput.codexHome ?? host.codexHome, home),
+      codexHome: resolveConfigPath(profileInput.codexHome ?? host.codexHome, home, homeDir),
       defaultModel: normalizeOptionalString(profileInput.defaultModel) ?? host.defaultModel,
       defaultEffort: normalizeOptionalString(profileInput.defaultEffort) ?? host.defaultEffort
     };
@@ -715,8 +722,8 @@ function normalizeLarkBrand(value: LarkBrand | undefined): LarkBrand {
   return value === "lark" ? "lark" : "feishu";
 }
 
-function resolveConfigPath(value: string, home: string): string {
-  const expanded = expandHomePath(value);
+function resolveConfigPath(value: string, home: string, homeDir?: string): string {
+  const expanded = expandHomePath(value, homeDir);
   return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(home, expanded);
 }
 

@@ -240,10 +240,12 @@ describe("install wizard helpers", () => {
     expect(runCommand).toHaveBeenCalledWith("npm", ["i", "-g", "@openai/codex"], expect.objectContaining({ stdio: "pipe" }));
   });
 
-  it("reads Codex model defaults from ~/.codex/config.toml", async () => {
+  it("reads CC Switch defaults without reading the Desktop configuration", async () => {
     const home = await tempHome();
     await fs.mkdir(path.join(home, ".codex"));
-    await fs.writeFile(path.join(home, ".codex", "config.toml"), 'model = "gpt-5.4"\nmodel_reasoning_effort = "high"\n');
+    await fs.writeFile(path.join(home, ".codex", "config.toml"), 'model = "desktop-only"\n');
+    await fs.mkdir(path.join(home, ".codex-3rdparty"));
+    await fs.writeFile(path.join(home, ".codex-3rdparty", "config.toml"), 'model = "gpt-5.4"\nmodel_reasoning_effort = "high"\n');
 
     await expect(readCodexDefaults(home, {})).resolves.toEqual({ model: "gpt-5.4", effort: "high" });
     await expect(readCodexDefaults(path.join(home, "missing"), {})).resolves.toEqual({ model: "gpt-5.5", effort: "medium" });
