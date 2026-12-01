@@ -96,6 +96,7 @@ export interface GoalResumeOptions extends GoalRunOptions, ThreadRuntimeOptions 
   beforeGoalPause?: () => Promise<void> | void;
   afterGoalPaused?: (goal: ThreadGoal) => Promise<void> | void;
   afterGoalActivated?: () => Promise<void> | void;
+  afterResumeSetup?: () => Promise<void> | void;
 }
 
 export interface GoalRequestOptions {
@@ -210,7 +211,19 @@ export async function resumeCodexThreadGoal(
   requestOptions: GoalRequestOptions = {}
 ): Promise<CodexTurnResult> {
   const accumulator = new GoalOutputAccumulator(options.threadId, options);
+  let setupComplete = false;
   const onNotification = (notification: CodexNotificationMessage): void => {
+    const params = notification.params;
+    if (notification.method === "thread/goal/updated" && isRecord(params) &&
+        params.threadId === options.threadId && isThreadGoal(params.goal) && params.goal.status === "paused") {
+      if (!setupComplete) return;
+      // A delayed notification for the internal pause can arrive after activation.
+      // Read the current state; timestamps can have insufficient resolution to distinguish pauses.
+      void getCodexThreadGoal(protocol, options.threadId, requestOptions).then((goal) => {
+        if (goal?.status === "paused") accumulator.recordGoal(goal, stringValue(params.turnId) ?? null);
+      }).catch((error: unknown) => accumulator.fail(error));
+      return;
+    }
     accumulator.record(notification);
   };
   const onServerRequest = (request: CodexRequestMessage): void => {
@@ -283,6 +296,8 @@ export async function resumeCodexThreadGoal(
       }
       accumulator.recordGoal(goal, null);
     }
+    setupComplete = true;
+    await options.afterResumeSetup?.();
     return await accumulator.wait(requestOptions.completionTimeoutMs);
   } catch (error) {
     throw error instanceof Error
@@ -298,7 +313,7 @@ class GoalOutputAccumulator {
   private readonly assistantMessages = new Map<string, string>();
   private readonly emittedAgentMessageIds = new Set<string>();
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
-  private readonly completedTurnIds = new Set<string>();
+  private readonly completedTurnStatuses = new Map<string, string | undefined>();
   private agentMessageCallbackChain = Promise.resolve();
   private readonly startedAt = Date.now();
   private turnId: string | undefined;
@@ -351,6 +366,11 @@ class GoalOutputAccumulator {
     }
   }
 
+  fail(error: unknown): void {
+    this.completionError = error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_FAILED", error);
+    this.rejectWait?.(this.completionError);
+  }
+
   recordGoal(goal: ThreadGoal, turnId: string | null): void {
     if (goal.threadId !== this.threadId) {
       return;
@@ -361,7 +381,11 @@ class GoalOutputAccumulator {
       this.completionError = parsedError;
       this.rejectWait?.(parsedError);
     });
-    if (isTerminalGoalStatus(goal.status)) {
+    if (goal.status === "active" && this.terminalGoal?.status === "paused") {
+      this.terminalGoal = undefined;
+      this.terminalTurnId = undefined;
+    }
+    if (isTerminalGoalStatus(goal.status) || goal.status === "paused") {
       this.terminalGoal = goal;
       this.terminalTurnId = turnId ?? this.turnId ?? null;
       this.resolveTerminalIfReady();
@@ -442,7 +466,7 @@ class GoalOutputAccumulator {
     const completedTurnId = stringValue(params.turn.id);
     if (completedTurnId) {
       this.turnId = completedTurnId;
-      this.completedTurnIds.add(completedTurnId);
+      this.completedTurnStatuses.set(completedTurnId, params.turn.status);
     }
     for (const item of params.turn.items ?? []) {
       const message = extractAgentMessage(item);
@@ -543,7 +567,7 @@ class GoalOutputAccumulator {
   private terminalReady(): boolean {
     return this.terminalTurnId === null ||
       this.terminalTurnId === undefined ||
-      this.completedTurnIds.has(this.terminalTurnId);
+      this.completedTurnStatuses.has(this.terminalTurnId);
   }
 
   private resolveTerminalIfReady(): void {
@@ -571,6 +595,12 @@ class GoalOutputAccumulator {
     const goal = this.terminalGoal;
     if (!goal) {
       return this.toResult("interrupted", "Goal ended");
+    }
+    if (goal.status === "paused") {
+      const status = this.terminalTurnId ? this.completedTurnStatuses.get(this.terminalTurnId) : undefined;
+      if (status === "interrupted" || !this.terminalTurnId) return this.toResult("interrupted", "Goal paused");
+      if (status === "completed") return this.toResult("completed");
+      return this.toResult("failed", status === "failed" ? "Turn failed while Goal was paused" : "Paused Goal turn status is unknown");
     }
     return goal.status === "complete"
       ? this.toResult("completed")
