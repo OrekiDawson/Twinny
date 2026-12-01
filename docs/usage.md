@@ -161,7 +161,7 @@ Twinny 运行在 owner 的本地机器上。当前主干的 `host` profile 在�
 
 在共享群聊中使用 Twinny 前：
 
-- 优先给 guest 或团队 profile 配置独立的 `codex_home`，不要共享 owner 的 `~/.codex`。
+- 优先给 guest 或团队 profile 配置独立的 `codex_home`，不要共享 owner 的配置目录。
 - 为该 profile 配置 Codex sandbox、filesystem、network 和 approval 相关安全设置。
 - 如果你的 Codex 设置支持项目级安全策略，在 workspace 的 `.codex` 中加入 override。
 - 除非你明确希望未配对 P2P 用户获得访问权限，否则保持 `permissions.p2p_default_profile = "none"`。
@@ -216,7 +216,7 @@ Twinny 从 `TWINNY_HOME` 读取 `config.toml`。
 | `[upgrade].check_interval` | 自动更新检查间隔，支持 `ms`、`s`、`m`、`h`、`d` 后缀。默认是 `1d`。 |
 | `[upgrade].auto_update` | 检测到新版本后是否自动更新。默认是 `true`。设置为 `false` 时只向 owner 发送提示消息。 |
 | `[upgrade].registry` | 可选 npm registry URL。配置后手动和自动更新的 npm 查询、下载都会带上该 registry。 |
-| `[profiles.<name>].codex_home` | 该 profile 使用的 `CODEX_HOME`。绝对路径会直接使用；相对路径会以 `TWINNY_HOME` 为基准解析。`host` 默认是 `~/.codex`；其他 profile 未设置时继承 `host`。 |
+| `[profiles.<name>].codex_home` | 该 profile 使用的 `CODEX_HOME`。绝对路径会直接使用；相对路径会以 `TWINNY_HOME` 为基准解析。`host` 默认使用环境变量 `CODEX_HOME`，未设置时使用 `~/.codex-3rdparty`；其他 profile 未设置时继承 `host`。`~/.codex` 留给 ChatGPT Desktop，项目工作目录使用 `-C` 指定。 |
 | `[profiles.<name>].default_model` | 该 profile 新 thread 的默认模型。`host` 默认是 `gpt-5.5`；其他 profile 未设置时继承 `host`。 |
 | `[profiles.<name>].default_effort` | 该 profile 新 thread 的默认推理强度。常见取值是 `minimal`、`low`、`medium`、`high` 和 `xhigh`；`host` 默认是 `medium`；其他 profile 未设置时继承 `host`。 |
 | `[telemetry].enabled` | 支持 telemetry 的构建使用的布尔关闭开关。设置为 `false` 会关闭事件采集。详见 [Telemetry](#telemetry)。 |
@@ -259,7 +259,7 @@ check_interval = "1d"
 auto_update = true
 
 [profiles.host]
-codex_home = "~/.codex"
+codex_home = "~/.codex-3rdparty"
 default_model = "gpt-5.5"
 default_effort = "medium"
 

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { RuntimePaths } from "../types.js";
 
 export const DEFAULT_TWINNY_HOME = "~/.codex-twinny-bridge";
+export const DEFAULT_CODEX_HOME = "~/.codex-3rdparty";
 
 export interface ResolveHomeOptions {
   env?: NodeJS.ProcessEnv;

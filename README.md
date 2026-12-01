@@ -80,7 +80,7 @@ codex-twinny-bridge install
 
 安装向导会询问 Codex 程序路径、凭据方式与会话目录。根据提示完成飞书机器人注册、owner 授权及开发者后台配置。
 
-已有第三方 API 的用户，可以选择对应的 `CODEX_HOME`。向导的免官方登录模式要求其中的 `config.toml` 已配置有效的 `model_provider`、供应商 `base_url` 和 `requires_openai_auth = false`。API 密钥请按照供应商的实际认证方式配置，不要写进公开仓库。
+默认使用 CC Switch 管理的 `~/.codex-3rdparty`；显式 `CODEX_HOME` 或 profile 配置可指定其他目录。`~/.codex` 留给 ChatGPT Desktop，项目工作目录通过 `-C` 指定，与配置目录分离。向导的免官方登录模式要求所选目录的 `config.toml` 已配置有效的 `model_provider`、供应商 `base_url` 和 `requires_openai_auth = false`。API 密钥请按照供应商的实际认证方式配置，不要写进公开仓库。
 
 机器人使用飞书/Lark 的事件长连接（WebSocket），无需为了接收消息额外开放公网回调端口。具体权限、事件订阅和菜单配置见 [飞书/Lark 应用配置](./docs/usage.md#飞书lark-应用配置)。
 
