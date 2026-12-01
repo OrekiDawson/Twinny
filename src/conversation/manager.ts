@@ -12902,11 +12902,30 @@ export class ConversationManager {
     } catch (error) {
       if (isRetryableAgentCardPatch(error)) {
         this.log.warn({ error, messageId, attempt: attempt + 1 }, "completed agent card update retry failed transiently");
+        if (attempt + 1 >= COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS.length) {
+          await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
+          return;
+        }
         this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt + 1);
         return;
       }
       this.log.warn({ error, messageId }, "failed to retry completed agent card update");
+      await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
     }
+  }
+
+  private async fallbackCompletedAgentCardBestEffort(
+    active: ActiveTurn,
+    card: ActiveTurnCardState,
+    messageId: string
+  ): Promise<void> {
+    if (!isAgentCardMessageCurrent(active, card, messageId)) return;
+    card.fallbackPlain = true;
+    await this.replyAgentMessageBestEffort(active, active.replyMessageId, {
+      id: "final",
+      text: active.resultText ?? active.finalAgentMessageText ?? "",
+      phase: "final_answer"
+    });
   }
 
   private async resendCompletedAgentCard(

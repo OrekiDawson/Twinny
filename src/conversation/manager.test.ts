@@ -11843,6 +11843,29 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("delivers the final text after completed card retries are exhausted", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(lark.patchCard).mockRejectedValue(new TypeError("fetch failed"));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(110_000);
+      expect(vi.mocked(lark.patchCard).mock.calls.filter(([messageId]) => messageId === "card_m1_1")).toHaveLength(5);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("coalesces timer updates while a card patch is blocked", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
