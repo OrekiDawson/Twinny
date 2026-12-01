@@ -13306,16 +13306,22 @@ describe("ConversationManager", () => {
     repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
     if (outcome === "conflict") {
       repository.getAgentCardCheckpointWithRevision = storage.getAgentCardCheckpointWithRevision.bind(storage);
-      repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn()
-        .mockReturnValueOnce(undefined)
-        .mockImplementation(storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage));
+      repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn(storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage))
+        .mockImplementationOnce((messageId, stateKey, threadId, revision, snapshot) => {
+          const current = JSON.parse(storage.getAgentCardCheckpoint(messageId, stateKey, threadId)!);
+          current.card.pendingArchives = [{ messageId: "archive2", rendered }];
+          current.card.pendingFiles = [{ fileKey: "file2", fileName: "b.txt", anchorMessageId: "m1", uuid: "file-uuid-2", outcomeUnknown: false }];
+          storage.saveAgentCardCheckpoint(messageId, stateKey, threadId, JSON.stringify(current));
+          return storage.compareAndSaveAgentCardCheckpointIncremental(messageId, stateKey, threadId, revision, snapshot);
+        });
     }
     const lark = createLarkResponder();
     const manager = createManager({ repository, lark });
     try {
       await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
-      expect(lark.patchCard).toHaveBeenCalledWith("archive1", rendered);
-      expect(lark.replyFile).toHaveBeenCalledTimes(1);
+      expect(lark.patchCard).toHaveBeenCalledWith(outcome === "conflict" ? "archive2" : "archive1", rendered);
+      expect(lark.replyFile).toHaveBeenCalledWith("m1", outcome === "conflict" ? "file2" : "file1", { uuid: outcome === "conflict" ? "file-uuid-2" : "file-uuid" });
+      if (outcome === "conflict") expect(lark.patchCard).not.toHaveBeenCalledWith("archive1", rendered);
       expect(lark.replyMarkdown).not.toHaveBeenCalled();
       const result = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
       expect(result.card.pendingArchives).toEqual([]);
