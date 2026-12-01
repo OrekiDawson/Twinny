@@ -13132,14 +13132,124 @@ describe("ConversationManager", () => {
       messageId: "m1", stateKey: "p2p_ou_guest", threadId: "thread_1", json: JSON.stringify({ version: 1, card })
     }]);
     repository.getAgentCardCheckpointWithRevision = vi.fn(() => undefined);
+    repository.getAgentCardCheckpoint = vi.fn(() => JSON.stringify({ version: 1, card }));
     repository.saveAgentCardCheckpoint = vi.fn();
     const lark = createLarkResponder();
     const manager = createManager({ repository, lark });
     await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     expect(repository.saveAgentCardCheckpoint).not.toHaveBeenCalled();
+    expect(repository.getAgentCardCheckpoint).not.toHaveBeenCalled();
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
     expect(lark.patchCard).not.toHaveBeenCalled();
     await manager.shutdown();
+  });
+
+  it.each(["incremental", "json", "legacy"] as const)("recovers terminal archives with %s storage", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const rendered = { elements: [] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card1", messages: [],
+      pendingArchives: [{ messageId: "archive1", rendered }, { messageId: "archive2", rendered }],
+      pendingTerminal: { messageId: "card1", rendered }
+    } }));
+    const { repository } = createRepository();
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    repository.saveAgentCardCheckpoint = vi.fn(storage.saveAgentCardCheckpoint.bind(storage));
+    repository.getAgentCardCheckpoint = vi.fn(storage.getAgentCardCheckpoint.bind(storage));
+    if (mode === "incremental") {
+      repository.getAgentCardCheckpointWithRevision = vi.fn(storage.getAgentCardCheckpointWithRevision.bind(storage));
+      repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn(storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage));
+    } else if (mode === "json") repository.compareAndSaveAgentCardCheckpoint = vi.fn(storage.compareAndSaveAgentCardCheckpoint.bind(storage));
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    try {
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      expect(lark.patchCard).toHaveBeenCalledTimes(3);
+      const result = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      expect(result.card.pendingArchives).toEqual([]);
+      expect(result.card.pendingTerminal).toBeUndefined();
+      if (mode === "incremental") {
+        expect(repository.getAgentCardCheckpointWithRevision).toHaveBeenCalledTimes(1);
+        expect(repository.getAgentCardCheckpoint).not.toHaveBeenCalled();
+        expect(repository.compareAndSaveAgentCardCheckpointIncremental).toHaveBeenCalledTimes(3);
+      } else if (mode === "json") expect(repository.compareAndSaveAgentCardCheckpoint).toHaveBeenCalledTimes(3);
+      else expect(repository.saveAgentCardCheckpoint).toHaveBeenCalledTimes(3);
+    } finally { await manager.shutdown(); db.close(); }
+  });
+
+  it.each(["incremental", "json"] as const)("stops terminal recovery on %s CAS conflict", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const rendered = { elements: [] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card1", messages: [],
+      pendingArchives: [{ messageId: "archive1", rendered }, { messageId: "archive2", rendered }],
+      pendingTerminal: { messageId: "card1", rendered }
+    } }));
+    const { repository } = createRepository();
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    repository.saveAgentCardCheckpoint = vi.fn(storage.saveAgentCardCheckpoint.bind(storage));
+    repository.getAgentCardCheckpoint = vi.fn(storage.getAgentCardCheckpoint.bind(storage));
+    if (mode === "incremental") {
+      repository.getAgentCardCheckpointWithRevision = vi.fn(storage.getAgentCardCheckpointWithRevision.bind(storage));
+      repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn(storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage));
+    } else repository.compareAndSaveAgentCardCheckpoint = vi.fn(storage.compareAndSaveAgentCardCheckpoint.bind(storage));
+    const lark = createLarkResponder();
+    let newer = "";
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      const snapshot = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      snapshot.card.marker = "concurrent update";
+      newer = JSON.stringify(snapshot);
+      storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", newer);
+      return { messageId };
+    });
+    const manager = createManager({ repository, lark });
+    try {
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      expect(lark.patchCard).toHaveBeenCalledWith("archive1", rendered);
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!)).toEqual(JSON.parse(newer));
+      expect(repository.saveAgentCardCheckpoint).not.toHaveBeenCalled();
+    } finally { await manager.shutdown(); db.close(); }
+  });
+
+  it("stops sending files after a terminal checkpoint CAS conflict", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const rendered = { elements: [] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card1", messages: [],
+      pendingFiles: [{ anchorMessageId: "m1", fileKey: "file1", uuid: "uuid1" }, { anchorMessageId: "m1", fileKey: "file2", uuid: "uuid2" }],
+      pendingTerminal: { messageId: "card1", rendered }
+    } }));
+    const { repository } = createRepository();
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpointWithRevision = storage.getAgentCardCheckpointWithRevision.bind(storage);
+    repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn(storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage));
+    const lark = createLarkResponder();
+    let newer = "";
+    vi.mocked(lark.replyFile).mockImplementation(async () => {
+      const snapshot = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      snapshot.card.marker = "concurrent update";
+      newer = JSON.stringify(snapshot);
+      storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", newer);
+      return { messageId: "file-message" };
+    });
+    const manager = createManager({ repository, lark });
+    try {
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      expect(lark.replyFile).toHaveBeenCalledTimes(1);
+      expect(lark.patchCard).not.toHaveBeenCalled();
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!)).toEqual(JSON.parse(newer));
+    } finally { await manager.shutdown(); db.close(); }
   });
 
   it("does not rewrite an unchanged terminal checkpoint during backoff", async () => {

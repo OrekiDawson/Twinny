@@ -13270,18 +13270,31 @@ export class ConversationManager {
       }
       await this.getState(row.stateKey).controlQueue.enqueue(async () => {
       try {
-        const json = repository.getAgentCardCheckpoint
-          ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId)
-          : repository.getAgentCardCheckpointWithRevision
-            ? (await repository.getAgentCardCheckpointWithRevision(row.messageId, row.stateKey, row.threadId))?.json
-            : row.json;
+        const versioned = repository.getAgentCardCheckpointWithRevision
+          ? await repository.getAgentCardCheckpointWithRevision(row.messageId, row.stateKey, row.threadId) : undefined;
+        const json = repository.getAgentCardCheckpointWithRevision ? versioned?.json : repository.getAgentCardCheckpoint
+          ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId) : row.json;
         if (!json) return;
         const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
         const card = snapshot.card;
         if (snapshot.version !== 1 || !card || !Array.isArray(card.messages)) throw new Error("invalid card checkpoint");
-        const save = () => repository.saveAgentCardCheckpointIncremental
-          ? repository.saveAgentCardCheckpointIncremental(row.messageId, row.stateKey, row.threadId, snapshot as AgentCardCheckpointSnapshot)
-          : repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
+        let revision = versioned?.revision;
+        let expected = json;
+        const save = async () => {
+          if (revision !== undefined && repository.compareAndSaveAgentCardCheckpointIncremental) {
+            const next = await repository.compareAndSaveAgentCardCheckpointIncremental(row.messageId, row.stateKey, row.threadId, revision, snapshot as AgentCardCheckpointSnapshot);
+            if (next === undefined) throw new TerminalCheckpointConflictError();
+            revision = next;
+          } else if (repository.compareAndSaveAgentCardCheckpoint) {
+            const next = JSON.stringify(snapshot);
+            if (!await repository.compareAndSaveAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId, expected, next)) throw new TerminalCheckpointConflictError();
+            expected = next;
+          } else if (repository.saveAgentCardCheckpointIncremental) {
+            await repository.saveAgentCardCheckpointIncremental(row.messageId, row.stateKey, row.threadId, snapshot as AgentCardCheckpointSnapshot);
+          } else {
+            await repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
+          }
+        };
         await this.deliverPendingAgentCardFiles(card, save);
         if (card.pendingTerminalReplacement) {
           await this.replaceUnavailableTerminalCard(card, card.pendingTerminalReplacement.rendered, row.threadId, save);
@@ -13645,6 +13658,7 @@ export class ConversationManager {
       await save();
       this.archiveCardRetryDeadlines.delete(archive.messageId);
     } catch (error) {
+      if (error instanceof TerminalCheckpointConflictError) throw error;
       this.log.warn({ error, messageId: archive.messageId }, "failed to save archived agent card state");
       const deadline = this.archiveCardRetryDeadlines.get(archive.messageId);
       if (deadline !== undefined) {
@@ -14161,6 +14175,7 @@ export class ConversationManager {
         card.pendingFiles = card.pendingFiles?.filter((item) => item !== file);
         await save();
       } catch (error) {
+        if (error instanceof TerminalCheckpointConflictError) throw error;
         if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
           file.outcomeUnknown = false;
           const detail = error && typeof error === "object" ? (error as { detail?: { dispatched?: boolean; status?: number; retryable?: boolean } }).detail : undefined;
@@ -16428,6 +16443,7 @@ async function prepareIdempotentLarkDelivery(
   return !previous.outcomeUnknown || withinWindow(delivery.firstAttemptAt, Date.now());
 }
 
+class TerminalCheckpointConflictError extends Error {}
 class FinalFallbackTimeoutError extends Error {}
 
 async function withFinalFallbackTimeout<T>(request: Promise<T>): Promise<T> {
