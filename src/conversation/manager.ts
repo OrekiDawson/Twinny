@@ -1169,6 +1169,7 @@ interface ActiveTurnCardState {
   messages: TwinnyAgentCardMessage[];
   timer?: ActiveTurnCardTimer;
   completedPatchRetryTimer?: NodeJS.Timeout;
+  acceptedPlanPatchTimer?: NodeJS.Timeout;
   consecutiveRateLimitedPatches?: number;
   unavailableCardReplacements?: number;
   unavailableCardProbeAfterMs?: number;
@@ -6976,10 +6977,15 @@ export class ConversationManager {
     state.active = undefined;
     active.cancelRequested = true;
     await this.clearReactionBestEffort(active);
-    try {
-      await this.patchAgentCardBestEffort(state, active, "accepted_plan");
-    } catch (error) {
-      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update accepted plan card");
+    const card = active.card;
+    if (card?.messageId && Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+      this.scheduleAcceptedPlanCardPatch(state, active, card, card.messageId);
+    } else {
+      try {
+        await this.patchAgentCardBestEffort(state, active, "accepted_plan");
+      } catch (error) {
+        this.log.warn({ error, messageId: card?.messageId }, "failed to update accepted plan card");
+      }
     }
     await this.setThreadModeBestEffort(active.conversationKey, active.threadId, "default");
     await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "idle");
@@ -7010,6 +7016,49 @@ export class ConversationManager {
         processOnly: true
       }
     ], action.operatorOpenId);
+  }
+
+  private scheduleAcceptedPlanCardPatch(
+    state: ConversationState,
+    active: ActiveTurn,
+    card: ActiveTurnCardState,
+    messageId: string,
+    attempt = 0,
+    expectedLastRenderedJson = card.lastRenderedJson
+  ): void {
+    if (!isAgentCardMessageCurrent(active, card, messageId) || card.lastRenderedJson !== expectedLastRenderedJson) return;
+    const delayMs = Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now());
+    if (card.acceptedPlanPatchTimer) clearTimeout(card.acceptedPlanPatchTimer);
+    card.acceptedPlanPatchTimer = setTimeout(() => {
+      card.acceptedPlanPatchTimer = undefined;
+      void state.controlQueue.enqueue(async () => {
+        if (!isAgentCardMessageCurrent(active, card, messageId) || card.lastRenderedJson !== expectedLastRenderedJson) return;
+        if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+          this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt, expectedLastRenderedJson);
+          return;
+        }
+        try {
+          const rendered = this.renderAgentCard(state, active, "accepted_plan");
+          await this.options.lark.patchCard(messageId, rendered);
+          if (isAgentCardMessageCurrent(active, card, messageId) && card.lastRenderedJson === expectedLastRenderedJson) {
+            card.lastRenderedJson = JSON.stringify(rendered);
+            card.rateLimitedUntilMs = undefined;
+          }
+        } catch (error) {
+          this.log.warn({ error, messageId, attempt: attempt + 1 }, "failed to update deferred accepted plan card");
+          if (isRetryableAgentCardPatch(error) && attempt < 2) {
+            const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+            const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
+              ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, retryAfter)
+              : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+            if (delay > 2_147_483_647) return;
+            card.rateLimitedUntilMs = Date.now() + delay;
+            this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt + 1, expectedLastRenderedJson);
+          }
+        }
+      }).catch((error) => this.log.warn({ error, messageId }, "failed to enqueue deferred accepted plan card update"));
+    }, delayMs);
+    card.acceptedPlanPatchTimer.unref?.();
   }
 
   private async recordMenuActionBestEffort(
@@ -17618,7 +17667,8 @@ function cloneActiveTurnCardForRecovery(card: ActiveTurnCardState | undefined): 
     ...card,
     messages: [...card.messages],
     timer: undefined,
-    completedPatchRetryTimer: undefined
+    completedPatchRetryTimer: undefined,
+    acceptedPlanPatchTimer: undefined
   };
 }
 
