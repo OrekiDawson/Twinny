@@ -48,6 +48,24 @@ describe("storage error diagnostics", () => {
     expect(message).not.toContain("secret");
   });
 
+  it("snapshots the error code and rejects untrusted errno values", () => {
+    const error = Object.assign(new Error("secret-path"), { errno: "secret-path" });
+    let reads = 0;
+    Object.defineProperty(error, "code", { get() { return reads++ === 0 ? "ENOSPC" : "Unknown system error secret-path"; } });
+    const message = toErrorMessage(error);
+    expect(reads).toBe(1);
+    expect(message).toContain("code=ENOSPC");
+    expect(message).not.toContain("secret-path");
+  });
+
+  it.each(["errno", "syscall", "path"])("keeps the storage diagnosis when %s access fails", (property) => {
+    const error = Object.assign(new Error("secret-path"), { code: "ENOSPC" });
+    Object.defineProperty(error, property, { get() { throw new Error("unavailable"); } });
+    const message = toErrorMessage(error);
+    expect(message).toContain("磁盘空间不足 (ENOSPC)");
+    expect(message).not.toContain("secret-path");
+  });
+
   it("does not classify unrelated UNKNOWN errors as storage failures", () => {
     const error = Object.assign(new Error("unknown error"), { code: "UNKNOWN", errno: -1 });
     expect(toErrorMessage(error)).toBe("unknown error");

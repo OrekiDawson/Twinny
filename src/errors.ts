@@ -43,20 +43,29 @@ function findStorageError(error: unknown): {
     seen.add(error);
     try {
       const candidate = error as { code?: unknown; errno?: unknown; syscall?: unknown; path?: unknown; cause?: unknown };
+      const code = candidate.code;
+      let rawErrno: unknown;
+      try { rawErrno = candidate.errno; } catch { /* Optional diagnostic field. */ }
+      const errno = typeof rawErrno === "number" && Number.isSafeInteger(rawErrno) ? rawErrno : undefined;
       let kind: "EDQUOT" | "ENOSPC" | undefined;
-      if (candidate.code === "EDQUOT" || candidate.code === "ENOSPC") kind = candidate.code;
-      if (!kind && process.platform === "linux" && typeof candidate.errno === "number") {
-        if (candidate.errno === -osConstants.errno.EDQUOT) kind = "EDQUOT";
-        if (candidate.errno === -osConstants.errno.ENOSPC) kind = "ENOSPC";
+      if (code === "EDQUOT" || code === "ENOSPC") kind = code;
+      if (!kind && process.platform === "linux" && errno !== undefined) {
+        if (errno === -osConstants.errno.EDQUOT) kind = "EDQUOT";
+        if (errno === -osConstants.errno.ENOSPC) kind = "ENOSPC";
       }
       if (kind) {
-        const knownCodes = ["UNKNOWN", "EDQUOT", "ENOSPC", `Unknown system error ${candidate.errno}`];
+        const knownCodes = ["UNKNOWN", "EDQUOT", "ENOSPC"];
+        if (errno !== undefined) knownCodes.push(`Unknown system error ${errno}`);
+        let syscall: unknown;
+        let path: unknown;
+        try { syscall = candidate.syscall; } catch { /* Optional diagnostic field. */ }
+        try { path = candidate.path; } catch { /* Optional diagnostic field. */ }
         return {
           kind,
-          code: typeof candidate.code === "string" && knownCodes.includes(candidate.code) ? candidate.code : undefined,
-          errno: typeof candidate.errno === "number" && Number.isSafeInteger(candidate.errno) ? candidate.errno : undefined,
-          syscall: typeof candidate.syscall === "string" && ["write", "open", "mkdir", "rename", "fsync", "ftruncate", "copyfile"].includes(candidate.syscall) ? candidate.syscall : undefined,
-          hasPath: typeof candidate.path === "string",
+          code: typeof code === "string" && knownCodes.includes(code) ? code : undefined,
+          errno,
+          syscall: typeof syscall === "string" && ["write", "open", "mkdir", "rename", "fsync", "ftruncate", "copyfile"].includes(syscall) ? syscall : undefined,
+          hasPath: typeof path === "string",
           causeDepth
         };
       }
