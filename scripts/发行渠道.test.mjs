@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import test from "node:test";
+import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
+
+const version = "0.1.3-alpha.123.1";
+const bytes = Buffer.from("release archive");
+const sums = Buffer.from("checksums");
+const hash = (value, algorithm, encoding = "hex") => createHash(algorithm).update(value).digest(encoding);
+const metadata = { name: "codex-twinny-bridge", version, dist: {
+  integrity: `sha512-${hash(bytes, "sha512", "base64")}`,
+  tarball: "https://registry.example/package.tgz"
+} };
+const fetchWith = (meta, archive = bytes) => async (url) => url.endsWith("package.tgz")
+  ? new Response(archive) : new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } });
+
+test("stable and alpha releases use distinct channels", () => {
+  assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", npmTag: "latest", prerelease: false });
+  assert.deepEqual(releasePolicy(version), { kind: "alpha", npmTag: "next", prerelease: true });
+  for (const invalid of ["1.2.3-beta.1", "01.2.3", "1.2.3+test", "1.2.3-alpha.1.0"]) {
+    assert.throws(() => releasePolicy(invalid), /Invalid/);
+  }
+});
+
+test("stable upgrade requires a strictly newer stable version", () => {
+  assert.doesNotThrow(() => assertStableUpgrade("1.9.99", "2.0.0"));
+  assert.doesNotThrow(() => assertStableUpgrade("1.2.3", "1.2.4"));
+  assert.throws(() => assertStableUpgrade("1.2.3", "1.2.3"), /newer/);
+  assert.throws(() => assertStableUpgrade("1.9.9", "1.2.99"), /newer/);
+  assert.throws(() => assertStableUpgrade("1.2.3", "1.2.4-alpha.1.1"), /stable/);
+});
+
+test("older recovery does not move next or latest backwards", async () => {
+  const tags = (value) => async () => new Response(JSON.stringify(value));
+  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.124.1" })), "recovery-0-1-3-alpha-123-1");
+  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.122.1" })), "next");
+  assert.equal(await publishTag("1.2.3", "latest", "https://registry.example", tags({ latest: "1.2.4" })), "recovery-1-2-3");
+  assert.equal(compareVersions("1.0.0-alpha.10", "1.0.0-alpha.9"), 1);
+  assert.equal(compareVersions("1.0.0", "1.0.0-rc.1"), 1);
+  await assert.rejects(publishTag(version, "next", "https://registry.example", tags({ next: "bad" })), /Invalid/);
+  await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
+});
+
+test("first publication requires both tag and package metadata to be absent", async () => {
+  const missing = async () => new Response(null, { status: 404 });
+  assert.equal(await checkNpm(version, bytes, "https://registry.example", missing), false);
+  assert.equal(await publishTag(version, "next", "https://registry.example", missing), "next");
+  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
+    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response("{}")), /existing package/);
+  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
+    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response(null, { status: 503 })), /503/);
+});
+
+test("local artifact verification rejects tampering and invalid versions", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "twinny-release-test-"));
+  try {
+    const name = `codex-twinny-bridge-${version}.tgz`;
+    writeFileSync(path.join(dir, name), bytes);
+    writeFileSync(path.join(dir, "SHA256SUMS"), `${hash(bytes, "sha256")}  ${name}\n`);
+    assert.deepEqual(readArtifact(version, dir).archive, bytes);
+    writeFileSync(path.join(dir, name), "tampered");
+    assert.throws(() => readArtifact(version, dir), /SHA256SUMS/);
+    assert.throws(() => readArtifact("../bad", dir), /Invalid/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("npm retry accepts only the same version and archive", async () => {
+  assert.equal(await checkNpm(version, bytes, "https://registry.example", fetchWith(metadata)), true);
+  assert.equal(await checkNpm(version, bytes, "https://registry.example", async () => new Response(null, { status: 404 })), false);
+  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, version: "0.0.1" })), /identity/);
+  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith(metadata, Buffer.from("other"))), /hash/);
+  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, dist: { ...metadata.dist, integrity: "sha512-wrong" } })), /integrity/);
+  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, dist: { ...metadata.dist, tarball: "https://other.example/a" } })), /origin/);
+  await assert.rejects(checkNpm(version, bytes, "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
+});
+
+test("GitHub retry only fills missing assets and rejects conflicting content", () => {
+  const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
+  const release = { id: 42, tag_name: `v${version}`, prerelease: true, draft: false, assets: [
+    { name: "package.tgz", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }
+  ] };
+  assert.deepEqual(checkRelease(release, version, files), ["SHA256SUMS"]);
+  assert.deepEqual(checkRelease({ ...release, assets: [...release.assets, { name: "SHA256SUMS", state: "uploaded", digest: `sha256:${hash(sums, "sha256")}` }] }, version, files), []);
+  assert.throws(() => checkRelease({ ...release, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, version, files), /hash/);
+  assert.throws(() => checkRelease({ ...release, assets: [...release.assets, release.assets[0]] }, version, files), /Duplicate/);
+  assert.deepEqual(checkRelease({ ...release, draft: true }, version, files), ["SHA256SUMS"]);
+  assert.deepEqual(checkRelease({ ...release, tag_name: "v1.2.3", prerelease: false }, "1.2.3", files), ["SHA256SUMS"]);
+  assert.throws(() => checkRelease({ ...release, tag_name: "v1.2.3" }, "1.2.3", files), /identity/);
+  assert.throws(() => checkRelease({ ...release, tag_name: "v1.2.3", prerelease: false, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, "1.2.3", files), /hash/);
+});
+
+test("GitHub release stays draft until uploaded assets match", async () => {
+  const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
+  let state = null;
+  const commands = [];
+  const command = (_cmd, args) => {
+    if (args[1] === "create") {
+      commands.push("create");
+      assert.ok(args.includes("--draft"));
+      state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
+    } else if (args.includes("PATCH")) {
+      commands.push("edit");
+      assert.match(args[3], /releases\/42$/);
+      assert.deepEqual(checkRelease(state, version, files), []);
+      state.draft = false;
+    }
+  };
+  const upload = async (id, name, content) => {
+    commands.push("upload");
+    assert.equal(id, 42);
+    assert.equal(state.draft, true);
+    state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
+  };
+  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload });
+  assert.deepEqual(commands, ["create", "upload", "upload", "edit"]);
+  state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
+  commands.length = 0;
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
+  assert.equal(state.draft, true);
+  assert.deepEqual(commands, []);
+});
+
+test("failed upload requires manual inspection of starter assets before retry", async () => {
+  const files = new Map([["package.tgz", Buffer.from("payload")]]);
+  let state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
+  let failUpload = true;
+  const getRelease = async () => structuredClone(state);
+  const command = (_cmd, args) => {
+    if (args.includes("DELETE")) throw new Error("unexpected delete");
+    if (args.includes("PATCH")) state.draft = false;
+  };
+  const upload = async (_id, name, content) => {
+    if (failUpload) {
+      state.assets.push({ id: 17, name, state: "starter" });
+      throw new Error("upload failed");
+    }
+    state.assets.push({ id: 18, name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
+  };
+  const args = { version, files, directory: "artifacts", getRelease, command, upload };
+  await assert.rejects(reconcileRelease(args), /upload failed/);
+  failUpload = false;
+  await assert.rejects(reconcileRelease(args), (error) => {
+    assert.match(error.message, /manual inspection/);
+    assert.match(error.message, /release ID 42/);
+    assert.match(error.message, /"package\.tgz" \(asset ID 17\)/);
+    assert.match(error.message, /docs\/发行恢复\.md/);
+    return true;
+  });
+  assert.equal(state.assets[0].state, "starter");
+  state.assets = [];
+  await reconcileRelease(args);
+  assert.equal(state.draft, false);
+  state.assets = [{ id: 17, name: "package.tgz", state: "starter" }];
+  await assert.rejects(reconcileRelease(args), /Unsafe/);
+});
+
+test("a later duplicate starter prevents all asset deletions", async () => {
+  const files = new Map([["package.tgz", Buffer.from("payload")], ["SHA256SUMS", Buffer.from("sums")]]);
+  const release = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [
+    { id: 17, name: "package.tgz", state: "starter" },
+    { id: 18, name: "SHA256SUMS", state: "starter" },
+    { id: 19, name: "SHA256SUMS", state: "starter" }
+  ] };
+  let commands = 0;
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
+  assert.equal(commands, 0);
+});
+
+test("asset upload sends the exact byte length over HTTP", async () => {
+  let received;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received = { url: req.url, length: req.headers["content-length"], body: Buffer.concat(chunks) };
+    res.writeHead(201).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    await uploadAsset(42, "package.tgz", bytes, "fake-token", `http://127.0.0.1:${server.address().port}`);
+    assert.equal(received.url, "/42/assets?name=package.tgz");
+    assert.equal(received.length, String(bytes.length));
+    assert.deepEqual(received.body, bytes);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("asset upload aborts when the request exceeds its deadline", async () => {
+  const server = createServer((_req, _res) => {});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    await assert.rejects(uploadAsset(42, "package.tgz", bytes, "fake-token", `http://127.0.0.1:${server.address().port}`, fetch, 100), { name: "TimeoutError" });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("GitHub release reader finds drafts in the release list and verifies their ID", async () => {
+  const urls = [];
+  const reader = releaseReader(version, {}, async (url) => {
+    urls.push(url);
+    return new Response(JSON.stringify(url.includes("?per_page=")
+      ? [{ id: 42, tag_name: `v${version}`, draft: true }]
+      : { id: 42, tag_name: `v${version}`, draft: true }));
+  });
+  assert.equal((await reader()).draft, true);
+  assert.equal((await reader()).id, 42);
+  assert.equal(urls.filter((url) => url.includes("?per_page=")).length, 1);
+  const invalid = releaseReader(version, {}, async (url) => new Response(JSON.stringify(url.includes("?per_page=")
+    ? [{ id: 42, tag_name: `v${version}` }] : { id: 43 })));
+  await assert.rejects(invalid(), /ID mismatch/);
+  const duplicate = releaseReader(version, {}, async () => new Response(JSON.stringify([
+    { id: 42, tag_name: `v${version}` }, { id: 43, tag_name: `v${version}` }
+  ])));
+  await assert.rejects(duplicate(), /Duplicate/);
+});

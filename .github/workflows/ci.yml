@@ -1,4 +1,4 @@
-name: CI
+name: 持续集成
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Typecheck, test, and build
+    name: 类型检查、测试与构建
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -32,25 +32,65 @@ jobs:
           node-version: "22.18.0"
           cache: pnpm
 
-      - name: Install dependencies
+      - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
+      - name: 类型检查
         run: pnpm typecheck
 
-      - name: Test
-        run: pnpm test
+      - name: 运行测试
+        run: |
+          pnpm test
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs
 
-      - name: Build
+      - name: 构建
         run: pnpm build
 
-      - name: Verify package contents
-        run: npm pack --dry-run
+      - name: 打包并验证离线安装
+        run: |
+          pnpm pack:release artifacts
+          RELEASE_VERSION=$(node -p "require('./package.json').version") node scripts/verify-offline-package.mjs artifacts/codex-twinny-bridge-$(node -p "require('./package.json').version").tgz
 
-      - name: Upload build artifact
+      - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: codex-twinny-bridge-dist
           path: dist
           if-no-files-found: error
           retention-days: 7
+
+      - name: 上传候选发行包
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-release-package
+          path: artifacts/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  package-acceptance:
+    name: 候选包安装检查 (${{ matrix.os }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-release-package
+          path: artifacts
+      - name: 空缓存安装、加载、重装及卸载
+        shell: pwsh
+        run: |
+          $env:RELEASE_VERSION = node -p "require('./package.json').version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,0 +1,233 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const packageName = "codex-twinny-bridge";
+const repo = "OrekiDawson/codex-twinny-bridge";
+const registry = "https://registry.npmjs.org";
+
+function digest(buffer, algorithm, encoding = "hex") {
+  return createHash(algorithm).update(buffer).digest(encoding);
+}
+
+export function releaseKind(version) {
+  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? "")) return "stable";
+  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*\.[1-9]\d*$/.test(version ?? "")) return "alpha";
+  throw new Error("Invalid release version");
+}
+
+export function releasePolicy(version) {
+  const kind = releaseKind(version);
+  return { kind, npmTag: kind === "stable" ? "latest" : "next", prerelease: kind === "alpha" };
+}
+
+export function compareVersions(a, b) {
+  const parse = (value) => {
+    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
+    if (!match || match[4]?.split(".").some(x => /^\d+$/.test(x) && x.length > 1 && x[0] === "0")) throw new Error("Invalid remote version");
+    return { core: match.slice(1, 4).map(BigInt), pre: match[4]?.split(".") };
+  };
+  const left = parse(a), right = parse(b);
+  for (let i = 0; i < 3; i++) if (left.core[i] !== right.core[i]) return left.core[i] > right.core[i] ? 1 : -1;
+  if (!left.pre || !right.pre) return left.pre === right.pre ? 0 : left.pre ? -1 : 1;
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
+    const x = left.pre[i], y = right.pre[i];
+    if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? -1 : 1;
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
+    if (xn && yn) return BigInt(x) > BigInt(y) ? 1 : -1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+export async function publishTag(version, tag, base = registry, fetchImpl = fetch) {
+  const response = await request(`${base}/-/package/${packageName}/dist-tags`, {}, fetchImpl);
+  if (!response) {
+    const packageResponse = await request(`${base}/${packageName}`, {}, fetchImpl);
+    if (packageResponse) throw new Error("npm dist-tags unavailable for existing package");
+    return tag;
+  }
+  const tags = await response.json();
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new Error("Invalid npm dist-tags");
+  const current = tags[tag];
+  if (current !== undefined && (typeof current !== "string" || compareVersions(version, current) <= 0)) {
+    if (typeof current !== "string") throw new Error("Invalid npm dist-tag version");
+    return `recovery-${version.replaceAll(".", "-")}`;
+  }
+  return tag;
+}
+
+export function assertStableUpgrade(previous, candidate) {
+  if (releaseKind(previous) !== "stable" || releaseKind(candidate) !== "stable") throw new Error("Upgrade requires stable versions");
+  const before = previous.split(".").map(BigInt);
+  const after = candidate.split(".").map(BigInt);
+  const firstDifference = after.findIndex((value, index) => value !== before[index]);
+  if (firstDifference < 0 || after[firstDifference] < before[firstDifference]) throw new Error("Candidate must be newer than the previous stable version");
+}
+
+export function readArtifact(version, directory) {
+  releaseKind(version);
+  const filename = `${packageName}-${version}.tgz`;
+  const archive = readFileSync(path.join(directory, filename));
+  const sums = readFileSync(path.join(directory, "SHA256SUMS"));
+  if (sums.toString() !== `${digest(archive, "sha256")}  ${filename}\n`) throw new Error("Local SHA256SUMS mismatch");
+  return { filename, archive, sums };
+}
+
+async function request(url, options = {}, fetchImpl = fetch) {
+  const response = await fetchImpl(url, options);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Remote request failed: ${response.status} ${url}`);
+  return response;
+}
+
+export function releaseReader(version, headers, fetchImpl = fetch) {
+  const base = `https://api.github.com/repos/${repo}/releases`;
+  let id;
+  return async () => {
+    if (id === undefined) {
+      const matches = [];
+      for (let page = 1; ; page++) {
+        const response = await request(`${base}?per_page=100&page=${page}`, { headers }, fetchImpl);
+        if (!response) throw new Error("GitHub release list unavailable");
+        const releases = await response.json();
+        if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
+        matches.push(...releases.filter((release) => release.tag_name === `v${version}`));
+        if (releases.length < 100) break;
+      }
+      if (matches.length > 1) throw new Error("Duplicate GitHub release tag");
+      if (matches.length === 0) return null;
+      if (!Number.isSafeInteger(matches[0].id) || matches[0].id <= 0) throw new Error("Invalid GitHub release ID");
+      id = matches[0].id;
+    }
+    const response = await request(`${base}/${id}`, { headers }, fetchImpl);
+    if (!response) throw new Error("GitHub release missing");
+    const release = await response.json();
+    if (release.id !== id) throw new Error("GitHub release ID mismatch");
+    return release;
+  };
+}
+
+export async function checkNpm(version, bytes, base = registry, fetchImpl = fetch) {
+  const response = await request(`${base}/${packageName}/${encodeURIComponent(version)}`, {}, fetchImpl);
+  if (!response) return false;
+  const metadata = await response.json();
+  if (metadata.name !== packageName || metadata.version !== version) throw new Error("npm package identity mismatch");
+  const expectedIntegrity = `sha512-${digest(bytes, "sha512", "base64")}`;
+  if (metadata.dist?.integrity !== expectedIntegrity) throw new Error("npm integrity mismatch");
+  const tarball = new URL(metadata.dist.tarball);
+  if (tarball.origin !== new URL(base).origin) throw new Error("Unexpected npm tarball origin");
+  const archive = await request(tarball.href, { redirect: "error" }, fetchImpl);
+  if (!archive) throw new Error("npm tarball missing");
+  if (digest(Buffer.from(await archive.arrayBuffer()), "sha256") !== digest(bytes, "sha256")) {
+    throw new Error("npm tarball hash mismatch");
+  }
+  return true;
+}
+
+export function checkRelease(release, version, files) {
+  if (!Number.isSafeInteger(release.id) || release.id <= 0 || release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
+    throw new Error("GitHub release identity mismatch");
+  }
+  const missing = [];
+  for (const [name, bytes] of files) {
+    const assets = release.assets.filter((asset) => asset.name === name);
+    if (assets.length > 1) throw new Error(`Duplicate GitHub asset: ${name}`);
+    if (assets.length === 0) { missing.push(name); continue; }
+    if (assets[0].state !== "uploaded" || assets[0].digest !== `sha256:${digest(bytes, "sha256")}`) {
+      throw new Error(`GitHub asset hash mismatch: ${name}`);
+    }
+  }
+  return missing;
+}
+
+function run(command, args) {
+  const result = spawnSync(command, args, { stdio: "inherit" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
+}
+
+export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch, timeoutMs = 180_000) {
+  const response = await fetchImpl(`${base}/${id}/assets?name=${encodeURIComponent(name)}`, {
+    method: "POST", redirect: "error", body: bytes, signal: AbortSignal.timeout(timeoutMs),
+    headers: { Authorization: `Bearer ${token}`, "User-Agent": "twinny-release", "Content-Type": "application/octet-stream", "Content-Length": String(bytes.length), Accept: "application/vnd.github+json" }
+  });
+  if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
+}
+
+export async function reconcileRelease({ version, files, directory, getRelease, command, upload }) {
+  const { kind } = releasePolicy(version);
+  let release = await getRelease();
+  if (!release) {
+    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `Alpha ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : "自动构建的 Alpha 预发行版本。", "--verify-tag", "--draft"];
+    if (kind === "alpha") args.push("--prerelease");
+    command("gh", args);
+    release = await getRelease();
+    if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
+  }
+  const releaseId = release.id;
+  function validateStarters(current) {
+    if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
+    checkRelease({ ...current, assets: current.assets.filter((asset) => asset.state !== "starter") }, version, files);
+    const starters = [];
+    for (const [name] of files) {
+      const assets = current.assets.filter((asset) => asset.name === name);
+      if (assets.length > 1) throw new Error(`Duplicate GitHub asset: ${name}`);
+      if (assets[0]?.state === "starter") {
+        if (!current.draft || !Number.isSafeInteger(assets[0].id) || assets[0].id <= 0) throw new Error(`Unsafe GitHub starter asset: ${name}`);
+        starters.push(assets[0]);
+      }
+    }
+    return starters;
+  }
+  const starters = validateStarters(release);
+  if (starters.length) {
+    const details = starters.map(({ name, id }) => `${JSON.stringify(name)} (asset ID ${id})`).join(", ");
+    throw new Error(`GitHub starter assets require manual inspection before retry: release ID ${releaseId}, ${details}; see docs/发行恢复.md`);
+  }
+  release = await getRelease();
+  if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
+  const missing = checkRelease(release, version, files);
+  if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
+  for (const name of missing) {
+    await upload(release.id, name, files.get(name));
+  }
+  const checked = await getRelease();
+  if (!checked || checkRelease(checked, version, files).length) throw new Error("GitHub release assets missing");
+  if (checked.draft) {
+    command("gh", ["api", "--method", "PATCH", `repos/${repo}/releases/${checked.id}`, "-F", "draft=false"]);
+    const published = await getRelease();
+    if (!published || published.draft || checkRelease(published, version, files).length) throw new Error("GitHub release publication verification failed");
+  }
+}
+
+async function main() {
+  const [channel, version, directory] = process.argv.slice(2);
+  if (!["npm", "github"].includes(channel) || !directory) {
+    throw new Error("Usage: 发行渠道.mjs <npm|github> <version> <artifact-directory>");
+  }
+  const { npmTag } = releasePolicy(version);
+  const { filename, archive, sums } = readArtifact(version, directory);
+  if (channel === "npm") {
+    if (!await checkNpm(version, archive)) {
+      const targetTag = await publishTag(version, npmTag);
+      run("npm", ["publish", path.join(directory, filename), "--provenance", "--access", "public", "--tag", targetTag]);
+    }
+    if (!await checkNpm(version, archive)) throw new Error("Published npm version missing");
+    console.log(`npm version and archive verified: ${version}`);
+    return;
+  }
+  if (!await checkNpm(version, archive)) throw new Error("npm version must exist before GitHub publication");
+  const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
+  const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  console.log(`GitHub release version and asset hashes verified: ${version}`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => { console.error(error); process.exitCode = 1; });
+}

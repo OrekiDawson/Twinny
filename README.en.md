@@ -43,12 +43,21 @@ Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agen
 
 ### Install Manually
 
-Install the public Release tarball, then run the interactive installer:
+Install from npm, then run the interactive installer:
 
 ```sh
-npm install -g https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v0.1.0/codex-twinny-bridge-0.1.0.tgz
+npm install -g codex-twinny-bridge
 codex-twinny-bridge install
 ```
+
+For offline installation, download the complete `.tgz` for the desired version from [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases), transfer it to the target machine, and use its actual path:
+
+```sh
+npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
+codex-twinny-bridge install
+```
+
+Installing the package can be offline; setting up Feishu and using remote models still require a network connection. Users need Node.js and npm, but not pnpm.
 
 The installer asks for the Codex CLI executable, the credentials/session directory (`CODEX_HOME`), and the authentication mode. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in that directory’s `config.toml` first. The installer validates and uses that directory’s Codex credentials and sessions.
 

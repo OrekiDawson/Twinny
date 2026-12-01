@@ -9,9 +9,18 @@ This guide is for a coding agent installing Codex Twinny Bridge through the non-
 Install Codex Twinny Bridge with:
 
 ```sh
-npm install -g https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v0.1.0/codex-twinny-bridge-0.1.0.tgz
+npm install -g codex-twinny-bridge
 codex-twinny-bridge install agent
 ```
+
+For offline package installation, download the complete `.tgz` from GitHub Releases and use the actual local path:
+
+```sh
+npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
+codex-twinny-bridge install agent
+```
+
+Feishu setup and remote model calls still require a network connection. Do not remove existing configuration, databases, sessions, or Goals during installation, updates, or uninstall.
 
 Use the installed `codex-twinny-bridge` command for follow-up actions.
 

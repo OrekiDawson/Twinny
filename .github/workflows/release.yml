@@ -1,30 +1,35 @@
-name: Release
+name: 发行
 
 on:
+  workflow_dispatch:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: release
+  queue: max
 
 jobs:
-  release:
-    name: Build and publish release
+  build:
+    name: 构建并验收发行包
+    if: github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      kind: ${{ steps.version.outputs.kind }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v6.1.1
         with:
@@ -37,41 +42,161 @@ jobs:
           cache: pnpm
           registry-url: "https://registry.npmjs.org"
 
-      - name: Validate release tag
+      - name: 确定发行版本
+        id: version
         shell: bash
         run: |
           set -euo pipefail
-          package_version="$(node -p "require('./package.json').version")"
-          expected_tag="v${package_version}"
-          if [[ "${GITHUB_REF_NAME}" != "${expected_tag}" ]]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match package version ${package_version}."
-            exit 1
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            version="$(node -p "require('./package.json').version")"
+            VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/发行渠道.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
+            echo "kind=stable" >> "$GITHUB_OUTPUT"
+          else
+            version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
+            echo "kind=alpha" >> "$GITHUB_OUTPUT"
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Install dependencies
+      - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: Verify
+      - name: 运行验证
         run: |
           pnpm typecheck
           pnpm test
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs
 
-      - name: Build package
-        run: pnpm build
+      - name: 构建软件包
+        run: pnpm build --version "${{ steps.version.outputs.version }}"
 
-      - name: Pack release tarball
+      - name: 打包发行文件
         run: |
-          npm pack --pack-destination artifacts
+          mkdir -p artifacts
+          pnpm pack:release artifacts "${{ steps.version.outputs.version }}"
           ls -lh artifacts
 
-      - name: Publish to npm
-        if: env.NODE_AUTH_TOKEN != ''
-        run: npm publish artifacts/*.tgz --provenance --access public
+      - name: 验证待发布离线包
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz"
 
-      - name: Publish GitHub release
+      - name: 记录发行包校验值
+        run: cd artifacts && sha256sum codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz > SHA256SUMS
+
+      - name: 保存已验收发行包
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.version.outputs.version }}
+          path: |
+            artifacts/codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz
+            artifacts/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+
+  acceptance:
+    name: 跨平台验收发行包
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: artifacts
+      - name: 校验并离线安装、重复安装和卸载
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_KIND: ${{ needs.build.outputs.kind }}
+        run: |
+          node scripts/release-artifact-check.mjs artifacts "$env:RELEASE_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RELEASE_KIND -eq 'stable') {
+            node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz" --upgrade-from-latest
+          } else {
+            node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
+      - name: 稳定版完整启动和升级验收门禁
+        if: needs.build.outputs.kind == 'stable'
+        shell: bash
+        run: |
+          echo "::error::稳定版真实旧版本升级和守护进程启动验收尚未实现，禁止发布。"
+          exit 1
+
+  tag:
+    name: 创建发行标签
+    needs: [build, acceptance]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 为可信提交创建唯一标签
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
-            && gh release upload "${GITHUB_REF_NAME}" artifacts/*.tgz --clobber \
-            || gh release create "${GITHUB_REF_NAME}" artifacts/*.tgz --generate-notes --verify-tag
+          if ! gh api --method POST "repos/$GH_REPO/git/refs" \
+            -f "ref=refs/tags/v$RELEASE_VERSION" -f "sha=$RELEASE_SHA"; then
+            existing_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')
+            if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
+              echo "::error::发行标签未直接指向预期提交。"
+              exit 1
+            fi
+          fi
+
+  npm:
+    name: 发布至 npm
+    needs: [build, tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm install --global npm@11.5.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: artifacts
+      - name: 校验并发布
+        run: node scripts/发行渠道.mjs npm "${{ needs.build.outputs.version }}" artifacts
+
+  github:
+    name: 发布 GitHub Release
+    needs: [build, tag, npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.build.outputs.version }}
+          path: artifacts
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/发行渠道.mjs github "${{ needs.build.outputs.version }}" artifacts
