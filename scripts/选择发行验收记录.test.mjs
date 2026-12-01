@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { platforms } from "./发行验收证明.mjs";
-import { selectRecords } from "./选择发行验收记录.mjs";
+import { jobsForAttempt, selectRecords } from "./选择发行验收记录.mjs";
 
 function fixture() {
   const version = "1.0.0-alpha.123.1", runId = "123", sourceSha = "a".repeat(40), repositoryId = 42;
@@ -15,6 +15,16 @@ function fixture() {
 
 test("仅重跑签发或部分平台时选择各平台最近成功记录", () => {
   assert.deepEqual(selectRecords(fixture()), [10, 20, 12]);
+});
+
+test("按查询尝试号补全缺失字段并拒绝不一致的响应", () => {
+  const x = fixture();
+  const first = x.jobs.slice(0, 3).map(({ run_attempt, ...job }) => job);
+  const second = [{ ...x.jobs[3] }];
+  x.jobs = [...jobsForAttempt(first, 1), ...jobsForAttempt(second, 2)];
+  assert.deepEqual(selectRecords(x), [10, 20, 12]);
+  assert.throws(() => jobsForAttempt(second, 1), /does not match/);
+  assert.throws(() => jobsForAttempt([null], 1), /does not match/);
 });
 
 test("最近平台任务失败、重复、缺失或未完成时拒绝旧成功记录", () => {

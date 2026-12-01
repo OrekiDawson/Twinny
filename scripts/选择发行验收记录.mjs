@@ -2,6 +2,16 @@ import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { platforms } from "./发行验收证明.mjs";
 
+export function jobsForAttempt(jobs, attempt) {
+  if (!Number.isSafeInteger(attempt) || attempt < 1 || !Array.isArray(jobs)) throw new Error("Invalid job attempt");
+  return jobs.map(job => {
+    if (!job || typeof job !== "object" || (job.run_attempt !== undefined && job.run_attempt !== attempt)) {
+      throw new Error("Job attempt does not match queried attempt");
+    }
+    return { ...job, run_attempt: attempt };
+  });
+}
+
 export function selectRecords({ jobs, artifacts, version, runId, sourceSha, repositoryId, buildAttempt, currentAttempt }) {
   if (!/^[1-9]\d*$/.test(runId) || !/^[1-9]\d*$/.test(buildAttempt) || !/^[1-9]\d*$/.test(currentAttempt) ||
       !/^[a-f0-9]{40}$/.test(sourceSha) || !Number.isSafeInteger(repositoryId) || repositoryId <= 0 ||
@@ -53,7 +63,7 @@ async function main() {
       Number(buildAttempt) > Number(currentAttempt) || Number(currentAttempt) - Number(buildAttempt) > 100) throw new Error("Invalid run identity");
   const attempts = Array.from({ length: Number(currentAttempt) - Number(buildAttempt) + 1 }, (_, i) => Number(buildAttempt) + i);
   const [allJobs, artifacts] = await Promise.all([
-    Promise.all(attempts.map(attempt => pages(`actions/runs/${runId}/attempts/${attempt}/jobs`, "jobs"))),
+    Promise.all(attempts.map(async attempt => jobsForAttempt(await pages(`actions/runs/${runId}/attempts/${attempt}/jobs`, "jobs"), attempt))),
     pages(`actions/runs/${runId}/artifacts`, "artifacts")
   ]);
   const ids = selectRecords({ jobs: allJobs.flat(), artifacts, version, runId, sourceSha,
