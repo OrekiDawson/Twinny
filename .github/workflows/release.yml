@@ -216,7 +216,7 @@ jobs:
 
   recovery:
     name: 核验历史发行运行
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main' && inputs.source_run_id != ''
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main' && (inputs.source_run_id != '' || inputs.source_attempt != '' || inputs.source_version != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
