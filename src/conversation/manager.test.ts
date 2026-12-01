@@ -11296,6 +11296,26 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
   });
 
+  it("clears an unavailable-card cooldown after moving to a new card", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const failure = new LarkOpenApiError("unavailable", { status: 404, retryable: false });
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "fallback progress", phase: "commentary" });
+    manager.submitIncoming(message("m2", "supplement"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(3));
+    const movedCard = await vi.mocked(lark.replyCard).mock.results.at(-1)!.value;
+    await turns[0]!.params.onAgentMessage?.({ id: "three", text: "new card progress", phase: "commentary" });
+    expect(lark.patchCard).toHaveBeenLastCalledWith(movedCard?.messageId, expect.any(Object));
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("new card progress");
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("renders steered message supplements in the working card with media placeholders", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();

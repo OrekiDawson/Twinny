@@ -12623,6 +12623,9 @@ export class ConversationManager {
         throw new Error("Lark card send did not return message_id");
       }
       card.messageId = result.messageId;
+      card.unavailableCardProbeAfterMs = undefined;
+      card.rateLimitedUntilMs = undefined;
+      card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = result.messageId;
       if (active.kind === "side") {
         await this.updateAgentCardMessageMetadataBestEffort(active.replyMessageId, { agentCardMessageId: result.messageId });
@@ -12738,6 +12741,9 @@ export class ConversationManager {
           throw new Error("Lark card send did not return message_id");
         }
         card.messageId = result.messageId;
+        card.unavailableCardProbeAfterMs = undefined;
+        card.rateLimitedUntilMs = undefined;
+        card.consecutiveRateLimitedPatches = 0;
         active.lastAgentReplyMessageId = result.messageId;
         card.lastRenderedJson = serialized;
         return;
@@ -12767,6 +12773,9 @@ export class ConversationManager {
       }
       card.anchorMessageId = active.replyMessageId;
       card.messageId = waitingCardMessageId;
+      card.unavailableCardProbeAfterMs = undefined;
+      card.rateLimitedUntilMs = undefined;
+      card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = waitingCardMessageId;
       card.lastRenderedJson = serialized;
       await this.options.lark.recallMessage(previousMessageId);
@@ -13280,6 +13289,9 @@ export class ConversationManager {
         throw new Error("Lark card reply did not return message_id");
       }
       card.messageId = result.messageId;
+      card.unavailableCardProbeAfterMs = undefined;
+      card.rateLimitedUntilMs = undefined;
+      card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = result.messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
       try {
