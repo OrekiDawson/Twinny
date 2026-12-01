@@ -108,7 +108,7 @@ describe("LarkOpenApiClient", () => {
     const keepAlive = setTimeout(() => undefined, 500);
     try {
       await expect(client.request("/im/v1/messages", { method: "POST" })).rejects.toMatchObject({
-        message: "Lark OpenAPI request timed out"
+        message: "Lark OpenAPI request timed out", detail: { dispatched: false }
       });
       release({ ok: true, status: 200, statusText: "OK", json: async () => ({ code: 0, tenant_access_token: "token", expire: 7200 }) });
       await new Promise((resolve) => setTimeout(resolve, 0));

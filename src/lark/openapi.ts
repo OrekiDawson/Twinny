@@ -36,7 +36,7 @@ export interface LarkOpenApiMultipartFile {
 export class LarkOpenApiError extends TwinnyError {
   constructor(
     message: string,
-    readonly detail: { status?: number; code?: number; responseBody?: unknown; retryable?: boolean; retryAfterMs?: number },
+    readonly detail: { status?: number; code?: number; responseBody?: unknown; retryable?: boolean; retryAfterMs?: number; dispatched?: boolean },
     cause?: unknown
   ) {
     super(message, "LARK_OPENAPI_ERROR", cause);
@@ -69,8 +69,9 @@ export class LarkOpenApiClient {
     let lastError: unknown;
 
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      let dispatched = false;
       try {
-        return await this.withTimeout(options.signal, (signal) => this.requestOnce(pathname, { ...options, signal }));
+        return await this.withTimeout(options.signal, (signal) => this.requestOnce(pathname, { ...options, signal }, () => { dispatched = true; }), () => dispatched);
       } catch (error) {
         lastError = error;
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
@@ -140,26 +141,27 @@ export class LarkOpenApiClient {
     return Math.max(this.retryBaseDelayMs * 2 ** attempt, requested ?? 0);
   }
 
-  private async withTimeout<T>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async withTimeout<T>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>, wasDispatched?: () => boolean): Promise<T> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
       return await abortable(operation(combined), combined);
     } catch (error) {
       if (signal?.aborted) {
-        throw new LarkOpenApiError("Lark OpenAPI request aborted", { retryable: false }, error);
+        throw new LarkOpenApiError("Lark OpenAPI request aborted", { retryable: false, dispatched: wasDispatched?.() }, error);
       }
       if (timeout.aborted) {
-        throw new LarkOpenApiError("Lark OpenAPI request timed out", { retryable: true }, error);
+        throw new LarkOpenApiError("Lark OpenAPI request timed out", { retryable: true, dispatched: wasDispatched?.() }, error);
       }
       throw error;
     }
   }
 
-  private async requestOnce(pathname: string, options: LarkOpenApiRequestOptions): Promise<unknown> {
+  private async requestOnce(pathname: string, options: LarkOpenApiRequestOptions, markDispatched: () => void): Promise<unknown> {
     options.signal?.throwIfAborted();
     const token = await this.tokenManager.getTenantAccessToken();
     options.signal?.throwIfAborted();
+    markDispatched();
     const response = await this.fetch(this.buildUrl(pathname, options.query), {
       method: options.method ?? "GET",
       headers: {

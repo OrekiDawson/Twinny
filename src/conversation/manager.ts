@@ -12869,6 +12869,10 @@ export class ConversationManager {
       card.lastRenderedJson = JSON.stringify(rendered);
     } catch (error) {
       if (!isRetryableAgentCardPatch(error)) {
+        if (isUnknownLarkSendOutcome(error)) {
+          this.log.warn({ error, messageId }, "completed agent card update outcome unknown; avoiding duplicate reply");
+          return;
+        }
         throw error;
       }
       this.log.warn({ error, messageId }, "transient completed agent card update failure; retrying");
@@ -14905,6 +14909,7 @@ function isRetryableAgentCardPatch(error: unknown): boolean {
 }
 
 function isUnknownLarkSendOutcome(error: unknown): boolean {
+  if (error && typeof error === "object" && (error as { detail?: { dispatched?: boolean } }).detail?.dispatched === false) return false;
   const status = error && typeof error === "object"
     ? (error as { detail?: { status?: unknown } }).detail?.status
     : undefined;

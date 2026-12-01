@@ -12118,6 +12118,34 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
   });
 
+  it("does not duplicate final text when the first completed card response is invalid", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("invalid JSON", { retryable: false }));
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalled());
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+  });
+
+  it("falls back when completed card delivery was not dispatched", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.replyCard).mockRejectedValueOnce(new LarkOpenApiError("token timeout", { retryable: true, dispatched: false }));
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalled());
+    expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result");
+  });
+
   it("does not duplicate the final response when completed card delivery is unknown", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
