@@ -7,6 +7,24 @@ import { createLarkSdkLogger, createLogger } from "./logs.js";
 import { createSafeStderrLogger } from "./credentials.js";
 
 describe("credential-safe diagnostics", () => {
+  it("omits oversized log records before parsing without exposing their contents", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-log-test-"));
+    try {
+      const logFile = path.join(dir, "test.log");
+      const logger = createLogger({ logFile });
+      logger.info({ payload: "x".repeat(300_000), api_key: "fake-secret" }, "oversized");
+      logger.info("normal entry");
+      await new Promise<void>((resolve, reject) => logger.flush((error) => error ? reject(error) : resolve()));
+      await vi.waitFor(() => expect(fs.readFileSync(logFile, "utf8")).toContain("normal entry"));
+      const output = fs.readFileSync(logFile, "utf8");
+      expect(output).toContain("Log entry omitted: size limit exceeded");
+      expect(output).not.toContain("fake-secret");
+      expect(output).not.toContain("x".repeat(100));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("redacts actual structured and textual log output", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-log-test-"));
     try {

@@ -4,6 +4,8 @@ import pino, { type Logger } from "pino";
 import type { LarkSdkLogger } from "../lark/types.js";
 import { redactCredentials } from "./credentials.js";
 
+const MAX_LOG_LINE_LENGTH = 256 * 1024;
+
 export interface LoggerOptions {
   level?: string;
   logFile?: string;
@@ -14,6 +16,9 @@ export function createLogger(options: LoggerOptions = {}): Logger {
   const level = options.level ?? process.env.TWINNY_LOG_LEVEL ?? "info";
   const hooks = {
     streamWrite(line: string) {
+      if (line.length > MAX_LOG_LINE_LENGTH) {
+        return '{"msg":"Log entry omitted: size limit exceeded"}\n';
+      }
       try {
         return `${JSON.stringify(redactCredentials(JSON.parse(line)))}\n`;
       } catch {
