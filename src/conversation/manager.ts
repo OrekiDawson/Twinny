@@ -44,6 +44,7 @@ import {
 } from "../lark/filters.js";
 import { isLarkMessageUnavailableError } from "../lark/messages.js";
 import { logger as defaultLogger } from "../observability/logs.js";
+import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
 import {
@@ -15053,6 +15054,7 @@ function formatCodexErrorFailureText(error: CodexErrorNotification): string {
 }
 
 function truncateCodexErrorDetail(value: string): string {
+  value = redactCredentialText(value);
   const chars = Array.from(value);
   if (chars.length <= 500) {
     return value;
