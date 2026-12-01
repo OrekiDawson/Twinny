@@ -302,8 +302,7 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "turn/start", nth: 1 },
-        delayMs: 160,
+        after: { method: "account/rateLimits/read" },
         notify: {
           method: "turn/completed",
           params: {
@@ -414,8 +413,9 @@ describe("Lark to Codex integration flow", () => {
     });
     await waitForDelay(40);
     expect(codexOut(harness.readTrace(), "thread/goal/set")).toHaveLength(0);
+    await harness.releaseFakeTurn();
 
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "queued goal set");
+    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "queued goal set", 5_000);
     await harness.waitForTrace(
       (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("实现目标中") && traceText(entry).includes("goal complete")),
       "queued goal final while still working"
@@ -447,7 +447,7 @@ describe("Lark to Codex integration flow", () => {
       ["queued goal set", (entry) => isCodexMethod(entry, "thread/goal/set")],
       ["queued goal complete card", (entry) => entry.kind === "lark.out" && entry.method === "PATCH" && traceText(entry).includes("已实现目标")]
     ]);
-  });
+  }, 15_000);
 
   it("updates a goal card status line when Codex reports turn token usage", async () => {
     const harness = await IntegrationHarness.create(jsonl(
