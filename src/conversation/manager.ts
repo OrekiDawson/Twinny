@@ -1195,6 +1195,8 @@ interface ActiveTurnCardState {
   pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson }>;
   pendingInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   replacementUuid?: string;
+  paginatedPlanId?: string;
+  paginatedPlanNotice?: string;
   pendingTerminal?: { messageId: string; rendered: LarkCardJson };
   terminalResult?: { text: string; status: "finished" };
   terminalPlan?: {
@@ -13182,6 +13184,22 @@ export class ConversationManager {
       return;
     }
 
+    if (status === "waiting_plan" && active.waiting?.kind === "plan") {
+      const planText = formatPlanUpdateForCard(active.waiting.plan);
+      const planId = createLarkUuid("twinny-plan-page", active.threadId, String(active.runId), planText);
+      if (card.paginatedPlanId !== planId) {
+        card.paginatedPlanNotice = undefined;
+        const size = measureLarkCard(this.renderAgentCard(state, active, status, undefined, undefined, []));
+        if (size.requestBytes > AGENT_CARD_PAGE_BUDGET.requestBytes || size.taggedObjects > AGENT_CARD_PAGE_BUDGET.taggedObjects) {
+          card.messages.push({ id: `plan:${planId}`, text: planText, processOnly: true });
+          card.paginatedPlanNotice = "完整计划已分页，请查看历史进度。";
+          card.paginatedPlanId = planId;
+        } else {
+          card.paginatedPlanId = undefined;
+        }
+      }
+    }
+
     if (card.messageId && !(await this.advanceAgentCardPages(state, active, card, status))) {
       if (attempt < 2 && !card.pendingPage?.outcomeUnknown) {
         card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
@@ -13944,7 +13962,7 @@ export class ConversationManager {
         status === "interrupted_input" ||
         status === "interrupted_plan" ||
         status === "accepted_plan"
-          ? renderWaitingState(active.waiting)
+          ? renderWaitingState(active.waiting, active.card?.paginatedPlanNotice)
           : undefined,
       finalElements,
       mentionOpenIds:
@@ -15825,7 +15843,7 @@ function isNodeErrnoException(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
 }
 
-function renderWaitingState(activeWaiting: ActiveTurnWaiting | undefined):
+function renderWaitingState(activeWaiting: ActiveTurnWaiting | undefined, paginatedPlanNotice?: string):
   | { kind: "request_user_input"; requestId: string; questions: TwinnyAgentCardInputQuestion[] }
   | { kind: "plan"; planText: string }
   | undefined {
@@ -15841,7 +15859,7 @@ function renderWaitingState(activeWaiting: ActiveTurnWaiting | undefined):
   }
   return {
     kind: "plan",
-    planText: formatPlanUpdateForCard(activeWaiting.plan)
+    planText: paginatedPlanNotice ?? formatPlanUpdateForCard(activeWaiting.plan)
   };
 }
 

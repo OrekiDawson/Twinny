@@ -14423,6 +14423,30 @@ describe("ConversationManager", () => {
     turns[1]!.resolve(completed("thread_group", "turn_2"));
   });
 
+  it("paginates an oversized plan while keeping the confirmation form available", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const steps = Array.from({ length: 40 }, (_, index) => `step-${index}-${"x".repeat(900)}`);
+    await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: null, plan: steps.map((step) => ({ step, status: "pending" })) });
+    const cards = [
+      ...vi.mocked(lark.replyCard).mock.calls.map((call) => call[1]),
+      ...vi.mocked(lark.patchCard).mock.calls.map((call) => call[1])
+    ];
+    const visible = JSON.stringify(cards);
+    for (const step of steps) expect(visible).toContain(step);
+    for (const card of cards) {
+      expect(measureLarkCard(card).requestBytes).toBeLessThanOrEqual(24_000);
+      expect(measureLarkCard(card).taggedObjects).toBeLessThanOrEqual(80);
+    }
+    const waiting = cards.find((card) => JSON.stringify(card).includes("确认计划"));
+    expect(waiting).toBeDefined();
+    expect(findTwinnyCardActionValue(waiting!, "plan_implement")).toBeDefined();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("consumes the queued batch from plan waiting, then continues after normal completion", async () => {
     const { codex, turns } = createDeferredCodex();
     const manager = createManager({ repository: createRepository(groupConversationRecord()).repository, codex });
