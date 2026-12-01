@@ -13519,8 +13519,17 @@ describe("ConversationManager", () => {
       }] }
     }, responder);
     await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("等待交互"));
-    vi.mocked(lark.patchCard).mockClear();
-    vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("rejected", { status: 400, retryable: false }));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      const rendered = JSON.stringify(args[1]);
+      if (args[0] === "card_m1_1" && rendered.includes("工作中...") && rendered.includes(`[收到答案] Choose mode: ${expected}`)) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { status: 400, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
     manager.submitCardAction({
       eventId: `event_${action}`, operatorOpenId: "ou_guest", openMessageId: "card_m1_1",
       openChatId: "oc_ignored", actionTag: "button",
@@ -13528,7 +13537,7 @@ describe("ConversationManager", () => {
       formValue: {}, raw: { event_id: `event_${action}` }
     });
     await waitForExpect(() => expect(responder.respond).toHaveBeenCalledWith({ answers: { choice: { answers: [expected] } } }));
-    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything()));
+    await waitForExpect(() => expect(rejected).toBe(true));
     expect(responder.respond).toHaveBeenCalledTimes(1);
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
