@@ -11972,6 +11972,74 @@ describe("ConversationManager", () => {
     db.close();
   });
 
+  it("delivers the final answer when initial card delivery is unknown", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onAgentMessage?.({ id: "final-item", text: "final result", phase: "final_answer" });
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
+    expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", expect.stringContaining("final result"));
+    expect(lark.replyCard).toHaveBeenCalledTimes(1);
+    await manager.shutdown();
+  });
+
+  it("waits for fallback delivery state to be saved before sending the final reply", async () => {
+    const { repository } = createRepository();
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    save.mockImplementation(() => { throw new Error("database unavailable"); });
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(repository.updateCodexThreadStatus).toHaveBeenCalledWith("p2p_ou_guest", "thread_1", "waiting"));
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+    save.mockImplementation(() => undefined);
+    await vi.waitFor(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled(), { timeout: 4_000 });
+    expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+    expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    await manager.shutdown();
+  });
+
+  it.each(["unknown", "delivered"])("does not repeat a fallback final reply after restart: %s", async (outcome) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingInitial: { uuid: "card-id", rendered: {}, outcomeUnknown: true },
+      terminalResult: { status: "finished", text: "final result", kind: "normal", processingMessageIds: ["m1"], turnCompleted: true },
+      fallbackFinalOutcome: outcome
+    } }));
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [larkMessageRecord({ codexThreadId: "thread_1" })] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    repository.markLarkMessagesCompleted = storage.markLarkMessagesCompleted.bind(storage);
+    const { codex } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(lark.replyCard).not.toHaveBeenCalled();
+    expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+    await manager.shutdown();
+    db.close();
+  });
+
   it("keeps an unknown initial card send across restart without sending it again", async () => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);

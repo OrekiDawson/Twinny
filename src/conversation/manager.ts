@@ -1204,6 +1204,7 @@ interface ActiveTurnCardState {
   pendingTerminal?: { messageId: string; rendered: LarkCardJson };
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean }>;
+  fallbackFinalOutcome?: "unknown" | "delivered";
   terminalResult?: {
     text: string;
     status: "finished";
@@ -13448,6 +13449,30 @@ export class ConversationManager {
       }
     }
     if (!card?.messageId || card.fallbackPlain || !isAgentCardOwnedByActive(active, card)) {
+      if (card && !card.messageId && !card.fallbackPlain && isAgentCardOwnedByActive(active, card)) {
+        const text = active.resultText ?? active.finalAgentMessageText ?? "";
+        if (text.trim() && !card.fallbackFinalOutcome) {
+          if (this.options.repository.saveAgentCardCheckpoint) {
+            card.fallbackFinalOutcome = "unknown";
+            try {
+              await this.saveAgentCardCheckpoint(active, card);
+            } catch (error) {
+              card.fallbackFinalOutcome = undefined;
+              this.log.warn({ error, messageId: active.replyMessageId }, "failed to persist fallback delivery state");
+              return false;
+            }
+          }
+          const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" });
+          if (delivered && card.fallbackFinalOutcome) {
+            card.fallbackFinalOutcome = "delivered";
+            try {
+              await this.saveAgentCardCheckpoint(active, card);
+            } catch (error) {
+              this.log.warn({ error, messageId: active.replyMessageId }, "failed to persist fallback delivery result");
+            }
+          }
+        }
+      }
       return true;
     }
     let terminalPlanPersisted = false;
