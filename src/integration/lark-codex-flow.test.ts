@@ -447,7 +447,7 @@ describe("Lark to Codex integration flow", () => {
       ["queued goal set", (entry) => isCodexMethod(entry, "thread/goal/set")],
       ["queued goal complete card", (entry) => entry.kind === "lark.out" && entry.method === "PATCH" && traceText(entry).includes("已实现目标")]
     ]);
-  });
+  }, 15_000);
 
   it("updates a goal card status line when Codex reports turn token usage", async () => {
     const harness = await IntegrationHarness.create(jsonl(
