@@ -51,6 +51,15 @@ describe("credential redaction", () => {
     }
   });
 
+  it("masks authentication values whose padding resembles a sensitive assignment", () => {
+    for (const scheme of ["Bearer", "Basic"]) {
+      for (const padding of ["=", "=="]) {
+        const secret = `fake-access-token${padding}`;
+        expect(redactCredentialText(`api_key=${scheme} ${secret}`)).not.toContain(secret);
+      }
+    }
+  });
+
   it("redacts adjacent sensitive assignments after an authentication scheme", () => {
     for (const scheme of ["Bearer", "Basic"]) {
       for (const separator of [" ", "\n", "\r\n"]) {
