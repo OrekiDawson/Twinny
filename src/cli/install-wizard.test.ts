@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TelemetryClient } from "../telemetry/index.js";
 import { parseTwinnyConfig } from "../config/loader.js";
@@ -19,6 +20,7 @@ import {
   buildServiceEnvironmentForChoice,
   buildServiceEnvironmentStats,
   checkCodexLoginStatus,
+  codexLoginInstructions,
   compareSemver,
   defaultIncludeEnvKey,
   detectCodexBinary,
@@ -48,6 +50,28 @@ afterEach(async () => {
 });
 
 describe("install wizard helpers", () => {
+  it("preserves the Codex home in platform-specific login instructions", () => {
+    const windowsHome = "C:\\Users\\O'Reki\\\u2018配置\u2019";
+    const windows = codexLoginInstructions(windowsHome, "win32");
+    const encoded = windows.match(/FromBase64String\('([^']+)'\)/)?.[1];
+    expect(encoded).toBeDefined();
+    expect(Buffer.from(encoded!, "base64").toString("utf8")).toBe(windowsHome);
+    expect(windows).toContain("PowerShell");
+    if (process.platform === "win32") {
+      const assignment = windows.split("\n")[1]!;
+      const actual = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); ${assignment}; [Console]::Out.Write($env:CODEX_HOME)`
+      ], { encoding: "utf8" });
+      expect(actual).toBe(windowsHome);
+    }
+
+    if (process.platform !== "win32") {
+      const posixHome = "/tmp/O'Reki $(unexpected)/换行\n目录";
+      const assignment = codexLoginInstructions(posixHome, "linux").split("\n然后")[0]!.slice("Codex 尚未登录。请在 POSIX shell 中执行：\n".length);
+      const actual = execFileSync("sh", ["-c", `${assignment}\nprintf '%s' "$CODEX_HOME"`], { encoding: "utf8" });
+      expect(actual).toBe(posixHome);
+    }
+  });
   it("keeps the installer scoped to Feishu", () => {
     expect(installWizardLarkBrand).toBe("feishu");
   });

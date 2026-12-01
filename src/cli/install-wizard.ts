@@ -1238,8 +1238,16 @@ async function ensureCodexLogin(
   }
   throw new InstallExitError(
     "codex_login_required",
-    `Codex 尚未登录。请将 CODEX_HOME 设置为 ${JSON.stringify(codexHome)}，执行 \`codex login\`，然后重新运行 \`twinny install\`。`
+    codexLoginInstructions(codexHome, options.platform ?? process.platform)
   );
+}
+
+export function codexLoginInstructions(codexHome: string, platform: NodeJS.Platform): string {
+  const assignment = platform === "win32"
+    ? `$env:CODEX_HOME = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(codexHome, "utf8").toString("base64")}'))`
+    : `export CODEX_HOME='${codexHome.replaceAll("'", "'\"'\"'")}'`;
+  const shell = platform === "win32" ? "PowerShell" : "POSIX shell";
+  return `Codex 尚未登录。请在 ${shell} 中执行：\n${assignment}\n然后在同一终端执行 \`codex login\`，再重新运行 \`twinny install\`。`;
 }
 
 export function parseCodexVersion(output: string): string | undefined {
