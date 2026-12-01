@@ -11843,6 +11843,38 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("honors Retry-After on completed card patch retries", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      if (messageId === "card_m1_1") throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 });
+      return { messageId };
+    });
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      const count = () => vi.mocked(lark.patchCard).mock.calls.filter(([id]) => id === "card_m1_1").length;
+      expect(count()).toBe(1);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(count()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(count()).toBe(2);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(count()).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(count()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("delivers the final text after completed card retries are exhausted", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();

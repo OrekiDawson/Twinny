@@ -84,6 +84,19 @@ describe("LarkOpenApiClient", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("preserves a download rate limit without waiting for a stalled error body", async () => {
+    const limited = {
+      ...textResponse(429, "Too Many Requests", ""),
+      headers: { get: (key: string) => key === "retry-after" ? "60" : null },
+      text: () => new Promise<string>(() => {})
+    };
+    const fetch = sequenceFetch([{ code: 0, tenant_access_token: "token", expire: 7200 }, limited]);
+    await expect(createOpenApiClient(fetch).download("/im/v1/files/file")).rejects.toMatchObject({
+      detail: { status: 429, retryAfterMs: 60_000 }
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("times out while waiting for a token and does not send later", async () => {
     let release!: (value: unknown) => void;
     const fetch = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));

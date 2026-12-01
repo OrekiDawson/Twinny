@@ -136,8 +136,8 @@ export class LarkOpenApiClient {
 
   private retryDelay(error: unknown, attempt: number): number | undefined {
     const requested = error instanceof LarkOpenApiError ? error.detail.retryAfterMs : undefined;
-    const delay = Math.max(this.retryBaseDelayMs * 2 ** attempt, requested ?? 0);
-    return delay <= 30_000 ? delay : undefined;
+    if (requested !== undefined && requested > 30_000) return undefined;
+    return Math.max(this.retryBaseDelayMs * 2 ** attempt, requested ?? 0);
   }
 
   private async withTimeout<T>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -200,6 +200,13 @@ export class LarkOpenApiClient {
     });
 
     if (!response.ok) {
+      const retryAfterMs = parseRetryAfter(response.headers?.get("retry-after"), this.now());
+      if (retryAfterMs !== undefined && (response.status === 429 || response.status >= 500)) {
+        throw new LarkOpenApiError(
+          `Lark OpenAPI download failed: status=${response.status}`,
+          { status: response.status, retryable: true, retryAfterMs }
+        );
+      }
       const failure = await readDownloadFailure(response);
       throw new LarkOpenApiError(
         `Lark OpenAPI download failed: ${failure.message}`,
@@ -208,7 +215,7 @@ export class LarkOpenApiClient {
           code: failure.code,
           responseBody: failure.body,
           retryable: response.status === 429 || response.status >= 500,
-          retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now())
+          retryAfterMs
         }
       );
     }
