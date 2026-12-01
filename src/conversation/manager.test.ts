@@ -11846,7 +11846,8 @@ describe("ConversationManager", () => {
       expect(after.card.pendingPage.uuid).toBe(before.card.pendingPage.uuid);
       await restarted.recoverUnfinishedMessages();
       await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
-      expect(lark.replyCard).toHaveBeenCalledTimes(1);
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(lark.replyCard).mock.calls[1]![2]?.uuid).toBe(before.card.pendingPage.uuid);
       expect(lark.patchCard).not.toHaveBeenCalled();
     } else {
       if (mode === "archive") {
@@ -11872,6 +11873,44 @@ describe("ConversationManager", () => {
       await restarted.recoverUnfinishedMessages();
       await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.replyCard).toHaveBeenCalledTimes(sends);
+    }
+  });
+
+  it.each([true, false])("recovers an unknown terminal page after restart within the safe window: %s", async (withinWindow) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const archive = { elements: [{ tag: "markdown", content: "history" }] };
+    const page = { elements: [{ tag: "markdown", content: "continuation" }] };
+    const terminal = { elements: [{ tag: "markdown", content: "finished" }] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "old", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingPage: { end: 1, previousMessageId: "old", uuid: "stable-page", archived: archive, rendered: page, outcomeUnknown: true, firstAttemptAt: Date.now() - (withinWindow ? 1_000 : 50 * 60_000), recoveryAttempts: 0 },
+      terminalPlan: { pages: [], rendered: terminal }
+    } }));
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockResolvedValue({ messageId: "continuation" });
+    const manager = createManager({ repository, lark, config: cardModeConfig() });
+    try {
+      await (manager as any).recoverTerminalAgentCardCheckpoints();
+      if (withinWindow) {
+        expect(lark.replyCard).toHaveBeenCalledWith("m1", page, { uuid: "stable-page" });
+        expect(lark.patchCard).toHaveBeenCalledWith("old", archive);
+        expect(lark.patchCard).toHaveBeenCalledWith("continuation", terminal);
+      } else {
+        expect(lark.replyCard).not.toHaveBeenCalled();
+        expect(lark.patchCard).not.toHaveBeenCalled();
+        const saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+        expect(saved.card.pendingPage.outcomeUnknown).toBe(true);
+      }
+    } finally {
+      await manager.shutdown();
+      db.close();
     }
   });
 
@@ -12045,11 +12084,77 @@ describe("ConversationManager", () => {
     await manager.recoverUnfinishedMessages();
     await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
     saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
-    expect(lark.replyFile).toHaveBeenCalledTimes(mode === "unknown" || mode === "permanent" ? 1 : 2);
+    expect(lark.replyFile).toHaveBeenCalledTimes(mode === "permanent" ? 1 : 2);
     expect(vi.mocked(lark.replyFile).mock.calls.every((call) => call[2]?.uuid === "stable-id")).toBe(true);
-    expect(saved.card.pendingFiles).toHaveLength(mode === "unknown" || mode === "permanent" ? 1 : 0);
+    expect(saved.card.pendingFiles).toHaveLength(mode === "permanent" ? 1 : 0);
     await manager.shutdown();
     db.close();
+  });
+
+  it.each([
+    ["within window", -1_000, 0, true],
+    ["expired", -50 * 60_000, 0, false],
+    ["future clock", 1_000, 0, false],
+    ["retry spent", -1_000, 1, false]
+  ])("bounds unknown attachment recovery: %s", async (_name, age, attempts, retry) => {
+    const lark = createLarkResponder();
+    const manager = createManager({ lark });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const file = { fileKey: "file", fileName: "a.txt", anchorMessageId: "m1", uuid: "stable-id", outcomeUnknown: true, firstAttemptAt: now + age, recoveryAttempts: attempts };
+    const card = { pendingFiles: [file] };
+    const save = vi.fn();
+    try {
+      await (manager as any).deliverPendingAgentCardFiles(card, save);
+      expect(lark.replyFile).toHaveBeenCalledTimes(retry ? 1 : 0);
+      if (retry) {
+        expect(lark.replyFile).toHaveBeenCalledWith("m1", "file", { uuid: "stable-id" });
+        expect(card.pendingFiles).toEqual([]);
+        expect(save).toHaveBeenCalledTimes(2);
+      } else {
+        expect(card.pendingFiles).toEqual([file]);
+        expect(save).not.toHaveBeenCalled();
+      }
+    } finally {
+      clock.mockRestore();
+      await manager.shutdown();
+    }
+  });
+
+  it("keeps an unknown attachment after a rejected recovery and does not retry again", async () => {
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyFile).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true }));
+    const manager = createManager({ lark });
+    const file = { fileKey: "file", fileName: "a.txt", anchorMessageId: "m1", uuid: "stable-id", outcomeUnknown: true, firstAttemptAt: Date.now(), recoveryAttempts: 0 };
+    const card = { pendingFiles: [file] };
+    const save = vi.fn();
+    try {
+      await (manager as any).deliverPendingAgentCardFiles(card, save);
+      await (manager as any).deliverPendingAgentCardFiles(card, save);
+      expect(lark.replyFile).toHaveBeenCalledTimes(1);
+      expect(file).toMatchObject({ outcomeUnknown: true, recoveryAttempts: 1 });
+      expect(card.pendingFiles).toEqual([file]);
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("does not send an unknown attachment if checkpoint saving outlasts the safe window", async () => {
+    const lark = createLarkResponder();
+    const manager = createManager({ lark });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const file = { fileKey: "file", fileName: "a.txt", anchorMessageId: "m1", uuid: "stable-id", outcomeUnknown: true, firstAttemptAt: now, recoveryAttempts: 0 };
+    const card = { pendingFiles: [file] };
+    try {
+      await (manager as any).deliverPendingAgentCardFiles(card, () => clock.mockReturnValue(now + 50 * 60_000));
+      expect(lark.replyFile).not.toHaveBeenCalled();
+      expect(card.pendingFiles).toEqual([file]);
+      expect(file).toMatchObject({ outcomeUnknown: true, recoveryAttempts: 1 });
+    } finally {
+      clock.mockRestore();
+      await manager.shutdown();
+    }
   });
 
   it("finishes the turn when saving the terminal card checkpoint fails", async () => {
@@ -12720,7 +12825,7 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("does not resend a page whose delivery outcome is unknown", async () => {
+  it("retries an unknown page at most once with identical content and UUID", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     const reply = vi.mocked(lark.replyCard);
@@ -12735,7 +12840,9 @@ describe("ConversationManager", () => {
     for (let index = 0; index < 30; index++) {
       await turns[0]!.params.onAgentMessage?.({ id: `unknown-${index}`, text: `unknown-${index}-${"x".repeat(1400)}`, phase: "commentary" });
     }
-    expect(reply.mock.calls.filter((call) => call[2]?.uuid)).toHaveLength(1);
+    const pageCalls = reply.mock.calls.filter((call) => call[2]?.uuid);
+    expect(pageCalls).toHaveLength(2);
+    expect(pageCalls[1]).toEqual(pageCalls[0]);
     expect(lark.recallMessage).not.toHaveBeenCalled();
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
     turns[0]!.resolve(completed("thread_1", "turn_1"));

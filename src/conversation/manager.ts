@@ -1198,7 +1198,7 @@ interface ActiveTurnCardState {
   checkpointMessageId?: string;
   pageMessages?: TwinnyAgentCardMessage[];
   pageSourceCount?: number;
-  pendingPage?: { end: number; rendered: LarkCardJson; uuid: string; previousMessageId: string; archived: LarkCardJson; outcomeUnknown?: boolean };
+  pendingPage?: { end: number; rendered: LarkCardJson; uuid: string; previousMessageId: string; archived: LarkCardJson; outcomeUnknown?: boolean; firstAttemptAt?: number; recoveryAttempts?: number };
   pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson; retryAfterAt?: number; retryCount?: number }>;
   pendingInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingPlanInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
@@ -1207,7 +1207,7 @@ interface ActiveTurnCardState {
   paginatedPlanNotice?: string;
   pendingTerminal?: { messageId: string; rendered: LarkCardJson; retryAfterAt?: number };
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
-  pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean }>;
+  pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean; firstAttemptAt?: number; recoveryAttempts?: number }>;
   fallbackFinalOutcome?: "unknown" | "delivered";
   fallbackFinalRetryAfterAt?: number;
   terminalResult?: {
@@ -13172,14 +13172,13 @@ export class ConversationManager {
               };
             }
             const pending = card.pendingPage;
-            if (pending.outcomeUnknown) break;
-            pending.outcomeUnknown = true;
-            await save();
+            const wasUnknown = pending.outcomeUnknown === true;
+            if (!(await prepareIdempotentLarkDelivery(pending, save))) break;
             let result: LarkReplyResult | LarkSendMessageResult | void;
             try {
               result = await this.sendNewAgentCardMessage(card, pending.rendered, pending.uuid);
             } catch (error) {
-              if (!isUnknownLarkSendOutcome(error)) {
+              if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
                 pending.outcomeUnknown = false;
                 await save();
               }
@@ -13323,22 +13322,16 @@ export class ConversationManager {
         };
       }
       const pending = card.pendingPage;
-      if (pending.outcomeUnknown) {
+      const wasUnknown = pending.outcomeUnknown === true;
+      if (!(await prepareIdempotentLarkDelivery(pending, () => this.saveAgentCardCheckpoint(active, card)))) {
         this.log.warn({ messageId: pending.previousMessageId }, "agent card page delivery outcome remains unknown");
         return false;
-      }
-      pending.outcomeUnknown = true;
-      try {
-        await this.saveAgentCardCheckpoint(active, card);
-      } catch (error) {
-        pending.outcomeUnknown = false;
-        throw error;
       }
       let result: LarkReplyResult | LarkSendMessageResult | void;
       try {
         result = await this.sendNewAgentCardMessage(card, pending.rendered, pending.uuid);
       } catch (error) {
-        if (!isUnknownLarkSendOutcome(error)) {
+        if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
           pending.outcomeUnknown = false;
           const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
           if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -13867,16 +13860,16 @@ export class ConversationManager {
 
   private async deliverPendingAgentCardFiles(card: ActiveTurnCardState, save: () => Promise<void> | void): Promise<void> {
     for (const file of [...(card.pendingFiles ?? [])]) {
-      if (file.outcomeUnknown || file.permanentFailure) continue;
-      file.outcomeUnknown = true;
-      await save();
+      if (file.permanentFailure) continue;
+      const wasUnknown = file.outcomeUnknown;
+      if (!(await prepareIdempotentLarkDelivery(file, save))) continue;
       try {
         const result = await this.options.lark.replyFile(file.anchorMessageId, file.fileKey, { uuid: file.uuid });
         if (!result?.messageId) continue;
         card.pendingFiles = card.pendingFiles?.filter((item) => item !== file);
         await save();
       } catch (error) {
-        if (!isUnknownLarkSendOutcome(error)) {
+        if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
           file.outcomeUnknown = false;
           const detail = error && typeof error === "object" ? (error as { detail?: { dispatched?: boolean; status?: number; retryable?: boolean } }).detail : undefined;
           file.permanentFailure = detail?.dispatched !== false && detail?.status !== 429 && detail?.retryable !== true;
@@ -16111,6 +16104,35 @@ function isRetryableAgentCardPatch(error: unknown): boolean {
 function isUnavailableAgentCard(error: unknown): boolean {
   const status = error && typeof error === "object" ? (error as { detail?: { status?: unknown } }).detail?.status : undefined;
   return status === 403 || status === 404 || status === 410;
+}
+
+async function prepareIdempotentLarkDelivery(
+  delivery: { outcomeUnknown?: boolean; firstAttemptAt?: number; recoveryAttempts?: number },
+  save: () => Promise<void> | void
+): Promise<boolean> {
+  const now = Date.now();
+  const previous = { ...delivery };
+  // Lark documents a one-hour UUID deduplication period; leave a margin for request delay.
+  const withinWindow = (first: unknown, current: number): first is number =>
+    typeof first === "number" && Number.isFinite(first) && first <= current && current - first < 50 * 60_000;
+  if (delivery.outcomeUnknown) {
+    const first = delivery.firstAttemptAt;
+    if (!withinWindow(first, now) || (delivery.recoveryAttempts ?? 0) >= 1) return false;
+    delivery.recoveryAttempts = (delivery.recoveryAttempts ?? 0) + 1;
+  } else {
+    delivery.outcomeUnknown = true;
+    delivery.firstAttemptAt = now;
+    delivery.recoveryAttempts = 0;
+  }
+  try {
+    await save();
+  } catch (error) {
+    delivery.outcomeUnknown = previous.outcomeUnknown;
+    delivery.firstAttemptAt = previous.firstAttemptAt;
+    delivery.recoveryAttempts = previous.recoveryAttempts;
+    throw error;
+  }
+  return !previous.outcomeUnknown || withinWindow(delivery.firstAttemptAt, Date.now());
 }
 
 function isUnknownLarkSendOutcome(error: unknown): boolean {
