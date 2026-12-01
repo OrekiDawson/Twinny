@@ -122,10 +122,14 @@ export class CodexProtocolClient extends EventEmitter {
       return;
     }
     this.readLoopDone = this.readLoop().catch((error: unknown) => {
-      const parsedError =
-        error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_PROTOCOL_READ_ERROR");
+      if (this.closed) return;
+      this.closed = true;
+      const parsedError = error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_CALLBACK_ERROR"
+        ? error
+        : new TwinnyError("Codex protocol read failed", "CODEX_PROTOCOL_READ_ERROR", error);
       this.failAllPending(parsedError);
-      this.emit("error", parsedError);
+      if (this.listenerCount("error") > 0) this.emit("error", parsedError);
+      this.emit("close");
     });
   }
 
@@ -209,17 +213,25 @@ export class CodexProtocolClient extends EventEmitter {
       while (newlineIndex !== -1) {
         const line = buffer.slice(0, newlineIndex);
         buffer = buffer.slice(newlineIndex + 1);
-        this.handleLine(line);
+        this.dispatchLine(line);
         newlineIndex = buffer.indexOf("\n");
       }
     }
     if (buffer.trim().length > 0) {
-      this.handleLine(buffer);
+      this.dispatchLine(buffer);
     }
     if (!this.closed) {
       this.closed = true;
       this.failAllPending(new TwinnyError("Codex protocol stream ended", "CODEX_PROTOCOL_CLOSED"));
       this.emit("close");
+    }
+  }
+
+  private dispatchLine(line: string): void {
+    try {
+      this.handleLine(line);
+    } catch (error) {
+      throw new TwinnyError("Codex protocol message handler failed", "CODEX_PROTOCOL_CALLBACK_ERROR", error);
     }
   }
 

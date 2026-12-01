@@ -4,6 +4,39 @@ import { TWINNY_VERSION } from "../version.js";
 import { CodexProtocolClient, createInitializeParams } from "./protocol.js";
 
 describe("CodexProtocolClient", () => {
+  it("closes the protocol and rejects future requests when the read stream fails", async () => {
+    const readable = new PassThrough();
+    const writable = new PassThrough();
+    const protocol = new CodexProtocolClient(readable, writable, { requestTimeoutMs: 0 });
+    const errors = vi.fn();
+    const closed = vi.fn();
+    protocol.on("error", errors);
+    protocol.on("close", closed);
+    protocol.start();
+    const pending = expect(protocol.request("one")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_READ_ERROR" });
+    readable.destroy(new Error("read failed"));
+    await pending;
+    await protocol.waitForClose();
+    await expect(protocol.request("two")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes a message handler failure from a stream failure", async () => {
+    const readable = new PassThrough();
+    const protocol = new CodexProtocolClient(readable, new PassThrough(), { requestTimeoutMs: 0 });
+    const errors = vi.fn();
+    protocol.on("error", errors);
+    protocol.on("notification", () => { throw new Error("handler failed"); });
+    protocol.start();
+    const pending = expect(protocol.request("one")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CALLBACK_ERROR" });
+    readable.write(JSON.stringify({ method: "event" }) + "\n");
+    await pending;
+    await protocol.waitForClose();
+    expect(errors).toHaveBeenCalledWith(expect.objectContaining({ code: "CODEX_PROTOCOL_CALLBACK_ERROR" }));
+    await expect(protocol.request("two")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+  });
+
   it("rejects every pending request when stdin fails", async () => {
     const readable = new PassThrough();
     const writable = new PassThrough();
