@@ -12410,7 +12410,8 @@ export class ConversationManager {
     try {
       await this.options.lark.replyText(messageId, text);
     } catch (error) {
-      this.log.warn({ error, messageId }, "failed to send lark control reply");
+      const cause = error instanceof Error ? error.cause : undefined;
+      this.log.warn({ error: toErrorMessage(error), cause: cause === undefined ? undefined : toErrorMessage(cause), messageId }, "failed to send lark control reply");
     }
   }
 
@@ -16978,7 +16979,7 @@ function compactInlineText(value: string): string {
 }
 
 function goalContentForPendingMessage(message: PendingMessage): string {
-  return compactInlineText(goalDisplayContentForPendingMessage(message));
+  return goalDisplayContentForPendingMessage(message);
 }
 
 function goalDisplayContentForPendingMessage(message: PendingMessage): string {

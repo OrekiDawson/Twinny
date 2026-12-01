@@ -322,7 +322,7 @@ describe("Lark to Codex integration flow", () => {
         reply: {
           goal: {
             threadId: "guest_thread_1",
-            objective: "ship queued goal /plan ignored",
+            objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
             status: "active",
             tokenBudget: null,
             tokensUsed: 0,
@@ -377,7 +377,7 @@ describe("Lark to Codex integration flow", () => {
             turnId: "goal_turn_queued",
             goal: {
               threadId: "guest_thread_1",
-              objective: "ship queued goal /plan ignored",
+              objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
               status: "complete",
               tokenBudget: null,
               tokensUsed: 0,
@@ -401,14 +401,14 @@ describe("Lark to Codex integration flow", () => {
       data: receiveMessageEvent({
         eventId: "e_goal_queued",
         messageId: "m_goal_queued",
-        text: "/queue /goal ship queued goal /plan ignored"
+        text: "/queue /goal ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)"
       })
     }));
     await harness.waitForExpect(() => {
       expect(harness.repository.getLarkMessageById("m_goal_queued")).toMatchObject({
         routeKind: "goal_message",
         status: "queued",
-        text: "ship queued goal /plan ignored"
+        text: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)"
       });
     });
     await waitForDelay(40);
@@ -434,7 +434,7 @@ describe("Lark to Codex integration flow", () => {
     const goalSet = codexOut(trace, "thread/goal/set")[0]!;
     expect(goalSet.message.params).toMatchObject({
       threadId: "guest_thread_1",
-      objective: "ship queued goal /plan ignored",
+      objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
       status: "active"
     });
     expect(goalSet.message.params).not.toHaveProperty("tokenBudget");

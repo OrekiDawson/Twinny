@@ -13970,14 +13970,14 @@ describe("ConversationManager", () => {
     expect(completedSerialized).not.toContain("工作过程");
   });
 
-  it("renders a multi-paragraph goal without changing the existing Codex objective", async () => {
+  it("preserves a multi-paragraph goal in the native Codex objective", async () => {
     const { codex, goals } = createDeferredGoalCodex();
     const lark = createLarkResponder();
     const manager = createManager({ codex, lark, config: cardModeConfig() });
-    const text = "# Goal\n\n- **First**\n- Second";
+    const text = "# 长期目标 🚀\n\n- **第一阶段**\n- [参考](https://example.com/说明)\n\n第二阶段";
     manager.submitIncoming(message("m1", `/goal ${text}`));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
-    expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective: "# Goal - **First** - Second" }));
+    expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective: text }));
     expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls[0]![1])).toContain(
       JSON.stringify(`[设置目标]\n\n${text}`).slice(1, -1)
     );
