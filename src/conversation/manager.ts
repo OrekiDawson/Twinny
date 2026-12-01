@@ -1171,6 +1171,7 @@ interface ActiveTurnCardState {
   timer?: ActiveTurnCardTimer;
   completedPatchRetryTimer?: NodeJS.Timeout;
   acceptedPlanPatchTimer?: NodeJS.Timeout;
+  waitingNotificationTimer?: NodeJS.Timeout;
   consecutiveRateLimitedPatches?: number;
   unavailableCardReplacements?: number;
   unavailableCardProbeAfterMs?: number;
@@ -6749,7 +6750,10 @@ export class ConversationManager {
       }).catch((error) => {
         this.log.warn({ error, messageId: card.messageId }, "failed to retry side follow-up card update");
       });
-    }, SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
+    }, Math.min(CRON_TIMER_MAX_DELAY_MS, Math.max(
+      SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS,
+      Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0) - Date.now()
+    )));
     timer.unref?.();
   }
 
@@ -12820,7 +12824,8 @@ export class ConversationManager {
   private async notifyAgentCardBestEffort(
     state: ConversationState,
     active: ActiveTurn,
-    status: "waiting_input" | "waiting_plan"
+    status: "waiting_input" | "waiting_plan",
+    attempt = 0
   ): Promise<void> {
     const card = active.card;
     if (!card || card.fallbackPlain || !isAgentCardOwnedByActive(active, card)) {
@@ -12856,6 +12861,10 @@ export class ConversationManager {
         state.pendingBatch.length > 0 ||
         (await this.shouldUpdateCompletedAgentCardInPlace(active, previousMessageId));
       if (shouldUpdateInPlace) {
+        if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+          this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
+          return;
+        }
         await this.options.lark.patchCard(previousMessageId, rendered);
         card.lastRenderedJson = serialized;
         active.lastAgentReplyMessageId = previousMessageId;
@@ -12877,10 +12886,41 @@ export class ConversationManager {
     } catch (error) {
       if (card.messageId && isLarkSingleMessageUpdateFrequencyLimit(error)) {
         this.recordNonTerminalAgentCardRateLimit(active, card, card.messageId, status, error);
+        if (attempt < 2) {
+          card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
+          this.scheduleWaitingAgentCardNotification(state, active, status, attempt + 1);
+        }
         return;
       }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to notify waiting agent card");
     }
+  }
+
+  private scheduleWaitingAgentCardNotification(
+    state: ConversationState,
+    active: ActiveTurn,
+    status: "waiting_input" | "waiting_plan",
+    attempt: number
+  ): void {
+    const card = active.card;
+    const waiting = active.waiting;
+    const messageId = card?.messageId;
+    if (!card || !waiting || !messageId) return;
+    if (card.waitingNotificationTimer) clearTimeout(card.waitingNotificationTimer);
+    const delay = Math.min(CRON_TIMER_MAX_DELAY_MS, Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now()));
+    card.waitingNotificationTimer = setTimeout(() => {
+      card.waitingNotificationTimer = undefined;
+      void state.controlQueue.enqueue(async () => {
+        if (state.active !== active || active.cancelRequested || active.waiting !== waiting ||
+          !isAgentCardMessageCurrent(active, card, messageId)) return;
+        if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+          this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
+          return;
+        }
+        await this.notifyAgentCardBestEffort(state, active, status, attempt);
+      }).catch((error) => this.log.warn({ error, messageId }, "failed to enqueue waiting card notification"));
+    }, delay);
+    card.waitingNotificationTimer.unref?.();
   }
 
   private async completeAgentCardBestEffort(
@@ -13306,6 +13346,10 @@ export class ConversationManager {
 
   private startAgentCardTimer(state: ConversationState, active: ActiveTurn): void {
     const card = active.card;
+    if (card?.waitingNotificationTimer) {
+      clearTimeout(card.waitingNotificationTimer);
+      card.waitingNotificationTimer = undefined;
+    }
     if (!card || card.fallbackPlain || !card.messageId || !isAgentCardOwnedByActive(active, card)) {
       return;
     }
@@ -13349,6 +13393,10 @@ export class ConversationManager {
 
   private stopAgentCardTimer(active: ActiveTurn): void {
     const card = active.card;
+    if (card?.waitingNotificationTimer) {
+      clearTimeout(card.waitingNotificationTimer);
+      card.waitingNotificationTimer = undefined;
+    }
     const timer = card?.timer;
     if (!timer || timer.ownerRunId !== active.runId) {
       return;
@@ -17690,7 +17738,8 @@ function cloneActiveTurnCardForRecovery(card: ActiveTurnCardState | undefined): 
     messages: [...card.messages],
     timer: undefined,
     completedPatchRetryTimer: undefined,
-    acceptedPlanPatchTimer: undefined
+    acceptedPlanPatchTimer: undefined,
+    waitingNotificationTimer: undefined
   };
 }
 
