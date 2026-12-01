@@ -6964,7 +6964,11 @@ export class ConversationManager {
     state.active = undefined;
     active.cancelRequested = true;
     await this.clearReactionBestEffort(active);
-    await this.patchAgentCardBestEffort(state, active, "accepted_plan");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "accepted_plan");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update accepted plan card");
+    }
     await this.setThreadModeBestEffort(active.conversationKey, active.threadId, "default");
     await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "idle");
     await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
