@@ -80,14 +80,54 @@ describe("credential-safe diagnostics", () => {
     expect(output).toContain("normal");
   });
 
-  it("stops emitting stderr when a multiline sensitive value exceeds the limit", () => {
+  it("resumes stderr after an oversized multiline sensitive value closes", () => {
     const log = vi.fn();
     const stream = createSafeStderrLogger(log, 32);
     stream.write('api_key="first-secret\n');
     stream.write('second-secret-is-too-long\n');
-    stream.write('third-secret"\n');
+    stream.write('third-secret"\nnormal after secret\n');
     stream.end();
-    expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
+    const output = JSON.stringify(log.mock.calls);
+    expect(output).not.toContain("first-secret");
+    expect(output).not.toContain("second-secret");
+    expect(output).not.toContain("third-secret");
+    expect(output).toContain("normal after secret");
+  });
+
+  it("tracks sensitive values after an oversized line and across chunk boundaries", () => {
+    const log = vi.fn();
+    const stream = createSafeStderrLogger(log, 32);
+    stream.write("x".repeat(40) + ' api_');
+    stream.write('key="""first-secret\nsecond-secret"');
+    stream.write('""\nnormal\n');
+    const output = JSON.stringify(log.mock.calls);
+    expect(output).not.toContain("first-secret");
+    expect(output).not.toContain("second-secret");
+    expect(output).toContain("normal");
+  });
+
+  it("protects a sensitive assignment split over lines at every chunk boundary", () => {
+    const input = 'api_key\n = "first-secret\nsecond-secret"\nnormal\n';
+    for (let i = 0; i <= input.length; i++) {
+      const log = vi.fn();
+      const stream = createSafeStderrLogger(log);
+      stream.write(input.slice(0, i));
+      stream.write(input.slice(i));
+      stream.end();
+      const output = JSON.stringify(log.mock.calls);
+      expect(output).not.toContain("first-secret");
+      expect(output).not.toContain("second-secret");
+      expect(output).toContain("normal");
+    }
+  });
+
+  it("handles many lines within a sensitive value and recovers afterward", () => {
+    const log = vi.fn();
+    const stream = createSafeStderrLogger(log, 65_536);
+    stream.write('api_key="' + 'secret\n'.repeat(12_000) + 'end"\nnormal\n');
+    const output = JSON.stringify(log.mock.calls);
+    expect(output).not.toContain("secret");
+    expect(output).toContain("normal");
   });
 
   it("never emits an unterminated multiline sensitive value", () => {
