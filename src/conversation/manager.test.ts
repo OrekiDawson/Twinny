@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { measureLarkCard } from "../lark/cards.js";
+import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
 import { LarkOpenApiError } from "../lark/openapi.js";
@@ -15956,6 +15956,31 @@ describe("ConversationManager", () => {
     expect(vi.mocked(lark.patchCard).mock.calls.at(-1)?.[0]).toBe("card_m_side_finished_shutdown_1");
     const shutdownCard = vi.mocked(lark.patchCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     expect(JSON.stringify(shutdownCard)).not.toContain("继续追问");
+  });
+
+  it("removes side input from the last paginated card without rebuilding historical pages", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side_long", "/side inspect"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    for (let index = 0; index < 45; index++) {
+      await turns[0]!.params.onAgentMessage?.({ id: `side-${index}`, text: `side-${index}-${"x".repeat(1500)}`, phase: "commentary" });
+    }
+    turns[0]!.resolve({ threadId: "thread_1_side", turnId: "turn_1", text: "done", status: "completed" });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("继续追问"));
+    const [messageId, before] = vi.mocked(lark.patchCard).mock.calls.at(-1)!;
+    vi.mocked(lark.patchCard).mockClear();
+    await manager.shutdown();
+    const [updatedId, after] = vi.mocked(lark.patchCard).mock.calls.at(-1)!;
+    expect(updatedId).toBe(messageId);
+    const beforeBody = before.body as { elements: LarkCardElement[] };
+    const afterBody = after.body as { elements: LarkCardElement[] };
+    expect(afterBody.elements).toEqual(beforeBody.elements.filter((element) => element.name !== SIDE_FOLLOWUP_INPUT_FORM_NAME));
+    expect(measureLarkCard(after).taggedObjects).toBeLessThanOrEqual(80);
+    expect(measureLarkCard(after).requestBytes).toBeLessThanOrEqual(24_000);
   });
 
   it("rejects new submissions during shutdown without clearing unfinished message state", async () => {

@@ -10718,7 +10718,18 @@ export class ConversationManager {
         continue;
       }
       try {
-        const rendered = this.renderSideSessionTerminalCard(session, "finished");
+        const rendered = session.card.lastRenderedJson
+          ? JSON.parse(session.card.lastRenderedJson) as LarkCardJson
+          : this.renderSideSessionTerminalCard(session, "finished");
+        const body = rendered.body as { elements?: LarkCardElement[] } | undefined;
+        if (!body || !Array.isArray(body.elements)) throw new Error("Invalid finished side card body");
+        body.elements = body.elements.filter((element) =>
+          !(element.tag === "input" && element.name === SIDE_FOLLOWUP_INPUT_FORM_NAME)
+        );
+        const size = measureLarkCard(rendered);
+        if (size.requestBytes > AGENT_CARD_PAGE_BUDGET.requestBytes || size.taggedObjects > AGENT_CARD_PAGE_BUDGET.taggedObjects) {
+          throw new Error("Finished side card exceeds page budget");
+        }
         await this.options.lark.patchCard(session.card.messageId, rendered);
         session.card.lastRenderedJson = JSON.stringify(rendered);
         removed += 1;
