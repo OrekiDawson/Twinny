@@ -1266,14 +1266,14 @@ export function adaptLarkSender(
     replyMarkdown: async (
       messageId: string,
       markdown: string,
-      options?: { replyInThread?: boolean }
+      options?: { replyInThread?: boolean; uuid?: string }
     ): Promise<{ messageId?: string; raw?: unknown }> => {
       return sender.replyMarkdown(messageId, markdown, options);
     },
     replyPost: async (
       messageId: string,
       content: Parameters<LarkMessageSender["replyPost"]>[1],
-      options?: { replyInThread?: boolean }
+      options?: { replyInThread?: boolean; uuid?: string }
     ): Promise<{ messageId?: string; raw?: unknown }> => {
       return sender.replyPost(messageId, content, options);
     },

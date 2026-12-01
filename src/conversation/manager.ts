@@ -1209,6 +1209,7 @@ interface ActiveTurnCardState {
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean; firstAttemptAt?: number; recoveryAttempts?: number }>;
   fallbackFinalOutcome?: "unknown" | "delivered";
+  fallbackFinalDelivery?: { uuid: string; outcomeUnknown?: boolean; firstAttemptAt?: number; recoveryAttempts?: number };
   fallbackFinalRetryAfterAt?: number;
   terminalResult?: {
     text: string;
@@ -13673,10 +13674,25 @@ export class ConversationManager {
     if (!card?.messageId || card.fallbackPlain || !isAgentCardOwnedByActive(active, card)) {
       if (card && !card.messageId && !card.fallbackPlain && isAgentCardOwnedByActive(active, card)) {
         const text = active.resultText ?? active.finalAgentMessageText ?? "";
-        if (text.trim() && !card.fallbackFinalOutcome) {
+        if (text.trim() && card.fallbackFinalOutcome !== "delivered") {
           if ((card.fallbackFinalRetryAfterAt ?? 0) > Date.now()) return false;
-          if (this.options.repository.saveAgentCardCheckpoint) {
-            card.fallbackFinalOutcome = "unknown";
+          const wasUnknown = card.fallbackFinalOutcome === "unknown";
+          const safeReplay = active.card?.delivery?.kind !== "direct" &&
+            !containsSendToLarkDirective(text) && markdownImageReferences(text).length === 0;
+          if (wasUnknown && (!safeReplay || !card.fallbackFinalDelivery)) return false;
+          if (safeReplay && !card.fallbackFinalDelivery && this.options.repository.saveAgentCardCheckpoint) {
+            card.fallbackFinalDelivery = { uuid: createLarkUuid("twinny-final-fallback", active.threadId, active.replyMessageId) };
+          }
+          card.fallbackFinalOutcome = "unknown";
+          if (card.fallbackFinalDelivery) {
+            try {
+              if (!await prepareIdempotentLarkDelivery(card.fallbackFinalDelivery, () => this.saveAgentCardCheckpoint(active, card))) return false;
+            } catch (error) {
+              if (!wasUnknown) card.fallbackFinalOutcome = undefined;
+              this.log.warn({ error, messageId: active.replyMessageId }, "failed to persist fallback delivery state");
+              return false;
+            }
+          } else if (this.options.repository.saveAgentCardCheckpoint) {
             try {
               await this.saveAgentCardCheckpoint(active, card);
             } catch (error) {
@@ -13686,9 +13702,10 @@ export class ConversationManager {
             }
           }
           let deliveryError: unknown;
-          const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; });
-          if (!delivered && deliveryError && !isUnknownLarkSendOutcome(deliveryError) && card.fallbackFinalOutcome) {
+          const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; }, card.fallbackFinalDelivery?.uuid);
+          if (!delivered && deliveryError && !wasUnknown && !isUnknownLarkSendOutcome(deliveryError)) {
             card.fallbackFinalOutcome = undefined;
+            if (card.fallbackFinalDelivery) card.fallbackFinalDelivery.outcomeUnknown = false;
             const retryAfter = (deliveryError as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
             if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
               card.fallbackFinalRetryAfterAt = Date.now() + retryAfter;
@@ -13700,6 +13717,7 @@ export class ConversationManager {
             }
             return false;
           }
+          if (!delivered) return false;
           if (delivered && card.fallbackFinalOutcome) {
             card.fallbackFinalOutcome = "delivered";
             card.fallbackFinalRetryAfterAt = undefined;
@@ -14572,7 +14590,8 @@ export class ConversationManager {
     active: ActiveTurn,
     messageId: string,
     agentMessage: CodexAgentMessage,
-    onDeliveryError?: (error: unknown) => void
+    onDeliveryError?: (error: unknown) => void,
+    uuid?: string
   ): Promise<boolean> {
     if (isSilentCronActive(active)) {
       return false;
@@ -14592,14 +14611,14 @@ export class ConversationManager {
       const outbound = await this.prepareAgentReplyForLark(markdown, active.workspace, { parseCodexAtTags });
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
-          const result = await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown));
+          const result = uuid ? await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown), { uuid }) : await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown));
           delivered = true;
           if (result?.messageId) {
             active.lastAgentReplyMessageId = result.messageId;
           }
           return true;
         }
-        const result = await this.options.lark.replyMarkdown(messageId, markdown);
+        const result = uuid ? await this.options.lark.replyMarkdown(messageId, markdown, { uuid }) : await this.options.lark.replyMarkdown(messageId, markdown);
         delivered = true;
         if (result?.messageId) {
           active.lastAgentReplyMessageId = result.messageId;
@@ -14607,7 +14626,7 @@ export class ConversationManager {
         return true;
       }
 
-      const result = await this.options.lark.replyPost(messageId, outbound.postContent);
+      const result = uuid ? await this.options.lark.replyPost(messageId, outbound.postContent, { uuid }) : await this.options.lark.replyPost(messageId, outbound.postContent);
       delivered = true;
       if (result?.messageId) {
         active.lastAgentReplyMessageId = result.messageId;
