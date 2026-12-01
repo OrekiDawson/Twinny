@@ -642,18 +642,10 @@ export class CodexAppServer extends EventEmitter {
     modelSettings: { model: string; effort: string | null; modelProvider: string }
   ): Promise<Record<string, unknown>> {
     const config = await this.bashContextConfig(cwd);
-    const agents = config.agents && typeof config.agents === "object" && !Array.isArray(config.agents)
-      ? config.agents as Record<string, unknown>
-      : {};
     return {
       ...config,
       model_provider: modelSettings.modelProvider,
-      model_reasoning_effort: modelSettings.effort,
-      agents: {
-        ...agents,
-        default_subagent_model: modelSettings.model,
-        default_subagent_reasoning_effort: modelSettings.effort
-      }
+      model_reasoning_effort: modelSettings.effort
     };
   }
 

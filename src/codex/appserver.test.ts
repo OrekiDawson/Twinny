@@ -597,6 +597,10 @@ describe("CodexAppServer", () => {
       }
       const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
       expect(settingsUpdates).toHaveLength(7);
+      for (const request of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
+        const params = request.params as { config?: { agents?: unknown } };
+        expect(params.config?.agents).toBeUndefined();
+      }
       expect(settingsUpdates[0]).toMatchObject({
         params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: "high" }
       });
@@ -606,11 +610,7 @@ describe("CodexAppServer", () => {
             modelProvider: "custom",
             config: {
               model_provider: "custom",
-              model_reasoning_effort: "high",
-              agents: {
-                default_subagent_model: "gpt-6.1-terra",
-                default_subagent_reasoning_effort: "high"
-              }
+              model_reasoning_effort: "high"
             }
           }
         });
@@ -619,11 +619,7 @@ describe("CodexAppServer", () => {
           modelProvider: "openai",
           config: {
             model_provider: "openai",
-            model_reasoning_effort: null,
-            agents: {
-              default_subagent_model: "gpt-6.1-terra",
-              default_subagent_reasoning_effort: null
-            }
+            model_reasoning_effort: null
           }
         }
       });
@@ -651,11 +647,7 @@ describe("CodexAppServer", () => {
           approvalPolicy: "never",
           model: "gpt-6.1-terra",
           config: {
-            model_reasoning_effort: "high",
-            agents: {
-              default_subagent_model: "gpt-6.1-terra",
-              default_subagent_reasoning_effort: "high"
-            }
+            model_reasoning_effort: "high"
           },
           persistExtendedHistory: true,
           developerInstructions: "main instructions",
