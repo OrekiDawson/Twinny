@@ -21,6 +21,33 @@ describe("storage error diagnostics", () => {
     expect(toErrorMessage(error)).toContain("磁盘配额已用尽 (EDQUOT)");
   });
 
+  it.skipIf(process.platform !== "linux")("preserves safe diagnostic fields from the npm quota failure", () => {
+    const cause = Object.assign(new Error("failed at /tmp/private-token"), {
+      code: "Unknown system error -122", errno: -osConstants.errno.EDQUOT,
+      syscall: "write", path: "/tmp/private-token"
+    });
+    const message = toErrorMessage(new Error("outer secret", { cause }));
+    expect(message).toContain("code=Unknown system error -122");
+    expect(message).toContain("errno=-122");
+    expect(message).toContain("syscall=write");
+    expect(message).toContain("path=<已隐藏>");
+    expect(message).toContain("cause=第1层");
+    expect(message).toContain("用户配额");
+    expect(message).not.toContain("private-token");
+    expect(message).not.toContain("outer secret");
+  });
+
+  it("omits untrusted diagnostic values while retaining space guidance", () => {
+    const error = Object.assign(new Error("secret"), {
+      code: "ENOSPC", errno: -28, syscall: "secret-token", path: "/home/user/secret"
+    });
+    const message = toErrorMessage(error);
+    expect(message).toContain("errno=-28");
+    expect(message).toContain("path=<已隐藏>");
+    expect(message).toContain("可用空间");
+    expect(message).not.toContain("secret");
+  });
+
   it("does not classify unrelated UNKNOWN errors as storage failures", () => {
     const error = Object.assign(new Error("unknown error"), { code: "UNKNOWN", errno: -1 });
     expect(toErrorMessage(error)).toBe("unknown error");
