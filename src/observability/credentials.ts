@@ -19,6 +19,9 @@ export function redactCredentialText(text: string): string {
     }
     return "[diagnostic omitted: serialized sensitive value]";
   }
+  if (/[\r\n]/.test(text) && text.match(ASSIGNMENT)) {
+    return "[REDACTED] multiline diagnostic omitted";
+  }
   const redact = (input: string) => input
     .replace(ASSIGNMENT, "$1[REDACTED]")
     .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
