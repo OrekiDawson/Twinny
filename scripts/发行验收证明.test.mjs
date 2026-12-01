@@ -68,7 +68,8 @@ test("验收及证明均为发布前置条件且使用固定产物", () => {
   const steps = jobs.acceptance.steps;
   assert.ok(steps.findIndex(step => step.name === "记录本平台验收") > steps.findIndex(step => step.name === "校验并离线安装、重复安装和卸载"));
   assert.equal(jobs.build.outputs.build_attempt, "${{ github.run_attempt }}");
-  assert.match(jobs.provenance.steps.find(step => step.with?.pattern).with.pattern, /needs\.build\.outputs\.build_attempt/);
+  assert.equal(jobs.acceptance.steps.find(step => step.name === "记录本平台验收").env.SOURCE_ATTEMPT, "${{ needs.build.outputs.build_attempt }}");
+  assert.equal(jobs.provenance.steps.find(step => step.with?.["artifact-ids"] === "${{ steps.acceptance_records.outputs.ids }}").with["merge-multiple"], true);
   for (const name of ["核验各平台记录与原包", "验证来源和验收签名"]) {
     assert.equal(jobs.provenance.steps.find(step => step.name === name).env.SOURCE_ATTEMPT, "${{ needs.build.outputs.build_attempt }}");
   }

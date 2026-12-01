@@ -81,7 +81,7 @@ jobs:
         run: |
           pnpm typecheck
           pnpm test
-          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/核验发行恢复.test.mjs scripts/发行验收证明.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/核验发行恢复.test.mjs scripts/发行验收证明.test.mjs scripts/选择发行验收记录.test.mjs
 
       - name: 构建软件包
         run: pnpm build --version "${{ steps.version.outputs.version }}"
@@ -159,7 +159,7 @@ jobs:
           ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
           ACCEPTANCE_OS: ${{ matrix.os }}
-          SOURCE_ATTEMPT: ${{ github.run_attempt }}
+          SOURCE_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
         run: node scripts/发行验收证明.mjs record
       - uses: actions/upload-artifact@v4
         with:
@@ -182,6 +182,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -191,9 +192,16 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: artifacts
           merge-multiple: true
+      - name: 选择各平台最近成功的验收记录
+        id: acceptance_records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          BUILD_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
+        run: node scripts/选择发行验收记录.mjs
       - uses: actions/download-artifact@v4
         with:
-          pattern: 发行验收记录-${{ needs.build.outputs.version }}-${{ needs.build.outputs.build_attempt }}-*
+          artifact-ids: ${{ steps.acceptance_records.outputs.ids }}
           path: acceptance
           merge-multiple: true
       - name: 核验各平台记录与原包
