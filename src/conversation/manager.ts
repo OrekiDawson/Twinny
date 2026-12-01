@@ -9952,7 +9952,9 @@ export class ConversationManager {
     }
     const timezone = localTimezone();
     const cronExpression = request.cronExpression.trim();
-    const messageText = simplifyCronMessageText(request.message);
+    const messageText = /^\s*\/goal(?:\s|$)/i.test(request.message)
+      ? request.message.trimStart()
+      : simplifyCronMessageText(request.message);
     if (!messageText) {
       return dynamicToolErrorResponse("CRON_MESSAGE_EMPTY", "Cron message is empty after simplification.");
     }

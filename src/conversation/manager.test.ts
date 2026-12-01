@@ -3231,6 +3231,14 @@ describe("ConversationManager", () => {
         }
       });
 
+      const goalMessage = "/goal   保留😀\n\n<file>示例</file> \n";
+      const goalPayload = dynamicToolPayload(await turnParams?.onDynamicToolCall?.({
+        requestId: "req_add_goal_cron", threadId: "thread_main", turnId: "turn_1",
+        callId: "call_add_goal_cron", tool: "add_cron", cronExpression: "*/10 * * * *",
+        message: goalMessage, rawArguments: { cron_exp: "*/10 * * * *", msg: goalMessage }
+      }));
+      expect(goalPayload).toMatchObject({ ok: true, cron: { message: goalMessage } });
+
       await repository.updateCronJobLastRun(1, Date.parse("2026-05-29T01:02:03.000Z"), "om_cron_last");
       const listPayload = dynamicToolPayload(await turnParams?.onDynamicToolCall?.({
         requestId: "req_list_cron",
@@ -3247,7 +3255,8 @@ describe("ConversationManager", () => {
             cron_id: 1,
             last_run_at: "2026-05-29T01:02:03.000Z",
             last_lark_message_id: "om_cron_last"
-          })
+          }),
+          expect.objectContaining({ cron_id: 2, message: goalMessage })
         ]
       });
       expect(JSON.stringify(listPayload)).not.toContain('"index"');
@@ -3475,11 +3484,12 @@ describe("ConversationManager", () => {
     const { codex, goals } = createDeferredGoalCodex();
     const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }));
     const lark = createLarkResponder();
+    const objective = "  refresh metrics 😀\n\n<file>示例</file>  \n";
     const job = await repository.createCronJob({
       conversationKey: "group_oc_group",
       threadId: "thread_main",
       cronExpression: "* * * * *",
-      messageText: "/goal refresh weekly metrics",
+      messageText: `/goal ${objective}`,
       timezone: "Asia/Shanghai",
       createdByOpenId: "ou_owner"
     });
@@ -3493,13 +3503,13 @@ describe("ConversationManager", () => {
 
       expect(lark.sendTextToChatId).toHaveBeenCalledWith(
         "oc_group",
-        `定时任务 #${job.id} 触发：\n\n/goal refresh weekly metrics`,
+        `定时任务 #${job.id} 触发：\n\n/goal ${objective}`,
         { uuid: expect.stringMatching(UUID_PATTERN) }
       );
       await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
       expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({
         threadId: "thread_main",
-        objective: "refresh weekly metrics"
+        objective
       }));
       expect(codex.startTurn).not.toHaveBeenCalled();
 
