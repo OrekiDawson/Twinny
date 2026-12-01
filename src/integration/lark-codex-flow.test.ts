@@ -1425,8 +1425,7 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "thread/compact/start", nth: 1 },
-        delayMs: 80,
+        after: { method: "account/rateLimits/read" },
         notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "compact_1" } } }
       },
       {
@@ -1464,6 +1463,11 @@ describe("Lark to Codex integration flow", () => {
       expect(harness.repository.getLarkMessageById("m_compact_during")).toMatchObject({ status: "queued" });
     });
     await harness.waitForTrace(
+      (trace) => larkOut(trace).some((entry) => entry.path === "/im/v1/messages/m_compact_during/reactions"),
+      "queued reaction before compact starts"
+    );
+    await harness.releaseFakeTurn();
+    await harness.waitForTrace(
       (trace) => trace.some((entry) => entry.kind === "codex.in" && traceText(entry).includes("compact_1") && traceText(entry).includes("turn/started")),
       "compact started notification"
     );
@@ -1491,14 +1495,13 @@ describe("Lark to Codex integration flow", () => {
     });
 
     const trace = harness.readTrace();
-    const queuedAt = larkOut(trace).find((entry) => entry.path === "/im/v1/messages/m_compact_during/reactions")?.at;
-    const compactStartedAt = trace.find(
+    const queuedIndex = trace.findIndex((entry) => entry.kind === "lark.out" && entry.path === "/im/v1/messages/m_compact_during/reactions");
+    const compactStartedIndex = trace.findIndex(
       (entry) => entry.kind === "codex.in" && traceText(entry).includes("compact_1") && traceText(entry).includes("turn/started")
-    )?.at;
-    expect(queuedAt).toBeDefined();
+    );
+    expect(queuedIndex).toBeGreaterThanOrEqual(0);
     expect(larkOut(trace).some((entry) => entry.path === "/im/v1/messages/m_compact_stop/reply")).toBe(false);
-    expect(compactStartedAt).toBeDefined();
-    expect(queuedAt!).toBeLessThan(compactStartedAt!);
+    expect(compactStartedIndex).toBeGreaterThan(queuedIndex);
     expect(codexOut(trace, "turn/steer")).toHaveLength(0);
   });
 
