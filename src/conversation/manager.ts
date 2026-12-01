@@ -12559,6 +12559,9 @@ export class ConversationManager {
           return;
         }
         card.unavailableCardReplacements = (card.unavailableCardReplacements ?? 0) + 1;
+        if (card.delivery?.kind === "direct") {
+          card.delivery.uuid = createLarkUuid("twinny-card-replacement", card.delivery.uuid ?? "", card.messageId ?? "", active.threadId, String(active.runId));
+        }
         card.messageId = undefined;
         card.lastRenderedJson = undefined;
         if (!(await this.createAgentCardBestEffort(state, active))) {
@@ -14937,9 +14940,11 @@ function isRetryableAgentCardPatch(error: unknown): boolean {
 
 function isUnknownLarkSendOutcome(error: unknown): boolean {
   if (error && typeof error === "object" && (error as { detail?: { dispatched?: boolean } }).detail?.dispatched === false) return false;
-  const status = error && typeof error === "object"
-    ? (error as { detail?: { status?: unknown } }).detail?.status
+  const detail = error && typeof error === "object"
+    ? (error as { detail?: { status?: unknown; code?: unknown } }).detail
     : undefined;
+  const status = detail?.status;
+  if (typeof status === "number" && status >= 200 && status < 300 && typeof detail?.code === "number" && detail.code !== 0) return false;
   return typeof status !== "number" || status < 400 || status === 408 || status >= 500;
 }
 
