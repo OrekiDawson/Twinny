@@ -92,6 +92,12 @@ describe("credential redaction", () => {
     }
   });
 
+  it("preserves later diagnostic text after a closed JSON string value", () => {
+    const result = redactCredentialText('api_key="fake-secret"\nconnection failed');
+    expect(result).not.toContain("fake-secret");
+    expect(result).toContain("connection failed");
+  });
+
   it("bounds deeply serialized and oversized sensitive diagnostics", () => {
     let nested = JSON.stringify({ api_key: "fake-deep-secret" });
     for (let i = 0; i < 10; i++) nested = JSON.stringify({ payload: nested });
