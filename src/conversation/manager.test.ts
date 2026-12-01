@@ -12171,6 +12171,40 @@ describe("ConversationManager", () => {
     await manager.shutdown();
   });
 
+  it("waits for an in-flight terminal recovery checkpoint before shutdown completes", async () => {
+    const { repository } = createRepository();
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => [{
+      messageId: "m1", stateKey: "p2p_ou_guest", threadId: "thread_1",
+      json: JSON.stringify({ version: 1, card: {
+        anchorMessageId: "m1", messageId: "card1", startedAt: 1, messages: [], fallbackPlain: false,
+        pendingTerminal: { messageId: "card1", rendered: terminal }
+      } })
+    }]);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      await pending;
+      return { messageId };
+    });
+    const manager = createManager({ repository, lark });
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledTimes(1));
+    let stopped = false;
+    const shutdown = manager.shutdown().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    expect(repository.saveAgentCardCheckpoint).not.toHaveBeenCalled();
+    release();
+    await shutdown;
+    expect(stopped).toBe(true);
+    expect(repository.saveAgentCardCheckpoint).toHaveBeenCalledTimes(1);
+    const snapshot = JSON.parse(vi.mocked(repository.saveAgentCardCheckpoint).mock.calls[0]![3]);
+    expect(snapshot.card.pendingTerminal).toBeUndefined();
+  });
+
   it("retries archived and terminal patches for completed messages after restart", async () => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);

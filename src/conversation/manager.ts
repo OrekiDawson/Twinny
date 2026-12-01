@@ -1903,6 +1903,9 @@ export class ConversationManager {
     }
 
     await Promise.all(cancelPromises);
+    if (this.terminalCardRecovery) {
+      await this.terminalCardRecovery.catch((error) => this.log.warn({ error }, "failed to finish terminal agent card recovery during shutdown"));
+    }
   }
 
   private async refreshCronSchedule(now: number): Promise<void> {
@@ -2091,7 +2094,7 @@ export class ConversationManager {
     try {
       await this.recoverUnfinishedMessagesImpl(options);
     } finally {
-      if (!options.profile) {
+      if (!options.profile && !this.shuttingDown) {
         void this.recoverTerminalAgentCardCheckpoints()
           .catch((error) => this.log.warn({ error }, "failed to recover terminal agent cards"));
         this.scheduleTerminalCardRecovery();
