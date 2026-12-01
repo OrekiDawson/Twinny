@@ -146,7 +146,13 @@ test("failed upload requires manual inspection of starter assets before retry", 
   const args = { version, files, directory: "artifacts", getRelease, command, upload };
   await assert.rejects(reconcileRelease(args), /upload failed/);
   failUpload = false;
-  await assert.rejects(reconcileRelease(args), /manual inspection/);
+  await assert.rejects(reconcileRelease(args), (error) => {
+    assert.match(error.message, /manual inspection/);
+    assert.match(error.message, /release ID 42/);
+    assert.match(error.message, /"package\.tgz" \(asset ID 17\)/);
+    assert.match(error.message, /docs\/发行恢复\.md/);
+    return true;
+  });
   assert.equal(state.assets[0].state, "starter");
   state.assets = [];
   await reconcileRelease(args);

@@ -184,9 +184,11 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     }
     return starters;
   }
-  // Validate the complete set before deleting any incomplete draft asset.
   const starters = validateStarters(release);
-  if (starters.length) throw new Error("GitHub starter assets require manual inspection and removal before retry");
+  if (starters.length) {
+    const details = starters.map(({ name, id }) => `${JSON.stringify(name)} (asset ID ${id})`).join(", ");
+    throw new Error(`GitHub starter assets require manual inspection before retry: release ID ${releaseId}, ${details}; see docs/发行恢复.md`);
+  }
   release = await getRelease();
   if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
   const missing = checkRelease(release, version, files);
