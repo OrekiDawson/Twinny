@@ -12,7 +12,7 @@ describe("credential-safe diagnostics", () => {
     try {
       const logFile = path.join(dir, "test.log");
       const logger = createLogger({ logFile, level: "debug" });
-      logger.error({ api_key: "fake-key", nested: { appSecret: "fake-bot" }, error: new Error("token=fake-token") }, "Authorization: Bearer fake-bearer");
+      logger.error({ api_key: "fake-key", nested: { appSecret: "fake-bot", id_token: "fake-id-token", idToken: "fake-id-token-camel" }, error: new Error("token=fake-token") }, "Authorization: Bearer fake-bearer");
       logger.child({ api_key: "fake-child-key" }).info("child logger");
       logger.info("Authorization: Bearer %s", "fake-formatted-key");
       logger.setBindings({ token: "fake-binding-token" });
@@ -20,7 +20,7 @@ describe("credential-safe diagnostics", () => {
       await new Promise<void>((resolve, reject) => logger.flush((error) => error ? reject(error) : resolve()));
       await vi.waitFor(() => expect(fs.readFileSync(logFile, "utf8")).toContain("[REDACTED]"));
       const output = fs.readFileSync(logFile, "utf8");
-      for (const secret of ["fake-key", "fake-bot", "fake-token", "fake-bearer", "fake-child-key", "fake-formatted-key", "fake-binding-token"]) expect(output).not.toContain(secret);
+      for (const secret of ["fake-key", "fake-bot", "fake-token", "fake-bearer", "fake-child-key", "fake-formatted-key", "fake-binding-token", "fake-id-token", "fake-id-token-camel"]) expect(output).not.toContain(secret);
       expect(output).toContain("[REDACTED]");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|(?:.*[_.-])?pin|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
+const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|(?:.*[_.-])?pin|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|id[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
 const ASSIGNMENT = /((?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
 const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?(?:[\w.-]*(?:authorization|token|secret|api[-_]?key|password)|(?:[\w.-]*[_.-])?pin)(?:\\+["']\s*[:=]|["']?\s*[:=]\s*\\+["'])/i;
@@ -20,8 +20,8 @@ export function redactCredentialText(text: string): string {
     return "[diagnostic omitted: serialized sensitive value]";
   }
   const redact = (input: string) => input
-    .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
     .replace(ASSIGNMENT, "$1[REDACTED]")
+    .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
     .replace(AUTHORIZATION, "$1[REDACTED]");
   // Redact quoted values before decoding each serialization layer, so escaped
   // quotes inside a credential cannot expose the remainder of that value.
