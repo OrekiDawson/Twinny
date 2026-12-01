@@ -26,12 +26,16 @@ afterEach(async () => {
 
 describe("Twinny config loading and bootstrap", () => {
   it("uses CC Switch by default and respects environment and profile overrides", () => {
-    const options = { home: "/tmp/twinny", homeDir: "/Users/tester", env: {} };
-    expect(parseTwinnyConfig("", options).profiles.host.codexHome).toBe("/Users/tester/.codex-3rdparty");
-    expect(parseTwinnyConfig("", { ...options, env: { CODEX_HOME: "/tmp/explicit" } }).profiles.host.codexHome).toBe("/tmp/explicit");
-    const config = parseTwinnyConfig('[profiles.host]\ncodex_home = "/tmp/host"\n[profiles.guest]\ncodex_home = "/tmp/guest"', { ...options, env: { CODEX_HOME: "/tmp/explicit" } });
-    expect(config.profiles.host.codexHome).toBe("/tmp/host");
-    expect(config.profiles.guest.codexHome).toBe("/tmp/guest");
+    const root = path.join(os.tmpdir(), "twinny-config-path-test");
+    const options = { home: path.join(root, "twinny"), homeDir: path.join(root, "user"), env: {} };
+    const explicit = path.join(root, "explicit");
+    const host = path.join(root, "host");
+    const guest = path.join(root, "guest");
+    expect(parseTwinnyConfig("", options).profiles.host.codexHome).toBe(path.join(options.homeDir, ".codex-3rdparty"));
+    expect(parseTwinnyConfig("", { ...options, env: { CODEX_HOME: explicit } }).profiles.host.codexHome).toBe(explicit);
+    const config = parseTwinnyConfig(`[profiles.host]\ncodex_home = ${JSON.stringify(host)}\n[profiles.guest]\ncodex_home = ${JSON.stringify(guest)}`, { ...options, env: { CODEX_HOME: explicit } });
+    expect(config.profiles.host.codexHome).toBe(host);
+    expect(config.profiles.guest.codexHome).toBe(guest);
   });
   it("defaults TWINNY_HOME to ~/.codex-twinny-bridge", () => {
     expect(resolveTwinnyHome({ env: {}, homeDir: "/Users/tester" })).toBe("/Users/tester/.codex-twinny-bridge");
