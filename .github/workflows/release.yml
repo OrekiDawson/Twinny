@@ -2,6 +2,19 @@ name: 发行
 
 on:
   workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: 原发行运行 ID（留空为稳定版发行）
+        required: false
+        type: string
+      source_attempt:
+        description: 原发行尝试次数
+        required: false
+        type: string
+      source_version:
+        description: 原 Alpha 版本
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -19,7 +32,7 @@ concurrency:
 jobs:
   build:
     name: 构建并验收发行包
-    if: github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main'
+    if: github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main' && inputs.source_run_id == '' && inputs.source_attempt == '' && inputs.source_version == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -64,7 +77,7 @@ jobs:
         run: |
           pnpm typecheck
           pnpm test
-          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/核验发行恢复.test.mjs
 
       - name: 构建软件包
         run: pnpm build --version "${{ steps.version.outputs.version }}"
@@ -200,3 +213,110 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/发行渠道.mjs github "${{ needs.build.outputs.version }}" artifacts
+
+  recovery:
+    name: 核验历史发行运行
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main' && inputs.source_run_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.source.outputs.artifactId }}
+      digest: ${{ steps.source.outputs.digest }}
+      version: ${{ steps.source.outputs.version }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - name: 核验来源、验收任务和标签
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          RELEASE_VERSION: ${{ inputs.source_version }}
+        run: node scripts/核验发行恢复.mjs
+
+  recovery-npm:
+    name: 补发至 npm
+    needs: recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm install --global npm@11.5.1
+      - name: 下载并核验原始发行包
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.recovery.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.recovery.outputs.digest }}
+          RELEASE_VERSION: ${{ needs.recovery.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/release.zip"
+          echo "$ARTIFACT_DIGEST  $RUNNER_TEMP/release.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/release-artifact"
+          unzip -q "$RUNNER_TEMP/release.zip" -d "$RUNNER_TEMP/release-artifact"
+          node scripts/release-artifact-check.mjs "$RUNNER_TEMP/release-artifact" "$RELEASE_VERSION"
+      - name: 核验并补发
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.recovery.outputs.version }}
+          SOURCE_SHA: ${{ needs.recovery.outputs.sha }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')" = "$SOURCE_SHA"
+          node scripts/发行渠道.mjs npm "$RELEASE_VERSION" "$RUNNER_TEMP/release-artifact"
+
+  recovery-github:
+    name: 补发 GitHub Release
+    needs: [recovery, recovery-npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - name: 下载并核验原始发行包
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.recovery.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.recovery.outputs.digest }}
+          RELEASE_VERSION: ${{ needs.recovery.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/release.zip"
+          echo "$ARTIFACT_DIGEST  $RUNNER_TEMP/release.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/release-artifact"
+          unzip -q "$RUNNER_TEMP/release.zip" -d "$RUNNER_TEMP/release-artifact"
+          node scripts/release-artifact-check.mjs "$RUNNER_TEMP/release-artifact" "$RELEASE_VERSION"
+      - name: 核验并补发
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.recovery.outputs.version }}
+          SOURCE_SHA: ${{ needs.recovery.outputs.sha }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')" = "$SOURCE_SHA"
+          node scripts/发行渠道.mjs github "$RELEASE_VERSION" "$RUNNER_TEMP/release-artifact"
