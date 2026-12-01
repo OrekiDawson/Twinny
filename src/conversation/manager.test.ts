@@ -11945,6 +11945,23 @@ describe("ConversationManager", () => {
     expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("after cooldown");
   });
 
+  it("replaces a deleted card and sends later progress to the replacement", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("not found", { status: 404, retryable: false }));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    expect(lark.replyCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls[1])).toContain("first progress");
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
+    expect(lark.patchCard).toHaveBeenLastCalledWith("card_m1_2", expect.any(Object));
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("retains and updates a card after a transient patch failure", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();

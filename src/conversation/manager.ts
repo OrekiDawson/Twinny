@@ -12537,6 +12537,17 @@ export class ConversationManager {
         await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
       }
     } catch (error) {
+      const status = error && typeof error === "object"
+        ? (error as { detail?: { status?: unknown } }).detail?.status
+        : undefined;
+      if (status === 404 && isAgentCardOwnedByActive(active, card)) {
+        card.messageId = undefined;
+        card.lastRenderedJson = undefined;
+        if (!(await this.createAgentCardBestEffort(state, active))) {
+          await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
+        }
+        return;
+      }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to update agent card; will retry on the next update");
     }
   }
