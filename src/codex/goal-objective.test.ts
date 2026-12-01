@@ -19,6 +19,17 @@ describe("goal objectives", () => {
     expect(() => validateGoalObjective("x", 32_001)).toThrow("32000");
   });
 
+  it.each(["  中😀\n\n尾部  \n", "\u0085保留", "保留\u0085", "\ufeff前缀"])("preserves native-trimmable short objectives %j", async (value) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const encoded = await encodeGoalObjective(value, home);
+      expect(encoded).not.toBe(value);
+      expect(await decodeGoalObjective(encoded, home)).toBe(value);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it.each([4_000, 8_000, 16_000, 32_000])("round-trips %i code points", async (length) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
     try {

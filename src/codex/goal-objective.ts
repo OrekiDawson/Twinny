@@ -35,7 +35,10 @@ export async function encodeGoalObjective(
   maxCharacters = DEFAULT_GOAL_MAX_CHARACTERS
 ): Promise<string> {
   validateGoalObjective(value, maxCharacters);
-  if (goalCharacterCount(value) <= CODEX_GOAL_MAX_CHARACTERS && !attachmentPath(value, codexHome) && !isTwinnyAttachmentReference(value)) return value;
+  // Native thread/goal/set trims surrounding Unicode whitespace. Preserve the
+  // exact objective through an attachment even when it fits the native limit.
+  const nativeWouldTrim = /^(?:\s|\u0085)|(?:\s|\u0085)$/u.test(value);
+  if (goalCharacterCount(value) <= CODEX_GOAL_MAX_CHARACTERS && !nativeWouldTrim && !attachmentPath(value, codexHome) && !isTwinnyAttachmentReference(value)) return value;
   const attachments = path.resolve(codexHome, "attachments");
   const uuid = randomUUID();
   // UUID v8 marks Twinny attachments with a mandatory checksum; Codex TUI uses v4.

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ProfileCodexAppServerPool } from "../codex/appserver.js";
+import { decodeGoalObjective } from "../codex/goal-objective.js";
 import type { CodexRequestUserInputResponder, CodexTurnInput } from "../codex/turn.js";
 import { createTwinnyConfig } from "../config/loader.js";
 import {
@@ -65,7 +66,9 @@ describe("Lark to Codex integration flow", () => {
       })
     }));
     await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length > 0, "rich text goal sent");
-    expect(codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params).toMatchObject({ objective });
+    const params = codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params as { objective: string };
+    expect(params.objective).toContain("goal-objective.md");
+    expect(await decodeGoalObjective(params.objective, path.join(harness.tempDir, "profiles", "guest", "codex"))).toBe(objective);
   });
 
   it("starts a P2P Codex turn, steers a later Lark message, and replies through Lark APIs in order", async () => {

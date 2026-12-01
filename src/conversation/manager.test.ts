@@ -11481,6 +11481,21 @@ describe("ConversationManager", () => {
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
+  it("keeps unclosed literal tags in a steered message without treating them as resources", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const literal = "<file>".repeat(2_000) + "tail";
+    manager.submitIncoming(message("m2", literal));
+    await waitForExpect(() => expect(codex.steerTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(2));
+    expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls.at(-1)![1])).toContain(literal);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await manager.shutdown();
+  });
+
   it("renders retryable Codex errors in the working process and captures telemetry", async () => {
     const telemetry = createTelemetry();
     const { codex, turns } = createDeferredCodex();
