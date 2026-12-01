@@ -536,6 +536,34 @@ describe("ConversationManager", () => {
     expect(lark.patchCard).not.toHaveBeenCalled();
   });
 
+  it("uses lightweight recovery candidates and loads the complete checkpoint on demand", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m', 'e', 'u', 'message', 'completed', 'history', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const snapshot = { version: 1 as const, card: { anchorMessageId: "m", messageId: "card", startedAt: 1, messages: [{ id: "history", text: "complete" }], fallbackPlain: false, pendingTerminal: { messageId: "card", rendered: { elements: [] } } } };
+    storage.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    const { repository } = createRepository();
+    repository.listTerminalAgentCardCheckpoints = vi.fn(storage.listTerminalAgentCardCheckpoints.bind(storage));
+    repository.listTerminalAgentCardCheckpointCandidates = vi.fn(storage.listTerminalAgentCardCheckpointCandidates.bind(storage));
+    repository.getAgentCardCheckpoint = vi.fn(storage.getAgentCardCheckpoint.bind(storage));
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.saveAgentCardCheckpointIncremental = storage.saveAgentCardCheckpointIncremental.bind(storage);
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    try {
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      expect(repository.listTerminalAgentCardCheckpointCandidates).toHaveBeenCalled();
+      expect(repository.listTerminalAgentCardCheckpoints).not.toHaveBeenCalled();
+      expect(repository.getAgentCardCheckpoint).toHaveBeenCalledWith("m", "s", "t");
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m", "s", "t")!).card.messages).toEqual(snapshot.card.messages);
+    } finally {
+      await manager.shutdown();
+      db.close();
+    }
+  });
+
   it("continues scheduled recovery scans while a session is stalled", async () => {
     const { repository } = createRepository();
     const row = (id: string) => ({

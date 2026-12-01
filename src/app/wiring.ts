@@ -894,6 +894,7 @@ export function adaptConversationRepository(repository: ConversationRepository) 
     completeLarkMessagesWithCardCheckpoint: repository.completeLarkMessagesWithCardCheckpoint.bind(repository),
     getAgentCardCheckpoint: repository.getAgentCardCheckpoint.bind(repository),
     listTerminalAgentCardCheckpoints: repository.listTerminalAgentCardCheckpoints.bind(repository),
+    listTerminalAgentCardCheckpointCandidates: repository.listTerminalAgentCardCheckpointCandidates.bind(repository),
     upsertCodexThread: repository.upsertCodexThread.bind(repository),
     replaceCodexThreadForLarkThread: repository.replaceCodexThreadForLarkThread.bind(repository),
     updateCodexThreadTokenUsage: repository.updateCodexThreadTokenUsage.bind(repository),

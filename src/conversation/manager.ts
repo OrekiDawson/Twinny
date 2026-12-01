@@ -310,6 +310,7 @@ export interface ConversationRepository extends TriggerIdentityRepository {
   completeLarkMessagesWithCardCheckpoint?(messageIds: string[], messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
   getAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string): Promise<string | undefined> | string | undefined;
   listTerminalAgentCardCheckpoints?(messageId?: string): Promise<Array<{ messageId: string; stateKey: string; threadId: string; json: string }>> | Array<{ messageId: string; stateKey: string; threadId: string; json: string }>;
+  listTerminalAgentCardCheckpointCandidates?(messageId?: string): Promise<Array<{ messageId: string; stateKey: string; threadId: string; json: string }>> | Array<{ messageId: string; stateKey: string; threadId: string; json: string }>;
   upsertCodexThread(input: {
     codexThreadId: string;
     conversationKey: string;
@@ -13126,7 +13127,7 @@ export class ConversationManager {
   private scheduleTerminalCardRecovery(attempt = 0): void {
     const delay = [10_000, 30_000, 120_000][attempt];
     if (this.shuttingDown || this.terminalCardRecoveryTimer || delay === undefined ||
-      !this.options.repository.listTerminalAgentCardCheckpoints) return;
+      !(this.options.repository.listTerminalAgentCardCheckpointCandidates || this.options.repository.listTerminalAgentCardCheckpoints)) return;
     this.terminalCardRecoveryTimer = setTimeout(() => {
       this.terminalCardRecoveryTimer = undefined;
       this.scheduleTerminalCardRecovery(attempt + 1);
@@ -13160,9 +13161,10 @@ export class ConversationManager {
 
   private async recoverTerminalAgentCardCheckpointsOnce(targetKey?: string): Promise<{ completion: Promise<void> }> {
     const repository = this.options.repository;
-    if (!repository.listTerminalAgentCardCheckpoints || !repository.saveAgentCardCheckpoint) return { completion: Promise.resolve() };
+    const list = repository.listTerminalAgentCardCheckpointCandidates ?? repository.listTerminalAgentCardCheckpoints;
+    if (!list || !repository.saveAgentCardCheckpoint) return { completion: Promise.resolve() };
     const target = targetKey ? JSON.parse(targetKey) as [string, string, string] : undefined;
-    const rows = (await repository.listTerminalAgentCardCheckpoints(target?.[2])).filter((row) =>
+    const rows = (await list.call(repository, target?.[2])).filter((row) =>
       !target || (row.stateKey === target[0] && row.threadId === target[1] && row.messageId === target[2]));
     if (this.shuttingDown) return { completion: Promise.resolve() };
     const keys = new Set(rows.map((row) => JSON.stringify([row.stateKey, row.threadId, row.messageId])));
@@ -13386,7 +13388,7 @@ export class ConversationManager {
           await recoverRow(current);
           if (!job.wakeupPending || this.shuttingDown) break;
           job.wakeupPending = false;
-          const latest = (await repository.listTerminalAgentCardCheckpoints!(row.messageId)).find((item) =>
+          const latest = (await list.call(repository, row.messageId)).find((item) =>
             item.messageId === row.messageId && item.stateKey === row.stateKey && item.threadId === row.threadId);
           if (!latest || this.shuttingDown) break;
           current = latest;

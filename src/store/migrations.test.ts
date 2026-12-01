@@ -15,20 +15,21 @@ interface TableColumnRow {
 }
 
 describe("store migrations", () => {
-  it("upgrades version 15 item revisions without rewriting stored history", () => {
+  it("upgrades version 16 item revisions without rewriting stored history", () => {
     const db = new TwinnyDatabase(":memory:");
     try {
-      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 15) });
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 16) });
       db.exec(`INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
         VALUES ('m', 's', 't', '{"version":1,"card":{},"cardItems":{"messages":1,"pageMessages":null,"revision":"old"}}', 1);
         INSERT INTO agent_card_checkpoint_items (message_id, kind, ordinal, item_json) VALUES ('m', 'messages', 0, '{"id":"one","text":"original"}');`);
-      const before = db.prepare("SELECT * FROM agent_card_checkpoints").all();
+      const before = db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all();
       const items = db.prepare("SELECT * FROM agent_card_checkpoint_items").all();
       runStoreMigrations(db);
-      expect(db.prepare("SELECT * FROM agent_card_checkpoints").all()).toEqual(before);
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all()).toEqual(before);
       expect(db.prepare("SELECT * FROM agent_card_checkpoint_items").all()).toEqual(items);
       db.exec("UPDATE agent_card_checkpoint_items SET item_json = '{\"id\":\"one\",\"text\":\"changed\"}' WHERE message_id = 'm'");
-      expect(db.prepare<[], { revision: string }>("SELECT json_extract(checkpoint_json, '$.cardItems.revision') AS revision FROM agent_card_checkpoints").get()!.revision).not.toBe("old");
+      expect(db.prepare<[], { revision: string }>("SELECT item_revision AS revision FROM agent_card_checkpoints").get()!.revision).not.toBe("");
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all()).toEqual(before);
     } finally {
       db.close();
     }
@@ -51,9 +52,9 @@ describe("store migrations", () => {
         VALUES ('fallback', 'event', 'user', 'message', 'completed', 'text', 1, 1)`);
       db.exec(`INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
         VALUES ('fallback', 'state', 'thread', '{"card":{"fallbackFinalOutcome":"unknown"}}', 1)`);
-      const before = db.prepare("SELECT * FROM agent_card_checkpoints").all();
+      const before = db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all();
       runStoreMigrations(db);
-      expect(db.prepare("SELECT * FROM agent_card_checkpoints").all()).toEqual(before);
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all()).toEqual(before);
       const query = `FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
         WHERE m.status NOT IN ('processing', 'queued', 'steered')
           AND CASE WHEN json_valid(c.checkpoint_json) THEN
@@ -80,9 +81,9 @@ describe("store migrations", () => {
       insert.run("done", '{"card":{"pendingArchives":[]}}');
       insert.run("pending", '{"card":{"pendingArchives":[{"messageId":"old"}]}}');
       insert.run("invalid", "invalid json");
-      const before = db.prepare("SELECT * FROM agent_card_checkpoints ORDER BY message_id").all();
+      const before = db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints ORDER BY message_id").all();
       runStoreMigrations(db);
-      expect(db.prepare("SELECT * FROM agent_card_checkpoints ORDER BY message_id").all()).toEqual(before);
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints ORDER BY message_id").all()).toEqual(before);
       expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agent_card_checkpoints_pending'").get()).toEqual({ name: "agent_card_checkpoints_pending" });
     } finally {
       db.close();
@@ -133,8 +134,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(16);
-    expect(migrations).toHaveLength(16);
+    expect(currentStoreSchemaVersion).toBe(17);
+    expect(migrations).toHaveLength(17);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"

@@ -49,7 +49,7 @@ describe("ConversationRepository", () => {
       CREATE TRIGGER audit_item_insert AFTER INSERT ON agent_card_checkpoint_items BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.item_json AS BLOB))); END;
       CREATE TRIGGER audit_item_update AFTER UPDATE ON agent_card_checkpoint_items BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.item_json AS BLOB))); END;
       CREATE TRIGGER audit_checkpoint_insert AFTER INSERT ON agent_card_checkpoints BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.checkpoint_json AS BLOB))); END;
-      CREATE TRIGGER audit_checkpoint_update AFTER UPDATE ON agent_card_checkpoints BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.checkpoint_json AS BLOB))); END;`);
+      CREATE TRIGGER audit_checkpoint_update AFTER UPDATE OF checkpoint_json ON agent_card_checkpoints BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.checkpoint_json AS BLOB))); END;`);
     const snapshot: import("./repositories.js").AgentCardCheckpointSnapshot & { card: { pageStart: number } } = { version: 1, card: { messages: [], pageMessages: [], pageStart: 0, pendingTerminal: {} } as import("./repositories.js").AgentCardCheckpointSnapshot["card"] & { pageStart: number } };
     for (let i = 0; i < 120; i++) {
       snapshot.card.messages.push({ id: `m${i}`, text: "x".repeat(512) });
@@ -61,7 +61,8 @@ describe("ConversationRepository", () => {
     expect(bytes).toBeLessThan(200_000);
     expect(db.prepare<[], { count: number }>("SELECT count(*) AS count FROM agent_card_checkpoint_items").get()!.count).toBe(240);
     expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
-    const candidate = JSON.parse(repo.listTerminalAgentCardCheckpoints()[0]!.json);
+    expect(JSON.parse(repo.listTerminalAgentCardCheckpoints()[0]!.json)).toEqual(snapshot);
+    const candidate = JSON.parse(repo.listTerminalAgentCardCheckpointCandidates()[0]!.json);
     expect(candidate.card.messages).toBeUndefined();
     expect(candidate.cardItems.messages).toBe(120);
     expect(repo.getAgentCardCheckpoint("m", "other", "thread")).toBeUndefined();
@@ -88,7 +89,7 @@ describe("ConversationRepository", () => {
     }
     const prepare = vi.spyOn(db, "prepare");
     try {
-      const rows = repo.listTerminalAgentCardCheckpoints();
+      const rows = repo.listTerminalAgentCardCheckpointCandidates();
       expect(rows.map((row) => row.messageId).sort()).toEqual(["one", "two"]);
       expect(prepare.mock.calls.some(([sql]) => sql.includes("FROM agent_card_checkpoint_items"))).toBe(false);
       expect(JSON.parse(repo.getAgentCardCheckpoint("one", "state", "thread")!).card.messages).toEqual([{ id: "one", text: "history" }]);
@@ -155,6 +156,24 @@ describe("ConversationRepository", () => {
     }
   });
 
+  it("rejects stale CAS after item changes without rewriting checkpoint JSON", () => {
+    const repo = createConversationRepository(db);
+    const snapshot = { version: 1 as const, card: { messages: [{ id: "one", text: "original" }] } };
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    const revision = repo.getAgentCardCheckpointWithRevision("m", "s", "t")!.revision;
+    const raw = db.prepare<[], { checkpoint_json: string }>("SELECT checkpoint_json FROM agent_card_checkpoints WHERE message_id = 'm'").get()!.checkpoint_json;
+    db.exec("CREATE TRIGGER reject_json_update BEFORE UPDATE OF checkpoint_json ON agent_card_checkpoints BEGIN SELECT RAISE(ABORT, 'JSON rewritten'); END");
+    const other = openTwinnyDatabase(path.join(tempDir, "sqlite", "twinny.db"));
+    try {
+      other.exec(`UPDATE agent_card_checkpoint_items SET item_json = '{"id":"one","text":"changed"}' WHERE message_id = 'm'`);
+      expect(db.prepare<[], { checkpoint_json: string }>("SELECT checkpoint_json FROM agent_card_checkpoints WHERE message_id = 'm'").get()!.checkpoint_json).toBe(raw);
+      expect(repo.compareAndSaveAgentCardCheckpointIncremental("m", "s", "t", revision, snapshot)).toBeUndefined();
+      expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!).card.messages[0].text).toBe("changed");
+    } finally {
+      other.close();
+    }
+  });
+
   it("preserves rewrites when the tracked change window expires", () => {
     const repo = createConversationRepository(db);
     const snapshot = { version: 1 as const, card: { messages: trackCardItems([{ id: "one", text: "original" }]) } };
@@ -197,7 +216,7 @@ describe("ConversationRepository", () => {
     expect(rows.map((row) => row.messageId).sort()).toEqual(["bad", "good"]);
     expect(() => repo.getAgentCardCheckpoint("bad", "s", "t")).toThrow("incomplete checkpoint items");
     expect(() => repo.saveAgentCardCheckpointIncremental("bad", "s", "t", { version: 1, card: { messages: [{ id: "bad", text: "bad" }] } })).toThrow("incomplete checkpoint items");
-    expect(JSON.parse(rows.find((row) => row.messageId === "good")!.json).card.messages).toBeUndefined();
+    expect(JSON.parse(rows.find((row) => row.messageId === "good")!.json).card.messages).toEqual([{ id: "good", text: "good" }]);
     expect(JSON.parse(repo.getAgentCardCheckpoint("good", "s", "t")!).card.messages).toEqual([{ id: "good", text: "good" }]);
   });
 

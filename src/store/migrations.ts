@@ -14,7 +14,7 @@ export interface RunMigrationsOptions {
   migrations?: StoreMigration[];
 }
 
-export const currentStoreSchemaVersion = 16;
+export const currentStoreSchemaVersion = 17;
 
 const baselineMigrationFile = fileURLToPath(new URL("../../migrations/0001_initial.sql", import.meta.url));
 const larkDocWatcherMigrationFile = fileURLToPath(new URL("../../migrations/0002_lark_doc_watcher.sql", import.meta.url));
@@ -29,6 +29,7 @@ const agentCardCheckpointMigrationFile = fileURLToPath(new URL("../../migrations
 const pendingCardCheckpointMigrationFile = fileURLToPath(new URL("../../migrations/0014_pending_card_checkpoints.sql", import.meta.url));
 const cardCheckpointItemsMigrationFile = fileURLToPath(new URL("../../migrations/0015_agent_card_checkpoint_items.sql", import.meta.url));
 const cardItemRevisionMigrationFile = fileURLToPath(new URL("../../migrations/0016_card_item_revision.sql", import.meta.url));
+const cardItemRevisionColumnMigrationFile = fileURLToPath(new URL("../../migrations/0017_card_item_revision_column.sql", import.meta.url));
 const threadForkBaseTokenUsageMigrationFile = fileURLToPath(new URL("../../migrations/0007_thread_fork_base_token_usage.sql", import.meta.url));
 const larkDocWatcherRemoveNoneMigrationFile = fileURLToPath(new URL("../../migrations/0008_lark_doc_watcher_remove_none.sql", import.meta.url));
 const larkDocWatcherFourModesMigrationFile = fileURLToPath(new URL("../../migrations/0009_lark_doc_watcher_four_modes.sql", import.meta.url));
@@ -114,6 +115,11 @@ export function loadStoreMigrations(): StoreMigration[] {
       version: 16,
       name: "0016_card_item_revision",
       sql: fs.readFileSync(cardItemRevisionMigrationFile, "utf8")
+    },
+    {
+      version: 17,
+      name: "0017_card_item_revision_column",
+      sql: fs.readFileSync(cardItemRevisionColumnMigrationFile, "utf8")
     }
   ];
 }

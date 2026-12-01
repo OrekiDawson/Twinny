@@ -337,7 +337,8 @@ export interface AgentCardCheckpointSnapshot {
 
 type CardItemKind = "messages" | "pageMessages";
 type CardItemMarker = NonNullable<ReturnType<typeof cardItemsMarker>>;
-type CardItemCache = { raw: string; items?: Record<CardItemKind, TwinnyAgentCardMessage[]>; tracked?: { messages: CardItemMarker; pageMessages: CardItemMarker | null } };
+type CardItemCache = { raw: string; itemRevision: string; items?: Record<CardItemKind, TwinnyAgentCardMessage[]>; tracked?: { messages: CardItemMarker; pageMessages: CardItemMarker | null } };
+const checkpointRevision = (raw: string, itemRevision: string): string => JSON.stringify([raw, itemRevision]);
 
 function sameCardItem(left: TwinnyAgentCardMessage, right: TwinnyAgentCardMessage | undefined): boolean {
   if (!right) return false;
@@ -371,10 +372,10 @@ export class ConversationRepository {
 
   getAgentCardCheckpointWithRevision(messageId: string, stateKey: string, threadId: string): { json: string; revision: string } | undefined {
     return this.db.transaction(() => {
-      const raw = this.db.prepare<[string, string, string], { checkpoint_json: string }>(`
-        SELECT checkpoint_json FROM agent_card_checkpoints WHERE message_id = ? AND state_key = ? AND thread_id = ?
-      `).get(messageId, stateKey, threadId)?.checkpoint_json;
-      return raw === undefined ? undefined : { json: this.expandAgentCardCheckpoint(messageId, raw), revision: raw };
+      const row = this.db.prepare<[string, string, string], { checkpoint_json: string; item_revision: string }>(`
+        SELECT checkpoint_json, item_revision FROM agent_card_checkpoints WHERE message_id = ? AND state_key = ? AND thread_id = ?
+      `).get(messageId, stateKey, threadId);
+      return row === undefined ? undefined : { json: this.expandAgentCardCheckpoint(messageId, row.checkpoint_json), revision: checkpointRevision(row.checkpoint_json, row.item_revision) };
     })();
   }
 
@@ -398,15 +399,15 @@ export class ConversationRepository {
     messageId: string, stateKey: string, threadId: string, expectedRevision: string, snapshot: AgentCardCheckpointSnapshot
   ): string | undefined {
     const cache = this.db.transaction(() => {
-      const current = this.db.prepare<[string, string, string], { checkpoint_json: string }>(
-        "SELECT checkpoint_json FROM agent_card_checkpoints WHERE message_id = ? AND state_key = ? AND thread_id = ?"
+      const current = this.db.prepare<[string, string, string], { checkpoint_json: string; item_revision: string }>(
+        "SELECT checkpoint_json, item_revision FROM agent_card_checkpoints WHERE message_id = ? AND state_key = ? AND thread_id = ?"
       ).get(messageId, stateKey, threadId);
-      if (current?.checkpoint_json !== expectedRevision) return undefined;
+      if (!current || checkpointRevision(current.checkpoint_json, current.item_revision) !== expectedRevision) return undefined;
       return this.writeIncrementalCardCheckpoint(messageId, stateKey, threadId, snapshot);
     })();
     if (!cache) return undefined;
     this.rememberCardItems(messageId, cache);
-    return cache.raw;
+    return checkpointRevision(cache.raw, cache.itemRevision);
   }
 
   completeLarkMessagesWithIncrementalCardCheckpoint(
@@ -429,15 +430,16 @@ export class ConversationRepository {
   }
 
   private writeIncrementalCardCheckpoint(messageId: string, stateKey: string, threadId: string, snapshot: AgentCardCheckpointSnapshot): CardItemCache {
-    const previous = this.db.prepare<[string], { state_key: string; thread_id: string; checkpoint_json: string }>(
-      "SELECT state_key, thread_id, checkpoint_json FROM agent_card_checkpoints WHERE message_id = ?"
+    const previous = this.db.prepare<[string], { state_key: string; thread_id: string; checkpoint_json: string; item_revision: string }>(
+      "SELECT state_key, thread_id, checkpoint_json, item_revision FROM agent_card_checkpoints WHERE message_id = ?"
     ).get(messageId);
     const cached = this.cardItemCache.get(messageId);
     const { messages, pageMessages, ...card } = snapshot.card;
     const messageMarker = cardItemsMarker(messages);
     const pageMarker = pageMessages ? cardItemsMarker(pageMessages) : null;
     const tracked = messageMarker && pageMarker !== undefined ? { messages: messageMarker, pageMessages: pageMarker } : undefined;
-    const fast = previous?.state_key === stateKey && previous.thread_id === threadId && cached?.raw === previous.checkpoint_json &&
+    const cacheValid = cached?.raw === previous?.checkpoint_json && cached?.itemRevision === previous?.item_revision;
+    const fast = previous?.state_key === stateKey && previous.thread_id === threadId && cacheValid && cached &&
       tracked && cached.tracked && cardItemsAppendOnly(messages, cached.tracked.messages) &&
       (pageMessages ? !!cached.tracked.pageMessages && cardItemsAppendOnly(pageMessages, cached.tracked.pageMessages) : cached.tracked.pageMessages === null);
     if (fast && cached?.tracked) {
@@ -450,11 +452,12 @@ export class ConversationRepository {
       }
       const raw = JSON.stringify({ ...snapshot, card, cardItems: { messages: messages.length, pageMessages: pageMessages?.length ?? null, revision: randomUUID() } });
       this.writeAgentCardCheckpoint(messageId, stateKey, threadId, raw);
-      return { raw, tracked };
+      const itemRevision = this.db.prepare<[string], { item_revision: string }>("SELECT item_revision FROM agent_card_checkpoints WHERE message_id = ?").get(messageId)!.item_revision;
+      return { raw, itemRevision, tracked };
     }
     let old: Record<CardItemKind, TwinnyAgentCardMessage[]> = { messages: [], pageMessages: [] };
     if (previous?.state_key === stateKey && previous.thread_id === threadId && this.isIncrementalCheckpoint(previous.checkpoint_json)) {
-      old = (cached?.raw === previous.checkpoint_json ? cached.items : undefined) ?? this.readCardItems(messageId);
+      old = (cacheValid ? cached?.items : undefined) ?? this.readCardItems(messageId);
       const meta = (JSON.parse(previous.checkpoint_json) as { cardItems: { messages: number; pageMessages: number | null } }).cardItems;
       if (old.messages.length !== meta.messages || old.pageMessages.length !== (meta.pageMessages ?? 0)) throw new Error("incomplete checkpoint items");
       const counts = this.db.prepare<[string], { kind: CardItemKind; count: number; last: number }>(
@@ -483,7 +486,8 @@ export class ConversationRepository {
     }
     const raw = JSON.stringify({ ...snapshot, card, cardItems: { messages: messages.length, pageMessages: pageMessages?.length ?? null, revision: randomUUID() } });
     this.writeAgentCardCheckpoint(messageId, stateKey, threadId, raw);
-    return tracked ? { raw, tracked } : { raw, items: { messages: messages.map((item) => ({ ...item })), pageMessages: (pageMessages ?? []).map((item) => ({ ...item })) } };
+    const itemRevision = this.db.prepare<[string], { item_revision: string }>("SELECT item_revision FROM agent_card_checkpoints WHERE message_id = ?").get(messageId)!.item_revision;
+    return tracked ? { raw, itemRevision, tracked } : { raw, itemRevision, items: { messages: messages.map((item) => ({ ...item })), pageMessages: (pageMessages ?? []).map((item) => ({ ...item })) } };
   }
 
   private isIncrementalCheckpoint(raw: string): boolean {
@@ -515,6 +519,13 @@ export class ConversationRepository {
   }
 
   listTerminalAgentCardCheckpoints(messageId?: string): Array<{ messageId: string; stateKey: string; threadId: string; json: string }> {
+    return this.db.transaction(() => this.listTerminalAgentCardCheckpointCandidates(messageId).map((row) => {
+      try { return { ...row, json: this.expandAgentCardCheckpoint(row.messageId, row.json) }; }
+      catch { return row; }
+    }))();
+  }
+
+  listTerminalAgentCardCheckpointCandidates(messageId?: string): Array<{ messageId: string; stateKey: string; threadId: string; json: string }> {
     const sql = `
       SELECT c.message_id AS messageId, c.state_key AS stateKey, c.thread_id AS threadId, c.checkpoint_json AS json
       FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
