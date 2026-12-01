@@ -42,6 +42,17 @@ describe("credential redaction", () => {
     }
   });
 
+  it("bounds deeply serialized and oversized sensitive diagnostics", () => {
+    let nested = JSON.stringify({ api_key: "fake-deep-secret" });
+    for (let i = 0; i < 10; i++) nested = JSON.stringify({ payload: nested });
+    const deepResult = redactCredentialText(nested);
+    expect(deepResult).not.toContain("fake-deep-secret");
+    expect(deepResult).toContain("omitted");
+    const largeResult = redactCredentialText('api_key=\\"fake-large-secret\\"' + "x".repeat(262_144));
+    expect(largeResult).not.toContain("fake-large-secret");
+    expect(largeResult).toContain("omitted");
+  });
+
   it("masks complete Digest and proxy authorization headers", () => {
     const text = 'Authorization: Digest username="fake-user", response="fake-response"\nProxy-Authorization: Custom fake-proxy';
     const result = redactCredentialText(text);

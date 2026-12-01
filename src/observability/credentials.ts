@@ -4,7 +4,11 @@ const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\
 const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)\\*["']?\s*[:=]\s*\\+["']/i;
 
 export function redactCredentialText(text: string): string {
-  if (/[\r\n]/.test(text) && SERIALIZED_SENSITIVE_VALUE.test(text)) {
+  const serializedSensitive = SERIALIZED_SENSITIVE_VALUE.test(text);
+  if (serializedSensitive && text.length > 262_144) {
+    return "[diagnostic omitted: serialized value size limit exceeded]";
+  }
+  if (/[\r\n]/.test(text) && serializedSensitive) {
     return "[diagnostic omitted: serialized sensitive value]";
   }
   const redact = (input: string) => input
@@ -14,9 +18,13 @@ export function redactCredentialText(text: string): string {
   // Redact quoted values before decoding each serialization layer, so escaped
   // quotes inside a credential cannot expose the remainder of that value.
   let result = redact(text);
-  while (/\\[\\"']/.test(result)) {
+  if (!serializedSensitive) return result;
+  let layers = 0;
+  while (/\\[\\"']/.test(result) && layers < 8) {
     result = redact(result.replace(/\\([\\"'])/g, "$1"));
+    layers++;
   }
+  if (/\\[\\"']/.test(result)) return "[diagnostic omitted: serialized nesting limit exceeded]";
   return result;
 }
 
