@@ -85,14 +85,19 @@ describe("ConversationRepository", () => {
       permanent: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true },
       retryable: { fallbackFinalOutcome: "failed" },
       unknown: { fallbackFinalOutcome: "unknown" },
-      archive: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingArchives: [{}] },
-      file: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingFiles: [{}] }
+      archive: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingArchives: [{ messageId: "archived" }] },
+      file: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingFiles: [{ name: "attachment.txt" }] },
+      terminal: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingTerminal: {} },
+      empty: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingArchives: [], pendingFiles: [] }
     };
     for (const [id, card] of Object.entries(cards)) {
       repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: "completed", text: id, rawEventJson: "{}" });
       repo.saveAgentCardCheckpoint(id, "state", "thread", JSON.stringify({ version: 1, card }));
     }
-    expect(repo.listTerminalAgentCardCheckpointCandidates().map((row) => row.messageId).sort()).toEqual(["archive", "file", "retryable", "unknown"]);
+    const recovered = repo.listTerminalAgentCardCheckpoints();
+    expect(recovered.map((row) => row.messageId).sort()).toEqual(["archive", "file", "retryable", "terminal", "unknown"]);
+    expect(JSON.parse(recovered.find((row) => row.messageId === "archive")!.json).card.pendingArchives).toEqual([{ messageId: "archived" }]);
+    expect(JSON.parse(recovered.find((row) => row.messageId === "file")!.json).card.pendingFiles).toEqual([{ name: "attachment.txt" }]);
   });
 
   it("loads incremental history only for an individually requested candidate", () => {
@@ -263,22 +268,17 @@ describe("ConversationRepository", () => {
     repo.saveAgentCardCheckpoint("processing", "state", "thread", '{"card":{"pendingTerminal":{}}}');
     repo.saveAgentCardCheckpoint("invalid", "state", "thread", "invalid json");
     repo.saveAgentCardCheckpoint("fallback", "state", "thread", '{"card":{"fallbackFinalOutcome":"unknown"}}');
-    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["fallback", "invalid", "pending"]);
+    const prepare = vi.spyOn(db, "prepare");
+    const candidates = repo.listTerminalAgentCardCheckpointCandidates();
+    const sql = prepare.mock.calls.find(([query]) => query.includes("FROM agent_card_checkpoints c JOIN lark_messages m"))?.[0];
+    prepare.mockRestore();
+    expect(sql).toBeDefined();
+    const plan = db.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN ${sql!}`).all();
+    expect(plan.some((row) => row.detail.includes("agent_card_checkpoints_pending"))).toBe(true);
+    expect(candidates.map((row) => row.messageId).sort()).toEqual(["fallback", "invalid", "pending"]);
     expect(repo.listTerminalAgentCardCheckpoints("pending").map((row) => row.messageId)).toEqual(["pending"]);
     expect(repo.listTerminalAgentCardCheckpoints("processing")).toEqual([]);
     expect(repo.listTerminalAgentCardCheckpoints("done")).toEqual([]);
-    const plan = db.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN
-      SELECT c.message_id FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
-      WHERE m.status NOT IN ('processing', 'queued', 'steered')
-        AND CASE WHEN json_valid(c.checkpoint_json) THEN
-          json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
-          OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
-          OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
-          OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
-          OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
-          OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
-        ELSE 1 END`).all();
-    expect(plan.some((row) => row.detail.includes("agent_card_checkpoints_pending"))).toBe(true);
     repo.saveAgentCardCheckpoint("pending", "state", "thread", '{"card":{"pendingArchives":[]}}');
     expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["fallback", "invalid"]);
   });

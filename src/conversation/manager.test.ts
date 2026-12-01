@@ -397,6 +397,56 @@ describe("ConversationManager", () => {
     } finally { turns[0]?.resolve(completed("thread_1", "turn_1")); await manager.shutdown(); db.close(); }
   });
 
+  it("keeps the old card's Retry-After after a moved checkpoint rolls back and recall fails", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const { repository } = createRepository();
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.saveAgentCardCheckpoint = vi.fn((id, state, thread, json) => {
+      if (JSON.parse(json).card.messageId === "card_m2_2") throw new Error("save failed");
+      storage.saveAgentCardCheckpoint(id, state, thread, json);
+    });
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    let clock: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      manager.submitIncoming(message("m1", "first"));
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+      await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+      const now = Date.now();
+      clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+      await turns[0]!.params.onAgentMessage?.({ id: "limited", text: "limited progress", phase: "commentary" });
+      expect(lark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything());
+
+      vi.mocked(lark.recallMessage).mockRejectedValueOnce(new Error("recall failed"));
+      manager.submitIncoming(message("m2", "second"));
+      await waitForExpect(() => expect(lark.recallMessage).toHaveBeenCalledWith("card_m2_2"));
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.messageId).toBe("card_m1_1");
+      expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
+
+      vi.mocked(lark.patchCard).mockClear();
+      clock.mockReturnValue(now + 59_999);
+      await turns[0]!.params.onAgentMessage?.({ id: "early", text: "before deadline", phase: "commentary" });
+      expect(lark.patchCard).not.toHaveBeenCalled();
+      clock.mockReturnValue(now + 60_001);
+      await turns[0]!.params.onAgentMessage?.({ id: "later", text: "after deadline", phase: "commentary" });
+      expect(lark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything());
+      expect(lark.patchCard).not.toHaveBeenCalledWith("card_m2_2", expect.anything());
+      expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("before deadline");
+      expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("after deadline");
+    } finally {
+      clock?.mockRestore();
+      turns[0]?.resolve(completed("thread_1", "turn_1"));
+      if (turns[0]) await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
+      await manager.shutdown();
+      db.close();
+    }
+  });
+
   it.each([
     ["no active turn", "no active turn to steer"],
     ["turn id mismatch", "expected active turn id `turn_1` but found `turn_0`"]

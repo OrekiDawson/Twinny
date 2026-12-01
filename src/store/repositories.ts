@@ -541,6 +541,14 @@ export class ConversationRepository {
           OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
           OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
+          OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
+        ELSE 1 END
+        AND CASE WHEN json_valid(c.checkpoint_json) THEN
+          json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+          OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+          OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
+          OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
+          OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
           OR (json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
             AND COALESCE(json_extract(c.checkpoint_json, '$.card.fallbackFinalPermanentFailure'), 0) != 1)
         ELSE 1 END`;

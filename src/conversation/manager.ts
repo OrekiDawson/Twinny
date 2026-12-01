@@ -13069,7 +13069,10 @@ export class ConversationManager {
     try {
       await this.options.lark.patchCard(card.messageId, rendered);
     } catch (patchError) {
-      if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) && isLarkSingleMessageUpdateFrequencyLimit(patchError)) {
+      const statusCode = patchError && typeof patchError === "object"
+        ? (patchError as { detail?: { status?: unknown } }).detail?.status : undefined;
+      if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) &&
+        (statusCode === 429 || isLarkSingleMessageUpdateFrequencyLimit(patchError))) {
         this.recordNonTerminalAgentCardRateLimit(active, card, card.messageId, effectiveStatus, patchError);
         return false;
       }
@@ -14743,6 +14746,9 @@ export class ConversationManager {
 
     const previousMessageId = card.messageId;
     const previousRenderedJson = card.lastRenderedJson;
+    const previousUnavailableCardProbeAfterMs = card.unavailableCardProbeAfterMs;
+    const previousRateLimitedUntilMs = card.rateLimitedUntilMs;
+    const previousConsecutiveRateLimitedPatches = card.consecutiveRateLimitedPatches;
     const previousLastAgentReplyMessageId = active.lastAgentReplyMessageId;
     let newMessageId: string | undefined;
     try {
@@ -14785,6 +14791,9 @@ export class ConversationManager {
         card.messageId = previousMessageId;
         card.anchorMessageId = previousAnchorMessageId;
         card.lastRenderedJson = previousRenderedJson;
+        card.unavailableCardProbeAfterMs = previousUnavailableCardProbeAfterMs;
+        card.rateLimitedUntilMs = previousRateLimitedUntilMs;
+        card.consecutiveRateLimitedPatches = previousConsecutiveRateLimitedPatches;
         active.lastAgentReplyMessageId = previousLastAgentReplyMessageId;
         try {
           await this.options.lark.recallMessage(newMessageId);
@@ -14795,6 +14804,9 @@ export class ConversationManager {
       card.messageId = previousMessageId;
       card.anchorMessageId = previousAnchorMessageId;
       card.lastRenderedJson = previousRenderedJson;
+      card.unavailableCardProbeAfterMs = previousUnavailableCardProbeAfterMs;
+      card.rateLimitedUntilMs = previousRateLimitedUntilMs;
+      card.consecutiveRateLimitedPatches = previousConsecutiveRateLimitedPatches;
       active.lastAgentReplyMessageId = previousLastAgentReplyMessageId;
       this.log.warn({ error, anchorMessageId }, "failed to move agent card after steer; keeping previous card");
     }
