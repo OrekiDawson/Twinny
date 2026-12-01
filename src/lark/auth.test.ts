@@ -67,6 +67,22 @@ describe("TenantAccessTokenManager", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("uses a valid cached token while a forced refresh fails", async () => {
+    let rejectRefresh!: (error: Error) => void;
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "cached", expire: 7200 }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRefresh = reject; })) satisfies FetchLike;
+    const manager = new TenantAccessTokenManager({ appId: "app", appSecret: "secret", fetch });
+    await expect(manager.getTenantAccessToken()).resolves.toBe("cached");
+    const refresh = manager.getTenantAccessToken({ forceRefresh: true });
+    const failure = expect(refresh).rejects.toThrow("refresh failed");
+    await expect(manager.getTenantAccessToken()).resolves.toBe("cached");
+    rejectRefresh(new Error("refresh failed"));
+    await failure;
+    await expect(manager.getTenantAccessToken()).resolves.toBe("cached");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("does not cache an old response after the token was cleared", async () => {
     const releases: Array<(value: ReturnType<typeof jsonResponse>) => void> = [];
     const fetch = vi.fn(() => new Promise<ReturnType<typeof jsonResponse>>((resolve) => { releases.push(resolve); })) satisfies FetchLike;

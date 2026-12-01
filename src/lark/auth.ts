@@ -57,11 +57,11 @@ export class TenantAccessTokenManager {
   }
 
   async getTenantAccessToken(options: { forceRefresh?: boolean } = {}): Promise<string> {
-    if (this.inFlight) {
-      return this.inFlight;
-    }
     if (!options.forceRefresh && this.cachedToken && this.isUsable(this.cachedToken)) {
       return this.cachedToken.token;
+    }
+    if (this.inFlight) {
+      return this.inFlight;
     }
 
     const refresh = this.fetchTenantAccessToken(this.generation).finally(() => {
