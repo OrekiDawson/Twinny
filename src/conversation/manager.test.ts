@@ -8705,6 +8705,31 @@ describe("ConversationManager", () => {
     turns[0]!.resolve(completed("thread_1_side", "turn_1"));
   });
 
+  it("delivers a side supplement when saving its card checkpoint fails", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    save.mockImplementationOnce(() => { throw new Error("checkpoint unavailable"); });
+    await manager.submitCardAction({
+      eventId: "event_side_input", operatorOpenId: "ou_guest", openMessageId: "card_m_side_1",
+      openChatId: "oc_ignored", actionTag: "input",
+      actionValue: { twinny: true, action: "side_input_submit", stateKey: "p2p_ou_guest", sideSessionId: "1", inputId: "1:1" },
+      inputValue: "include the edge case", raw: { event_id: "event_side_input" }
+    });
+    await waitForExpect(() => expect(codex.steerTurn).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: "thread_1_side", turnId: "turn_1", input: expect.stringContaining("include the edge case")
+    })));
+    expect(codex.steerTurn).toHaveBeenCalledTimes(1);
+    turns[0]!.resolve(completed("thread_1_side", "turn_1"));
+  });
+
   it("continues finished side sessions in place and accumulates usage on the original side message", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();
@@ -11658,11 +11683,12 @@ describe("ConversationManager", () => {
       expect(lark.patchCard).not.toHaveBeenCalled();
     } else {
       if (mode === "archive") {
-        expect(lark.replyCard).toHaveBeenCalledTimes(1);
+        expect(lark.replyCard).toHaveBeenCalledTimes(before.card.terminalPlan.pages.length + 1);
         expect(after.card.pendingArchives).toHaveLength(1);
-        expect(after.card.terminalPlan).toBeDefined();
+        expect(after.card.terminalPlan).toBeUndefined();
+        const failedArchive = vi.mocked(lark.patchCard).mock.calls[0];
         await restarted.recoverUnfinishedMessages();
-        expect(vi.mocked(lark.patchCard).mock.calls[1]).toEqual(vi.mocked(lark.patchCard).mock.calls[0]);
+        expect(vi.mocked(lark.patchCard).mock.calls.at(-1)).toEqual(failedArchive);
         after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
       }
       expect(after.card.terminalPlan).toBeUndefined();
@@ -11782,6 +11808,35 @@ describe("ConversationManager", () => {
     expect(after.card.pendingTerminal).toBeUndefined();
     await createManager({ repository, lark }).recoverUnfinishedMessages();
     expect(lark.patchCard).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["missing", "temporary"])("delivers the terminal card when archiving an old page fails: %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'history', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const archive = { header: { title: { tag: "plain_text", content: "历史进度" } }, elements: [] };
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card2", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingArchives: [{ messageId: "card1", rendered: archive }], pendingTerminal: { messageId: "card2", rendered: terminal }
+    } }));
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      if (messageId === "card1") throw mode === "missing" ? { detail: { status: 404 } } : new Error("network unavailable");
+      return { messageId };
+    });
+    const manager = createManager({ repository, lark });
+    await manager.recoverUnfinishedMessages();
+    expect(lark.patchCard).toHaveBeenCalledWith("card2", terminal);
+    const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(after.card.pendingTerminal).toBeUndefined();
+    expect(after.card.pendingArchives).toHaveLength(mode === "missing" ? 0 : 1);
+    await manager.shutdown();
+    db.close();
   });
 
   it("selects only terminal checkpoints that may need recovery", () => {

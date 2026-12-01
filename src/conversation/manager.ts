@@ -6656,7 +6656,10 @@ export class ConversationManager {
       },
       "conversation side follow-up routed to active side turn"
     );
-    const patched = await this.patchAgentCardBestEffort(state, active, "working");
+    const patched = await this.patchAgentCardBestEffort(state, active, "working").catch((error) => {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update side follow-up card");
+      return false;
+    });
     if (!patched) {
       this.scheduleSideFollowupCardPatchRetry(state, active);
     }
@@ -12958,7 +12961,6 @@ export class ConversationManager {
           await this.replaceUnavailableTerminalCard(card, card.pendingTerminalReplacement.rendered, row.threadId, save);
           return;
         }
-        let archiveFailed = false;
         for (const archive of [...(card.pendingArchives ?? [])]) {
           try {
             await this.options.lark.patchCard(archive.messageId, archive.rendered);
@@ -12966,11 +12968,13 @@ export class ConversationManager {
             await save();
           } catch (error) {
             this.log.warn({ error, messageId: archive.messageId }, "failed to recover archived agent card page");
-            archiveFailed = true;
-            break;
+            if (isUnavailableAgentCard(error)) {
+              card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
+              await save();
+            }
           }
         }
-        if (archiveFailed || card.pendingInitial?.outcomeUnknown) return;
+        if (card.pendingInitial?.outcomeUnknown) return;
         if (card.terminalPlan && card.messageId) {
           while (card.pendingPage || card.terminalPlan.pages.length > 0) {
             if (!card.pendingPage) {
@@ -13002,9 +13006,17 @@ export class ConversationManager {
             if (card.terminalPlan.pages[0]?.end === pending.end) card.terminalPlan.pages.shift();
             (card.pendingArchives ??= []).push({ messageId: pending.previousMessageId, rendered: pending.archived });
             await save();
-            await this.options.lark.patchCard(pending.previousMessageId, pending.archived);
-            card.pendingArchives = card.pendingArchives.filter((archive) => archive.messageId !== pending.previousMessageId);
-            await save();
+            try {
+              await this.options.lark.patchCard(pending.previousMessageId, pending.archived);
+              card.pendingArchives = card.pendingArchives.filter((archive) => archive.messageId !== pending.previousMessageId);
+              await save();
+            } catch (error) {
+              this.log.warn({ error, messageId: pending.previousMessageId }, "failed to recover archived agent card page");
+              if (isUnavailableAgentCard(error)) {
+                card.pendingArchives = card.pendingArchives.filter((archive) => archive.messageId !== pending.previousMessageId);
+                await save();
+              }
+            }
           }
           if (card.pendingPage || card.terminalPlan.pages.length > 0) return;
           card.pendingTerminal = { messageId: card.messageId, rendered: card.terminalPlan.rendered };
