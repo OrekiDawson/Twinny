@@ -13321,6 +13321,7 @@ describe("ConversationManager", () => {
       await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
       expect(lark.patchCard).toHaveBeenCalledWith(outcome === "conflict" ? "archive2" : "archive1", rendered);
       expect(lark.replyFile).toHaveBeenCalledWith("m1", outcome === "conflict" ? "file2" : "file1", { uuid: outcome === "conflict" ? "file-uuid-2" : "file-uuid" });
+      expect(lark.replyFile).toHaveBeenCalledTimes(1);
       if (outcome === "conflict") expect(lark.patchCard).not.toHaveBeenCalledWith("archive1", rendered);
       expect(lark.replyMarkdown).not.toHaveBeenCalled();
       const result = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
