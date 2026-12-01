@@ -12051,15 +12051,45 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
     const failure = new LarkOpenApiError("unavailable", { status: 403, retryable: false });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     vi.mocked(lark.patchCard).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
     await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
     await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
     expect(lark.replyCard).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("second progress");
+    await turns[0]!.params.onAgentMessage?.({ id: "cooldown", text: "during cooldown", phase: "commentary" });
+    expect(lark.patchCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("during cooldown");
+    clock.mockReturnValue(now + 10_001);
     await turns[0]!.params.onAgentMessage?.({ id: "three", text: "recovered progress", phase: "commentary" });
+    clock.mockRestore();
     expect(lark.patchCard).toHaveBeenLastCalledWith("card_m1_2", expect.any(Object));
     expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("recovered progress");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).not.toContain("second progress");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).not.toContain("during cooldown");
     expect(lark.replyCard).toHaveBeenCalledTimes(2);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("retains progress on the card when the temporary text delivery fails", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const failure = new LarkOpenApiError("unavailable", { status: 404, retryable: false });
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new Error("delivery failed"));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first", phase: "commentary" });
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "undelivered progress", phase: "commentary" });
+    clock.mockReturnValue(now + 10_001);
+    await turns[0]!.params.onAgentMessage?.({ id: "three", text: "recovered", phase: "commentary" });
+    clock.mockRestore();
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("undelivered progress");
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 

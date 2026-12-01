@@ -1171,6 +1171,8 @@ interface ActiveTurnCardState {
   completedPatchRetryTimer?: NodeJS.Timeout;
   consecutiveRateLimitedPatches?: number;
   unavailableCardReplacements?: number;
+  unavailableCardProbeAfterMs?: number;
+  plainDeliveredMessageIds?: Set<string>;
   rateLimitedUntilMs?: number;
   fallbackPlain: boolean;
   lastRenderedJson?: string;
@@ -12526,6 +12528,13 @@ export class ConversationManager {
     }
     card.messages.push({ id: agentMessage.id, text });
 
+    if (Date.now() < (card.unavailableCardProbeAfterMs ?? 0)) {
+      if (await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage)) {
+        (card.plainDeliveredMessageIds ??= new Set()).add(agentMessage.id);
+      }
+      return;
+    }
+
     try {
       if (!card.messageId) {
         if (!(await this.createAgentCardBestEffort(state, active))) {
@@ -12543,7 +12552,10 @@ export class ConversationManager {
         : undefined;
       if ((status === 403 || status === 404 || status === 410) && isAgentCardOwnedByActive(active, card)) {
         if ((card.unavailableCardReplacements ?? 0) >= 1) {
-          await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
+          card.unavailableCardProbeAfterMs = Date.now() + NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+          if (await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage)) {
+            (card.plainDeliveredMessageIds ??= new Set()).add(agentMessage.id);
+          }
           return;
         }
         card.unavailableCardReplacements = (card.unavailableCardReplacements ?? 0) + 1;
@@ -12656,7 +12668,7 @@ export class ConversationManager {
         : status === "working" && active.waiting?.kind === "plan"
           ? "waiting_plan"
           : status;
-    if (isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+    if (isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0)) {
       return false;
     }
     const rendered = this.renderAgentCard(state, active, effectiveStatus, undefined, error);
@@ -12675,6 +12687,7 @@ export class ConversationManager {
     }
     card.consecutiveRateLimitedPatches = 0;
     card.unavailableCardReplacements = 0;
+    card.unavailableCardProbeAfterMs = undefined;
     card.rateLimitedUntilMs = undefined;
     card.lastRenderedJson = serialized;
     return true;
@@ -13287,7 +13300,8 @@ export class ConversationManager {
     messages?: TwinnyAgentCardMessage[],
     summaryText?: string
   ): LarkCardJson {
-    const renderedMessages = messages ?? activeCardMessagesForRender(active, status);
+    const renderedMessages = (messages ?? activeCardMessagesForRender(active, status))
+      .filter((message) => !active.card?.plainDeliveredMessageIds?.has(message.id));
     return renderTwinnyAgentCard({
       status,
       messages: renderedMessages,
@@ -13396,39 +13410,42 @@ export class ConversationManager {
     active: ActiveTurn,
     messageId: string,
     agentMessage: CodexAgentMessage
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (isSilentCronActive(active)) {
-      return;
+      return false;
     }
     const text = agentMessage.text.trim();
     if (text.length === 0) {
-      return;
+      return false;
     }
     const directDelivery = active.card?.delivery?.kind === "direct" ? active.card.delivery : undefined;
     if (directDelivery) {
-      await this.sendDirectAgentMessageBestEffort(active, directDelivery, agentMessage);
-      return;
+      return this.sendDirectAgentMessageBestEffort(active, directDelivery, agentMessage);
     }
     const markdown = renderLocalPathMarkdownLinksAsCode(text);
+    let delivered = false;
     try {
       const parseCodexAtTags = agentMessage.phase === "final_answer";
       const outbound = await this.prepareAgentReplyForLark(markdown, active.workspace, { parseCodexAtTags });
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
           const result = await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown));
+          delivered = true;
           if (result?.messageId) {
             active.lastAgentReplyMessageId = result.messageId;
           }
-          return;
+          return true;
         }
         const result = await this.options.lark.replyMarkdown(messageId, markdown);
+        delivered = true;
         if (result?.messageId) {
           active.lastAgentReplyMessageId = result.messageId;
         }
-        return;
+        return true;
       }
 
       const result = await this.options.lark.replyPost(messageId, outbound.postContent);
+      delivered = true;
       if (result?.messageId) {
         active.lastAgentReplyMessageId = result.messageId;
       }
@@ -13452,16 +13469,17 @@ export class ConversationManager {
     } catch (error) {
       this.log.warn({ error, messageId, agentMessageId: agentMessage.id }, "failed to send agent message item to lark");
     }
+    return delivered;
   }
 
   private async sendDirectAgentMessageBestEffort(
     active: ActiveTurn,
     delivery: Extract<ActiveTurnCardDelivery, { kind: "direct" }>,
     agentMessage: CodexAgentMessage
-  ): Promise<void> {
+  ): Promise<boolean> {
     const text = agentMessage.text.trim();
     if (text.length === 0) {
-      return;
+      return false;
     }
     const markdown = renderLocalPathMarkdownLinksAsCode(text);
     const parseCodexAtTags = agentMessage.phase === "final_answer";
@@ -13471,7 +13489,7 @@ export class ConversationManager {
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
           await this.sendDirectAgentPost(delivery, postContentForCodexAtText(markdown));
-          return;
+          return true;
         }
         const result = delivery.conversationType === "p2p"
           ? await this.options.lark.sendTextToOpenId(delivery.chatId, markdown, { uuid })
@@ -13479,7 +13497,7 @@ export class ConversationManager {
         if (result?.messageId) {
           active.lastAgentReplyMessageId = result.messageId;
         }
-        return;
+        return true;
       }
 
       const result = await this.sendDirectAgentPost(delivery, outbound.postContent);
@@ -13492,8 +13510,10 @@ export class ConversationManager {
           "direct agent message fallback omitted file attachments"
         );
       }
+      return true;
     } catch (error) {
       this.log.warn({ error, chatId: delivery.chatId, agentMessageId: agentMessage.id }, "failed to send direct agent message to lark");
+      return false;
     }
   }
 
