@@ -1464,6 +1464,8 @@ export class ConversationManager {
   private readonly threadWaitEdges = new Map<string, Set<string>>();
   private readonly lastTurnSnapshots = new Map<string, ThreadWaitSnapshot>();
   private readonly threadRuntimeById = new Map<string, { hasUserMessage?: boolean }>();
+  private readonly terminalCardRetryDeadlines = new Map<string, number>();
+  private readonly terminalCardDeadlineWakeups = new Map<string, { deadline: number; attempts: number; timer?: NodeJS.Timeout }>();
   private readonly log: Logger;
   private shuttingDown = false;
   private cronTimer?: NodeJS.Timeout;
@@ -1867,6 +1869,9 @@ export class ConversationManager {
       return;
     }
     this.shuttingDown = true;
+    this.terminalCardRetryDeadlines.clear();
+    for (const wakeup of this.terminalCardDeadlineWakeups.values()) if (wakeup.timer) clearTimeout(wakeup.timer);
+    this.terminalCardDeadlineWakeups.clear();
     if (this.terminalCardRecoveryTimer) {
       clearTimeout(this.terminalCardRecoveryTimer);
       this.terminalCardRecoveryTimer = undefined;
@@ -13059,10 +13064,42 @@ export class ConversationManager {
     this.terminalCardRecoveryTimer.unref?.();
   }
 
+  private scheduleTerminalCardDeadlineWakeup(key: string, deadline: number): void {
+    if (this.shuttingDown || !Number.isFinite(deadline)) return;
+    const wakeup = this.terminalCardDeadlineWakeups.get(key) ?? { deadline, attempts: 0 };
+    if (wakeup.attempts >= 3) return;
+    if (wakeup.timer && wakeup.deadline === deadline) return;
+    if (wakeup.timer) clearTimeout(wakeup.timer);
+    wakeup.deadline = deadline;
+    this.terminalCardDeadlineWakeups.set(key, wakeup);
+    wakeup.timer = setTimeout(() => {
+      wakeup.timer = undefined;
+      if (deadline > Date.now()) {
+        this.scheduleTerminalCardDeadlineWakeup(key, deadline);
+        return;
+      }
+      wakeup.attempts++;
+      void (async () => {
+        if (this.terminalCardRecovery) await this.terminalCardRecovery;
+        if (!this.shuttingDown) await this.recoverTerminalAgentCardCheckpoints();
+      })().catch((error) => this.log.warn({ error }, "failed to recover terminal agent cards at retry deadline"));
+    }, Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647));
+    wakeup.timer.unref?.();
+  }
+
   private async recoverTerminalAgentCardCheckpointsOnce(): Promise<void> {
     const repository = this.options.repository;
     if (!repository.listTerminalAgentCardCheckpoints || !repository.saveAgentCardCheckpoint) return;
-    for (const row of await repository.listTerminalAgentCardCheckpoints()) {
+    const rows = await repository.listTerminalAgentCardCheckpoints();
+    const keys = new Set(rows.map((row) => JSON.stringify([row.stateKey, row.threadId, row.messageId])));
+    for (const [key, wakeup] of this.terminalCardDeadlineWakeups) {
+      if (!keys.has(key)) {
+        if (wakeup.timer) clearTimeout(wakeup.timer);
+        this.terminalCardDeadlineWakeups.delete(key);
+      }
+    }
+    for (const row of rows) {
+      const wakeupKey = JSON.stringify([row.stateKey, row.threadId, row.messageId]);
       await this.getState(row.stateKey).controlQueue.enqueue(async () => {
       try {
         const json = repository.getAgentCardCheckpoint
@@ -13144,7 +13181,12 @@ export class ConversationManager {
         }
         if (card.pendingTerminal && !card.pendingPage && !card.pendingInitial?.outcomeUnknown) {
           const terminal = card.pendingTerminal;
-          if (terminal.retryAfterAt !== undefined && terminal.retryAfterAt > Date.now()) return;
+          const retryAfterAt = Math.max(terminal.retryAfterAt ?? 0, this.terminalCardRetryDeadlines.get(terminal.messageId) ?? 0);
+          if (retryAfterAt > Date.now()) {
+            this.scheduleTerminalCardDeadlineWakeup(wakeupKey, retryAfterAt);
+            return;
+          }
+          this.terminalCardRetryDeadlines.delete(terminal.messageId);
           try {
             await this.options.lark.patchCard(terminal.messageId, terminal.rendered);
           } catch (error) {
@@ -13154,7 +13196,10 @@ export class ConversationManager {
                 : undefined;
               if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
                 terminal.retryAfterAt = Date.now() + retryAfter;
+                this.terminalCardRetryDeadlines.set(terminal.messageId, terminal.retryAfterAt);
+                this.scheduleTerminalCardDeadlineWakeup(wakeupKey, terminal.retryAfterAt);
                 await save();
+                this.terminalCardRetryDeadlines.delete(terminal.messageId);
               }
               throw error;
             }
@@ -13165,6 +13210,9 @@ export class ConversationManager {
           card.pendingTerminal = undefined;
           card.terminalPlan = undefined;
           await save();
+          const wakeup = this.terminalCardDeadlineWakeups.get(wakeupKey);
+          if (wakeup?.timer) clearTimeout(wakeup.timer);
+          this.terminalCardDeadlineWakeups.delete(wakeupKey);
         }
       } catch (error) {
         this.log.warn({ error, messageId: row.messageId }, "failed to recover terminal agent card checkpoint");
@@ -13809,7 +13857,13 @@ export class ConversationManager {
     const delayMs = Math.max(baseDelayMs, typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : 0);
     if (persistRetry && card.pendingTerminal) {
       card.pendingTerminal.retryAfterAt = Date.now() + delayMs;
-      await this.saveAgentCardCheckpoint(active, card);
+      this.terminalCardRetryDeadlines.set(messageId, card.pendingTerminal.retryAfterAt);
+      try {
+        await this.saveAgentCardCheckpoint(active, card);
+        this.terminalCardRetryDeadlines.delete(messageId);
+      } catch (error) {
+        this.log.warn({ error, messageId }, "failed to persist completed agent card retry deadline");
+      }
     }
     if (delayMs > 2_147_483_647) {
       this.log.warn({ messageId, delayMs }, "completed agent card retry delay exceeds timer limit");
@@ -13849,14 +13903,16 @@ export class ConversationManager {
         const snapshot = JSON.parse(json) as { card?: ActiveTurnCardState };
         const pending = snapshot.card?.pendingTerminal;
         if (!pending || pending.messageId !== messageId || JSON.stringify(pending.rendered) !== JSON.stringify(rendered)) return;
-        if (pending.retryAfterAt !== undefined && pending.retryAfterAt > Date.now()) {
+        const retryAfterAt = Math.max(pending.retryAfterAt ?? 0, this.terminalCardRetryDeadlines.get(messageId) ?? 0);
+        if (retryAfterAt > Date.now()) {
           await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt, {
-            detail: { retryAfterMs: pending.retryAfterAt - Date.now() }
+            detail: { retryAfterMs: retryAfterAt - Date.now() }
           }, outcomeUnknown, false);
           return;
         }
       }
     }
+    this.terminalCardRetryDeadlines.delete(messageId);
     try {
       await this.options.lark.patchCard(messageId, rendered);
       if (!isAgentCardMessageCurrent(active, card, messageId)) {
