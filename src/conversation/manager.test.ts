@@ -12056,6 +12056,34 @@ describe("ConversationManager", () => {
     await manager.shutdown();
   });
 
+  it("honors Retry-After when retrying a final fallback", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final answer" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      const snapshots = vi.mocked(repository.saveAgentCardCheckpoint).mock.calls.map((args) => JSON.parse(args[3]));
+      expect(snapshots.some((snapshot) => snapshot.card.fallbackFinalRetryAfterAt === Date.now() + 60_000)).toBe(true);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(2);
+      expect(repository.markLarkMessagesCompleted).toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries a final fallback after an explicitly rejected send", async () => {
     const { repository } = createRepository();
     repository.saveAgentCardCheckpoint = vi.fn();
@@ -12095,6 +12123,43 @@ describe("ConversationManager", () => {
     expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
     expect(codex.startTurn).toHaveBeenCalledTimes(1);
     await manager.shutdown();
+  });
+
+  it("honors a persisted final fallback Retry-After after restart", async () => {
+    vi.useFakeTimers();
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingInitial: { uuid: "card-id", rendered: {}, outcomeUnknown: true },
+      terminalResult: { status: "finished", text: "final result", kind: "normal", processingMessageIds: ["m1"], turnCompleted: true },
+      fallbackFinalRetryAfterAt: Date.now() + 60_000
+    } }));
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [larkMessageRecord({ codexThreadId: "thread_1" })] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    repository.markLarkMessagesCompleted = storage.markLarkMessagesCompleted.bind(storage);
+    const { codex } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    try {
+      await manager.recoverUnfinishedMessages();
+      expect(lark.replyMarkdown).not.toHaveBeenCalled();
+      expect(storage.getLarkMessageById("m1")?.status).toBe("processing");
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(lark.replyMarkdown).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(codex.startTurn).not.toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
   });
 
   it.each(["unknown", "delivered"])("does not repeat a fallback final reply after restart: %s", async (outcome) => {

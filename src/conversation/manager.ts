@@ -1205,6 +1205,7 @@ interface ActiveTurnCardState {
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean }>;
   fallbackFinalOutcome?: "unknown" | "delivered";
+  fallbackFinalRetryAfterAt?: number;
   terminalResult?: {
     text: string;
     status: "finished";
@@ -10600,15 +10601,22 @@ export class ConversationManager {
 
   private scheduleTerminalCheckpointRetry(state: ConversationState, active: ActiveTurn): void {
     const attempt = active.terminalCheckpointRetryAttempt ?? 0;
-    const delay = TERMINAL_CHECKPOINT_RETRY_DELAYS_MS[attempt];
-    if (this.shuttingDown || active.terminalCheckpointRetryTimer || delay === undefined) {
-      if (delay === undefined) this.log.error({ threadId: active.threadId }, "terminal checkpoint retries exhausted; turn remains waiting");
+    const baseDelay = TERMINAL_CHECKPOINT_RETRY_DELAYS_MS[attempt];
+    if (this.shuttingDown || active.terminalCheckpointRetryTimer || baseDelay === undefined) {
+      if (baseDelay === undefined) this.log.error({ threadId: active.threadId }, "terminal checkpoint retries exhausted; turn remains waiting");
       return;
     }
+    const retryAfterAt = active.card?.fallbackFinalRetryAfterAt ?? 0;
+    const delay = Math.min(2_147_483_647, Math.max(baseDelay, retryAfterAt - Date.now()));
     active.terminalCheckpointRetryAttempt = attempt + 1;
     active.terminalCheckpointRetryTimer = setTimeout(() => {
       active.terminalCheckpointRetryTimer = undefined;
       if (this.shuttingDown || !isActiveTurnCurrent(state, active) || active.cancelRequested) return;
+      if ((active.card?.fallbackFinalRetryAfterAt ?? 0) > Date.now()) {
+        active.terminalCheckpointRetryAttempt = attempt;
+        this.scheduleTerminalCheckpointRetry(state, active);
+        return;
+      }
       void state.controlQueue.enqueue(() => active.kind === "side"
         ? this.finishSideTurn(state, active)
         : this.finishActiveTurn(state, active.conversationKey, active))
@@ -13547,6 +13555,7 @@ export class ConversationManager {
       if (card && !card.messageId && !card.fallbackPlain && isAgentCardOwnedByActive(active, card)) {
         const text = active.resultText ?? active.finalAgentMessageText ?? "";
         if (text.trim() && !card.fallbackFinalOutcome) {
+          if ((card.fallbackFinalRetryAfterAt ?? 0) > Date.now()) return false;
           if (this.options.repository.saveAgentCardCheckpoint) {
             card.fallbackFinalOutcome = "unknown";
             try {
@@ -13561,6 +13570,10 @@ export class ConversationManager {
           const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; });
           if (!delivered && deliveryError && !isUnknownLarkSendOutcome(deliveryError) && card.fallbackFinalOutcome) {
             card.fallbackFinalOutcome = undefined;
+            const retryAfter = (deliveryError as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+            if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+              card.fallbackFinalRetryAfterAt = Date.now() + retryAfter;
+            }
             try {
               await this.saveAgentCardCheckpoint(active, card);
             } catch (error) {
@@ -13570,6 +13583,7 @@ export class ConversationManager {
           }
           if (delivered && card.fallbackFinalOutcome) {
             card.fallbackFinalOutcome = "delivered";
+            card.fallbackFinalRetryAfterAt = undefined;
             try {
               await this.saveAgentCardCheckpoint(active, card);
             } catch (error) {
