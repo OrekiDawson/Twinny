@@ -6924,10 +6924,14 @@ export class ConversationManager {
       text: formatRequestUserInputAnswerProgress(waiting.request, response)
     });
     active.waiting = undefined;
-    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
-    await this.patchAgentCardBestEffort(state, active, "working");
-    this.startAgentCardTimer(state, active);
     waiting.responder.respond(response);
+    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "working");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update answered input card");
+    }
+    this.startAgentCardTimer(state, active);
   }
 
   private async executeRequestInputSkipAction(state: ConversationState, active: ActiveTurn): Promise<void> {
@@ -6941,10 +6945,14 @@ export class ConversationManager {
       text: formatRequestUserInputAnswerProgress(waiting.request, response)
     });
     active.waiting = undefined;
-    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
-    await this.patchAgentCardBestEffort(state, active, "working");
-    this.startAgentCardTimer(state, active);
     waiting.responder.respond(response);
+    await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "working");
+    try {
+      await this.patchAgentCardBestEffort(state, active, "working");
+    } catch (error) {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update skipped input card");
+    }
+    this.startAgentCardTimer(state, active);
   }
 
   private async executePlanImplementAction(

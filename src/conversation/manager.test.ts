@@ -13473,6 +13473,40 @@ describe("ConversationManager", () => {
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
+  it.each([
+    ["request_input_submit", "直接实现"],
+    ["request_input_interrupt", "user skip the question"]
+  ])("answers Codex for %s even when the card update fails", async (action, expected) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    const responder = { respond: vi.fn(), reject: vi.fn() };
+    manager.submitIncoming(message("m1", "active"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onRequestUserInput?.({
+      requestId: "request_1",
+      params: { threadId: "thread_1", turnId: "turn_1", itemId: "item_1", questions: [{
+        id: "choice", header: "Choose mode", question: "Choose mode", isOther: true, isSecret: false,
+        options: [{ label: "直接实现", description: "按计划改代码并测试。" }]
+      }] }
+    }, responder);
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("等待交互"));
+    vi.mocked(lark.patchCard).mockClear();
+    vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("rejected", { status: 400, retryable: false }));
+    manager.submitCardAction({
+      eventId: `event_${action}`, operatorOpenId: "ou_guest", openMessageId: "card_m1_1",
+      openChatId: "oc_ignored", actionTag: "button",
+      actionValue: { twinny: true, action, stateKey: "p2p_ou_guest", runId: 1 },
+      formValue: {}, raw: { event_id: `event_${action}` }
+    });
+    await waitForExpect(() => expect(responder.respond).toHaveBeenCalledWith({ answers: { choice: { answers: [expected] } } }));
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything()));
+    expect(responder.respond).toHaveBeenCalledTimes(1);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("skips requestUserInput questions by returning skip answers to Codex", async () => {
     const { repository } = createRepository();
     const { codex, turns } = createDeferredCodex();
