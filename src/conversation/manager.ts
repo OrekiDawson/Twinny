@@ -13402,6 +13402,19 @@ export class ConversationManager {
       this.archiveCardRetryDeadlines.delete(archive.messageId);
     } catch (error) {
       this.log.warn({ error, messageId: archive.messageId }, "failed to save archived agent card state");
+      const deadline = this.archiveCardRetryDeadlines.get(archive.messageId);
+      if (deadline !== undefined) {
+        const expire = () => {
+          if (this.archiveCardRetryDeadlines.get(archive.messageId) !== deadline) return;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            this.archiveCardRetryDeadlines.delete(archive.messageId);
+          } else {
+            setTimeout(expire, Math.min(remaining, CRON_TIMER_MAX_DELAY_MS)).unref();
+          }
+        };
+        expire();
+      }
     }
   }
 
@@ -13526,6 +13539,10 @@ export class ConversationManager {
       attempt = 0;
     }
 
+    if (card.messageId && card.pendingPage && Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+      this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
+      return;
+    }
     if (card.messageId && !(await this.advanceAgentCardPages(state, active, card, status))) {
       if (attempt < 2 && !card.pendingPage?.outcomeUnknown) {
         card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);

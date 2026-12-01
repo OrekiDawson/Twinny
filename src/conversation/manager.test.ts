@@ -11703,12 +11703,14 @@ describe("ConversationManager", () => {
     vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
     try {
       await (manager as any).archiveAgentCardPage(card, archive, vi.fn().mockRejectedValue(new Error("database unavailable")));
+      expect((manager as any).archiveCardRetryDeadlines.get("old")).toBe(Date.now() + 60_000);
       const reloadedArchive = { messageId: "old", rendered: { elements: [] } };
       const reloadedCard = { messages: [], pendingArchives: [reloadedArchive, other] };
       await (manager as any).archiveAgentCardPage(reloadedCard, other, vi.fn());
       await (manager as any).archiveAgentCardPage(reloadedCard, reloadedArchive, vi.fn());
       expect(vi.mocked(lark.patchCard).mock.calls.map(([id]) => id)).toEqual(["old", "other"]);
       await vi.advanceTimersByTimeAsync(60_000);
+      expect((manager as any).archiveCardRetryDeadlines.has("old")).toBe(false);
       await (manager as any).archiveAgentCardPage(reloadedCard, reloadedArchive, vi.fn());
       expect(vi.mocked(lark.patchCard).mock.calls.map(([id]) => id)).toEqual(["old", "other", "old"]);
     } finally {
@@ -15500,6 +15502,32 @@ describe("ConversationManager", () => {
       expect(lark.replyCard).toHaveBeenCalledTimes(2);
       await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: null, plan: plan("latest") });
       expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.mocked(lark.replyCard).mock.calls.length).toBeGreaterThan(2);
+      expect(JSON.stringify([...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls])).toContain("latest-39-");
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not send a rate-limited continuation early when a plan changes", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    try {
+      vi.mocked(lark.replyCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+      const plan = (prefix: string) => Array.from({ length: 40 }, (_, index) => ({ step: `${prefix}-${index}-${"x".repeat(900)}`, status: "pending" as const }));
+      await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: null, plan: plan("first") });
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: null, plan: plan("latest") });
       await vi.advanceTimersByTimeAsync(59_999);
       expect(lark.replyCard).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1);
