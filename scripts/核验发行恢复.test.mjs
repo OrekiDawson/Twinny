@@ -62,6 +62,9 @@ function assertRecoveryGate({ jobs }) {
   assert.ok(gate);
   assert.equal(gate.if, undefined);
   assert.equal(gate["continue-on-error"], undefined);
+  assert.match(gate.run, /原始构建来源证明/);
+  assert.match(gate.run, /发行标签不可变保护/);
+  assert.match(gate.run, /各平台验收的产物 ID 与摘要绑定/);
   assert.match(gate.run, /(?:^|\n)exit 1\s*$/);
   assert.equal(jobs["recovery-npm"].needs, "recovery");
   assert.deepEqual(jobs["recovery-github"].needs, ["recovery", "recovery-npm"]);

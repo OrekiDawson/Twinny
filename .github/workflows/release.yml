@@ -261,7 +261,7 @@ jobs:
           node scripts/release-artifact-check.mjs "$RUNNER_TEMP/recovery-artifact" "$RELEASE_VERSION"
       - name: 等待来源证明和标签保护
         run: |
-          echo '::error::历史补发尚未验证原始构建来源证明和发行标签不可变保护，禁止发布。'
+          echo '::error::历史补发尚未验证原始构建来源证明、发行标签不可变保护和各平台验收的产物 ID 与摘要绑定，禁止发布。'
           exit 1
 
   recovery-npm:
