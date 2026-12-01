@@ -9,8 +9,179 @@ import type {
 export type LarkCardJson = Record<string, unknown>;
 export type LarkCardElement = Record<string, unknown>;
 
+/** Conservatively count tagged objects, including nested component content. */
+export function measureLarkCard(card: LarkCardJson): { bytes: number; requestBytes: number; taggedObjects: number } {
+  let taggedObjects = 0;
+  const pending: unknown[] = [card];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      pending.push(...value);
+    } else if (value && typeof value === "object") {
+      const object = value as Record<string, unknown>;
+      if (typeof object.tag === "string") taggedObjects += 1;
+      pending.push(...Object.values(object));
+    }
+  }
+  const content = JSON.stringify(card);
+  return {
+    bytes: Buffer.byteLength(content, "utf8"),
+    requestBytes: Buffer.byteLength(JSON.stringify({ msg_type: "interactive", content }), "utf8"),
+    taggedObjects
+  };
+}
+
+export function fittingAgentCardMessageCount(
+  messages: TwinnyAgentCardMessage[],
+  render: (messages: TwinnyAgentCardMessage[]) => LarkCardJson,
+  budget: { requestBytes: number; taggedObjects: number },
+  start = 0
+): number {
+  const length = Math.max(0, messages.length - start);
+  const fits = (count: number): boolean => {
+    const measured = measureLarkCard(render(messages.slice(start, start + count)));
+    return measured.requestBytes <= budget.requestBytes && measured.taggedObjects <= budget.taggedObjects;
+  };
+  let low = 0;
+  let high = Math.min(1, length);
+  while (high > 0 && fits(high)) {
+    low = high;
+    if (high === length) return high;
+    high = Math.min(high * 2, length);
+  }
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low;
+}
+
+export function splitAgentCardMessageToFit(
+  message: TwinnyAgentCardMessage,
+  render: (message: TwinnyAgentCardMessage) => LarkCardJson,
+  budget: { requestBytes: number; taggedObjects: number }
+): TwinnyAgentCardMessage[] {
+  const characters = message.text.match(/\r\n|[\s\S]/gu) ?? [];
+  const boundaries: Array<{ offset: number; fence?: { opening: string; closing: string; state: MarkdownFenceState } }> = [{ offset: 0 }];
+  let fence: { opening: string; closing: string; state: MarkdownFenceState } | undefined;
+  let lineStart = 0;
+  for (let i = 0; i < characters.length; i++) {
+    if (!characters[i]!.endsWith("\n")) continue;
+    const line = characters.slice(lineStart, i).join("");
+    if (fence) {
+      if (isMarkdownFenceClosing(line, fence.state)) {
+        fence = undefined;
+        boundaries.push({ offset: i + 1 });
+      }
+    } else {
+      const state = parseMarkdownFenceOpening(line);
+      if (state) {
+        const original = trimTrailingCarriageReturn(line).slice(state.indent.length);
+        const closing = state.marker.repeat(state.markerLength);
+        fence = { opening: original.length <= 128 ? original : closing, closing, state };
+        boundaries.push({ offset: i + 1, fence });
+      }
+    }
+    lineStart = i + 1;
+  }
+  const fenceAt = (position: number) => {
+    let low = 0, high = boundaries.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >>> 1;
+      if (boundaries[middle]!.offset <= position) low = middle;
+      else high = middle;
+    }
+    return boundaries[low]!.fence;
+  };
+  const parts: TwinnyAgentCardMessage[] = [];
+  let offset = 0;
+  while (offset < characters.length) {
+    let low = 0;
+    let high = Math.min(characters.length - offset, budget.requestBytes);
+    const id = `${message.id}:part:${parts.length}`;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      const candidate = markdownMessagePart(message, characters, offset, offset + middle, id, fenceAt);
+      const measured = measureLarkCard(render(candidate));
+      if (measured.requestBytes <= budget.requestBytes && measured.taggedObjects <= budget.taggedObjects) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    if (low === 0) throw new Error("Agent card budget cannot fit a single character");
+    if (offset + low < characters.length) {
+      let lastNewline = low - 1;
+      while (lastNewline >= 0 && !characters[offset + lastNewline]!.endsWith("\n")) lastNewline -= 1;
+      if (lastNewline >= 0) low = lastNewline + 1;
+    }
+    let part = markdownMessagePart(message, characters, offset, offset + low, id, fenceAt);
+    let measured = measureLarkCard(render(part));
+    while (low > 0 && (measured.requestBytes > budget.requestBytes || measured.taggedObjects > budget.taggedObjects)) {
+      low -= 1;
+      part = markdownMessagePart(message, characters, offset, offset + low, id, fenceAt);
+      measured = measureLarkCard(render(part));
+    }
+    if (low === 0) throw new Error("Agent card budget cannot fit a single character");
+    parts.push(part);
+    offset += low;
+  }
+  return parts;
+}
+
+function markdownMessagePart(
+  message: TwinnyAgentCardMessage,
+  characters: string[],
+  start: number,
+  end: number,
+  id: string,
+  fenceAt: (position: number) => { opening: string; closing: string; state: MarkdownFenceState } | undefined
+): TwinnyAgentCardMessage {
+  const text = characters.slice(start, end).join("");
+  const before = fenceAt(start);
+  const after = end < characters.length ? fenceAt(end) : undefined;
+  const firstLine = text.split("\n", 1)[0]!;
+  const needsEscape = before && start > 0 && !characters[start - 1]!.endsWith("\n") &&
+    isMarkdownFenceClosing(firstLine, before.state);
+  const prefix = before ? `${before.opening}\n${needsEscape ? "\u200b" : ""}` : "";
+  const suffix = after ? `${text.endsWith("\n") ? "" : "\n"}${after.closing}` : "";
+  return { ...message, id, text, displayText: prefix || suffix ? `${prefix}${text}${suffix}` : undefined };
+}
+
+export function paginateAgentCardMessages(
+  messages: TwinnyAgentCardMessage[],
+  render: (messages: TwinnyAgentCardMessage[]) => LarkCardJson,
+  budget: { requestBytes: number; taggedObjects: number }
+): TwinnyAgentCardMessage[][] {
+  const empty = measureLarkCard(render([]));
+  if (empty.requestBytes > budget.requestBytes || empty.taggedObjects > budget.taggedObjects) {
+    throw new Error("Agent card fixed content exceeds the budget");
+  }
+  const pending = [...messages];
+  const pages: TwinnyAgentCardMessage[][] = [];
+  while (pending.length > 0) {
+    const count = fittingAgentCardMessageCount(pending, render, budget);
+    if (count > 0) {
+      pages.push(pending.splice(0, count));
+      continue;
+    }
+    const message = pending.shift()!;
+    const parts = splitAgentCardMessageToFit(message, (part) => render([part]), budget);
+    if (parts.length === 0) {
+      throw new Error("Agent card message cannot fit the budget");
+    }
+    pending.unshift(...parts);
+  }
+  return pages;
+}
+
 export type TwinnyAgentCardStatus =
   | "working"
+  | "archived"
   | "finished"
   | "interrupted"
   | "paused"
@@ -25,6 +196,7 @@ export interface TwinnyAgentCardMessage {
   id: string;
   text: string;
   processOnly?: boolean;
+  displayText?: string;
 }
 
 export type TwinnyAgentCardActionValue =
@@ -250,6 +422,7 @@ export interface RenderTwinnyBannerCardOptions {
 
 const STATUS_HEADER: Record<TwinnyAgentCardStatus, { title: string; subtitle?: string; template: string }> = {
   working: { title: "工作中...", template: "purple" },
+  archived: { title: "历史进度", template: "grey" },
   finished: { title: "已完成", template: "green" },
   interrupted: { title: "已中断", template: "grey" },
   paused: { title: "工作中断", subtitle: "服务重启中，任务将在重启后自动恢复", template: "grey" },
@@ -890,6 +1063,9 @@ export function mediaElement(fileKey: string): LarkCardElement {
 }
 
 function bodyElements(options: RenderTwinnyAgentCardOptions, parsedPlan?: ParsedPlanMarkdown): LarkCardElement[] {
+  if (options.status === "archived") {
+    return [...finishedProcessPanelElements(options.messages), elapsedElement(options.elapsedMs, options.runtimeStats, options.mode)];
+  }
   if (options.status === "finished") {
     return [
       ...finishedMentionElements(options.mentionOpenIds),
@@ -998,7 +1174,7 @@ function workingProcessElements(messages: TwinnyAgentCardMessage[]): LarkCardEle
     if (index > 0) {
       elements.push({ tag: "hr", margin: "4px 0px 4px 0px" });
     }
-    elements.push(markdownElement(`- ${visible[index]}`));
+    elements.push(markdownElement(formatProcessItem(visible[index]!)));
   }
   return elements;
 }
@@ -1028,8 +1204,13 @@ function processPanel(renderedMessages: string[], title = "工作过程"): LarkC
     },
     vertical_spacing: "8px",
     padding: "8px 8px 8px 8px",
-    elements: [markdownElement(renderedMessages.map((message) => `- ${message}`).join("\n"))]
+    elements: renderedMessages.map((message) => markdownElement(formatProcessItem(message)))
   };
+}
+
+function formatProcessItem(message: string): string {
+  const normalized = message.replace(/\r\n?/g, "\n");
+  return normalized.includes("\n") ? normalized : `- ${normalized}`;
 }
 
 function progressPlaceholderElement(): LarkCardElement {
@@ -1729,7 +1910,7 @@ function resumeHistoryElements(messages: TwinnyResumeHistoryMessage[]): LarkCard
   const visibleMessages = messages.slice(visibleStart);
   return [
     ...(olderMessages.length > 0 ? [resumeHistoryPanel(olderMessages)] : []),
-    markdownElement(formatResumeHistoryMessages(visibleMessages))
+    ...visibleMessages.map(resumeHistoryMessageElement)
   ];
 }
 
@@ -1758,14 +1939,13 @@ function resumeHistoryPanel(messages: TwinnyResumeHistoryMessage[]): LarkCardEle
     },
     vertical_spacing: "8px",
     padding: "8px 8px 8px 8px",
-    elements: [markdownElement(formatResumeHistoryMessages(messages))]
+    elements: messages.map(resumeHistoryMessageElement)
   };
 }
 
-function formatResumeHistoryMessages(messages: TwinnyResumeHistoryMessage[]): string {
-  return messages
-    .map((message) => `- **${message.role === "user" ? "User" : "Assistant"}:** ${escapeListItemMarkdown(message.text)}`)
-    .join("\n");
+function resumeHistoryMessageElement(message: TwinnyResumeHistoryMessage): LarkCardElement {
+  const text = message.text.replace(/\r\n?/g, "\n");
+  return markdownElement(`**${message.role === "user" ? "User" : "Assistant"}:**${text.includes("\n") ? "\n\n" : " "}${text}`);
 }
 
 function tableCell(value: string): string {
@@ -1776,15 +1956,9 @@ function inlineCode(value: string): string {
   return `\`${value.replace(/`/g, "\\`")}\``;
 }
 
-function escapeListItemMarkdown(value: string): string {
-  return escapeMarkdown(value)
-    .replace(/\r?\n/g, "\n  ")
-    .trim();
-}
-
 function renderProcessItems(messages: TwinnyAgentCardMessage[]): string[] {
   return messages
-    .map((message) => message.text)
+    .map((message) => message.displayText ?? message.text)
     .filter((message) => message.trim().length > 0);
 }
 

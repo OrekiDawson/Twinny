@@ -14,7 +14,7 @@ export interface RunMigrationsOptions {
   migrations?: StoreMigration[];
 }
 
-export const currentStoreSchemaVersion = 12;
+export const currentStoreSchemaVersion = 17;
 
 const baselineMigrationFile = fileURLToPath(new URL("../../migrations/0001_initial.sql", import.meta.url));
 const larkDocWatcherMigrationFile = fileURLToPath(new URL("../../migrations/0002_lark_doc_watcher.sql", import.meta.url));
@@ -25,6 +25,11 @@ const cronJobsMigrationFile = fileURLToPath(new URL("../../migrations/0006_cron_
 const cronSilentMigrationFile = fileURLToPath(new URL("../../migrations/0010_cron_silent.sql", import.meta.url));
 const humanTurnTriggersMigrationFile = fileURLToPath(new URL("../../migrations/0011_human_turn_triggers.sql", import.meta.url));
 const threadModelOverrideMigrationFile = fileURLToPath(new URL("../../migrations/0012_thread_model_override.sql", import.meta.url));
+const agentCardCheckpointMigrationFile = fileURLToPath(new URL("../../migrations/0013_agent_card_checkpoints.sql", import.meta.url));
+const pendingCardCheckpointMigrationFile = fileURLToPath(new URL("../../migrations/0014_pending_card_checkpoints.sql", import.meta.url));
+const cardCheckpointItemsMigrationFile = fileURLToPath(new URL("../../migrations/0015_agent_card_checkpoint_items.sql", import.meta.url));
+const cardItemRevisionMigrationFile = fileURLToPath(new URL("../../migrations/0016_card_item_revision.sql", import.meta.url));
+const cardItemRevisionColumnMigrationFile = fileURLToPath(new URL("../../migrations/0017_card_item_revision_column.sql", import.meta.url));
 const threadForkBaseTokenUsageMigrationFile = fileURLToPath(new URL("../../migrations/0007_thread_fork_base_token_usage.sql", import.meta.url));
 const larkDocWatcherRemoveNoneMigrationFile = fileURLToPath(new URL("../../migrations/0008_lark_doc_watcher_remove_none.sql", import.meta.url));
 const larkDocWatcherFourModesMigrationFile = fileURLToPath(new URL("../../migrations/0009_lark_doc_watcher_four_modes.sql", import.meta.url));
@@ -90,6 +95,31 @@ export function loadStoreMigrations(): StoreMigration[] {
       version: 12,
       name: "0012_thread_model_override",
       sql: fs.readFileSync(threadModelOverrideMigrationFile, "utf8")
+    },
+    {
+      version: 13,
+      name: "0013_agent_card_checkpoints",
+      sql: fs.readFileSync(agentCardCheckpointMigrationFile, "utf8")
+    },
+    {
+      version: 14,
+      name: "0014_pending_card_checkpoints",
+      sql: fs.readFileSync(pendingCardCheckpointMigrationFile, "utf8")
+    },
+    {
+      version: 15,
+      name: "0015_agent_card_checkpoint_items",
+      sql: fs.readFileSync(cardCheckpointItemsMigrationFile, "utf8")
+    },
+    {
+      version: 16,
+      name: "0016_card_item_revision",
+      sql: fs.readFileSync(cardItemRevisionMigrationFile, "utf8")
+    },
+    {
+      version: 17,
+      name: "0017_card_item_revision_column",
+      sql: fs.readFileSync(cardItemRevisionColumnMigrationFile, "utf8")
     }
   ];
 }
@@ -250,11 +280,16 @@ function validateSchemaBeforeMigration(db: TwinnyDatabase, currentVersion: numbe
     ]);
   }
 
+  if (currentVersion >= 15) {
+    requiredColumnsByTable.set("agent_card_checkpoint_items", ["message_id", "kind", "ordinal", "item_json"]);
+  }
+
   validateRequiredColumns(db, requiredColumnsByTable);
 }
 
 function validateBaselineSchema(db: TwinnyDatabase): void {
   const requiredColumnsByTable = new Map<string, string[]>([
+    ["agent_card_checkpoint_items", ["message_id", "kind", "ordinal", "item_json"]],
     [
       "conversations",
       ["conversation_key", "type", "chat_id", "name", "profile", "thread_id", "workspace", "profile_codex_home", "response_mode"]
