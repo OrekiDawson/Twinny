@@ -151,9 +151,9 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
 }
 
-export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch) {
+export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch, timeoutMs = 180_000) {
   const response = await fetchImpl(`${base}/${id}/assets?name=${encodeURIComponent(name)}`, {
-    method: "POST", redirect: "error", body: bytes,
+    method: "POST", redirect: "error", body: bytes, signal: AbortSignal.timeout(timeoutMs),
     headers: { Authorization: `Bearer ${token}`, "User-Agent": "twinny-release", "Content-Type": "application/octet-stream", "Content-Length": String(bytes.length), Accept: "application/vnd.github+json" }
   });
   if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);

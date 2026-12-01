@@ -148,6 +148,19 @@ test("asset upload sends the exact byte length over HTTP", async () => {
   }
 });
 
+test("asset upload aborts when the request exceeds its deadline", async () => {
+  const server = createServer((_req, _res) => {});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    await assert.rejects(uploadAsset(42, "package.tgz", bytes, "fake-token", `http://127.0.0.1:${server.address().port}`, fetch, 100), { name: "TimeoutError" });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await once(server, "close");
+  }
+});
+
 test("GitHub release reader finds drafts in the release list and verifies their ID", async () => {
   const urls = [];
   const reader = releaseReader(version, {}, async (url) => {
