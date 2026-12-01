@@ -1238,7 +1238,7 @@ async function ensureCodexLogin(
   }
   throw new InstallExitError(
     "codex_login_required",
-    "Codex 尚未登录。请先执行 `codex login` 完成登录，然后重新运行 `twinny install`。"
+    `Codex 尚未登录。请将 CODEX_HOME 设置为 ${JSON.stringify(codexHome)}，执行 \`codex login\`，然后重新运行 \`twinny install\`。`
   );
 }
 

@@ -60,4 +60,13 @@ describe("systemd user service helpers", () => {
     expect(unit).not.toContain('"FOO=value%%with$$dollar"');
     expect(unit).not.toContain("bad-key");
   });
+
+  it("escapes line breaks in environment assignments", () => {
+    const unit = createSystemdUserServiceUnit({
+      twinnyHome: "/tmp/twinny-home",
+      environment: { CODEX_HOME: "/tmp/codex\nline\rreturn" }
+    });
+    expect(unit).toContain('"CODEX_HOME=/tmp/codex\\nline\\rreturn"');
+    expect(unit).not.toContain("/tmp/codex\nline");
+  });
 });
