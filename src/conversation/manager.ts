@@ -1185,6 +1185,7 @@ interface ActiveTurnCardState {
   completedPatchRetryTimer?: NodeJS.Timeout;
   acceptedPlanPatchTimer?: NodeJS.Timeout;
   waitingNotificationTimer?: NodeJS.Timeout;
+  waitingNotificationAttempt?: number;
   sideFollowupPatchTimer?: ActiveTurnCardTimer;
   consecutiveRateLimitedPatches?: number;
   unavailableCardReplacements?: number;
@@ -10530,12 +10531,13 @@ export class ConversationManager {
         plan
       };
       active.planUpdatePending = false;
+      const notificationAttempt = active.card?.waitingNotificationTimer ? active.card.waitingNotificationAttempt : undefined;
       this.stopAgentCardTimer(active);
       await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "waiting");
       if (await this.tryConsumeWaitingQueue(state, active)) {
         return;
       }
-      await this.notifyAgentCardBestEffort(state, active, "waiting_plan");
+      await this.notifyAgentCardBestEffort(state, active, "waiting_plan", notificationAttempt);
     });
   }
 
@@ -13063,7 +13065,7 @@ export class ConversationManager {
 
   private serializeAgentCardCheckpoint(card: ActiveTurnCardState): string {
     const { timer: _timer, completedPatchRetryTimer: _completed, acceptedPlanPatchTimer: _accepted,
-      waitingNotificationTimer: _waiting, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
+      waitingNotificationTimer: _waiting, waitingNotificationAttempt: _waitingAttempt, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
     return JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] });
   }
 
@@ -13533,6 +13535,11 @@ export class ConversationManager {
         card.consecutiveRateLimitedPatches = 0;
         active.lastAgentReplyMessageId = result.messageId;
         card.lastRenderedJson = serialized;
+        try {
+          await this.saveAgentCardCheckpoint(active, card);
+        } catch (error) {
+          this.log.warn({ error, messageId: result.messageId }, "failed to save waiting agent card result");
+        }
         return;
       } catch (error) {
         this.log.warn({ error, messageId: active.replyMessageId }, "failed to send waiting agent card");
@@ -13598,9 +13605,11 @@ export class ConversationManager {
     const messageId = card?.messageId;
     if (!card || !waiting) return;
     if (card.waitingNotificationTimer) clearTimeout(card.waitingNotificationTimer);
+    card.waitingNotificationAttempt = attempt;
     const delay = Math.min(CRON_TIMER_MAX_DELAY_MS, Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now()));
     card.waitingNotificationTimer = setTimeout(() => {
       card.waitingNotificationTimer = undefined;
+      card.waitingNotificationAttempt = undefined;
       void state.controlQueue.enqueue(async () => {
         if (state.active !== active || active.cancelRequested || active.waiting !== waiting ||
           (messageId ? !isAgentCardMessageCurrent(active, card, messageId) : card.messageId !== undefined)) return;

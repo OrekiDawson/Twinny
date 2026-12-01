@@ -15453,6 +15453,8 @@ describe("ConversationManager", () => {
       expect(lark.replyCard).toHaveBeenCalledTimes(2);
       await turns[0]!.params.onRequestUserInput?.({ requestId: "request_1", params: { threadId: "thread_1", turnId: "turn_1", itemId: "item_1", questions: [{ id: "choice", header: "Choose", question: "A question", isOther: true, isSecret: false, options: [] }] } }, { respond: vi.fn(), reject: vi.fn() });
       expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls.at(-1)?.[1])).toContain("A question");
+      const saved = vi.mocked(repository.saveAgentCardCheckpoint).mock.calls.map((args) => JSON.parse(args[3]));
+      expect(saved.at(-1).card.messageId).toBeDefined();
     }
     await manager.shutdown();
   });
@@ -15479,6 +15481,33 @@ describe("ConversationManager", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(vi.mocked(lark.replyCard).mock.calls.length).toBeGreaterThan(2);
       expect(JSON.stringify([...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls])).toContain("latest-39-");
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the initial plan page retry limit across plan updates", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValueOnce(new Error("connection lost"));
+    vi.mocked(lark.replyCard).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    try {
+      const plan = (prefix: string) => Array.from({ length: 40 }, (_, index) => ({ step: `${prefix}-${index}-${"x".repeat(900)}`, status: "pending" as const }));
+      for (let i = 0; i < 2; i++) {
+        await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: null, plan: plan(`first-${i}`) });
+        await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: null, plan: plan(`update-${i}`) });
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      expect(lark.replyCard).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(lark.replyCard).toHaveBeenCalledTimes(4);
     } finally {
       await manager.shutdown();
       vi.useRealTimers();
