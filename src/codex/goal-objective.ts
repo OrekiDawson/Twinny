@@ -19,7 +19,7 @@ export function validateGoalObjective(value: string, maxCharacters = DEFAULT_GOA
   if (!Number.isInteger(maxCharacters) || maxCharacters < 1 || maxCharacters > HARD_GOAL_MAX_CHARACTERS) {
     throw new RangeError(`Goal maximum must be between 1 and ${HARD_GOAL_MAX_CHARACTERS} characters.`);
   }
-  if (!value.trim()) throw new Error("Goal objective must not be empty.");
+  if (!value.replace(/[\s\u0085]/gu, "")) throw new Error("Goal objective must not be empty.");
   if (Array.from(value).some((character) => character.length === 1 && character.charCodeAt(0) >= 0xd800 && character.charCodeAt(0) <= 0xdfff)) {
     throw new Error("Goal objective contains invalid Unicode.");
   }

@@ -9,6 +9,8 @@ describe("goal objectives", () => {
   it("counts Unicode code points, including emoji and line breaks", () => {
     expect(goalCharacterCount("中😀\n" )).toBe(3);
     expect(() => validateGoalObjective("\ud800")).toThrow("Unicode");
+    expect(() => validateGoalObjective("\u0085 \u0085\n")).toThrow("must not be empty");
+    expect(() => validateGoalObjective("\u0085有效\u0085")).not.toThrow();
   });
 
   it("enforces the default and configurable hard limit without truncation", () => {
