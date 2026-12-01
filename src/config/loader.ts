@@ -583,7 +583,9 @@ function resolveProfiles(
 ): Record<ProfileName, ProfileConfig> {
   const hostInput = input?.[HOST_PROFILE_NAME] ?? {};
   const host: ProfileConfig = {
-    codexHome: resolveConfigPath(hostInput.codexHome ?? (env.CODEX_HOME?.trim() || DEFAULT_CODEX_HOME), home, homeDir),
+    codexHome: hostInput.codexHome !== undefined
+      ? resolveConfigPath(hostInput.codexHome, home, homeDir)
+      : path.resolve(expandHomePath(env.CODEX_HOME?.trim() || DEFAULT_CODEX_HOME, homeDir)),
     defaultModel: normalizeOptionalString(hostInput.defaultModel) ?? DEFAULT_PROFILE_MODEL,
     defaultEffort: normalizeOptionalString(hostInput.defaultEffort) ?? DEFAULT_PROFILE_EFFORT
   };
