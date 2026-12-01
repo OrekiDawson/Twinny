@@ -1,0 +1,81 @@
+import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { decodeGoalObjective, encodeGoalObjective, goalCharacterCount, validateGoalObjective } from "./goal-objective.js";
+
+describe("goal objectives", () => {
+  it("counts Unicode code points, including emoji and line breaks", () => {
+    expect(goalCharacterCount("中😀\n" )).toBe(3);
+    expect(() => validateGoalObjective("\ud800")).toThrow("Unicode");
+  });
+
+  it("enforces the default and configurable hard limit without truncation", () => {
+    expect(() => validateGoalObjective("中".repeat(16_000))).not.toThrow();
+    expect(() => validateGoalObjective("中".repeat(16_001))).toThrow("16000");
+    expect(() => validateGoalObjective("😀".repeat(32_000), 32_000)).not.toThrow();
+    expect(() => validateGoalObjective("😀".repeat(32_001), 32_000)).toThrow("32000");
+    expect(() => validateGoalObjective("x", 32_001)).toThrow("32000");
+  });
+
+  it.each([4_000, 8_000, 16_000, 32_000])("round-trips %i code points", async (length) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const value = "中😀\n".repeat(Math.floor((length - 1) / 3)) + "x".repeat((length - 1) % 3) + "尾";
+      expect(goalCharacterCount(value)).toBe(length);
+      const encoded = await encodeGoalObjective(value, home, 32_000);
+      expect(await decodeGoalObjective(encoded, home)).toBe(value);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects missing, invalid UTF-8, and symlinked goal attachments", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const reference = await encodeGoalObjective("x".repeat(4_001), home);
+      const file = reference.slice("Read the Codex goal objective file at ".length, -" before continuing.".length);
+      await fs.writeFile(file, Buffer.from([0xff]));
+      await expect(decodeGoalObjective(reference, home)).rejects.toThrow();
+      await fs.unlink(file);
+      await expect(decodeGoalObjective(reference, home)).rejects.toMatchObject({ code: "ENOENT" });
+      if (process.platform !== "win32") {
+        const outside = path.join(home, "outside");
+        await fs.writeFile(outside, "not a goal");
+        await fs.symlink(outside, file);
+        await expect(decodeGoalObjective(reference, home)).rejects.toThrow("regular file");
+      }
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a truncated attachment and a missing checksum", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const reference = await encodeGoalObjective("x".repeat(4_001) + "tail", home);
+      const file = reference.slice("Read the Codex goal objective file at ".length, -" before continuing.".length);
+      await fs.writeFile(file, "x".repeat(4_001));
+      await expect(decodeGoalObjective(reference, home)).rejects.toThrow("integrity check");
+      await fs.unlink(path.join(path.dirname(file), "twinny-goal.sha256"));
+      await expect(decodeGoalObjective(reference, home)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reads legacy Codex TUI attachments without a checksum", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const directory = path.join(home, "attachments", randomUUID());
+      await fs.mkdir(directory, { recursive: true });
+      const file = path.join(directory, "goal-objective.md");
+      const objective = "上游目标😀\n".repeat(1000);
+      await fs.writeFile(file, objective);
+      await expect(decodeGoalObjective(`Read the Codex goal objective file at ${file} before continuing.`, home)).resolves.toBe(objective);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+});

@@ -35,6 +35,7 @@ import {
 } from "../types.js";
 import { createRuntimePaths, expandHomePath, resolveTwinnyHome, type ResolveHomeOptions } from "./paths.js";
 import { larkAppSecretAccountForHomeRandom } from "./secrets.js";
+import { DEFAULT_GOAL_MAX_CHARACTERS, HARD_GOAL_MAX_CHARACTERS } from "../codex/goal-objective.js";
 
 export const DEFAULT_PROFILE_MODEL = "gpt-5.5";
 export const DEFAULT_PROFILE_EFFORT = "medium";
@@ -65,7 +66,8 @@ const rawConfigSchema = z
     codex: z
       .object({
         binary: z.string().optional(),
-        masquerade_as_codex_cli: z.boolean().optional()
+        masquerade_as_codex_cli: z.boolean().optional(),
+        goal_max_characters: z.number().int().min(1).max(HARD_GOAL_MAX_CHARACTERS).optional()
       })
       .strict()
       .optional(),
@@ -175,6 +177,7 @@ export interface CreateTwinnyConfigInput {
   codex?: {
     binary?: string;
     masqueradeAsCodexCli?: boolean;
+    goalMaxCharacters?: number;
   };
   lark?: {
     workingReaction?: string;
@@ -219,7 +222,8 @@ export function createTwinnyConfig(input: CreateTwinnyConfigInput): TwinnyConfig
     home,
     codex: {
       binary: normalizeOptionalString(input.codex?.binary) ?? "codex",
-      masqueradeAsCodexCli: input.codex?.masqueradeAsCodexCli ?? false
+      masqueradeAsCodexCli: input.codex?.masqueradeAsCodexCli ?? false,
+      goalMaxCharacters: z.number().int().min(1).max(HARD_GOAL_MAX_CHARACTERS).parse(input.codex?.goalMaxCharacters ?? DEFAULT_GOAL_MAX_CHARACTERS)
     },
     lark: {
       workingReaction: normalizeOptionalString(input.lark?.workingReaction) ?? DEFAULT_LARK_WORKING_REACTION,
@@ -496,7 +500,8 @@ function createRuntimeConfig(
     home: runtime.home,
     codex: {
       binary: normalizeOptionalString(parsed.codex?.binary) ?? "codex",
-      masqueradeAsCodexCli: parsed.codex?.masquerade_as_codex_cli ?? false
+      masqueradeAsCodexCli: parsed.codex?.masquerade_as_codex_cli ?? false,
+      goalMaxCharacters: parsed.codex?.goal_max_characters ?? DEFAULT_GOAL_MAX_CHARACTERS
     },
     lark: {
       workingReaction: normalizeOptionalString(parsed.lark?.reaction?.working) ?? DEFAULT_LARK_WORKING_REACTION,
@@ -621,7 +626,8 @@ function toTomlDocument(config: TwinnyConfig): TomlTable {
   const document: TomlTable = {
     codex: {
       binary: config.codex.binary,
-      ...(config.codex.masqueradeAsCodexCli ? { masquerade_as_codex_cli: true } : {})
+      ...(config.codex.masqueradeAsCodexCli ? { masquerade_as_codex_cli: true } : {}),
+      ...(config.codex.goalMaxCharacters === undefined ? {} : { goal_max_characters: config.codex.goalMaxCharacters })
     },
     lark: {
       reaction: {

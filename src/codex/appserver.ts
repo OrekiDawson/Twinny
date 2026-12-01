@@ -24,6 +24,7 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
+import { decodeGoalObjective, encodeGoalObjective } from "./goal-objective.js";
 import {
   clearCodexThreadGoal,
   getCodexThreadGoal,
@@ -71,6 +72,7 @@ export interface CodexAppServerOptions {
   profile: ProfileName;
   binary: string;
   codexHome: string;
+  goalMaxCharacters?: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   requestTimeoutMs?: number;
@@ -101,6 +103,7 @@ export interface ProfileCodexAppServerConfig {
 
 export interface ProfileCodexAppServerPoolOptions {
   binary: string;
+  goalMaxCharacters?: number;
   profiles: Record<ProfileName, { codexHome: string }>;
   requestTimeoutMs?: number;
   clientVersion?: string;
@@ -459,6 +462,7 @@ export class CodexAppServer extends EventEmitter {
     return this.requireBashContext().run(this.buildTurnStartOptions({
       ...options,
       ...modelSettings,
+      onGoalUpdated: this.decodeGoalCallback(options.onGoalUpdated),
       beforeStart: () => this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config)
     }), (tracked) => startCodexTurn(this.protocol, tracked, {
       requestTimeoutMs: this.options.requestTimeoutMs
@@ -497,11 +501,26 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
-    return setCodexThreadGoal(this.protocol, { threadId, objective }, { requestTimeoutMs: this.options.requestTimeoutMs });
+    const encoded = await encodeGoalObjective(objective, this.options.codexHome, this.options.goalMaxCharacters);
+    const goal = await setCodexThreadGoal(this.protocol, { threadId, objective: encoded }, { requestTimeoutMs: this.options.requestTimeoutMs });
+    return this.decodeGoal(goal);
+  }
+
+  setGoalMaxCharacters(limit: number | undefined): void {
+    this.options.goalMaxCharacters = limit;
   }
 
   async getThreadGoal(threadId: string): Promise<ThreadGoal | null> {
-    return getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+    const goal = await getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+    return goal ? this.decodeGoal(goal) : null;
+  }
+
+  private async decodeGoal(goal: ThreadGoal): Promise<ThreadGoal> {
+    return { ...goal, objective: await decodeGoalObjective(goal.objective, this.options.codexHome) };
+  }
+
+  private decodeGoalCallback(callback: GoalRunOptions["onGoalUpdated"]): GoalRunOptions["onGoalUpdated"] {
+    return callback ? async (goal, turnId) => callback(await this.decodeGoal(goal), turnId) : undefined;
   }
 
   async clearThreadGoal(threadId: string): Promise<void> {
@@ -509,6 +528,8 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async runGoal(options: GoalRunOptions): Promise<import("../types.js").CodexTurnResult> {
+    const objective = options.objective === undefined ? undefined :
+      await encodeGoalObjective(options.objective, this.options.codexHome, this.options.goalMaxCharacters);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
@@ -517,6 +538,8 @@ export class CodexAppServer extends EventEmitter {
     return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
       runCodexThreadGoal(this.protocol, {
         ...tracked,
+        objective,
+        onGoalUpdated: this.decodeGoalCallback(options.onGoalUpdated),
         beforeRun: () => this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config),
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
@@ -528,6 +551,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   private async resumeGoalLocked(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
+    await this.getThreadGoal(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
@@ -541,6 +565,7 @@ export class CodexAppServer extends EventEmitter {
     }, (tracked) =>
       resumeCodexThreadGoal(this.protocol, {
         ...tracked,
+        onGoalUpdated: this.decodeGoalCallback(options.onGoalUpdated),
         beforeThreadResume: (threadId) => this.appliedThreadModelSettings.delete(threadId),
         onThreadResumed: (threadId) => this.appliedThreadModelSettings.delete(threadId),
         goalResumeWasPending: goalResumePausedAt !== undefined,
@@ -556,7 +581,10 @@ export class CodexAppServer extends EventEmitter {
           if (!updated) throw new TwinnyError("Could not apply the active model settings to the resumed Goal.", "CODEX_MODEL_SETTINGS_UNCONFIRMED");
           return true;
         },
-        afterSettingsValidated: () => this.rememberThreadModelSettings(options.threadId, modelSettings, config),
+        afterSettingsValidated: async () => {
+          await this.getThreadGoal(options.threadId);
+          this.rememberThreadModelSettings(options.threadId, modelSettings, config);
+        },
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
       }, { requestTimeoutMs: this.options.requestTimeoutMs }));
@@ -926,6 +954,7 @@ export class ProfileCodexAppServerPool {
           profile,
           binary: options.binary,
           codexHome: profiles[profile].codexHome,
+          goalMaxCharacters: options.goalMaxCharacters,
           env: options.env,
           requestTimeoutMs: options.requestTimeoutMs,
           clientVersion: options.clientVersion,
@@ -954,11 +983,17 @@ export class ProfileCodexAppServerPool {
     return [...this.servers.keys()];
   }
 
+  setGoalMaxCharacters(limit: number | undefined): void {
+    this.options.goalMaxCharacters = limit;
+    for (const server of this.servers.values()) server.setGoalMaxCharacters(limit);
+  }
+
   replace(profile: ProfileName, config: { binary?: string; codexHome: string }): CodexAppServer {
     const server = new CodexAppServer({
       profile,
       binary: config.binary ?? this.options.binary,
       codexHome: config.codexHome,
+      goalMaxCharacters: this.options.goalMaxCharacters,
       env: this.options.env,
       requestTimeoutMs: this.options.requestTimeoutMs,
       clientVersion: this.options.clientVersion,

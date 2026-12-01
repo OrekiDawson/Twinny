@@ -300,6 +300,7 @@ class GoalOutputAccumulator {
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
   private readonly completedTurnIds = new Set<string>();
   private agentMessageCallbackChain = Promise.resolve();
+  private goalCallbackChain = Promise.resolve();
   private readonly startedAt = Date.now();
   private turnId: string | undefined;
   private finalAnswerText: string | undefined;
@@ -355,7 +356,7 @@ class GoalOutputAccumulator {
     if (goal.threadId !== this.threadId) {
       return;
     }
-    void Promise.resolve(this.callbacks.onGoalUpdated?.(goal, turnId)).catch((error: unknown) => {
+    this.goalCallbackChain = this.goalCallbackChain.then(() => this.callbacks.onGoalUpdated?.(goal, turnId)).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
       this.completionError = parsedError;
@@ -490,7 +491,7 @@ class GoalOutputAccumulator {
     if (!isRecord(params) || params.threadId !== this.threadId) {
       return;
     }
-    void Promise.resolve(this.callbacks.onGoalCleared?.()).catch((error: unknown) => {
+    this.goalCallbackChain = this.goalCallbackChain.then(() => this.callbacks.onGoalCleared?.()).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
       this.completionError = parsedError;
@@ -564,7 +565,7 @@ class GoalOutputAccumulator {
       return this.toResult("interrupted", "Goal already resolved");
     }
     this.resolved = true;
-    await Promise.all(this.pendingAgentMessageCallbacks);
+    await Promise.all([...this.pendingAgentMessageCallbacks, this.goalCallbackChain]);
     if (this.completionError) {
       throw this.completionError;
     }
@@ -582,7 +583,7 @@ class GoalOutputAccumulator {
       return;
     }
     this.resolved = true;
-    void Promise.all(this.pendingAgentMessageCallbacks).then(() => {
+    void Promise.all([...this.pendingAgentMessageCallbacks, this.goalCallbackChain]).then(() => {
       this.resolveWait?.(this.toResult("interrupted", error));
     }, (callbackError) => {
       const parsedError =

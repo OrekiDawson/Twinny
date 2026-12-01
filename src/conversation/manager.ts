@@ -47,6 +47,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
+import { DEFAULT_GOAL_MAX_CHARACTERS, goalCharacterCount, validateGoalObjective } from "../codex/goal-objective.js";
 import {
   formatLarkFeatureCheckIssueText,
   type LarkFeatureCheckResult,
@@ -5345,6 +5346,16 @@ export class ConversationManager {
     if (!content) {
       await this.replyControlBestEffort(message.messageId, "用法：/goal <objective>");
       await this.markMessagesCompletedBestEffort([message.messageId]);
+      return;
+    }
+    try {
+      validateGoalObjective(content, this.options.config.codex.goalMaxCharacters);
+    } catch (error) {
+      const limit = this.options.config.codex.goalMaxCharacters ?? DEFAULT_GOAL_MAX_CHARACTERS;
+      const count = goalCharacterCount(content);
+      const explanation = count > limit ? `Goal 包含 ${count} 个字符，超过当前上限 ${limit}。` : toErrorMessage(error);
+      await this.replyControlBestEffort(message.messageId, explanation);
+      await this.markMessagesFailedBestEffort([message.messageId]);
       return;
     }
     const active = state.active;
@@ -14469,7 +14480,8 @@ function parseCommandProgramSteps(
     }
 
     if (name === "goal" || name === "plan" || name === "side") {
-      const tail = text.slice(afterCommand).trim();
+      const goalStart = text.startsWith("\r\n", command.end) ? command.end + 2 : Math.min(command.end + 1, text.length);
+      const tail = name === "goal" ? text.slice(goalStart) : text.slice(afterCommand).trim();
       steps.push(name === "goal" ? { kind: "goal", text: tail } : name === "plan" ? { kind: "plan", text: tail } : { kind: "side", text: tail });
       break;
     }
@@ -15563,6 +15575,9 @@ function compactInlineText(value: string): string {
 
 function goalContentForPendingMessage(message: PendingMessage): string {
   let text = message.text;
+  if (message.original.messageType === "text" && !message.original.resources?.length) {
+    return text;
+  }
   for (const resource of message.original.resources ?? []) {
     const placeholder = nonEmptyString(resource.textPlaceholder);
     if (!placeholder) {
@@ -15575,9 +15590,8 @@ function goalContentForPendingMessage(message: PendingMessage): string {
     .replace(/<video\b[^>]*>[\s\S]*?<\/video>/gi, " [视频] ")
     .replace(/<file\b[^>]*>[\s\S]*?<\/file>/gi, " [文件] ");
 
-  const compact = compactInlineText(text);
-  if (compact) {
-    return compact;
+  if (text.trim()) {
+    return text;
   }
   const standalone = standaloneGoalResourceLabel(message.original.messageType, message.original.resources);
   return standalone ? compactInlineText(standalone) : "";
@@ -15613,7 +15627,7 @@ function threadCreateRequestTextForCommand(text: string, message: IncomingLarkMe
   const nested = parseSlashCommand(text);
   const titleText = parsedCommandTitleText(nested) ?? text;
   const content = goalContentForPendingMessage(toPendingMessage(message, titleText));
-  return content || undefined;
+  return (nested.kind === "goal" ? content : compactInlineText(content)) || undefined;
 }
 
 function parsedCommandTitleText(command: ParsedCommand): string | undefined {
@@ -16621,7 +16635,7 @@ function supplementalCardMessagesForPending(messages: PendingMessage[]): TwinnyA
 }
 
 function supplementalCardContentForPendingMessage(message: PendingMessage): string {
-  return goalContentForPendingMessage(message);
+  return goalContentForPendingMessage(message).replace(/[ \t]*\[(图片|视频|文件)\][ \t]*/g, " [$1] ").trim();
 }
 
 function addSupplementalCardMessagesToActive(active: ActiveTurn, messages: PendingMessage[]): void {

@@ -155,8 +155,21 @@ describe("Twinny config loading and bootstrap", () => {
     expect(serialized).toContain('masquerade_as_codex_cli = true');
     expect(parsed.codex).toEqual({
       binary: "/opt/homebrew/bin/codex",
-      masqueradeAsCodexCli: true
+      masqueradeAsCodexCli: true,
+      goalMaxCharacters: 16_000
     });
+  });
+
+  it("round-trips the configured goal character limit and rejects invalid limits", () => {
+    const config = createTwinnyConfig({
+      home: "/tmp/twinny", homeRandom,
+      auth: { larkAppId: "cli_test", larkBrand: "feishu", ownerOpenId: "ou_owner", displayName: "Owner" },
+      codex: { goalMaxCharacters: 32_000 }, profiles: { host: {}, guest: {} }
+    });
+    const serialized = serializeTwinnyConfig(config);
+    expect(serialized).toContain("goal_max_characters = 32000");
+    expect(parseTwinnyConfig(serialized, { home: "/tmp/twinny" }).codex.goalMaxCharacters).toBe(32_000);
+    expect(() => parseTwinnyConfig(serialized.replace("32000", "32001"), { home: "/tmp/twinny" })).toThrow();
   });
 
   it("round-trips group default activation permissions", () => {

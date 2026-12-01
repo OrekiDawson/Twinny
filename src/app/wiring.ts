@@ -160,6 +160,7 @@ export class TwinnyRuntime {
       }
       this.codexPool = new ProfileCodexAppServerPool({
         binary: this.config.codex.binary,
+        goalMaxCharacters: this.config.codex.goalMaxCharacters,
         profiles: this.config.profiles,
         masqueradeAsCodexCli: this.config.codex.masqueradeAsCodexCli,
         requestTimeoutMs: this.options.requestTimeoutMs ?? 10 * 60 * 1000
@@ -531,6 +532,7 @@ export class TwinnyRuntime {
       this.log.info({ profile: profileName, suspended, recovered }, "reloaded codex app-server profile");
     }
 
+    pool.setGoalMaxCharacters(nextConfig.codex.goalMaxCharacters);
     replaceTwinnyConfigContents(this.config, nextConfig);
   }
 

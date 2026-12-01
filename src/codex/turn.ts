@@ -507,6 +507,7 @@ export class TurnOutputAccumulator {
   private readonly generatedImages = new Map<string, CodexImageGeneration>();
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
   private agentMessageCallbackChain = Promise.resolve();
+  private goalCallbackChain = Promise.resolve();
   private readonly startedAt = Date.now();
   private finalAnswerText: string | undefined;
   private finalAnswerCompletionFallback: NodeJS.Timeout | undefined;
@@ -606,7 +607,10 @@ export class TurnOutputAccumulator {
       return Promise.reject(this.completionError);
     }
     if (this.completed) {
-      return this.waitForPendingAgentMessageCallbacks().then(() => this.toResult());
+      return this.waitForPendingAgentMessageCallbacks().then(() => {
+        if (this.completionError) throw this.completionError;
+        return this.toResult();
+      });
     }
 
     return new Promise<CodexTurnResult>((resolve, reject) => {
@@ -778,7 +782,8 @@ export class TurnOutputAccumulator {
     if (!this.matchesCurrentTurn(turnId)) {
       return;
     }
-    void Promise.resolve(this.callbacks.onGoalUpdated?.(params.goal, turnId ?? null)).catch((error: unknown) => {
+    const goal = params.goal;
+    this.goalCallbackChain = this.goalCallbackChain.then(() => this.callbacks.onGoalUpdated?.(goal, turnId ?? null)).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
       this.completionError = parsedError;
@@ -793,7 +798,7 @@ export class TurnOutputAccumulator {
     if (!this.matchesCurrentTurn(stringValue(params.turnId))) {
       return;
     }
-    void Promise.resolve(this.callbacks.onGoalCleared?.()).catch((error: unknown) => {
+    this.goalCallbackChain = this.goalCallbackChain.then(() => this.callbacks.onGoalCleared?.()).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
       this.completionError = parsedError;
@@ -909,7 +914,7 @@ export class TurnOutputAccumulator {
   }
 
   private async waitForPendingAgentMessageCallbacks(): Promise<void> {
-    await Promise.all(this.pendingAgentMessageCallbacks);
+    await Promise.all([...this.pendingAgentMessageCallbacks, this.goalCallbackChain]);
   }
 
   private matchesCurrentTurn(turnId: string | undefined): boolean {

@@ -463,6 +463,40 @@ describe("CodexAppServer", () => {
     await expect(b.withGoalResumeLock("one", async () => "released again")).resolves.toBe("released again");
   });
 
+  it("sends a complete long goal through an attachment and rejects over-limit updates", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile), codexHome,
+      goalMaxCharacters: 32_000, requestTimeoutMs: 2_000
+    });
+    const objective = "中😀\n".repeat(10_666) + "尾末";
+    try {
+      await server.start();
+      await expect(server.setThreadGoal("thread-long", objective)).resolves.toMatchObject({ objective });
+      await expect(server.getThreadGoal("thread-long")).resolves.toMatchObject({ objective });
+      const requests = readCapturedMessages(captureFile).filter((request) => request.method === "thread/goal/set");
+      expect(requests).toHaveLength(1);
+      const reference = (requests[0]!.params as { objective: string }).objective;
+      expect(reference).toContain("goal-objective.md");
+      const file = reference.slice("Read the Codex goal objective file at ".length, -" before continuing.".length);
+      expect(fs.readFileSync(file, "utf8")).toBe(objective);
+      await expect(server.setThreadGoal("thread-long", objective + "x")).rejects.toThrow("32000");
+      expect(readCapturedMessages(captureFile).filter((request) => request.method === "thread/goal/set")).toHaveLength(1);
+      fs.writeFileSync(file, "truncated");
+      await expect(server.resumeGoal({ threadId: "thread-long", cwd: tempDir })).rejects.toThrow("integrity check");
+      expect(readCapturedMessages(captureFile).some((request) => request.method === "thread/resume")).toBe(false);
+      fs.unlinkSync(file);
+      await expect(server.getThreadGoal("thread-long")).rejects.toThrow();
+      await expect(server.resumeGoal({ threadId: "thread-long", cwd: tempDir })).rejects.toThrow();
+      expect(readCapturedMessages(captureFile).some((request) => request.method === "thread/resume")).toBe(false);
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("handshakes with a fake stdio app-server and emits Twinny's constrained requests", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");
@@ -1099,6 +1133,20 @@ describe("CodexAppServer", () => {
 });
 
 describe("ProfileCodexAppServerPool", () => {
+  it("applies a reloaded goal limit to existing and replacement profiles", async () => {
+    const tempDir = makeTempDir();
+    const pool = new ProfileCodexAppServerPool({
+      binary: "codex",
+      goalMaxCharacters: 8,
+      profiles: { host: { codexHome: tempDir }, guest: { codexHome: tempDir } }
+    });
+    await expect(pool.get("host").setThreadGoal("thread", "x".repeat(9))).rejects.toThrow("limit is 8");
+    pool.setGoalMaxCharacters(4);
+    await expect(pool.get("guest").setThreadGoal("thread", "x".repeat(5))).rejects.toThrow("limit is 4");
+    const replacement = pool.replace("host", { codexHome: tempDir });
+    await expect(replacement.setThreadGoal("thread", "x".repeat(5))).rejects.toThrow("limit is 4");
+  });
+
   it("restarts the selected profile after its app-server exits", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");

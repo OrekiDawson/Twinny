@@ -1030,6 +1030,50 @@ describe("handleTurnServerRequest", () => {
 });
 
 describe("TurnOutputAccumulator", () => {
+  it("does not apply a delayed goal update after its clear event", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const seen: string[] = [];
+    const accumulator = new TurnOutputAccumulator("thread_123", undefined, {
+      onGoalUpdated: async () => { await gate; seen.push("updated"); },
+      onGoalCleared: () => { seen.push("cleared"); }
+    });
+    const goal = { threadId: "thread_123", objective: "target", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 };
+    const result = accumulator.wait(1_000);
+    accumulator.record({ method: "thread/goal/updated", params: { threadId: "thread_123", goal } });
+    accumulator.record({ method: "thread/goal/cleared", params: { threadId: "thread_123" } });
+    accumulator.record({ method: "turn/completed", params: { threadId: "thread_123", turn: { id: "turn_1", status: "completed", items: [] } } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen).toEqual([]);
+    release();
+    await expect(result).resolves.toMatchObject({ status: "completed" });
+    expect(seen).toEqual(["updated", "cleared"]);
+  });
+
+  it("applies goal notifications in order before completing a turn", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const seen: string[] = [];
+    let finished = false;
+    const accumulator = new TurnOutputAccumulator("thread_123", undefined, {
+      onGoalUpdated: async (goal) => {
+        if (goal.objective === "first") await gate;
+        seen.push(goal.objective);
+      }
+    });
+    const goal = { threadId: "thread_123", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 };
+    const result = accumulator.wait(1_000).then((value) => { finished = true; return value; });
+    accumulator.record({ method: "thread/goal/updated", params: { threadId: "thread_123", goal: { ...goal, objective: "first" } } });
+    accumulator.record({ method: "thread/goal/updated", params: { threadId: "thread_123", goal: { ...goal, objective: "second" } } });
+    accumulator.record({ method: "turn/completed", params: { threadId: "thread_123", turn: { id: "turn_1", status: "completed", items: [] } } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(finished).toBe(false);
+    expect(seen).toEqual([]);
+    release();
+    await expect(result).resolves.toMatchObject({ status: "completed" });
+    expect(seen).toEqual(["first", "second"]);
+  });
+
   it("aggregates assistant text from item/completed and turn/completed notifications", async () => {
     const accumulator = new TurnOutputAccumulator("thread_123");
 

@@ -138,6 +138,7 @@ export interface LarkConfig {
 export interface CodexConfig {
   binary: string;
   masqueradeAsCodexCli: boolean;
+  goalMaxCharacters?: number;
 }
 
 export interface ProfileConfig {

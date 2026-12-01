@@ -195,6 +195,7 @@ Twinny 从 `TWINNY_HOME` 读取 `config.toml`。
 | 字段 | 含义和取值 |
 | --- | --- |
 | `[codex].binary` | Codex CLI 可执行文件路径或命令名。默认是 `codex`。如果托管服务不能通过 `PATH` 找到 Codex，建议使用绝对路径。Windows 上通常是 `codex.cmd`。 |
+| `[codex].goal_max_characters` | Goal 正文最大 Unicode 码点数，默认 16000，可设置为 1 至 32000。超限时拒绝保存；超过 4000 码点的正文保存在对应 Codex 配置目录的附件文件中，恢复时需要保留该文件。 |
 | `[codex].masquerade_as_codex_cli` | 初始化 Codex app-server 时把 Twinny 的 clientInfo 伪装为 Codex TUI：`name = "codex-tui"`、`title = null`，`version` 从启动时运行的 `codex --version` 输出中解析。默认是 `false`。 |
 | `[lark.reaction].working` | Twinny 工作中给 Lark 消息添加的 emoji type。默认是 `JubilantRabbit`。 |
 | `[lark.reaction].queued` | 消息进入队列时添加的 Lark emoji type。默认是 `OneSecond`。 |

@@ -26,6 +26,32 @@ class FakeGoalProtocol extends EventEmitter {
 }
 
 describe("runCodexThreadGoal", () => {
+  it("applies goal updates in order and waits for them before reporting completion", async () => {
+    const protocol = new FakeGoalProtocol();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const observed: string[] = [];
+    let finished = false;
+    const result = runCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
+      threadId: "thread_1", cwd: "/tmp", objective: "initial",
+      onGoalUpdated: async (update) => {
+        if (update.objective === "initial") await gate;
+        observed.push(update.objective);
+      }
+    }, { completionTimeoutMs: 1_000 }).then((value) => { finished = true; return value; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    protocol.emit("notification", {
+      method: "thread/goal/updated",
+      params: { threadId: "thread_1", goal: goal({ threadId: "thread_1", objective: "final", status: "complete" }) }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(finished).toBe(false);
+    expect(observed).toEqual([]);
+    release();
+    await expect(result).resolves.toMatchObject({ status: "completed" });
+    expect(observed).toEqual(["initial", "final"]);
+  });
+
   it("invalidates requested thread settings before a resume response can time out", async () => {
     const protocol = new FakeGoalProtocol();
     const original = protocol.request.bind(protocol);

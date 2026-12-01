@@ -4253,7 +4253,7 @@ describe("ConversationManager", () => {
         larkMessageId: "m1",
         routeKind: "goal_message",
         status: "queued",
-        text: "implement the queued target"
+        text: "  implement the queued target"
       })
     );
     expect(repository.updateCodexThreadMode).toHaveBeenCalledWith("p2p_ou_guest", "thread_1", "default");
@@ -4262,7 +4262,7 @@ describe("ConversationManager", () => {
       expect.objectContaining({
         profile: "guest",
         threadId: "thread_1",
-        objective: "implement the queued target",
+        objective: "  implement the queued target",
         triggerOpenId: "ou_guest"
       })
     );
@@ -11734,6 +11734,34 @@ describe("ConversationManager", () => {
     expect(vi.mocked(codex.clearThreadGoal!).mock.invocationCallOrder[0]).toBeGreaterThan(
       vi.mocked(lark.replyCard).mock.invocationCallOrder[1]!
     );
+  });
+
+  it("preserves line breaks and spacing in a goal and its updates", async () => {
+    const { codex } = createDeferredGoalCodex();
+    const lark = createLarkResponder();
+    const { repository } = createRepository();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    const objective = "  任务一\n\n- 检查 😀\n  保留缩进\n```\n<img>literal</img>\n<file>example</file>\n```\n ";
+    const update = "第二阶段\n\n保留  空格\n<video>literal</video>\n\n";
+
+    manager.submitIncoming(message("m1", `/goal ${objective}`));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective })));
+    manager.submitIncoming(message("m2", `/goal ${update}`));
+    await waitForExpect(() => expect(codex.setThreadGoal).toHaveBeenCalledWith(expect.objectContaining({ objective: update })));
+  });
+
+  it("rejects an oversized goal update without modifying the active goal", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "/goal existing"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", `/goal ${"😀".repeat(16_001)}`));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("16001")));
+    expect(vi.mocked(lark.replyText).mock.calls.at(-1)?.[1]).toContain("16000");
+    expect(codex.setThreadGoal).not.toHaveBeenCalled();
+    expect(codex.runGoal).toHaveBeenCalledTimes(1);
+    goals[0]!.resolve(completed("thread_1", "goal_1"));
   });
 
   it("updates an active goal objective with /goal and refreshes the working card", async () => {
