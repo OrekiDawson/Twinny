@@ -1,5 +1,4 @@
 const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
-const SENSITIVE_ASSIGNMENT_START = /(?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)["']?\s*[:=]\s*/gi;
 const ASSIGNMENT = /((?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
 
@@ -17,41 +16,72 @@ export function redactCredentialText(text: string): string {
   return result;
 }
 
-function hasUnclosedSensitiveQuote(text: string): boolean {
-  SENSITIVE_ASSIGNMENT_START.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = SENSITIVE_ASSIGNMENT_START.exec(text))) {
-    const start = SENSITIVE_ASSIGNMENT_START.lastIndex;
-    const quote = text[start];
-    if (quote !== '"' && quote !== "'") continue;
-    const triple = text.slice(start, start + 3) === quote.repeat(3);
-    const delimiter = triple ? quote.repeat(3) : quote;
-    let closed = false;
-    for (let i = start + delimiter.length; i < text.length; i++) {
-      if (text[i] === "\\") { i++; continue; }
-      if (text.startsWith(delimiter, i)) {
-        SENSITIVE_ASSIGNMENT_START.lastIndex = i + delimiter.length;
-        closed = true;
-        break;
-      }
-    }
-    if (!closed) return true;
-  }
-  return false;
-}
-
 export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_536): {
   write(chunk: string): void;
   end(): void;
 } {
   let pending = "";
   let discarded = false;
-  let disabled = false;
-  const finishLine = () => {
-    if (!discarded && hasUnclosedSensitiveQuote(pending)) {
-      pending += "\n";
+  let key = "";
+  let keyEnded = false;
+  let awaitingValue = false;
+  let quote = "";
+  let openingQuotes = 0;
+  let triple = false;
+  let quoteRun = 0;
+  let escaped = false;
+  const sensitiveSuffix = /(?:authorization|token|secret|api[-_]?key|password)$/i;
+  const scan = (char: string): void => {
+    if (quote) {
+      if (openingQuotes > 0) {
+        if (char === quote && openingQuotes < 3) {
+          openingQuotes++;
+          if (openingQuotes === 3) { triple = true; openingQuotes = 0; }
+          return;
+        }
+        if (openingQuotes === 2) {
+          quote = "";
+          openingQuotes = 0;
+          scan(char);
+          return;
+        }
+        openingQuotes = 0;
+      }
+      if (escaped) { escaped = false; quoteRun = 0; return; }
+      if (char === "\\") { escaped = true; quoteRun = 0; return; }
+      if (char === quote) {
+        quoteRun++;
+        if (!triple || quoteRun === 3) { quote = ""; quoteRun = 0; triple = false; }
+      } else {
+        quoteRun = 0;
+      }
       return;
     }
+    if (awaitingValue) {
+      if (/\s/.test(char)) return;
+      awaitingValue = false;
+      if (char === '"' || char === "'") {
+        quote = char;
+        openingQuotes = 1;
+        return;
+      }
+    }
+    if (/[\w.-]/.test(char)) {
+      if (keyEnded) key = "";
+      keyEnded = false;
+      key = (key + char).slice(-128);
+    } else if ((char === '"' || char === "'") && key && !keyEnded) {
+      keyEnded = true;
+    } else if (/\s/.test(char) && key) {
+      keyEnded = true;
+    } else {
+      if ((char === ":" || char === "=") && sensitiveSuffix.test(key)) awaitingValue = true;
+      key = "";
+      keyEnded = false;
+    }
+  };
+  const finishLine = () => {
+    if (quote || awaitingValue || (keyEnded && sensitiveSuffix.test(key))) return;
     if (discarded) emit("[stderr line omitted: size limit exceeded]");
     else if (pending) emit(redactCredentialText(pending));
     pending = "";
@@ -59,32 +89,27 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
   };
   return {
     write(chunk) {
-      if (disabled) return;
-      const parts = chunk.split("\n");
-      for (let i = 0; i < parts.length; i++) {
+      for (const char of chunk) {
+        scan(char);
         if (!discarded) {
-          pending += parts[i];
+          pending += char;
           if (pending.length > limit) {
-            if (hasUnclosedSensitiveQuote(pending)) {
-              pending = "";
-              disabled = true;
-              emit("[stderr omitted: oversized sensitive value]");
-              return;
-            }
             pending = "";
             discarded = true;
           }
         }
-        if (i < parts.length - 1) finishLine();
+        if (char === "\n") finishLine();
       }
     },
     end() {
-      if (disabled) return;
-      if (hasUnclosedSensitiveQuote(pending)) {
+      if (openingQuotes === 2) { quote = ""; openingQuotes = 0; }
+      if (quote || awaitingValue) {
         emit("[stderr omitted: incomplete sensitive value]");
         pending = "";
         return;
       }
+      key = "";
+      keyEnded = false;
       finishLine();
     }
   };
