@@ -8730,6 +8730,31 @@ describe("ConversationManager", () => {
     turns[0]!.resolve(completed("thread_1_side", "turn_1"));
   });
 
+  it("allows retrying a finished side follow-up when its checkpoint cannot be saved", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    turns[0]!.resolve({ ...completed("thread_1_side", "turn_1"), text: "first final" });
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m_side_1", expect.objectContaining({ header: expect.objectContaining({ template: "green" }) })));
+    const finishedCard = vi.mocked(lark.patchCard).mock.calls.at(-1)![1];
+    const actionValue = findTwinnyCardActionValue(finishedCard, "side_input_submit");
+    const action = { eventId: "event_side_question", operatorOpenId: "ou_guest", openMessageId: "card_m_side_1", openChatId: "oc_ignored", actionTag: "input", actionValue, inputValue: "second question", raw: { event_id: "event_side_question" } };
+    save.mockImplementationOnce(() => { throw new Error("checkpoint unavailable"); });
+    expect(await manager.submitCardAction(action)).toEqual({ toast: { type: "error", content: "暂时无法继续，请重试" } });
+    expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    await manager.submitCardAction({ ...action, eventId: "event_side_question_retry" });
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    expect(codex.startTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({ input: expect.stringContaining("second question") }));
+    turns[1]!.resolve(completed("thread_1_side", "turn_2"));
+  });
+
   it("continues finished side sessions in place and accumulates usage on the original side message", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();

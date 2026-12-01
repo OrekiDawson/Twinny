@@ -6587,6 +6587,8 @@ export class ConversationManager {
       return cardActionErrorToast("请输入内容");
     }
 
+    const previousInputId = session.inputId;
+    const previousInputSeq = session.inputSeq;
     state.processedSideCardActionEventIds.add(action.eventId);
     session.processedInputIds.add(inputId);
     rotateSideFollowupInputId(session);
@@ -6623,7 +6625,13 @@ export class ConversationManager {
       return cardActionAccepted();
     }
     if (session.status === "finished" || session.status === "interrupted") {
-      await this.continueSideSession(state, session, input);
+      if (!(await this.continueSideSession(state, session, input))) {
+        state.processedSideCardActionEventIds.delete(action.eventId);
+        session.processedInputIds.delete(inputId);
+        session.inputId = previousInputId;
+        session.inputSeq = previousInputSeq;
+        return cardActionErrorToast("暂时无法继续，请重试");
+      }
       return cardActionAccepted();
     }
     return cardActionErrorToast("会话已被清理，不可继续发送消息");
@@ -6688,10 +6696,11 @@ export class ConversationManager {
     state: ConversationState,
     session: SideSessionRuntime,
     input: SideFollowupInput
-  ): Promise<void> {
+  ): Promise<boolean> {
     const startedAt = Date.now();
     const sideId = allocateSideId(state);
     const previousStatus = session.status;
+    const previousCard = { ...session.card };
     const receivedMessage = sideFollowupCardMessage(input, "question");
     const messages = [...session.historyMessages, receivedMessage];
     session.card.startedAt = startedAt;
@@ -6699,10 +6708,6 @@ export class ConversationManager {
     session.card.pageMessages = undefined;
     session.card.pageSourceCount = undefined;
     session.card.pageStart = 0;
-    if (session.card.completedPatchRetryTimer) {
-      clearTimeout(session.card.completedPatchRetryTimer);
-    }
-    session.card.completedPatchRetryTimer = undefined;
 
     const active: ActiveTurn = {
       kind: "side",
@@ -6748,7 +6753,17 @@ export class ConversationManager {
     session.card.pendingTerminal = undefined;
     session.card.terminalPlan = undefined;
     session.card.terminalResult = undefined;
-    await this.saveAgentCardCheckpoint(active, session.card);
+    try {
+      await this.saveAgentCardCheckpoint(active, session.card);
+    } catch (error) {
+      Object.assign(session.card, previousCard);
+      this.log.warn({ error, sideSessionId: session.id }, "failed to prepare side follow-up");
+      return false;
+    }
+    if (session.card.completedPatchRetryTimer) {
+      clearTimeout(session.card.completedPatchRetryTimer);
+      session.card.completedPatchRetryTimer = undefined;
+    }
 
     session.status = "processing";
     session.active = active;
@@ -6773,13 +6788,17 @@ export class ConversationManager {
       },
       "conversation side follow-up starting next side turn"
     );
-    const patched = await this.patchAgentCardBestEffort(state, active, "working");
+    const patched = await this.patchAgentCardBestEffort(state, active, "working").catch((error) => {
+      this.log.warn({ error, messageId: active.card?.messageId }, "failed to update side follow-up card");
+      return false;
+    });
     if (!patched) {
       this.scheduleSideFollowupCardPatchRetry(state, active);
     }
     active.reaction = await this.addReactionBestEffort(session.sourceMessage.messageId);
     this.startAgentCardTimer(state, active);
     this.runSideActiveTurn(state, active, () => formatSideFollowupInputForCodex(input, "question"));
+    return true;
   }
 
   private scheduleSideFollowupCardPatchRetry(state: ConversationState, active: ActiveTurn): void {
