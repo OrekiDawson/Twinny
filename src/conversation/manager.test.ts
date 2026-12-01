@@ -4361,6 +4361,32 @@ describe("ConversationManager", () => {
     expect(larkFeatureConfig.checkFeatureSet).toHaveBeenCalledWith("doc_watch");
   });
 
+  it("uses a new UUID when replacing an unavailable directly delivered card", async () => {
+    const { repository } = createRepository(conversationRecord(), {
+      codexThreads: [codexThreadRecord({ codexThreadId: "thread_1" })]
+    });
+    repository.upsertLarkDocWatcher({
+      fileType: "docx", fileToken: "doc_token", threadId: "thread_1",
+      watchMode: "owner_at", watchUrl: "https://example.feishu.cn/docx/doc_token"
+    });
+    const lark = createLarkResponder();
+    const larkDocComments = createLarkDocCommentClient(larkDocCommentSnapshot({ text: "@ou_bot Please fix" }));
+    const { codex, turns } = createDeferredCodex();
+    const manager = createManager({ repository, codex, lark, larkDocComments, botOpenId: "ou_bot", config: cardModeConfig() });
+    manager.submitDocCommentAdd(docCommentAdd({ eventId: "replacement_event", senderOpenId: "ou_owner", isMentioned: true }));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.sendCardToOpenId).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("unavailable", { status: 404, retryable: false }));
+    await turns[0]!.params.onAgentMessage?.({ id: "progress", text: "progress", phase: "commentary" });
+    expect(lark.sendCardToOpenId).toHaveBeenCalledTimes(2);
+    const firstUuid = vi.mocked(lark.sendCardToOpenId).mock.calls[0]![2]?.uuid;
+    const replacementUuid = vi.mocked(lark.sendCardToOpenId).mock.calls[1]![2]?.uuid;
+    expect(firstUuid).toMatch(UUID_PATTERN);
+    expect(replacementUuid).toMatch(UUID_PATTERN);
+    expect(replacementUuid).not.toBe(firstUuid);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("processes mentioned watched doc comments, exits plan mode at start, and replies to the document", async () => {
     const { repository } = createRepository(conversationRecord(), {
       codexThreads: [codexThreadRecord({ codexThreadId: "thread_1", mode: "plan" })]
@@ -8840,6 +8866,88 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("waits for the side card cooldown before retrying a follow-up update", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    turns[0]!.resolve({ ...completed("thread_1_side", "turn_1"), text: "first final" });
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m_side_1", expect.objectContaining({ header: expect.objectContaining({ template: "green" }) })));
+    const finishedCard = vi.mocked(lark.patchCard).mock.calls.at(-1)![1] as Record<string, unknown>;
+    const actionValue = findTwinnyCardActionValue(finishedCard, "side_input_submit");
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let limited = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (!limited && JSON.stringify(args[1]).includes("[收到追问] second question")) {
+        limited = true;
+        throw new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 });
+      }
+      return originalPatch?.(...args);
+    });
+    const patchAttempts = vi.spyOn(manager as unknown as { patchAgentCardBestEffort: (...args: never[]) => Promise<boolean> }, "patchAgentCardBestEffort");
+    vi.useFakeTimers();
+    try {
+      await manager.submitCardAction({ eventId: "event_side_question", operatorOpenId: "ou_guest", openMessageId: "card_m_side_1", openChatId: "oc_ignored", actionTag: "input", actionValue, inputValue: "second question", raw: { event_id: "event_side_question" } });
+      for (let index = 0; index < 10 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) await vi.advanceTimersByTimeAsync(0);
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      expect(limited).toBe(true);
+      const initialAttempts = patchAttempts.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(patchAttempts.mock.calls.length - initialAttempts).toBeLessThanOrEqual(6);
+      expect(patchCard.mock.calls.filter(([id, card]) => id === "card_m_side_1" && JSON.stringify(card).includes("[收到追问] second question"))).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(patchCard.mock.calls.filter(([id, card]) => id === "card_m_side_1" && JSON.stringify(card).includes("[收到追问] second question"))).toHaveLength(2);
+      turns[1]!.resolve(completed("thread_1_side", "turn_2"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      patchAttempts.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the side follow-up retry timer when its turn completes", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    turns[0]!.resolve({ ...completed("thread_1_side", "turn_1"), text: "first final" });
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m_side_1", expect.objectContaining({ header: expect.objectContaining({ template: "green" }) })));
+    const finishedCard = vi.mocked(lark.patchCard).mock.calls.at(-1)![1] as Record<string, unknown>;
+    const actionValue = findTwinnyCardActionValue(finishedCard, "side_input_submit");
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let limited = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (!limited && JSON.stringify(args[1]).includes("[收到追问] second question")) {
+        limited = true;
+        throw new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 });
+      }
+      return originalPatch?.(...args);
+    });
+    vi.useFakeTimers();
+    try {
+      await manager.submitCardAction({ eventId: "event_side_question", operatorOpenId: "ou_guest", openMessageId: "card_m_side_1", openChatId: "oc_ignored", actionTag: "input", actionValue, inputValue: "second question", raw: { event_id: "event_side_question" } });
+      for (let index = 0; index < 10 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) await vi.advanceTimersByTimeAsync(0);
+      expect(limited).toBe(true);
+      const pendingTimers = vi.getTimerCount();
+      expect(pendingTimers).toBeGreaterThanOrEqual(2);
+      turns[1]!.resolve(completed("thread_1_side", "turn_2"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBeLessThan(pendingTimers);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not let a stale completed side card retry overwrite a continued side session", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();
@@ -11270,6 +11378,40 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
   });
 
+  it("clears an unavailable-card cooldown after moving to a new card", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const failure = new LarkOpenApiError("unavailable", { status: 404, retryable: false });
+    const replyCard = vi.mocked(lark.replyCard);
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    const unavailableProgress = new Map<string, string>();
+    const firstCard = await replyCard.mock.results[0]!.value;
+    unavailableProgress.set(firstCard!.messageId, "first progress");
+    patchCard.mockImplementation(async (...args) => {
+      const progress = unavailableProgress.get(args[0]);
+      if (progress !== undefined && JSON.stringify(args[1]).includes(progress)) throw failure;
+      return originalPatch?.(...args);
+    });
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    await waitForExpect(() => expect(replyCard).toHaveBeenCalledTimes(2));
+    const replacementCard = await replyCard.mock.results[1]!.value;
+    unavailableProgress.set(replacementCard!.messageId, "fallback progress");
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "fallback progress", phase: "commentary" });
+    await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", expect.stringContaining("fallback progress")));
+    manager.submitIncoming(message("m2", "supplement"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(3));
+    const movedCard = await vi.mocked(lark.replyCard).mock.results.at(-1)!.value;
+    await turns[0]!.params.onAgentMessage?.({ id: "three", text: "new card progress", phase: "commentary" });
+    expect(lark.patchCard).toHaveBeenLastCalledWith(movedCard?.messageId, expect.any(Object));
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("new card progress");
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("renders steered message supplements in the working card with media placeholders", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
@@ -11787,7 +11929,10 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
   });
 
-  it("retries a rate-limited completed card update while starting the queued batch", async () => {
+  it.each([
+    ["rate limit", larkSingleMessageUpdateRateLimitError()],
+    ["network failure", new TypeError("fetch failed")]
+  ])("retries a completed card update after %s while starting the queued batch", async (_kind, failure) => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     const manager = createManager({ codex, lark, config: cardModeConfig() });
@@ -11803,7 +11948,7 @@ describe("ConversationManager", () => {
     vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
       if (messageId === "card_m1_1" && rateLimitFirstCompletionPatch) {
         rateLimitFirstCompletionPatch = false;
-        throw larkSingleMessageUpdateRateLimitError();
+        throw failure;
       }
       return { messageId };
     });
@@ -11840,7 +11985,142 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("falls back to plain after three consecutive rate-limited non-terminal card updates", async () => {
+  it("honors Retry-After on completed card patch retries", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      if (messageId === "card_m1_1") throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 });
+      return { messageId };
+    });
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      const count = () => vi.mocked(lark.patchCard).mock.calls.filter(([id]) => id === "card_m1_1").length;
+      expect(count()).toBe(1);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(count()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(count()).toBe(2);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(count()).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(count()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a completed card before an overflowing Retry-After", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("limited", {
+      status: 429, retryable: true, retryAfterMs: 2_147_483_648
+    }));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.mocked(lark.patchCard).mock.calls.filter(([id]) => id === "card_m1_1")).toHaveLength(1);
+      expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("delivers the final text after completed card retries are exhausted", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true }));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(110_000);
+      expect(vi.mocked(lark.patchCard).mock.calls.filter(([messageId]) => messageId === "card_m1_1")).toHaveLength(5);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not duplicate final text after completed card update responses are lost", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    let attempts = 0;
+    vi.mocked(lark.patchCard).mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("fetch failed");
+      throw new LarkOpenApiError("limited", { status: 429, retryable: true });
+    });
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(110_000);
+      expect(vi.mocked(lark.patchCard).mock.calls.filter(([id]) => id === "card_m1_1")).toHaveLength(5);
+      expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesces timer updates while a card patch is blocked", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(lark.patchCard).mockImplementation(async (messageId) => {
+      await blocked;
+      return { messageId };
+    });
+    vi.useFakeTimers();
+    try {
+      manager.submitIncoming(message("m1", "first"));
+      for (let index = 0; index < 30 && vi.mocked(codex.startTurn).mock.calls.length < 1; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(codex.startTurn).toHaveBeenCalledTimes(1);
+      expect(lark.replyCard).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      turns[0]!.resolve(completed("thread_1", "turn_1"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retains the card after consecutive rate limits and recovers on the next update", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     const manager = createManager({ codex, lark, config: cardModeConfig() });
@@ -11873,11 +12153,133 @@ describe("ConversationManager", () => {
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
 
     await turns[0]!.params.onAgentMessage?.({ id: "agent_5", text: "second streak three", phase: "commentary" });
-    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "second streak three");
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
 
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     await turns[0]!.params.onAgentMessage?.({ id: "agent_6", text: "plain after fallback", phase: "commentary" });
-    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "plain after fallback");
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
     expect(lark.patchCard).toHaveBeenCalledTimes(5);
+    clock.mockReturnValue(now + 10_001);
+    await turns[0]!.params.onAgentMessage?.({ id: "agent_7", text: "after cooldown", phase: "commentary" });
+    clock.mockRestore();
+    expect(lark.patchCard).toHaveBeenCalledTimes(6);
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("plain after fallback");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("after cooldown");
+  });
+
+  it.each([403, 404, 410])("replaces an unavailable card after HTTP %i and sends later progress to the replacement", async (status) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("unavailable", { status, retryable: false }));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    expect(lark.replyCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls[1])).toContain("first progress");
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
+    expect(lark.patchCard).toHaveBeenLastCalledWith("card_m1_2", expect.any(Object));
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("limits unavailable-card replacements and resumes updates after recovery", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const failure = new LarkOpenApiError("unavailable", { status: 403, retryable: false });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
+    expect(lark.replyCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("second progress");
+    await turns[0]!.params.onAgentMessage?.({ id: "cooldown", text: "during cooldown", phase: "commentary" });
+    expect(lark.patchCard).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("during cooldown");
+    clock.mockReturnValue(now + 10_001);
+    await turns[0]!.params.onAgentMessage?.({ id: "three", text: "recovered progress", phase: "commentary" });
+    clock.mockRestore();
+    expect(lark.patchCard).toHaveBeenLastCalledWith("card_m1_2", expect.any(Object));
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("recovered progress");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).not.toContain("second progress");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).not.toContain("during cooldown");
+    expect(lark.replyCard).toHaveBeenCalledTimes(2);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("retains progress on the card when the temporary text delivery fails", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const failure = new LarkOpenApiError("unavailable", { status: 404, retryable: false });
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new Error("delivery failed"));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first", phase: "commentary" });
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "undelivered progress", phase: "commentary" });
+    clock.mockReturnValue(now + 10_001);
+    await turns[0]!.params.onAgentMessage?.({ id: "three", text: "recovered", phase: "commentary" });
+    clock.mockRestore();
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("undelivered progress");
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it.each([{ status: 400 }, { status: 200, code: 230001 }])("temporarily delivers progress after an explicit card rejection %#", async (detail) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (!rejected && args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("rejected progress")) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { ...detail, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "rejected progress", phase: "commentary" });
+    expect(rejected).toBe(true);
+    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "rejected progress");
+    clock.mockReturnValue(now + 10_001);
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "recovered progress", phase: "commentary" });
+    clock.mockRestore();
+    const recovered = JSON.stringify(patchCard.mock.calls.at(-1));
+    expect(recovered).toContain("recovered progress");
+    expect(recovered).not.toContain("rejected progress");
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("retains and updates a card after a transient patch failure", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new Error("network failed"));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "first progress", phase: "commentary" });
+    await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("first progress");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("second progress");
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
   it("updates the completed card in place when all turn senders have not read the working card", async () => {
@@ -11936,6 +12338,84 @@ describe("ConversationManager", () => {
     expect(JSON.stringify(completedBodyElements[0])).not.toContain("<at id=");
     expect(lark.getMessageReadOpenIds).not.toHaveBeenCalled();
     expect(lark.replyCard).toHaveBeenCalledTimes(1);
+    expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
+  });
+
+  it("does not duplicate final text when the first completed card response is invalid", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejectedCompletedPatch = false;
+    patchCard.mockImplementation(async (...args) => {
+      const header = (args[1] as { header?: { title?: { content?: string } } }).header;
+      if (!rejectedCompletedPatch && args[0] === "card_m1_1" && header?.title?.content === "已完成") {
+        rejectedCompletedPatch = true;
+        throw new LarkOpenApiError("invalid JSON", { status: 200, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    expect(rejectedCompletedPatch).toBe(true);
+    expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).not.toContain("final result");
+  });
+
+  it("falls back when a completed card receives an explicit business rejection", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValueOnce([]);
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejectedCompletedPatch = false;
+    patchCard.mockImplementation(async (...args) => {
+      const header = (args[1] as { header?: { title?: { content?: string } } }).header;
+      if (!rejectedCompletedPatch && args[0] === "card_m1_1" && header?.title?.content === "已完成") {
+        rejectedCompletedPatch = true;
+        throw new LarkOpenApiError("rejected", { status: 200, code: 230001, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(rejectedCompletedPatch).toBe(true));
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result"));
+  });
+
+  it("falls back when completed card delivery was not dispatched", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.replyCard).mockRejectedValueOnce(new LarkOpenApiError("token timeout", { retryable: true, dispatched: false }));
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalled());
+    expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result");
+  });
+
+  it("does not duplicate the final response when completed card delivery is unknown", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.replyCard).mockRejectedValueOnce(new TypeError("fetch failed"));
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(2));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(0));
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
     expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
   });
 
@@ -12981,6 +13461,111 @@ describe("ConversationManager", () => {
     expect(cardActions[2]).toMatchObject({ eventId: "event_card_queue_3", text: "/queue" });
   });
 
+  it("keeps queue mode enabled when its card update fails", async () => {
+    const { repository } = createRepository();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "active"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("关闭排队")) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { status: 400, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    manager.submitCardAction({
+      eventId: "event_queue_patch_failure", operatorOpenId: "ou_guest", openMessageId: "card_m1_1",
+      openChatId: "oc_ignored", actionTag: "button",
+      actionValue: { twinny: true, action: "queue", stateKey: "p2p_ou_guest", runId: 1 },
+      raw: { event_id: "event_queue_patch_failure" }
+    });
+    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: "event_queue_patch_failure", routeKind: "card_action", status: "completed"
+    })));
+    expect(rejected).toBe(true);
+    manager.submitIncoming(message("m2", "queued after failure"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    expect(codex.steerTurn).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    turns[1]!.resolve(completed("thread_1", "turn_2"));
+  });
+
+  it.each([
+    ["input", true], ["plan", true], ["input", false], ["plan", false]
+  ])("handles a %s waiting card after rate limiting when still waiting is %s", async (kind, remainsWaiting) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "active"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    try {
+      const patchCard = vi.mocked(lark.patchCard);
+      const originalPatch = patchCard.getMockImplementation();
+      let limited = false;
+      patchCard.mockImplementation(async (...args) => {
+        if (!limited && JSON.stringify(args[1]).includes("limited progress")) {
+          limited = true;
+          throw new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 });
+        }
+        return originalPatch?.(...args);
+      });
+      await turns[0]!.params.onAgentMessage?.({ id: "limited", text: "limited progress", phase: "commentary" });
+      expect(limited).toBe(true);
+      if (kind === "plan") {
+        await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready", plan: [{ step: "Unique plan step", status: "pending" }] });
+      } else {
+        await turns[0]!.params.onRequestUserInput?.({ requestId: "request_1", params: { threadId: "thread_1", turnId: "turn_1", itemId: "item_1", questions: [{ id: "choice", header: "Choose mode", question: "Unique input question", isOther: true, isSecret: false, options: [] }] } }, { respond: vi.fn(), reject: vi.fn() });
+      }
+      const marker = kind === "plan" ? "Unique plan step" : "Unique input question";
+      const delivered = () => patchCard.mock.calls.filter(([id, card]) => id === "card_m1_1" && JSON.stringify(card).includes(marker));
+      expect(delivered()).toHaveLength(0);
+      if (!remainsWaiting) {
+        turns[0]!.resolve(completed("thread_1", "turn_1"));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(delivered()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(delivered()).toHaveLength(remainsWaiting ? 1 : 0);
+      if (remainsWaiting) turns[0]!.resolve(completed("thread_1", "turn_1"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not resend a waiting card when recalling the previous card is rate limited", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.recallMessage).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 }));
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
+    try {
+      await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready", plan: [{ step: "Unique plan step", status: "pending" }] });
+      expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      turns[0]!.resolve(completed("thread_1", "turn_1"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders requestUserInput waiting card and submits form answers back to Codex", async () => {
     const { repository } = createRepository();
     const { codex, turns } = createDeferredCodex();
@@ -13072,6 +13657,49 @@ describe("ConversationManager", () => {
     );
     expect(repository.updateCodexThreadStatus).toHaveBeenCalledWith("p2p_ou_guest", "thread_1", "working");
 
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it.each([
+    ["request_input_submit", "直接实现"],
+    ["request_input_interrupt", "user skip the question"]
+  ])("answers Codex for %s even when the card update fails", async (action, expected) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    const responder = { respond: vi.fn(), reject: vi.fn() };
+    manager.submitIncoming(message("m1", "active"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onRequestUserInput?.({
+      requestId: "request_1",
+      params: { threadId: "thread_1", turnId: "turn_1", itemId: "item_1", questions: [{
+        id: "choice", header: "Choose mode", question: "Choose mode", isOther: true, isSecret: false,
+        options: [{ label: "直接实现", description: "按计划改代码并测试。" }]
+      }] }
+    }, responder);
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("等待交互"));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      const rendered = JSON.stringify(args[1]);
+      if (args[0] === "card_m1_1" && rendered.includes("工作中...") && rendered.includes(`[收到答案] Choose mode: ${expected}`)) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { status: 400, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    manager.submitCardAction({
+      eventId: `event_${action}`, operatorOpenId: "ou_guest", openMessageId: "card_m1_1",
+      openChatId: "oc_ignored", actionTag: "button",
+      actionValue: { twinny: true, action, stateKey: "p2p_ou_guest", runId: 1 },
+      formValue: {}, raw: { event_id: `event_${action}` }
+    });
+    await waitForExpect(() => expect(responder.respond).toHaveBeenCalledWith({ answers: { choice: { answers: [expected] } } }));
+    await waitForExpect(() => expect(rejected).toBe(true));
+    expect(responder.respond).toHaveBeenCalledTimes(1);
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
@@ -13497,6 +14125,194 @@ describe("ConversationManager", () => {
     const implementationCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     expect(JSON.stringify(implementationCard)).toContain("- [已确认方案]");
 
+    turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+    turns[1]!.resolve(completed("thread_1", "turn_2"));
+  });
+
+  it("updates the accepted plan card during a progress cooldown", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onPlanUpdated?.({
+      threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready",
+      plan: [{ step: "Update the implementation", status: "pending" }]
+    });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("确认计划"));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (!rejected && args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("rejected progress")) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { status: 400, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    await turns[0]!.params.onAgentMessage?.({ id: "progress", text: "rejected progress", phase: "commentary" });
+    expect(rejected).toBe(true);
+    manager.submitCardAction({
+      eventId: "event_plan_cooldown", operatorOpenId: "ou_owner", openMessageId: "card_m1_1",
+      openChatId: "oc_ignored", actionTag: "button",
+      actionValue: { twinny: true, action: "plan_implement", stateKey: "p2p_ou_guest", runId: 1 },
+      raw: { event_id: "event_plan_cooldown" }
+    });
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    expect(patchCard.mock.calls.some(([id, card]) => id === "card_m1_1" && JSON.stringify(card).includes("计划已确认"))).toBe(true);
+    expect(turns[1]!.params.input).toBe("Implement this plan");
+    turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+    turns[1]!.resolve(completed("thread_1", "turn_2"));
+  });
+
+  it.each(["first", "third"])("defers an accepted plan card after the %s rate-limit response", async (response) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onPlanUpdated?.({
+      threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready",
+      plan: [{ step: "Update the implementation", status: "pending" }]
+    });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("确认计划"));
+    vi.useFakeTimers();
+    try {
+      const patchCard = vi.mocked(lark.patchCard);
+      const originalPatch = patchCard.getMockImplementation();
+      let limits = 0;
+      let acceptedDelivered = false;
+      patchCard.mockImplementation(async (...args) => {
+        const rendered = JSON.stringify(args[1]);
+        if (args[0] === "card_m1_1" && rendered.includes("rate limited progress") && !rendered.includes("计划已确认") && limits < 3) {
+          limits += 1;
+          if (response === "first" || limits === 3) {
+            throw new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 });
+          }
+          throw larkSingleMessageUpdateRateLimitError();
+        }
+        const result = await originalPatch?.(...args);
+        if (args[0] === "card_m1_1" && rendered.includes("计划已确认")) acceptedDelivered = true;
+        return result;
+      });
+      for (let index = 0; index < 3; index += 1) {
+        await turns[0]!.params.onAgentMessage?.({ id: `limited_${index}`, text: `rate limited progress ${index}`, phase: "commentary" });
+      }
+      expect(limits).toBe(response === "first" ? 1 : 3);
+      manager.submitCardAction({
+        eventId: "event_plan_rate_limit", operatorOpenId: "ou_owner", openMessageId: "card_m1_1",
+        openChatId: "oc_ignored", actionTag: "button",
+        actionValue: { twinny: true, action: "plan_implement", stateKey: "p2p_ou_guest", runId: 1 },
+        raw: { event_id: "event_plan_rate_limit" }
+      });
+      for (let index = 0; index < 30 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      const acceptedPatches = () => patchCard.mock.calls.filter(([id, card]) => id === "card_m1_1" && JSON.stringify(card).includes("计划已确认"));
+      expect(acceptedPatches()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(acceptedPatches()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(acceptedPatches()).toHaveLength(1);
+      expect(acceptedDelivered).toBe(true);
+      turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+      turns[1]!.resolve(completed("thread_1", "turn_2"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["http", "business", "excessive"])("retries a first accepted plan patch after a %s rate limit", async (kind) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onPlanUpdated?.({
+      threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready",
+      plan: [{ step: "Update the implementation", status: "pending" }]
+    });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("确认计划"));
+    vi.useFakeTimers();
+    try {
+      const patchCard = vi.mocked(lark.patchCard);
+      const originalPatch = patchCard.getMockImplementation();
+      let attempts = 0;
+      patchCard.mockImplementation(async (...args) => {
+        if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("计划已确认")) {
+          attempts += 1;
+          if (attempts === 1) {
+            if (kind === "business") throw larkSingleMessageUpdateRateLimitError();
+            throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: kind === "excessive" ? 121_000 : 60_000 });
+          }
+        }
+        return originalPatch?.(...args);
+      });
+      manager.submitCardAction({
+        eventId: "event_plan_first_limit", operatorOpenId: "ou_owner", openMessageId: "card_m1_1",
+        openChatId: "oc_ignored", actionTag: "button",
+        actionValue: { twinny: true, action: "plan_implement", stateKey: "p2p_ou_guest", runId: 1 },
+        raw: { event_id: "event_plan_first_limit" }
+      });
+      for (let index = 0; index < 30 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      expect(attempts).toBe(1);
+      const delay = kind === "business" ? 10_000 : kind === "excessive" ? 121_000 : 60_000;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(kind === "excessive" ? 1 : 2);
+      turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+      turns[1]!.resolve(completed("thread_1", "turn_2"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([400, 404])("starts plan implementation when the accepted card patch fails with %i", async (status) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onPlanUpdated?.({
+      threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready",
+      plan: [{ step: "Update the implementation", status: "pending" }]
+    });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("确认计划"));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejected = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("计划已确认")) {
+        rejected = true;
+        throw new LarkOpenApiError("rejected", { status, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
+    manager.submitCardAction({
+      eventId: `event_plan_rejected_${status}`, operatorOpenId: "ou_owner", openMessageId: "card_m1_1",
+      openChatId: "oc_ignored", actionTag: "button",
+      actionValue: { twinny: true, action: "plan_implement", stateKey: "p2p_ou_guest", runId: 1 },
+      raw: { event_id: `event_plan_rejected_${status}` }
+    });
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    expect(rejected).toBe(true);
+    expect(turns[1]!.params.input).toBe("Implement this plan");
+    expect(turns[1]!.params.mode).toBe("default");
     turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
     turns[1]!.resolve(completed("thread_1", "turn_2"));
   });

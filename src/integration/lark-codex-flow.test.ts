@@ -259,7 +259,7 @@ describe("Lark to Codex integration flow", () => {
   it("keeps queued Lark messages out of Codex when they are recalled before the current turn finishes", async () => {
     const harness = await IntegrationHarness.create(`
 {"profile":"guest","after":{"method":"turn/start","nth":1},"notify":{"method":"turn/started","params":{"threadId":"guest_thread_1","turn":{"id":"turn_1"}}}}
-{"profile":"guest","after":{"method":"turn/start","nth":1},"delayMs":120,"notify":{"method":"turn/completed","params":{"threadId":"guest_thread_1","turn":{"id":"turn_1","status":"completed","durationMs":10,"items":[{"type":"agentMessage","id":"agent_done","text":"done","phase":"final_answer"}]}}}}
+{"profile":"guest","after":{"method":"account/rateLimits/read","nth":1},"notify":{"method":"turn/completed","params":{"threadId":"guest_thread_1","turn":{"id":"turn_1","status":"completed","durationMs":10,"items":[{"type":"agentMessage","id":"agent_done","text":"done","phase":"final_answer"}]}}}}
 `);
 
     await harness.dispatchLarkJsonl(`
@@ -281,7 +281,10 @@ describe("Lark to Codex integration flow", () => {
     await harness.waitForExpect(() => {
       expect(harness.repository.getLarkMessageById("m2")).toMatchObject({ status: "recalled" });
     });
-    await waitForDelay(180);
+    await harness.releaseFakeTurn();
+    await harness.waitForExpect(() => {
+      expect(harness.repository.getLarkMessageById("m1")).toMatchObject({ status: "completed" });
+    });
 
     const trace = harness.readTrace();
     expect(codexOut(trace, "turn/start")).toHaveLength(1);
@@ -1982,6 +1985,10 @@ class IntegrationHarness {
     await this.pool.get(profile).stop();
     await this.pool.restart(profile);
     await this.manager.recoverSuspendedActiveTurnsForCodexAppServerExit(profile);
+  }
+
+  async releaseFakeTurn(): Promise<void> {
+    await this.pool.get("guest").readAccountRateLimits();
   }
 
   readTrace(): TraceEntry[] {

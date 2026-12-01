@@ -28,7 +28,7 @@ describe("LarkMessageSender", () => {
         msg_type: "text",
         uuid: "uuid-1"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -55,7 +55,7 @@ describe("LarkMessageSender", () => {
         msg_type: "text",
         reply_in_thread: true
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -85,7 +85,7 @@ describe("LarkMessageSender", () => {
         msg_type: "post",
         uuid: "uuid-1"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -122,7 +122,7 @@ describe("LarkMessageSender", () => {
         }),
         msg_type: "post"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -149,7 +149,7 @@ describe("LarkMessageSender", () => {
         msg_type: "interactive",
         uuid: "uuid-1"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -177,7 +177,7 @@ describe("LarkMessageSender", () => {
         msg_type: "interactive",
         reply_in_thread: true
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -203,7 +203,7 @@ describe("LarkMessageSender", () => {
         content: JSON.stringify(card),
         uuid: "uuid-1"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -223,7 +223,7 @@ describe("LarkMessageSender", () => {
         "content-type": "application/json"
       },
       body: undefined,
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -245,7 +245,7 @@ describe("LarkMessageSender", () => {
       body: JSON.stringify({
         message_id: "om_ephemeral"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -282,7 +282,7 @@ describe("LarkMessageSender", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
     expect(fetch).toHaveBeenNthCalledWith(
@@ -295,7 +295,7 @@ describe("LarkMessageSender", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -319,7 +319,7 @@ describe("LarkMessageSender", () => {
         content: JSON.stringify({ file_key: "file_1" }),
         msg_type: "file"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -342,7 +342,7 @@ describe("LarkMessageSender", () => {
         content: JSON.stringify({ image_key: "img_1" }),
         msg_type: "image"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -368,7 +368,7 @@ describe("LarkMessageSender", () => {
         content: JSON.stringify({ text: "hello" }),
         msg_type: "text"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -406,7 +406,7 @@ describe("LarkMessageSender", () => {
         }),
         msg_type: "post"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -434,7 +434,7 @@ describe("LarkMessageSender", () => {
         msg_type: "interactive",
         uuid: "uuid-card"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -462,7 +462,7 @@ describe("LarkMessageSender", () => {
         msg_type: "interactive",
         uuid: "uuid-card"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -501,7 +501,7 @@ describe("LarkMessageSender", () => {
         msg_type: "post",
         uuid: "uuid-post"
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -529,7 +529,7 @@ describe("LarkMessageSender", () => {
         msg_type: "interactive",
         card
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
@@ -610,7 +610,7 @@ describe("LarkMessageSender", () => {
         body: JSON.stringify({
           receive_id: "omt_original"
         }),
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -647,7 +647,7 @@ describe("LarkMessageSender", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -678,7 +678,7 @@ describe("LarkMessageSender", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -723,7 +723,7 @@ describe("LarkMessageSender", () => {
           emoji_type: "JubilantRabbit"
         }
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
     expect(fetch).toHaveBeenNthCalledWith(
       3,
@@ -735,7 +735,7 @@ describe("LarkMessageSender", () => {
           "content-type": "application/json"
         },
         body: undefined,
-        signal: undefined
+        signal: expect.any(AbortSignal)
       }
     );
   });
@@ -761,7 +761,7 @@ describe("LarkMessageSender", () => {
           emoji_type: "JubilantRabbit"
         }
       }),
-      signal: undefined
+      signal: expect.any(AbortSignal)
     });
   });
 
