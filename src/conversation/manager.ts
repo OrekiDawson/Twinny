@@ -12865,11 +12865,11 @@ export class ConversationManager {
         throw error;
       }
       this.log.warn({ error, messageId }, "transient completed agent card update failure; retrying");
-      this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, 0, error);
+      await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, 0, error);
     }
   }
 
-  private scheduleCompletedAgentCardPatchRetry(
+  private async scheduleCompletedAgentCardPatchRetry(
     state: ConversationState,
     active: ActiveTurn,
     card: ActiveTurnCardState,
@@ -12877,7 +12877,7 @@ export class ConversationManager {
     rendered: LarkCardJson,
     attempt: number,
     error: unknown
-  ): void {
+  ): Promise<void> {
     if (!isAgentCardMessageCurrent(active, card, messageId)) {
       return;
     }
@@ -12890,6 +12890,11 @@ export class ConversationManager {
       ? (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs
       : undefined;
     const delayMs = Math.max(baseDelayMs, typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : 0);
+    if (delayMs > 2_147_483_647) {
+      this.log.warn({ messageId, delayMs }, "completed agent card retry delay exceeds timer limit");
+      await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
+      return;
+    }
     if (card.completedPatchRetryTimer) {
       clearTimeout(card.completedPatchRetryTimer);
     }
@@ -12929,7 +12934,7 @@ export class ConversationManager {
           await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
           return;
         }
-        this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt + 1, error);
+        await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt + 1, error);
         return;
       }
       this.log.warn({ error, messageId }, "failed to retry completed agent card update");
