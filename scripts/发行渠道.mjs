@@ -151,6 +151,10 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
 }
 
+export function publishNpmArtifact(directory, filename, tag, command = run) {
+  command("npm", ["publish", path.resolve(directory, filename), "--provenance", "--access", "public", "--tag", tag]);
+}
+
 export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch, timeoutMs = 180_000) {
   const response = await fetchImpl(`${base}/${id}/assets?name=${encodeURIComponent(name)}`, {
     method: "POST", redirect: "error", body: bytes, signal: AbortSignal.timeout(timeoutMs),
@@ -215,7 +219,7 @@ async function main() {
   if (channel === "npm") {
     if (!await checkNpm(version, archive)) {
       const targetTag = await publishTag(version, npmTag);
-      run("npm", ["publish", path.join(directory, filename), "--provenance", "--access", "public", "--tag", targetTag]);
+      publishNpmArtifact(directory, filename, targetTag);
     }
     if (!await checkNpm(version, archive)) throw new Error("Published npm version missing");
     console.log(`npm version and archive verified: ${version}`);

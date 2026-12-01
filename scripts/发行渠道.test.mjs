@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -18,6 +18,15 @@ const metadata = { name: "codex-twinny-bridge", version, dist: {
 } };
 const fetchWith = (meta, archive = bytes) => async (url) => url.endsWith("package.tgz")
   ? new Response(archive) : new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } });
+
+test("npm publish receives a filesystem path for a relative artifact directory", () => {
+  const filename = `codex-twinny-bridge-${version}.tgz`;
+  let invocation;
+  publishNpmArtifact("artifacts", filename, "next", (command, args) => { invocation = { command, args }; });
+  assert.equal(invocation.command, "npm");
+  assert.equal(invocation.args[1], path.resolve("artifacts", filename));
+  assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
+});
 
 test("stable and alpha releases use distinct channels", () => {
   assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", npmTag: "latest", prerelease: false });
