@@ -14016,7 +14016,7 @@ describe("ConversationManager", () => {
     turns[1]!.resolve(completed("thread_1", "turn_2"));
   });
 
-  it("defers an accepted plan card until the rate-limit cooldown ends", async () => {
+  it.each(["first", "third"])("defers an accepted plan card after the %s rate-limit response", async (response) => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
@@ -14034,17 +14034,24 @@ describe("ConversationManager", () => {
       const patchCard = vi.mocked(lark.patchCard);
       const originalPatch = patchCard.getMockImplementation();
       let limits = 0;
+      let acceptedDelivered = false;
       patchCard.mockImplementation(async (...args) => {
-        if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("rate limited progress") && limits < 3) {
+        const rendered = JSON.stringify(args[1]);
+        if (args[0] === "card_m1_1" && rendered.includes("rate limited progress") && !rendered.includes("计划已确认") && limits < 3) {
           limits += 1;
+          if (response === "first" || limits === 3) {
+            throw new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 });
+          }
           throw larkSingleMessageUpdateRateLimitError();
         }
-        return originalPatch?.(...args);
+        const result = await originalPatch?.(...args);
+        if (args[0] === "card_m1_1" && rendered.includes("计划已确认")) acceptedDelivered = true;
+        return result;
       });
       for (let index = 0; index < 3; index += 1) {
         await turns[0]!.params.onAgentMessage?.({ id: `limited_${index}`, text: `rate limited progress ${index}`, phase: "commentary" });
       }
-      expect(limits).toBe(3);
+      expect(limits).toBe(response === "first" ? 1 : 3);
       manager.submitCardAction({
         eventId: "event_plan_rate_limit", operatorOpenId: "ou_owner", openMessageId: "card_m1_1",
         openChatId: "oc_ignored", actionTag: "button",
@@ -14057,10 +14064,11 @@ describe("ConversationManager", () => {
       expect(codex.startTurn).toHaveBeenCalledTimes(2);
       const acceptedPatches = () => patchCard.mock.calls.filter(([id, card]) => id === "card_m1_1" && JSON.stringify(card).includes("计划已确认"));
       expect(acceptedPatches()).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(59_999);
       expect(acceptedPatches()).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
       expect(acceptedPatches()).toHaveLength(1);
+      expect(acceptedDelivered).toBe(true);
       turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
       turns[1]!.resolve(completed("thread_1", "turn_2"));
       await vi.advanceTimersByTimeAsync(0);
@@ -14069,7 +14077,7 @@ describe("ConversationManager", () => {
     }
   });
 
-  it.each(["http", "business"])("retries a first accepted plan patch after a %s rate limit", async (kind) => {
+  it.each(["http", "business", "excessive"])("retries a first accepted plan patch after a %s rate limit", async (kind) => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
@@ -14092,7 +14100,7 @@ describe("ConversationManager", () => {
           attempts += 1;
           if (attempts === 1) {
             if (kind === "business") throw larkSingleMessageUpdateRateLimitError();
-            throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 });
+            throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: kind === "excessive" ? 121_000 : 60_000 });
           }
         }
         return originalPatch?.(...args);
@@ -14108,11 +14116,11 @@ describe("ConversationManager", () => {
       }
       expect(codex.startTurn).toHaveBeenCalledTimes(2);
       expect(attempts).toBe(1);
-      const delay = kind === "business" ? 10_000 : 60_000;
+      const delay = kind === "business" ? 10_000 : kind === "excessive" ? 121_000 : 60_000;
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(attempts).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
-      expect(attempts).toBe(2);
+      expect(attempts).toBe(kind === "excessive" ? 1 : 2);
       turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
       turns[1]!.resolve(completed("thread_1", "turn_2"));
       await vi.advanceTimersByTimeAsync(0);

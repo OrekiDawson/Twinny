@@ -150,6 +150,7 @@ const LARK_SINGLE_MESSAGE_UPDATE_FREQUENCY_LIMIT_CODE = 230020;
 const AGENT_CARD_TIMER_INTERVAL_MS = 10_000;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD = 3;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
+const ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS = 120_000;
 const COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
 const SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS = 1_000;
 const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
@@ -6992,10 +6993,8 @@ export class ConversationManager {
           const delay = typeof detail?.retryAfterMs === "number" && Number.isFinite(detail.retryAfterMs)
             ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, detail.retryAfterMs)
             : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
-          if (delay <= 2_147_483_647) {
-            card.rateLimitedUntilMs = Date.now() + delay;
-            this.scheduleAcceptedPlanCardPatch(state, active, card, card.messageId);
-          }
+          card.rateLimitedUntilMs = Date.now() + delay;
+          this.scheduleAcceptedPlanCardPatch(state, active, card, card.messageId);
         }
       }
     }
@@ -7036,17 +7035,22 @@ export class ConversationManager {
     card: ActiveTurnCardState,
     messageId: string,
     attempt = 0,
-    expectedLastRenderedJson = card.lastRenderedJson
+    expectedLastRenderedJson = card.lastRenderedJson,
+    deadlineMs = Date.now() + ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS
   ): void {
     if (!isAgentCardMessageCurrent(active, card, messageId) || card.lastRenderedJson !== expectedLastRenderedJson) return;
     const delayMs = Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now());
+    if (delayMs > deadlineMs - Date.now()) {
+      this.log.warn({ messageId, delayMs }, "accepted plan card retry exceeds wait budget");
+      return;
+    }
     if (card.acceptedPlanPatchTimer) clearTimeout(card.acceptedPlanPatchTimer);
     card.acceptedPlanPatchTimer = setTimeout(() => {
       card.acceptedPlanPatchTimer = undefined;
       void state.controlQueue.enqueue(async () => {
         if (!isAgentCardMessageCurrent(active, card, messageId) || card.lastRenderedJson !== expectedLastRenderedJson) return;
         if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
-          this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt, expectedLastRenderedJson);
+          this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt, expectedLastRenderedJson, deadlineMs);
           return;
         }
         try {
@@ -7063,9 +7067,8 @@ export class ConversationManager {
             const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
               ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, retryAfter)
               : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
-            if (delay > 2_147_483_647) return;
             card.rateLimitedUntilMs = Date.now() + delay;
-            this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt + 1, expectedLastRenderedJson);
+            this.scheduleAcceptedPlanCardPatch(state, active, card, messageId, attempt + 1, expectedLastRenderedJson, deadlineMs);
           }
         }
       }).catch((error) => this.log.warn({ error, messageId }, "failed to enqueue deferred accepted plan card update"));
@@ -12793,6 +12796,10 @@ export class ConversationManager {
   ): void {
     const consecutiveRateLimitedPatches = (card.consecutiveRateLimitedPatches ?? 0) + 1;
     card.consecutiveRateLimitedPatches = consecutiveRateLimitedPatches;
+    const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+    if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+      card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + retryAfter);
+    }
     if (consecutiveRateLimitedPatches < NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD) {
       this.log.warn(
         { error, messageId, status, consecutiveRateLimitedPatches },
@@ -12800,7 +12807,10 @@ export class ConversationManager {
       );
       return;
     }
-    card.rateLimitedUntilMs = Date.now() + NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+    const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
+      ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, retryAfter)
+      : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+    card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + delay);
     this.log.warn(
       { error, messageId, status, consecutiveRateLimitedPatches, threshold: NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD },
       "Lark repeatedly rate limited non-terminal agent card update; retaining the card for a later update"
