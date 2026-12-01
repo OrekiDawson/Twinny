@@ -23,7 +23,7 @@ export function redactCredentialText(text: string): string {
     for (const match of text.matchAll(ASSIGNMENT)) {
       const value = match[0].slice(match[1].length);
       try {
-        if (/[\r\n]/.test(match[0]) || !value.startsWith('"') || typeof JSON.parse(value) !== "string") {
+        if (/[\r\n]/.test(match[0]) || !value.startsWith('"') || typeof JSON.parse(value) !== "string" || text[match.index + match[0].length] === '"') {
           return "[REDACTED] multiline diagnostic omitted";
         }
       } catch {

@@ -92,6 +92,12 @@ describe("credential redaction", () => {
     }
   });
 
+  it("omits unclosed triple-quoted multiline sensitive values", () => {
+    const result = redactCredentialText('api_key="""fake-first\nfake-second');
+    expect(result).not.toContain("fake-first");
+    expect(result).not.toContain("fake-second");
+  });
+
   it("preserves later diagnostic text after a closed JSON string value", () => {
     for (const input of ['api_key="fake-secret"\nconnection failed', 'api_key="fake-secret" connection failed\n']) {
       const result = redactCredentialText(input);
