@@ -11647,6 +11647,28 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(codex.clearThreadGoal).toHaveBeenCalledWith({ profile: "guest", threadId: "thread_1" }));
   });
 
+  it("does not resume an existing goal when an ordinary turn receives a goal snapshot", async () => {
+    const { repository } = createRepository();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+
+    manager.submitIncoming(message("m1", "hello"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onGoalUpdated?.({
+      threadId: "thread_1", objective: "existing goal", status: "active",
+      tokenBudget: null, tokensUsed: 42, timeUsedSeconds: 30, createdAt: 1, updatedAt: 2
+    }, null);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m1"]));
+    expect(codex.resumeGoal).not.toHaveBeenCalled();
+    expect(repository.updateCodexThreadGoalStatus).toHaveBeenCalledWith({
+      codexThreadId: "thread_1", goalStatus: "active", goalUpdatedAt: 2
+    });
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+  });
+
   it("switches an ordinary turn to a goal card when Codex reports a passive goal", async () => {
     const { repository } = createRepository();
     const { codex, turns } = createDeferredCodex();

@@ -12419,7 +12419,7 @@ export class ConversationManager {
     state: ConversationState,
     active: ActiveTurn,
     goal: ThreadGoal,
-    _turnId: string | null = null
+    turnId: string | null = null
   ): void {
     if (!isActiveTurnCurrent(state, active) || active.cancelRequested) {
       return;
@@ -12431,6 +12431,11 @@ export class ConversationManager {
       this.updateThreadGoalStatusBestEffort(goal);
     }
     if (active.kind === "compact") {
+      return;
+    }
+    // A thread resume publishes the existing goal as a snapshot without a
+    // turn ID. It updates thread state but does not make this message a goal.
+    if (turnId === null && active.kind !== "goal" && active.kind !== "side") {
       return;
     }
     if (active.kind !== "goal" && active.kind !== "side") {
