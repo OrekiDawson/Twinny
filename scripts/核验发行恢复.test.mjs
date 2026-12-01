@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { parse } from "yaml";
 import { validateRecovery } from "./核验发行恢复.mjs";
 
@@ -77,5 +81,47 @@ test("历史补发在保护措施完成前保持关闭", () => {
     const changed = structuredClone(workflow);
     mutate(changed.jobs);
     assert.throws(() => assertRecoveryGate(changed));
+  }
+});
+
+test("实际归档校验步骤拒绝错误的 ZIP 和包内摘要", { skip: process.platform !== "linux" }, () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "twinny-recovery-test-"));
+  try {
+    const version = "0.1.3-alpha.123.1";
+    const archive = `codex-twinny-bridge-${version}.tgz`;
+    const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+    const bytes = Buffer.from("release archive fixture");
+    const zip = path.join(dir, "source.zip");
+    writeFileSync(path.join(dir, archive), bytes);
+    writeFileSync(path.join(dir, "SHA256SUMS"), `${hash(bytes)}  ${archive}\n`);
+    const makeZip = () => {
+      rmSync(zip, { force: true });
+      const result = spawnSync("zip", ["-q", zip, archive, "SHA256SUMS"], { cwd: dir, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      return hash(readFileSync(zip));
+    };
+    const gh = path.join(dir, "gh");
+    writeFileSync(gh, '#!/bin/sh\nexec cat "$FIXTURE_ZIP"\n');
+    chmodSync(gh, 0o755);
+    const workflow = parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
+    const step = workflow.jobs.recovery.steps.find(item => item.name === "核验原始发行包内容");
+    const run = digest => spawnSync("bash", ["-c", step.run], {
+      cwd: path.resolve(new URL("..", import.meta.url).pathname),
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C", PATH: `${dir}:${process.env.PATH}`, FIXTURE_ZIP: zip, RUNNER_TEMP: dir,
+        GITHUB_REPOSITORY: "example/repo", ARTIFACT_ID: "55", ARTIFACT_DIGEST: digest, RELEASE_VERSION: version }
+    });
+    const digest = makeZip();
+    const valid = run(digest);
+    assert.equal(valid.status, 0, valid.stderr);
+    const wrongZip = run("0".repeat(64));
+    assert.notEqual(wrongZip.status, 0);
+    assert.match(wrongZip.stderr, /FAILED|did NOT match/);
+    writeFileSync(path.join(dir, "SHA256SUMS"), `${"0".repeat(64)}  ${archive}\n`);
+    const wrongPackage = run(makeZip());
+    assert.notEqual(wrongPackage.status, 0);
+    assert.match(wrongPackage.stderr, /Local SHA256SUMS mismatch/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
