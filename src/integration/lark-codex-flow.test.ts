@@ -50,7 +50,7 @@ afterEach(async () => {
 });
 
 describe("Lark to Codex integration flow", () => {
-  it("passes a rich text goal's whitespace and literal markup to Codex intact", async () => {
+  it.each(["/goal", "/queue /goal"])("passes a rich text %s's whitespace and literal markup to Codex intact", async (command) => {
     const harness = await IntegrationHarness.create("");
     const first = "  第一阶段 - `code`  ";
     const last = "  <file>示例😀</file>  ";
@@ -60,7 +60,7 @@ describe("Lark to Codex integration flow", () => {
       data: receiveMessageEvent({
         eventId: "e_post_goal", messageId: "m_post_goal", messageType: "post",
         content: JSON.stringify({ title: "", content: [
-          [{ tag: "text", text: `/goal ${first}` }], [], [{ tag: "text", text: last }]
+          [{ tag: "text", text: `${command} ${first}` }], [], [{ tag: "text", text: last }]
         ] })
       })
     }));

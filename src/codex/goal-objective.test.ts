@@ -78,4 +78,28 @@ describe("goal objectives", () => {
       await fs.rm(home, { recursive: true, force: true });
     }
   });
+
+  it("preserves a leading BOM and a literal attachment reference", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const withBom = `\ufeff${"x".repeat(4_001)}`;
+      expect(await decodeGoalObjective(await encodeGoalObjective(withBom, home), home)).toBe(withBom);
+      const literal = `Read the Codex goal objective file at ${path.join(home, "attachments", randomUUID(), "goal-objective.md")} before continuing.`;
+      expect(await decodeGoalObjective(await encodeGoalObjective(literal, home), home)).toBe(literal);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects oversized attachments before reading them into memory", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const reference = await encodeGoalObjective("x".repeat(4_001), home);
+      const file = reference.slice("Read the Codex goal objective file at ".length, -" before continuing.".length);
+      await fs.writeFile(file, Buffer.alloc(128_001));
+      await expect(decodeGoalObjective(reference, home)).rejects.toThrow("maximum supported size");
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
 });

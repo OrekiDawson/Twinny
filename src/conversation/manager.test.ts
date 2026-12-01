@@ -3238,6 +3238,13 @@ describe("ConversationManager", () => {
         message: goalMessage, rawArguments: { cron_exp: "*/10 * * * *", msg: goalMessage }
       }));
       expect(goalPayload).toMatchObject({ ok: true, cron: { message: goalMessage } });
+      const queuedGoalMessage = `/queue ${goalMessage}`;
+      const queuedGoalPayload = dynamicToolPayload(await turnParams?.onDynamicToolCall?.({
+        requestId: "req_add_queued_goal_cron", threadId: "thread_main", turnId: "turn_1",
+        callId: "call_add_queued_goal_cron", tool: "add_cron", cronExpression: "*/10 * * * *",
+        message: queuedGoalMessage, rawArguments: { cron_exp: "*/10 * * * *", msg: queuedGoalMessage }
+      }));
+      expect(queuedGoalPayload).toMatchObject({ ok: true, cron: { message: queuedGoalMessage } });
 
       await repository.updateCronJobLastRun(1, Date.parse("2026-05-29T01:02:03.000Z"), "om_cron_last");
       const listPayload = dynamicToolPayload(await turnParams?.onDynamicToolCall?.({
@@ -3256,7 +3263,8 @@ describe("ConversationManager", () => {
             last_run_at: "2026-05-29T01:02:03.000Z",
             last_lark_message_id: "om_cron_last"
           }),
-          expect.objectContaining({ cron_id: 2, message: goalMessage })
+          expect.objectContaining({ cron_id: 2, message: goalMessage }),
+          expect.objectContaining({ cron_id: 3, message: queuedGoalMessage })
         ]
       });
       expect(JSON.stringify(listPayload)).not.toContain('"index"');
@@ -11799,6 +11807,16 @@ describe("ConversationManager", () => {
     manager.submitIncoming(groupMessage("cron_goal", `/cron */5 * * * * /goal ${objective}`));
     await waitForExpect(() => expect(repository.createCronJob).toHaveBeenCalledWith(expect.objectContaining({
       messageText: `/goal ${objective}`
+    })));
+  });
+
+  it("preserves a queued goal nested inside a scheduled task", async () => {
+    const { repository } = createRepository(groupConversationRecord({ codexThreadId: "thread_main" }));
+    const manager = createManager({ repository, lark: createLarkResponder() });
+    const objective = "  嵌套😀\n\n<file>示例</file>  \n";
+    manager.submitIncoming(groupMessage("cron_queue_goal", `/cron */5 * * * * /queue /goal ${objective}`));
+    await waitForExpect(() => expect(repository.createCronJob).toHaveBeenCalledWith(expect.objectContaining({
+      messageText: `/queue /goal ${objective}`
     })));
   });
 

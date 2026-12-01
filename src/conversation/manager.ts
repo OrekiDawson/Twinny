@@ -9952,7 +9952,7 @@ export class ConversationManager {
     }
     const timezone = localTimezone();
     const cronExpression = request.cronExpression.trim();
-    const messageText = /^\s*\/goal(?:\s|$)/i.test(request.message)
+    const messageText = scheduledMessageContainsGoal(request.message)
       ? request.message.trimStart()
       : simplifyCronMessageText(request.message);
     if (!messageText) {
@@ -14465,7 +14465,7 @@ function parseCommandProgramSteps(
         }
         break;
       }
-      const program = tail.length > 0 ? parseCommandProgram(tail, { ...context, nested: true }) : undefined;
+      const program = tail.length > 0 ? nestedProgram : undefined;
       steps.push(name === "queue" ? { kind: "queue", text: tail, program } : { kind: "steer", text: tail, program });
       break;
     }
@@ -14474,7 +14474,7 @@ function parseCommandProgramSteps(
       const rawTail = text.slice(afterCommand);
       const nestedProgram = rawTail.length > 0 ? parseCommandProgram(rawTail, { ...context, nested: true }) : undefined;
       const tail = nestedProgram?.steps.some((step) => step.kind === "goal") ? rawTail : rawTail.trim();
-      const program = tail.length > 0 ? parseCommandProgram(tail, { ...context, nested: true }) : undefined;
+      const program = tail.length > 0 ? nestedProgram : undefined;
       steps.push(name === "thread" ? { kind: "thread", text: tail, program } : { kind: "fork", text: tail, program });
       break;
     }
@@ -15810,13 +15810,19 @@ function parseCronCommand(text: string, timezone: string):
   if (split.kind === "invalid") {
     return { kind: "invalid", message: split.message };
   }
-  const messageText = /^\/goal(?:\s|$)/i.test(split.messageText)
+  const messageText = scheduledMessageContainsGoal(split.messageText)
     ? split.messageText
     : simplifyCronMessageText(split.messageText);
   if (!messageText) {
     return { kind: "invalid", message: "cron 消息不能为空。" };
   }
   return { kind: "create", cronExpression: split.cronExpression, messageText };
+}
+
+function scheduledMessageContainsGoal(text: string): boolean {
+  // A scheduled queue/steer command can itself contain a Goal. Preserve its
+  // complete payload before any display-oriented whitespace simplification.
+  return /^\s*(?:\/(?:queue|steer)\s+)?\/goal(?:\s|$)/i.test(text);
 }
 
 function splitCronExpressionAndMessage(

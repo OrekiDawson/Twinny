@@ -35,7 +35,7 @@ export async function encodeGoalObjective(
   maxCharacters = DEFAULT_GOAL_MAX_CHARACTERS
 ): Promise<string> {
   validateGoalObjective(value, maxCharacters);
-  if (goalCharacterCount(value) <= CODEX_GOAL_MAX_CHARACTERS) return value;
+  if (goalCharacterCount(value) <= CODEX_GOAL_MAX_CHARACTERS && !attachmentPath(value, codexHome)) return value;
   const attachments = path.resolve(codexHome, "attachments");
   const uuid = randomUUID();
   // UUID v8 marks Twinny attachments with a mandatory checksum; Codex TUI uses v4.
@@ -53,12 +53,9 @@ export async function encodeGoalObjective(
 }
 
 export async function decodeGoalObjective(value: string, codexHome: string): Promise<string> {
-  if (!value.startsWith(PREFIX) || !value.endsWith(SUFFIX)) return value;
-  const file = value.slice(PREFIX.length, -SUFFIX.length);
-  if (!path.isAbsolute(file)) return value;
-  const relative = path.relative(path.resolve(codexHome, "attachments"), file);
-  const parts = relative.split(path.sep);
-  if (parts.length !== 2 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parts[0]!) || parts[1] !== GOAL_FILE) return value;
+  const file = attachmentPath(value, codexHome);
+  if (!file) return value;
+  const parts = path.relative(path.resolve(codexHome, "attachments"), file).split(path.sep);
   const directory = path.dirname(file);
   if (!(await fs.lstat(directory)).isDirectory() || !(await fs.lstat(file)).isFile()) {
     throw new Error("Goal objective attachment must be a regular file in a real directory.");
@@ -66,21 +63,42 @@ export async function decodeGoalObjective(value: string, codexHome: string): Pro
   const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     if (!(await handle.stat()).isFile()) throw new Error("Goal objective attachment is not a regular file.");
-    const bytes = await handle.readFile();
+    const bytes = await readBounded(handle, HARD_GOAL_MAX_CHARACTERS * 4);
     if (parts[0]![14] === "8") {
       const checksumPath = path.join(directory, INTEGRITY_FILE);
       if (!(await fs.lstat(checksumPath)).isFile()) throw new Error("Goal objective checksum must be a regular file.");
       const checksum = await fs.open(checksumPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
-        const expected = await checksum.readFile({ encoding: "utf8" });
+        const expected = (await readBounded(checksum, 64)).toString("utf8");
         const actual = createHash("sha256").update(bytes).digest("hex");
         if (expected !== actual) throw new Error("Goal objective attachment failed its integrity check.");
       } finally {
         await checksum.close();
       }
     }
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } finally {
     await handle.close();
   }
+}
+
+function attachmentPath(value: string, codexHome: string): string | undefined {
+  if (!value.startsWith(PREFIX) || !value.endsWith(SUFFIX)) return undefined;
+  const file = value.slice(PREFIX.length, -SUFFIX.length);
+  if (!path.isAbsolute(file)) return undefined;
+  const relative = path.relative(path.resolve(codexHome, "attachments"), file);
+  const parts = relative.split(path.sep);
+  return parts.length === 2 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parts[0]!) && parts[1] === GOAL_FILE ? file : undefined;
+}
+
+async function readBounded(handle: fs.FileHandle, maxBytes: number): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(maxBytes + 1);
+  let length = 0;
+  while (length < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  if (length > maxBytes) throw new Error("Goal objective attachment exceeds the maximum supported size.");
+  return buffer.subarray(0, length);
 }

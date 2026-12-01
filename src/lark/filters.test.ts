@@ -140,19 +140,19 @@ describe("normalizeIncomingLarkMessage", () => {
     });
   });
 
-  it("preserves whitespace and empty paragraphs in rich text goal commands", () => {
+  it.each(["/goal", "/queue /goal", "/thread /goal", "/cron */5 * * * * /queue /goal"])("preserves whitespace and empty paragraphs in rich text %s commands", (command) => {
     const normalized = normalizeIncomingLarkMessage(receiveEvent({
       message: {
         message_type: "post",
         content: JSON.stringify({ title: "", content: [
-          [{ tag: "text", text: "/goal  第一阶段  " }],
+          [{ tag: "text", text: `${command}  第一阶段  ` }],
           [],
           [{ tag: "text", text: "  缩进😀 - `code`  " }]
         ] })
       }
     }));
-    expect(normalized?.plainText).toBe("/goal  第一阶段  \n\n\n\n  缩进😀 - `code`  ");
-    expect(normalized?.text).toBe("/goal  第一阶段  \n\n\n\n  缩进😀 - `code`  ");
+    expect(normalized?.plainText).toBe(`${command}  第一阶段  \n\n\n\n  缩进😀 - \`code\`  `);
+    expect(normalized?.text).toBe(`${command}  第一阶段  \n\n\n\n  缩进😀 - \`code\`  `);
   });
 
   it("restores command token encoding metadata from synthetic messages", () => {

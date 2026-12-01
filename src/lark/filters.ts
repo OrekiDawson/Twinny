@@ -480,7 +480,7 @@ function normalizePostContent(content: unknown): NormalizedPostContent | null {
   const firstText = firstParagraph.map((node: unknown) =>
     isRecord(node) && (node.tag === "text" || node.tag === "md") ? stringValue(node.text) ?? "" : ""
   ).join("");
-  const preserveGoalParagraphs = !title && /^\s*\/goal(?:\s|$)/i.test(firstText);
+  const preserveGoalParagraphs = !title && /^\s*(?:\/cron\s+(?:@\S+|(?:\S+\s+){4,5}\S+)\s+)?(?:\/(?:queue|steer|thread|fork)\s+)*\/goal(?:\s|$)/i.test(firstText);
   for (const paragraph of paragraphs) {
     if (!Array.isArray(paragraph)) {
       continue;
