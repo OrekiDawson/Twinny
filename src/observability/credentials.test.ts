@@ -22,6 +22,18 @@ describe("credential redaction", () => {
     expect(redacted).not.toContain("fake-nested-key");
   });
 
+  it("masks escaped quotes in credentials across serialization layers", () => {
+    const value = 'fake-head"fake-tail';
+    const assignment = `api_key=${JSON.stringify(value)}`;
+    const nested = JSON.stringify({ payload: JSON.stringify({ api_key: value }) });
+    for (const text of [assignment, nested, JSON.stringify(nested)]) {
+      const result = redactCredentialText(text);
+      expect(result).not.toContain("fake-head");
+      expect(result).not.toContain("fake-tail");
+      expect(result).toContain("[REDACTED]");
+    }
+  });
+
   it("masks complete Digest and proxy authorization headers", () => {
     const text = 'Authorization: Digest username="fake-user", response="fake-response"\nProxy-Authorization: Custom fake-proxy';
     const result = redactCredentialText(text);
