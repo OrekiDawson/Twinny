@@ -40,6 +40,93 @@ describe("ConversationRepository", () => {
     expect(repo.getAgentCardCheckpoint("one", "state", "thread")).toBe("{}");
   });
 
+  it("incrementally persists complete ordered history and recovers after reopening", () => {
+    let repo = createConversationRepository(db);
+    const message = { larkMessageId: "m", eventId: "event", larkUserId: "user", routeKind: "message" as const, status: "completed" as const, text: "request", rawEventJson: "{}" };
+    repo.insertLarkMessage(message);
+    db.exec(`CREATE TABLE write_audit (bytes INTEGER NOT NULL);
+      CREATE TRIGGER audit_item_insert AFTER INSERT ON agent_card_checkpoint_items BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.item_json AS BLOB))); END;
+      CREATE TRIGGER audit_item_update AFTER UPDATE ON agent_card_checkpoint_items BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.item_json AS BLOB))); END;
+      CREATE TRIGGER audit_checkpoint_insert AFTER INSERT ON agent_card_checkpoints BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.checkpoint_json AS BLOB))); END;
+      CREATE TRIGGER audit_checkpoint_update AFTER UPDATE ON agent_card_checkpoints BEGIN INSERT INTO write_audit VALUES (length(CAST(NEW.checkpoint_json AS BLOB))); END;`);
+    const snapshot: import("./repositories.js").AgentCardCheckpointSnapshot & { card: { pageStart: number } } = { version: 1, card: { messages: [], pageMessages: [], pageStart: 0, pendingTerminal: {} } as import("./repositories.js").AgentCardCheckpointSnapshot["card"] & { pageStart: number } };
+    for (let i = 0; i < 120; i++) {
+      snapshot.card.messages.push({ id: `m${i}`, text: "x".repeat(512) });
+      snapshot.card.pageMessages!.push({ id: `p${i}`, text: "y".repeat(512) });
+      snapshot.card.pageStart = i;
+      repo.saveAgentCardCheckpointIncremental("m", "state", "thread", snapshot);
+    }
+    const bytes = db.prepare<[], { bytes: number }>("SELECT sum(bytes) AS bytes FROM write_audit").get()!.bytes;
+    expect(bytes).toBeLessThan(200_000);
+    expect(db.prepare<[], { count: number }>("SELECT count(*) AS count FROM agent_card_checkpoint_items").get()!.count).toBe(240);
+    expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
+    expect(repo.listTerminalAgentCardCheckpoints().map((row) => JSON.parse(row.json))).toEqual([snapshot]);
+    expect(repo.getAgentCardCheckpoint("m", "other", "thread")).toBeUndefined();
+
+    db.close();
+    db = openTwinnyDatabase(path.join(tempDir, "sqlite", "twinny.db"));
+    repo = createConversationRepository(db);
+    expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
+    const before = db.prepare<[], { bytes: number }>("SELECT sum(bytes) AS bytes FROM write_audit").get()!.bytes;
+    snapshot.card.messages.push({ id: "after-restart", text: "new" });
+    repo.saveAgentCardCheckpointIncremental("m", "state", "thread", snapshot);
+    const after = db.prepare<[], { bytes: number }>("SELECT sum(bytes) AS bytes FROM write_audit").get()!.bytes;
+    expect(after - before).toBeLessThan(1000);
+    expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
+  });
+
+  it("converts legacy snapshots, handles replacements and protects CAS", () => {
+    const repo = createConversationRepository(db);
+    const snapshot = { version: 1 as const, card: { messages: [{ id: "one", text: "old" }, { id: "two", text: "second" }], pageMessages: [{ id: "p1", text: "part" }], pageStart: 1 } };
+    const legacy = JSON.stringify(snapshot);
+    repo.saveAgentCardCheckpoint("m", "s", "t", legacy);
+    expect(repo.getAgentCardCheckpoint("m", "s", "t")).toBe(legacy);
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    const expected = repo.getAgentCardCheckpoint("m", "s", "t")!;
+    const revision = repo.getAgentCardCheckpointWithRevision("m", "s", "t")!.revision;
+    expect(JSON.parse(expected)).toEqual(snapshot);
+    snapshot.card.messages = [{ id: "new", text: "replacement" }];
+    snapshot.card.pageMessages = [];
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    expect(repo.compareAndSaveAgentCardCheckpointIncremental("m", "s", "t", revision, snapshot)).toBeUndefined();
+    expect(repo.compareAndSaveAgentCardCheckpoint("m", "s", "t", expected, legacy)).toBe(false);
+    expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!)).toEqual(snapshot);
+    const current = repo.getAgentCardCheckpoint("m", "s", "t")!;
+    expect(repo.compareAndSaveAgentCardCheckpoint("m", "s", "t", current, legacy)).toBe(true);
+    expect(repo.getAgentCardCheckpoint("m", "s", "t")).toBe(legacy);
+  });
+
+  it("does not hide other pending checkpoints when one item sequence is damaged", () => {
+    const repo = createConversationRepository(db);
+    for (const id of ["bad", "good"]) {
+      repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: "completed", text: id, rawEventJson: "{}" });
+      repo.saveAgentCardCheckpointIncremental(id, "s", "t", { version: 1, card: { messages: [{ id, text: id }], pendingTerminal: {} } as { messages: Array<{ id: string; text: string }> } });
+    }
+    db.prepare<[string]>("DELETE FROM agent_card_checkpoint_items WHERE message_id = ?").run("bad");
+    const rows = repo.listTerminalAgentCardCheckpoints();
+    expect(rows.map((row) => row.messageId).sort()).toEqual(["bad", "good"]);
+    expect(() => repo.getAgentCardCheckpoint("bad", "s", "t")).toThrow("incomplete checkpoint items");
+    expect(() => repo.saveAgentCardCheckpointIncremental("bad", "s", "t", { version: 1, card: { messages: [{ id: "bad", text: "bad" }] } })).toThrow("incomplete checkpoint items");
+    expect(JSON.parse(rows.find((row) => row.messageId === "good")!.json).card.messages).toEqual([{ id: "good", text: "good" }]);
+  });
+
+  it("rolls back incremental items and completion together on failure", () => {
+    const repo = createConversationRepository(db);
+    repo.insertLarkMessage({ larkMessageId: "m", eventId: "event", larkUserId: "user", routeKind: "message", status: "processing", text: "request", rawEventJson: "{}" });
+    const snapshot = { version: 1 as const, card: { messages: [{ id: "first", text: "first" }] } };
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    const before = repo.getAgentCardCheckpoint("m", "s", "t");
+    db.exec("CREATE TRIGGER fail_incremental_completion BEFORE UPDATE OF status ON lark_messages BEGIN SELECT RAISE(ABORT, 'failed'); END");
+    snapshot.card.messages.push({ id: "second", text: "second" });
+    expect(() => repo.completeLarkMessagesWithIncrementalCardCheckpoint(["m"], "m", "s", "t", snapshot)).toThrow();
+    expect(repo.getAgentCardCheckpoint("m", "s", "t")).toBe(before);
+    expect(repo.getLarkMessageById("m")?.status).toBe("processing");
+    db.exec("DROP TRIGGER fail_incremental_completion");
+    repo.completeLarkMessagesWithIncrementalCardCheckpoint(["m"], "m", "s", "t", snapshot);
+    expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!)).toEqual(snapshot);
+    expect(repo.getLarkMessageById("m")?.status).toBe("completed");
+  });
+
   it("uses the pending checkpoint index and retains malformed snapshots for recovery", () => {
     const repo = createConversationRepository(db);
     for (const id of ["done", "pending", "invalid", "processing", "fallback"]) {
@@ -198,7 +285,7 @@ describe("ConversationRepository", () => {
       )
       .all()
       .map((row) => row.name);
-    expect(tables).toEqual(["agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+    expect(tables).toEqual(["agent_card_checkpoint_items", "agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
   });
 
   it("defaults, updates, and lists codex thread workspaces", () => {

@@ -76,8 +76,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(14);
-    expect(migrations).toHaveLength(14);
+    expect(currentStoreSchemaVersion).toBe(15);
+    expect(migrations).toHaveLength(15);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"
@@ -128,7 +128,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["agent_card_checkpoint_items", "agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
 
       const conversationColumns = db.prepare<[], TableColumnRow>("PRAGMA table_info(conversations)").all().map((row) => ({
         name: row.name,
@@ -415,7 +415,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["agent_card_checkpoint_items", "agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
     } finally {
       db.close();
     }

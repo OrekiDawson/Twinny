@@ -6,6 +6,7 @@ import { humanMessageOpenId, inheritedHumanTrigger, type TriggerIdentityReposito
 import { CronExpressionParser } from "cron-parser";
 import type { Logger } from "pino";
 import { TwinnyError, toErrorMessage } from "../errors.js";
+import type { AgentCardCheckpointSnapshot } from "../store/repositories.js";
 import {
   isPositionInTextRanges,
   markdownCodeRanges,
@@ -300,6 +301,10 @@ export interface ConversationRepository extends TriggerIdentityRepository {
   ): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   listUnfinishedLarkMessages(): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   saveAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
+  saveAgentCardCheckpointIncremental?(messageId: string, stateKey: string, threadId: string, snapshot: AgentCardCheckpointSnapshot): Promise<void> | void;
+  getAgentCardCheckpointWithRevision?(messageId: string, stateKey: string, threadId: string): Promise<{ json: string; revision: string } | undefined> | { json: string; revision: string } | undefined;
+  compareAndSaveAgentCardCheckpointIncremental?(messageId: string, stateKey: string, threadId: string, revision: string, snapshot: AgentCardCheckpointSnapshot): Promise<string | undefined> | string | undefined;
+  completeLarkMessagesWithIncrementalCardCheckpoint?(messageIds: string[], messageId: string, stateKey: string, threadId: string, snapshot: AgentCardCheckpointSnapshot): Promise<void> | void;
   compareAndSaveAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string, expected: string, json: string): Promise<boolean> | boolean;
   completeLarkMessagesWithCardCheckpoint?(messageIds: string[], messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
   getAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string): Promise<string | undefined> | string | undefined;
@@ -13066,13 +13071,21 @@ export class ConversationManager {
     const messageId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
     if (!messageId) return;
     card.checkpointMessageId = messageId;
-    await this.options.repository.saveAgentCardCheckpoint(messageId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+    if (this.options.repository.saveAgentCardCheckpointIncremental) {
+      await this.options.repository.saveAgentCardCheckpointIncremental(messageId, active.context.stateKey, active.threadId, this.agentCardCheckpointSnapshot(card));
+    } else {
+      await this.options.repository.saveAgentCardCheckpoint(messageId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+    }
+  }
+
+  private agentCardCheckpointSnapshot(card: ActiveTurnCardState): AgentCardCheckpointSnapshot {
+    const { timer: _timer, completedPatchRetryTimer: _completed, acceptedPlanPatchTimer: _accepted,
+      waitingNotificationTimer: _waiting, waitingNotificationAttempt: _waitingAttempt, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
+    return { version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] };
   }
 
   private serializeAgentCardCheckpoint(card: ActiveTurnCardState): string {
-    const { timer: _timer, completedPatchRetryTimer: _completed, acceptedPlanPatchTimer: _accepted,
-      waitingNotificationTimer: _waiting, waitingNotificationAttempt: _waitingAttempt, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
-    return JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] });
+    return JSON.stringify(this.agentCardCheckpointSnapshot(card));
   }
 
   private async recoverTerminalAgentCardCheckpoints(targetKey?: string): Promise<void> {
@@ -13150,8 +13163,10 @@ export class ConversationManager {
       try {
         const listed = JSON.parse(row.json) as { version?: number; card?: ActiveTurnCardState };
         if (listed.card?.fallbackFinalOutcome === "unknown" || listed.card?.fallbackFinalOutcome === "failed") {
-          const json = repository.getAgentCardCheckpoint
-            ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId) : row.json;
+          const versioned = repository.getAgentCardCheckpointWithRevision
+            ? await repository.getAgentCardCheckpointWithRevision(row.messageId, row.stateKey, row.threadId) : undefined;
+          const json = versioned?.json ?? (repository.getAgentCardCheckpoint
+            ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId) : row.json);
           if (!json) return;
           const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
           const card = snapshot.card;
@@ -13167,7 +13182,14 @@ export class ConversationManager {
             if (delivery && (wasUnknown ? delivery.outcomeUnknown === true : delivery.outcomeUnknown === false) && text?.trim() && card.delivery?.kind !== "direct" &&
               !containsSendToLarkDirective(text) && markdownImageReferences(text).length === 0) {
               let expected = json;
+              let revision = versioned?.revision;
               const save = async () => {
+                if (revision !== undefined && repository.compareAndSaveAgentCardCheckpointIncremental) {
+                  const next = await repository.compareAndSaveAgentCardCheckpointIncremental(row.messageId, row.stateKey, row.threadId, revision, snapshot as AgentCardCheckpointSnapshot);
+                  if (next === undefined) throw new Error("fallback final checkpoint changed during recovery");
+                  revision = next;
+                  return;
+                }
                 const next = JSON.stringify(snapshot);
                 if (repository.compareAndSaveAgentCardCheckpoint) {
                   if (!await repository.compareAndSaveAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId, expected, next)) {
@@ -13223,7 +13245,9 @@ export class ConversationManager {
         const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
         const card = snapshot.card;
         if (snapshot.version !== 1 || !card || !Array.isArray(card.messages)) throw new Error("invalid card checkpoint");
-        const save = () => repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
+        const save = () => repository.saveAgentCardCheckpointIncremental
+          ? repository.saveAgentCardCheckpointIncremental(row.messageId, row.stateKey, row.threadId, snapshot as AgentCardCheckpointSnapshot)
+          : repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
         await this.deliverPendingAgentCardFiles(card, save);
         if (card.pendingTerminalReplacement) {
           await this.replaceUnavailableTerminalCard(card, card.pendingTerminalReplacement.rendered, row.threadId, save);
@@ -13332,7 +13356,11 @@ export class ConversationManager {
     }
     card.checkpointMessageId = checkpointId;
     try {
-      await complete.call(this.options.repository, ids, checkpointId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+      if (this.options.repository.completeLarkMessagesWithIncrementalCardCheckpoint) {
+        await this.options.repository.completeLarkMessagesWithIncrementalCardCheckpoint(ids, checkpointId, active.context.stateKey, active.threadId, this.agentCardCheckpointSnapshot(card));
+      } else {
+        await complete.call(this.options.repository, ids, checkpointId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+      }
       return true;
     } catch (error) {
       this.log.warn({ error, messageId: checkpointId }, "failed to persist completed turn and final delivery state");
@@ -13916,7 +13944,11 @@ export class ConversationManager {
           }));
         }
         try {
-          await this.options.repository.completeLarkMessagesWithCardCheckpoint(messageIds, checkpointId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+          if (this.options.repository.completeLarkMessagesWithIncrementalCardCheckpoint) {
+            await this.options.repository.completeLarkMessagesWithIncrementalCardCheckpoint(messageIds, checkpointId, active.context.stateKey, active.threadId, this.agentCardCheckpointSnapshot(card));
+          } else {
+            await this.options.repository.completeLarkMessagesWithCardCheckpoint(messageIds, checkpointId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+          }
         } catch (error) {
           this.log.warn({ error, messageId: checkpointId }, "failed to persist completed turn and terminal card");
           return false;
