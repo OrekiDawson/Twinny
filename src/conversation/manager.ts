@@ -13139,8 +13139,8 @@ export class ConversationManager {
           if (card.pendingTerminal?.messageId !== card.messageId ||
             JSON.stringify(card.pendingTerminal.rendered) !== JSON.stringify(card.terminalPlan.rendered)) {
             card.pendingTerminal = { messageId: card.messageId, rendered: card.terminalPlan.rendered };
+            await save();
           }
-          await save();
         }
         if (card.pendingTerminal && !card.pendingPage && !card.pendingInitial?.outcomeUnknown) {
           const terminal = card.pendingTerminal;

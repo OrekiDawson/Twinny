@@ -12124,6 +12124,26 @@ describe("ConversationManager", () => {
     second.turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
+  it("does not rewrite an unchanged terminal checkpoint during backoff", async () => {
+    const { repository } = createRepository();
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => [{
+      messageId: "m1", stateKey: "p2p_ou_guest", threadId: "thread_1",
+      json: JSON.stringify({ version: 1, card: {
+        anchorMessageId: "m1", messageId: "card1", startedAt: 1, messages: [], fallbackPlain: false,
+        terminalPlan: { pages: [], rendered: terminal },
+        pendingTerminal: { messageId: "card1", rendered: terminal, retryAfterAt: Date.now() + 60_000 }
+      } })
+    }]);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    expect(repository.saveAgentCardCheckpoint).not.toHaveBeenCalled();
+    expect(lark.patchCard).not.toHaveBeenCalled();
+    await manager.shutdown();
+  });
+
   it("does not block startup on a slow terminal card recovery", async () => {
     const { repository } = createRepository();
     const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
