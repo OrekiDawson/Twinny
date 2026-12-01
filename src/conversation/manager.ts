@@ -1199,6 +1199,7 @@ interface ActiveTurnCardState {
   pendingPage?: { end: number; rendered: LarkCardJson; uuid: string; previousMessageId: string; archived: LarkCardJson; outcomeUnknown?: boolean };
   pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson }>;
   pendingInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
+  pendingPlanInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   replacementUuid?: string;
   paginatedPlanId?: string;
   paginatedPlanNotice?: string;
@@ -13427,6 +13428,63 @@ export class ConversationManager {
       }
     }
 
+    if (!card.messageId && card.paginatedPlanNotice) {
+      this.prepareAgentCardPageMessages(state, active, card);
+      const messages = card.pageMessages!.slice(card.pageStart ?? 0);
+      const render = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "working", undefined, undefined, page);
+      const count = fittingAgentCardMessageCount(messages, render, AGENT_CARD_PAGE_BUDGET);
+      if (messages.length > 0 && count === 0) return;
+      const pending = card.pendingPlanInitial ??= {
+        uuid: createLarkUuid("twinny-plan-initial", active.threadId, active.replyMessageId, card.paginatedPlanId ?? ""),
+        rendered: render(messages.slice(0, count)),
+        outcomeUnknown: false
+      };
+      if (pending.outcomeUnknown) return;
+      pending.outcomeUnknown = true;
+      try {
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        pending.outcomeUnknown = false;
+        this.log.warn({ error, messageId: active.replyMessageId }, "failed to save initial plan page checkpoint");
+        return;
+      }
+      let result: LarkReplyResult | LarkSendMessageResult | void;
+      try {
+        result = await this.sendNewAgentCardMessage(card, pending.rendered, pending.uuid);
+      } catch (error) {
+        if (!isUnknownLarkSendOutcome(error)) {
+          pending.outcomeUnknown = false;
+          try {
+            await this.saveAgentCardCheckpoint(active, card);
+          } catch (checkpointError) {
+            this.log.warn({ error: checkpointError, messageId: active.replyMessageId }, "failed to save initial plan page failure");
+          }
+          if (attempt < 2 && isRetryableAgentCardPatch(error)) {
+            const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+            const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
+              ? Math.max(SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS, retryAfter)
+              : SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS;
+            card.rateLimitedUntilMs = Date.now() + delay;
+            this.scheduleWaitingAgentCardNotification(state, active, status, attempt + 1);
+          }
+        }
+        this.log.warn({ error, messageId: active.replyMessageId }, "failed to send initial plan page");
+        return;
+      }
+      if (!result?.messageId) return;
+      card.messageId = result.messageId;
+      card.lastRenderedJson = JSON.stringify(pending.rendered);
+      card.pendingPlanInitial = undefined;
+      card.pendingInitial = undefined;
+      active.lastAgentReplyMessageId = result.messageId;
+      try {
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        this.log.warn({ error, messageId: result.messageId }, "failed to save initial plan page result");
+        return;
+      }
+    }
+
     if (card.messageId && !(await this.advanceAgentCardPages(state, active, card, status))) {
       if (attempt < 2 && !card.pendingPage?.outcomeUnknown) {
         card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
@@ -13511,14 +13569,14 @@ export class ConversationManager {
     const card = active.card;
     const waiting = active.waiting;
     const messageId = card?.messageId;
-    if (!card || !waiting || !messageId) return;
+    if (!card || !waiting) return;
     if (card.waitingNotificationTimer) clearTimeout(card.waitingNotificationTimer);
     const delay = Math.min(CRON_TIMER_MAX_DELAY_MS, Math.max(0, (card.rateLimitedUntilMs ?? 0) - Date.now()));
     card.waitingNotificationTimer = setTimeout(() => {
       card.waitingNotificationTimer = undefined;
       void state.controlQueue.enqueue(async () => {
         if (state.active !== active || active.cancelRequested || active.waiting !== waiting ||
-          !isAgentCardMessageCurrent(active, card, messageId)) return;
+          (messageId ? !isAgentCardMessageCurrent(active, card, messageId) : card.messageId !== undefined)) return;
         if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
           this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
           return;
