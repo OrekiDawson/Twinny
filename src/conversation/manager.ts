@@ -1170,6 +1170,7 @@ interface ActiveTurnCardState {
   timer?: ActiveTurnCardTimer;
   completedPatchRetryTimer?: NodeJS.Timeout;
   consecutiveRateLimitedPatches?: number;
+  unavailableCardReplacements?: number;
   rateLimitedUntilMs?: number;
   fallbackPlain: boolean;
   lastRenderedJson?: string;
@@ -12540,7 +12541,12 @@ export class ConversationManager {
       const status = error && typeof error === "object"
         ? (error as { detail?: { status?: unknown } }).detail?.status
         : undefined;
-      if (status === 404 && isAgentCardOwnedByActive(active, card)) {
+      if ((status === 403 || status === 404 || status === 410) && isAgentCardOwnedByActive(active, card)) {
+        if ((card.unavailableCardReplacements ?? 0) >= 1) {
+          await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage);
+          return;
+        }
+        card.unavailableCardReplacements = (card.unavailableCardReplacements ?? 0) + 1;
         card.messageId = undefined;
         card.lastRenderedJson = undefined;
         if (!(await this.createAgentCardBestEffort(state, active))) {
@@ -12668,6 +12674,7 @@ export class ConversationManager {
       throw patchError;
     }
     card.consecutiveRateLimitedPatches = 0;
+    card.unavailableCardReplacements = 0;
     card.rateLimitedUntilMs = undefined;
     card.lastRenderedJson = serialized;
     return true;
