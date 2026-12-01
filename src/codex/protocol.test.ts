@@ -69,6 +69,15 @@ describe("CodexProtocolClient", () => {
     expect(errors).toHaveBeenCalledTimes(1);
     expect(closed).toHaveBeenCalledTimes(1);
     await expect(protocol.request("three")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        protocol.waitForClose(),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("close wait timed out")), 200); })
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     readable.end();
     await protocol.waitForClose();
     expect(closed).toHaveBeenCalledTimes(1);
