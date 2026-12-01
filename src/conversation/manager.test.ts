@@ -13285,7 +13285,7 @@ describe("ConversationManager", () => {
     await manager.shutdown();
   });
 
-  it.each(["permanent", "unknown", "backoff"] as const)("recovers archives and files while fallback delivery is %s", async (outcome) => {
+  it.each(["permanent", "unknown", "backoff", "conflict"] as const)("recovers archives and files while fallback delivery is %s", async (outcome) => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);
     db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
@@ -13304,6 +13304,12 @@ describe("ConversationManager", () => {
     repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
     repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
     repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    if (outcome === "conflict") {
+      repository.getAgentCardCheckpointWithRevision = storage.getAgentCardCheckpointWithRevision.bind(storage);
+      repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn()
+        .mockReturnValueOnce(undefined)
+        .mockImplementation(storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage));
+    }
     const lark = createLarkResponder();
     const manager = createManager({ repository, lark });
     try {
@@ -13315,6 +13321,7 @@ describe("ConversationManager", () => {
       expect(result.card.pendingArchives).toEqual([]);
       expect(result.card.pendingFiles).toEqual([]);
       expect(result.card.fallbackFinalPermanentFailure).toBe(outcome === "permanent");
+      if (outcome === "conflict") expect(repository.compareAndSaveAgentCardCheckpointIncremental).toHaveBeenCalledTimes(4);
     } finally { await manager.shutdown(); db.close(); }
   });
 

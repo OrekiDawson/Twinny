@@ -13269,7 +13269,9 @@ export class ConversationManager {
               } else {
                 this.log.warn({ messageId: row.messageId, outcome: card.fallbackFinalOutcome }, "fallback final delivery cannot be safely replayed");
               }
-            })();
+            })().catch((error: unknown) => {
+              this.log.warn({ error, messageId: row.messageId }, "failed to recover fallback final delivery");
+            });
             if (!hasOtherRecoveryWork) return;
           }
         }
