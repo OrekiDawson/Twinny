@@ -14069,6 +14069,54 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("retries a first accepted plan patch after the server rate-limit window", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onPlanUpdated?.({
+      threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready",
+      plan: [{ step: "Update the implementation", status: "pending" }]
+    });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("确认计划"));
+    vi.useFakeTimers();
+    try {
+      const patchCard = vi.mocked(lark.patchCard);
+      const originalPatch = patchCard.getMockImplementation();
+      let attempts = 0;
+      patchCard.mockImplementation(async (...args) => {
+        if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("计划已确认")) {
+          attempts += 1;
+          if (attempts === 1) throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 });
+        }
+        return originalPatch?.(...args);
+      });
+      manager.submitCardAction({
+        eventId: "event_plan_first_limit", operatorOpenId: "ou_owner", openMessageId: "card_m1_1",
+        openChatId: "oc_ignored", actionTag: "button",
+        actionValue: { twinny: true, action: "plan_implement", stateKey: "p2p_ou_guest", runId: 1 },
+        raw: { event_id: "event_plan_first_limit" }
+      });
+      for (let index = 0; index < 30 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(2);
+      turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+      turns[1]!.resolve(completed("thread_1", "turn_2"));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([400, 404])("starts plan implementation when the accepted card patch fails with %i", async (status) => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();

@@ -6985,6 +6985,18 @@ export class ConversationManager {
         await this.patchAgentCardBestEffort(state, active, "accepted_plan");
       } catch (error) {
         this.log.warn({ error, messageId: card?.messageId }, "failed to update accepted plan card");
+        const detail = error && typeof error === "object"
+          ? (error as { detail?: { status?: unknown; retryAfterMs?: unknown } }).detail
+          : undefined;
+        if (card?.messageId && detail?.status === 429) {
+          const delay = typeof detail.retryAfterMs === "number" && Number.isFinite(detail.retryAfterMs)
+            ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, detail.retryAfterMs)
+            : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+          if (delay <= 2_147_483_647) {
+            card.rateLimitedUntilMs = Date.now() + delay;
+            this.scheduleAcceptedPlanCardPatch(state, active, card, card.messageId);
+          }
+        }
       }
     }
     await this.setThreadModeBestEffort(active.conversationKey, active.threadId, "default");
