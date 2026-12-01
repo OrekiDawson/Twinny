@@ -5339,7 +5339,7 @@ export class ConversationManager {
     }
     const active = state.active;
     if (canUpdateActiveGoal(active)) {
-      await this.updateActiveGoalCommand(state, message, active, content);
+      await this.updateActiveGoalCommand(state, message, active, content, goalDisplayContentForPendingMessage(pending));
       return;
     }
     await this.schedulePendingMessage(state, context, pending);
@@ -5349,7 +5349,8 @@ export class ConversationManager {
     state: ConversationState,
     message: IncomingLarkMessage,
     active: ActiveTurn & { kind: "goal"; goal: ActiveGoalState },
-    content: string
+    content: string,
+    displayContent: string
   ): Promise<void> {
     if (!this.options.codex.setThreadGoal) {
       await this.replyControlBestEffort(message.messageId, "当前 Codex app-server 不支持更新 goal。");
@@ -5393,7 +5394,7 @@ export class ConversationManager {
     await this.refreshThreadGoalStatusBestEffort(goal);
     active.card?.messages.push({
       id: `goal:${message.messageId}:updated`,
-      text: `[已更新目标] ${content}`
+      text: formatUserCardMessage("已更新目标", displayContent)
     });
 
     if (active.card && !active.card.fallbackPlain) {
@@ -8223,7 +8224,7 @@ export class ConversationManager {
       card: params.card ?? {
         anchorMessageId: anchor.messageId,
         startedAt,
-        messages: [{ id: `goal:${anchor.messageId}:set`, text: `[设置目标] ${content}` }],
+        messages: [{ id: `goal:${anchor.messageId}:set`, text: formatUserCardMessage("设置目标", params.recovering ? content : goalDisplayContentForPendingMessage(goalMessage)) }],
         fallbackPlain: false
       },
       pendingSteers: [],
@@ -15276,6 +15277,10 @@ function compactInlineText(value: string): string {
 }
 
 function goalContentForPendingMessage(message: PendingMessage): string {
+  return compactInlineText(goalDisplayContentForPendingMessage(message));
+}
+
+function goalDisplayContentForPendingMessage(message: PendingMessage): string {
   let text = message.text;
   for (const resource of message.original.resources ?? []) {
     const placeholder = nonEmptyString(resource.textPlaceholder);
@@ -15289,12 +15294,17 @@ function goalContentForPendingMessage(message: PendingMessage): string {
     .replace(/<video\b[^>]*>[\s\S]*?<\/video>/gi, " [视频] ")
     .replace(/<file\b[^>]*>[\s\S]*?<\/file>/gi, " [文件] ");
 
-  const compact = compactInlineText(text);
-  if (compact) {
-    return compact;
+  if (text.trim()) {
+    return text;
   }
   const standalone = standaloneGoalResourceLabel(message.original.messageType, message.original.resources);
   return standalone ? compactInlineText(standalone) : "";
+}
+
+function formatUserCardMessage(label: string, content: string): string {
+  return content.includes("\n") || content.includes("\r")
+    ? `[${label}]\n\n${content}`
+    : `[${label}] ${compactInlineText(content)}`;
 }
 
 function goalWorkingTitle(content: string): string {
@@ -16327,7 +16337,7 @@ function supplementalCardMessagesForPending(messages: PendingMessage[]): TwinnyA
     }
     result.push({
       id: `supplemental:${message.messageId}`,
-      text: `[收到补充信息] ${content}`,
+      text: formatUserCardMessage("收到补充信息", content),
       processOnly: true
     });
   }
@@ -16335,7 +16345,7 @@ function supplementalCardMessagesForPending(messages: PendingMessage[]): TwinnyA
 }
 
 function supplementalCardContentForPendingMessage(message: PendingMessage): string {
-  return goalContentForPendingMessage(message);
+  return goalDisplayContentForPendingMessage(message);
 }
 
 function addSupplementalCardMessagesToActive(active: ActiveTurn, messages: PendingMessage[]): void {

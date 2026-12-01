@@ -998,7 +998,7 @@ function workingProcessElements(messages: TwinnyAgentCardMessage[]): LarkCardEle
     if (index > 0) {
       elements.push({ tag: "hr", margin: "4px 0px 4px 0px" });
     }
-    elements.push(markdownElement(`- ${visible[index]}`));
+    elements.push(markdownElement(formatProcessItem(visible[index]!)));
   }
   return elements;
 }
@@ -1028,8 +1028,15 @@ function processPanel(renderedMessages: string[], title = "工作过程"): LarkC
     },
     vertical_spacing: "8px",
     padding: "8px 8px 8px 8px",
-    elements: [markdownElement(renderedMessages.map((message) => `- ${message}`).join("\n"))]
+    elements: [markdownElement(renderedMessages.map(formatProcessItem).join(
+      renderedMessages.some((message) => /[\r\n]/.test(message)) ? "\n\n" : "\n"
+    ))]
   };
+}
+
+function formatProcessItem(message: string): string {
+  const normalized = message.replace(/\r\n?/g, "\n");
+  return normalized.includes("\n") ? normalized : `- ${normalized}`;
 }
 
 function progressPlaceholderElement(): LarkCardElement {
@@ -1764,8 +1771,11 @@ function resumeHistoryPanel(messages: TwinnyResumeHistoryMessage[]): LarkCardEle
 
 function formatResumeHistoryMessages(messages: TwinnyResumeHistoryMessage[]): string {
   return messages
-    .map((message) => `- **${message.role === "user" ? "User" : "Assistant"}:** ${escapeListItemMarkdown(message.text)}`)
-    .join("\n");
+    .map((message) => {
+      const text = message.text.replace(/\r\n?/g, "\n");
+      return `**${message.role === "user" ? "User" : "Assistant"}:**${text.includes("\n") ? "\n\n" : " "}${text}`;
+    })
+    .join("\n\n");
 }
 
 function tableCell(value: string): string {
@@ -1774,12 +1784,6 @@ function tableCell(value: string): string {
 
 function inlineCode(value: string): string {
   return `\`${value.replace(/`/g, "\\`")}\``;
-}
-
-function escapeListItemMarkdown(value: string): string {
-  return escapeMarkdown(value)
-    .replace(/\r?\n/g, "\n  ")
-    .trim();
 }
 
 function renderProcessItems(messages: TwinnyAgentCardMessage[]): string[] {

@@ -648,7 +648,7 @@ describe("renderTwinnyAgentCard", () => {
       | { elements?: Array<{ content?: string }> }
       | undefined;
 
-    expect(processPanel?.elements?.[0]?.content).toBe(`- ${processText}`);
+    expect(processPanel?.elements?.[0]?.content).toBe(processText);
   });
 });
 
@@ -986,6 +986,14 @@ describe("renderTwinnyResumeListCard", () => {
 });
 
 describe("renderTwinnyResumeHistoryCard", () => {
+  it("preserves multi-paragraph markdown and normalizes CRLF in history", () => {
+    const text = "# Heading\r\n\r\n- **Bold** [link](https://example.com)\r\n\r\n```js\r\nconst x = 1;\r\n```";
+    const card = renderTwinnyResumeHistoryCard({ messages: [{ role: "user", text }] });
+    const elements = (card.body as { elements: Array<{ content?: string }> }).elements;
+    expect(elements[0]?.content).toBe(`**User:**\n\n${text.replace(/\r\n/g, "\n")}`);
+    expect(text).toContain("\r\n");
+  });
+
   it("shows the latest ten messages and folds earlier history", () => {
     const card = renderTwinnyResumeHistoryCard({
       messages: Array.from({ length: 12 }, (_, index) => ({

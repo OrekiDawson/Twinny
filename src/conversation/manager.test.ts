@@ -11270,6 +11270,23 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
   });
 
+  it("preserves multi-paragraph steered content on the card and sends the original to Codex", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    const text = "# Heading\n\n- **Bold**\n\n```js\nconst x = 1;\n```";
+
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", text));
+    await waitForExpect(() => expect(codex.steerTurn).toHaveBeenCalledTimes(1));
+    expect(codex.steerTurn).toHaveBeenCalledWith(expect.objectContaining({ input: wrappedMessage(text, "m2") }));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(2));
+    const card = vi.mocked(lark.replyCard).mock.calls.at(-1)![1];
+    expect(JSON.stringify(card)).toContain(JSON.stringify(`[收到补充信息]\n\n${text}`).slice(1, -1));
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("renders steered message supplements in the working card with media placeholders", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
@@ -11380,6 +11397,20 @@ describe("ConversationManager", () => {
     expect(completedSerialized).toContain("完成上下文压缩");
     expect(completedSerialized).not.toContain("正在压缩上下文");
     expect(completedSerialized).not.toContain("工作过程");
+  });
+
+  it("renders a multi-paragraph goal without changing the existing Codex objective", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    const text = "# Goal\n\n- **First**\n- Second";
+    manager.submitIncoming(message("m1", `/goal ${text}`));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective: "# Goal - **First** - Second" }));
+    expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls[0]![1])).toContain(
+      JSON.stringify(`[设置目标]\n\n${text}`).slice(1, -1)
+    );
+    goals[0]!.resolve(completed("thread_1", "goal_1"));
   });
 
   it("renders goal cards with goal progress and final goal title", async () => {
