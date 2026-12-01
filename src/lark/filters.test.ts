@@ -140,6 +140,21 @@ describe("normalizeIncomingLarkMessage", () => {
     });
   });
 
+  it("preserves whitespace and empty paragraphs in rich text goal commands", () => {
+    const normalized = normalizeIncomingLarkMessage(receiveEvent({
+      message: {
+        message_type: "post",
+        content: JSON.stringify({ title: "", content: [
+          [{ tag: "text", text: "/goal  第一阶段  " }],
+          [],
+          [{ tag: "text", text: "  缩进😀  " }]
+        ] })
+      }
+    }));
+    expect(normalized?.plainText).toBe("/goal  第一阶段  \n\n\n\n  缩进😀  ");
+    expect(normalized?.text).toBe("/goal  第一阶段  \n\n\n\n  缩进😀  ");
+  });
+
   it("restores command token encoding metadata from synthetic messages", () => {
     const raw = {
       ...receiveEvent({

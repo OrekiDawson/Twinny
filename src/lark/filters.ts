@@ -476,11 +476,20 @@ function normalizePostContent(content: unknown): NormalizedPostContent | null {
   }
 
   const paragraphs = Array.isArray(post.content) ? post.content : [];
+  let preserveGoalParagraphs = false;
   for (const paragraph of paragraphs) {
     if (!Array.isArray(paragraph)) {
       continue;
     }
     const rendered = renderPostParagraph(paragraph, resources);
+    if (parts.length === 0 && /^\s*\/goal(?:\s|$)/i.test(rendered.plainText)) {
+      preserveGoalParagraphs = true;
+    }
+    if (preserveGoalParagraphs) {
+      parts.push(rendered.text);
+      plainParts.push(rendered.plainText);
+      continue;
+    }
     const text = rendered.text.trim();
     const plainText = rendered.plainText.trim();
     if (text) {
