@@ -170,6 +170,10 @@ Send normal messages to the bot to start or continue a Codex turn. In groups, th
 
 Goal objectives default to 16,000 Unicode code points. Set `[codex].goal_max_characters` to a value from 1 to 32,000 to change the limit; Twinny rejects an oversized objective instead of truncating it. Objectives over 4,000 code points use an attachment in the profile's Codex home. Keep both the attachment and `twinny-goal.sha256` for recovery. Continuations contain a short file reference, but the contents can still consume tokens after the model reads them. Lark's chat composer does not currently show Twinny's character counter; the limit is reported after an oversized submission.
 
+Long Goal references contain absolute paths. If a Codex home is moved, Twinny refuses to resume a Twinny attachment that still points to the old location; restore the original path before continuing. Automatic migration is not yet supported.
+
+For long-running work, a concise Goal can reference a project task specification and a separate progress record. Twinny currently maintains a single Codex Goal: its attachment is a storage and reference mechanism, not automatic task-specification or progress management, and does not guarantee that the model reads it only once. Check that referenced files remain accessible after recovery or context compaction.
+
 Commands are parsed left to right. Fixed-argument commands only consume their own arguments, so another command can follow `/model <model> <effort>`. `/plan`, `/goal`, and `/side` consume the remaining text as raw text and do not parse commands inside it. `/queue`, `/steer`, `/thread`, `/fork`, and `/cron <cron exp> <message>` recursively parse their `message` when it is executed. `/queue` and `/steer` are valid only as the outermost first command; inside `/thread`, `/fork`, or another command tail they are treated as ordinary text.
 
 Examples:

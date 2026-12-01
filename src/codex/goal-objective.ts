@@ -35,7 +35,7 @@ export async function encodeGoalObjective(
   maxCharacters = DEFAULT_GOAL_MAX_CHARACTERS
 ): Promise<string> {
   validateGoalObjective(value, maxCharacters);
-  if (goalCharacterCount(value) <= CODEX_GOAL_MAX_CHARACTERS && !attachmentPath(value, codexHome)) return value;
+  if (goalCharacterCount(value) <= CODEX_GOAL_MAX_CHARACTERS && !attachmentPath(value, codexHome) && !isTwinnyAttachmentReference(value)) return value;
   const attachments = path.resolve(codexHome, "attachments");
   const uuid = randomUUID();
   // UUID v8 marks Twinny attachments with a mandatory checksum; Codex TUI uses v4.
@@ -55,7 +55,12 @@ export async function encodeGoalObjective(
 
 export async function decodeGoalObjective(value: string, codexHome: string): Promise<string> {
   const file = attachmentPath(value, codexHome);
-  if (!file) return value;
+  if (!file) {
+    if (isTwinnyAttachmentReference(value)) {
+      throw new Error("Goal attachment points to a different Codex home; restore the original path before continuing.");
+    }
+    return value;
+  }
   const parts = path.relative(path.resolve(codexHome, "attachments"), file).split(path.sep);
   const directory = path.dirname(file);
   const attachments = path.resolve(codexHome, "attachments");
@@ -96,6 +101,17 @@ function attachmentPath(value: string, codexHome: string): string | undefined {
   const relative = path.relative(path.resolve(codexHome, "attachments"), file);
   const parts = relative.split(path.sep);
   return parts.length === 2 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parts[0]!) && parts[1] === GOAL_FILE ? file : undefined;
+}
+
+function isTwinnyAttachmentReference(value: string): boolean {
+  if (!value.startsWith(PREFIX) || !value.endsWith(SUFFIX)) return false;
+  const file = value.slice(PREFIX.length, -SUFFIX.length);
+  return [path.posix, path.win32].some((syntax) => {
+    const directory = syntax.dirname(file);
+    return syntax.isAbsolute(file) && syntax.basename(file) === GOAL_FILE &&
+      syntax.basename(syntax.dirname(directory)) === "attachments" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(syntax.basename(directory));
+  });
 }
 
 async function readBounded(handle: fs.FileHandle, maxBytes: number): Promise<Buffer> {

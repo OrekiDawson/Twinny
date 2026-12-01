@@ -91,6 +91,20 @@ describe("goal objectives", () => {
     }
   });
 
+  it("rejects migrated Twinny references while preserving new literal references", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const oldReference = "Read the Codex goal objective file at /old/attachments/01234567-89ab-8cde-8abc-0123456789ab/goal-objective.md before continuing.";
+      await expect(decodeGoalObjective(oldReference, home)).rejects.toThrow("different Codex home");
+      const encodedLiteral = await encodeGoalObjective(oldReference, home);
+      expect(await decodeGoalObjective(encodedLiteral, home)).toBe(oldReference);
+      const windowsReference = "Read the Codex goal objective file at C:\\old\\attachments\\01234567-89ab-8cde-8abc-0123456789ab\\goal-objective.md before continuing.";
+      await expect(decodeGoalObjective(windowsReference, home)).rejects.toThrow("different Codex home");
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("rejects oversized attachments before reading them into memory", async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
     try {

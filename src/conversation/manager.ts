@@ -15596,11 +15596,6 @@ function goalContentForPendingMessage(message: PendingMessage): string {
     }
     text = text.split(placeholder).join(goalResourceLabel(resource.codexTag, resource.resourceType, message.original.messageType));
   }
-  text = text
-    .replace(/<img\b[^>]*>[\s\S]*?<\/img>/gi, " [图片] ")
-    .replace(/<video\b[^>]*>[\s\S]*?<\/video>/gi, " [视频] ")
-    .replace(/<file\b[^>]*>[\s\S]*?<\/file>/gi, " [文件] ");
-
   if (text.trim()) {
     return text;
   }
@@ -16657,7 +16652,11 @@ function supplementalCardMessagesForPending(messages: PendingMessage[]): TwinnyA
 }
 
 function supplementalCardContentForPendingMessage(message: PendingMessage): string {
-  return goalContentForPendingMessage(message).replace(/[ \t]*\[(图片|视频|文件)\][ \t]*/g, " [$1] ").trim();
+  return goalContentForPendingMessage(message)
+    .replace(/<img\b[^>]*>[\s\S]*?<\/img>/gi, " [图片] ")
+    .replace(/<video\b[^>]*>[\s\S]*?<\/video>/gi, " [视频] ")
+    .replace(/<file\b[^>]*>[\s\S]*?<\/file>/gi, " [文件] ")
+    .replace(/[ \t]*\[(图片|视频|文件)\][ \t]*/g, " [$1] ").trim();
 }
 
 function addSupplementalCardMessagesToActive(active: ActiveTurn, messages: PendingMessage[]): void {

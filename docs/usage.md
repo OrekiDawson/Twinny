@@ -198,6 +198,10 @@ Twinny 从 `TWINNY_HOME` 读取 `config.toml`。
 | `[codex].goal_max_characters` | Goal 正文最大 Unicode 码点数，默认 16000，可设置为 1 至 32000。超限时拒绝保存；超过 4000 码点的正文保存在对应 Codex 配置目录的附件文件中，恢复时需要保留该文件。 |
 
 长 Goal 的续轮通过短附件引用提示模型读取正文，避免在每次续轮中直接注入整份正文；模型实际读取后的内容仍可能保留在对话上下文中并产生 token 消耗。请保留附件与同目录的 `twinny-goal.sha256` 校验文件；文件缺失或校验不一致时，Twinny 会拒绝恢复而不是继续使用损坏的正文。飞书聊天输入框当前不提供 Twinny 的实时字符计数，超限时会在提交后提示。
+
+长 Goal 的原生引用包含绝对路径。将 Codex 配置目录迁移到不同路径时，当前版本会拒绝恢复指向旧目录的 Twinny 附件；请恢复原路径后再继续，自动迁移尚未实现。此检查不会自动改写原生 Goal 或重置计时。
+
+对于长期任务，可以把目标、详细任务书和进度分开组织：Goal 描述需要持续完成的结果，任务书保存阶段要求与验收标准，进度记录已完成事项和证据。当前实现仍使用 Codex 的单一 Goal；长正文附件只是存储与引用机制，不会自动维护独立任务书或进度，也不保证模型只读取一次。将较少变化的详细材料放在项目文件中、在 Goal 中引用其路径，可以减少重复输入，但恢复和上下文压缩后仍应检查任务所需资料是否可访问。
 | `[codex].masquerade_as_codex_cli` | 初始化 Codex app-server 时把 Twinny 的 clientInfo 伪装为 Codex TUI：`name = "codex-tui"`、`title = null`，`version` 从启动时运行的 `codex --version` 输出中解析。默认是 `false`。 |
 | `[lark.reaction].working` | Twinny 工作中给 Lark 消息添加的 emoji type。默认是 `JubilantRabbit`。 |
 | `[lark.reaction].queued` | 消息进入队列时添加的 Lark emoji type。默认是 `OneSecond`。 |

@@ -11808,6 +11808,24 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective })));
   });
 
+  it("keeps literal Goal markup when a separate resource is attached", async () => {
+    const { codex } = createDeferredGoalCodex();
+    const larkFiles: LarkFileDownloader = {
+      downloadMessageResource: vi.fn(async ({ fileKey, resourceType, outputDir }) => ({
+        path: path.join(outputDir, fileKey), resourceType, fileKey, size: 1
+      }))
+    };
+    const manager = createManager({ codex, lark: createLarkResponder(), larkFiles, config: cardModeConfig() });
+    manager.submitIncoming(message("m_post_goal_resource", "/goal <file>示例</file> {{img_1}}", {
+      messageType: "post", plainText: "/goal <file>示例</file> {{img_1}}",
+      resources: [{ resourceType: "image", fileKey: "img_1", codexTag: "img", textPlaceholder: "{{img_1}}" }]
+    }));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({
+      objective: expect.stringContaining("<file>示例</file>")
+    })));
+    await manager.shutdown();
+  });
+
   it("preserves trailing whitespace when a goal is queued", async () => {
     const { codex } = createDeferredGoalCodex();
     const manager = createManager({ codex, lark: createLarkResponder(), config: cardModeConfig() });
