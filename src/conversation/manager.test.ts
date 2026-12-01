@@ -9211,6 +9211,29 @@ describe("ConversationManager", () => {
     });
   });
 
+  it("does not resume a side turn from a goal snapshot", async () => {
+    const sideTurn = deferred<CodexTurnResult>();
+    const codex = createCodex({
+      forkThread: vi.fn(async () => ({ threadId: "thread_side" })),
+      startTurn: vi.fn((params) => {
+        void params.onTurnStarted?.("turn_side");
+        return sideTurn.promise;
+      })
+    });
+    const { repository } = createRepository(conversationRecord());
+    const manager = createManager({ repository, codex, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side hello"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await vi.mocked(codex.startTurn).mock.calls[0]![0].onGoalUpdated?.({
+      threadId: "thread_side", objective: "existing goal", status: "active",
+      tokenBudget: null, tokensUsed: 42, timeUsedSeconds: 30, createdAt: 1, updatedAt: 2
+    }, null);
+    sideTurn.resolve(completed("thread_side", "turn_side"));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_side"]));
+    expect(codex.resumeGoal).not.toHaveBeenCalled();
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+  });
+
   it("switches a side turn to a goal card only after a passive Codex goal notification", async () => {
     const sideTurn = deferred<CodexTurnResult>();
     const { repository } = createRepository(conversationRecord());

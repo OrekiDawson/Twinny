@@ -12435,7 +12435,7 @@ export class ConversationManager {
     }
     // A thread resume publishes the existing goal as a snapshot without a
     // turn ID. It updates thread state but does not make this message a goal.
-    if (turnId === null && active.kind !== "goal" && active.kind !== "side") {
+    if (turnId === null && active.kind !== "goal" && !active.goal) {
       return;
     }
     if (active.kind !== "goal" && active.kind !== "side") {
