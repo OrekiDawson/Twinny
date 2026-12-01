@@ -8,7 +8,23 @@ import { createTwinnyConfig } from "../config/index.js";
 import type { CodexAppServer, ProfileCodexAppServerPool } from "../codex/index.js";
 import type { TelemetryClient } from "../telemetry/index.js";
 import type { ProfileName } from "../types.js";
-import { startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
+import { LarkMessageSender, type LarkOpenApiClient } from "../lark/index.js";
+import { adaptLarkSender, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
+
+it("preserves the attachment UUID through the sender adapter on retry", async () => {
+  const request = vi.fn().mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: { message_id: "sent" } });
+  const sender = new LarkMessageSender({ openApiClient: { request } as unknown as LarkOpenApiClient });
+  const adapter = adaptLarkSender(sender, "working", "completed", "queued");
+  const options = { uuid: "stable-attachment-id" };
+
+  await expect(adapter.replyFile("message", "file", options)).rejects.toThrow("response lost");
+  await expect(adapter.replyFile("message", "file", options)).resolves.toMatchObject({ messageId: "sent" });
+  expect(request).toHaveBeenCalledTimes(2);
+  for (const [endpoint, requestOptions] of request.mock.calls) {
+    expect(endpoint).toBe("/im/v1/messages/message/reply");
+    expect(requestOptions.body).toMatchObject({ msg_type: "file", uuid: options.uuid });
+  }
+});
 
 interface RuntimeInternals {
   codexPool?: ProfileCodexAppServerPool;

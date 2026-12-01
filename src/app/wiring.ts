@@ -1244,7 +1244,7 @@ function isGroupAutoActivationGreetingEnabled(config: TwinnyConfig): boolean {
     config.greeting.group.mode !== "none";
 }
 
-function adaptLarkSender(
+export function adaptLarkSender(
   sender: LarkMessageSender,
   workingReaction: string,
   completedReaction: string,
@@ -1277,8 +1277,8 @@ function adaptLarkSender(
     ): Promise<{ messageId?: string; raw?: unknown }> => {
       return sender.replyPost(messageId, content, options);
     },
-    replyFile: async (messageId: string, fileKey: string): Promise<{ messageId?: string }> => {
-      return sender.replyFile(messageId, fileKey);
+    replyFile: async (messageId: string, fileKey: string, options?: Parameters<LarkMessageSender["replyFile"]>[2]): Promise<{ messageId?: string }> => {
+      return sender.replyFile(messageId, fileKey, options);
     },
     replyImage: async (messageId: string, imageKey: string): Promise<{ messageId?: string }> => {
       return sender.replyImage(messageId, imageKey);
