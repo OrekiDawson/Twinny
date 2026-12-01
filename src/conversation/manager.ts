@@ -13201,8 +13201,7 @@ export class ConversationManager {
           if (!json) return;
           const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
           const card = snapshot.card;
-          if (snapshot.version === 1 && (card?.fallbackFinalOutcome === "unknown" || card?.fallbackFinalOutcome === "failed") && !card.messageId) {
-            if (card.fallbackFinalPermanentFailure) return;
+          if (snapshot.version === 1 && (card?.fallbackFinalOutcome === "unknown" || card?.fallbackFinalOutcome === "failed") && !card.messageId && !card.fallbackFinalPermanentFailure) {
             if (this.fallbackDeliveriesInFlight.has(wakeupKey)) return;
             const delivery = card.fallbackFinalDelivery;
             const text = card.terminalResult?.text;
