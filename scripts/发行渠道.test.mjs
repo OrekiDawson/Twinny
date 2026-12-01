@@ -57,6 +57,12 @@ test("older recovery does not move next or latest backwards", async () => {
   await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
 });
 
+test("RC keeps next ahead of later Alpha builds of the same version", async () => {
+  const tags = async () => new Response(JSON.stringify({ next: "1.0.0-rc.1" }));
+  assert.equal(await publishTag("1.0.0-alpha.999", "next", "https://registry.example", tags), "recovery-1-0-0-alpha-999");
+  assert.equal(await publishTag("1.0.0-rc.2", "next", "https://registry.example", tags), "next");
+});
+
 test("first publication requires both tag and package metadata to be absent", async () => {
   const missing = async () => new Response(null, { status: 404 });
   assert.equal(await checkNpm(version, bytes, "https://registry.example", missing), false);
