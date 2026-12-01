@@ -1,3 +1,5 @@
+import { redactCredentialText } from "./observability/credentials.js";
+
 export class TwinnyError extends Error {
   constructor(
     message: string,
@@ -11,7 +13,7 @@ export class TwinnyError extends Error {
 
 export function toErrorMessage(error: unknown): string {
   if (error instanceof Error) {
-    return error.message;
+    return redactCredentialText(error.message);
   }
-  return String(error);
+  return redactCredentialText(String(error));
 }

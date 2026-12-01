@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import { redactCredentials, redactCredentialText } from "./credentials.js";
+
+describe("credential redaction", () => {
+  it("masks structured credentials recursively without hiding ordinary fields", () => {
+    expect(redactCredentials({ model: "example", nested: { api_key: "key-value", appSecret: "bot-value", Authorization: "Bearer bearer-value", token: "token-value" } })).toEqual({
+      model: "example", nested: { api_key: "[REDACTED]", appSecret: "[REDACTED]", Authorization: "[REDACTED]", token: "[REDACTED]" }
+    });
+  });
+
+  it("masks credentials embedded in configuration and error text", () => {
+    const text = 'api_key = "key-value"\napp_secret = "bot-value"\nAuthorization: Bearer bearer-value\naccess_token=token-value';
+    const redacted = redactCredentialText(text);
+    for (const secret of ["key-value", "bot-value", "bearer-value", "token-value"]) expect(redacted).not.toContain(secret);
+    expect(redacted).toContain("[REDACTED]");
+  });
+
+  it("masks basic authorization and credentials inside serialized JSON", () => {
+    const text = 'Authorization: Basic fake-basic\n' + JSON.stringify({ payload: JSON.stringify({ api_key: "fake-nested-key" }) });
+    const redacted = redactCredentialText(text);
+    expect(redacted).not.toContain("fake-basic");
+    expect(redacted).not.toContain("fake-nested-key");
+  });
+
+  it("masks errors and handles cyclic values", () => {
+    const cyclic: Record<string, unknown> = { error: new Error("api_key=key-value") };
+    cyclic.self = cyclic;
+    const result = JSON.stringify(redactCredentials(cyclic));
+    expect(result).not.toContain("key-value");
+    expect(result).toContain("[Circular]");
+  });
+});
