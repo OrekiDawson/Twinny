@@ -497,6 +497,28 @@ describe("CodexAppServer", () => {
     }
   });
 
+  it("does not change the existing goal if writing the new attachment fails", async () => {
+    const tempDir = makeTempDir();
+    const captureFile = path.join(tempDir, "requests.ndjson");
+    const codexHome = path.join(tempDir, "codex-home");
+    writeCodexModelConfig(codexHome);
+    const server = new CodexAppServer({
+      profile: "guest", binary: createFakeCodexBinary(tempDir, captureFile), codexHome,
+      requestTimeoutMs: 2_000
+    });
+    try {
+      await server.start();
+      await server.setThreadGoal("thread-write-failure", "existing goal");
+      fs.writeFileSync(path.join(codexHome, "attachments"), "not a directory");
+      await expect(server.setThreadGoal("thread-write-failure", "x".repeat(4_001))).rejects.toThrow();
+      const updates = readCapturedMessages(captureFile).filter((request) => request.method === "thread/goal/set");
+      expect(updates).toHaveLength(1);
+      await expect(server.getThreadGoal("thread-write-failure")).resolves.toMatchObject({ objective: "existing goal" });
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("handshakes with a fake stdio app-server and emits Twinny's constrained requests", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");
