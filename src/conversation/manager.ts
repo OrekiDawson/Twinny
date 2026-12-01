@@ -13122,10 +13122,18 @@ export class ConversationManager {
     const rows = (await repository.listTerminalAgentCardCheckpoints(target?.[2])).filter((row) =>
       !target || (row.stateKey === target[0] && row.threadId === target[1] && row.messageId === target[2]));
     const keys = new Set(rows.map((row) => JSON.stringify([row.stateKey, row.threadId, row.messageId])));
-    for (const [key, wakeup] of this.terminalCardDeadlineWakeups) {
-      if ((!targetKey || key === targetKey) && !keys.has(key)) {
+    if (targetKey) {
+      const wakeup = this.terminalCardDeadlineWakeups.get(targetKey);
+      if (wakeup && !keys.has(targetKey)) {
         if (wakeup.timer) clearTimeout(wakeup.timer);
-        this.terminalCardDeadlineWakeups.delete(key);
+        this.terminalCardDeadlineWakeups.delete(targetKey);
+      }
+    } else {
+      for (const [key, wakeup] of this.terminalCardDeadlineWakeups) {
+        if (!keys.has(key)) {
+          if (wakeup.timer) clearTimeout(wakeup.timer);
+          this.terminalCardDeadlineWakeups.delete(key);
+        }
       }
     }
     for (const row of rows) {
@@ -13376,7 +13384,11 @@ export class ConversationManager {
         if (wakeupKey) this.scheduleTerminalCardDeadlineWakeup(wakeupKey, archive.retryAfterAt);
       }
     }
-    await save();
+    try {
+      await save();
+    } catch (error) {
+      this.log.warn({ error, messageId: archive.messageId }, "failed to save archived agent card state");
+    }
   }
 
   private recordNonTerminalAgentCardRateLimit(

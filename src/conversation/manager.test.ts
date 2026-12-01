@@ -11671,6 +11671,28 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("keeps a failed archive pending when saving its backoff also fails", async () => {
+    vi.useFakeTimers();
+    const lark = createLarkResponder();
+    const manager = createManager({ lark });
+    const archive = { messageId: "old", rendered: { elements: [] }, retryAfterAt: 0 };
+    const card = { messages: [], pendingArchives: [archive] };
+    const save = vi.fn().mockRejectedValueOnce(new Error("database unavailable")).mockResolvedValue(undefined);
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    try {
+      await (manager as any).archiveAgentCardPage(card, archive, save);
+      expect(card.pendingArchives).toEqual([archive]);
+      expect(archive.retryAfterAt).toBe(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await (manager as any).archiveAgentCardPage(card, archive, save);
+      expect(card.pendingArchives).toEqual([]);
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("splits a long progress item and keeps the waiting and final cards bounded", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
