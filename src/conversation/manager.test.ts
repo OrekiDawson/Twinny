@@ -13552,7 +13552,7 @@ describe("ConversationManager", () => {
     manager.submitIncoming(message("m1", "draft a plan"));
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
-    vi.useFakeTimers();
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
     try {
       await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready", plan: [{ step: "Unique plan step", status: "pending" }] });
       expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
