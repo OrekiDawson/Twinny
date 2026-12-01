@@ -487,7 +487,9 @@ describe("CodexAppServer", () => {
       expect(readCapturedMessages(captureFile).filter((request) => request.method === "thread/goal/set")).toHaveLength(1);
       fs.writeFileSync(file, "truncated");
       await expect(server.resumeGoal({ threadId: "thread-long", cwd: tempDir })).rejects.toThrow("integrity check");
+      await expect(server.runGoal({ threadId: "thread-long", cwd: tempDir })).rejects.toThrow("integrity check");
       expect(readCapturedMessages(captureFile).some((request) => request.method === "thread/resume")).toBe(false);
+      expect(readCapturedMessages(captureFile).filter((request) => request.method === "thread/goal/set")).toHaveLength(1);
       fs.unlinkSync(file);
       await expect(server.getThreadGoal("thread-long")).rejects.toThrow();
       await expect(server.resumeGoal({ threadId: "thread-long", cwd: tempDir })).rejects.toThrow();

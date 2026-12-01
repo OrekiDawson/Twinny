@@ -530,6 +530,7 @@ export class CodexAppServer extends EventEmitter {
   async runGoal(options: GoalRunOptions): Promise<import("../types.js").CodexTurnResult> {
     const objective = options.objective === undefined ? undefined :
       await encodeGoalObjective(options.objective, this.options.codexHome, this.options.goalMaxCharacters);
+    if (objective === undefined) await this.getThreadGoal(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
