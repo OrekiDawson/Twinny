@@ -541,7 +541,8 @@ export class ConversationRepository {
           OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
           OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
-          OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
+          OR (json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
+            AND COALESCE(json_extract(c.checkpoint_json, '$.card.fallbackFinalPermanentFailure'), 0) != 1)
         ELSE 1 END`;
     type Row = { messageId: string; stateKey: string; threadId: string; json: string };
     return messageId === undefined ? this.db.prepare<[], Row>(sql).all() : this.db.prepare<[string], Row>(sql).all(messageId);

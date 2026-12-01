@@ -361,7 +361,7 @@ describe("ConversationManager", () => {
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
-  it.each(["rollback", "committed"] as const)("handles moved card checkpoint failure after %s", async (mode) => {
+  it.each(["rollback", "rollback-recall-fails", "committed"] as const)("handles moved card checkpoint failure after %s", async (mode) => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);
     db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
@@ -378,15 +378,22 @@ describe("ConversationManager", () => {
     });
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
+    if (mode === "rollback-recall-fails") vi.mocked(lark.recallMessage).mockRejectedValue(new Error("recall failed"));
     const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
     try {
       manager.submitIncoming(message("m1", "first"));
       await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
       manager.submitIncoming(message("m2", "second"));
-      await waitForExpect(() => expect(lark.recallMessage).toHaveBeenCalledWith(mode === "rollback" ? "card_m2_2" : "card_m1_1"));
-      expect(lark.recallMessage).not.toHaveBeenCalledWith(mode === "rollback" ? "card_m1_1" : "card_m2_2");
+      await waitForExpect(() => expect(lark.recallMessage).toHaveBeenCalledWith(mode === "committed" ? "card_m1_1" : "card_m2_2"));
+      expect(lark.recallMessage).not.toHaveBeenCalledWith(mode === "committed" ? "card_m2_2" : "card_m1_1");
       const saved = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
-      expect(saved.card.messageId).toBe(mode === "rollback" ? "card_m1_1" : "card_m2_2");
+      expect(saved.card.messageId).toBe(mode === "committed" ? "card_m2_2" : "card_m1_1");
+      if (mode === "rollback-recall-fails") {
+        vi.mocked(lark.patchCard).mockClear();
+        turns[0]!.resolve(completed("thread_1", "turn_1"));
+        await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m1_1", expect.anything()));
+        expect(lark.patchCard).not.toHaveBeenCalledWith("card_m2_2", expect.anything());
+      }
     } finally { turns[0]?.resolve(completed("thread_1", "turn_1")); await manager.shutdown(); db.close(); }
   });
 

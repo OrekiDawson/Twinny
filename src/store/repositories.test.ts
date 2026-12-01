@@ -79,6 +79,22 @@ describe("ConversationRepository", () => {
     expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
   });
 
+  it("excludes permanent fallback failures unless other recovery work remains", () => {
+    const repo = createConversationRepository(db);
+    const cards = {
+      permanent: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true },
+      retryable: { fallbackFinalOutcome: "failed" },
+      unknown: { fallbackFinalOutcome: "unknown" },
+      archive: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingArchives: [{}] },
+      file: { fallbackFinalOutcome: "failed", fallbackFinalPermanentFailure: true, pendingFiles: [{}] }
+    };
+    for (const [id, card] of Object.entries(cards)) {
+      repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: "completed", text: id, rawEventJson: "{}" });
+      repo.saveAgentCardCheckpoint(id, "state", "thread", JSON.stringify({ version: 1, card }));
+    }
+    expect(repo.listTerminalAgentCardCheckpointCandidates().map((row) => row.messageId).sort()).toEqual(["archive", "file", "retryable", "unknown"]);
+  });
+
   it("loads incremental history only for an individually requested candidate", () => {
     const repo = createConversationRepository(db);
     for (const id of ["one", "two"]) {

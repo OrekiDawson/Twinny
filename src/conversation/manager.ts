@@ -14782,11 +14782,14 @@ export class ConversationManager {
             return;
           }
         }
+        card.messageId = previousMessageId;
+        card.anchorMessageId = previousAnchorMessageId;
+        card.lastRenderedJson = previousRenderedJson;
+        active.lastAgentReplyMessageId = previousLastAgentReplyMessageId;
         try {
           await this.options.lark.recallMessage(newMessageId);
         } catch (recallError) {
           this.log.warn({ error: recallError, messageId: newMessageId }, "failed to recall uncommitted moved agent card");
-          return;
         }
       }
       card.messageId = previousMessageId;

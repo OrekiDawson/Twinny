@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   markdownElement,
   fittingAgentCardMessageCount,
@@ -143,6 +143,50 @@ describe("fittingAgentCardMessageCount", () => {
 });
 
 describe("splitAgentCardMessageToFit", () => {
+  it("does not add invisible characters to ordinary long code continuations", () => {
+    const message = { id: "code", text: `\`\`\`js\n${"const_value_".repeat(200)}\n\`\`\`\n` };
+    const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+    const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 130, taggedObjects: 80 });
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(parts.every((part) => !(part.displayText ?? part.text).includes("\u200b"))).toBe(true);
+  });
+
+  it.each(["~~~", "``x", "```x"])("does not escape a non-closing continuation %s", (line) => {
+    const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+    let found = false;
+    for (let size = 1; size <= 500 && !found; size++) {
+      const message = { id: "code", text: `\`\`\`js\n${"x".repeat(size)}${line}\nfollowing\n\`\`\`\n` };
+      const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 130, taggedObjects: 80 });
+      const continuation = parts.find((part) => part.text.startsWith(`${line}\nfollowing`));
+      if (continuation) {
+        expect(continuation.displayText).toContain(`\n${line}\nfollowing`);
+        expect(continuation.displayText).not.toContain("\u200b");
+        found = true;
+      }
+    }
+    expect(found).toBe(true);
+  });
+
+  it("constructs the closing marker once for a long multiline fence", () => {
+    const marker = "`".repeat(512);
+    const message = { id: "code", text: `${marker}\n${"x\n".repeat(2000)}${marker}\n` };
+    const repeat = String.prototype.repeat;
+    let markerRepeats = 0;
+    const spy = vi.spyOn(String.prototype, "repeat").mockImplementation(function (this: string, count: number) {
+      if (this.valueOf() === "`" && count === 512) markerRepeats++;
+      return repeat.call(this, count);
+    });
+    try {
+      const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+      const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 3500, taggedObjects: 80 });
+      expect(parts.map((part) => part.text).join("")).toBe(message.text);
+      expect(markerRepeats).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("bounds trial rendering for a very long single line", () => {
     const message = { id: "long", text: "x".repeat(120_000) };
     let total = 0;
