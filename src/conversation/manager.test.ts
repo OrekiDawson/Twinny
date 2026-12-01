@@ -11788,14 +11788,57 @@ describe("ConversationManager", () => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);
     const storage = new SqliteConversationRepository(db);
-    for (const id of ["finished", "pending", "broken"]) {
+    for (const id of ["finished", "pending", "replacement", "broken"]) {
       db.exec(`INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('${id}', '${id}', 'user', 'message', 'completed', 'history', 1, 1)`);
     }
     storage.saveAgentCardCheckpoint("finished", "state", "thread", JSON.stringify({ card: { messages: [], pendingArchives: [] } }));
     storage.saveAgentCardCheckpoint("pending", "state", "thread", JSON.stringify({ card: { pendingTerminal: { messageId: "card" } } }));
+    storage.saveAgentCardCheckpoint("replacement", "state", "thread", JSON.stringify({ card: { pendingTerminalReplacement: { uuid: "stable" } } }));
     storage.saveAgentCardCheckpoint("broken", "state", "thread", "{");
-    expect(storage.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["broken", "pending"]);
+    expect(storage.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["broken", "pending", "replacement"]);
     expect(storage.getAgentCardCheckpoint("finished", "state", "thread")).toBeDefined();
+    db.close();
+  });
+
+  it.each(["success", "undispatched", "unknown", "checkpoint"])("recovers an unavailable terminal card: %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'history', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "old-card", startedAt: 1, messages: [], fallbackPlain: false,
+      pendingTerminal: { messageId: "old-card", rendered: terminal }
+    } }));
+    const { repository } = createRepository();
+    const save = vi.fn(storage.saveAgentCardCheckpoint.bind(storage));
+    if (mode === "checkpoint") save.mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+    repository.saveAgentCardCheckpoint = save;
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockRejectedValue({ detail: { status: 404 } });
+    if (mode === "undispatched") vi.mocked(lark.replyCard).mockRejectedValueOnce({ detail: { dispatched: false } });
+    if (mode === "unknown") vi.mocked(lark.replyCard).mockRejectedValueOnce(new Error("response lost"));
+    const manager = createManager({ repository, lark });
+    await manager.recoverUnfinishedMessages();
+    const before = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    if (mode === "success") {
+      expect(lark.replyCard).toHaveBeenCalledTimes(1);
+      expect(before.card.messageId).toBe("card_m1_1");
+      expect(before.card.pendingTerminal).toBeUndefined();
+    } else if (mode === "unknown") {
+      expect(before.card.pendingTerminalReplacement.outcomeUnknown).toBe(true);
+      await createManager({ repository, lark }).recoverUnfinishedMessages();
+      expect(lark.replyCard).toHaveBeenCalledTimes(1);
+    } else {
+      expect(lark.replyCard).toHaveBeenCalledTimes(mode === "checkpoint" ? 0 : 1);
+      await createManager({ repository, lark }).recoverUnfinishedMessages();
+      expect(lark.replyCard).toHaveBeenCalledTimes(mode === "checkpoint" ? 1 : 2);
+      const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      expect(after.card.pendingTerminal).toBeUndefined();
+    }
+    await manager.shutdown();
     db.close();
   });
 

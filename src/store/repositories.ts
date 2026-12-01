@@ -350,6 +350,7 @@ export class ConversationRepository {
         AND CASE WHEN json_valid(c.checkpoint_json) THEN
           json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
           OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+          OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
         ELSE 1 END
     `).all();

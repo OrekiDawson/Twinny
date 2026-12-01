@@ -1198,6 +1198,7 @@ interface ActiveTurnCardState {
   paginatedPlanId?: string;
   paginatedPlanNotice?: string;
   pendingTerminal?: { messageId: string; rendered: LarkCardJson };
+  pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   terminalResult?: { text: string; status: "finished" };
   terminalPlan?: {
     pages: Array<{ start: number; end: number; rendered: LarkCardJson; archived: LarkCardJson }>;
@@ -12953,6 +12954,10 @@ export class ConversationManager {
         const card = snapshot.card;
         if (snapshot.version !== 1 || !card || !Array.isArray(card.messages)) throw new Error("invalid card checkpoint");
         const save = () => repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
+        if (card.pendingTerminalReplacement) {
+          await this.replaceUnavailableTerminalCard(card, card.pendingTerminalReplacement.rendered, row.threadId, save);
+          return;
+        }
         let archiveFailed = false;
         for (const archive of [...(card.pendingArchives ?? [])]) {
           try {
@@ -13007,7 +13012,13 @@ export class ConversationManager {
         }
         if (card.pendingTerminal && !card.pendingPage && !card.pendingInitial?.outcomeUnknown) {
           const terminal = card.pendingTerminal;
-          await this.options.lark.patchCard(terminal.messageId, terminal.rendered);
+          try {
+            await this.options.lark.patchCard(terminal.messageId, terminal.rendered);
+          } catch (error) {
+            if (!isUnavailableAgentCard(error)) throw error;
+            await this.replaceUnavailableTerminalCard(card, terminal.rendered, row.threadId, save);
+            return;
+          }
           card.lastRenderedJson = JSON.stringify(terminal.rendered);
           card.pendingTerminal = undefined;
           card.terminalPlan = undefined;
@@ -13484,6 +13495,11 @@ export class ConversationManager {
       card.terminalPlan = undefined;
       await this.saveAgentCardCheckpoint(active, card);
     } catch (error) {
+      if (isUnavailableAgentCard(error)) {
+        await this.replaceUnavailableTerminalCard(card, rendered, active.threadId, () => this.saveAgentCardCheckpoint(active, card));
+        active.lastAgentReplyMessageId = card.messageId;
+        return;
+      }
       if (!isRetryableAgentCardPatch(error)) {
         if (isUnknownLarkSendOutcome(error)) {
           this.log.warn({ error, messageId }, "completed agent card update outcome unknown; avoiding duplicate reply");
@@ -13494,6 +13510,44 @@ export class ConversationManager {
       this.log.warn({ error, messageId }, "transient completed agent card update failure; retrying");
       await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, 0, error, isUnknownLarkSendOutcome(error));
     }
+  }
+
+  private async replaceUnavailableTerminalCard(
+    card: ActiveTurnCardState,
+    rendered: LarkCardJson,
+    threadId: string,
+    save: () => Promise<void> | void
+  ): Promise<void> {
+    const pending = card.pendingTerminalReplacement ??= {
+      uuid: createLarkUuid("twinny-terminal-replacement", threadId, card.messageId ?? "", card.anchorMessageId),
+      rendered,
+      outcomeUnknown: false
+    };
+    if (pending.outcomeUnknown) return;
+    pending.outcomeUnknown = true;
+    try {
+      await save();
+    } catch (error) {
+      pending.outcomeUnknown = false;
+      throw error;
+    }
+    let result: LarkReplyResult | LarkSendMessageResult | void;
+    try {
+      result = await this.sendNewAgentCardMessage(card, pending.rendered, pending.uuid);
+    } catch (error) {
+      if (!isUnknownLarkSendOutcome(error)) {
+        pending.outcomeUnknown = false;
+        await save();
+      }
+      throw error;
+    }
+    if (!result?.messageId) return;
+    card.messageId = result.messageId;
+    card.lastRenderedJson = JSON.stringify(pending.rendered);
+    card.pendingTerminalReplacement = undefined;
+    card.pendingTerminal = undefined;
+    card.terminalPlan = undefined;
+    await save();
   }
 
   private async scheduleCompletedAgentCardPatchRetry(
@@ -13560,6 +13614,11 @@ export class ConversationManager {
       card.terminalPlan = undefined;
       await this.saveAgentCardCheckpoint(active, card);
     } catch (error) {
+      if (isUnavailableAgentCard(error)) {
+        await this.replaceUnavailableTerminalCard(card, rendered, active.threadId, () => this.saveAgentCardCheckpoint(active, card));
+        active.lastAgentReplyMessageId = card.messageId;
+        return;
+      }
       outcomeUnknown ||= isUnknownLarkSendOutcome(error);
       if (isRetryableAgentCardPatch(error)) {
         this.log.warn({ error, messageId, attempt: attempt + 1 }, "completed agent card update retry failed transiently");
@@ -15579,6 +15638,11 @@ function isRetryableAgentCardPatch(error: unknown): boolean {
   if (error instanceof TypeError && error.message === "fetch failed") return true;
   return !!error && typeof error === "object" &&
     (error as { detail?: { retryable?: unknown } }).detail?.retryable === true;
+}
+
+function isUnavailableAgentCard(error: unknown): boolean {
+  const status = error && typeof error === "object" ? (error as { detail?: { status?: unknown } }).detail?.status : undefined;
+  return status === 403 || status === 404 || status === 410;
 }
 
 function isUnknownLarkSendOutcome(error: unknown): boolean {
