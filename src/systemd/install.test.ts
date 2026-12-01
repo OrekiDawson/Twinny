@@ -1,8 +1,17 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSystemdUserServiceUnit, systemdUnitNameForHomeRandom } from "./unit.js";
+import { systemdServiceEnvironment } from "./install.js";
 
 describe("systemd user service helpers", () => {
+  it("preserves the caller's Codex home when systemd changes the working directory", () => {
+    const env = systemdServiceEnvironment({}, { CODEX_HOME: "./codex-data" });
+    const unit = createSystemdUserServiceUnit({ twinnyHome: "/tmp/twinny-home", environment: env });
+    expect(unit).toContain(`"CODEX_HOME=${path.resolve("./codex-data")}"`);
+    expect(systemdServiceEnvironment({ CODEX_HOME: "./explicit" }, { CODEX_HOME: "./other" }).CODEX_HOME)
+      .toBe(path.resolve("./explicit"));
+    expect(systemdServiceEnvironment({}, {}).CODEX_HOME).toBeUndefined();
+  });
   it("renders a user service that runs Twinny through the current Node executable", () => {
     const unitName = systemdUnitNameForHomeRandom("0123456789abcdef0123456789abcdef");
     const unit = createSystemdUserServiceUnit({

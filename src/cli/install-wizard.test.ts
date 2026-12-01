@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TelemetryClient } from "../telemetry/index.js";
+import { parseTwinnyConfig } from "../config/loader.js";
 import { LARK_DOC_COMMENT_ADD_EVENT, LARK_GROUP_ALL_MESSAGES_SCOPE, LARK_REQUIRED_SCOPES } from "../lark/index.js";
 import {
   buildInstallGuideHtml,
@@ -346,6 +347,20 @@ describe("install wizard helpers", () => {
     );
     expect(runCommand.mock.calls[1]![1]).not.toContain("--use");
     await expect(fs.readFile(path.join(home, "lark-cli-profile.json"), "utf8")).resolves.toContain("\"profileName\": \"cli_test\"");
+  });
+
+  it.each([undefined, "./custom-codex-home"])("uses the configured Codex home for non-interactive login: %s", async (configured) => {
+    const home = await tempHome();
+    const env = { TWINNY_HOME: home, ...(configured ? { CODEX_HOME: configured } : {}) };
+    const { runCommand } = await runAgentInstallForSecretStorage({ home, platform: "linux", env });
+    const expectedHome = configured ? path.resolve(configured) : path.join(os.homedir(), ".codex-3rdparty");
+    expect(runCommand).toHaveBeenCalledWith(
+      "/usr/local/bin/codex",
+      ["login", "status"],
+      expect.objectContaining({ env: expect.objectContaining({ CODEX_HOME: expectedHome }) })
+    );
+    const rawConfig = await fs.readFile(path.join(home, "config.toml"), "utf8");
+    expect(parseTwinnyConfig(rawConfig, { home }).profiles.host.codexHome).toBe(expectedHome);
   });
 
   it("runs the agent install flow with NDJSON auth events and no secret output", async () => {

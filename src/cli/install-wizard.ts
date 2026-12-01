@@ -1207,16 +1207,18 @@ async function ensureCodexLogin(
   telemetry: InstallTelemetryState,
   options: CodexCommandOptions & { interactive?: boolean; credentialMode?: CodexCredentialMode } = {}
 ): Promise<void> {
+  const codexHome = resolveCodexHome(options.env);
+  const env = { ...(options.env ?? process.env), CODEX_HOME: codexHome };
   try {
     if (options.credentialMode === "third_party_api") {
-      if (!(await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env)))) {
-        throw new InstallExitError("codex_login_required", `在 ${resolveCodexHome(options.env)}/config.toml 中未找到第三方 provider 配置（需设置 model_provider、base_url 和 requires_openai_auth = false）。`);
+      if (!(await hasUnauthenticatedCustomProviderConfig(codexHome))) {
+        throw new InstallExitError("codex_login_required", `在 ${codexHome}/config.toml 中未找到第三方 provider 配置（需设置 model_provider、base_url 和 requires_openai_auth = false）。`);
       }
       telemetry.codexLoginResult = "custom_provider";
       if (options.interactive !== false) p.log.success("将使用所选 Codex 目录中的第三方 API provider 配置");
       return;
     }
-    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform, env: options.env });
+    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform, env });
     if (status.loggedIn) {
       telemetry.codexLoginResult = "logged_in";
       if (options.interactive !== false) {
@@ -1224,7 +1226,7 @@ async function ensureCodexLogin(
       }
       return;
     }
-    if (!options.credentialMode && await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env))) {
+    if (!options.credentialMode && await hasUnauthenticatedCustomProviderConfig(codexHome)) {
       telemetry.codexLoginResult = "custom_provider";
       if (options.interactive !== false) p.log.success("检测到无需 OpenAI 登录的第三方 Codex provider 配置");
       return;
