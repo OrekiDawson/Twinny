@@ -186,7 +186,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
 async function main() {
   const [channel, version, directory] = process.argv.slice(2);
   if (!["npm", "github"].includes(channel) || !directory) {
-    throw new Error("Usage: release-channels.mjs <npm|github> <version> <artifact-directory>");
+    throw new Error("Usage: 发行渠道.mjs <npm|github> <version> <artifact-directory>");
   }
   const { npmTag } = releasePolicy(version);
   const { filename, archive, sums } = readArtifact(version, directory);

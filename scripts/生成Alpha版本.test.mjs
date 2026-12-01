@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alphaVersion } from "./alpha-version.mjs";
+import { alphaVersion } from "./生成Alpha版本.mjs";
 
 test("allocates a unique prerelease for each run and attempt", () => {
   assert.equal(alphaVersion("0.1.2", "123", "1"), "0.1.3-alpha.123.1");

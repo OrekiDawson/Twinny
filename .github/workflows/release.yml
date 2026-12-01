@@ -49,10 +49,10 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
             version="$(node -p "require('./package.json').version")"
-            VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/release-channels.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
+            VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/发行渠道.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
             echo "kind=stable" >> "$GITHUB_OUTPUT"
           else
-            version="$(node scripts/alpha-version.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
+            version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
             echo "kind=alpha" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -64,7 +64,7 @@ jobs:
         run: |
           pnpm typecheck
           pnpm test
-          node --test scripts/alpha-version.test.mjs scripts/release-channels.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs
 
       - name: 构建软件包
         run: pnpm build --version "${{ steps.version.outputs.version }}"
@@ -177,7 +177,7 @@ jobs:
           name: release-${{ needs.build.outputs.version }}
           path: artifacts
       - name: 校验并发布
-        run: node scripts/release-channels.mjs npm "${{ needs.build.outputs.version }}" artifacts
+        run: node scripts/发行渠道.mjs npm "${{ needs.build.outputs.version }}" artifacts
 
   github:
     name: 发布 GitHub Release
@@ -199,4 +199,4 @@ jobs:
       - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-channels.mjs github "${{ needs.build.outputs.version }}" artifacts
+        run: node scripts/发行渠道.mjs github "${{ needs.build.outputs.version }}" artifacts

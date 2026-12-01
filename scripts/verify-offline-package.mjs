@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertStableUpgrade } from "./release-channels.mjs";
+import { assertStableUpgrade } from "./发行渠道.mjs";
 
 const artifact = process.argv[2];
 const expectedVersion = process.env.RELEASE_VERSION;

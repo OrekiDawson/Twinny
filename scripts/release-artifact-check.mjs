@@ -1,4 +1,4 @@
-import { readArtifact } from "./release-channels.mjs";
+import { readArtifact } from "./发行渠道.mjs";
 
 const [directory, version] = process.argv.slice(2);
 if (!directory || !version) throw new Error("Usage: release-artifact-check.mjs <directory> <version>");

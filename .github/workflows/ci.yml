@@ -41,7 +41,7 @@ jobs:
       - name: 运行测试
         run: |
           pnpm test
-          node --test scripts/alpha-version.test.mjs scripts/release-channels.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs
 
       - name: 构建
         run: pnpm build
