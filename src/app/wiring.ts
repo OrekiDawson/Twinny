@@ -886,6 +886,8 @@ export function adaptConversationRepository(repository: ConversationRepository) 
     listContiguousSteeredLarkMessagesBefore: repository.listContiguousSteeredLarkMessagesBefore.bind(repository),
     listUnfinishedLarkMessages: repository.listUnfinishedLarkMessages.bind(repository),
     saveAgentCardCheckpoint: repository.saveAgentCardCheckpoint.bind(repository),
+    compareAndSaveAgentCardCheckpoint: repository.compareAndSaveAgentCardCheckpoint.bind(repository),
+    completeLarkMessagesWithCardCheckpoint: repository.completeLarkMessagesWithCardCheckpoint.bind(repository),
     getAgentCardCheckpoint: repository.getAgentCardCheckpoint.bind(repository),
     listTerminalAgentCardCheckpoints: repository.listTerminalAgentCardCheckpoints.bind(repository),
     upsertCodexThread: repository.upsertCodexThread.bind(repository),

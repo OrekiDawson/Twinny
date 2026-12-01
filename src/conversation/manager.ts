@@ -157,6 +157,7 @@ const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
 const ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS = 120_000;
 const COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
 const TERMINAL_CHECKPOINT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000, 60_000, 300_000, 1_800_000] as const;
+const FINAL_FALLBACK_TIMEOUT_MS = 10_000;
 const SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS = 1_000;
 const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
 const RESUME_HISTORY_COLLAPSED_MESSAGE_LIMIT = 20;
@@ -299,6 +300,7 @@ export interface ConversationRepository extends TriggerIdentityRepository {
   ): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   listUnfinishedLarkMessages(): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   saveAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
+  compareAndSaveAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string, expected: string, json: string): Promise<boolean> | boolean;
   completeLarkMessagesWithCardCheckpoint?(messageIds: string[], messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
   getAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string): Promise<string | undefined> | string | undefined;
   listTerminalAgentCardCheckpoints?(messageId?: string): Promise<Array<{ messageId: string; stateKey: string; threadId: string; json: string }>> | Array<{ messageId: string; stateKey: string; threadId: string; json: string }>;
@@ -1208,8 +1210,8 @@ interface ActiveTurnCardState {
   pendingTerminal?: { messageId: string; rendered: LarkCardJson; retryAfterAt?: number };
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean; firstAttemptAt?: number; recoveryAttempts?: number }>;
-  fallbackFinalOutcome?: "unknown" | "delivered";
-  fallbackFinalDelivery?: { uuid: string; outcomeUnknown?: boolean; firstAttemptAt?: number; recoveryAttempts?: number };
+  fallbackFinalOutcome?: "unknown" | "delivered" | "failed";
+  fallbackFinalDelivery?: { uuid: string; replyMessageId?: string; outcomeUnknown?: boolean; firstAttemptAt?: number; recoveryAttempts?: number };
   fallbackFinalRetryAfterAt?: number;
   terminalResult?: {
     text: string;
@@ -1478,6 +1480,7 @@ export class ConversationManager {
   private cronTimer?: NodeJS.Timeout;
   private terminalCardRecoveryTimer?: NodeJS.Timeout;
   private terminalCardRecovery?: Promise<void>;
+  private readonly fallbackDeliveriesInFlight = new Map<string, Promise<unknown>>();
   private cronSchedulerStarted = false;
 
   constructor(private readonly options: ConversationManagerOptions) {
@@ -13141,8 +13144,76 @@ export class ConversationManager {
         }
       }
     }
-    for (const row of rows) {
+    await Promise.all(rows.map(async (row) => {
       const wakeupKey = JSON.stringify([row.stateKey, row.threadId, row.messageId]);
+      // Completed fallback replies have their own checkpoint and must not occupy a conversation queue.
+      try {
+        const listed = JSON.parse(row.json) as { version?: number; card?: ActiveTurnCardState };
+        if (listed.card?.fallbackFinalOutcome === "unknown" || listed.card?.fallbackFinalOutcome === "failed") {
+          const json = repository.getAgentCardCheckpoint
+            ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId) : row.json;
+          if (!json) return;
+          const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
+          const card = snapshot.card;
+          if (snapshot.version === 1 && (card?.fallbackFinalOutcome === "unknown" || card?.fallbackFinalOutcome === "failed") && !card.messageId) {
+            if (this.fallbackDeliveriesInFlight.has(wakeupKey)) return;
+            const delivery = card.fallbackFinalDelivery;
+            const text = card.terminalResult?.text;
+            const wasUnknown = card.fallbackFinalOutcome === "unknown";
+            if ((card.fallbackFinalRetryAfterAt ?? 0) > Date.now()) {
+              this.scheduleTerminalCardDeadlineWakeup(wakeupKey, card.fallbackFinalRetryAfterAt!);
+              return;
+            }
+            if (delivery && (wasUnknown ? delivery.outcomeUnknown === true : delivery.outcomeUnknown === false) && text?.trim() && card.delivery?.kind !== "direct" &&
+              !containsSendToLarkDirective(text) && markdownImageReferences(text).length === 0) {
+              let expected = json;
+              const save = async () => {
+                const next = JSON.stringify(snapshot);
+                if (repository.compareAndSaveAgentCardCheckpoint) {
+                  if (!await repository.compareAndSaveAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId, expected, next)) {
+                    throw new Error("fallback final checkpoint changed during recovery");
+                  }
+                } else {
+                  await repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, next);
+                }
+                expected = next;
+              };
+              card.fallbackFinalOutcome = "unknown";
+              if (await prepareIdempotentLarkDelivery(delivery, save)) {
+                const markdown = renderLocalPathMarkdownLinksAsCode(text.trim());
+                try {
+                  if (hasCodexAtSyntax(markdown)) {
+                    await withFinalFallbackTimeout(this.trackFallbackDelivery(wakeupKey, this.options.lark.replyPost(delivery.replyMessageId ?? card.anchorMessageId, postContentForCodexAtText(markdown), { uuid: delivery.uuid })));
+                  } else {
+                    await withFinalFallbackTimeout(this.trackFallbackDelivery(wakeupKey, this.options.lark.replyMarkdown(delivery.replyMessageId ?? card.anchorMessageId, markdown, { uuid: delivery.uuid })));
+                  }
+                  card.fallbackFinalOutcome = "delivered";
+                  card.fallbackFinalRetryAfterAt = undefined;
+                  await save();
+                } catch (error) {
+                  if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
+                    card.fallbackFinalOutcome = "failed";
+                    delivery.outcomeUnknown = false;
+                    const retryAfter = (error as { detail?: { retryAfterMs?: unknown } })?.detail?.retryAfterMs;
+                    if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+                      card.fallbackFinalRetryAfterAt = Date.now() + retryAfter;
+                      this.scheduleTerminalCardDeadlineWakeup(wakeupKey, card.fallbackFinalRetryAfterAt);
+                    }
+                    await save();
+                  }
+                  this.log.warn({ error, messageId: row.messageId, outcome: card.fallbackFinalOutcome }, "fallback final delivery recovery failed");
+                }
+              } else this.log.warn({ messageId: row.messageId }, "fallback final delivery cannot be safely retried");
+            } else {
+              this.log.warn({ messageId: row.messageId, outcome: card.fallbackFinalOutcome }, "fallback final delivery cannot be safely replayed");
+            }
+            return;
+          }
+        }
+      } catch (error) {
+        this.log.warn({ error, messageId: row.messageId }, "failed to recover fallback final delivery");
+        return;
+      }
       await this.getState(row.stateKey).controlQueue.enqueue(async () => {
       try {
         const json = repository.getAgentCardCheckpoint
@@ -13247,7 +13318,35 @@ export class ConversationManager {
         this.log.warn({ error, messageId: row.messageId }, "failed to recover terminal agent card checkpoint");
       }
       });
+    }));
+  }
+
+  private async completeFallbackResult(active: ActiveTurn, card: ActiveTurnCardState): Promise<boolean> {
+    if (active.completedStatus !== "completed" || active.cancelRequested) return false;
+    const ids = [...active.processingMessageIds];
+    const checkpointId = card.checkpointMessageId ?? ids[0];
+    const complete = this.options.repository.completeLarkMessagesWithCardCheckpoint;
+    if (!checkpointId || !ids.length || !complete) {
+      this.log.warn({ messageId: active.replyMessageId }, "cannot persist final delivery state atomically");
+      return false;
     }
+    card.checkpointMessageId = checkpointId;
+    try {
+      await complete.call(this.options.repository, ids, checkpointId, active.context.stateKey, active.threadId, this.serializeAgentCardCheckpoint(card));
+      return true;
+    } catch (error) {
+      this.log.warn({ error, messageId: checkpointId }, "failed to persist completed turn and final delivery state");
+      return false;
+    }
+  }
+
+  private trackFallbackDelivery<T>(key: string, request: Promise<T>): Promise<T> {
+    this.fallbackDeliveriesInFlight.set(key, request);
+    const release = () => {
+      if (this.fallbackDeliveriesInFlight.get(key) === request) this.fallbackDeliveriesInFlight.delete(key);
+    };
+    void request.then(release, release);
+    return request;
   }
 
   private async readAgentCardCheckpoint(stateKey: string, threadId: string, records: LarkMessageRecord[]): Promise<ActiveTurnCardState | undefined> {
@@ -13675,13 +13774,13 @@ export class ConversationManager {
       if (card && !card.messageId && !card.fallbackPlain && isAgentCardOwnedByActive(active, card)) {
         const text = active.resultText ?? active.finalAgentMessageText ?? "";
         if (text.trim() && card.fallbackFinalOutcome !== "delivered") {
-          if ((card.fallbackFinalRetryAfterAt ?? 0) > Date.now()) return false;
-          const wasUnknown = card.fallbackFinalOutcome === "unknown";
+          const wasUnknown = card.fallbackFinalOutcome === "unknown" || card.fallbackFinalOutcome === "failed";
           const safeReplay = active.card?.delivery?.kind !== "direct" &&
             !containsSendToLarkDirective(text) && markdownImageReferences(text).length === 0;
-          if (wasUnknown && (!safeReplay || !card.fallbackFinalDelivery)) return false;
+          if (wasUnknown) return this.completeFallbackResult(active, card);
+          if ((card.fallbackFinalRetryAfterAt ?? 0) > Date.now()) return false;
           if (safeReplay && !card.fallbackFinalDelivery && this.options.repository.saveAgentCardCheckpoint) {
-            card.fallbackFinalDelivery = { uuid: createLarkUuid("twinny-final-fallback", active.threadId, active.replyMessageId) };
+            card.fallbackFinalDelivery = { uuid: createLarkUuid("twinny-final-fallback", active.threadId, active.replyMessageId), replyMessageId: active.replyMessageId };
           }
           card.fallbackFinalOutcome = "unknown";
           if (card.fallbackFinalDelivery) {
@@ -13702,14 +13801,24 @@ export class ConversationManager {
             }
           }
           let deliveryError: unknown;
-          const delivered = await this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; }, card.fallbackFinalDelivery?.uuid);
+          let delivered = false;
+          try {
+            const checkpointId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
+            const request = this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; }, card.fallbackFinalDelivery?.uuid);
+            const tracked = checkpointId ? this.trackFallbackDelivery(JSON.stringify([active.context.stateKey, active.threadId, checkpointId]), request) : request;
+            delivered = await withFinalFallbackTimeout(tracked);
+          } catch (error) {
+            deliveryError = error;
+          }
           if (!delivered && deliveryError && !wasUnknown && !isUnknownLarkSendOutcome(deliveryError)) {
-            card.fallbackFinalOutcome = undefined;
+            card.fallbackFinalOutcome = "failed";
             if (card.fallbackFinalDelivery) card.fallbackFinalDelivery.outcomeUnknown = false;
             const retryAfter = (deliveryError as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
             if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
               card.fallbackFinalRetryAfterAt = Date.now() + retryAfter;
             }
+            if (this.options.repository.completeLarkMessagesWithCardCheckpoint) return this.completeFallbackResult(active, card);
+            card.fallbackFinalOutcome = undefined;
             try {
               await this.saveAgentCardCheckpoint(active, card);
             } catch (error) {
@@ -13717,7 +13826,7 @@ export class ConversationManager {
             }
             return false;
           }
-          if (!delivered) return false;
+          if (!delivered) return this.completeFallbackResult(active, card);
           if (delivered && card.fallbackFinalOutcome) {
             card.fallbackFinalOutcome = "delivered";
             card.fallbackFinalRetryAfterAt = undefined;
@@ -16152,6 +16261,20 @@ async function prepareIdempotentLarkDelivery(
     throw error;
   }
   return !previous.outcomeUnknown || withinWindow(delivery.firstAttemptAt, Date.now());
+}
+
+async function withFinalFallbackTimeout<T>(request: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("final fallback delivery timed out")), FINAL_FALLBACK_TIMEOUT_MS);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function isUnknownLarkSendOutcome(error: unknown): boolean {

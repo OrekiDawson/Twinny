@@ -342,6 +342,13 @@ export class ConversationRepository {
     `).get(messageId, stateKey, threadId)?.checkpoint_json;
   }
 
+  compareAndSaveAgentCardCheckpoint(messageId: string, stateKey: string, threadId: string, expected: string, json: string): boolean {
+    return Number(this.db.prepare<[string, number, string, string, string, string]>(`
+      UPDATE agent_card_checkpoints SET checkpoint_json = ?, updated_at = ?
+      WHERE message_id = ? AND state_key = ? AND thread_id = ? AND checkpoint_json = ?
+    `).run(json, this.now(), messageId, stateKey, threadId, expected).changes) === 1;
+  }
+
   listTerminalAgentCardCheckpoints(messageId?: string): Array<{ messageId: string; stateKey: string; threadId: string; json: string }> {
     const sql = `
       SELECT c.message_id AS messageId, c.state_key AS stateKey, c.thread_id AS threadId, c.checkpoint_json AS json
@@ -354,6 +361,7 @@ export class ConversationRepository {
           OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
           OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
           OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
+          OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
         ELSE 1 END`;
     type Row = { messageId: string; stateKey: string; threadId: string; json: string };
     return messageId === undefined ? this.db.prepare<[], Row>(sql).all() : this.db.prepare<[string], Row>(sql).all(messageId);

@@ -388,6 +388,125 @@ describe("ConversationManager", () => {
     turns[1]!.resolve(completed("thread_1", "turn_2"));
   });
 
+  it("does not block another thread while a fallback recovery is in flight", async () => {
+    const { repository } = createRepository();
+    const rows = ["m1", "m2"].map((id) => ({
+      messageId: id, stateKey: `state_${id}`, threadId: `thread_${id}`,
+      json: JSON.stringify({ version: 1, card: {
+        anchorMessageId: id, startedAt: 1, messages: [], fallbackPlain: false,
+        terminalResult: { status: "finished", text: `final ${id}`, turnCompleted: true },
+        fallbackFinalOutcome: "unknown",
+        fallbackFinalDelivery: { uuid: `uuid_${id}`, outcomeUnknown: true, firstAttemptAt: Date.now() }
+      } })
+    }));
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => rows);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const lark = createLarkResponder();
+    const pending = deferred<{ messageId: string }>();
+    vi.mocked(lark.replyMarkdown).mockImplementation(async (id) => id === "m1" ? pending.promise : { messageId: "sent" });
+    const manager = createManager({ repository, lark });
+    const recovery = (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    try {
+      await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalledTimes(2));
+      expect(repository.saveAgentCardCheckpoint).toHaveBeenCalledWith("m2", "state_m2", "thread_m2", expect.stringContaining('"fallbackFinalOutcome":"delivered"'));
+    } finally {
+      pending.resolve({ messageId: "sent" });
+      await recovery;
+      await manager.shutdown();
+    }
+  });
+
+  it("releases the queue when a final fallback request never resolves", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const pending = deferred<{ messageId: string }>();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    vi.mocked(lark.replyMarkdown).mockReturnValue(pending.promise);
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue next task"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      const before = storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!;
+      expect(JSON.parse(before).card.fallbackFinalOutcome).toBe("unknown");
+      const recover = manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> };
+      await Promise.all([recover.recoverTerminalAgentCardCheckpoints(), recover.recoverTerminalAgentCardCheckpoints()]);
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      expect(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")).toBe(before);
+      pending.resolve({ messageId: "sent" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")).toBe(before);
+    } finally {
+      pending.resolve({ messageId: "sent" });
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("does not overwrite a newer checkpoint when recovery times out: %s", async (timeout) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", startedAt: 1, messages: [], fallbackPlain: false,
+      terminalResult: { status: "finished", text: "final", turnCompleted: true }, fallbackFinalOutcome: "unknown",
+      fallbackFinalDelivery: { uuid: "stable-id", outcomeUnknown: true, firstAttemptAt: Date.now() }
+    } }));
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.compareAndSaveAgentCardCheckpoint = storage.compareAndSaveAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    const pending = deferred<{ messageId: string }>();
+    vi.mocked(lark.replyMarkdown).mockReturnValue(pending.promise);
+    const manager = createManager({ repository, lark });
+    vi.useFakeTimers();
+    try {
+      const recover = manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> };
+      const first = recover.recoverTerminalAgentCardCheckpoints();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      if (timeout) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await first;
+        await Promise.all([recover.recoverTerminalAgentCardCheckpoints(), recover.recoverTerminalAgentCardCheckpoints()]);
+      }
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      const newer = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      newer.card.fallbackFinalOutcome = "delivered";
+      newer.card.marker = "newer";
+      storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify(newer));
+      pending.resolve({ messageId: "late" });
+      await vi.advanceTimersByTimeAsync(0);
+      await first;
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!)).toEqual(newer);
+    } finally {
+      pending.resolve({ messageId: "late" });
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("stays safely idle when the failed steer message is unavailable while draining the queue", async () => {
     const { repository } = createRepository();
     const { codex } = createDeferredCodex();
@@ -12342,25 +12461,82 @@ describe("ConversationManager", () => {
   });
 
   it("retries a lost final reply response using the same UUID", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
     const { repository } = createRepository();
-    repository.saveAgentCardCheckpoint = vi.fn();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
-    vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new Error("response lost"));
+    vi.mocked(lark.replyMarkdown).mockRejectedValue(new Error("response lost"));
     const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
     manager.submitIncoming(message("m1", "request"));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
-    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
-    await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalledTimes(1));
-    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled(), { timeout: 4_000 });
-    expect(lark.replyMarkdown).toHaveBeenCalledTimes(2);
-    const calls = vi.mocked(lark.replyMarkdown).mock.calls;
-    expect(calls[0]?.[2]?.uuid).toMatch(UUID_PATTERN);
-    expect(calls[1]?.[2]?.uuid).toBe(calls[0]?.[2]?.uuid);
-    expect(codex.startTurn).toHaveBeenCalledTimes(1);
-    await manager.shutdown();
+    manager.submitIncoming(message("m2", "/queue next task"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(2);
+      const calls = vi.mocked(lark.replyMarkdown).mock.calls;
+      expect(calls[0]?.[2]?.uuid).toMatch(UUID_PATTERN);
+      expect(calls[1]?.[2]?.uuid).toBe(calls[0]?.[2]?.uuid);
+      const checkpoint = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      expect(checkpoint.card.fallbackFinalOutcome).toBe("unknown");
+      expect(checkpoint.card.fallbackFinalDelivery.recoveryAttempts).toBe(1);
+    } finally {
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases the queue on a rejected final reply and retries after its deadline", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue next task"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.fallbackFinalOutcome).toBe("failed");
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(lark.replyMarkdown).mock.calls[1]?.[2]?.uuid).toBe(vi.mocked(lark.replyMarkdown).mock.calls[0]?.[2]?.uuid);
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.fallbackFinalOutcome).toBe("delivered");
+    } finally {
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
   });
 
   it("waits for fallback delivery state to be saved before sending the final reply", async () => {
@@ -12445,7 +12621,8 @@ describe("ConversationManager", () => {
     expect(codex.startTurn).not.toHaveBeenCalled();
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
     expect(lark.replyCard).not.toHaveBeenCalled();
-    expect(storage.getLarkMessageById("m1")?.status).toBe(outcome === "unknown" ? "processing" : "completed");
+    expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+    if (outcome === "unknown") expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.fallbackFinalOutcome).toBe("unknown");
     await manager.shutdown();
     db.close();
   });
@@ -12467,14 +12644,89 @@ describe("ConversationManager", () => {
     repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
     repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
     repository.markLarkMessagesCompleted = storage.markLarkMessagesCompleted.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
     const { codex } = createDeferredCodex();
     const lark = createLarkResponder();
     const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
     try {
       await manager.recoverUnfinishedMessages();
-      expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "final result", { uuid: "stable-final-id" });
       expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      await waitForExpect(() => expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", "final result", { uuid: "stable-final-id" }));
       expect(codex.startTurn).not.toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+      db.close();
+    }
+  });
+
+  it("retains an unknown reply when completing its transaction fails and recovers later", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", startedAt: 1, messages: [], fallbackPlain: false,
+      terminalResult: { status: "finished", text: "final result", kind: "normal", processingMessageIds: ["m1"], turnCompleted: true },
+      fallbackFinalOutcome: "unknown"
+    } }));
+    db.exec("CREATE TRIGGER fail_fallback_completion BEFORE UPDATE OF status ON lark_messages WHEN NEW.status = 'completed' BEGIN SELECT RAISE(ABORT, 'failed'); END");
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [larkMessageRecord({ codexThreadId: "thread_1" })] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    repository.markLarkMessagesCompleted = storage.markLarkMessagesCompleted.bind(storage);
+    const { codex } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    vi.useFakeTimers();
+    try {
+      await manager.recoverUnfinishedMessages();
+      expect(storage.getLarkMessageById("m1")?.status).toBe("processing");
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.fallbackFinalOutcome).toBe("unknown");
+      db.exec("DROP TRIGGER fail_fallback_completion");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(lark.replyMarkdown).not.toHaveBeenCalled();
+      expect(codex.startTurn).not.toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+      db.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { name: "old checkpoint", text: "final", delivery: undefined, target: undefined },
+    { name: "UUID without attempt metadata", text: "final", delivery: { uuid: "id" }, target: undefined },
+    { name: "expired UUID", text: "final", delivery: { uuid: "id", outcomeUnknown: true, firstAttemptAt: 1 }, target: undefined },
+    { name: "exhausted UUID", text: "final", delivery: { uuid: "id", outcomeUnknown: true, firstAttemptAt: Date.now(), recoveryAttempts: 1 }, target: undefined },
+    { name: "attachment", text: 'SEND_TO_LARK: <file path="/tmp/a"></file>', delivery: { uuid: "id", outcomeUnknown: true, firstAttemptAt: Date.now() }, target: undefined },
+    { name: "image", text: '![image](image.png)', delivery: { uuid: "id", outcomeUnknown: true, firstAttemptAt: Date.now() }, target: undefined },
+    { name: "direct delivery", text: "final", delivery: { uuid: "id", outcomeUnknown: true, firstAttemptAt: Date.now() }, target: { kind: "direct", chatId: "chat", conversationType: "p2p" } }
+  ])("retains an unknown $name without resending", async ({ text, delivery, target }) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const checkpoint = JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", startedAt: 1, messages: [], fallbackPlain: false,
+      delivery: target, terminalResult: { status: "finished", text, turnCompleted: true },
+      fallbackFinalOutcome: "unknown", fallbackFinalDelivery: delivery
+    } });
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", checkpoint);
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    try {
+      await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      expect(lark.replyMarkdown).not.toHaveBeenCalled();
+      expect(lark.replyPost).not.toHaveBeenCalled();
+      expect(lark.sendTextToOpenId).not.toHaveBeenCalled();
+      expect(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")).toBe(checkpoint);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
     } finally {
       await manager.shutdown();
       db.close();

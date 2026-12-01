@@ -9,7 +9,21 @@ import type { CodexAppServer, ProfileCodexAppServerPool } from "../codex/index.j
 import type { TelemetryClient } from "../telemetry/index.js";
 import type { ProfileName } from "../types.js";
 import { LarkMessageSender, type LarkOpenApiClient } from "../lark/index.js";
-import { adaptLarkSender, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
+import { adaptConversationRepository, adaptLarkSender, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
+import type { ConversationRepository } from "../store/repositories.js";
+
+it("exposes transactional completion and conditional checkpoint writes", () => {
+  const complete = vi.fn();
+  const compare = vi.fn();
+  const repository = new Proxy({ completeLarkMessagesWithCardCheckpoint: complete, compareAndSaveAgentCardCheckpoint: compare }, {
+    get: (target, key) => key in target ? target[key as keyof typeof target] : vi.fn()
+  }) as unknown as ConversationRepository;
+  const adapter = adaptConversationRepository(repository);
+  adapter.completeLarkMessagesWithCardCheckpoint(["m1"], "m1", "state", "thread", "{}");
+  adapter.compareAndSaveAgentCardCheckpoint("m1", "state", "thread", "old", "new");
+  expect(complete).toHaveBeenCalledWith(["m1"], "m1", "state", "thread", "{}");
+  expect(compare).toHaveBeenCalledWith("m1", "state", "thread", "old", "new");
+});
 
 it("preserves the attachment UUID through the sender adapter on retry", async () => {
   const request = vi.fn().mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({ data: { message_id: "sent" } });
