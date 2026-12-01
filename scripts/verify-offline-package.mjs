@@ -11,6 +11,7 @@ const packagePath = path.resolve(artifact);
 const root = mkdtempSync(path.join(os.tmpdir(), "twinny-offline-package-"));
 const prefix = path.join(root, "prefix");
 const cache = path.join(root, "empty-cache");
+const previousCache = path.join(root, "previous-cache");
 const data = path.join(root, "user-data");
 const marker = path.join(data, "history-and-goal-marker");
 const npm = process.platform === "win32" ? process.execPath : "npm";
@@ -29,6 +30,13 @@ function run(command, args, runEnv = env) {
   return result.stdout.trim();
 }
 
+function installedCommandVersion() {
+  const bin = path.join(prefix, process.platform === "win32" ? "codex-twinny-bridge.cmd" : "bin/codex-twinny-bridge");
+  return process.platform === "win32"
+    ? run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: bin })
+    : run(bin, ["--version"]);
+}
+
 try {
   mkdirSync(data);
   writeFileSync(marker, "preserve user data\n");
@@ -40,8 +48,8 @@ try {
   if (upgradeFromLatest) {
     previousVersion = JSON.parse(run(npm, [...npmArgs, "view", "codex-twinny-bridge@latest", "version", "--json"], onlineEnv));
     if (typeof previousVersion !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(previousVersion)) throw new Error("Invalid previous stable version");
-    run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", cache, "--no-audit", "--no-fund", `codex-twinny-bridge@${previousVersion}`], onlineEnv);
-    if (run(process.execPath, [path.join(packageDir, "dist", "main.js"), "--version"]) !== previousVersion) throw new Error("Previous version did not start");
+    run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", previousCache, "--no-audit", "--no-fund", `codex-twinny-bridge@${previousVersion}`], onlineEnv);
+    if (installedCommandVersion() !== previousVersion) throw new Error("Previous version did not start");
   }
   run(npm, [...npmArgs, ...install]);
   const installedVersion = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")).version;
@@ -49,10 +57,10 @@ try {
     assertStableUpgrade(previousVersion, installedVersion);
     if (readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed during upgrade");
   }
-  const actualVersion = run(process.execPath, [path.join(packageDir, "dist", "main.js"), "--version"]);
+  const actualVersion = installedCommandVersion();
   if (actualVersion !== installedVersion) throw new Error(`Version mismatch: ${actualVersion} != ${installedVersion}`);
   run(npm, [...npmArgs, ...install]);
-  if (run(process.execPath, [path.join(packageDir, "dist", "main.js"), "--version"]) !== installedVersion) throw new Error("Version mismatch after reinstall");
+  if (installedCommandVersion() !== installedVersion) throw new Error("Version mismatch after reinstall");
   run(npm, [...npmArgs, "uninstall", "--global", "--prefix", prefix, "--cache", cache, "--offline", "--no-audit", "--no-fund", "codex-twinny-bridge"]);
   if (readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed");
   process.stdout.write(`Offline package install, ${previousVersion ? `upgrade from ${previousVersion}, ` : ""}reinstall and uninstall passed: ${installedVersion}\n`);

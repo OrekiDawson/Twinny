@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, readArtifact, releasePolicy } from "./release-channels.mjs";
+import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishTag, readArtifact, reconcileRelease, releasePolicy } from "./release-channels.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -31,6 +31,17 @@ test("stable upgrade requires a strictly newer stable version", () => {
   assert.throws(() => assertStableUpgrade("1.2.3", "1.2.3"), /newer/);
   assert.throws(() => assertStableUpgrade("1.9.9", "1.2.99"), /newer/);
   assert.throws(() => assertStableUpgrade("1.2.3", "1.2.4-alpha.1.1"), /stable/);
+});
+
+test("older recovery does not move next or latest backwards", async () => {
+  const tags = (value) => async () => new Response(JSON.stringify(value));
+  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.124.1" })), "recovery-0-1-3-alpha-123-1");
+  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.122.1" })), "next");
+  assert.equal(await publishTag("1.2.3", "latest", "https://registry.example", tags({ latest: "1.2.4" })), "recovery-1-2-3");
+  assert.equal(compareVersions("1.0.0-alpha.10", "1.0.0-alpha.9"), 1);
+  assert.equal(compareVersions("1.0.0", "1.0.0-rc.1"), 1);
+  await assert.rejects(publishTag(version, "next", "https://registry.example", tags({ next: "bad" })), /Invalid/);
+  await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
 });
 
 test("local artifact verification rejects tampering and invalid versions", () => {
@@ -67,8 +78,34 @@ test("GitHub retry only fills missing assets and rejects conflicting content", (
   assert.deepEqual(checkRelease({ ...release, assets: [...release.assets, { name: "SHA256SUMS", state: "uploaded", digest: `sha256:${hash(sums, "sha256")}` }] }, version, files), []);
   assert.throws(() => checkRelease({ ...release, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, version, files), /hash/);
   assert.throws(() => checkRelease({ ...release, assets: [...release.assets, release.assets[0]] }, version, files), /Duplicate/);
-  assert.throws(() => checkRelease({ ...release, draft: true }, version, files), /identity/);
+  assert.deepEqual(checkRelease({ ...release, draft: true }, version, files), ["SHA256SUMS"]);
   assert.deepEqual(checkRelease({ ...release, tag_name: "v1.2.3", prerelease: false }, "1.2.3", files), ["SHA256SUMS"]);
   assert.throws(() => checkRelease({ ...release, tag_name: "v1.2.3" }, "1.2.3", files), /identity/);
   assert.throws(() => checkRelease({ ...release, tag_name: "v1.2.3", prerelease: false, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, "1.2.3", files), /hash/);
+});
+
+test("GitHub release stays draft until uploaded assets match", async () => {
+  const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
+  let state = null;
+  const commands = [];
+  const command = (_cmd, args) => {
+    commands.push(args[1]);
+    if (args[1] === "create") {
+      assert.ok(args.includes("--draft"));
+      state = { tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
+    } else if (args[1] === "upload") {
+      assert.equal(state.draft, true);
+      state.assets = [...files].map(([name, content]) => ({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` }));
+    } else if (args[1] === "edit") {
+      assert.deepEqual(checkRelease(state, version, files), []);
+      state.draft = false;
+    }
+  };
+  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command });
+  assert.deepEqual(commands, ["create", "upload", "edit"]);
+  state = { tag_name: `v${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
+  commands.length = 0;
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command }), /hash/);
+  assert.equal(state.draft, true);
+  assert.deepEqual(commands, []);
 });

@@ -23,6 +23,40 @@ export function releasePolicy(version) {
   return { kind, npmTag: kind === "stable" ? "latest" : "next", prerelease: kind === "alpha" };
 }
 
+export function compareVersions(a, b) {
+  const parse = (value) => {
+    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
+    if (!match || match[4]?.split(".").some(x => /^\d+$/.test(x) && x.length > 1 && x[0] === "0")) throw new Error("Invalid remote version");
+    return { core: match.slice(1, 4).map(BigInt), pre: match[4]?.split(".") };
+  };
+  const left = parse(a), right = parse(b);
+  for (let i = 0; i < 3; i++) if (left.core[i] !== right.core[i]) return left.core[i] > right.core[i] ? 1 : -1;
+  if (!left.pre || !right.pre) return left.pre === right.pre ? 0 : left.pre ? -1 : 1;
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
+    const x = left.pre[i], y = right.pre[i];
+    if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? -1 : 1;
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
+    if (xn && yn) return BigInt(x) > BigInt(y) ? 1 : -1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+export async function publishTag(version, tag, base = registry, fetchImpl = fetch) {
+  const response = await request(`${base}/-/package/${packageName}/dist-tags`, {}, fetchImpl);
+  if (!response) throw new Error("npm dist-tags unavailable");
+  const tags = await response.json();
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new Error("Invalid npm dist-tags");
+  const current = tags[tag];
+  if (current !== undefined && (typeof current !== "string" || compareVersions(version, current) <= 0)) {
+    if (typeof current !== "string") throw new Error("Invalid npm dist-tag version");
+    return `recovery-${version.replaceAll(".", "-")}`;
+  }
+  return tag;
+}
+
 export function assertStableUpgrade(previous, candidate) {
   if (releaseKind(previous) !== "stable" || releaseKind(candidate) !== "stable") throw new Error("Upgrade requires stable versions");
   const before = previous.split(".").map(BigInt);
@@ -65,7 +99,7 @@ export async function checkNpm(version, bytes, base = registry, fetchImpl = fetc
 }
 
 export function checkRelease(release, version, files) {
-  if (release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || release.draft) {
+  if (release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
     throw new Error("GitHub release identity mismatch");
   }
   const missing = [];
@@ -86,16 +120,39 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
 }
 
+export async function reconcileRelease({ version, files, directory, getRelease, command }) {
+  const { kind } = releasePolicy(version);
+  let release = await getRelease();
+  if (!release) {
+    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `Alpha ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : "自动构建的 Alpha 预发行版本。", "--verify-tag", "--draft"];
+    if (kind === "alpha") args.push("--prerelease");
+    command("gh", args);
+    release = await getRelease();
+    if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
+  }
+  const missing = checkRelease(release, version, files);
+  if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
+  if (missing.length) command("gh", ["release", "upload", `v${version}`, ...missing.map((name) => path.join(directory, name)), "--repo", repo]);
+  const checked = await getRelease();
+  if (!checked || checkRelease(checked, version, files).length) throw new Error("GitHub release assets missing");
+  if (checked.draft) {
+    command("gh", ["release", "edit", `v${version}`, "--repo", repo, "--draft=false"]);
+    const published = await getRelease();
+    if (!published || published.draft || checkRelease(published, version, files).length) throw new Error("GitHub release publication verification failed");
+  }
+}
+
 async function main() {
   const [channel, version, directory] = process.argv.slice(2);
   if (!["npm", "github"].includes(channel) || !directory) {
     throw new Error("Usage: release-channels.mjs <npm|github> <version> <artifact-directory>");
   }
-  const { kind, npmTag } = releasePolicy(version);
+  const { npmTag } = releasePolicy(version);
   const { filename, archive, sums } = readArtifact(version, directory);
   if (channel === "npm") {
     if (!await checkNpm(version, archive)) {
-      run("npm", ["publish", path.join(directory, filename), "--provenance", "--access", "public", "--tag", npmTag]);
+      const targetTag = await publishTag(version, npmTag);
+      run("npm", ["publish", path.join(directory, filename), "--provenance", "--access", "public", "--tag", targetTag]);
     }
     if (!await checkNpm(version, archive)) throw new Error("Published npm version missing");
     console.log(`npm version and archive verified: ${version}`);
@@ -105,18 +162,10 @@ async function main() {
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
   const url = `https://api.github.com/repos/${repo}/releases/tags/v${version}`;
-  let response = await request(url, { headers });
-  if (!response) {
-    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `Alpha ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : "自动构建的 Alpha 预发行版本。", "--verify-tag"];
-    if (kind === "alpha") args.push("--prerelease");
-    run("gh", args);
-    response = await request(url, { headers });
-    if (!response) throw new Error("GitHub release missing after creation");
-  }
-  const missing = checkRelease(await response.json(), version, files);
-  if (missing.length) run("gh", ["release", "upload", `v${version}`, ...missing.map((name) => path.join(directory, name)), "--repo", repo]);
-  response = await request(url, { headers });
-  if (!response || checkRelease(await response.json(), version, files).length) throw new Error("GitHub release assets missing");
+  await reconcileRelease({ version, files, directory, command: run, getRelease: async () => {
+    const response = await request(url, { headers });
+    return response ? response.json() : null;
+  } });
   console.log(`GitHub release version and asset hashes verified: ${version}`);
 }
 

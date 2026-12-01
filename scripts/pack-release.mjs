@@ -36,8 +36,14 @@ try {
 }
 
 function run(command, args, cwd) {
-  const executable = process.platform === "win32" ? `${command}.cmd` : command;
-  const result = spawnSync(executable, args, { cwd, stdio: "inherit", shell: process.platform === "win32" });
+  let executable = command;
+  if (process.platform === "win32") {
+    const cli = command === "pnpm" ? process.env.npm_execpath : path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+    if (!cli || !/\.(?:c?js|mjs)$/i.test(cli)) throw new Error(`Cannot resolve ${command} JavaScript entry point`);
+    executable = process.execPath;
+    args = [cli, ...args];
+  }
+  const result = spawnSync(executable, args, { cwd, stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status}`);
 }
