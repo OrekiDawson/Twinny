@@ -3486,7 +3486,7 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("parses slash commands from cron job messages when they trigger", async () => {
+  it.each(["/goal", "/queue /goal"])("parses %s from cron job messages when they trigger", async (command) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-05-29T00:00:00+08:00"));
     const { codex, goals } = createDeferredGoalCodex();
@@ -3497,7 +3497,7 @@ describe("ConversationManager", () => {
       conversationKey: "group_oc_group",
       threadId: "thread_main",
       cronExpression: "* * * * *",
-      messageText: `/goal ${objective}`,
+      messageText: `${command} ${objective}`,
       timezone: "Asia/Shanghai",
       createdByOpenId: "ou_owner"
     });
@@ -3511,7 +3511,7 @@ describe("ConversationManager", () => {
 
       expect(lark.sendTextToChatId).toHaveBeenCalledWith(
         "oc_group",
-        `定时任务 #${job.id} 触发：\n\n/goal ${objective}`,
+        `定时任务 #${job.id} 触发：\n\n${command} ${objective}`,
         { uuid: expect.stringMatching(UUID_PATTERN) }
       );
       await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));

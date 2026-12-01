@@ -9748,9 +9748,14 @@ export class ConversationManager {
       createTime,
       raw: input.rawContext({ messageId: larkMessageId, createTime, larkThreadId: deliveredLarkThreadId })
     };
-    const pending = toPendingMessage(proxyMessage, input.codexText, {
+    // Scheduled messages already use queued delivery. Unwrap an explicit
+    // /queue only for a Goal so the nested parser does not treat it as prose.
+    const scheduledGoal = input.syntheticEnvelope.kind === "cron_message"
+      ? /^\s*\/queue\s+(\/goal(?:\s|$)[\s\S]*)$/i.exec(input.codexText)?.[1]
+      : undefined;
+    const pending = toPendingMessage(proxyMessage, scheduledGoal ?? input.codexText, {
       queueBoundary: true,
-      program: commandProgramIfContainsCommand(parseCommandProgram(input.codexText, { nested: true })),
+      program: commandProgramIfContainsCommand(parseCommandProgram(scheduledGoal ?? input.codexText, { nested: true })),
       forceQueueWhenActive: input.deliveryMode === undefined || input.deliveryMode === "queue",
       excludeFromParticipants: true,
       skipQueuedRefresh: true,
