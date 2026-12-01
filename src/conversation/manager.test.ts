@@ -12092,6 +12092,21 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
   });
 
+  it("does not duplicate the final response when completed card delivery is unknown", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.replyCard).mockRejectedValueOnce(new TypeError("fetch failed"));
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(2));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(0));
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(lark.recallMessage).not.toHaveBeenCalledWith("card_m1_1");
+  });
+
   it("uses card mode to send a completed card, recall the working card, and skip the DONE reaction", async () => {
     const codex = createCodex({
       startTurn: vi.fn(async ({ threadId, onTurnStarted, onAgentMessage }) => {

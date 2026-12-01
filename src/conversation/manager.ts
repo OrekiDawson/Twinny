@@ -12797,7 +12797,14 @@ export class ConversationManager {
         await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
         return;
       }
-      await this.resendCompletedAgentCard(active, card, previousMessageId, rendered);
+      try {
+        await this.resendCompletedAgentCard(active, card, previousMessageId, rendered);
+      } catch (error) {
+        if (!isUnknownLarkSendOutcome(error)) throw error;
+        this.log.warn({ error, messageId: active.replyMessageId }, "completed agent card delivery outcome unknown; avoiding duplicate reply");
+        await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
+        return;
+      }
       await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
     } catch (error) {
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to finalize agent card; falling back to plain");
@@ -14888,6 +14895,13 @@ function isRetryableAgentCardPatch(error: unknown): boolean {
   if (error instanceof TypeError && error.message === "fetch failed") return true;
   return !!error && typeof error === "object" &&
     (error as { detail?: { retryable?: unknown } }).detail?.retryable === true;
+}
+
+function isUnknownLarkSendOutcome(error: unknown): boolean {
+  const status = error && typeof error === "object"
+    ? (error as { detail?: { status?: unknown } }).detail?.status
+    : undefined;
+  return typeof status !== "number" || status < 400 || status === 408 || status >= 500;
 }
 
 function isNonTerminalAgentCardStatus(status: AgentCardPatchStatus): status is NonTerminalAgentCardStatus {
