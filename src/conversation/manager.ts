@@ -12569,6 +12569,14 @@ export class ConversationManager {
         }
         return;
       }
+      if (!isRetryableAgentCardPatch(error) && !isUnknownLarkSendOutcome(error) && isAgentCardOwnedByActive(active, card)) {
+        card.unavailableCardProbeAfterMs = Date.now() + NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
+        this.log.warn({ error, messageId: card.messageId }, "agent card update rejected; sending progress temporarily as text");
+        if (await this.replyAgentMessageBestEffort(active, active.replyMessageId, agentMessage)) {
+          (card.plainDeliveredMessageIds ??= new Set()).add(agentMessage.id);
+        }
+        return;
+      }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to update agent card; will retry on the next update");
     }
   }
