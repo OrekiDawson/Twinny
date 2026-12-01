@@ -15,6 +15,23 @@ interface TableColumnRow {
 }
 
 describe("store migrations", () => {
+  it("indexes pending version 13 checkpoints without changing their contents", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 13) });
+      const insert = db.prepare<[string, string]>("INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at) VALUES (?, 'state', 'thread', ?, 1)");
+      insert.run("done", '{"card":{"pendingArchives":[]}}');
+      insert.run("pending", '{"card":{"pendingArchives":[{"messageId":"old"}]}}');
+      insert.run("invalid", "invalid json");
+      const before = db.prepare("SELECT * FROM agent_card_checkpoints ORDER BY message_id").all();
+      runStoreMigrations(db);
+      expect(db.prepare("SELECT * FROM agent_card_checkpoints ORDER BY message_id").all()).toEqual(before);
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agent_card_checkpoints_pending'").get()).toEqual({ name: "agent_card_checkpoints_pending" });
+    } finally {
+      db.close();
+    }
+  });
+
   it("upgrades version 12 without changing existing goal, conversation or message data", () => {
     const db = new TwinnyDatabase(":memory:");
     try {
@@ -59,8 +76,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(13);
-    expect(migrations).toHaveLength(13);
+    expect(currentStoreSchemaVersion).toBe(14);
+    expect(migrations).toHaveLength(14);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"

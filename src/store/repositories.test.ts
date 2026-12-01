@@ -40,6 +40,31 @@ describe("ConversationRepository", () => {
     expect(repo.getAgentCardCheckpoint("one", "state", "thread")).toBe("{}");
   });
 
+  it("uses the pending checkpoint index and retains malformed snapshots for recovery", () => {
+    const repo = createConversationRepository(db);
+    for (const id of ["done", "pending", "invalid", "processing"]) {
+      repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: id === "processing" ? "processing" : "completed", text: id, rawEventJson: "{}" });
+    }
+    repo.saveAgentCardCheckpoint("done", "state", "thread", '{"card":{"pendingArchives":[]}}');
+    repo.saveAgentCardCheckpoint("pending", "state", "thread", '{"card":{"pendingTerminal":{}}}');
+    repo.saveAgentCardCheckpoint("processing", "state", "thread", '{"card":{"pendingTerminal":{}}}');
+    repo.saveAgentCardCheckpoint("invalid", "state", "thread", "invalid json");
+    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["invalid", "pending"]);
+    const plan = db.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN
+      SELECT c.message_id FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
+      WHERE m.status NOT IN ('processing', 'queued', 'steered')
+        AND CASE WHEN json_valid(c.checkpoint_json) THEN
+          json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+          OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+          OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
+          OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
+          OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
+        ELSE 1 END`).all();
+    expect(plan.some((row) => row.detail.includes("agent_card_checkpoints_pending"))).toBe(true);
+    repo.saveAgentCardCheckpoint("pending", "state", "thread", '{"card":{"pendingArchives":[]}}');
+    expect(repo.listTerminalAgentCardCheckpoints().map((row) => row.messageId)).toEqual(["invalid"]);
+  });
+
   it("creates and queries the P2P conversation mapping", () => {
     const repo = createConversationRepository(db, { now: () => now });
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_123");
