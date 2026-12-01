@@ -11634,11 +11634,41 @@ describe("ConversationManager", () => {
     expect(pageSends[0]![2]!.uuid).toBe(pageSends[1]![2]!.uuid);
     expect(pageSends[0]![1]).toEqual(pageSends[1]![1]);
     const archiveCalls = patch.mock.calls.filter(([, card]) => (card.header as { title?: { content?: string } })?.title?.content === "历史进度");
-    expect(archiveCalls.length).toBeGreaterThanOrEqual(2);
-    expect(archiveCalls[0]).toEqual(archiveCalls[1]);
+    expect(archiveCalls.length).toBeGreaterThanOrEqual(1);
     expect(lark.recallMessage).not.toHaveBeenCalled();
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
     turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("backs off each archived page and discards pages confirmed unavailable", async () => {
+    vi.useFakeTimers();
+    const lark = createLarkResponder();
+    const manager = createManager({ lark });
+    const archive = { messageId: "old", rendered: { elements: [] } };
+    const missing = { messageId: "missing", rendered: { elements: [] } };
+    const card = { messages: [], pendingArchives: [archive, missing] };
+    const save = vi.fn();
+    const run = (item: typeof archive) => (manager as any).archiveAgentCardPage(card, item, save) as Promise<void>;
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("gone", { status: 404, retryable: false }));
+    try {
+      await run(archive);
+      await run(missing);
+      expect(card.pendingArchives).toEqual([archive]);
+      expect(save).toHaveBeenCalledTimes(2);
+      await run(archive);
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(59_999);
+      await run(archive);
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await run(archive);
+      expect(lark.patchCard).toHaveBeenCalledTimes(3);
+      expect(card.pendingArchives).toEqual([]);
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
   });
 
   it("splits a long progress item and keeps the waiting and final cards bounded", async () => {
@@ -11701,6 +11731,7 @@ describe("ConversationManager", () => {
     expect(storage.getAgentCardCheckpoint("m1", "other", "thread_1")).toBeUndefined();
     if (mode === "unknown") expect(before.card.pendingPage.outcomeUnknown).toBe(true);
     else expect(before.card.pendingArchives.length).toBeGreaterThan(0);
+    const clock = mode === "archive" ? vi.spyOn(Date, "now").mockReturnValue(before.card.pendingArchives[0].retryAfterAt + 1) : undefined;
     const second = createDeferredCodex();
     const secondLark = createLarkResponder();
     const restarted = createManager({ repository, codex: second.codex, lark: secondLark, config: cardModeConfig() });
@@ -11716,6 +11747,7 @@ describe("ConversationManager", () => {
       await waitForExpect(() => expect(secondLark.patchCard).toHaveBeenCalledWith(before.card.pendingArchives[0].messageId, before.card.pendingArchives[0].rendered));
       expect(secondLark.replyCard).not.toHaveBeenCalled();
     }
+    clock?.mockRestore();
     first.turns[0]!.resolve(completed("thread_1", "turn_1"));
     second.turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
@@ -11774,8 +11806,10 @@ describe("ConversationManager", () => {
         expect(after.card.pendingArchives).toHaveLength(1);
         expect(after.card.terminalPlan).toBeUndefined();
         const failedArchive = vi.mocked(lark.patchCard).mock.calls[0];
+        const clock = vi.spyOn(Date, "now").mockReturnValue(after.card.pendingArchives[0].retryAfterAt + 1);
         await restarted.recoverUnfinishedMessages();
         await (restarted as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+        clock.mockRestore();
         expect(vi.mocked(lark.patchCard).mock.calls.at(-1)).toEqual(failedArchive);
         after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
       }

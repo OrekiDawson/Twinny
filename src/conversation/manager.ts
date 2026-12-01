@@ -1197,7 +1197,7 @@ interface ActiveTurnCardState {
   pageMessages?: TwinnyAgentCardMessage[];
   pageSourceCount?: number;
   pendingPage?: { end: number; rendered: LarkCardJson; uuid: string; previousMessageId: string; archived: LarkCardJson; outcomeUnknown?: boolean };
-  pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson }>;
+  pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson; retryAfterAt?: number; retryCount?: number }>;
   pendingInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingPlanInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   replacementUuid?: string;
@@ -13091,7 +13091,7 @@ export class ConversationManager {
     if (this.shuttingDown || !Number.isFinite(deadline)) return;
     const wakeup = this.terminalCardDeadlineWakeups.get(key) ?? { deadline, attempts: 0 };
     if (wakeup.attempts >= 3) return;
-    if (wakeup.timer && wakeup.deadline === deadline) return;
+    if (wakeup.timer && wakeup.deadline <= deadline) return;
     if (wakeup.timer) clearTimeout(wakeup.timer);
     wakeup.deadline = deadline;
     this.terminalCardDeadlineWakeups.set(key, wakeup);
@@ -13139,17 +13139,7 @@ export class ConversationManager {
           return;
         }
         for (const archive of [...(card.pendingArchives ?? [])]) {
-          try {
-            await this.options.lark.patchCard(archive.messageId, archive.rendered);
-            card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
-            await save();
-          } catch (error) {
-            this.log.warn({ error, messageId: archive.messageId }, "failed to recover archived agent card page");
-            if (isUnavailableAgentCard(error)) {
-              card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
-              await save();
-            }
-          }
+          await this.archiveAgentCardPage(card, archive, save, wakeupKey);
         }
         if (card.pendingInitial?.outcomeUnknown) return;
         if (card.terminalPlan && card.messageId) {
@@ -13181,19 +13171,10 @@ export class ConversationManager {
             card.pageStart = pending.end;
             card.pendingPage = undefined;
             if (card.terminalPlan.pages[0]?.end === pending.end) card.terminalPlan.pages.shift();
-            (card.pendingArchives ??= []).push({ messageId: pending.previousMessageId, rendered: pending.archived });
+            const archive = { messageId: pending.previousMessageId, rendered: pending.archived };
+            (card.pendingArchives ??= []).push(archive);
             await save();
-            try {
-              await this.options.lark.patchCard(pending.previousMessageId, pending.archived);
-              card.pendingArchives = card.pendingArchives.filter((archive) => archive.messageId !== pending.previousMessageId);
-              await save();
-            } catch (error) {
-              this.log.warn({ error, messageId: pending.previousMessageId }, "failed to recover archived agent card page");
-              if (isUnavailableAgentCard(error)) {
-                card.pendingArchives = card.pendingArchives.filter((archive) => archive.messageId !== pending.previousMessageId);
-                await save();
-              }
-            }
+            await this.archiveAgentCardPage(card, archive, save, wakeupKey);
           }
           if (card.pendingPage || card.terminalPlan.pages.length > 0) return;
           if (card.pendingTerminal?.messageId !== card.messageId ||
@@ -13237,9 +13218,11 @@ export class ConversationManager {
           card.pendingTerminal = undefined;
           card.terminalPlan = undefined;
           await save();
-          const wakeup = this.terminalCardDeadlineWakeups.get(wakeupKey);
-          if (wakeup?.timer) clearTimeout(wakeup.timer);
-          this.terminalCardDeadlineWakeups.delete(wakeupKey);
+          if (!card.pendingArchives?.length) {
+            const wakeup = this.terminalCardDeadlineWakeups.get(wakeupKey);
+            if (wakeup?.timer) clearTimeout(wakeup.timer);
+            this.terminalCardDeadlineWakeups.delete(wakeupKey);
+          }
         }
       } catch (error) {
         this.log.warn({ error, messageId: row.messageId }, "failed to recover terminal agent card checkpoint");
@@ -13289,13 +13272,7 @@ export class ConversationManager {
     this.prepareAgentCardPageMessages(state, active, card);
     await this.saveAgentCardCheckpoint(active, card);
     for (const archive of [...(card.pendingArchives ?? [])]) {
-      try {
-        await this.options.lark.patchCard(archive.messageId, archive.rendered);
-        card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
-        await this.saveAgentCardCheckpoint(active, card);
-      } catch (error) {
-        this.log.warn({ error, messageId: archive.messageId }, "failed to archive agent card page; will retry");
-      }
+      await this.archiveAgentCardPage(card, archive, () => this.saveAgentCardCheckpoint(active, card));
     }
     while (card.messageId) {
       if (!card.pendingPage) {
@@ -13357,18 +13334,42 @@ export class ConversationManager {
       card.pendingPage = undefined;
       if (card.terminalPlan?.pages[0]?.end === pending.end) card.terminalPlan.pages.shift();
       active.lastAgentReplyMessageId = result.messageId;
-      (card.pendingArchives ??= []).push({ messageId: pending.previousMessageId, rendered: pending.archived });
+      const archive = { messageId: pending.previousMessageId, rendered: pending.archived };
+      (card.pendingArchives ??= []).push(archive);
       await this.saveAgentCardCheckpoint(active, card);
-      try {
-        await this.options.lark.patchCard(pending.previousMessageId, pending.archived);
-        card.pendingArchives = card.pendingArchives?.filter((item) => item.messageId !== pending.previousMessageId);
-        await this.saveAgentCardCheckpoint(active, card);
-      } catch (error) {
-        this.log.warn({ error, messageId: pending.previousMessageId }, "failed to archive agent card page; will retry");
-      }
+      await this.archiveAgentCardPage(card, archive, () => this.saveAgentCardCheckpoint(active, card));
       if (active.kind === "side") await this.updateAgentCardMessageMetadataBestEffort(active.replyMessageId, { agentCardMessageId: result.messageId });
     }
     return false;
+  }
+
+  private async archiveAgentCardPage(
+    card: ActiveTurnCardState,
+    archive: NonNullable<ActiveTurnCardState["pendingArchives"]>[number],
+    save: () => Promise<void> | void,
+    wakeupKey?: string
+  ): Promise<void> {
+    if ((archive.retryAfterAt ?? 0) > Date.now()) {
+      if (wakeupKey) this.scheduleTerminalCardDeadlineWakeup(wakeupKey, archive.retryAfterAt!);
+      return;
+    }
+    try {
+      await this.options.lark.patchCard(archive.messageId, archive.rendered);
+      card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
+    } catch (error) {
+      this.log.warn({ error, messageId: archive.messageId }, "failed to archive agent card page");
+      if (isUnavailableAgentCard(error)) {
+        card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
+      } else {
+        const retryAfter = (error as { detail?: { retryAfterMs?: unknown } })?.detail?.retryAfterMs;
+        const count = (archive.retryCount ?? 0) + 1;
+        archive.retryCount = count;
+        const backoff = [10_000, 30_000, 120_000][Math.min(count - 1, 2)]!;
+        archive.retryAfterAt = Date.now() + (typeof retryAfter === "number" && Number.isFinite(retryAfter) ? Math.max(backoff, retryAfter) : backoff);
+        if (wakeupKey) this.scheduleTerminalCardDeadlineWakeup(wakeupKey, archive.retryAfterAt);
+      }
+    }
+    await save();
   }
 
   private recordNonTerminalAgentCardRateLimit(
