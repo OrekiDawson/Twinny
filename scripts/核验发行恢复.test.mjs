@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parse } from "yaml";
 import { validateRecovery } from "./核验发行恢复.mjs";
 
 function fixture() {
@@ -42,10 +43,32 @@ test("拒绝过期、重复、来源不符或缺少摘要的产物", () => {
   ]) { const input = fixture(); mutate(input); assert.throws(() => validateRecovery(input)); }
 });
 
+function assertRecoveryGate({ jobs }) {
+  const recovery = jobs.recovery;
+  assert.equal(recovery["continue-on-error"], undefined);
+  const gate = recovery.steps.find(step => step.name === "等待来源证明和标签保护");
+  assert.ok(gate);
+  assert.equal(gate.if, undefined);
+  assert.equal(gate["continue-on-error"], undefined);
+  assert.match(gate.run, /(?:^|\n)exit 1\s*$/);
+  assert.equal(jobs["recovery-npm"].needs, "recovery");
+  assert.deepEqual(jobs["recovery-github"].needs, ["recovery", "recovery-npm"]);
+  assert.equal(jobs["recovery-npm"].if, undefined);
+  assert.equal(jobs["recovery-github"].if, undefined);
+}
+
 test("历史补发在保护措施完成前保持关闭", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-  const recovery = workflow.split("  recovery:\n")[1]?.split("  recovery-npm:\n")[0];
-  assert.match(recovery ?? "", /- name: 等待来源证明和标签保护\n\s+run: \|\n(?:[^\n]*\n)*?\s+exit 1/);
-  assert.match(workflow, /recovery-npm:\n[^]*?needs: recovery/);
-  assert.match(workflow, /recovery-github:\n[^]*?needs: \[recovery, recovery-npm\]/);
+  const workflow = parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
+  assertRecoveryGate(workflow);
+  for (const mutate of [
+    jobs => { jobs.recovery["continue-on-error"] = true; },
+    jobs => { jobs.recovery.steps.find(step => step.name === "等待来源证明和标签保护")["continue-on-error"] = true; },
+    jobs => { jobs.recovery.steps.find(step => step.name === "等待来源证明和标签保护").if = "${{ false }}"; },
+    jobs => { jobs["recovery-npm"].if = "${{ always() }}"; },
+    jobs => { jobs["recovery-github"].if = "${{ always() }}"; }
+  ]) {
+    const changed = structuredClone(workflow);
+    mutate(changed.jobs);
+    assert.throws(() => assertRecoveryGate(changed));
+  }
 });
