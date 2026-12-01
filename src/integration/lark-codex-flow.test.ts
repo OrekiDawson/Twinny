@@ -302,8 +302,7 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "turn/start", nth: 1 },
-        delayMs: 160,
+        after: { method: "account/rateLimits/read" },
         notify: {
           method: "turn/completed",
           params: {
@@ -414,8 +413,9 @@ describe("Lark to Codex integration flow", () => {
     });
     await waitForDelay(40);
     expect(codexOut(harness.readTrace(), "thread/goal/set")).toHaveLength(0);
+    await harness.releaseFakeTurn();
 
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "queued goal set");
+    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "queued goal set", 5_000);
     await harness.waitForTrace(
       (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("实现目标中") && traceText(entry).includes("goal complete")),
       "queued goal final while still working"
