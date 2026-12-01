@@ -1201,7 +1201,7 @@ interface ActiveTurnCardState {
   replacementUuid?: string;
   paginatedPlanId?: string;
   paginatedPlanNotice?: string;
-  pendingTerminal?: { messageId: string; rendered: LarkCardJson };
+  pendingTerminal?: { messageId: string; rendered: LarkCardJson; retryAfterAt?: number };
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean }>;
   fallbackFinalOutcome?: "unknown" | "delivered";
@@ -13117,15 +13117,28 @@ export class ConversationManager {
             }
           }
           if (card.pendingPage || card.terminalPlan.pages.length > 0) return;
-          card.pendingTerminal = { messageId: card.messageId, rendered: card.terminalPlan.rendered };
+          if (card.pendingTerminal?.messageId !== card.messageId ||
+            JSON.stringify(card.pendingTerminal.rendered) !== JSON.stringify(card.terminalPlan.rendered)) {
+            card.pendingTerminal = { messageId: card.messageId, rendered: card.terminalPlan.rendered };
+          }
           await save();
         }
         if (card.pendingTerminal && !card.pendingPage && !card.pendingInitial?.outcomeUnknown) {
           const terminal = card.pendingTerminal;
+          if (terminal.retryAfterAt !== undefined && terminal.retryAfterAt > Date.now()) return;
           try {
             await this.options.lark.patchCard(terminal.messageId, terminal.rendered);
           } catch (error) {
-            if (!isUnavailableAgentCard(error)) throw error;
+            if (!isUnavailableAgentCard(error)) {
+              const retryAfter = error && typeof error === "object"
+                ? (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs
+                : undefined;
+              if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+                terminal.retryAfterAt = Date.now() + retryAfter;
+                await save();
+              }
+              throw error;
+            }
             await this.replaceUnavailableTerminalCard(card, terminal.rendered, row.threadId, save);
             return;
           }
@@ -13750,7 +13763,8 @@ export class ConversationManager {
     rendered: LarkCardJson,
     attempt: number,
     error: unknown,
-    outcomeUnknown: boolean
+    outcomeUnknown: boolean,
+    persistRetry = true
   ): Promise<void> {
     if (!isAgentCardMessageCurrent(active, card, messageId)) {
       return;
@@ -13764,6 +13778,10 @@ export class ConversationManager {
       ? (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs
       : undefined;
     const delayMs = Math.max(baseDelayMs, typeof retryAfter === "number" && Number.isFinite(retryAfter) ? retryAfter : 0);
+    if (persistRetry && card.pendingTerminal) {
+      card.pendingTerminal.retryAfterAt = Date.now() + delayMs;
+      await this.saveAgentCardCheckpoint(active, card);
+    }
     if (delayMs > 2_147_483_647) {
       this.log.warn({ messageId, delayMs }, "completed agent card retry delay exceeds timer limit");
       if (!outcomeUnknown) await this.fallbackCompletedAgentCardBestEffort(active, card, messageId);
@@ -13794,6 +13812,21 @@ export class ConversationManager {
   ): Promise<void> {
     if (!isAgentCardMessageCurrent(active, card, messageId)) {
       return;
+    }
+    const checkpointId = card.checkpointMessageId ?? [...active.processingMessageIds][0];
+    if (checkpointId && this.options.repository.getAgentCardCheckpoint) {
+      const json = await this.options.repository.getAgentCardCheckpoint(checkpointId, active.context.stateKey, active.threadId);
+      if (json) {
+        const snapshot = JSON.parse(json) as { card?: ActiveTurnCardState };
+        const pending = snapshot.card?.pendingTerminal;
+        if (!pending || pending.messageId !== messageId || JSON.stringify(pending.rendered) !== JSON.stringify(rendered)) return;
+        if (pending.retryAfterAt !== undefined && pending.retryAfterAt > Date.now()) {
+          await this.scheduleCompletedAgentCardPatchRetry(state, active, card, messageId, rendered, attempt, {
+            detail: { retryAfterMs: pending.retryAfterAt - Date.now() }
+          }, outcomeUnknown, false);
+          return;
+        }
+      }
     }
     try {
       await this.options.lark.patchCard(messageId, rendered);

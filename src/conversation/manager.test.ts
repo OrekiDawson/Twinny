@@ -11772,6 +11772,9 @@ describe("ConversationManager", () => {
       expect(storage.listUnfinishedLarkMessages()).toHaveLength(0);
       await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
       await manager.shutdown();
+      const pendingSnapshot = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      pendingSnapshot.card.pendingTerminal.retryAfterAt = Date.now() - 1;
+      storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify(pendingSnapshot));
       repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
       repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
       repository.listUnfinishedLarkMessages = storage.listUnfinishedLarkMessages.bind(storage);
@@ -12870,6 +12873,43 @@ describe("ConversationManager", () => {
       );
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("shares terminal patch backoff and delivery state with background recovery", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      const recover = () => (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+      await recover();
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 60_000);
+      await recover();
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingTerminal).toBeUndefined();
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+      db.close();
     }
   });
 
