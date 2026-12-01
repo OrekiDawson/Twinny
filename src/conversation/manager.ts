@@ -14461,8 +14461,6 @@ function parseCommandProgramSteps(
 
     if (name === "queue" || name === "steer") {
       const rawTail = text.slice(afterCommand);
-      const nestedProgram = rawTail.length > 0 ? parseCommandProgram(rawTail, { ...context, nested: true }) : undefined;
-      const tail = nestedProgram?.steps.some((step) => step.kind === "goal") ? rawTail : rawTail.trim();
       if (context.nested || commandIndex !== 0) {
         const messageText = text.slice(cursor).trim();
         if (messageText.length > 0) {
@@ -14470,6 +14468,8 @@ function parseCommandProgramSteps(
         }
         break;
       }
+      const nestedProgram = rawTail.length > 0 ? parseCommandProgram(rawTail, { ...context, nested: true }) : undefined;
+      const tail = nestedProgram?.steps.some((step) => step.kind === "goal") ? rawTail : rawTail.trim();
       const program = tail.length > 0 ? nestedProgram : undefined;
       steps.push(name === "queue" ? { kind: "queue", text: tail, program } : { kind: "steer", text: tail, program });
       break;
@@ -15827,7 +15827,7 @@ function parseCronCommand(text: string, timezone: string):
 function scheduledMessageContainsGoal(text: string): boolean {
   // A scheduled queue/steer command can itself contain a Goal. Preserve its
   // complete payload before any display-oriented whitespace simplification.
-  return /^\s*(?:\/(?:queue|steer)\s+)?\/goal(?:\s|$)/i.test(text);
+  return /^\s*(?:\/(?:queue|steer|thread|fork)\s+)*\/goal(?:\s|$)/i.test(text);
 }
 
 function splitCronExpressionAndMessage(

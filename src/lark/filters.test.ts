@@ -155,6 +155,15 @@ describe("normalizeIncomingLarkMessage", () => {
     expect(normalized?.text).toBe(`${command}  第一阶段  \n\n\n\n  缩进😀 - \`code\`  `);
   });
 
+  it("preserves a rich text goal after an empty leading paragraph", () => {
+    const normalized = normalizeIncomingLarkMessage(receiveEvent({ message: {
+      message_type: "post", content: JSON.stringify({ title: "", content: [
+        [], [{ tag: "text", text: "/goal first  " }], [], [{ tag: "text", text: "last  " }]
+      ] })
+    } }));
+    expect(normalized?.plainText).toBe("\n\n/goal first  \n\n\n\nlast  ");
+  });
+
   it("restores command token encoding metadata from synthetic messages", () => {
     const raw = {
       ...receiveEvent({

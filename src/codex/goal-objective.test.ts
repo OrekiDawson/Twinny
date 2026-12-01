@@ -102,4 +102,20 @@ describe("goal objectives", () => {
       await fs.rm(home, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")("rejects a symlinked attachments directory", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-goal-objective-"));
+    try {
+      const outside = path.join(home, "outside");
+      const id = randomUUID();
+      await fs.mkdir(path.join(outside, id), { recursive: true });
+      await fs.writeFile(path.join(outside, id, "goal-objective.md"), "external");
+      await fs.symlink(outside, path.join(home, "attachments"));
+      const reference = `Read the Codex goal objective file at ${path.join(home, "attachments", id, "goal-objective.md")} before continuing.`;
+      await expect(decodeGoalObjective(reference, home)).rejects.toThrow("real directory");
+      await expect(encodeGoalObjective("x".repeat(4_001), home)).rejects.toThrow("real directory");
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
 });

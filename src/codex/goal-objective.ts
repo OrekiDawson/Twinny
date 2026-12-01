@@ -46,6 +46,7 @@ export async function encodeGoalObjective(
     throw new Error("Goal objective file path exceeds the Codex objective limit.");
   }
   await fs.mkdir(attachments, { recursive: true, mode: 0o700 });
+  if (!(await fs.lstat(attachments)).isDirectory()) throw new Error("Goal attachments path must be a real directory.");
   await fs.mkdir(directory, { mode: 0o700 });
   await fs.writeFile(file, value, { encoding: "utf8", flag: "wx", mode: 0o600 });
   await fs.writeFile(path.join(directory, INTEGRITY_FILE), createHash("sha256").update(value, "utf8").digest("hex"), { flag: "wx", mode: 0o600 });
@@ -57,8 +58,14 @@ export async function decodeGoalObjective(value: string, codexHome: string): Pro
   if (!file) return value;
   const parts = path.relative(path.resolve(codexHome, "attachments"), file).split(path.sep);
   const directory = path.dirname(file);
+  const attachments = path.resolve(codexHome, "attachments");
+  if (!(await fs.lstat(attachments)).isDirectory()) throw new Error("Goal attachments path must be a real directory.");
   if (!(await fs.lstat(directory)).isDirectory() || !(await fs.lstat(file)).isFile()) {
     throw new Error("Goal objective attachment must be a regular file in a real directory.");
+  }
+  const resolvedHome = await fs.realpath(codexHome);
+  if (await fs.realpath(file) !== path.join(resolvedHome, "attachments", parts[0]!, parts[1]!)) {
+    throw new Error("Goal objective attachment must resolve inside the Codex home directory.");
   }
   const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {

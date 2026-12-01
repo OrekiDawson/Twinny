@@ -476,10 +476,9 @@ function normalizePostContent(content: unknown): NormalizedPostContent | null {
   }
 
   const paragraphs = Array.isArray(post.content) ? post.content : [];
-  const firstParagraph = Array.isArray(paragraphs[0]) ? paragraphs[0] : [];
-  const firstText = firstParagraph.map((node: unknown) =>
+  const firstText = paragraphs.map((paragraph: unknown) => Array.isArray(paragraph) ? paragraph.map((node: unknown) =>
     isRecord(node) && (node.tag === "text" || node.tag === "md") ? stringValue(node.text) ?? "" : ""
-  ).join("");
+  ).join("") : "").find((text: string) => text.trim().length > 0) ?? "";
   const preserveGoalParagraphs = !title && /^\s*(?:\/cron\s+(?:@\S+|(?:\S+\s+){4,5}\S+)\s+)?(?:\/(?:queue|steer|thread|fork)\s+)*\/goal(?:\s|$)/i.test(firstText);
   for (const paragraph of paragraphs) {
     if (!Array.isArray(paragraph)) {
