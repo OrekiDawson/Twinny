@@ -1194,6 +1194,7 @@ interface ActiveTurnCardState {
   pendingPage?: { end: number; rendered: LarkCardJson; uuid: string; previousMessageId: string; archived: LarkCardJson; outcomeUnknown?: boolean };
   pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson }>;
   pendingInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
+  replacementUuid?: string;
   pendingTerminal?: { messageId: string; rendered: LarkCardJson };
   terminalResult?: { text: string; status: "finished" };
   terminalPlan?: {
@@ -12699,8 +12700,9 @@ export class ConversationManager {
           return;
         }
         card.unavailableCardReplacements = (card.unavailableCardReplacements ?? 0) + 1;
+        card.replacementUuid = createLarkUuid("twinny-card-replacement", card.delivery?.kind === "direct" ? card.delivery.uuid ?? "" : "", card.messageId ?? "", active.threadId, String(active.runId));
         if (card.delivery?.kind === "direct") {
-          card.delivery.uuid = createLarkUuid("twinny-card-replacement", card.delivery.uuid ?? "", card.messageId ?? "", active.threadId, String(active.runId));
+          card.delivery.uuid = card.replacementUuid;
         }
         card.messageId = undefined;
         card.lastRenderedJson = undefined;
@@ -12781,7 +12783,7 @@ export class ConversationManager {
       const rendered = this.renderAgentCard(state, active, "working", undefined, undefined, messages.slice(0, count));
       const durable = !!this.options.repository.saveAgentCardCheckpoint && active.processingMessageIds.size > 0;
       if (durable) {
-        card.pendingInitial ??= { uuid: createLarkUuid("twinny-card-initial", active.threadId, active.replyMessageId), rendered, outcomeUnknown: false };
+        card.pendingInitial ??= { uuid: card.replacementUuid ?? createLarkUuid("twinny-card-initial", active.threadId, active.replyMessageId), rendered, outcomeUnknown: false };
         card.pendingInitial.outcomeUnknown = true;
         try {
           await this.saveAgentCardCheckpoint(active, card);
@@ -12790,12 +12792,13 @@ export class ConversationManager {
           throw error;
         }
       }
-      const result = await this.sendNewAgentCardMessage(card, card.pendingInitial?.rendered ?? rendered, card.pendingInitial?.uuid);
+      const result = await this.sendNewAgentCardMessage(card, card.pendingInitial?.rendered ?? rendered, card.pendingInitial?.uuid ?? card.replacementUuid);
       if (!result?.messageId) {
         throw new Error("Lark card send did not return message_id");
       }
       card.messageId = result.messageId;
       card.pendingInitial = undefined;
+      card.replacementUuid = undefined;
       card.unavailableCardProbeAfterMs = undefined;
       card.rateLimitedUntilMs = undefined;
       card.consecutiveRateLimitedPatches = 0;
@@ -13360,6 +13363,7 @@ export class ConversationManager {
       terminalPlanPersisted = this.options.repository.saveAgentCardCheckpoint !== undefined;
       if (!(await this.advanceAgentCardPages(state, active, card, "finished", undefined, finalElements, output.summaryText, flush))) {
         this.log.warn({ messageId: card.messageId }, "unable to finish paging agent card history");
+        await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
         return;
       }
       const visibleMessages = activeCardMessagesForRender(active, "finished").filter((message) =>

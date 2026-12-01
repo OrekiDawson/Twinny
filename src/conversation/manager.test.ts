@@ -11647,6 +11647,41 @@ describe("ConversationManager", () => {
     expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", expect.stringContaining("final response"));
   });
 
+  it("delivers final attachments when terminal card pagination fails", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-card-file-"));
+    const workspaceRoot = path.join(tempRoot, "workspaces");
+    const workspace = path.join(workspaceRoot, "p2p_ou_guest");
+    fs.mkdirSync(workspace, { recursive: true });
+    const filePath = path.join(workspace, "report.txt");
+    fs.writeFileSync(filePath, "report");
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const reply = vi.mocked(lark.replyCard);
+    const original = reply.getMockImplementation()!;
+    reply.mockImplementation(async (...args) => {
+      if (reply.mock.calls.length > 1) throw { detail: { dispatched: false } };
+      return original(...args);
+    });
+    const larkFiles: LarkFileDownloader = {
+      downloadMessageResource: vi.fn(),
+      uploadFile: vi.fn(async () => ({ fileKey: "file_uploaded" }))
+    };
+    const manager = createManager({ repository, codex, lark, larkFiles, workspaceRoot, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(reply).toHaveBeenCalledTimes(1));
+    for (let index = 0; index < 26; index++) {
+      await turns[0]!.params.onAgentMessage?.({ id: `history-${index}`, text: `history-${index}-${"h".repeat(1400)}`, phase: "commentary" });
+    }
+    const final = `final answer\nSEND_TO_LARK: <file path="${filePath}"></file>`;
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: final });
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
+    expect(reply.mock.calls.length).toBeGreaterThan(1);
+    expect(lark.replyFile).toHaveBeenCalledWith("m1", "file_uploaded");
+    expect(lark.replyFile).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps an unknown initial card send across restart without sending it again", async () => {
     const db = new TwinnyDatabase(":memory:");
     runStoreMigrations(db);
@@ -12605,6 +12640,23 @@ describe("ConversationManager", () => {
     await turns[0]!.params.onAgentMessage?.({ id: "two", text: "second progress", phase: "commentary" });
     expect(lark.patchCard).toHaveBeenLastCalledWith("card_m1_2", expect.any(Object));
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("uses a distinct durable UUID for an unavailable card replacement", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const initialUuid = vi.mocked(lark.replyCard).mock.calls[0]![2]!.uuid;
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("unavailable", { status: 404, retryable: false }));
+    await turns[0]!.params.onAgentMessage?.({ id: "one", text: "progress", phase: "commentary" });
+    const replacementUuid = vi.mocked(lark.replyCard).mock.calls[1]![2]!.uuid;
+    expect(replacementUuid).toMatch(UUID_PATTERN);
+    expect(replacementUuid).not.toBe(initialUuid);
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
