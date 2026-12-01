@@ -147,12 +147,12 @@ describe("normalizeIncomingLarkMessage", () => {
         content: JSON.stringify({ title: "", content: [
           [{ tag: "text", text: "/goal  第一阶段  " }],
           [],
-          [{ tag: "text", text: "  缩进😀  " }]
+          [{ tag: "text", text: "  缩进😀 - `code`  " }]
         ] })
       }
     }));
-    expect(normalized?.plainText).toBe("/goal  第一阶段  \n\n\n\n  缩进😀  ");
-    expect(normalized?.text).toBe("/goal  第一阶段  \n\n\n\n  缩进😀  ");
+    expect(normalized?.plainText).toBe("/goal  第一阶段  \n\n\n\n  缩进😀 - `code`  ");
+    expect(normalized?.text).toBe("/goal  第一阶段  \n\n\n\n  缩进😀 - `code`  ");
   });
 
   it("restores command token encoding metadata from synthetic messages", () => {

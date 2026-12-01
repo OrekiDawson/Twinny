@@ -50,6 +50,24 @@ afterEach(async () => {
 });
 
 describe("Lark to Codex integration flow", () => {
+  it("passes a rich text goal's whitespace and literal markup to Codex intact", async () => {
+    const harness = await IntegrationHarness.create("");
+    const first = "  第一阶段 - `code`  ";
+    const last = "  <file>示例😀</file>  ";
+    const objective = `${first}\n\n\n\n${last}`;
+    await harness.dispatchLarkJsonl(jsonl({
+      event: "im.message.receive_v1",
+      data: receiveMessageEvent({
+        eventId: "e_post_goal", messageId: "m_post_goal", messageType: "post",
+        content: JSON.stringify({ title: "", content: [
+          [{ tag: "text", text: `/goal ${first}` }], [], [{ tag: "text", text: last }]
+        ] })
+      })
+    }));
+    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length > 0, "rich text goal sent");
+    expect(codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params).toMatchObject({ objective });
+  });
+
   it("starts a P2P Codex turn, steers a later Lark message, and replies through Lark APIs in order", async () => {
     const harness = await IntegrationHarness.create(`
 {"profile":"guest","after":{"method":"turn/start","nth":1},"notify":{"method":"turn/started","params":{"threadId":"guest_thread_1","turn":{"id":"turn_1"}}}}

@@ -15575,7 +15575,7 @@ function compactInlineText(value: string): string {
 
 function goalContentForPendingMessage(message: PendingMessage): string {
   let text = message.text;
-  if (message.original.messageType === "text" && !message.original.resources?.length) {
+  if ((message.original.messageType === "text" || message.original.messageType === "post") && !message.original.resources?.length) {
     return text;
   }
   for (const resource of message.original.resources ?? []) {

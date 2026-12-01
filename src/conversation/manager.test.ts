@@ -11764,6 +11764,16 @@ describe("ConversationManager", () => {
     goals[0]!.resolve(completed("thread_1", "goal_1"));
   });
 
+  it("preserves literal markup in a rich text goal", async () => {
+    const { codex } = createDeferredGoalCodex();
+    const manager = createManager({ codex, lark: createLarkResponder(), config: cardModeConfig() });
+    const objective = "  内容 - `code`\n\n<file>example</file>  ";
+    manager.submitIncoming(message("m_post_goal", `/goal ${objective}`, {
+      messageType: "post", plainText: `/goal ${objective}`, commandTokenEncoding: "normalized_post_markdown"
+    }));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective })));
+  });
+
   it("updates an active goal objective with /goal and refreshes the working card", async () => {
     const { codex, goals } = createDeferredGoalCodex();
     const lark = createLarkResponder();
