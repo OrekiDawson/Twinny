@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishTag, readArtifact, reconcileRelease, releasePolicy } from "./release-channels.mjs";
+import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader } from "./release-channels.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -108,4 +108,20 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command }), /hash/);
   assert.equal(state.draft, true);
   assert.deepEqual(commands, []);
+});
+
+test("GitHub release reader finds drafts in the release list and verifies their ID", async () => {
+  const urls = [];
+  const reader = releaseReader(version, {}, async (url) => {
+    urls.push(url);
+    return new Response(JSON.stringify(url.includes("?per_page=")
+      ? [{ id: 42, tag_name: `v${version}`, draft: true }]
+      : { id: 42, tag_name: `v${version}`, draft: true }));
+  });
+  assert.equal((await reader()).draft, true);
+  assert.equal((await reader()).id, 42);
+  assert.equal(urls.filter((url) => url.includes("?per_page=")).length, 1);
+  const invalid = releaseReader(version, {}, async (url) => new Response(JSON.stringify(url.includes("?per_page=")
+    ? [{ id: 42, tag_name: `v${version}` }] : { id: 43 })));
+  await assert.rejects(invalid(), /ID mismatch/);
 });

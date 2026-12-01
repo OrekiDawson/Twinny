@@ -49,7 +49,7 @@ jobs:
       - name: 打包并验证离线安装
         run: |
           pnpm pack:release artifacts
-          node scripts/verify-offline-package.mjs artifacts/codex-twinny-bridge-$(node -p "require('./package.json').version").tgz
+          RELEASE_VERSION=$(node -p "require('./package.json').version") node scripts/verify-offline-package.mjs artifacts/codex-twinny-bridge-$(node -p "require('./package.json').version").tgz
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4

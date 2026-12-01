@@ -6,7 +6,8 @@ import path from "node:path";
 import { assertStableUpgrade } from "./release-channels.mjs";
 
 const artifact = process.argv[2];
-if (!artifact) throw new Error("Usage: node scripts/verify-offline-package.mjs <package.tgz>");
+const expectedVersion = process.env.RELEASE_VERSION;
+if (!artifact || !expectedVersion) throw new Error("Usage: RELEASE_VERSION=<version> node scripts/verify-offline-package.mjs <package.tgz>");
 const packagePath = path.resolve(artifact);
 const root = mkdtempSync(path.join(os.tmpdir(), "twinny-offline-package-"));
 const prefix = path.join(root, "prefix");
@@ -53,6 +54,7 @@ try {
   }
   run(npm, [...npmArgs, ...install]);
   const installedVersion = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")).version;
+  if (installedVersion !== expectedVersion) throw new Error(`Expected ${expectedVersion}, installed ${installedVersion}`);
   if (previousVersion) {
     assertStableUpgrade(previousVersion, installedVersion);
     if (readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed during upgrade");

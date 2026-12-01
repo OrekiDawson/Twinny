@@ -76,6 +76,8 @@ jobs:
           ls -lh artifacts
 
       - name: 验证待发布离线包
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz"
 
       - name: 记录发行包校验值
@@ -145,8 +147,14 @@ jobs:
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
           RELEASE_SHA: ${{ github.sha }}
         run: |
-          gh api --method POST "repos/$GH_REPO/git/refs" \
-            -f "ref=refs/tags/v$RELEASE_VERSION" -f "sha=$RELEASE_SHA"
+          if ! gh api --method POST "repos/$GH_REPO/git/refs" \
+            -f "ref=refs/tags/v$RELEASE_VERSION" -f "sha=$RELEASE_SHA"; then
+            existing_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')
+            if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
+              echo "::error::发行标签未直接指向预期提交。"
+              exit 1
+            fi
+          fi
 
   npm:
     name: 发布至 npm

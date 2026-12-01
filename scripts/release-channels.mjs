@@ -81,6 +81,33 @@ async function request(url, options = {}, fetchImpl = fetch) {
   return response;
 }
 
+export function releaseReader(version, headers, fetchImpl = fetch) {
+  const base = `https://api.github.com/repos/${repo}/releases`;
+  let id;
+  return async () => {
+    if (id === undefined) {
+      for (let page = 1; ; page++) {
+        const response = await request(`${base}?per_page=100&page=${page}`, { headers }, fetchImpl);
+        if (!response) throw new Error("GitHub release list unavailable");
+        const releases = await response.json();
+        if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
+        const match = releases.find((release) => release.tag_name === `v${version}`);
+        if (match) {
+          if (!Number.isSafeInteger(match.id) || match.id <= 0) throw new Error("Invalid GitHub release ID");
+          id = match.id;
+          break;
+        }
+        if (releases.length < 100) return null;
+      }
+    }
+    const response = await request(`${base}/${id}`, { headers }, fetchImpl);
+    if (!response) throw new Error("GitHub release missing");
+    const release = await response.json();
+    if (release.id !== id) throw new Error("GitHub release ID mismatch");
+    return release;
+  };
+}
+
 export async function checkNpm(version, bytes, base = registry, fetchImpl = fetch) {
   const response = await request(`${base}/${packageName}/${encodeURIComponent(version)}`, {}, fetchImpl);
   if (!response) return false;
@@ -161,11 +188,7 @@ async function main() {
   if (!await checkNpm(version, archive)) throw new Error("npm version must exist before GitHub publication");
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  const url = `https://api.github.com/repos/${repo}/releases/tags/v${version}`;
-  await reconcileRelease({ version, files, directory, command: run, getRelease: async () => {
-    const response = await request(url, { headers });
-    return response ? response.json() : null;
-  } });
+  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers) });
   console.log(`GitHub release version and asset hashes verified: ${version}`);
 }
 
