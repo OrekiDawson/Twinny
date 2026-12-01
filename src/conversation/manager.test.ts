@@ -388,6 +388,86 @@ describe("ConversationManager", () => {
     turns[1]!.resolve(completed("thread_1", "turn_2"));
   });
 
+  it("bounds terminal recovery across scans and lets other sessions progress past a stalled session", async () => {
+    const { repository } = createRepository();
+    const row = (id: string, stateKey: string) => ({
+      messageId: id, stateKey, threadId: `thread_${id}`,
+      json: JSON.stringify({ version: 1, card: {
+        anchorMessageId: id, messageId: id, startedAt: 1, messages: [], fallbackPlain: false,
+        pendingTerminal: { messageId: id, rendered: { elements: [] } }
+      } })
+    });
+    let rows = [row("a1", "a"), row("a2", "a"), row("b", "b"), row("c", "c"), row("d", "d"), row("e", "e")];
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => rows);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const pending = new Map(["a1", "b", "c", "d"].map((id) => [id, deferred<void>()]));
+    const started: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (id) => {
+      started.push(id);
+      peak = Math.max(peak, ++active);
+      try { await pending.get(id)?.promise; } finally { active--; }
+      return { messageId: id };
+    });
+    const manager = createManager({ repository, lark });
+    const recover = () => (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    const first = recover();
+    let second: Promise<void> | undefined;
+    try {
+      await waitForExpect(() => expect(started).toEqual(["a1", "b", "c", "d"]));
+      rows = [row("a1", "a"), row("a2", "a"), row("f", "f")];
+      second = recover();
+      pending.get("b")!.resolve();
+      await waitForExpect(() => expect(started).toContain("f"));
+      expect(started).toContain("e");
+      expect(started).not.toContain("a2");
+      expect(started.filter((id) => id === "a1")).toHaveLength(1);
+      expect(peak).toBeLessThanOrEqual(4);
+      pending.get("a1")!.resolve();
+      await waitForExpect(() => expect(started).toContain("a2"));
+    } finally {
+      for (const item of pending.values()) item.resolve();
+      await Promise.all([first, second]);
+      await manager.shutdown();
+    }
+  });
+
+  it("continues scheduled recovery scans while a session is stalled", async () => {
+    const { repository } = createRepository();
+    const row = (id: string) => ({
+      messageId: id, stateKey: id, threadId: `thread_${id}`,
+      json: JSON.stringify({ version: 1, card: {
+        anchorMessageId: id, messageId: id, startedAt: 1, messages: [], fallbackPlain: false,
+        pendingTerminal: { messageId: id, rendered: { elements: [] } }
+      } })
+    });
+    let rows = [row("slow")];
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => rows);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const blocked = deferred<void>();
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (id) => {
+      if (id === "slow") await blocked.promise;
+      return { messageId: id };
+    });
+    const manager = createManager({ repository, lark });
+    vi.useFakeTimers();
+    try {
+      (manager as unknown as { scheduleTerminalCardRecovery(): void }).scheduleTerminalCardRecovery();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      rows = [row("slow"), row("next")];
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(vi.mocked(lark.patchCard).mock.calls.map(([id]) => id)).toEqual(["slow", "next"]);
+    } finally {
+      blocked.resolve();
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not block another thread while a fallback recovery is in flight", async () => {
     const { repository } = createRepository();
     const rows = ["m1", "m2"].map((id) => ({
@@ -413,6 +493,95 @@ describe("ConversationManager", () => {
       pending.resolve({ messageId: "sent" });
       await recovery;
       await manager.shutdown();
+    }
+  });
+
+  it.each([["active", false], ["active", true], ["recovery", false], ["recovery", true]] as const)("persists late fallback results safely on the %s path (incremental: %s)", async (path, incremental) => {
+    for (const scenario of ["success", "uuid", "thread", "reply", "cas", "failure"] as const) {
+      const db = new TwinnyDatabase(":memory:");
+      runStoreMigrations(db);
+      db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+      const storage = new SqliteConversationRepository(db);
+      const { repository } = createRepository();
+      repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+      repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+      repository.compareAndSaveAgentCardCheckpoint = storage.compareAndSaveAgentCardCheckpoint.bind(storage);
+      if (incremental) {
+        repository.getAgentCardCheckpointWithRevision = storage.getAgentCardCheckpointWithRevision.bind(storage);
+        repository.compareAndSaveAgentCardCheckpointIncremental = storage.compareAndSaveAgentCardCheckpointIncremental.bind(storage);
+      }
+      repository.completeLarkMessagesWithCardCheckpoint = storage.completeLarkMessagesWithCardCheckpoint.bind(storage);
+      repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+      const { codex, turns } = createDeferredCodex();
+      const lark = createLarkResponder();
+      const pending = deferred<{ messageId: string }>();
+      vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+      vi.mocked(lark.replyMarkdown).mockReturnValue(pending.promise);
+      if (path === "recovery") {
+        storage.markLarkMessagesCompleted(["m1"]);
+        storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+          anchorMessageId: "m1", startedAt: 1, messages: [], fallbackPlain: false,
+          terminalResult: { status: "finished", text: "final result", turnCompleted: true },
+          fallbackFinalOutcome: "unknown", fallbackFinalDelivery: { uuid: "final-id", outcomeUnknown: true, firstAttemptAt: Date.now() }
+        } }));
+      }
+      const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+      if (path === "active") {
+        manager.submitIncoming(message("m1", "request"));
+        await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+        manager.submitIncoming(message("m2", "/queue next task"));
+        await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+      }
+      vi.useFakeTimers();
+      try {
+        let recovery: Promise<void> | undefined;
+        if (path === "active") turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+        else recovery = (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await recovery;
+        expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+        if (path === "active") {
+          expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+          expect(codex.startTurn).toHaveBeenCalledTimes(2);
+        }
+        const json = storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!;
+        expect(JSON.parse(json).card.fallbackFinalOutcome).toBe("unknown");
+        if (scenario === "uuid" || scenario === "reply") {
+          const snapshot = JSON.parse(json);
+          if (scenario === "uuid") snapshot.card.fallbackFinalDelivery.uuid = "replacement";
+          else snapshot.card.fallbackFinalDelivery.replyMessageId = "other-reply";
+          storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify(snapshot));
+        } else if (scenario === "thread") {
+          storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "new-thread", json);
+        } else if (scenario === "cas") {
+          if (incremental) repository.compareAndSaveAgentCardCheckpointIncremental = vi.fn((id, state, thread, revision, next) => {
+            const changed = JSON.parse(storage.getAgentCardCheckpoint(id, state, thread)!);
+            changed.card.fallbackFinalDelivery.uuid = "racing-replacement";
+            storage.saveAgentCardCheckpoint(id, state, thread, JSON.stringify(changed));
+            return storage.compareAndSaveAgentCardCheckpointIncremental(id, state, thread, revision, next);
+          });
+          else {
+          repository.compareAndSaveAgentCardCheckpoint = vi.fn((id, state, thread, expected, next) => {
+            const changed = JSON.parse(expected);
+            changed.card.fallbackFinalDelivery.uuid = "racing-replacement";
+            storage.saveAgentCardCheckpoint(id, state, thread, JSON.stringify(changed));
+            return storage.compareAndSaveAgentCardCheckpoint(id, state, thread, expected, next);
+          });
+          }
+        }
+        if (scenario === "failure") pending.reject(new Error("late failure"));
+        else pending.resolve({ messageId: "sent" });
+        await vi.advanceTimersByTimeAsync(0);
+        const current = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", scenario === "thread" ? "new-thread" : "thread_1")!);
+        expect(current.card.fallbackFinalOutcome).toBe(scenario === "success" ? "delivered" : "unknown");
+        if (scenario === "uuid" || scenario === "cas") expect(current.card.fallbackFinalDelivery.uuid).toBe(scenario === "uuid" ? "replacement" : "racing-replacement");
+        expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+        expect(codex.startTurn).toHaveBeenCalledTimes(path === "active" ? 2 : 0);
+      } finally {
+        await manager.shutdown();
+        db.close();
+        vi.useRealTimers();
+      }
     }
   });
 

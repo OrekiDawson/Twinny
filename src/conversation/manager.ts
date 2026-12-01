@@ -1485,6 +1485,8 @@ export class ConversationManager {
   private cronTimer?: NodeJS.Timeout;
   private terminalCardRecoveryTimer?: NodeJS.Timeout;
   private terminalCardRecovery?: Promise<void>;
+  private readonly terminalCardRecoveryJobs = new Map<string, { stateKey: string; run: () => Promise<void>; promise: Promise<void>; resolve: () => void; started: boolean }>();
+  private readonly terminalCardRecoveryStates = new Set<string>();
   private readonly fallbackDeliveriesInFlight = new Map<string, Promise<unknown>>();
   private cronSchedulerStarted = false;
 
@@ -1932,6 +1934,7 @@ export class ConversationManager {
     if (this.terminalCardRecovery) {
       await this.terminalCardRecovery.catch((error) => this.log.warn({ error }, "failed to finish terminal agent card recovery during shutdown"));
     }
+    await Promise.all([...this.terminalCardRecoveryJobs.values()].map((job) => job.promise));
   }
 
   private async refreshCronSchedule(now: number): Promise<void> {
@@ -13091,14 +13094,17 @@ export class ConversationManager {
   private async recoverTerminalAgentCardCheckpoints(targetKey?: string): Promise<void> {
     while (this.terminalCardRecovery) {
       await this.terminalCardRecovery;
-      if (!targetKey || this.shuttingDown) return;
+      if (this.shuttingDown) return;
     }
-    this.terminalCardRecovery = this.recoverTerminalAgentCardCheckpointsOnce(targetKey);
+    let completion: Promise<void> | undefined;
+    const scan = this.recoverTerminalAgentCardCheckpointsOnce(targetKey).then((result) => { completion = result.completion; });
+    this.terminalCardRecovery = scan;
     try {
-      await this.terminalCardRecovery;
+      await scan;
     } finally {
-      this.terminalCardRecovery = undefined;
+      if (this.terminalCardRecovery === scan) this.terminalCardRecovery = undefined;
     }
+    await completion;
   }
 
   private scheduleTerminalCardRecovery(attempt = 0): void {
@@ -13107,9 +13113,9 @@ export class ConversationManager {
       !this.options.repository.listTerminalAgentCardCheckpoints) return;
     this.terminalCardRecoveryTimer = setTimeout(() => {
       this.terminalCardRecoveryTimer = undefined;
+      this.scheduleTerminalCardRecovery(attempt + 1);
       void this.recoverTerminalAgentCardCheckpoints()
-        .catch((error) => this.log.warn({ error }, "failed to recover terminal agent cards"))
-        .finally(() => this.scheduleTerminalCardRecovery(attempt + 1));
+        .catch((error) => this.log.warn({ error }, "failed to recover terminal agent cards"));
     }, delay);
     this.terminalCardRecoveryTimer.unref?.();
   }
@@ -13136,9 +13142,9 @@ export class ConversationManager {
     wakeup.timer.unref?.();
   }
 
-  private async recoverTerminalAgentCardCheckpointsOnce(targetKey?: string): Promise<void> {
+  private async recoverTerminalAgentCardCheckpointsOnce(targetKey?: string): Promise<{ completion: Promise<void> }> {
     const repository = this.options.repository;
-    if (!repository.listTerminalAgentCardCheckpoints || !repository.saveAgentCardCheckpoint) return;
+    if (!repository.listTerminalAgentCardCheckpoints || !repository.saveAgentCardCheckpoint) return { completion: Promise.resolve() };
     const target = targetKey ? JSON.parse(targetKey) as [string, string, string] : undefined;
     const rows = (await repository.listTerminalAgentCardCheckpoints(target?.[2])).filter((row) =>
       !target || (row.stateKey === target[0] && row.threadId === target[1] && row.messageId === target[2]));
@@ -13157,7 +13163,7 @@ export class ConversationManager {
         }
       }
     }
-    await Promise.all(rows.map(async (row) => {
+    const recoverRow = async (row: (typeof rows)[number]) => {
       const wakeupKey = JSON.stringify([row.stateKey, row.threadId, row.messageId]);
       // Completed fallback replies have their own checkpoint and must not occupy a conversation queue.
       try {
@@ -13203,16 +13209,21 @@ export class ConversationManager {
               card.fallbackFinalOutcome = "unknown";
               if (await prepareIdempotentLarkDelivery(delivery, save)) {
                 const markdown = renderLocalPathMarkdownLinksAsCode(text.trim());
+                let request: Promise<unknown> | undefined;
                 try {
                   if (hasCodexAtSyntax(markdown)) {
-                    await withFinalFallbackTimeout(this.trackFallbackDelivery(wakeupKey, this.options.lark.replyPost(delivery.replyMessageId ?? card.anchorMessageId, postContentForCodexAtText(markdown), { uuid: delivery.uuid })));
+                    request = this.trackFallbackDelivery(wakeupKey, this.options.lark.replyPost(delivery.replyMessageId ?? card.anchorMessageId, postContentForCodexAtText(markdown), { uuid: delivery.uuid }));
                   } else {
-                    await withFinalFallbackTimeout(this.trackFallbackDelivery(wakeupKey, this.options.lark.replyMarkdown(delivery.replyMessageId ?? card.anchorMessageId, markdown, { uuid: delivery.uuid })));
+                    request = this.trackFallbackDelivery(wakeupKey, this.options.lark.replyMarkdown(delivery.replyMessageId ?? card.anchorMessageId, markdown, { uuid: delivery.uuid }));
                   }
+                  await withFinalFallbackTimeout(request);
                   card.fallbackFinalOutcome = "delivered";
                   card.fallbackFinalRetryAfterAt = undefined;
                   await save();
                 } catch (error) {
+                  if (error instanceof FinalFallbackTimeoutError && request) {
+                    this.observeLateFallbackSuccess(request, row.messageId, row.stateKey, row.threadId, delivery.uuid, delivery.replyMessageId ?? card.anchorMessageId);
+                  }
                   if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
                     card.fallbackFinalOutcome = "failed";
                     delivery.outcomeUnknown = false;
@@ -13342,7 +13353,36 @@ export class ConversationManager {
         this.log.warn({ error, messageId: row.messageId }, "failed to recover terminal agent card checkpoint");
       }
       });
-    }));
+    };
+    const jobs = rows.map((row) => {
+      const key = JSON.stringify([row.stateKey, row.threadId, row.messageId]);
+      const existing = this.terminalCardRecoveryJobs.get(key);
+      if (existing) return existing.promise;
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      this.terminalCardRecoveryJobs.set(key, { stateKey: row.stateKey, run: () => recoverRow(row), promise, resolve, started: false });
+      return promise;
+    });
+    this.startTerminalCardRecoveryJobs();
+    return { completion: Promise.all(jobs).then(() => undefined) };
+  }
+
+  private startTerminalCardRecoveryJobs(): void {
+    const concurrency = 4;
+    while (this.terminalCardRecoveryStates.size < concurrency) {
+      const next = [...this.terminalCardRecoveryJobs.entries()].find(([, job]) => !job.started && !this.terminalCardRecoveryStates.has(job.stateKey));
+      if (!next) return;
+      const [key, job] = next;
+      job.started = true;
+      this.terminalCardRecoveryStates.add(job.stateKey);
+      void job.run().catch((error) => this.log.warn({ error }, "failed to recover terminal agent card checkpoint"))
+        .finally(() => {
+          this.terminalCardRecoveryJobs.delete(key);
+          this.terminalCardRecoveryStates.delete(job.stateKey);
+          job.resolve();
+          this.startTerminalCardRecoveryJobs();
+        });
+    }
   }
 
   private async completeFallbackResult(active: ActiveTurn, card: ActiveTurnCardState): Promise<boolean> {
@@ -13375,6 +13415,30 @@ export class ConversationManager {
     };
     void request.then(release, release);
     return request;
+  }
+
+  private observeLateFallbackSuccess(request: Promise<unknown>, messageId: string, stateKey: string, threadId: string, uuid: string, replyMessageId: string): void {
+    void request.then(async (result) => {
+      if (result === false) return;
+      const repository = this.options.repository;
+      const versioned = repository.getAgentCardCheckpointWithRevision && repository.compareAndSaveAgentCardCheckpointIncremental
+        ? await repository.getAgentCardCheckpointWithRevision(messageId, stateKey, threadId) : undefined;
+      const json = versioned?.json ?? (repository.getAgentCardCheckpoint && repository.compareAndSaveAgentCardCheckpoint
+        ? await repository.getAgentCardCheckpoint(messageId, stateKey, threadId) : undefined);
+      if (!json) return;
+      const snapshot = JSON.parse(json) as AgentCardCheckpointSnapshot;
+      const card = snapshot.card as ActiveTurnCardState | undefined;
+      if (snapshot.version !== 1 || !card || card.messageId || card.fallbackFinalOutcome !== "unknown" ||
+        card.fallbackFinalDelivery?.uuid !== uuid || (card.fallbackFinalDelivery.replyMessageId ?? card.anchorMessageId) !== replyMessageId ||
+        (card.checkpointMessageId !== undefined && card.checkpointMessageId !== messageId)) return;
+      card.fallbackFinalOutcome = "delivered";
+      card.fallbackFinalRetryAfterAt = undefined;
+      if (versioned && repository.compareAndSaveAgentCardCheckpointIncremental) {
+        await repository.compareAndSaveAgentCardCheckpointIncremental(messageId, stateKey, threadId, versioned.revision, snapshot);
+      } else if (repository.compareAndSaveAgentCardCheckpoint) {
+        await repository.compareAndSaveAgentCardCheckpoint(messageId, stateKey, threadId, json, JSON.stringify(snapshot));
+      }
+    }, () => undefined).catch((error) => this.log.warn({ error, messageId }, "failed to persist late fallback delivery"));
   }
 
   private async readAgentCardCheckpoint(stateKey: string, threadId: string, records: LarkMessageRecord[]): Promise<ActiveTurnCardState | undefined> {
@@ -13830,11 +13894,13 @@ export class ConversationManager {
           }
           let deliveryError: unknown;
           let delivered = false;
+          let timedOutRequest: Promise<boolean> | undefined;
+          const checkpointId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
           try {
-            const checkpointId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
             const request = this.replyAgentMessageBestEffort(active, active.replyMessageId, { id: "final", text, phase: "final_answer" }, (error) => { deliveryError = error; }, card.fallbackFinalDelivery?.uuid);
             const tracked = checkpointId ? this.trackFallbackDelivery(JSON.stringify([active.context.stateKey, active.threadId, checkpointId]), request) : request;
-            delivered = await withFinalFallbackTimeout(tracked);
+            try { delivered = await withFinalFallbackTimeout(tracked); }
+            catch (error) { if (error instanceof FinalFallbackTimeoutError) timedOutRequest = tracked; throw error; }
           } catch (error) {
             deliveryError = error;
           }
@@ -13854,7 +13920,13 @@ export class ConversationManager {
             }
             return false;
           }
-          if (!delivered) return this.completeFallbackResult(active, card);
+          if (!delivered) {
+            const completed = await this.completeFallbackResult(active, card);
+            if (timedOutRequest && checkpointId && card.fallbackFinalDelivery?.uuid) {
+              this.observeLateFallbackSuccess(timedOutRequest, checkpointId, active.context.stateKey, active.threadId, card.fallbackFinalDelivery.uuid, active.replyMessageId);
+            }
+            return completed;
+          }
           if (delivered && card.fallbackFinalOutcome) {
             card.fallbackFinalOutcome = "delivered";
             card.fallbackFinalRetryAfterAt = undefined;
@@ -16297,13 +16369,15 @@ async function prepareIdempotentLarkDelivery(
   return !previous.outcomeUnknown || withinWindow(delivery.firstAttemptAt, Date.now());
 }
 
+class FinalFallbackTimeoutError extends Error {}
+
 async function withFinalFallbackTimeout<T>(request: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
       request,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("final fallback delivery timed out")), FINAL_FALLBACK_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new FinalFallbackTimeoutError("final fallback delivery timed out")), FINAL_FALLBACK_TIMEOUT_MS);
       })
     ]);
   } finally {
