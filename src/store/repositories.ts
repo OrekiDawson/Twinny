@@ -327,6 +327,33 @@ export interface ConversationRepositoryOptions {
 }
 
 export class ConversationRepository {
+  saveAgentCardCheckpoint(messageId: string, stateKey: string, threadId: string, json: string): void {
+    this.db.prepare<[string, string, string, string, number]>(`
+      INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(message_id) DO UPDATE SET state_key = excluded.state_key, thread_id = excluded.thread_id,
+        checkpoint_json = excluded.checkpoint_json, updated_at = excluded.updated_at
+    `).run(messageId, stateKey, threadId, json, this.now());
+  }
+
+  getAgentCardCheckpoint(messageId: string, stateKey: string, threadId: string): string | undefined {
+    return this.db.prepare<[string, string, string], { checkpoint_json: string }>(`
+      SELECT checkpoint_json FROM agent_card_checkpoints WHERE message_id = ? AND state_key = ? AND thread_id = ?
+    `).get(messageId, stateKey, threadId)?.checkpoint_json;
+  }
+
+  listTerminalAgentCardCheckpoints(): Array<{ messageId: string; stateKey: string; threadId: string; json: string }> {
+    return this.db.prepare<[], { messageId: string; stateKey: string; threadId: string; json: string }>(`
+      SELECT c.message_id AS messageId, c.state_key AS stateKey, c.thread_id AS threadId, c.checkpoint_json AS json
+      FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
+      WHERE m.status NOT IN ('processing', 'queued', 'steered')
+        AND CASE WHEN json_valid(c.checkpoint_json) THEN
+          json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+          OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+          OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
+        ELSE 1 END
+    `).all();
+  }
   private readonly now: () => number;
 
   private readonly insertConversation: TwinnyStatement<[InsertConversationParams]>;

@@ -4,9 +4,13 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
+import { measureLarkCard } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
 import { LarkOpenApiError } from "../lark/openapi.js";
+import { TwinnyDatabase } from "../store/db.js";
+import { runStoreMigrations } from "../store/migrations.js";
+import { ConversationRepository as SqliteConversationRepository } from "../store/repositories.js";
 import type { TelemetryCaptureOptions, TelemetryClient, TelemetryErrorContext, TelemetryProperties } from "../telemetry/index.js";
 import type {
   CodexThreadRecord,
@@ -11380,6 +11384,392 @@ describe("ConversationManager", () => {
     expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
   });
 
+  it("rolls progress into bounded historical pages while the latest card remains interactive", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const texts = Array.from({ length: 50 }, (_, index) => `progress-${index.toString().padStart(3, "0")}-${"x".repeat(1400)}`);
+    for (const [index, text] of texts.entries()) {
+      await turns[0]!.params.onAgentMessage?.({ id: `item-${index}`, text, phase: "commentary" });
+    }
+    const sends = vi.mocked(lark.replyCard).mock.calls;
+    expect(sends.length).toBeGreaterThan(2);
+    const uuids = sends.slice(1).map((call) => call[2]?.uuid);
+    expect(uuids.every((uuid) => UUID_PATTERN.test(uuid ?? ""))).toBe(true);
+    expect(new Set(uuids).size).toBe(uuids.length);
+    const archives = vi.mocked(lark.patchCard).mock.calls.filter(([, card]) => (card.header as { title?: { content?: string } })?.title?.content === "历史进度");
+    expect(archives).toHaveLength(sends.length - 1);
+    const latestId = (await vi.mocked(lark.replyCard).mock.results.at(-1)!.value)!.messageId!;
+    const latest = vi.mocked(lark.patchCard).mock.calls.filter(([id]) => id === latestId).at(-1)?.[1] ?? sends.at(-1)![1];
+    const visible = [...archives.map(([, card]) => JSON.stringify(card)), JSON.stringify(latest)].join("\n");
+    for (const text of texts) expect(visible).toContain(text);
+    for (const card of [...sends.map(([, card]) => card), ...archives.map(([, card]) => card), latest]) {
+      const size = measureLarkCard(card);
+      expect(size.requestBytes).toBeLessThanOrEqual(24_000);
+      expect(size.taggedObjects).toBeLessThanOrEqual(80);
+    }
+    expect(lark.recallMessage).not.toHaveBeenCalled();
+    manager.submitCardAction({ eventId: "page-queue", operatorOpenId: "ou_guest", openMessageId: latestId,
+      openChatId: "oc_ignored", actionTag: "button", actionValue: { twinny: true, action: "queue", stateKey: "p2p_ou_guest", runId: 1 }, raw: {} });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("关闭排队"));
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it.each([24, 72])("keeps 1001 progress events across %s simulated hours", async (hours) => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const start = Date.now();
+    const now = vi.spyOn(Date, "now");
+    try {
+      const texts = Array.from({ length: 1001 }, (_, index) => `event-${index.toString().padStart(4, "0")}-${"x".repeat(180)}`);
+      for (const [index, text] of texts.entries()) {
+        now.mockReturnValue(start + Math.floor(hours * 3_600_000 * index / 1000));
+        await turns[0]!.params.onAgentMessage?.({ id: `event-${index}`, text, phase: "commentary" });
+      }
+      const sends = vi.mocked(lark.replyCard).mock.calls;
+      const archives = vi.mocked(lark.patchCard).mock.calls.filter(([, card]) => (card.header as { title?: { content?: string } })?.title?.content === "历史进度");
+      expect(archives.length).toBeGreaterThan(1);
+      const latestId = (await vi.mocked(lark.replyCard).mock.results.at(-1)!.value)!.messageId!;
+      const latest = vi.mocked(lark.patchCard).mock.calls.filter(([id]) => id === latestId).at(-1)?.[1] ?? sends.at(-1)![1];
+      const visible = [...archives.map(([, card]) => JSON.stringify(card)), JSON.stringify(latest)].join("\n");
+      for (const text of texts) expect(visible).toContain(text);
+      for (const card of [...sends.map(([, card]) => card), ...archives.map(([, card]) => card), latest]) {
+        const size = measureLarkCard(card);
+        expect(size.requestBytes).toBeLessThanOrEqual(24_000);
+        expect(size.taggedObjects).toBeLessThanOrEqual(80);
+      }
+    } finally {
+      now.mockRestore();
+      turns[0]!.resolve(completed("thread_1", "turn_1"));
+    }
+  }, 120_000);
+
+  it("retries a failed page send with the same UUID and retries a failed archive", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const reply = vi.mocked(lark.replyCard);
+    const originalReply = reply.getMockImplementation()!;
+    const patch = vi.mocked(lark.patchCard);
+    const originalPatch = patch.getMockImplementation()!;
+    let failSend = true;
+    let failArchive = true;
+    reply.mockImplementation(async (...args) => {
+      if (args[2]?.uuid && failSend) { failSend = false; throw { detail: { dispatched: false } }; }
+      return originalReply(...args);
+    });
+    patch.mockImplementation(async (...args) => {
+      if ((args[1].header as { title?: { content?: string } })?.title?.content === "历史进度" && failArchive) { failArchive = false; throw new Error("archive unavailable"); }
+      return originalPatch(...args);
+    });
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(reply).toHaveBeenCalledTimes(1));
+    for (let index = 0; index < 35; index++) {
+      await turns[0]!.params.onAgentMessage?.({ id: `item-${index}`, text: `item-${index}-${"x".repeat(1400)}`, phase: "commentary" });
+    }
+    const pageSends = reply.mock.calls.filter((call) => call[2]?.uuid);
+    expect(pageSends.length).toBeGreaterThanOrEqual(2);
+    expect(pageSends[0]![2]!.uuid).toBe(pageSends[1]![2]!.uuid);
+    expect(pageSends[0]![1]).toEqual(pageSends[1]![1]);
+    const archiveCalls = patch.mock.calls.filter(([, card]) => (card.header as { title?: { content?: string } })?.title?.content === "历史进度");
+    expect(archiveCalls.length).toBeGreaterThanOrEqual(2);
+    expect(archiveCalls[0]).toEqual(archiveCalls[1]);
+    expect(lark.recallMessage).not.toHaveBeenCalled();
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("splits a long progress item and keeps the waiting and final cards bounded", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const lines = Array.from({ length: 120 }, (_, index) => `long-progress-${index.toString().padStart(3, "0")}-${"x".repeat(350)}`);
+    await turns[0]!.params.onAgentMessage?.({ id: "long", text: lines.join("\n"), phase: "commentary" });
+    expect(vi.mocked(lark.replyCard).mock.calls.length).toBeGreaterThan(1);
+    await turns[0]!.params.onRequestUserInput?.({ requestId: "request_1", params: { threadId: "thread_1", turnId: "turn_1", itemId: "item_1", questions: [{ id: "choice", header: "Choose", question: "A question", isOther: true, isSecret: false, options: [] }] } }, { respond: vi.fn(), reject: vi.fn() });
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("A question");
+    const finalLines = Array.from({ length: 120 }, (_, index) => `final-output-${index.toString().padStart(3, "0")}-${"y".repeat(350)}`);
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: finalLines.join("\n") });
+    await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("已完成"));
+    const archives = vi.mocked(lark.patchCard).mock.calls.filter(([, card]) => (card.header as { title?: { content?: string } })?.title?.content === "历史进度");
+    const finished = vi.mocked(lark.patchCard).mock.calls.find(([, card]) => (card.header as { title?: { content?: string } })?.title?.content === "已完成");
+    expect(finished).toBeDefined();
+    const output = JSON.stringify([...archives, finished]);
+    for (const line of [...lines, ...finalLines]) expect(output).toContain(line);
+    for (const [, card] of [...archives, finished!]) {
+      const size = measureLarkCard(card);
+      expect(size.requestBytes).toBeLessThanOrEqual(24_000);
+      expect(size.taggedObjects).toBeLessThanOrEqual(80);
+    }
+  });
+
+  it.each(["unknown", "archive"])("restores %s pagination state from SQLite after a manager restart", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    const storage = new SqliteConversationRepository(db);
+    const record = larkMessageRecord({ codexThreadId: "thread_1" });
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [record] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    const first = createDeferredCodex();
+    const firstLark = createLarkResponder();
+    const reply = vi.mocked(firstLark.replyCard);
+    const replyImpl = reply.getMockImplementation()!;
+    reply.mockImplementation(async (...args) => {
+      if (mode === "unknown" && reply.mock.calls.length > 1 && args[2]?.uuid) throw new Error("connection lost after dispatch");
+      return replyImpl(...args);
+    });
+    const patch = vi.mocked(firstLark.patchCard);
+    const patchImpl = patch.getMockImplementation()!;
+    patch.mockImplementation(async (...args) => {
+      if (mode === "archive" && (args[1].header as { title?: { content?: string } })?.title?.content === "历史进度") throw new Error("archive unavailable");
+      return patchImpl(...args);
+    });
+    const manager = createManager({ repository, codex: first.codex, lark: firstLark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(reply).toHaveBeenCalledTimes(1));
+    for (let index = 0; index < 22; index++) {
+      await first.turns[0]!.params.onAgentMessage?.({ id: `saved-${index}`, text: `saved-${index}-${"x".repeat(1400)}`, phase: "commentary" });
+    }
+    const before = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(before.card.messages.some((item: { id: string }) => item.id === "saved-0")).toBe(true);
+    expect(storage.getAgentCardCheckpoint("m1", "other", "thread_1")).toBeUndefined();
+    if (mode === "unknown") expect(before.card.pendingPage.outcomeUnknown).toBe(true);
+    else expect(before.card.pendingArchives.length).toBeGreaterThan(0);
+    const second = createDeferredCodex();
+    const secondLark = createLarkResponder();
+    const restarted = createManager({ repository, codex: second.codex, lark: secondLark, config: cardModeConfig() });
+    await restarted.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(second.turns).toHaveLength(1));
+    await waitForExpect(() => expect(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")).toBeDefined());
+    if (mode === "unknown") {
+      expect(secondLark.replyCard).not.toHaveBeenCalled();
+      const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      expect(after.card.pendingPage.uuid).toBe(before.card.pendingPage.uuid);
+      expect(after.card.pendingPage.outcomeUnknown).toBe(true);
+    } else {
+      await waitForExpect(() => expect(secondLark.patchCard).toHaveBeenCalledWith(before.card.pendingArchives[0].messageId, before.card.pendingArchives[0].rendered));
+      expect(secondLark.replyCard).not.toHaveBeenCalled();
+    }
+    first.turns[0]!.resolve(completed("thread_1", "turn_1"));
+    second.turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it.each(["complete", "unknown", "archive"])("recovers completed pagination after restart: %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'history', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const record = larkMessageRecord({ codexThreadId: "thread_1" });
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [record] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const first = createDeferredCodex();
+    const initialLark = createLarkResponder();
+    const initialReply = vi.mocked(initialLark.replyCard);
+    const originalReply = initialReply.getMockImplementation()!;
+    initialReply.mockImplementation(async (...args) => {
+      if (initialReply.mock.calls.length > 1) throw { detail: { dispatched: false } };
+      return originalReply(...args);
+    });
+    await createManager({ repository, codex: first.codex, lark: initialLark, config: cardModeConfig() }).recoverUnfinishedMessages();
+    await waitForExpect(() => expect(initialReply).toHaveBeenCalledTimes(1));
+    const history = Array.from({ length: 26 }, (_, index) => `history-${index}-${"h".repeat(1400)}`);
+    for (const [index, text] of history.entries()) await first.turns[0]!.params.onAgentMessage?.({ id: `history-${index}`, text, phase: "commentary" });
+    const final = Array.from({ length: 100 }, (_, index) => `final-${index}-${"f".repeat(350)}`);
+    first.turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: final.join("\n") });
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled());
+    const before = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(before.card.pendingPage.outcomeUnknown).toBe(false);
+    expect(before.card.terminalPlan.pages.length).toBeGreaterThan(0);
+    db.exec("UPDATE lark_messages SET status = 'completed' WHERE lark_message_id = 'm1'");
+    const lark = createLarkResponder();
+    let nextId = 0;
+    vi.mocked(lark.replyCard).mockImplementation(async () => {
+      if (mode === "unknown") throw new Error("connection lost after dispatch");
+      return { messageId: `recovered_page_${++nextId}` };
+    });
+    if (mode === "archive") vi.mocked(lark.patchCard).mockRejectedValueOnce(new Error("archive unavailable"));
+    const restarted = createManager({ repository, lark, config: cardModeConfig() });
+    await restarted.recoverUnfinishedMessages();
+    expect(vi.mocked(lark.replyCard).mock.calls[0]![2]!.uuid).toBe(before.card.pendingPage.uuid);
+    let after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    if (mode === "unknown") {
+      expect(after.card.pendingPage.outcomeUnknown).toBe(true);
+      expect(after.card.pendingPage.uuid).toBe(before.card.pendingPage.uuid);
+      await restarted.recoverUnfinishedMessages();
+      expect(lark.replyCard).toHaveBeenCalledTimes(1);
+      expect(lark.patchCard).not.toHaveBeenCalled();
+    } else {
+      if (mode === "archive") {
+        expect(lark.replyCard).toHaveBeenCalledTimes(1);
+        expect(after.card.pendingArchives).toHaveLength(1);
+        expect(after.card.terminalPlan).toBeDefined();
+        await restarted.recoverUnfinishedMessages();
+        expect(vi.mocked(lark.patchCard).mock.calls[1]).toEqual(vi.mocked(lark.patchCard).mock.calls[0]);
+        after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+      }
+      expect(after.card.terminalPlan).toBeUndefined();
+      expect(after.card.pendingArchives).toEqual([]);
+      const patches = vi.mocked(lark.patchCard).mock.calls;
+      const visible = JSON.stringify(patches);
+      for (const text of [...history, ...final]) expect(visible).toContain(text);
+      expect(visible).toContain("已完成");
+      for (const [, card] of patches) expect(measureLarkCard(card).requestBytes).toBeLessThanOrEqual(24_000);
+      const sends = vi.mocked(lark.replyCard).mock.calls.length;
+      await restarted.recoverUnfinishedMessages();
+      expect(lark.replyCard).toHaveBeenCalledTimes(sends);
+    }
+  });
+
+  it("finishes the turn when saving the terminal card checkpoint fails", async () => {
+    const { repository } = createRepository();
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    save.mockImplementation(() => { throw new Error("checkpoint unavailable"); });
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final response" });
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m1"]));
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalled();
+    expect(lark.replyMarkdown).toHaveBeenCalledWith("m1", expect.stringContaining("final response"));
+  });
+
+  it("keeps an unknown initial card send across restart without sending it again", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    const storage = new SqliteConversationRepository(db);
+    const record = larkMessageRecord({ codexThreadId: "thread_1" });
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }), { larkMessages: [record] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    const first = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    const manager = createManager({ repository, codex: first.codex, lark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await first.turns[0]!.params.onAgentMessage?.({ id: "after-send", text: "preserved progress", phase: "commentary" });
+    const before = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(before.card.pendingInitial.outcomeUnknown).toBe(true);
+    expect(before.card.pendingInitial.uuid).toMatch(UUID_PATTERN);
+    expect(JSON.stringify(before.card.messages)).toContain("preserved progress");
+    const second = createDeferredCodex();
+    const nextLark = createLarkResponder();
+    await createManager({ repository, codex: second.codex, lark: nextLark, config: cardModeConfig() }).recoverUnfinishedMessages();
+    await waitForExpect(() => expect(second.turns).toHaveLength(1));
+    expect(nextLark.replyCard).not.toHaveBeenCalled();
+    expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingInitial.uuid).toBe(before.card.pendingInitial.uuid);
+    first.turns[0]!.resolve(completed("thread_1", "turn_1"));
+    second.turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it("retries archived and terminal patches for completed messages after restart", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'history', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const archive = { header: { title: { tag: "plain_text", content: "历史进度" } }, elements: [] };
+    const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+    storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m1", messageId: "card2", startedAt: 1, messages: [{ id: "history", text: "history" }], fallbackPlain: false,
+      pendingArchives: [{ messageId: "card1", rendered: archive }], pendingTerminal: { messageId: "card2", rendered: terminal }
+    } }));
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+    const lark = createLarkResponder();
+    await createManager({ repository, lark }).recoverUnfinishedMessages();
+    expect(lark.patchCard).toHaveBeenCalledWith("card1", archive);
+    expect(lark.patchCard).toHaveBeenCalledWith("card2", terminal);
+    const after = JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!);
+    expect(after.card.messages[0].text).toBe("history");
+    expect(after.card.pendingArchives).toEqual([]);
+    expect(after.card.pendingTerminal).toBeUndefined();
+    await createManager({ repository, lark }).recoverUnfinishedMessages();
+    expect(lark.patchCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("selects only terminal checkpoints that may need recovery", () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    const storage = new SqliteConversationRepository(db);
+    for (const id of ["finished", "pending", "broken"]) {
+      db.exec(`INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('${id}', '${id}', 'user', 'message', 'completed', 'history', 1, 1)`);
+    }
+    storage.saveAgentCardCheckpoint("finished", "state", "thread", JSON.stringify({ card: { messages: [], pendingArchives: [] } }));
+    storage.saveAgentCardCheckpoint("pending", "state", "thread", JSON.stringify({ card: { pendingTerminal: { messageId: "card" } } }));
+    storage.saveAgentCardCheckpoint("broken", "state", "thread", "{");
+    expect(storage.listTerminalAgentCardCheckpoints().map((row) => row.messageId).sort()).toEqual(["broken", "pending"]);
+    expect(storage.getAgentCardCheckpoint("finished", "state", "thread")).toBeDefined();
+    db.close();
+  });
+
+  it("retries a terminal checkpoint after the network recovers without a restart", async () => {
+    vi.useFakeTimers();
+    try {
+      const db = new TwinnyDatabase(":memory:");
+      runStoreMigrations(db);
+      db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'completed', 'history', 1, 1)");
+      const storage = new SqliteConversationRepository(db);
+      const terminal = { header: { title: { tag: "plain_text", content: "已完成" } }, elements: [] };
+      storage.saveAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1", JSON.stringify({ version: 1, card: {
+        anchorMessageId: "m1", messageId: "card1", startedAt: 1, messages: [], fallbackPlain: false,
+        pendingTerminal: { messageId: "card1", rendered: terminal }
+      } }));
+      const { repository } = createRepository();
+      repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+      repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+      repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
+      const lark = createLarkResponder();
+      vi.mocked(lark.patchCard).mockRejectedValueOnce(new Error("network unavailable"));
+      const manager = createManager({ repository, lark });
+      await manager.recoverUnfinishedMessages();
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+      expect(lark.patchCard).toHaveBeenLastCalledWith("card1", terminal);
+      expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingTerminal).toBeUndefined();
+      await manager.shutdown();
+      db.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not resend a page whose delivery outcome is unknown", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const reply = vi.mocked(lark.replyCard);
+    const originalReply = reply.getMockImplementation()!;
+    reply.mockImplementation(async (...args) => {
+      if (args[2]?.uuid) throw new Error("connection lost after dispatch");
+      return originalReply(...args);
+    });
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(reply).toHaveBeenCalledTimes(1));
+    for (let index = 0; index < 30; index++) {
+      await turns[0]!.params.onAgentMessage?.({ id: `unknown-${index}`, text: `unknown-${index}-${"x".repeat(1400)}`, phase: "commentary" });
+    }
+    expect(reply.mock.calls.filter((call) => call[2]?.uuid)).toHaveLength(1);
+    expect(lark.recallMessage).not.toHaveBeenCalled();
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
   it("preserves multi-paragraph steered content on the card and sends the original to Codex", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
@@ -15480,6 +15870,28 @@ describe("ConversationManager", () => {
     );
     const failedCard = vi.mocked(lark.patchCard).mock.calls[0]![1] as Record<string, unknown>;
     expect(JSON.stringify(failedCard)).toContain("Twinny 服务退出");
+  });
+
+  it("retains side card history when recovering an interrupted side turn", async () => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    const storage = new SqliteConversationRepository(db);
+    const record = larkMessageRecord({ larkMessageId: "m_side_recover", routeKind: "side_message", codexThreadId: "thread_side_recover", agentCardMessageId: "old_card" });
+    storage.saveAgentCardCheckpoint("m_side_recover", "p2p_ou_guest", "thread_side_recover", JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m_side_recover", messageId: "new_card", startedAt: 1,
+      messages: [{ id: "a", text: "older history" }, { id: "b", text: "current side history" }],
+      pageMessages: [{ id: "a", text: "older history" }, { id: "b", text: "current side history" }], pageStart: 1, fallbackPlain: false
+    } }));
+    const { repository } = createRepository(conversationRecord(), { larkMessages: [record] });
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
+    const lark = createLarkResponder();
+    await createManager({ repository, lark, config: cardModeConfig() }).recoverUnfinishedMessages();
+    expect(lark.patchCard).toHaveBeenCalledWith("new_card", expect.anything());
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("current side history");
+    const saved = JSON.parse(storage.getAgentCardCheckpoint("m_side_recover", "p2p_ou_guest", "thread_side_recover")!);
+    expect(saved.card.messages[0].text).toBe("older history");
+    expect(saved.card.pendingTerminal).toBeUndefined();
   });
 
   it("interrupts running side turns during shutdown and removes the side input", async () => {

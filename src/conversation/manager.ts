@@ -17,6 +17,9 @@ import {
 } from "../markdown.js";
 import {
   imageElement,
+  fittingAgentCardMessageCount,
+  measureLarkCard,
+  splitAgentCardMessageToFit,
   markdownElement,
   mediaElement,
   PLAN_IMPLEMENT_INSTRUCTION_FORM_NAME,
@@ -148,6 +151,7 @@ const SEARCH_THREADS_CODEX_PAGE_SIZE = 100;
 const RESUME_THREAD_PREVIEW_NAME_LIMIT = 20;
 const LARK_SINGLE_MESSAGE_UPDATE_FREQUENCY_LIMIT_CODE = 230020;
 const AGENT_CARD_TIMER_INTERVAL_MS = 10_000;
+const AGENT_CARD_PAGE_BUDGET = { requestBytes: 24_000, taggedObjects: 80 };
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD = 3;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
 const ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS = 120_000;
@@ -293,6 +297,9 @@ export interface ConversationRepository extends TriggerIdentityRepository {
     record: LarkMessageRecord
   ): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
   listUnfinishedLarkMessages(): Promise<LarkMessageRecord[]> | LarkMessageRecord[];
+  saveAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string, json: string): Promise<void> | void;
+  getAgentCardCheckpoint?(messageId: string, stateKey: string, threadId: string): Promise<string | undefined> | string | undefined;
+  listTerminalAgentCardCheckpoints?(): Promise<Array<{ messageId: string; stateKey: string; threadId: string; json: string }>> | Array<{ messageId: string; stateKey: string; threadId: string; json: string }>;
   upsertCodexThread(input: {
     codexThreadId: string;
     conversationKey: string;
@@ -1180,6 +1187,19 @@ interface ActiveTurnCardState {
   rateLimitedUntilMs?: number;
   fallbackPlain: boolean;
   lastRenderedJson?: string;
+  pageStart?: number;
+  checkpointMessageId?: string;
+  pageMessages?: TwinnyAgentCardMessage[];
+  pageSourceCount?: number;
+  pendingPage?: { end: number; rendered: LarkCardJson; uuid: string; previousMessageId: string; archived: LarkCardJson; outcomeUnknown?: boolean };
+  pendingArchives?: Array<{ messageId: string; rendered: LarkCardJson }>;
+  pendingInitial?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
+  pendingTerminal?: { messageId: string; rendered: LarkCardJson };
+  terminalResult?: { text: string; status: "finished" };
+  terminalPlan?: {
+    pages: Array<{ start: number; end: number; rendered: LarkCardJson; archived: LarkCardJson }>;
+    rendered: LarkCardJson;
+  };
 }
 
 interface ActiveTurnCardTimer {
@@ -1427,6 +1447,8 @@ export class ConversationManager {
   private readonly log: Logger;
   private shuttingDown = false;
   private cronTimer?: NodeJS.Timeout;
+  private terminalCardRecoveryTimer?: NodeJS.Timeout;
+  private terminalCardRecovery?: Promise<void>;
   private cronSchedulerStarted = false;
 
   constructor(private readonly options: ConversationManagerOptions) {
@@ -1825,6 +1847,10 @@ export class ConversationManager {
       return;
     }
     this.shuttingDown = true;
+    if (this.terminalCardRecoveryTimer) {
+      clearTimeout(this.terminalCardRecoveryTimer);
+      this.terminalCardRecoveryTimer = undefined;
+    }
     if (this.cronTimer) {
       clearTimeout(this.cronTimer);
       this.cronTimer = undefined;
@@ -2027,6 +2053,10 @@ export class ConversationManager {
   }
 
   async recoverUnfinishedMessages(options: { profile?: ProfileName } = {}): Promise<void> {
+    if (!options.profile) {
+      await this.recoverTerminalAgentCardCheckpoints();
+      this.scheduleTerminalCardRecovery();
+    }
     const records = await this.options.repository.listUnfinishedLarkMessages();
     if (records.length === 0) {
       return;
@@ -2042,8 +2072,8 @@ export class ConversationManager {
       const context = contextForRecoveredRecord(record);
       if (record.routeKind === "side_message") {
         if (record.larkMessageId) {
-          await this.markMessagesFailedBestEffort([record.larkMessageId]);
           await this.patchRecoveredSideCardFailedBestEffort(record, context, SIDE_SHUTDOWN_ERROR);
+          await this.markMessagesFailedBestEffort([record.larkMessageId]);
         }
         continue;
       }
@@ -2360,6 +2390,7 @@ export class ConversationManager {
     const conversation = await this.getOrCreateRecoveryConversation(context, allRecords, anchor.original);
     const profile = conversation.profile;
     const recoveredThreadId = lastDefined(allRecords.map((record) => record.codexThreadId)) ?? conversation.codexThreadId;
+    const recoveredCard = await this.readAgentCardCheckpoint(context.stateKey, recoveredThreadId, allRecords);
     const recoveredThread = await this.options.repository.getCodexThreadById(recoveredThreadId);
     const workspace = recoveredThread?.workspace || conversation.workspace;
     if (recoveredThread && isRecoverableGoalStatus(recoveredThread.goalStatus) && this.options.codex.getThreadGoal) {
@@ -2384,6 +2415,7 @@ export class ConversationManager {
             workspace,
             recovering: true,
             objective: goal.objective,
+            card: recoveredCard,
             usageTargetMessageId: usageTarget.messageId,
             usageCarryover: usageTarget.carryover
           });
@@ -2416,6 +2448,7 @@ export class ConversationManager {
       threadId: activeThread.threadId,
       workspace: activeThread.workspace,
       input: ConversationManager.recoveryPrompt,
+      card: activeThread.replacedMissingThread ? undefined : recoveredCard,
       usageTargetMessageId: usageTarget?.messageId,
       usageCarryover: usageTarget?.carryover
     });
@@ -6656,6 +6689,9 @@ export class ConversationManager {
     const messages = [...session.historyMessages, receivedMessage];
     session.card.startedAt = startedAt;
     session.card.messages = messages;
+    session.card.pageMessages = undefined;
+    session.card.pageSourceCount = undefined;
+    session.card.pageStart = 0;
     if (session.card.completedPatchRetryTimer) {
       clearTimeout(session.card.completedPatchRetryTimer);
     }
@@ -10425,8 +10461,9 @@ export class ConversationManager {
       return;
     }
     if (active.completedStatus === "completed") {
-      await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
       await this.completeAgentCardBestEffort(state, active);
+      await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
+      this.scheduleTerminalCardRecovery();
       await this.replyInitialDocCommentTerminalBestEffort(active, docCommentTerminalText(active));
     } else {
       await this.markMessagesFailedBestEffort([...active.processingMessageIds]);
@@ -10463,10 +10500,11 @@ export class ConversationManager {
       await this.clearReactionBestEffort(active);
     }
     if (!active.cancelRequested && active.completedStatus === "completed") {
-      await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
       if (!active.agentCardFinishedEarly) {
         await this.completeAgentCardBestEffort(state, active);
       }
+      await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
+      this.scheduleTerminalCardRecovery();
     } else if (!active.cancelRequested) {
       await this.markMessagesFailedBestEffort([...active.processingMessageIds]);
       if (!active.agentCardFinishedEarly) {
@@ -12715,13 +12753,38 @@ export class ConversationManager {
       this.startAgentCardTimer(state, active);
       return true;
     }
+    if (card.pendingInitial?.outcomeUnknown) {
+      try {
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        this.log.warn({ error, messageId: active.replyMessageId }, "failed to save pending initial card checkpoint");
+      }
+      this.log.warn({ messageId: active.replyMessageId }, "initial agent card delivery outcome remains unknown");
+      return true;
+    }
     try {
-      const rendered = this.renderAgentCard(state, active, "working");
-      const result = await this.sendNewAgentCardMessage(card, rendered);
+      this.prepareAgentCardPageMessages(state, active, card);
+      const messages = activeCardMessagesForRender(active, "working");
+      const count = fittingAgentCardMessageCount(messages, (page) => this.renderAgentCard(state, active, "working", undefined, undefined, page), AGENT_CARD_PAGE_BUDGET);
+      if (messages.length > 0 && count === 0) throw new Error("Agent card message exceeds page budget");
+      const rendered = this.renderAgentCard(state, active, "working", undefined, undefined, messages.slice(0, count));
+      const durable = !!this.options.repository.saveAgentCardCheckpoint && active.processingMessageIds.size > 0;
+      if (durable) {
+        card.pendingInitial ??= { uuid: createLarkUuid("twinny-card-initial", active.threadId, active.replyMessageId), rendered, outcomeUnknown: false };
+        card.pendingInitial.outcomeUnknown = true;
+        try {
+          await this.saveAgentCardCheckpoint(active, card);
+        } catch (error) {
+          card.pendingInitial.outcomeUnknown = false;
+          throw error;
+        }
+      }
+      const result = await this.sendNewAgentCardMessage(card, card.pendingInitial?.rendered ?? rendered, card.pendingInitial?.uuid);
       if (!result?.messageId) {
         throw new Error("Lark card send did not return message_id");
       }
       card.messageId = result.messageId;
+      card.pendingInitial = undefined;
       card.unavailableCardProbeAfterMs = undefined;
       card.rateLimitedUntilMs = undefined;
       card.consecutiveRateLimitedPatches = 0;
@@ -12730,9 +12793,28 @@ export class ConversationManager {
         await this.updateAgentCardMessageMetadataBestEffort(active.replyMessageId, { agentCardMessageId: result.messageId });
       }
       card.lastRenderedJson = JSON.stringify(rendered);
+      await this.saveAgentCardCheckpoint(active, card);
       this.startAgentCardTimer(state, active);
+      if (count < messages.length) await this.patchAgentCardBestEffort(state, active, "working");
       return true;
     } catch (error) {
+      if (card.messageId) {
+        this.log.warn({ error, messageId: card.messageId }, "agent card created but checkpoint or update failed");
+        this.startAgentCardTimer(state, active);
+        return true;
+      }
+      if (card.pendingInitial?.outcomeUnknown && isUnknownLarkSendOutcome(error)) {
+        this.log.warn({ error, messageId: active.replyMessageId }, "initial agent card delivery outcome unknown");
+        return true;
+      }
+      if (card.pendingInitial) {
+        card.pendingInitial.outcomeUnknown = false;
+        try {
+          await this.saveAgentCardCheckpoint(active, card);
+        } catch (checkpointError) {
+          this.log.warn({ error: checkpointError, messageId: active.replyMessageId }, "failed to save initial card failure checkpoint");
+        }
+      }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to create agent card; falling back to plain");
       card.fallbackPlain = true;
       this.stopAgentCardTimer(active);
@@ -12742,19 +12824,22 @@ export class ConversationManager {
 
   private async sendNewAgentCardMessage(
     card: ActiveTurnCardState,
-    rendered: LarkCardJson
+    rendered: LarkCardJson,
+    uuid?: string
   ): Promise<LarkReplyResult | LarkSendMessageResult | void> {
     const delivery = card.delivery;
     if (!delivery) {
-      return this.options.lark.replyCard(card.anchorMessageId, rendered);
+      return uuid
+        ? this.options.lark.replyCard(card.anchorMessageId, rendered, { uuid })
+        : this.options.lark.replyCard(card.anchorMessageId, rendered);
     }
     if (delivery.kind === "reply") {
-      return this.options.lark.replyCard(delivery.messageId, rendered, delivery.options);
+      return this.options.lark.replyCard(delivery.messageId, rendered, uuid ? { ...delivery.options, uuid } : delivery.options);
     }
     if (delivery.conversationType === "p2p") {
-      return this.options.lark.sendCardToOpenId(delivery.chatId, rendered, { uuid: delivery.uuid });
+      return this.options.lark.sendCardToOpenId(delivery.chatId, rendered, { uuid: uuid ?? delivery.uuid });
     }
-    return this.options.lark.sendCardToChatId(delivery.chatId, rendered, { uuid: delivery.uuid });
+    return this.options.lark.sendCardToChatId(delivery.chatId, rendered, { uuid: uuid ?? delivery.uuid });
   }
 
   private async patchAgentCardBestEffort(
@@ -12776,6 +12861,7 @@ export class ConversationManager {
     if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0)) {
       return false;
     }
+    if (!(await this.advanceAgentCardPages(state, active, card, effectiveStatus, error))) return false;
     const rendered = this.renderAgentCard(state, active, effectiveStatus, undefined, error);
     const serialized = JSON.stringify(rendered);
     if (serialized === card.lastRenderedJson) {
@@ -12795,7 +12881,246 @@ export class ConversationManager {
     card.unavailableCardProbeAfterMs = undefined;
     card.rateLimitedUntilMs = undefined;
     card.lastRenderedJson = serialized;
+    await this.saveAgentCardCheckpoint(active, card);
     return true;
+  }
+
+  private async saveAgentCardCheckpoint(active: ActiveTurn, card: ActiveTurnCardState): Promise<void> {
+    if (!this.options.repository.saveAgentCardCheckpoint) return;
+    const messageId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
+    if (!messageId) return;
+    card.checkpointMessageId = messageId;
+    const { timer: _timer, completedPatchRetryTimer: _completed, acceptedPlanPatchTimer: _accepted,
+      waitingNotificationTimer: _waiting, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
+    await this.options.repository.saveAgentCardCheckpoint(messageId, active.context.stateKey, active.threadId,
+      JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] }));
+  }
+
+  private async recoverTerminalAgentCardCheckpoints(): Promise<void> {
+    if (this.terminalCardRecovery) return this.terminalCardRecovery;
+    this.terminalCardRecovery = this.recoverTerminalAgentCardCheckpointsOnce();
+    try {
+      await this.terminalCardRecovery;
+    } finally {
+      this.terminalCardRecovery = undefined;
+    }
+  }
+
+  private scheduleTerminalCardRecovery(attempt = 0): void {
+    const delay = [10_000, 30_000, 120_000][attempt];
+    if (this.shuttingDown || this.terminalCardRecoveryTimer || delay === undefined ||
+      !this.options.repository.listTerminalAgentCardCheckpoints) return;
+    this.terminalCardRecoveryTimer = setTimeout(() => {
+      this.terminalCardRecoveryTimer = undefined;
+      void this.recoverTerminalAgentCardCheckpoints()
+        .catch((error) => this.log.warn({ error }, "failed to recover terminal agent cards"))
+        .finally(() => this.scheduleTerminalCardRecovery(attempt + 1));
+    }, delay);
+    this.terminalCardRecoveryTimer.unref?.();
+  }
+
+  private async recoverTerminalAgentCardCheckpointsOnce(): Promise<void> {
+    const repository = this.options.repository;
+    if (!repository.listTerminalAgentCardCheckpoints || !repository.saveAgentCardCheckpoint) return;
+    for (const row of await repository.listTerminalAgentCardCheckpoints()) {
+      await this.getState(row.stateKey).controlQueue.enqueue(async () => {
+      try {
+        const json = repository.getAgentCardCheckpoint
+          ? await repository.getAgentCardCheckpoint(row.messageId, row.stateKey, row.threadId)
+          : row.json;
+        if (!json) return;
+        const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
+        const card = snapshot.card;
+        if (snapshot.version !== 1 || !card || !Array.isArray(card.messages)) throw new Error("invalid card checkpoint");
+        const save = () => repository.saveAgentCardCheckpoint!(row.messageId, row.stateKey, row.threadId, JSON.stringify(snapshot));
+        let archiveFailed = false;
+        for (const archive of [...(card.pendingArchives ?? [])]) {
+          try {
+            await this.options.lark.patchCard(archive.messageId, archive.rendered);
+            card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
+            await save();
+          } catch (error) {
+            this.log.warn({ error, messageId: archive.messageId }, "failed to recover archived agent card page");
+            archiveFailed = true;
+            break;
+          }
+        }
+        if (archiveFailed || card.pendingInitial?.outcomeUnknown) return;
+        if (card.terminalPlan && card.messageId) {
+          while (card.pendingPage || card.terminalPlan.pages.length > 0) {
+            if (!card.pendingPage) {
+              const page = card.terminalPlan.pages[0]!;
+              if ((card.pageStart ?? 0) !== page.start) throw new Error("terminal page checkpoint out of sequence");
+              card.pendingPage = {
+                end: page.end, rendered: page.rendered, archived: page.archived, previousMessageId: card.messageId,
+                uuid: createLarkUuid("twinny-card-page-recovery", row.threadId, row.messageId, card.messageId, String(page.end))
+              };
+            }
+            const pending = card.pendingPage;
+            if (pending.outcomeUnknown) break;
+            pending.outcomeUnknown = true;
+            await save();
+            let result: LarkReplyResult | LarkSendMessageResult | void;
+            try {
+              result = await this.sendNewAgentCardMessage(card, pending.rendered, pending.uuid);
+            } catch (error) {
+              if (!isUnknownLarkSendOutcome(error)) {
+                pending.outcomeUnknown = false;
+                await save();
+              }
+              throw error;
+            }
+            if (!result?.messageId) break;
+            card.messageId = result.messageId;
+            card.pageStart = pending.end;
+            card.pendingPage = undefined;
+            if (card.terminalPlan.pages[0]?.end === pending.end) card.terminalPlan.pages.shift();
+            (card.pendingArchives ??= []).push({ messageId: pending.previousMessageId, rendered: pending.archived });
+            await save();
+            await this.options.lark.patchCard(pending.previousMessageId, pending.archived);
+            card.pendingArchives = card.pendingArchives.filter((archive) => archive.messageId !== pending.previousMessageId);
+            await save();
+          }
+          if (card.pendingPage || card.terminalPlan.pages.length > 0) return;
+          card.pendingTerminal = { messageId: card.messageId, rendered: card.terminalPlan.rendered };
+          await save();
+        }
+        if (card.pendingTerminal && !card.pendingPage && !card.pendingInitial?.outcomeUnknown) {
+          const terminal = card.pendingTerminal;
+          await this.options.lark.patchCard(terminal.messageId, terminal.rendered);
+          card.lastRenderedJson = JSON.stringify(terminal.rendered);
+          card.pendingTerminal = undefined;
+          card.terminalPlan = undefined;
+          await save();
+        }
+      } catch (error) {
+        this.log.warn({ error, messageId: row.messageId }, "failed to recover terminal agent card checkpoint");
+      }
+      });
+    }
+  }
+
+  private async readAgentCardCheckpoint(stateKey: string, threadId: string, records: LarkMessageRecord[]): Promise<ActiveTurnCardState | undefined> {
+    if (!this.options.repository.getAgentCardCheckpoint) return undefined;
+    for (const record of records) {
+      if (!record.larkMessageId) continue;
+      const json = await this.options.repository.getAgentCardCheckpoint(record.larkMessageId, stateKey, threadId);
+      if (!json) continue;
+      try {
+        const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState; plainDeliveredMessageIds?: string[] };
+        const card = snapshot.card;
+        if (snapshot.version !== 1 || !card || typeof card.anchorMessageId !== "string" || !Array.isArray(card.messages) || typeof card.fallbackPlain !== "boolean") {
+          throw new Error("invalid card checkpoint");
+        }
+        card.checkpointMessageId = record.larkMessageId;
+        card.plainDeliveredMessageIds = new Set(snapshot.plainDeliveredMessageIds ?? []);
+        return card;
+      } catch (error) {
+        this.log.warn({ error, messageId: record.larkMessageId }, "invalid agent card checkpoint; preserving stored data");
+        throw error;
+      }
+    }
+    return undefined;
+  }
+
+  private prepareAgentCardPageMessages(state: ConversationState, active: ActiveTurn, card: ActiveTurnCardState): void {
+    const pages = card.pageMessages ??= [];
+    const render = (message: TwinnyAgentCardMessage) => this.renderAgentCard(state, active, "working", undefined, undefined, [message]);
+    for (let index = card.pageSourceCount ?? 0; index < card.messages.length; index++) {
+      const message = card.messages[index]!;
+      const size = measureLarkCard(render(message));
+      const parts = size.requestBytes > AGENT_CARD_PAGE_BUDGET.requestBytes || size.taggedObjects > AGENT_CARD_PAGE_BUDGET.taggedObjects
+        ? splitAgentCardMessageToFit(message, render, { requestBytes: 12_000, taggedObjects: AGENT_CARD_PAGE_BUDGET.taggedObjects })
+        : [message];
+      pages.push(...parts);
+      card.pageSourceCount = index + 1;
+    }
+  }
+
+  private async advanceAgentCardPages(state: ConversationState, active: ActiveTurn, card: ActiveTurnCardState, targetStatus: TwinnyAgentCardStatus = "working", error?: string, finalElements?: LarkCardElement[], summaryText?: string, flush = false): Promise<boolean> {
+    this.prepareAgentCardPageMessages(state, active, card);
+    await this.saveAgentCardCheckpoint(active, card);
+    for (const archive of [...(card.pendingArchives ?? [])]) {
+      try {
+        await this.options.lark.patchCard(archive.messageId, archive.rendered);
+        card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        this.log.warn({ error, messageId: archive.messageId }, "failed to archive agent card page; will retry");
+      }
+    }
+    while (card.messageId) {
+      if (!card.pendingPage) {
+        const start = card.pageStart ?? 0;
+        const messages = card.pageMessages!.slice(start);
+        const render = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "working", undefined, undefined, page);
+        const measured = measureLarkCard(this.renderAgentCard(state, active, targetStatus, finalElements, error, messages, summaryText));
+        if ((!flush || messages.length === 0) && measured.requestBytes <= AGENT_CARD_PAGE_BUDGET.requestBytes && measured.taggedObjects <= AGENT_CARD_PAGE_BUDGET.taggedObjects) return true;
+        const archivedRender = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "archived", undefined, undefined, page);
+        const count = Math.min(fittingAgentCardMessageCount(messages, render, AGENT_CARD_PAGE_BUDGET), fittingAgentCardMessageCount(messages, archivedRender, AGENT_CARD_PAGE_BUDGET));
+        if (count === 0) {
+          this.log.warn({ messageId: card.messageId }, "agent card content cannot be paginated within budget");
+          return false;
+        }
+        const end = start + count;
+        const remaining = card.pageMessages!.slice(end);
+        const nextCount = fittingAgentCardMessageCount(remaining, render, AGENT_CARD_PAGE_BUDGET);
+        if (remaining.length > 0 && nextCount === 0) {
+          this.log.warn({ messageId: card.messageId }, "agent card message exceeds page budget");
+          return false;
+        }
+        card.pendingPage = {
+          end, previousMessageId: card.messageId,
+          uuid: createLarkUuid("twinny-card-page", active.threadId, String(active.runId), card.messageId, String(end)),
+          archived: archivedRender(messages.slice(0, count)),
+          rendered: render(remaining.slice(0, nextCount))
+        };
+      }
+      const pending = card.pendingPage;
+      if (pending.outcomeUnknown) {
+        this.log.warn({ messageId: pending.previousMessageId }, "agent card page delivery outcome remains unknown");
+        return false;
+      }
+      pending.outcomeUnknown = true;
+      try {
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        pending.outcomeUnknown = false;
+        throw error;
+      }
+      let result: LarkReplyResult | LarkSendMessageResult | void;
+      try {
+        result = await this.sendNewAgentCardMessage(card, pending.rendered, pending.uuid);
+      } catch (error) {
+        if (!isUnknownLarkSendOutcome(error)) {
+          pending.outcomeUnknown = false;
+          await this.saveAgentCardCheckpoint(active, card);
+        }
+        this.log.warn({ error, messageId: pending.previousMessageId }, "failed to send agent card page; will retry when safe");
+        return false;
+      }
+      if (!result?.messageId) {
+        this.log.warn({ messageId: pending.previousMessageId }, "agent card page send returned no message id; delivery outcome unknown");
+        return false;
+      }
+      card.messageId = result.messageId;
+      card.pageStart = pending.end;
+      card.lastRenderedJson = JSON.stringify(pending.rendered);
+      card.pendingPage = undefined;
+      if (card.terminalPlan?.pages[0]?.end === pending.end) card.terminalPlan.pages.shift();
+      active.lastAgentReplyMessageId = result.messageId;
+      (card.pendingArchives ??= []).push({ messageId: pending.previousMessageId, rendered: pending.archived });
+      await this.saveAgentCardCheckpoint(active, card);
+      try {
+        await this.options.lark.patchCard(pending.previousMessageId, pending.archived);
+        card.pendingArchives = card.pendingArchives?.filter((item) => item.messageId !== pending.previousMessageId);
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        this.log.warn({ error, messageId: pending.previousMessageId }, "failed to archive agent card page; will retry");
+      }
+      if (active.kind === "side") await this.updateAgentCardMessageMetadataBestEffort(active.replyMessageId, { agentCardMessageId: result.messageId });
+    }
+    return false;
   }
 
   private recordNonTerminalAgentCardRateLimit(
@@ -12839,6 +13164,13 @@ export class ConversationManager {
       return;
     }
 
+    if (card.messageId && !(await this.advanceAgentCardPages(state, active, card, status))) {
+      if (attempt < 2 && !card.pendingPage?.outcomeUnknown) {
+        card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS);
+        this.scheduleWaitingAgentCardNotification(state, active, status, attempt + 1);
+      }
+      return;
+    }
     const rendered = this.renderAgentCard(state, active, status);
     const serialized = JSON.stringify(rendered);
     if (!card.messageId) {
@@ -12941,9 +13273,18 @@ export class ConversationManager {
   ): Promise<void> {
     const card = active.card;
     this.stopAgentCardTimer(active);
+    if (card && !card.fallbackPlain) {
+      card.terminalResult = { status: "finished", text: active.resultText ?? active.finalAgentMessageText ?? "" };
+      try {
+        await this.saveAgentCardCheckpoint(active, card);
+      } catch (error) {
+        this.log.warn({ error, messageId: active.replyMessageId }, "failed to save terminal card checkpoint");
+      }
+    }
     if (!card?.messageId || card.fallbackPlain || !isAgentCardOwnedByActive(active, card)) {
       return;
     }
+    let terminalPlanPersisted = false;
     try {
       const final = active.kind === "compact"
         ? { text: COMPACT_COMPLETED_TEXT, processMessages: [] }
@@ -12963,9 +13304,60 @@ export class ConversationManager {
           summaryText: output.summaryText
         });
       }
-      const rendered = this.renderAgentCard(state, active, "finished", output.elements, undefined, final.processMessages, output.summaryText);
+      this.prepareAgentCardPageMessages(state, active, card);
+      let finalElements = output.elements;
+      let flush = false;
+      const emptyFinal = this.renderAgentCard(state, active, "finished", finalElements, undefined, [], output.summaryText);
+      const finalSize = measureLarkCard(emptyFinal);
+      if (finalSize.requestBytes > AGENT_CARD_PAGE_BUDGET.requestBytes || finalSize.taggedObjects > AGENT_CARD_PAGE_BUDGET.taggedObjects) {
+        if (finalElements.length !== 1 || finalElements[0]?.tag !== "markdown" || typeof finalElements[0]?.content !== "string") {
+          throw new Error("Final card fixed content exceeds page budget");
+        }
+        const message = { id: `final-page:${active.runId}`, text: finalElements[0].content };
+        const parts = splitAgentCardMessageToFit(message, (part) => this.renderAgentCard(state, active, "finished", [markdownElement(part.displayText ?? part.text)], undefined, [], output.summaryText), { requestBytes: 12_000, taggedObjects: AGENT_CARD_PAGE_BUDGET.taggedObjects });
+        card.pageMessages!.push(...parts.slice(0, -1));
+        const last = parts.at(-1)!;
+        finalElements = [markdownElement(last.displayText ?? last.text)];
+        flush = parts.length > 1;
+      }
+      const processIds = new Set(final.processMessages.map((message) => message.id));
+      const renderWorking = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "working", undefined, undefined, page);
+      const renderArchived = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "archived", undefined, undefined, page);
+      const planPages: NonNullable<ActiveTurnCardState["terminalPlan"]>["pages"] = [];
+      let planStart = card.pendingPage?.end ?? card.pageStart ?? 0;
+      for (;;) {
+        const remaining = card.pageMessages!.slice(planStart);
+        const size = measureLarkCard(this.renderAgentCard(state, active, "finished", finalElements, undefined, remaining, output.summaryText));
+        if ((!flush || remaining.length === 0) && size.requestBytes <= AGENT_CARD_PAGE_BUDGET.requestBytes && size.taggedObjects <= AGENT_CARD_PAGE_BUDGET.taggedObjects) break;
+        const count = Math.min(fittingAgentCardMessageCount(remaining, renderWorking, AGENT_CARD_PAGE_BUDGET), fittingAgentCardMessageCount(remaining, renderArchived, AGENT_CARD_PAGE_BUDGET));
+        if (count === 0) throw new Error("Terminal agent card content cannot be paginated within budget");
+        const end = planStart + count;
+        const next = card.pageMessages!.slice(end);
+        const nextCount = fittingAgentCardMessageCount(next, renderWorking, AGENT_CARD_PAGE_BUDGET);
+        if (next.length > 0 && nextCount === 0) throw new Error("Terminal agent card message exceeds page budget");
+        planPages.push({ start: planStart, end, archived: renderArchived(remaining.slice(0, count)), rendered: renderWorking(next.slice(0, nextCount)) });
+        planStart = end;
+      }
+      const planVisibleMessages = card.pageMessages!.slice(planStart).filter((message) =>
+        processIds.has(message.id) || final.processMessages.some((original) => message.id.startsWith(`${original.id}:part:`))
+      );
+      card.terminalPlan = {
+        pages: planPages,
+        rendered: this.renderAgentCard(state, active, "finished", finalElements, undefined, planVisibleMessages, output.summaryText)
+      };
+      await this.saveAgentCardCheckpoint(active, card);
+      terminalPlanPersisted = this.options.repository.saveAgentCardCheckpoint !== undefined;
+      if (!(await this.advanceAgentCardPages(state, active, card, "finished", undefined, finalElements, output.summaryText, flush))) {
+        this.log.warn({ messageId: card.messageId }, "unable to finish paging agent card history");
+        return;
+      }
+      const visibleMessages = activeCardMessagesForRender(active, "finished").filter((message) =>
+        processIds.has(message.id) || final.processMessages.some((original) => message.id.startsWith(`${original.id}:part:`))
+      );
+      const rendered = this.renderAgentCard(state, active, "finished", finalElements, undefined, visibleMessages, output.summaryText);
       const previousMessageId = card.messageId;
       const shouldUpdateInPlace =
+        this.options.repository.saveAgentCardCheckpoint !== undefined ||
         active.kind === "side" ||
         card.delivery !== undefined ||
         state.pendingBatch.length > 0 ||
@@ -12985,6 +13377,10 @@ export class ConversationManager {
       }
       await this.replyAgentCardFilesOnceBestEffort(active, output.files, options);
     } catch (error) {
+      if (card.terminalPlan && terminalPlanPersisted) {
+        this.log.warn({ error, messageId: active.replyMessageId }, "failed to finalize agent card; retaining terminal checkpoint");
+        return;
+      }
       this.log.warn({ error, messageId: active.replyMessageId }, "failed to finalize agent card; falling back to plain");
       card.fallbackPlain = true;
       await this.replyAgentMessageBestEffort(active, active.replyMessageId, {
@@ -13038,6 +13434,8 @@ export class ConversationManager {
     if (!isAgentCardMessageCurrent(active, card, messageId)) {
       return;
     }
+    card.pendingTerminal = { messageId, rendered };
+    await this.saveAgentCardCheckpoint(active, card);
     try {
       await this.options.lark.patchCard(messageId, rendered);
       if (!isAgentCardMessageCurrent(active, card, messageId)) {
@@ -13045,6 +13443,9 @@ export class ConversationManager {
       }
       active.lastAgentReplyMessageId = messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
+      card.pendingTerminal = undefined;
+      card.terminalPlan = undefined;
+      await this.saveAgentCardCheckpoint(active, card);
     } catch (error) {
       if (!isRetryableAgentCardPatch(error)) {
         if (isUnknownLarkSendOutcome(error)) {
@@ -13118,6 +13519,9 @@ export class ConversationManager {
       }
       active.lastAgentReplyMessageId = messageId;
       card.lastRenderedJson = JSON.stringify(rendered);
+      card.pendingTerminal = undefined;
+      card.terminalPlan = undefined;
+      await this.saveAgentCardCheckpoint(active, card);
     } catch (error) {
       outcomeUnknown ||= isUnknownLarkSendOutcome(error);
       if (isRetryableAgentCardPatch(error)) {
@@ -13144,6 +13548,7 @@ export class ConversationManager {
     messageId: string
   ): Promise<void> {
     if (!isAgentCardMessageCurrent(active, card, messageId)) return;
+    if (card.terminalPlan && this.options.repository.saveAgentCardCheckpoint) return;
     card.fallbackPlain = true;
     await this.replyAgentMessageBestEffort(active, active.replyMessageId, {
       id: "final",
@@ -13294,15 +13699,21 @@ export class ConversationManager {
     context: MessageContext,
     error: string
   ): Promise<void> {
-    if (!record.agentCardMessageId) {
+    const card = record.codexThreadId
+      ? await this.readAgentCardCheckpoint(context.stateKey, record.codexThreadId, [record])
+      : undefined;
+    if (card?.pendingInitial?.outcomeUnknown || card?.pendingPage?.outcomeUnknown) {
+      this.log.warn({ messageId: record.larkMessageId }, "side card delivery outcome unknown; retaining checkpoint");
+      return;
+    }
+    const messageId = card?.messageId ?? record.agentCardMessageId;
+    if (!messageId) {
       return;
     }
     try {
-      await this.options.lark.patchCard(
-        record.agentCardMessageId,
-        renderTwinnyAgentCard({
+      const rendered = renderTwinnyAgentCard({
           status: "failed",
-          messages: [],
+          messages: card ? (card.pageMessages ?? card.messages).slice(card.pageStart ?? 0) : [],
           elapsedMs: Math.max(Date.now() - (record.processingStartedAt ?? record.receivedAt), 0),
           queueDepth: 0,
           queueNextMessage: false,
@@ -13313,10 +13724,22 @@ export class ConversationManager {
           subtitle: sideCardSubtitle("failed", undefined),
           hideQueueControls: true,
           error
-        })
-      );
+        });
+      if (card && record.larkMessageId && record.codexThreadId && this.options.repository.saveAgentCardCheckpoint) {
+        card.pendingTerminal = { messageId, rendered };
+        const { plainDeliveredMessageIds, ...snapshot } = card;
+        await this.options.repository.saveAgentCardCheckpoint(record.larkMessageId, context.stateKey, record.codexThreadId,
+          JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] }));
+      }
+      await this.options.lark.patchCard(messageId, rendered);
+      if (card && record.larkMessageId && record.codexThreadId && this.options.repository.saveAgentCardCheckpoint) {
+        card.pendingTerminal = undefined;
+        const { plainDeliveredMessageIds, ...snapshot } = card;
+        await this.options.repository.saveAgentCardCheckpoint(record.larkMessageId, context.stateKey, record.codexThreadId,
+          JSON.stringify({ version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] }));
+      }
     } catch (patchError) {
-      this.log.warn({ error: patchError, messageId: record.agentCardMessageId }, "failed to update recovered side card");
+      this.log.warn({ error: patchError, messageId }, "failed to update recovered side card");
     }
   }
 
@@ -13424,6 +13847,9 @@ export class ConversationManager {
 
   private async moveAgentCardBestEffort(state: ConversationState, active: ActiveTurn, anchorMessageId: string): Promise<void> {
     const card = active.card;
+    if (card?.messageId && !card.fallbackPlain && !(await this.advanceAgentCardPages(state, active, card))) {
+      return;
+    }
     if (card?.delivery) {
       if (card.messageId && !card.fallbackPlain) {
         await this.patchAgentCardBestEffort(state, active, "working");
@@ -17829,7 +18255,7 @@ function activeCardMessagesForRender(active: ActiveTurn, status: TwinnyAgentCard
   if (active.kind === "compact" && status === "working") {
     return [{ id: "compact-progress", text: COMPACT_PROGRESS_TEXT }];
   }
-  return active.card?.messages ?? [];
+  return (active.card?.pageMessages ?? active.card?.messages)?.slice(active.card?.pageStart ?? 0) ?? [];
 }
 
 function activeTurnMentionOpenIds(active: ActiveTurn): string[] {

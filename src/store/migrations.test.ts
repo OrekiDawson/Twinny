@@ -15,6 +15,26 @@ interface TableColumnRow {
 }
 
 describe("store migrations", () => {
+  it("upgrades version 12 without changing existing goal, conversation or message data", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 12) });
+      db.exec(`INSERT INTO conversations (conversation_key, type, chat_id, name, profile, thread_id, workspace, profile_codex_home, created_at, updated_at)
+        VALUES ('p2p_test', 'p2p', 'chat', 'name', 'guest', 'thread', '/workspace', '/home', 1, 1)`);
+      db.exec(`INSERT INTO threads (thread_id, conversation_key, profile, created_at, updated_at, goal_status)
+        VALUES ('thread', 'p2p_test', 'guest', 1, 1, 'active')`);
+      db.exec(`INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at)
+        VALUES ('message', 'event', 'user', 'message', 'processing', 'history', 1, 1)`);
+      runStoreMigrations(db);
+      expect(db.prepare('SELECT goal_status FROM threads WHERE thread_id = ?').get('thread')).toEqual({ goal_status: 'active' });
+      expect(db.prepare('SELECT workspace FROM conversations WHERE conversation_key = ?').get('p2p_test')).toEqual({ workspace: '/workspace' });
+      expect(db.prepare('SELECT text, status FROM lark_messages WHERE lark_message_id = ?').get('message')).toEqual({ text: 'history', status: 'processing' });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM agent_card_checkpoints').get()).toEqual({ count: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
   it("migrates legacy silent cron markers once while ordinary jobs stay audible", () => {
     const db = new TwinnyDatabase(":memory:");
     try {
@@ -39,8 +59,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(12);
-    expect(migrations).toHaveLength(12);
+    expect(currentStoreSchemaVersion).toBe(13);
+    expect(migrations).toHaveLength(13);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"
@@ -91,7 +111,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
 
       const conversationColumns = db.prepare<[], TableColumnRow>("PRAGMA table_info(conversations)").all().map((row) => ({
         name: row.name,
@@ -378,7 +398,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
     } finally {
       db.close();
     }
