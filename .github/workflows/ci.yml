@@ -58,3 +58,38 @@ jobs:
           path: dist
           if-no-files-found: error
           retention-days: 7
+
+      - name: 上传候选发行包
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-release-package
+          path: artifacts/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  package-acceptance:
+    name: 候选包安装检查 (${{ matrix.os }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-release-package
+          path: artifacts
+      - name: 空缓存安装、加载、重装及卸载
+        shell: pwsh
+        run: |
+          $env:RELEASE_VERSION = node -p "require('./package.json').version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
