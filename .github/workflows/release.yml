@@ -325,6 +325,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
     outputs:
       artifact_id: ${{ steps.source.outputs.artifactId }}
       digest: ${{ steps.source.outputs.digest }}
@@ -362,6 +363,26 @@ jobs:
           unzip -p "$RUNNER_TEMP/recovery.zip" "$archive" > "$RUNNER_TEMP/recovery-artifact/$archive"
           unzip -p "$RUNNER_TEMP/recovery.zip" SHA256SUMS > "$RUNNER_TEMP/recovery-artifact/SHA256SUMS"
           node scripts/release-artifact-check.mjs "$RUNNER_TEMP/recovery-artifact" "$RELEASE_VERSION"
+      - name: 核验原始构建和验收签名
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifactId }}
+          ARTIFACT_DIGEST: ${{ steps.source.outputs.digest }}
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/recovery-artifact/codex-twinny-bridge-$RELEASE_VERSION.tgz"
+          signer="github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" --source-digest "$SOURCE_SHA" --source-ref refs/heads/main --deny-self-hosted-runners
+          gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" --source-digest "$SOURCE_SHA" --source-ref refs/heads/main --deny-self-hosted-runners --predicate-type https://github.com/OrekiDawson/codex-twinny-bridge/attestations/release-acceptance/v1 --format json > "$RUNNER_TEMP/verified-recovery-acceptance.json"
+          ARCHIVE_SHA256="$(sha256sum "$package" | cut -d' ' -f1)" \
+          GITHUB_SHA="$SOURCE_SHA" GITHUB_RUN_ID="$SOURCE_RUN_ID" \
+          TWINNY_ARTIFACT_DIR="$RUNNER_TEMP/recovery-artifact" \
+          TWINNY_ACCEPTANCE_PROOF="$RUNNER_TEMP/verified-recovery-acceptance.json" \
+          node scripts/发行验收证明.mjs verify-attestation
       - name: 等待来源证明和标签保护
         run: |
           echo '::error::历史补发尚未验证原始构建来源证明、发行标签不可变保护和各平台验收的产物 ID 与摘要绑定，禁止发布。'

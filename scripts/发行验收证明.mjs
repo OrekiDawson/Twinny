@@ -57,7 +57,7 @@ export function verifyAttestation(results, expected) {
 
 function main() {
   const mode = process.argv[2];
-  verifyPackage(process.env);
+  verifyPackage(process.env, process.env.TWINNY_ARTIFACT_DIR || "artifacts");
   if (mode === "package") return;
   if (mode === "record") {
     const record = acceptanceRecord(process.env);
@@ -73,7 +73,7 @@ function main() {
     return;
   }
   if (mode === "verify-attestation") {
-    verifyAttestation(JSON.parse(readFileSync("verified-acceptance.json", "utf8")), expectedMetadata(process.env));
+    verifyAttestation(JSON.parse(readFileSync(process.env.TWINNY_ACCEPTANCE_PROOF || "verified-acceptance.json", "utf8")), expectedMetadata(process.env));
     return;
   }
   throw new Error("Invalid command");
