@@ -24,7 +24,7 @@ try {
   for (const entry of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "dist", "migrations", "configs", "README.md", "LICENSE"]) {
     cpSync(path.join(root, entry), path.join(stage, entry), { recursive: true });
   }
-  run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--ignore-scripts"], stage);
+  run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--package-import-method=copy", "--ignore-scripts"], stage);
   manifest.bundleDependencies = true;
   delete manifest.scripts.prepack;
   delete manifest.scripts.prepublishOnly;

@@ -61,6 +61,9 @@ try {
   }
   const actualVersion = installedCommandVersion();
   if (actualVersion !== installedVersion) throw new Error(`Version mismatch: ${actualVersion} != ${installedVersion}`);
+  run(process.execPath, ["--input-type=module", "-e",
+    "import { pathToFileURL } from 'node:url'; await import(pathToFileURL(process.argv[1]).href)",
+    path.join(packageDir, "dist", "app", "daemon.js")]);
   run(npm, [...npmArgs, ...install]);
   if (installedCommandVersion() !== installedVersion) throw new Error("Version mismatch after reinstall");
   run(npm, [...npmArgs, "uninstall", "--global", "--prefix", prefix, "--cache", cache, "--offline", "--no-audit", "--no-fund", "codex-twinny-bridge"]);
