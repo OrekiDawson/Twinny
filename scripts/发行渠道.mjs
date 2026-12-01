@@ -169,6 +169,22 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     release = await getRelease();
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
   }
+  const releaseId = release.id;
+  // Only incomplete assets on the verified draft may be removed for retry.
+  checkRelease({ ...release, assets: release.assets.filter((asset) => asset.state !== "starter") }, version, files);
+  for (const [name] of files) {
+    const current = await getRelease();
+    if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
+    checkRelease({ ...current, assets: current.assets.filter((asset) => asset.state !== "starter") }, version, files);
+    const assets = current.assets.filter((asset) => asset.name === name);
+    if (assets.length > 1) throw new Error(`Duplicate GitHub asset: ${name}`);
+    if (assets[0]?.state === "starter") {
+      if (!current.draft || !Number.isSafeInteger(assets[0].id) || assets[0].id <= 0) throw new Error(`Unsafe GitHub starter asset: ${name}`);
+      command("gh", ["api", "--method", "DELETE", `repos/${repo}/releases/assets/${assets[0].id}`]);
+    }
+  }
+  release = await getRelease();
+  if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
   const missing = checkRelease(release, version, files);
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
   for (const name of missing) {
