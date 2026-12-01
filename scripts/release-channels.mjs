@@ -86,19 +86,19 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
   let id;
   return async () => {
     if (id === undefined) {
+      const matches = [];
       for (let page = 1; ; page++) {
         const response = await request(`${base}?per_page=100&page=${page}`, { headers }, fetchImpl);
         if (!response) throw new Error("GitHub release list unavailable");
         const releases = await response.json();
         if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
-        const match = releases.find((release) => release.tag_name === `v${version}`);
-        if (match) {
-          if (!Number.isSafeInteger(match.id) || match.id <= 0) throw new Error("Invalid GitHub release ID");
-          id = match.id;
-          break;
-        }
-        if (releases.length < 100) return null;
+        matches.push(...releases.filter((release) => release.tag_name === `v${version}`));
+        if (releases.length < 100) break;
       }
+      if (matches.length > 1) throw new Error("Duplicate GitHub release tag");
+      if (matches.length === 0) return null;
+      if (!Number.isSafeInteger(matches[0].id) || matches[0].id <= 0) throw new Error("Invalid GitHub release ID");
+      id = matches[0].id;
     }
     const response = await request(`${base}/${id}`, { headers }, fetchImpl);
     if (!response) throw new Error("GitHub release missing");
@@ -126,7 +126,7 @@ export async function checkNpm(version, bytes, base = registry, fetchImpl = fetc
 }
 
 export function checkRelease(release, version, files) {
-  if (release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
+  if (!Number.isSafeInteger(release.id) || release.id <= 0 || release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
     throw new Error("GitHub release identity mismatch");
   }
   const missing = [];
@@ -159,11 +159,13 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
   const missing = checkRelease(release, version, files);
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
-  if (missing.length) command("gh", ["release", "upload", `v${version}`, ...missing.map((name) => path.join(directory, name)), "--repo", repo]);
+  for (const name of missing) {
+    command("gh", ["api", "--method", "POST", `https://uploads.github.com/repos/${repo}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`, "--header", "Content-Type: application/octet-stream", "--input", path.join(directory, name)]);
+  }
   const checked = await getRelease();
   if (!checked || checkRelease(checked, version, files).length) throw new Error("GitHub release assets missing");
   if (checked.draft) {
-    command("gh", ["release", "edit", `v${version}`, "--repo", repo, "--draft=false"]);
+    command("gh", ["api", "--method", "PATCH", `repos/${repo}/releases/${checked.id}`, "-F", "draft=false"]);
     const published = await getRelease();
     if (!published || published.draft || checkRelease(published, version, files).length) throw new Error("GitHub release publication verification failed");
   }

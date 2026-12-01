@@ -71,7 +71,7 @@ test("npm retry accepts only the same version and archive", async () => {
 
 test("GitHub retry only fills missing assets and rejects conflicting content", () => {
   const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
-  const release = { tag_name: `v${version}`, prerelease: true, draft: false, assets: [
+  const release = { id: 42, tag_name: `v${version}`, prerelease: true, draft: false, assets: [
     { name: "package.tgz", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }
   ] };
   assert.deepEqual(checkRelease(release, version, files), ["SHA256SUMS"]);
@@ -89,21 +89,26 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   let state = null;
   const commands = [];
   const command = (_cmd, args) => {
-    commands.push(args[1]);
     if (args[1] === "create") {
+      commands.push("create");
       assert.ok(args.includes("--draft"));
-      state = { tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
-    } else if (args[1] === "upload") {
+      state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
+    } else if (args.includes("POST")) {
+      commands.push("upload");
+      assert.match(args[3], /releases\/42\/assets/);
       assert.equal(state.draft, true);
-      state.assets = [...files].map(([name, content]) => ({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` }));
-    } else if (args[1] === "edit") {
+      const name = new URL(args[3]).searchParams.get("name");
+      state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(files.get(name), "sha256")}` });
+    } else if (args.includes("PATCH")) {
+      commands.push("edit");
+      assert.match(args[3], /releases\/42$/);
       assert.deepEqual(checkRelease(state, version, files), []);
       state.draft = false;
     }
   };
   await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command });
-  assert.deepEqual(commands, ["create", "upload", "edit"]);
-  state = { tag_name: `v${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
+  assert.deepEqual(commands, ["create", "upload", "upload", "edit"]);
+  state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
   commands.length = 0;
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command }), /hash/);
   assert.equal(state.draft, true);
@@ -124,4 +129,8 @@ test("GitHub release reader finds drafts in the release list and verifies their 
   const invalid = releaseReader(version, {}, async (url) => new Response(JSON.stringify(url.includes("?per_page=")
     ? [{ id: 42, tag_name: `v${version}` }] : { id: 43 })));
   await assert.rejects(invalid(), /ID mismatch/);
+  const duplicate = releaseReader(version, {}, async () => new Response(JSON.stringify([
+    { id: 42, tag_name: `v${version}` }, { id: 43, tag_name: `v${version}` }
+  ])));
+  await assert.rejects(duplicate(), /Duplicate/);
 });
