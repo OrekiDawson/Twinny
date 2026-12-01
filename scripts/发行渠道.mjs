@@ -186,12 +186,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
   // Validate the complete set before deleting any incomplete draft asset.
   const starters = validateStarters(release);
-  for (const starter of starters) {
-    const current = await getRelease();
-    const pending = validateStarters(current).find((asset) => asset.name === starter.name && asset.id === starter.id);
-    if (!pending) throw new Error(`GitHub starter asset changed: ${starter.name}`);
-    command("gh", ["api", "--method", "DELETE", `repos/${repo}/releases/assets/${pending.id}`]);
-  }
+  if (starters.length) throw new Error("GitHub starter assets require manual inspection and removal before retry");
   release = await getRelease();
   if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
   const missing = checkRelease(release, version, files);

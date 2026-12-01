@@ -127,16 +127,14 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   assert.deepEqual(commands, []);
 });
 
-test("failed upload can retry a starter asset only on the verified draft", async () => {
+test("failed upload requires manual inspection of starter assets before retry", async () => {
   const files = new Map([["package.tgz", Buffer.from("payload")]]);
   let state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
   let failUpload = true;
   const getRelease = async () => structuredClone(state);
   const command = (_cmd, args) => {
-    if (args.includes("DELETE")) {
-      assert.equal(args.at(-1), "repos/OrekiDawson/codex-twinny-bridge/releases/assets/17");
-      state.assets = [];
-    } else if (args.includes("PATCH")) state.draft = false;
+    if (args.includes("DELETE")) throw new Error("unexpected delete");
+    if (args.includes("PATCH")) state.draft = false;
   };
   const upload = async (_id, name, content) => {
     if (failUpload) {
@@ -148,6 +146,9 @@ test("failed upload can retry a starter asset only on the verified draft", async
   const args = { version, files, directory: "artifacts", getRelease, command, upload };
   await assert.rejects(reconcileRelease(args), /upload failed/);
   failUpload = false;
+  await assert.rejects(reconcileRelease(args), /manual inspection/);
+  assert.equal(state.assets[0].state, "starter");
+  state.assets = [];
   await reconcileRelease(args);
   assert.equal(state.draft, false);
   state.assets = [{ id: 17, name: "package.tgz", state: "starter" }];
