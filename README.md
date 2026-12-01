@@ -57,17 +57,26 @@ Codex Twinny Bridge 把运行在自己电脑上的 Codex CLI 接入飞书（Feis
 如果电脑上已经有 Codex，可以把下面这段话发给它：
 
 ```text
-阅读 https://github.com/OrekiDawson/codex-twinny-bridge/blob/main/agent_installation_guide.md，按照指南安装 Codex Twinny Bridge。安装包从本仓库 GitHub Releases 选择实际已发布的版本，不要默认使用旧版本示例。保留我的现有 Codex 配置和会话，遇到需要本人授权的步骤时告诉我。
+阅读 https://github.com/OrekiDawson/codex-twinny-bridge/blob/main/agent_installation_guide.md，按照指南安装 Codex Twinny Bridge。保留我的现有 Codex 配置和会话，遇到需要本人授权的步骤时告诉我。
 ```
 
 **手动安装**
 
-前往 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 下载所需版本的 `.tgz` 安装包。打开终端，将下面的文件路径替换成实际下载的安装包路径：
+在线安装：
 
 ```sh
-npm install -g "./codex-twinny-bridge-VERSION.tgz"
+npm install -g codex-twinny-bridge
 codex-twinny-bridge install
 ```
+
+离线安装时，先从 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 下载所需版本的完整 `.tgz` 包，再将文件路径替换为实际路径：
+
+```sh
+npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
+codex-twinny-bridge install
+```
+
+离线安装软件包不需要联网；配置飞书机器人和使用远程模型仍需要网络。普通用户只需 Node.js 和 npm，无需 pnpm。
 
 安装向导会询问 Codex 程序路径、凭据方式与会话目录。根据提示完成飞书机器人注册、owner 授权及开发者后台配置。
 
