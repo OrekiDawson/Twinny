@@ -149,6 +149,7 @@ const RESUME_THREAD_PREVIEW_NAME_LIMIT = 20;
 const LARK_SINGLE_MESSAGE_UPDATE_FREQUENCY_LIMIT_CODE = 230020;
 const AGENT_CARD_TIMER_INTERVAL_MS = 10_000;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD = 3;
+const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
 const COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
 const SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS = 1_000;
 const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
@@ -1169,6 +1170,7 @@ interface ActiveTurnCardState {
   timer?: ActiveTurnCardTimer;
   completedPatchRetryTimer?: NodeJS.Timeout;
   consecutiveRateLimitedPatches?: number;
+  rateLimitedUntilMs?: number;
   fallbackPlain: boolean;
   lastRenderedJson?: string;
 }
@@ -12637,6 +12639,9 @@ export class ConversationManager {
         : status === "working" && active.waiting?.kind === "plan"
           ? "waiting_plan"
           : status;
+    if (isNonTerminalAgentCardStatus(effectiveStatus) && Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+      return false;
+    }
     const rendered = this.renderAgentCard(state, active, effectiveStatus, undefined, error);
     const serialized = JSON.stringify(rendered);
     if (serialized === card.lastRenderedJson) {
@@ -12652,6 +12657,7 @@ export class ConversationManager {
       throw patchError;
     }
     card.consecutiveRateLimitedPatches = 0;
+    card.rateLimitedUntilMs = undefined;
     card.lastRenderedJson = serialized;
     return true;
   }
@@ -12672,6 +12678,7 @@ export class ConversationManager {
       );
       return;
     }
+    card.rateLimitedUntilMs = Date.now() + NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
     this.log.warn(
       { error, messageId, status, consecutiveRateLimitedPatches, threshold: NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD },
       "Lark repeatedly rate limited non-terminal agent card update; retaining the card for a later update"

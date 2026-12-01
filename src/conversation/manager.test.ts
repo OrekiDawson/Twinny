@@ -11932,10 +11932,17 @@ describe("ConversationManager", () => {
     await turns[0]!.params.onAgentMessage?.({ id: "agent_5", text: "second streak three", phase: "commentary" });
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
 
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     await turns[0]!.params.onAgentMessage?.({ id: "agent_6", text: "plain after fallback", phase: "commentary" });
     expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(lark.patchCard).toHaveBeenCalledTimes(5);
+    clock.mockReturnValue(now + 10_001);
+    await turns[0]!.params.onAgentMessage?.({ id: "agent_7", text: "after cooldown", phase: "commentary" });
+    clock.mockRestore();
     expect(lark.patchCard).toHaveBeenCalledTimes(6);
     expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("plain after fallback");
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls.at(-1))).toContain("after cooldown");
   });
 
   it("retains and updates a card after a transient patch failure", async () => {
