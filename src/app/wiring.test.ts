@@ -26,6 +26,16 @@ it("preserves the attachment UUID through the sender adapter on retry", async ()
   }
 });
 
+it("preserves the final reply UUID for markdown and post requests", async () => {
+  const request = vi.fn().mockResolvedValue({ data: { message_id: "sent" } });
+  const sender = new LarkMessageSender({ openApiClient: { request } as unknown as LarkOpenApiClient });
+  const adapter = adaptLarkSender(sender, "working", "completed", "queued");
+  await adapter.replyMarkdown("message", "answer", { uuid: "stable-markdown-id" });
+  await adapter.replyPost("message", [[{ tag: "text", text: "answer" }]], { uuid: "stable-post-id" });
+
+  expect(request.mock.calls.map(([, options]) => options.body.uuid)).toEqual(["stable-markdown-id", "stable-post-id"]);
+});
+
 interface RuntimeInternals {
   codexPool?: ProfileCodexAppServerPool;
   attachCodexAppServerListeners(profile: ProfileName, server: CodexAppServer): void;
