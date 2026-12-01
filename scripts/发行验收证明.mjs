@@ -55,10 +55,31 @@ export function verifyAttestation(results, expected) {
   })) throw new Error("No verified attestation matches this acceptance");
 }
 
+export function verifyBuildAttestation(results, env) {
+  const { GITHUB_REPOSITORY: repository, SOURCE_RUN_ID: runId, SOURCE_ATTEMPT: first, SOURCE_LAST_ATTEMPT: last } = env;
+  if (repository !== "OrekiDawson/codex-twinny-bridge" || !/^[1-9]\d*$/.test(runId ?? "") ||
+      !/^[1-9]\d*$/.test(first ?? "") || !/^[1-9]\d*$/.test(last ?? "") ||
+      !Number.isSafeInteger(Number(first)) || !Number.isSafeInteger(Number(last)) || Number(first) > Number(last)) {
+    throw new Error("Invalid build attestation identity");
+  }
+  const prefix = `https://github.com/${repository}/actions/runs/${runId}/attempts/`;
+  if (!Array.isArray(results) || !results.some(result => {
+    const statement = result?.verificationResult?.statement;
+    const invocation = statement?.predicate?.runDetails?.metadata?.invocationId;
+    if (statement?.predicateType !== "https://slsa.dev/provenance/v1" || typeof invocation !== "string" || !invocation.startsWith(prefix)) return false;
+    const attempt = invocation.slice(prefix.length);
+    return /^[1-9]\d*$/.test(attempt) && Number.isSafeInteger(Number(attempt)) && Number(attempt) >= Number(first) && Number(attempt) <= Number(last);
+  })) throw new Error("No verified build attestation matches the source run");
+}
+
 function main() {
   const mode = process.argv[2];
   verifyPackage(process.env, process.env.TWINNY_ARTIFACT_DIR || "artifacts");
   if (mode === "package") return;
+  if (mode === "verify-build-attestation") {
+    verifyBuildAttestation(JSON.parse(readFileSync(process.env.TWINNY_BUILD_PROOF, "utf8")), process.env);
+    return;
+  }
   if (mode === "record") {
     const record = acceptanceRecord(process.env);
     writeFileSync(`发行验收记录-${record.platform}.json`, JSON.stringify(record));

@@ -13,7 +13,7 @@ function fixture() {
   const sha = "a".repeat(40), repositoryId = 42, runId = "123", attempt = "1", version = "0.1.3-alpha.123.1";
   return {
     sha, repositoryId, runId, attempt, version, baseVersion: "0.1.2",
-    run: { id: 123, event: "push", head_branch: "main", path: ".github/workflows/release.yml", status: "completed", head_sha: sha, repository: { id: repositoryId }, head_repository: { id: repositoryId } },
+    run: { id: 123, event: "push", head_branch: "main", path: ".github/workflows/release.yml", status: "completed", run_attempt: 2, head_sha: sha, repository: { id: repositoryId }, head_repository: { id: repositoryId } },
     jobs: ["构建并验收发行包", ...["ubuntu-latest", "macos-latest", "windows-latest"].map(os => `跨平台验收发行包 (${os})`), "创建发行标签"].map(name => ({ name, status: "completed", conclusion: "success", run_attempt: 1 })),
     artifacts: [{ id: 55, name: `release-${version}`, expired: false, digest: `sha256:${"b".repeat(64)}`, workflow_run: { id: 123, head_sha: sha, repository_id: repositoryId, head_repository_id: repositoryId } }],
     tag: { object: { type: "commit", sha } }
@@ -21,7 +21,7 @@ function fixture() {
 }
 
 test("接受可信运行的原始 Alpha 产物", () => {
-  assert.deepEqual(validateRecovery(fixture()), { artifactId: 55, digest: "b".repeat(64), sha: "a".repeat(40), version: "0.1.3-alpha.123.1" });
+  assert.deepEqual(validateRecovery(fixture()), { artifactId: 55, digest: "b".repeat(64), sha: "a".repeat(40), version: "0.1.3-alpha.123.1", lastAttempt: 2 });
 });
 
 test("使用查询的尝试号处理未返回 run_attempt 的历史任务", () => {
@@ -35,10 +35,64 @@ test("使用查询的尝试号处理未返回 run_attempt 的历史任务", () =
   assert.throws(() => validateRecovery(input), /Required job did not succeed/);
 });
 
+test("恢复入口只接受指定尝试的任务响应", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "twinny recovery entry "));
+  try {
+    const input = fixture();
+    input.attempt = "2";
+    input.version = "0.1.3-alpha.123.2";
+    input.artifacts[0].name = `release-${input.version}`;
+    input.jobs = input.jobs.map(({ run_attempt, ...job }) => job);
+    const fixturePath = path.join(dir, "模拟运行数据.json");
+    const callsPath = path.join(dir, "接口调用记录.log");
+    const outputPath = path.join(dir, "output");
+    const preload = path.join(dir, "fetch-mock.mjs");
+    const git = path.join(dir, "git");
+    writeFileSync(fixturePath, JSON.stringify(input));
+    writeFileSync(outputPath, "");
+    writeFileSync(git, '#!/bin/sh\ncase "$1" in merge-base) exit 0;; show) printf \'{"version":"0.1.2"}\';; *) exit 1;; esac\n', { mode: 0o755 });
+    writeFileSync(preload, `import { appendFileSync, readFileSync } from "node:fs";
+globalThis.fetch = async (url) => {
+  const path = new URL(url).pathname;
+  appendFileSync(process.env.TEST_CALLS, path + "\\n");
+  const f = JSON.parse(readFileSync(process.env.TEST_FIXTURE, "utf8"));
+  const prefix = "/repos/OrekiDawson/codex-twinny-bridge/";
+  const routes = {
+    [prefix + "actions/runs/123"]: f.run,
+    [prefix + "actions/runs/123/attempts/2/jobs"]: { jobs: f.jobs },
+    [prefix + "actions/runs/123/artifacts"]: { artifacts: f.artifacts },
+    [prefix + "git/ref/tags/v0.1.3-alpha.123.2"]: f.tag
+  };
+  if (!(path in routes)) throw new Error("Unexpected API path: " + path);
+  return { ok: true, json: async () => routes[path] };
+};\n`);
+    const run = () => spawnSync(process.execPath, ["--import", preload, fileURLToPath(new URL("./核验发行恢复.mjs", import.meta.url))], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8",
+      env: { ...process.env, NODE_OPTIONS: "", PATH: `${dir}${path.delimiter}${process.env.PATH}`,
+        TEST_CALLS: callsPath, TEST_FIXTURE: fixturePath, GITHUB_OUTPUT: outputPath,
+        SOURCE_RUN_ID: "123", SOURCE_ATTEMPT: "2", RELEASE_VERSION: input.version, GITHUB_REPOSITORY_ID: "42" }
+    });
+    const success = run();
+    assert.equal(success.status, 0, success.stderr);
+    const calls = readFileSync(callsPath, "utf8").trim().split("\n");
+    assert.ok(calls.includes("/repos/OrekiDawson/codex-twinny-bridge/actions/runs/123/attempts/2/jobs"));
+    assert.ok(!calls.includes("/repos/OrekiDawson/codex-twinny-bridge/actions/runs/123/jobs"));
+    assert.match(readFileSync(outputPath, "utf8"), /artifactId=55/);
+    input.jobs[0].conclusion = "failure";
+    writeFileSync(fixturePath, JSON.stringify(input));
+    writeFileSync(outputPath, "");
+    const failed = run();
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /Required job did not succeed/);
+    assert.equal(readFileSync(outputPath, "utf8"), "");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("拒绝不可信来源、版本和标签", () => {
   for (const mutate of [
     x => { x.run.event = "pull_request"; }, x => { x.run.head_branch = "other"; },
     x => { x.run.path = ".github/workflows/other.yml"; }, x => { x.run.status = "in_progress"; },
+    x => { x.run.run_attempt = 0; }, x => { delete x.run.run_attempt; },
     x => { x.run.head_repository.id = 9; }, x => { x.version = "0.1.3-alpha.123.2"; },
     x => { x.tag.object.sha = "c".repeat(40); }, x => { x.tag.object.type = "tag"; }
   ]) { const input = fixture(); mutate(input); assert.throws(() => validateRecovery(input)); }

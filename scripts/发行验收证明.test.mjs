@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { acceptanceRecord, expectedMetadata, platforms, verifyAttestation, verifyPackage, verifyRecords } from "./发行验收证明.mjs";
+import { acceptanceRecord, expectedMetadata, platforms, verifyAttestation, verifyBuildAttestation, verifyPackage, verifyRecords } from "./发行验收证明.mjs";
 
 const bytes = Buffer.from("original package");
 const env = {
@@ -53,21 +53,39 @@ test("签名核验结果必须包含当前运行的完整验收声明", () => {
   }
 });
 
+test("构建签名必须绑定原运行及有效签发尝试", () => {
+  const source = { ...env, SOURCE_RUN_ID: "123", SOURCE_LAST_ATTEMPT: "3" };
+  const result = attempt => [{ verificationResult: { statement: {
+    predicateType: "https://slsa.dev/provenance/v1",
+    predicate: { runDetails: { metadata: { invocationId: `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/123/attempts/${attempt}` } } }
+  } } }];
+  verifyBuildAttestation(result("1"), source);
+  verifyBuildAttestation(result("3"), source);
+  for (const attempt of ["0", "4", "2/extra", "02"]) assert.throws(() => verifyBuildAttestation(result(attempt), source));
+  const otherRun = result("2");
+  otherRun[0].verificationResult.statement.predicate.runDetails.metadata.invocationId = `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/999/attempts/2`;
+  assert.throws(() => verifyBuildAttestation(otherRun, source));
+  assert.throws(() => verifyBuildAttestation(result("1"), { ...source, SOURCE_ATTEMPT: "2" }));
+  assert.throws(() => verifyBuildAttestation(result("1"), { ...source, SOURCE_LAST_ATTEMPT: "0" }));
+});
+
 test("历史包必须通过签名核验并匹配原运行与验收产物", { skip: process.platform === "win32" }, () => {
   const { jobs } = parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
   const step = jobs.recovery.steps.find(item => item.name === "核验原始构建和验收签名");
   assert.ok(step);
   const dir = mkdtempSync(path.join(os.tmpdir(), "twinny recovery proof "));
   try {
-    const bin = path.join(dir, "bin"), artifact = path.join(dir, "recovery-artifact"), proof = path.join(dir, "fixture.json"), log = path.join(dir, "gh.log");
+    const bin = path.join(dir, "bin"), artifact = path.join(dir, "recovery-artifact"), proof = path.join(dir, "模拟验收签名结果.json"), log = path.join(dir, "gh调用记录.log");
     mkdirSync(bin); mkdirSync(artifact);
     writeFileSync(path.join(artifact, `codex-twinny-bridge-${env.RELEASE_VERSION}.tgz`), bytes);
-    writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_LOG"\n[ "$TEST_GH_FAIL" != 1 ] || exit 1\ncase " $* " in *" --format json "*) cat "$TEST_PROOF";; esac\n', { mode: 0o755 });
+    writeFileSync(path.join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_LOG"\n[ "$TEST_GH_FAIL" != 1 ] || exit 1\ncase " $* " in *" --predicate-type "*) cat "$TEST_PROOF";; *) cat "$TEST_BUILD_PROOF";; esac\n', { mode: 0o755 });
     const expected = expectedMetadata(env);
+    const buildProof = path.join(dir, "模拟构建签名结果.json");
+    writeFileSync(buildProof, JSON.stringify([{ verificationResult: { statement: { predicateType: "https://slsa.dev/provenance/v1", predicate: { runDetails: { metadata: { invocationId: `https://github.com/${env.GITHUB_REPOSITORY}/actions/runs/123/attempts/1` } } } } } }]));
     const results = [{ verificationResult: { statement: { predicate: { ...expected, platforms } } } }];
     writeFileSync(proof, JSON.stringify(results));
     const testEnv = { ...process.env, ...env, RUNNER_TEMP: dir, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      SOURCE_SHA: env.GITHUB_SHA, SOURCE_RUN_ID: env.GITHUB_RUN_ID, TEST_PROOF: proof, TEST_LOG: log };
+      SOURCE_SHA: env.GITHUB_SHA, SOURCE_RUN_ID: env.GITHUB_RUN_ID, SOURCE_LAST_ATTEMPT: "1", TEST_BUILD_PROOF: buildProof, TEST_PROOF: proof, TEST_LOG: log };
     const run = extra => spawnSync("bash", ["-c", step.run], {
       cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...testEnv, ...extra }, encoding: "utf8"
     });
@@ -84,7 +102,11 @@ test("历史包必须通过签名核验并匹配原运行与验收产物", { ski
     results[0].verificationResult.statement.predicate.artifactId = "99";
     writeFileSync(proof, JSON.stringify(results));
     assert.notEqual(run({}).status, 0);
+    results[0].verificationResult.statement.predicate.artifactId = env.ARTIFACT_ID;
+    writeFileSync(proof, JSON.stringify(results));
+    writeFileSync(log, "");
     assert.notEqual(run({ TEST_GH_FAIL: "1" }).status, 0);
+    assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

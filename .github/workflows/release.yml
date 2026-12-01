@@ -331,6 +331,7 @@ jobs:
       digest: ${{ steps.source.outputs.digest }}
       version: ${{ steps.source.outputs.version }}
       sha: ${{ steps.source.outputs.sha }}
+      last_attempt: ${{ steps.source.outputs.lastAttempt }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -370,13 +371,17 @@ jobs:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          SOURCE_LAST_ATTEMPT: ${{ steps.source.outputs.lastAttempt }}
           ARTIFACT_ID: ${{ steps.source.outputs.artifactId }}
           ARTIFACT_DIGEST: ${{ steps.source.outputs.digest }}
         run: |
           set -euo pipefail
           package="$RUNNER_TEMP/recovery-artifact/codex-twinny-bridge-$RELEASE_VERSION.tgz"
           signer="github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml"
-          gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" --source-digest "$SOURCE_SHA" --source-ref refs/heads/main --deny-self-hosted-runners
+          gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" --source-digest "$SOURCE_SHA" --source-ref refs/heads/main --deny-self-hosted-runners --format json > "$RUNNER_TEMP/已核验构建签名.json"
+          ARCHIVE_SHA256="$(sha256sum "$package" | cut -d' ' -f1)" \
+          TWINNY_ARTIFACT_DIR="$RUNNER_TEMP/recovery-artifact" TWINNY_BUILD_PROOF="$RUNNER_TEMP/已核验构建签名.json" \
+          node scripts/发行验收证明.mjs verify-build-attestation
           gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --signer-workflow "$signer" --source-digest "$SOURCE_SHA" --source-ref refs/heads/main --deny-self-hosted-runners --predicate-type https://github.com/OrekiDawson/codex-twinny-bridge/attestations/release-acceptance/v1 --format json > "$RUNNER_TEMP/verified-recovery-acceptance.json"
           ARCHIVE_SHA256="$(sha256sum "$package" | cut -d' ' -f1)" \
           GITHUB_SHA="$SOURCE_SHA" GITHUB_RUN_ID="$SOURCE_RUN_ID" \
