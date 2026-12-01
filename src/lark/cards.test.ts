@@ -143,6 +143,42 @@ describe("fittingAgentCardMessageCount", () => {
 });
 
 describe("splitAgentCardMessageToFit", () => {
+  it("bounds trial rendering for a very long single line", () => {
+    const message = { id: "long", text: "x".repeat(120_000) };
+    let total = 0;
+    const render = (part: typeof message) => { total += part.text.length; return { content: part.text }; };
+    const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 2000, taggedObjects: 80 });
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(total).toBeLessThan(message.text.length * 30);
+  });
+
+  it("uses a bounded opening for a long fence info string", () => {
+    const message = { id: "code", text: `\`\`\`${"x".repeat(5000)}\n${"body\n".repeat(1000)}\`\`\`\n` };
+    const budget = { requestBytes: 2200, taggedObjects: 80 };
+    const render = (part: typeof message) => renderTwinnyAgentCard(createOptions({ messages: [part] }));
+    const parts = splitAgentCardMessageToFit(message, render, budget);
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(parts.some((part) => part.displayText?.startsWith("```\nbody"))).toBe(true);
+    for (const part of parts) expect(measureLarkCard(render(part)).requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+  });
+
+  it("does not turn inline backticks into a closing fence on a continuation", () => {
+    const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+    let found = false;
+    for (let size = 1; size <= 500 && !found; size++) {
+      const message = { id: "code", text: `\`\`\`js\n${"x".repeat(size)}\`\`\`\nfollowing\n\`\`\`\n` };
+      const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 130, taggedObjects: 80 });
+      expect(parts.map((part) => part.text).join("")).toBe(message.text);
+      const continuation = parts.find((part) => part.text.startsWith("```\nfollowing"));
+      if (continuation) {
+        expect(continuation.displayText).toContain("\u200b```\nfollowing");
+        expect(continuation.displayText).not.toMatch(/^```\nfollowing/m);
+        found = true;
+      }
+    }
+    expect(found).toBe(true);
+  });
+
   it("keeps fenced code visible across pages without changing the original text", () => {
     const message = { id: "code", text: `说明\n\n\`\`\`typescript\n${"const value = 123;\n".repeat(500)}\`\`\`\n结束` };
     const budget = { requestBytes: 2200, taggedObjects: 80 };

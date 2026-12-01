@@ -1218,6 +1218,7 @@ interface ActiveTurnCardState {
   pendingTerminalReplacement?: { uuid: string; rendered: LarkCardJson; outcomeUnknown: boolean };
   pendingFiles?: Array<{ fileKey: string; fileName: string; anchorMessageId: string; uuid: string; outcomeUnknown: boolean; permanentFailure?: boolean; firstAttemptAt?: number; recoveryAttempts?: number }>;
   fallbackFinalOutcome?: "unknown" | "delivered" | "failed";
+  fallbackFinalPermanentFailure?: boolean;
   fallbackFinalDelivery?: { uuid: string; replyMessageId?: string; outcomeUnknown?: boolean; firstAttemptAt?: number; recoveryAttempts?: number };
   fallbackFinalRetryAfterAt?: number;
   terminalResult?: {
@@ -13198,6 +13199,7 @@ export class ConversationManager {
           const snapshot = JSON.parse(json) as { version?: number; card?: ActiveTurnCardState };
           const card = snapshot.card;
           if (snapshot.version === 1 && (card?.fallbackFinalOutcome === "unknown" || card?.fallbackFinalOutcome === "failed") && !card.messageId) {
+            if (card.fallbackFinalPermanentFailure) return;
             if (this.fallbackDeliveriesInFlight.has(wakeupKey)) return;
             const delivery = card.fallbackFinalDelivery;
             const text = card.terminalResult?.text;
@@ -13248,8 +13250,9 @@ export class ConversationManager {
                   if (!wasUnknown && !isUnknownLarkSendOutcome(error)) {
                     card.fallbackFinalOutcome = "failed";
                     delivery.outcomeUnknown = false;
+                    card.fallbackFinalPermanentFailure = !isRetryableFinalSendRejection(error);
                     const retryAfter = (error as { detail?: { retryAfterMs?: unknown } })?.detail?.retryAfterMs;
-                    if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+                    if (!card.fallbackFinalPermanentFailure && typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
                       card.fallbackFinalRetryAfterAt = Date.now() + retryAfter;
                       this.scheduleTerminalCardDeadlineWakeup(wakeupKey, card.fallbackFinalRetryAfterAt);
                     }
@@ -13980,11 +13983,19 @@ export class ConversationManager {
           if (!delivered && deliveryError && !wasUnknown && !isUnknownLarkSendOutcome(deliveryError)) {
             card.fallbackFinalOutcome = "failed";
             if (card.fallbackFinalDelivery) card.fallbackFinalDelivery.outcomeUnknown = false;
+            card.fallbackFinalPermanentFailure = !isRetryableFinalSendRejection(deliveryError);
             const retryAfter = (deliveryError as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
-            if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+            if (!card.fallbackFinalPermanentFailure && typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
               card.fallbackFinalRetryAfterAt = Date.now() + retryAfter;
             }
             if (this.options.repository.completeLarkMessagesWithCardCheckpoint) return this.completeFallbackResult(active, card);
+            if (card.fallbackFinalPermanentFailure) {
+              try { await this.saveAgentCardCheckpoint(active, card); } catch (error) {
+                this.log.warn({ error, messageId: active.replyMessageId }, "failed to persist permanent fallback delivery failure");
+                return false;
+              }
+              return true;
+            }
             card.fallbackFinalOutcome = undefined;
             try {
               await this.saveAgentCardCheckpoint(active, card);
@@ -14733,12 +14744,14 @@ export class ConversationManager {
     const previousMessageId = card.messageId;
     const previousRenderedJson = card.lastRenderedJson;
     const previousLastAgentReplyMessageId = active.lastAgentReplyMessageId;
+    let newMessageId: string | undefined;
     try {
       const rendered = this.renderAgentCard(state, active, "working");
       const result = await this.options.lark.replyCard(anchorMessageId, rendered);
       if (!result?.messageId) {
         throw new Error("Lark card reply did not return message_id");
       }
+      newMessageId = result.messageId;
       card.messageId = result.messageId;
       card.unavailableCardProbeAfterMs = undefined;
       card.rateLimitedUntilMs = undefined;
@@ -14752,6 +14765,30 @@ export class ConversationManager {
         this.log.warn({ error, messageId: previousMessageId }, "failed to recall previous agent card after steer");
       }
     } catch (error) {
+      if (newMessageId) {
+        const repository = this.options.repository;
+        const checkpointId = card.checkpointMessageId ?? active.processingMessageIds.values().next().value;
+        if (checkpointId && (repository.getAgentCardCheckpointWithRevision || repository.getAgentCardCheckpoint)) {
+          try {
+            const json = repository.getAgentCardCheckpointWithRevision
+              ? (await repository.getAgentCardCheckpointWithRevision(checkpointId, active.context.stateKey, active.threadId))?.json
+              : await repository.getAgentCardCheckpoint!(checkpointId, active.context.stateKey, active.threadId);
+            if (json && (JSON.parse(json) as { card?: { messageId?: string } }).card?.messageId === newMessageId) {
+              await this.recallMessageBestEffort(previousMessageId, "failed to recall previous agent card after steer");
+              return;
+            }
+          } catch (readError) {
+            this.log.warn({ error: readError, messageId: newMessageId }, "failed to verify moved agent card checkpoint");
+            return;
+          }
+        }
+        try {
+          await this.options.lark.recallMessage(newMessageId);
+        } catch (recallError) {
+          this.log.warn({ error: recallError, messageId: newMessageId }, "failed to recall uncommitted moved agent card");
+          return;
+        }
+      }
       card.messageId = previousMessageId;
       card.anchorMessageId = previousAnchorMessageId;
       card.lastRenderedJson = previousRenderedJson;
@@ -16468,6 +16505,12 @@ function isUnknownLarkSendOutcome(error: unknown): boolean {
   const status = detail?.status;
   if (typeof status === "number" && status >= 200 && status < 300 && typeof detail?.code === "number" && detail.code !== 0) return false;
   return typeof status !== "number" || status < 400 || status === 408 || status >= 500;
+}
+
+function isRetryableFinalSendRejection(error: unknown): boolean {
+  const detail = error && typeof error === "object" ? (error as { detail?: { status?: number; retryable?: boolean; dispatched?: boolean } }).detail : undefined;
+  if (typeof detail?.status === "number" && detail.status >= 400 && detail.status < 500 && detail.status !== 429) return false;
+  return detail?.status === 429 || detail?.retryable === true || (detail?.dispatched === false && detail?.retryable !== false);
 }
 
 function isNonTerminalAgentCardStatus(status: AgentCardPatchStatus): status is NonTerminalAgentCardStatus {

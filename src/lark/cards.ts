@@ -66,15 +66,43 @@ export function splitAgentCardMessageToFit(
   budget: { requestBytes: number; taggedObjects: number }
 ): TwinnyAgentCardMessage[] {
   const characters = message.text.match(/\r\n|[\s\S]/gu) ?? [];
+  const boundaries: Array<{ offset: number; fence?: { opening: string; closing: string } }> = [{ offset: 0 }];
+  let fence: MarkdownFenceState | undefined;
+  let opening = "";
+  let lineStart = 0;
+  for (let i = 0; i < characters.length; i++) {
+    if (!characters[i]!.endsWith("\n")) continue;
+    const line = characters.slice(lineStart, i).join("");
+    if (fence) {
+      if (isMarkdownFenceClosing(line, fence)) fence = undefined;
+    } else {
+      fence = parseMarkdownFenceOpening(line);
+      if (fence) {
+        const original = trimTrailingCarriageReturn(line).slice(fence.indent.length);
+        opening = original.length <= 128 ? original : fence.marker.repeat(fence.markerLength);
+      }
+    }
+    boundaries.push({ offset: i + 1, fence: fence ? { opening, closing: fence.marker.repeat(fence.markerLength) } : undefined });
+    lineStart = i + 1;
+  }
+  const fenceAt = (position: number) => {
+    let low = 0, high = boundaries.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >>> 1;
+      if (boundaries[middle]!.offset <= position) low = middle;
+      else high = middle;
+    }
+    return boundaries[low]!.fence;
+  };
   const parts: TwinnyAgentCardMessage[] = [];
   let offset = 0;
   while (offset < characters.length) {
     let low = 0;
-    let high = characters.length - offset;
+    let high = Math.min(characters.length - offset, budget.requestBytes);
     const id = `${message.id}:part:${parts.length}`;
     while (low < high) {
       const middle = Math.ceil((low + high) / 2);
-      const candidate = markdownMessagePart(message, characters, offset, offset + middle, id);
+      const candidate = markdownMessagePart(message, characters, offset, offset + middle, id, fenceAt);
       const measured = measureLarkCard(render(candidate));
       if (measured.requestBytes <= budget.requestBytes && measured.taggedObjects <= budget.taggedObjects) {
         low = middle;
@@ -88,11 +116,11 @@ export function splitAgentCardMessageToFit(
       while (lastNewline >= 0 && !characters[offset + lastNewline]!.endsWith("\n")) lastNewline -= 1;
       if (lastNewline >= 0) low = lastNewline + 1;
     }
-    let part = markdownMessagePart(message, characters, offset, offset + low, id);
+    let part = markdownMessagePart(message, characters, offset, offset + low, id, fenceAt);
     let measured = measureLarkCard(render(part));
     while (low > 0 && (measured.requestBytes > budget.requestBytes || measured.taggedObjects > budget.taggedObjects)) {
       low -= 1;
-      part = markdownMessagePart(message, characters, offset, offset + low, id);
+      part = markdownMessagePart(message, characters, offset, offset + low, id, fenceAt);
       measured = measureLarkCard(render(part));
     }
     if (low === 0) throw new Error("Agent card budget cannot fit a single character");
@@ -107,30 +135,15 @@ function markdownMessagePart(
   characters: string[],
   start: number,
   end: number,
-  id: string
+  id: string,
+  fenceAt: (position: number) => { opening: string; closing: string } | undefined
 ): TwinnyAgentCardMessage {
   const text = characters.slice(start, end).join("");
-  const before = markdownFenceAtBoundary(characters.slice(0, start).join(""));
-  const after = end < characters.length ? markdownFenceAtBoundary(characters.slice(0, end).join("")) : undefined;
-  const prefix = before ? `${before.opening}\n` : "";
+  const before = fenceAt(start);
+  const after = end < characters.length ? fenceAt(end) : undefined;
+  const prefix = before ? `${before.opening}\n${start > 0 && !characters[start - 1]!.endsWith("\n") ? "\u200b" : ""}` : "";
   const suffix = after ? `${text.endsWith("\n") ? "" : "\n"}${after.closing}` : "";
   return { ...message, id, text, displayText: prefix || suffix ? `${prefix}${text}${suffix}` : undefined };
-}
-
-function markdownFenceAtBoundary(prefix: string): { opening: string; closing: string } | undefined {
-  const lines = prefix.split("\n");
-  lines.pop();
-  let fence: MarkdownFenceState | undefined;
-  let opening = "";
-  for (const line of lines) {
-    if (fence) {
-      if (isMarkdownFenceClosing(line, fence)) fence = undefined;
-    } else {
-      fence = parseMarkdownFenceOpening(line);
-      if (fence) opening = trimTrailingCarriageReturn(line).slice(fence.indent.length);
-    }
-  }
-  return fence ? { opening, closing: fence.marker.repeat(fence.markerLength) } : undefined;
 }
 
 export function paginateAgentCardMessages(
