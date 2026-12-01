@@ -116,9 +116,12 @@ async function main() {
   for await (const chunk of process.stdin) input += chunk;
   const event = JSON.parse(input);
   if (event.tool_name !== "Bash") return;
-  const threadId = event.session_id;
+  // Codex subagents share the root session_id but have their own agent_id and
+  // turn_id. They are not Lark-managed turns, so use the actual agent thread
+  // identity and never inherit the root turn's triggering user.
+  const threadId = event.agent_id ?? event.session_id;
   const turnId = event.turn_id;
-  if (typeof threadId !== "string" || typeof turnId !== "string" || typeof event.tool_input?.command !== "string") {
+  if (typeof threadId !== "string" || !threadId || typeof turnId !== "string" || !turnId || typeof event.tool_input?.command !== "string") {
     throw new Error("Missing Bash hook thread, turn or command");
   }
   const file = path.join(__dirname, key([threadId, turnId]) + ".json");
