@@ -2,11 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TwinnyDatabase } from "./db.js";
 import { openTwinnyDatabase } from "./db.js";
 import { createConversationRepository } from "./repositories.js";
+import { trackCardItems } from "./tracked-card-items.js";
 
 describe("ConversationRepository", () => {
   let tempDir: string;
@@ -60,7 +61,9 @@ describe("ConversationRepository", () => {
     expect(bytes).toBeLessThan(200_000);
     expect(db.prepare<[], { count: number }>("SELECT count(*) AS count FROM agent_card_checkpoint_items").get()!.count).toBe(240);
     expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
-    expect(repo.listTerminalAgentCardCheckpoints().map((row) => JSON.parse(row.json))).toEqual([snapshot]);
+    const candidate = JSON.parse(repo.listTerminalAgentCardCheckpoints()[0]!.json);
+    expect(candidate.card.messages).toBeUndefined();
+    expect(candidate.cardItems.messages).toBe(120);
     expect(repo.getAgentCardCheckpoint("m", "other", "thread")).toBeUndefined();
 
     db.close();
@@ -73,6 +76,93 @@ describe("ConversationRepository", () => {
     const after = db.prepare<[], { bytes: number }>("SELECT sum(bytes) AS bytes FROM write_audit").get()!.bytes;
     expect(after - before).toBeLessThan(1000);
     expect(JSON.parse(repo.getAgentCardCheckpoint("m", "state", "thread")!)).toEqual(snapshot);
+  });
+
+  it("loads incremental history only for an individually requested candidate", () => {
+    const repo = createConversationRepository(db);
+    for (const id of ["one", "two"]) {
+      repo.insertLarkMessage({ larkMessageId: id, eventId: id, larkUserId: "user", routeKind: "message", status: "completed", text: id, rawEventJson: "{}" });
+      repo.saveAgentCardCheckpointIncremental(id, "state", "thread", {
+        version: 1, card: { messages: [{ id, text: "history" }], pendingTerminal: {} } as { messages: Array<{ id: string; text: string }> }
+      });
+    }
+    const prepare = vi.spyOn(db, "prepare");
+    try {
+      const rows = repo.listTerminalAgentCardCheckpoints();
+      expect(rows.map((row) => row.messageId).sort()).toEqual(["one", "two"]);
+      expect(prepare.mock.calls.some(([sql]) => sql.includes("FROM agent_card_checkpoint_items"))).toBe(false);
+      expect(JSON.parse(repo.getAgentCardCheckpoint("one", "state", "thread")!).card.messages).toEqual([{ id: "one", text: "history" }]);
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes("FROM agent_card_checkpoint_items"))).toHaveLength(1);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it("only reads and compares appended tracked items, while rewrites and rollback remain correct", () => {
+    const repo = createConversationRepository(db);
+    let reads = 0;
+    const snapshot = { version: 1 as const, card: { messages: trackCardItems([]), pageMessages: trackCardItems([]) } };
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    const prepare = vi.spyOn(db, "prepare");
+    const keys = vi.spyOn(Object, "keys");
+    try {
+      for (let i = 0; i < 100; i++) {
+        snapshot.card.messages.push(new Proxy({ id: `id${i}`, text: `text${i}` }, {
+          get(target, key, receiver) { reads++; return Reflect.get(target, key, receiver); }
+        }));
+        snapshot.card.pageMessages.push({ id: `page${i}`, text: `page${i}` });
+        repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+      }
+      expect(reads).toBeLessThan(1000);
+      expect(prepare.mock.calls.some(([sql]) => sql.includes("FROM agent_card_checkpoint_items"))).toBe(false);
+      expect(keys).not.toHaveBeenCalled();
+      snapshot.card.messages[0]!.text = "edited";
+      snapshot.card.messages[1] = { id: "replacement", text: "new" };
+      snapshot.card.messages.length = 3;
+      snapshot.card.pageMessages[0] = { id: "page-replacement", text: "changed" };
+      snapshot.card.pageMessages.length = 2;
+      repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+      expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!).card).toEqual(snapshot.card);
+      snapshot.card.messages.push({ id: "rolled-back", text: "later" });
+      expect(() => db.transaction(() => {
+        repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+        throw new Error("rollback");
+      })()).toThrow("rollback");
+      expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!).card.messages).toHaveLength(3);
+      repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+      expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!).card).toEqual(snapshot.card);
+    } finally {
+      prepare.mockRestore();
+      keys.mockRestore();
+    }
+  });
+
+  it("invalidates tracked checkpoints after another connection changes or damages items", () => {
+    const repo = createConversationRepository(db);
+    const snapshot = { version: 1 as const, card: { messages: trackCardItems([{ id: "one", text: "original" }]) } };
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    const other = openTwinnyDatabase(path.join(tempDir, "sqlite", "twinny.db"));
+    try {
+      other.prepare<[string]>("UPDATE agent_card_checkpoint_items SET item_json = ? WHERE message_id = 'm'").run('{"id":"one","text":"changed"}');
+      snapshot.card.messages.push({ id: "two", text: "second" });
+      repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+      expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!).card.messages).toEqual(snapshot.card.messages);
+      other.exec("DELETE FROM agent_card_checkpoint_items WHERE message_id = 'm' AND ordinal = 0");
+      snapshot.card.messages.push({ id: "three", text: "third" });
+      expect(() => repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot)).toThrow();
+    } finally {
+      other.close();
+    }
+  });
+
+  it("preserves rewrites when the tracked change window expires", () => {
+    const repo = createConversationRepository(db);
+    const snapshot = { version: 1 as const, card: { messages: trackCardItems([{ id: "one", text: "original" }]) } };
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    snapshot.card.messages[0]!.text = "edited";
+    for (let i = 0; i < 1100; i++) snapshot.card.messages.push({ id: String(i), text: "new" });
+    repo.saveAgentCardCheckpointIncremental("m", "s", "t", snapshot);
+    expect(JSON.parse(repo.getAgentCardCheckpoint("m", "s", "t")!).card.messages).toEqual(snapshot.card.messages);
   });
 
   it("converts legacy snapshots, handles replacements and protects CAS", () => {
@@ -107,7 +197,8 @@ describe("ConversationRepository", () => {
     expect(rows.map((row) => row.messageId).sort()).toEqual(["bad", "good"]);
     expect(() => repo.getAgentCardCheckpoint("bad", "s", "t")).toThrow("incomplete checkpoint items");
     expect(() => repo.saveAgentCardCheckpointIncremental("bad", "s", "t", { version: 1, card: { messages: [{ id: "bad", text: "bad" }] } })).toThrow("incomplete checkpoint items");
-    expect(JSON.parse(rows.find((row) => row.messageId === "good")!.json).card.messages).toEqual([{ id: "good", text: "good" }]);
+    expect(JSON.parse(rows.find((row) => row.messageId === "good")!.json).card.messages).toBeUndefined();
+    expect(JSON.parse(repo.getAgentCardCheckpoint("good", "s", "t")!).card.messages).toEqual([{ id: "good", text: "good" }]);
   });
 
   it("rolls back incremental items and completion together on failure", () => {

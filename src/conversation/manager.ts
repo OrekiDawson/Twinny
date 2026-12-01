@@ -7,6 +7,7 @@ import { CronExpressionParser } from "cron-parser";
 import type { Logger } from "pino";
 import { TwinnyError, toErrorMessage } from "../errors.js";
 import type { AgentCardCheckpointSnapshot } from "../store/repositories.js";
+import { trackCardItems } from "../store/tracked-card-items.js";
 import {
   isPositionInTextRanges,
   markdownCodeRanges,
@@ -1485,8 +1486,11 @@ export class ConversationManager {
   private cronTimer?: NodeJS.Timeout;
   private terminalCardRecoveryTimer?: NodeJS.Timeout;
   private terminalCardRecovery?: Promise<void>;
-  private readonly terminalCardRecoveryJobs = new Map<string, { stateKey: string; run: () => Promise<void>; promise: Promise<void>; resolve: () => void; started: boolean }>();
+  private readonly terminalCardRecoveryJobs = new Map<string, { stateKey: string; run: () => Promise<void>; promise: Promise<void>; resolve: () => void; started: boolean; wakeupPending: boolean }>();
   private readonly terminalCardRecoveryStates = new Set<string>();
+  private readonly terminalCardRecoveryPending = new Map<string, { keys: string[]; head: number }>();
+  private terminalCardRecoveryReady: string[] = [];
+  private terminalCardRecoveryReadyHead = 0;
   private readonly fallbackDeliveriesInFlight = new Map<string, Promise<unknown>>();
   private cronSchedulerStarted = false;
 
@@ -1896,6 +1900,15 @@ export class ConversationManager {
       return;
     }
     this.shuttingDown = true;
+    for (const [key, job] of this.terminalCardRecoveryJobs) {
+      if (!job.started) {
+        this.terminalCardRecoveryJobs.delete(key);
+        job.resolve();
+      }
+    }
+    this.terminalCardRecoveryPending.clear();
+    this.terminalCardRecoveryReady = [];
+    this.terminalCardRecoveryReadyHead = 0;
     this.terminalCardRetryDeadlines.clear();
     for (const wakeup of this.terminalCardDeadlineWakeups.values()) if (wakeup.timer) clearTimeout(wakeup.timer);
     this.terminalCardDeadlineWakeups.clear();
@@ -13082,6 +13095,8 @@ export class ConversationManager {
   }
 
   private agentCardCheckpointSnapshot(card: ActiveTurnCardState): AgentCardCheckpointSnapshot {
+    card.messages = trackCardItems(card.messages);
+    if (card.pageMessages) card.pageMessages = trackCardItems(card.pageMessages);
     const { timer: _timer, completedPatchRetryTimer: _completed, acceptedPlanPatchTimer: _accepted,
       waitingNotificationTimer: _waiting, waitingNotificationAttempt: _waitingAttempt, sideFollowupPatchTimer: _side, plainDeliveredMessageIds, ...snapshot } = card;
     return { version: 1, card: snapshot, plainDeliveredMessageIds: [...(plainDeliveredMessageIds ?? [])] };
@@ -13092,6 +13107,7 @@ export class ConversationManager {
   }
 
   private async recoverTerminalAgentCardCheckpoints(targetKey?: string): Promise<void> {
+    if (this.shuttingDown) return;
     while (this.terminalCardRecovery) {
       await this.terminalCardRecovery;
       if (this.shuttingDown) return;
@@ -13148,6 +13164,7 @@ export class ConversationManager {
     const target = targetKey ? JSON.parse(targetKey) as [string, string, string] : undefined;
     const rows = (await repository.listTerminalAgentCardCheckpoints(target?.[2])).filter((row) =>
       !target || (row.stateKey === target[0] && row.threadId === target[1] && row.messageId === target[2]));
+    if (this.shuttingDown) return { completion: Promise.resolve() };
     const keys = new Set(rows.map((row) => JSON.stringify([row.stateKey, row.threadId, row.messageId])));
     if (targetKey) {
       const wakeup = this.terminalCardDeadlineWakeups.get(targetKey);
@@ -13357,10 +13374,32 @@ export class ConversationManager {
     const jobs = rows.map((row) => {
       const key = JSON.stringify([row.stateKey, row.threadId, row.messageId]);
       const existing = this.terminalCardRecoveryJobs.get(key);
-      if (existing) return existing.promise;
+      if (existing) {
+        if (targetKey && existing.started) existing.wakeupPending = true;
+        return existing.promise;
+      }
       let resolve!: () => void;
       const promise = new Promise<void>((done) => { resolve = done; });
-      this.terminalCardRecoveryJobs.set(key, { stateKey: row.stateKey, run: () => recoverRow(row), promise, resolve, started: false });
+      const job = { stateKey: row.stateKey, promise, resolve, started: false, wakeupPending: false, run: async () => {
+        let current = row;
+        do {
+          await recoverRow(current);
+          if (!job.wakeupPending || this.shuttingDown) break;
+          job.wakeupPending = false;
+          const latest = (await repository.listTerminalAgentCardCheckpoints!(row.messageId)).find((item) =>
+            item.messageId === row.messageId && item.stateKey === row.stateKey && item.threadId === row.threadId);
+          if (!latest || this.shuttingDown) break;
+          current = latest;
+        } while (!this.shuttingDown);
+      } };
+      this.terminalCardRecoveryJobs.set(key, job);
+      let pending = this.terminalCardRecoveryPending.get(row.stateKey);
+      if (!pending) {
+        pending = { keys: [], head: 0 };
+        this.terminalCardRecoveryPending.set(row.stateKey, pending);
+        if (!this.terminalCardRecoveryStates.has(row.stateKey)) this.terminalCardRecoveryReady.push(row.stateKey);
+      }
+      pending.keys.push(key);
       return promise;
     });
     this.startTerminalCardRecoveryJobs();
@@ -13369,10 +13408,23 @@ export class ConversationManager {
 
   private startTerminalCardRecoveryJobs(): void {
     const concurrency = 4;
-    while (this.terminalCardRecoveryStates.size < concurrency) {
-      const next = [...this.terminalCardRecoveryJobs.entries()].find(([, job]) => !job.started && !this.terminalCardRecoveryStates.has(job.stateKey));
-      if (!next) return;
-      const [key, job] = next;
+    while (!this.shuttingDown && this.terminalCardRecoveryStates.size < concurrency && this.terminalCardRecoveryReadyHead < this.terminalCardRecoveryReady.length) {
+      const stateKey = this.terminalCardRecoveryReady[this.terminalCardRecoveryReadyHead++]!;
+      if (this.terminalCardRecoveryReadyHead === this.terminalCardRecoveryReady.length) {
+        this.terminalCardRecoveryReady = [];
+        this.terminalCardRecoveryReadyHead = 0;
+      } else if (this.terminalCardRecoveryReadyHead >= 1024 && this.terminalCardRecoveryReadyHead * 2 >= this.terminalCardRecoveryReady.length) {
+        this.terminalCardRecoveryReady = this.terminalCardRecoveryReady.slice(this.terminalCardRecoveryReadyHead);
+        this.terminalCardRecoveryReadyHead = 0;
+      }
+      const pending = this.terminalCardRecoveryPending.get(stateKey)!;
+      const key = pending.keys[pending.head++]!;
+      if (pending.head === pending.keys.length) this.terminalCardRecoveryPending.delete(stateKey);
+      else if (pending.head >= 1024 && pending.head * 2 >= pending.keys.length) {
+        pending.keys = pending.keys.slice(pending.head);
+        pending.head = 0;
+      }
+      const job = this.terminalCardRecoveryJobs.get(key)!;
       job.started = true;
       this.terminalCardRecoveryStates.add(job.stateKey);
       void job.run().catch((error) => this.log.warn({ error }, "failed to recover terminal agent card checkpoint"))
@@ -13380,6 +13432,7 @@ export class ConversationManager {
           this.terminalCardRecoveryJobs.delete(key);
           this.terminalCardRecoveryStates.delete(job.stateKey);
           job.resolve();
+          if (!this.shuttingDown && this.terminalCardRecoveryPending.has(job.stateKey)) this.terminalCardRecoveryReady.push(job.stateKey);
           this.startTerminalCardRecoveryJobs();
         });
     }

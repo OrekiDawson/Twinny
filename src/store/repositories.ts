@@ -24,6 +24,7 @@ import type {
 } from "../types.js";
 import { assertValidConversationKey, createGroupConversationKey, createP2PConversationKey } from "../workspace/slug.js";
 import type { TwinnyDatabase, TwinnyStatement } from "./db.js";
+import { cardItemsAppendOnly, cardItemsMarker } from "./tracked-card-items.js";
 
 interface ConversationRow {
   id: number;
@@ -335,7 +336,8 @@ export interface AgentCardCheckpointSnapshot {
 }
 
 type CardItemKind = "messages" | "pageMessages";
-type CardItemCache = { raw: string; items: Record<CardItemKind, TwinnyAgentCardMessage[]> };
+type CardItemMarker = NonNullable<ReturnType<typeof cardItemsMarker>>;
+type CardItemCache = { raw: string; items?: Record<CardItemKind, TwinnyAgentCardMessage[]>; tracked?: { messages: CardItemMarker; pageMessages: CardItemMarker | null } };
 
 function sameCardItem(left: TwinnyAgentCardMessage, right: TwinnyAgentCardMessage | undefined): boolean {
   if (!right) return false;
@@ -431,9 +433,28 @@ export class ConversationRepository {
       "SELECT state_key, thread_id, checkpoint_json FROM agent_card_checkpoints WHERE message_id = ?"
     ).get(messageId);
     const cached = this.cardItemCache.get(messageId);
+    const { messages, pageMessages, ...card } = snapshot.card;
+    const messageMarker = cardItemsMarker(messages);
+    const pageMarker = pageMessages ? cardItemsMarker(pageMessages) : null;
+    const tracked = messageMarker && pageMarker !== undefined ? { messages: messageMarker, pageMessages: pageMarker } : undefined;
+    const fast = previous?.state_key === stateKey && previous.thread_id === threadId && cached?.raw === previous.checkpoint_json &&
+      tracked && cached.tracked && cardItemsAppendOnly(messages, cached.tracked.messages) &&
+      (pageMessages ? !!cached.tracked.pageMessages && cardItemsAppendOnly(pageMessages, cached.tracked.pageMessages) : cached.tracked.pageMessages === null);
+    if (fast && cached?.tracked) {
+      const insert = this.db.prepare<[string, string, number, string]>(
+        "INSERT INTO agent_card_checkpoint_items (message_id, kind, ordinal, item_json) VALUES (?, ?, ?, ?)"
+      );
+      for (let i = cached.tracked.messages.length; i < messages.length; i++) insert.run(messageId, "messages", i, JSON.stringify(messages[i]));
+      if (pageMessages && cached.tracked.pageMessages) {
+        for (let i = cached.tracked.pageMessages.length; i < pageMessages.length; i++) insert.run(messageId, "pageMessages", i, JSON.stringify(pageMessages[i]));
+      }
+      const raw = JSON.stringify({ ...snapshot, card, cardItems: { messages: messages.length, pageMessages: pageMessages?.length ?? null, revision: randomUUID() } });
+      this.writeAgentCardCheckpoint(messageId, stateKey, threadId, raw);
+      return { raw, tracked };
+    }
     let old: Record<CardItemKind, TwinnyAgentCardMessage[]> = { messages: [], pageMessages: [] };
     if (previous?.state_key === stateKey && previous.thread_id === threadId && this.isIncrementalCheckpoint(previous.checkpoint_json)) {
-      old = cached?.raw === previous.checkpoint_json ? cached.items : this.readCardItems(messageId);
+      old = (cached?.raw === previous.checkpoint_json ? cached.items : undefined) ?? this.readCardItems(messageId);
       const meta = (JSON.parse(previous.checkpoint_json) as { cardItems: { messages: number; pageMessages: number | null } }).cardItems;
       if (old.messages.length !== meta.messages || old.pageMessages.length !== (meta.pageMessages ?? 0)) throw new Error("incomplete checkpoint items");
       const counts = this.db.prepare<[string], { kind: CardItemKind; count: number; last: number }>(
@@ -447,7 +468,6 @@ export class ConversationRepository {
     } else {
       this.db.prepare<[string]>("DELETE FROM agent_card_checkpoint_items WHERE message_id = ?").run(messageId);
     }
-    const { messages, pageMessages, ...card } = snapshot.card;
     const next = { messages, pageMessages: pageMessages ?? [] };
     const upsert = this.db.prepare<[string, string, number, string]>(`
       INSERT INTO agent_card_checkpoint_items (message_id, kind, ordinal, item_json) VALUES (?, ?, ?, ?)
@@ -463,7 +483,7 @@ export class ConversationRepository {
     }
     const raw = JSON.stringify({ ...snapshot, card, cardItems: { messages: messages.length, pageMessages: pageMessages?.length ?? null, revision: randomUUID() } });
     this.writeAgentCardCheckpoint(messageId, stateKey, threadId, raw);
-    return { raw, items: { messages: messages.map((item) => ({ ...item })), pageMessages: (pageMessages ?? []).map((item) => ({ ...item })) } };
+    return tracked ? { raw, tracked } : { raw, items: { messages: messages.map((item) => ({ ...item })), pageMessages: (pageMessages ?? []).map((item) => ({ ...item })) } };
   }
 
   private isIncrementalCheckpoint(raw: string): boolean {
@@ -509,17 +529,7 @@ export class ConversationRepository {
           OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
         ELSE 1 END`;
     type Row = { messageId: string; stateKey: string; threadId: string; json: string };
-    return this.db.transaction(() => {
-      const rows = messageId === undefined ? this.db.prepare<[], Row>(sql).all() : this.db.prepare<[string], Row>(sql).all(messageId);
-      return rows.map((row) => {
-        try {
-          return { ...row, json: this.expandAgentCardCheckpoint(row.messageId, row.json) };
-        } catch {
-          // Leave a damaged checkpoint visible to recovery without blocking unrelated rows.
-          return row;
-        }
-      });
-    })();
+    return messageId === undefined ? this.db.prepare<[], Row>(sql).all() : this.db.prepare<[string], Row>(sql).all(messageId);
   }
   private readonly now: () => number;
 

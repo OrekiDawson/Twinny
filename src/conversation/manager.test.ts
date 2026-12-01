@@ -434,6 +434,108 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("schedules backlogged sessions fairly while preserving per-session order", async () => {
+    const { repository } = createRepository();
+    const row = (stateKey: string, index: number) => ({ messageId: `${stateKey}-${index}`, stateKey, threadId: `t-${index}`, json: JSON.stringify({ version: 1, card: {
+      anchorMessageId: `${stateKey}-${index}`, messageId: `${stateKey}-${index}`, messages: [], fallbackPlain: false,
+      pendingTerminal: { messageId: `${stateKey}-${index}`, rendered: { elements: [] } }
+    } }) });
+    const rows = [...Array.from({ length: 200 }, (_, i) => row("a", i)), ...Array.from({ length: 12 }, (_, i) => row(`b${i % 3}`, i))];
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => rows);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const blocked = deferred<void>();
+    const started: string[] = [];
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (id) => {
+      started.push(id);
+      if (id === "a-0") await blocked.promise;
+      return { messageId: id };
+    });
+    const manager = createManager({ repository, lark });
+    const recovery = (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    try {
+      await waitForExpect(() => expect(started.filter((id) => id.startsWith("b"))).toHaveLength(12));
+      expect(started.filter((id) => id.startsWith("a"))).toEqual(["a-0"]);
+      for (let i = 0; i < 3; i++) expect(started.filter((id) => id.startsWith(`b${i}-`))).toEqual([i, i + 3, i + 6, i + 9].map((n) => `b${i}-${n}`));
+      blocked.resolve();
+      await recovery;
+      expect(started.filter((id) => id.startsWith("a"))).toEqual(Array.from({ length: 200 }, (_, i) => `a-${i}`));
+    } finally {
+      blocked.resolve();
+      await recovery;
+      await manager.shutdown();
+    }
+  });
+
+  it("replays a deadline wakeup after the running recovery finishes", async () => {
+    const { repository } = createRepository();
+    const row = { messageId: "m", stateKey: "s", threadId: "t", json: JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m", messageId: "m", messages: [], fallbackPlain: false,
+      pendingTerminal: { messageId: "m", rendered: { elements: [] } }
+    } }) };
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => [row]);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const blocked = deferred<void>();
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementationOnce(async () => { await blocked.promise; throw new Error("failed"); });
+    const manager = createManager({ repository, lark });
+    const internals = manager as unknown as { recoverTerminalAgentCardCheckpoints(key?: string): Promise<void>; scheduleTerminalCardDeadlineWakeup(key: string, deadline: number): void };
+    vi.useFakeTimers();
+    const recovery = internals.recoverTerminalAgentCardCheckpoints();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      internals.scheduleTerminalCardDeadlineWakeup(JSON.stringify(["s", "t", "m"]), Date.now() + 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(lark.patchCard).toHaveBeenCalledTimes(1);
+      blocked.resolve();
+      await recovery;
+      expect(lark.patchCard).toHaveBeenCalledTimes(2);
+    } finally {
+      blocked.resolve();
+      await recovery;
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not dispatch queued recovery jobs after shutdown starts", async () => {
+    const { repository } = createRepository();
+    const rows = Array.from({ length: 6 }, (_, i) => ({ messageId: `m${i}`, stateKey: `s${i}`, threadId: `t${i}`, json: JSON.stringify({ version: 1, card: {
+      anchorMessageId: `m${i}`, messageId: `m${i}`, messages: [], fallbackPlain: false,
+      pendingTerminal: { messageId: `m${i}`, rendered: { elements: [] } }
+    } }) }));
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => rows);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const blocked = deferred<void>();
+    const lark = createLarkResponder();
+    vi.mocked(lark.patchCard).mockImplementation(async (id) => { await blocked.promise; return { messageId: id }; });
+    const manager = createManager({ repository, lark });
+    const recovery = (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledTimes(4));
+    const stopping = manager.shutdown();
+    blocked.resolve();
+    await Promise.all([stopping, recovery]);
+    expect(lark.patchCard).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not start recovery from a scan that finishes after shutdown", async () => {
+    const { repository } = createRepository();
+    const scan = deferred<Array<{ messageId: string; stateKey: string; threadId: string; json: string }>>();
+    repository.listTerminalAgentCardCheckpoints = vi.fn(() => scan.promise);
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, lark });
+    const recovery = (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
+    const shutdown = manager.shutdown();
+    scan.resolve([{ messageId: "m", stateKey: "s", threadId: "t", json: JSON.stringify({ version: 1, card: {
+      anchorMessageId: "m", messageId: "m", messages: [], fallbackPlain: false,
+      pendingTerminal: { messageId: "m", rendered: { elements: [] } }
+    } }) }]);
+    await Promise.all([shutdown, recovery]);
+    expect(lark.patchCard).not.toHaveBeenCalled();
+  });
+
   it("continues scheduled recovery scans while a session is stalled", async () => {
     const { repository } = createRepository();
     const row = (id: string) => ({

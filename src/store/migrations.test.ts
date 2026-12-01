@@ -15,6 +15,63 @@ interface TableColumnRow {
 }
 
 describe("store migrations", () => {
+  it("upgrades version 15 item revisions without rewriting stored history", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 15) });
+      db.exec(`INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
+        VALUES ('m', 's', 't', '{"version":1,"card":{},"cardItems":{"messages":1,"pageMessages":null,"revision":"old"}}', 1);
+        INSERT INTO agent_card_checkpoint_items (message_id, kind, ordinal, item_json) VALUES ('m', 'messages', 0, '{"id":"one","text":"original"}');`);
+      const before = db.prepare("SELECT * FROM agent_card_checkpoints").all();
+      const items = db.prepare("SELECT * FROM agent_card_checkpoint_items").all();
+      runStoreMigrations(db);
+      expect(db.prepare("SELECT * FROM agent_card_checkpoints").all()).toEqual(before);
+      expect(db.prepare("SELECT * FROM agent_card_checkpoint_items").all()).toEqual(items);
+      db.exec("UPDATE agent_card_checkpoint_items SET item_json = '{\"id\":\"one\",\"text\":\"changed\"}' WHERE message_id = 'm'");
+      expect(db.prepare<[], { revision: string }>("SELECT json_extract(checkpoint_json, '$.cardItems.revision') AS revision FROM agent_card_checkpoints").get()!.revision).not.toBe("old");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("upgrades the original version 14 pending index and uses it for recovery", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      const migrations = loadStoreMigrations();
+      const old14 = { ...migrations[13]!, sql: `CREATE INDEX agent_card_checkpoints_pending ON agent_card_checkpoints (message_id)
+        WHERE CASE WHEN json_valid(checkpoint_json) THEN
+          json_type(checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+          OR json_type(checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+          OR json_type(checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
+          OR json_array_length(checkpoint_json, '$.card.pendingArchives') > 0
+          OR json_array_length(checkpoint_json, '$.card.pendingFiles') > 0
+        ELSE 1 END;` };
+      runStoreMigrations(db, { migrations: [...migrations.slice(0, 13), old14] });
+      db.exec(`INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at)
+        VALUES ('fallback', 'event', 'user', 'message', 'completed', 'text', 1, 1)`);
+      db.exec(`INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
+        VALUES ('fallback', 'state', 'thread', '{"card":{"fallbackFinalOutcome":"unknown"}}', 1)`);
+      const before = db.prepare("SELECT * FROM agent_card_checkpoints").all();
+      runStoreMigrations(db);
+      expect(db.prepare("SELECT * FROM agent_card_checkpoints").all()).toEqual(before);
+      const query = `FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
+        WHERE m.status NOT IN ('processing', 'queued', 'steered')
+          AND CASE WHEN json_valid(c.checkpoint_json) THEN
+            json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+            OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+            OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
+            OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
+            OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
+            OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
+          ELSE 1 END`;
+      expect(db.prepare(`SELECT c.message_id ${query}`).all()).toEqual([{ message_id: "fallback" }]);
+      expect(db.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN SELECT c.message_id ${query}`).all()
+        .some((row) => row.detail.includes("agent_card_checkpoints_pending"))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
   it("indexes pending version 13 checkpoints without changing their contents", () => {
     const db = new TwinnyDatabase(":memory:");
     try {
@@ -76,8 +133,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(15);
-    expect(migrations).toHaveLength(15);
+    expect(currentStoreSchemaVersion).toBe(16);
+    expect(migrations).toHaveLength(16);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"
