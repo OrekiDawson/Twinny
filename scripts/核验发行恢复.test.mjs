@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { validateRecovery } from "./核验发行恢复.mjs";
 
@@ -106,7 +107,7 @@ test("实际归档校验步骤拒绝错误的 ZIP 和包内摘要", { skip: proc
     const workflow = parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
     const step = workflow.jobs.recovery.steps.find(item => item.name === "核验原始发行包内容");
     const run = digest => spawnSync("bash", ["-c", step.run], {
-      cwd: path.resolve(new URL("..", import.meta.url).pathname),
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "C", PATH: `${dir}:${process.env.PATH}`, FIXTURE_ZIP: zip, RUNNER_TEMP: dir,
         GITHUB_REPOSITORY: "example/repo", ARTIFACT_ID: "55", ARTIFACT_DIGEST: digest, RELEASE_VERSION: version }
