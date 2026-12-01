@@ -152,7 +152,7 @@ describe("ConversationRepository", () => {
       )
       .all()
       .map((row) => row.name);
-    expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+    expect(tables).toEqual(["agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
   });
 
   it("defaults, updates, and lists codex thread workspaces", () => {
