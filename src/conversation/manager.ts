@@ -13421,6 +13421,7 @@ export class ConversationManager {
       const planText = formatPlanUpdateForCard(active.waiting.plan);
       const planId = createLarkUuid("twinny-plan-page", active.threadId, String(active.runId), planText);
       if (card.paginatedPlanId !== planId) {
+        if (card.pendingPlanInitial && !card.pendingPlanInitial.outcomeUnknown) card.pendingPlanInitial = undefined;
         card.paginatedPlanNotice = undefined;
         const size = measureLarkCard(this.renderAgentCard(state, active, status, undefined, undefined, []));
         if (size.requestBytes > AGENT_CARD_PAGE_BUDGET.requestBytes || size.taggedObjects > AGENT_CARD_PAGE_BUDGET.taggedObjects) {
@@ -13433,7 +13434,11 @@ export class ConversationManager {
       }
     }
 
-    if (!card.messageId && card.paginatedPlanNotice) {
+    if (status === "waiting_plan" && !card.messageId && card.paginatedPlanNotice) {
+      if (Date.now() < (card.rateLimitedUntilMs ?? 0)) {
+        this.scheduleWaitingAgentCardNotification(state, active, status, attempt);
+        return;
+      }
       this.prepareAgentCardPageMessages(state, active, card);
       const messages = card.pageMessages!.slice(card.pageStart ?? 0);
       const render = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "working", undefined, undefined, page);
