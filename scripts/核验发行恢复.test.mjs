@@ -165,6 +165,18 @@ test("历史补发在保护措施完成前保持关闭", () => {
   }
 });
 
+test("手动发行保留 RC、稳定版和互斥的历史补发入口", () => {
+  const workflow = parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
+  const inputs = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(inputs.channel.options, ["rc", "stable"]);
+  for (const name of ["source_run_id", "source_attempt", "source_version"]) {
+    assert.equal(inputs[name].required, false);
+    assert.match(workflow.jobs.build.if, new RegExp(`inputs\\.${name} == ''`));
+    assert.match(workflow.jobs.recovery.if, new RegExp(`inputs\\.${name} != ''`));
+  }
+  assertRecoveryGate(workflow);
+});
+
 test("实际归档校验步骤拒绝错误的 ZIP 和包内摘要", { skip: process.platform !== "linux" }, () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "twinny-recovery-test-"));
   try {
