@@ -7369,6 +7369,22 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["g_thread_plan"]);
   });
 
+  it.each(["thread", "fork"])("preserves the complete Goal in a new %s topic", async (kind) => {
+    const row = groupConversationRecord({ profile: "host", responseMode: "all_at" });
+    const { repository } = createRepository(row);
+    const codex = createCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.sendCardToChatId).mockResolvedValueOnce({ messageId: "card_goal_topic", raw: {} });
+    vi.mocked(lark.replyText)
+      .mockResolvedValueOnce({ messageId: "intro_goal_topic", raw: { data: { thread_id: "goal_topic" } } })
+      .mockResolvedValueOnce({ messageId: "reply_goal_topic", raw: { data: { thread_id: "goal_topic" } } });
+    const manager = createManager({ repository, codex, lark });
+    const objective = "  内容😀\n\n<file>示例</file>  \n";
+    manager.submitIncoming(groupMessage(`g_${kind}_goal`, `/${kind} /goal ${objective}`, { senderOpenId: "ou_guest" }));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective })));
+    await manager.shutdown();
+  });
+
   it("treats /queue and /steer inside /thread initial text as ordinary text", async () => {
     const row = groupConversationRecord({ profile: "host", responseMode: "all_at" });
     const { repository } = createRepository(row);

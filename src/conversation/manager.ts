@@ -4266,8 +4266,8 @@ export class ConversationManager {
     const intro = await this.replyThreadTextMessage(topic.cardMessageId, formatTopicCreatedMessage(message));
     topic = await this.updateSessionTopicThreadId(context, topic, intro.larkThreadId);
 
-    const threadText = text.trim();
-    if (!threadText) {
+    const threadText = command.program?.steps.some((step) => step.kind === "goal") ? text : text.trim();
+    if (!threadText.trim()) {
       await this.forwardSessionTopicToSourceThreadBestEffort(context, message, topic);
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
@@ -4393,8 +4393,8 @@ export class ConversationManager {
     );
     topic = await this.updateSessionTopicThreadId(context, topic, intro.larkThreadId);
 
-    const threadText = text.trim();
-    if (!threadText) {
+    const threadText = command.program?.steps.some((step) => step.kind === "goal") ? text : text.trim();
+    if (!threadText.trim()) {
       await this.forwardSessionTopicToSourceThreadBestEffort(context, message, topic);
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
