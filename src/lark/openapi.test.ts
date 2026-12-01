@@ -4,6 +4,16 @@ import { LarkOpenApiClient, type LarkOpenApiError } from "./openapi.js";
 import type { FetchLike } from "./types.js";
 
 describe("LarkOpenApiClient", () => {
+  it("does not treat a malformed successful response as confirmed delivery", async () => {
+    const fetch = sequenceFetch([
+      { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
+      textResponse(200, "OK", "invalid response")
+    ]);
+    await expect(createOpenApiClient(fetch).request("/im/v1/messages/om_1/reply", { method: "POST" }))
+      .rejects.toMatchObject({ message: "Lark OpenAPI returned invalid JSON", detail: { retryable: false } });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("preserves non-JSON failure bodies instead of leaking JSON parser errors", async () => {
     const fetch = sequenceFetch([
       { code: 0, tenant_access_token: "tenant-token", expire: 7200 },

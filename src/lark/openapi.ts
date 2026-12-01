@@ -156,7 +156,7 @@ export class LarkOpenApiClient {
       signal: options.signal
     });
 
-    const body = await readJsonBody(response);
+    const body = await readJsonBody(response, response.ok);
     const record = toRecord(body);
     const code = typeof record.code === "number" ? record.code : undefined;
 
@@ -238,7 +238,7 @@ export class LarkOpenApiClient {
       signal: options.signal
     });
 
-    const body = await readJsonBody(response);
+    const body = await readJsonBody(response, response.ok);
     const record = toRecord(body);
     const code = typeof record.code === "number" ? record.code : undefined;
 
@@ -321,9 +321,16 @@ function parseJsonBodyText(text: string): unknown {
   }
 }
 
-async function readJsonBody(response: { json(): Promise<unknown>; text?: () => Promise<string> }): Promise<unknown> {
+async function readJsonBody(response: { json(): Promise<unknown>; text?: () => Promise<string> }, requireJson: boolean): Promise<unknown> {
   if (response.text) {
     const text = await response.text();
+    if (requireJson) {
+      try {
+        return JSON.parse(text) as unknown;
+      } catch (error) {
+        throw new LarkOpenApiError("Lark OpenAPI returned invalid JSON", { retryable: false }, error);
+      }
+    }
     return parseJsonBodyText(text);
   }
   try {
