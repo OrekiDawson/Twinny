@@ -1,8 +1,12 @@
 const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
 const ASSIGNMENT = /((?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
+const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)\\*["']?\s*[:=]\s*\\+["']/i;
 
 export function redactCredentialText(text: string): string {
+  if (/[\r\n]/.test(text) && SERIALIZED_SENSITIVE_VALUE.test(text)) {
+    return "[diagnostic omitted: serialized sensitive value]";
+  }
   const redact = (input: string) => input
     .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
     .replace(ASSIGNMENT, "$1[REDACTED]")
@@ -22,19 +26,27 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
 } {
   let pending = "";
   let discarded = false;
+  let serializedSensitive = false;
   let key = "";
   let keyEnded = false;
   let awaitingValue = false;
+  let valueSlashes = 0;
   let quote = "";
   let openingQuotes = 0;
   let triple = false;
   let quoteRun = 0;
-  let escaped = false;
+  let delimiterSlashes = 0;
+  let slashes = 0;
   const sensitiveSuffix = /(?:authorization|token|secret|api[-_]?key|password)$/i;
   const scan = (char: string): void => {
     if (quote) {
+      if (char === "\\") { slashes++; return; }
+      const quoteToken = char === quote && (delimiterSlashes > 0
+        ? slashes === delimiterSlashes
+        : slashes % 2 === 0);
+      slashes = 0;
       if (openingQuotes > 0) {
-        if (char === quote && openingQuotes < 3) {
+        if (quoteToken && openingQuotes < 3) {
           openingQuotes++;
           if (openingQuotes === 3) { triple = true; openingQuotes = 0; }
           return;
@@ -47,9 +59,7 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
         }
         openingQuotes = 0;
       }
-      if (escaped) { escaped = false; quoteRun = 0; return; }
-      if (char === "\\") { escaped = true; quoteRun = 0; return; }
-      if (char === quote) {
+      if (quoteToken) {
         quoteRun++;
         if (!triple || quoteRun === 3) { quote = ""; quoteRun = 0; triple = false; }
       } else {
@@ -59,18 +69,23 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
     }
     if (awaitingValue) {
       if (/\s/.test(char)) return;
+      if (char === "\\") { valueSlashes++; return; }
       awaitingValue = false;
       if (char === '"' || char === "'") {
         quote = char;
+        delimiterSlashes = valueSlashes;
+        if (delimiterSlashes > 0) serializedSensitive = true;
+        valueSlashes = 0;
         openingQuotes = 1;
         return;
       }
+      valueSlashes = 0;
     }
     if (/[\w.-]/.test(char)) {
       if (keyEnded) key = "";
       keyEnded = false;
       key = (key + char).slice(-128);
-    } else if ((char === '"' || char === "'") && key && !keyEnded) {
+    } else if ((char === '"' || char === "'" || char === "\\") && key) {
       keyEnded = true;
     } else if (/\s/.test(char) && key) {
       keyEnded = true;
@@ -83,9 +98,11 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
   const finishLine = () => {
     if (quote || awaitingValue || (keyEnded && sensitiveSuffix.test(key))) return;
     if (discarded) emit("[stderr line omitted: size limit exceeded]");
+    else if (serializedSensitive) emit("[stderr omitted: serialized sensitive value]");
     else if (pending) emit(redactCredentialText(pending));
     pending = "";
     discarded = false;
+    serializedSensitive = false;
   };
   return {
     write(chunk) {

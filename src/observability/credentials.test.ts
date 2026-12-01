@@ -34,6 +34,14 @@ describe("credential redaction", () => {
     }
   });
 
+  it("omits serialized sensitive values containing literal line breaks", () => {
+    for (const text of ['api_key=\\"first-secret\nsecond-secret\\"', '{\\"api_key\\":\\"first-secret\nsecond-secret\\"}']) {
+      const result = redactCredentialText(text);
+      expect(result).not.toContain("first-secret");
+      expect(result).not.toContain("second-secret");
+    }
+  });
+
   it("masks complete Digest and proxy authorization headers", () => {
     const text = 'Authorization: Digest username="fake-user", response="fake-response"\nProxy-Authorization: Custom fake-proxy';
     const result = redactCredentialText(text);

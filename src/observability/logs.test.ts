@@ -121,6 +121,27 @@ describe("credential-safe diagnostics", () => {
     }
   });
 
+  it("protects escaped serialized quotes in multiline diagnostics", () => {
+    const inputs = [
+      'api_key=\\"first-secret\nsecond-secret\\"\nnormal\n',
+      '{\\"api_key\\":\\"first-secret\nsecond-secret\\"}\nnormal\n',
+      'api_key=\\"\\"\\"first-secret\nsecond-secret\\"\\"\\"\nnormal\n'
+    ];
+    for (const input of inputs) {
+      for (let i = 0; i <= input.length; i++) {
+        const log = vi.fn();
+        const stream = createSafeStderrLogger(log);
+        stream.write(input.slice(0, i));
+        stream.write(input.slice(i));
+        stream.end();
+        const output = JSON.stringify(log.mock.calls);
+        expect(output).not.toContain("first-secret");
+        expect(output).not.toContain("second-secret");
+        expect(output).toContain("normal");
+      }
+    }
+  });
+
   it("handles many lines within a sensitive value and recovers afterward", () => {
     const log = vi.fn();
     const stream = createSafeStderrLogger(log, 65_536);
