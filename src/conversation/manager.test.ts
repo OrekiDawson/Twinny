@@ -8745,12 +8745,18 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m_side_1", expect.objectContaining({ header: expect.objectContaining({ template: "green" }) })));
     const finishedCard = vi.mocked(lark.patchCard).mock.calls.at(-1)![1];
     const actionValue = findTwinnyCardActionValue(finishedCard, "side_input_submit");
+    const sideState = (manager as unknown as { getState(key: string): { sideSessions: Map<string, { card: { pendingTerminalReplacement?: unknown } }> } }).getState("p2p_ou_guest");
+    const card = sideState.sideSessions.get("1")!.card;
+    const replacement = { uuid: "old-replacement", rendered: finishedCard, outcomeUnknown: true };
+    card.pendingTerminalReplacement = replacement;
     const action = { eventId: "event_side_question", operatorOpenId: "ou_guest", openMessageId: "card_m_side_1", openChatId: "oc_ignored", actionTag: "input", actionValue, inputValue: "second question", raw: { event_id: "event_side_question" } };
     save.mockImplementationOnce(() => { throw new Error("checkpoint unavailable"); });
     expect(await manager.submitCardAction(action)).toEqual({ toast: { type: "error", content: "暂时无法继续，请重试" } });
     expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    expect(card.pendingTerminalReplacement).toBe(replacement);
     await manager.submitCardAction({ ...action, eventId: "event_side_question_retry" });
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    expect(card.pendingTerminalReplacement).toBeUndefined();
     expect(codex.startTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({ input: expect.stringContaining("second question") }));
     turns[1]!.resolve(completed("thread_1_side", "turn_2"));
   });

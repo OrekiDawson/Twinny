@@ -6751,6 +6751,7 @@ export class ConversationManager {
     };
     bindAgentCardToActive(active);
     session.card.pendingTerminal = undefined;
+    session.card.pendingTerminalReplacement = undefined;
     session.card.terminalPlan = undefined;
     session.card.terminalResult = undefined;
     try {
