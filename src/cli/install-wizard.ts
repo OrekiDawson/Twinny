@@ -1093,8 +1093,8 @@ async function promptCodexInstallOptions(env: NodeJS.ProcessEnv): Promise<{ env:
   }));
   const codexHome = await cancelable(p.text({
     message: "Codex 凭据与会话目录（CODEX_HOME）",
-    placeholder: "~/.codex",
-    defaultValue: env.CODEX_HOME?.trim() || "~/.codex",
+    placeholder: "~/.codex-3rdparty",
+    defaultValue: env.CODEX_HOME?.trim() || "~/.codex-3rdparty",
     validate: (value) => value?.trim() ? undefined : "目录不能为空"
   }));
   const credentialMode = await cancelable(p.select<CodexCredentialMode>({
@@ -1207,16 +1207,18 @@ async function ensureCodexLogin(
   telemetry: InstallTelemetryState,
   options: CodexCommandOptions & { interactive?: boolean; credentialMode?: CodexCredentialMode } = {}
 ): Promise<void> {
+  const codexHome = resolveCodexHome(options.env);
+  const env = { ...(options.env ?? process.env), CODEX_HOME: codexHome };
   try {
     if (options.credentialMode === "third_party_api") {
-      if (!(await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env)))) {
-        throw new InstallExitError("codex_login_required", `在 ${resolveCodexHome(options.env)}/config.toml 中未找到第三方 provider 配置（需设置 model_provider、base_url 和 requires_openai_auth = false）。`);
+      if (!(await hasUnauthenticatedCustomProviderConfig(codexHome))) {
+        throw new InstallExitError("codex_login_required", `在 ${codexHome}/config.toml 中未找到第三方 provider 配置（需设置 model_provider、base_url 和 requires_openai_auth = false）。`);
       }
       telemetry.codexLoginResult = "custom_provider";
       if (options.interactive !== false) p.log.success("将使用所选 Codex 目录中的第三方 API provider 配置");
       return;
     }
-    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform, env: options.env });
+    const status = await checkCodexLoginStatus(binary, { runCommand: options.runCommand, platform: options.platform, env });
     if (status.loggedIn) {
       telemetry.codexLoginResult = "logged_in";
       if (options.interactive !== false) {
@@ -1224,7 +1226,7 @@ async function ensureCodexLogin(
       }
       return;
     }
-    if (!options.credentialMode && await hasUnauthenticatedCustomProviderConfig(resolveCodexHome(options.env))) {
+    if (!options.credentialMode && await hasUnauthenticatedCustomProviderConfig(codexHome)) {
       telemetry.codexLoginResult = "custom_provider";
       if (options.interactive !== false) p.log.success("检测到无需 OpenAI 登录的第三方 Codex provider 配置");
       return;
@@ -1236,8 +1238,16 @@ async function ensureCodexLogin(
   }
   throw new InstallExitError(
     "codex_login_required",
-    "Codex 尚未登录。请先执行 `codex login` 完成登录，然后重新运行 `twinny install`。"
+    codexLoginInstructions(codexHome, options.platform ?? process.platform)
   );
+}
+
+export function codexLoginInstructions(codexHome: string, platform: NodeJS.Platform): string {
+  const assignment = platform === "win32"
+    ? `$env:CODEX_HOME = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(codexHome, "utf8").toString("base64")}'))`
+    : `export CODEX_HOME='${codexHome.replaceAll("'", "'\"'\"'")}'`;
+  const shell = platform === "win32" ? "PowerShell" : "POSIX shell";
+  return `Codex 尚未登录。请在 ${shell} 中执行：\n${assignment}\n然后在同一终端执行 \`codex login\`，再重新运行 \`twinny install\`。`;
 }
 
 export function parseCodexVersion(output: string): string | undefined {
@@ -1315,7 +1325,7 @@ export function buildServiceEnvironmentForChoice(
 
 export function resolveCodexHome(env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string {
   const configuredHome = env.CODEX_HOME?.trim();
-  return path.resolve(configuredHome ? expandHomePath(configuredHome, homeDir) : path.join(homeDir, ".codex"));
+  return path.resolve(configuredHome ? expandHomePath(configuredHome, homeDir) : path.join(homeDir, ".codex-3rdparty"));
 }
 
 export async function readCodexDefaults(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<CodexDefaults> {

@@ -24,6 +24,18 @@ test("接受可信运行的原始 Alpha 产物", () => {
   assert.deepEqual(validateRecovery(fixture()), { artifactId: 55, digest: "b".repeat(64), sha: "a".repeat(40), version: "0.1.3-alpha.123.1", lastAttempt: 2 });
 });
 
+test("接受当前版本规则生成的 Alpha 并拒绝不同尝试及 RC", () => {
+  const input = fixture();
+  input.baseVersion = "1.0.0";
+  input.version = "1.0.0-alpha.1230001";
+  input.artifacts[0].name = `release-${input.version}`;
+  assert.equal(validateRecovery(input).version, input.version);
+  input.version = "1.0.0-alpha.1230002";
+  assert.throws(() => validateRecovery(input), /Version does not match/);
+  input.version = "1.0.0-rc.1230001";
+  assert.throws(() => validateRecovery(input), /Version does not match/);
+});
+
 test("使用查询的尝试号处理未返回 run_attempt 的历史任务", () => {
   const input = fixture();
   input.attempt = "2";

@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -19,9 +19,20 @@ const metadata = { name: "codex-twinny-bridge", version, dist: {
 const fetchWith = (meta, archive = bytes) => async (url) => url.endsWith("package.tgz")
   ? new Response(archive) : new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } });
 
-test("stable and alpha releases use distinct channels", () => {
+test("npm publish receives a filesystem path for a relative artifact directory", () => {
+  const filename = `codex-twinny-bridge-${version}.tgz`;
+  let invocation;
+  publishNpmArtifact("artifacts", filename, "next", (command, args) => { invocation = { command, args }; });
+  assert.equal(invocation.command, "npm");
+  assert.equal(invocation.args[1], path.resolve("artifacts", filename));
+  assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
+});
+
+test("stable, alpha and RC releases use distinct channels", () => {
   assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", npmTag: "latest", prerelease: false });
   assert.deepEqual(releasePolicy(version), { kind: "alpha", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", npmTag: "next", prerelease: true });
   for (const invalid of ["1.2.3-beta.1", "01.2.3", "1.2.3+test", "1.2.3-alpha.1.0"]) {
     assert.throws(() => releasePolicy(invalid), /Invalid/);
   }
@@ -44,6 +55,12 @@ test("older recovery does not move next or latest backwards", async () => {
   assert.equal(compareVersions("1.0.0", "1.0.0-rc.1"), 1);
   await assert.rejects(publishTag(version, "next", "https://registry.example", tags({ next: "bad" })), /Invalid/);
   await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
+});
+
+test("RC keeps next ahead of later Alpha builds of the same version", async () => {
+  const tags = async () => new Response(JSON.stringify({ next: "1.0.0-rc.1" }));
+  assert.equal(await publishTag("1.0.0-alpha.999", "next", "https://registry.example", tags), "recovery-1-0-0-alpha-999");
+  assert.equal(await publishTag("1.0.0-rc.2", "next", "https://registry.example", tags), "next");
 });
 
 test("first publication requires both tag and package metadata to be absent", async () => {
@@ -125,6 +142,20 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
   assert.equal(state.draft, true);
   assert.deepEqual(commands, []);
+});
+
+test("RC creates a GitHub prerelease with an RC title", async () => {
+  const rc = "1.0.0-rc.1230001";
+  let state = null;
+  const command = (_cmd, args) => {
+    if (args[1] === "create") {
+      assert.ok(args.includes("--prerelease"));
+      assert.ok(args.includes(`RC ${rc}`));
+      state = { id: 42, tag_name: `v${rc}`, prerelease: true, draft: true, assets: [] };
+    } else if (args.includes("PATCH")) state.draft = false;
+  };
+  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, command, upload: async () => {} });
+  assert.equal(state.draft, false);
 });
 
 test("failed upload requires manual inspection of starter assets before retry", async () => {

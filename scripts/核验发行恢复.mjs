@@ -1,15 +1,25 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { alphaVersion } from "./生成Alpha版本.mjs";
+import { prereleaseVersion } from "./生成Alpha版本.mjs";
 import { jobsForAttempt } from "./选择发行验收记录.mjs";
 
 const repo = "OrekiDawson/codex-twinny-bridge";
 const requiredJobs = ["构建并验收发行包", ...["ubuntu-latest", "macos-latest", "windows-latest"].map(os => `跨平台验收发行包 (${os})`), "创建发行标签"];
 
+// Historical runs incremented the patch and used two numeric identifiers.
+// Keep their identity distinct from the current prerelease allocation scheme.
+function legacyAlphaVersion(base, runId, attempt) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(base);
+  if (!match) throw new Error("Invalid original package version");
+  return `${match[1]}.${match[2]}.${BigInt(match[3]) + 1n}-alpha.${runId}.${attempt}`;
+}
+
 export function validateRecovery({ run, jobs, artifacts, tag, version, runId, attempt, baseVersion, repositoryId }) {
   if (!/^[1-9]\d*$/.test(runId) || !/^[1-9]\d*$/.test(attempt)) throw new Error("Invalid run ID or attempt");
-  if (version !== alphaVersion(baseVersion, runId, attempt)) throw new Error("Version does not match original run and attempt");
+  const legacy = version === legacyAlphaVersion(baseVersion, runId, attempt);
+  const current = Number(attempt) < 10000 && version === prereleaseVersion(baseVersion, "alpha", runId, attempt);
+  if (!legacy && !current) throw new Error("Version does not match original run and attempt");
   if (String(run.id) !== runId || run.event !== "push" || run.head_branch !== "main" || run.path !== ".github/workflows/release.yml" || run.status !== "completed" || run.repository?.id !== repositoryId || run.head_repository?.id !== repositoryId || !/^[a-f0-9]{40}$/.test(run.head_sha) || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < Number(attempt)) throw new Error("Untrusted source run");
   const queriedJobs = jobsForAttempt(jobs, Number(attempt));
   for (const name of requiredJobs) {
@@ -42,7 +52,7 @@ async function pages(endpoint, key) {
 
 async function main() {
   const { SOURCE_RUN_ID: runId = "", SOURCE_ATTEMPT: attempt = "", RELEASE_VERSION: version = "", GITHUB_REPOSITORY_ID: repositoryId } = process.env;
-  if (!/^[1-9]\d*$/.test(runId) || !/^[1-9]\d*$/.test(attempt) || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*\.[1-9]\d*$/.test(version)) throw new Error("Invalid recovery inputs");
+  if (!/^[1-9]\d*$/.test(runId) || !/^[1-9]\d*$/.test(attempt) || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*(?:\.[1-9]\d*)?$/.test(version)) throw new Error("Invalid recovery inputs");
   const [run, jobs, artifacts, tag] = await Promise.all([api(`actions/runs/${runId}`), pages(`actions/runs/${runId}/attempts/${attempt}/jobs`, "jobs"), pages(`actions/runs/${runId}/artifacts`, "artifacts"), api(`git/ref/tags/v${version}`)]);
   if (!/^[a-f0-9]{40}$/.test(run.head_sha ?? "")) throw new Error("Invalid source commit");
   execFileSync("git", ["merge-base", "--is-ancestor", run.head_sha, "HEAD"]);

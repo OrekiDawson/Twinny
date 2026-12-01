@@ -45,6 +45,10 @@ Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agen
 
 Install from npm, then run the interactive installer:
 
+The stable channel is npm `latest`. The next target is `1.0.0`, pending full acceptance. `1.0.0-alpha.N` and `1.0.0-rc.N` are prereleases on npm `next` and do not automatically replace the stable release.
+
+Once an RC takes over `next`, later Alpha builds of the same version do not move that tag backwards; see the release recovery documentation.
+
 ```sh
 npm install -g codex-twinny-bridge
 codex-twinny-bridge install
@@ -59,7 +63,7 @@ codex-twinny-bridge install
 
 Installing the package can be offline; setting up Feishu and using remote models still require a network connection. Users need Node.js and npm, but not pnpm.
 
-The installer asks for the Codex CLI executable, the credentials/session directory (`CODEX_HOME`), and the authentication mode. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in that directory’s `config.toml` first. The installer validates and uses that directory’s Codex credentials and sessions.
+The installer defaults to the CC Switch directory `~/.codex-3rdparty`, respecting an explicit `CODEX_HOME` or profile setting. Keep `~/.codex` for ChatGPT Desktop; use `-C` to select the separate project working directory. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in the selected directory's `config.toml` first.
 
 On macOS, Twinny installs as a LaunchAgent in the current GUI session by default. In SSH, CI, or another environment without a GUI LaunchAgent, the installer exits and asks you to use system daemon mode:
 
@@ -233,7 +237,7 @@ Be careful with `all_at` as well: every group member who can mention the bot can
 
 Before using Twinny in shared groups:
 
-- Prefer a dedicated `codex_home` for guest or team profiles instead of sharing the owner's `~/.codex`.
+- Prefer a dedicated `codex_home` for guest or team profiles instead of sharing the owner's configuration.
 - Configure Codex sandbox, filesystem, network, and approval-related settings for that profile.
 - Add workspace-level `.codex` overrides where your Codex setup supports project-local safety policy.
 - Keep `permissions.p2p_default_profile = "none"` unless you intentionally want unpaired P2P users to get access.
@@ -282,7 +286,7 @@ Recognized fields:
 | `[upgrade].check_interval`              | Auto-upgrade check interval. Supports `ms`, `s`, `m`, `h`, and `d` suffixes. Defaults to `1d`.                                                                                                                                                                                                                                                                                             |
 | `[upgrade].auto_update`                 | Whether Twinny should automatically apply a detected newer version. Defaults to `true`. When `false`, Twinny only notifies the owner.                                                                                                                                                                                                                                                        |
 | `[upgrade].registry`                    | Optional npm registry URL. When set, manual and automatic upgrade checks and downloads use that registry.                                                                                                                                                                                                                                                                                   |
-| `[profiles.<name>].codex_home`          | `CODEX_HOME` for that profile. Absolute paths are used as-is; relative paths are resolved under `TWINNY_HOME`. `host` defaults to `~/.codex`; other profiles inherit `host` unless set.                                                                                                                                                                                                  |
+| `[profiles.<name>].codex_home`          | `CODEX_HOME` for that profile. Absolute paths are used as-is; relative paths are resolved under `TWINNY_HOME`. `host` defaults to `CODEX_HOME` or `~/.codex-3rdparty`; other profiles inherit `host` unless set. |
 | `[profiles.<name>].default_model`       | Default model for new threads in that profile. `host` defaults to `gpt-5.5`; other profiles inherit `host` unless set.                                                                                                                                                                                                                                                                   |
 | `[profiles.<name>].default_effort`      | Default reasoning effort for new threads in that profile. Common values are `minimal`, `low`, `medium`, `high`, and `xhigh`; `host` defaults to `medium`; other profiles inherit `host` unless set.                                                                                                                                                                                      |
 | `[telemetry].enabled`                   | Boolean opt-out for telemetry-capable builds. Set to `false` to disable event capture. See [Telemetry](#telemetry).                                                                                                                                                                                                                                                                      |
@@ -326,7 +330,7 @@ check_interval = "1d"
 auto_update = true
 
 [profiles.host]
-codex_home = "~/.codex"
+codex_home = "~/.codex-3rdparty"
 default_model = "gpt-5.5"
 default_effort = "medium"
 

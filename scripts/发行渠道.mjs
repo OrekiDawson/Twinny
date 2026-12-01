@@ -14,13 +14,14 @@ function digest(buffer, algorithm, encoding = "hex") {
 
 export function releaseKind(version) {
   if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? "")) return "stable";
-  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*\.[1-9]\d*$/.test(version ?? "")) return "alpha";
+  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*(?:\.[1-9]\d*)?$/.test(version ?? "")) return "alpha";
+  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc\.[1-9]\d*$/.test(version ?? "")) return "rc";
   throw new Error("Invalid release version");
 }
 
 export function releasePolicy(version) {
   const kind = releaseKind(version);
-  return { kind, npmTag: kind === "stable" ? "latest" : "next", prerelease: kind === "alpha" };
+  return { kind, npmTag: kind === "stable" ? "latest" : "next", prerelease: kind !== "stable" };
 }
 
 export function compareVersions(a, b) {
@@ -151,6 +152,10 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
 }
 
+export function publishNpmArtifact(directory, filename, tag, command = run) {
+  command("npm", ["publish", path.resolve(directory, filename), "--provenance", "--access", "public", "--tag", tag]);
+}
+
 export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch, timeoutMs = 180_000) {
   const response = await fetchImpl(`${base}/${id}/assets?name=${encodeURIComponent(name)}`, {
     method: "POST", redirect: "error", body: bytes, signal: AbortSignal.timeout(timeoutMs),
@@ -163,8 +168,9 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   const { kind } = releasePolicy(version);
   let release = await getRelease();
   if (!release) {
-    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `Alpha ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : "自动构建的 Alpha 预发行版本。", "--verify-tag", "--draft"];
-    if (kind === "alpha") args.push("--prerelease");
+    const label = kind === "rc" ? "RC" : "Alpha";
+    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
+    if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
     release = await getRelease();
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
@@ -215,7 +221,7 @@ async function main() {
   if (channel === "npm") {
     if (!await checkNpm(version, archive)) {
       const targetTag = await publishTag(version, npmTag);
-      run("npm", ["publish", path.join(directory, filename), "--provenance", "--access", "public", "--tag", targetTag]);
+      publishNpmArtifact(directory, filename, targetTag);
     }
     if (!await checkNpm(version, archive)) throw new Error("Published npm version missing");
     console.log(`npm version and archive verified: ${version}`);

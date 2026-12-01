@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TelemetryClient } from "../telemetry/index.js";
+import { parseTwinnyConfig } from "../config/loader.js";
 import { LARK_DOC_COMMENT_ADD_EVENT, LARK_GROUP_ALL_MESSAGES_SCOPE, LARK_REQUIRED_SCOPES } from "../lark/index.js";
 import {
   buildInstallGuideHtml,
@@ -18,6 +20,7 @@ import {
   buildServiceEnvironmentForChoice,
   buildServiceEnvironmentStats,
   checkCodexLoginStatus,
+  codexLoginInstructions,
   compareSemver,
   defaultIncludeEnvKey,
   detectCodexBinary,
@@ -47,6 +50,28 @@ afterEach(async () => {
 });
 
 describe("install wizard helpers", () => {
+  it("preserves the Codex home in platform-specific login instructions", () => {
+    const windowsHome = "C:\\Users\\O'Reki\\\u2018配置\u2019";
+    const windows = codexLoginInstructions(windowsHome, "win32");
+    const encoded = windows.match(/FromBase64String\('([^']+)'\)/)?.[1];
+    expect(encoded).toBeDefined();
+    expect(Buffer.from(encoded!, "base64").toString("utf8")).toBe(windowsHome);
+    expect(windows).toContain("PowerShell");
+    if (process.platform === "win32") {
+      const assignment = windows.split("\n")[1]!;
+      const actual = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); ${assignment}; [Console]::Out.Write($env:CODEX_HOME)`
+      ], { encoding: "utf8" });
+      expect(actual).toBe(windowsHome);
+    }
+
+    if (process.platform !== "win32") {
+      const posixHome = "/tmp/O'Reki $(unexpected)/换行\n目录";
+      const assignment = codexLoginInstructions(posixHome, "linux").split("\n然后")[0]!.slice("Codex 尚未登录。请在 POSIX shell 中执行：\n".length);
+      const actual = execFileSync("sh", ["-c", `${assignment}\nprintf '%s' "$CODEX_HOME"`], { encoding: "utf8" });
+      expect(actual).toBe(posixHome);
+    }
+  });
   it("keeps the installer scoped to Feishu", () => {
     expect(installWizardLarkBrand).toBe("feishu");
   });
@@ -240,10 +265,12 @@ describe("install wizard helpers", () => {
     expect(runCommand).toHaveBeenCalledWith("npm", ["i", "-g", "@openai/codex"], expect.objectContaining({ stdio: "pipe" }));
   });
 
-  it("reads Codex model defaults from ~/.codex/config.toml", async () => {
+  it("reads CC Switch defaults without reading the Desktop configuration", async () => {
     const home = await tempHome();
     await fs.mkdir(path.join(home, ".codex"));
-    await fs.writeFile(path.join(home, ".codex", "config.toml"), 'model = "gpt-5.4"\nmodel_reasoning_effort = "high"\n');
+    await fs.writeFile(path.join(home, ".codex", "config.toml"), 'model = "desktop-only"\n');
+    await fs.mkdir(path.join(home, ".codex-3rdparty"));
+    await fs.writeFile(path.join(home, ".codex-3rdparty", "config.toml"), 'model = "gpt-5.4"\nmodel_reasoning_effort = "high"\n');
 
     await expect(readCodexDefaults(home, {})).resolves.toEqual({ model: "gpt-5.4", effort: "high" });
     await expect(readCodexDefaults(path.join(home, "missing"), {})).resolves.toEqual({ model: "gpt-5.5", effort: "medium" });
@@ -344,6 +371,20 @@ describe("install wizard helpers", () => {
     );
     expect(runCommand.mock.calls[1]![1]).not.toContain("--use");
     await expect(fs.readFile(path.join(home, "lark-cli-profile.json"), "utf8")).resolves.toContain("\"profileName\": \"cli_test\"");
+  });
+
+  it.each([undefined, "./custom-codex-home"])("uses the configured Codex home for non-interactive login: %s", async (configured) => {
+    const home = await tempHome();
+    const env = { TWINNY_HOME: home, ...(configured ? { CODEX_HOME: configured } : {}) };
+    const { runCommand } = await runAgentInstallForSecretStorage({ home, platform: "linux", env });
+    const expectedHome = configured ? path.resolve(configured) : path.join(os.homedir(), ".codex-3rdparty");
+    expect(runCommand).toHaveBeenCalledWith(
+      "/usr/local/bin/codex",
+      ["login", "status"],
+      expect.objectContaining({ env: expect.objectContaining({ CODEX_HOME: expectedHome }) })
+    );
+    const rawConfig = await fs.readFile(path.join(home, "config.toml"), "utf8");
+    expect(parseTwinnyConfig(rawConfig, { home }).profiles.host.codexHome).toBe(expectedHome);
   });
 
   it("runs the agent install flow with NDJSON auth events and no secret output", async () => {

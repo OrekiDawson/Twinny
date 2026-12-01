@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   markdownElement,
+  fittingAgentCardMessageCount,
+  paginateAgentCardMessages,
+  splitAgentCardMessageToFit,
+  measureLarkCard,
   renderHiddenTwinnyStatusCard,
   renderTwinnyBannerCard,
   renderTwinnyAgentCard,
@@ -73,6 +77,227 @@ function findElementsByTag(card: Record<string, unknown>, tag: string): Record<s
   }
   return matches;
 }
+
+describe("measureLarkCard", () => {
+  it("counts nested tagged objects and measures UTF-8 JSON bytes", () => {
+    const card = { body: { elements: [{ tag: "collapsible_panel", elements: [{ tag: "markdown", content: "中文\n段落" }] }] } };
+    const content = JSON.stringify(card);
+    expect(measureLarkCard(card)).toEqual({
+      bytes: Buffer.byteLength(content, "utf8"),
+      requestBytes: Buffer.byteLength(JSON.stringify({ msg_type: "interactive", content }), "utf8"),
+      taggedObjects: 2
+    });
+  });
+});
+
+describe("archived progress cards", () => {
+  it("retains historical progress without controls for the active task", () => {
+    const messages = [{ id: "1", text: "第一段\n\n- 进度" }, { id: "2", text: "第二段" }];
+    const card = renderTwinnyAgentCard(createOptions({ status: "archived", messages }));
+    expect(JSON.stringify(card)).toContain("历史进度");
+    expect(JSON.stringify(card)).toContain("第一段\\n\\n- 进度");
+    expect(JSON.stringify(card)).toContain("第二段");
+    expect(findElementsByTag(card, "button")).toHaveLength(0);
+    expect(findElementsByTag(card, "input")).toHaveLength(0);
+  });
+});
+
+describe("fittingAgentCardMessageCount", () => {
+  it("limits rendering work to the page budget when starting deep in a long history", () => {
+    const messages = Array.from({ length: 10_000 }, (_, index) => ({ id: String(index), text: `progress ${index}` }));
+    let largestPage = 0;
+    const render = (page: typeof messages) => {
+      largestPage = Math.max(largestPage, page.length);
+      return renderTwinnyAgentCard(createOptions({ messages: page }));
+    };
+    const budget = { requestBytes: 10000, taggedObjects: 80 };
+    const start = 5000;
+    const count = fittingAgentCardMessageCount(messages, render, budget, start);
+    expect(count).toBeGreaterThan(0);
+    expect(largestPage).toBeLessThan(200);
+    const size = measureLarkCard(render(messages.slice(start, start + count)));
+    const next = measureLarkCard(render(messages.slice(start, start + count + 1)));
+    expect(size.requestBytes <= budget.requestBytes && size.taggedObjects <= budget.taggedObjects).toBe(true);
+    expect(next.requestBytes > budget.requestBytes || next.taggedObjects > budget.taggedObjects).toBe(true);
+  });
+
+  it("finds a bounded prefix using the entire rendered card", () => {
+    const messages = Array.from({ length: 1000 }, (_, index) => ({ id: String(index), text: `progress ${index}` }));
+    const render = (page: typeof messages) => renderTwinnyAgentCard(createOptions({ messages: page }));
+    const budget = { requestBytes: 10000, taggedObjects: 80 };
+    const count = fittingAgentCardMessageCount(messages, render, budget);
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(messages.length);
+    expect(measureLarkCard(render(messages.slice(0, count))).requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+    expect(measureLarkCard(render(messages.slice(0, count))).taggedObjects).toBeLessThanOrEqual(budget.taggedObjects);
+    const next = measureLarkCard(render(messages.slice(0, count + 1)));
+    expect(next.requestBytes > budget.requestBytes || next.taggedObjects > budget.taggedObjects).toBe(true);
+  });
+
+  it("returns zero when a single message cannot fit without truncation", () => {
+    const messages = [{ id: "long", text: "长段落\n".repeat(1000) }];
+    const count = fittingAgentCardMessageCount(messages, (page) => renderTwinnyAgentCard(createOptions({ messages: page })), { requestBytes: 2000, taggedObjects: 80 });
+    expect(count).toBe(0);
+    expect(messages[0]!.text).toBe("长段落\n".repeat(1000));
+  });
+});
+
+describe("splitAgentCardMessageToFit", () => {
+  it("does not add invisible characters to ordinary long code continuations", () => {
+    const message = { id: "code", text: `\`\`\`js\n${"const_value_".repeat(200)}\n\`\`\`\n` };
+    const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+    const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 130, taggedObjects: 80 });
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(parts.every((part) => !(part.displayText ?? part.text).includes("\u200b"))).toBe(true);
+  });
+
+  it.each(["~~~", "``x", "```x"])("does not escape a non-closing continuation %s", (line) => {
+    const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+    let found = false;
+    for (let size = 1; size <= 500 && !found; size++) {
+      const message = { id: "code", text: `\`\`\`js\n${"x".repeat(size)}${line}\nfollowing\n\`\`\`\n` };
+      const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 130, taggedObjects: 80 });
+      const continuation = parts.find((part) => part.text.startsWith(`${line}\nfollowing`));
+      if (continuation) {
+        expect(continuation.displayText).toContain(`\n${line}\nfollowing`);
+        expect(continuation.displayText).not.toContain("\u200b");
+        found = true;
+      }
+    }
+    expect(found).toBe(true);
+  });
+
+  it("constructs the closing marker once for a long multiline fence", () => {
+    const marker = "`".repeat(512);
+    const message = { id: "code", text: `${marker}\n${"x\n".repeat(2000)}${marker}\n` };
+    const repeat = String.prototype.repeat;
+    let markerRepeats = 0;
+    const spy = vi.spyOn(String.prototype, "repeat").mockImplementation(function (this: string, count: number) {
+      if (this.valueOf() === "`" && count === 512) markerRepeats++;
+      return repeat.call(this, count);
+    });
+    try {
+      const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+      const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 3500, taggedObjects: 80 });
+      expect(parts.map((part) => part.text).join("")).toBe(message.text);
+      expect(markerRepeats).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("bounds trial rendering for a very long single line", () => {
+    const message = { id: "long", text: "x".repeat(120_000) };
+    let total = 0;
+    const render = (part: typeof message) => { total += part.text.length; return { content: part.text }; };
+    const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 2000, taggedObjects: 80 });
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(total).toBeLessThan(message.text.length * 30);
+  });
+
+  it("uses a bounded opening for a long fence info string", () => {
+    const message = { id: "code", text: `\`\`\`${"x".repeat(5000)}\n${"body\n".repeat(1000)}\`\`\`\n` };
+    const budget = { requestBytes: 2200, taggedObjects: 80 };
+    const render = (part: typeof message) => renderTwinnyAgentCard(createOptions({ messages: [part] }));
+    const parts = splitAgentCardMessageToFit(message, render, budget);
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(parts.some((part) => part.displayText?.startsWith("```\nbody"))).toBe(true);
+    for (const part of parts) expect(measureLarkCard(render(part)).requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+  });
+
+  it("does not turn inline backticks into a closing fence on a continuation", () => {
+    const render = (part: { text: string; displayText?: string }) => ({ content: part.displayText ?? part.text });
+    let found = false;
+    for (let size = 1; size <= 500 && !found; size++) {
+      const message = { id: "code", text: `\`\`\`js\n${"x".repeat(size)}\`\`\`\nfollowing\n\`\`\`\n` };
+      const parts = splitAgentCardMessageToFit(message, render, { requestBytes: 130, taggedObjects: 80 });
+      expect(parts.map((part) => part.text).join("")).toBe(message.text);
+      const continuation = parts.find((part) => part.text.startsWith("```\nfollowing"));
+      if (continuation) {
+        expect(continuation.displayText).toContain("\u200b```\nfollowing");
+        expect(continuation.displayText).not.toMatch(/^```\nfollowing/m);
+        found = true;
+      }
+    }
+    expect(found).toBe(true);
+  });
+
+  it("keeps fenced code visible across pages without changing the original text", () => {
+    const message = { id: "code", text: `说明\n\n\`\`\`typescript\n${"const value = 123;\n".repeat(500)}\`\`\`\n结束` };
+    const budget = { requestBytes: 2200, taggedObjects: 80 };
+    const render = (part: typeof message) => renderTwinnyAgentCard(createOptions({ messages: [part] }));
+    const parts = splitAgentCardMessageToFit(message, render, budget);
+    expect(parts.length).toBeGreaterThan(2);
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    for (const part of parts) {
+      const rendered = JSON.stringify(render(part));
+      const display = part.displayText ?? part.text;
+      expect((display.match(/^```/gm) ?? []).length % 2).toBe(0);
+      expect(rendered).toContain("```typescript");
+      expect(measureLarkCard(render(part)).requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+    }
+  });
+
+  it("keeps every rendered fragment within several budgets around fence boundaries", () => {
+    const message = { id: "code", text: `前文\n\`\`\`js\n${"x".repeat(500)}\n\`\`\`\n${"后文\n".repeat(80)}` };
+    const render = (part: typeof message) => renderTwinnyAgentCard(createOptions({ messages: [part] }));
+    for (const requestBytes of [2200, 2400, 2600, 2800]) {
+      const budget = { requestBytes, taggedObjects: 80 };
+      const parts = splitAgentCardMessageToFit(message, render, budget);
+      expect(parts.map((part) => part.text).join("")).toBe(message.text);
+      for (const part of parts) expect(measureLarkCard(render(part)).requestBytes).toBeLessThanOrEqual(requestBytes);
+    }
+  });
+
+  it("preserves Unicode and original line endings across bounded parts", () => {
+    const message = { id: "long", text: "标题\r\n\r\n- 内容😀\n```\n代码\n```\n".repeat(200) };
+    const budget = { requestBytes: 2200, taggedObjects: 80 };
+    const render = (part: typeof message) => renderTwinnyAgentCard(createOptions({ messages: [part] }));
+    const parts = splitAgentCardMessageToFit(message, render, budget);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.map((part) => part.text).join("")).toBe(message.text);
+    expect(new Set(parts.map((part) => part.id)).size).toBe(parts.length);
+    for (const part of parts) {
+      const measured = measureLarkCard(render(part));
+      expect(measured.requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+      expect(measured.taggedObjects).toBeLessThanOrEqual(budget.taggedObjects);
+      expect(part.text.endsWith("\r")).toBe(false);
+    }
+  });
+
+  it("fails explicitly when even one character exceeds the budget", () => {
+    expect(() => splitAgentCardMessageToFit({ id: "x", text: "字" }, (part) => renderTwinnyAgentCard(createOptions({ messages: [part] })), { requestBytes: 1, taggedObjects: 1 })).toThrow("cannot fit a single character");
+  });
+});
+
+describe("paginateAgentCardMessages", () => {
+  it("keeps every progress item in order across bounded cards", () => {
+    const messages = Array.from({ length: 1000 }, (_, index) => ({ id: String(index), text: `进度 ${index}\n段落` }));
+    const render = (page: typeof messages) => renderTwinnyAgentCard(createOptions({ messages: page }));
+    const budget = { requestBytes: 10000, taggedObjects: 80 };
+    const pages = paginateAgentCardMessages(messages, render, budget);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.flat()).toEqual(messages);
+    for (const page of pages) {
+      const measured = measureLarkCard(render(page));
+      expect(measured.requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+      expect(measured.taggedObjects).toBeLessThanOrEqual(budget.taggedObjects);
+    }
+  });
+
+  it("retains a long item without dropping text and rejects an oversized fixed card", () => {
+    const text = "标题\r\n\r\n- 正文😀\n".repeat(500);
+    const render = (page: { id: string; text: string }[]) => renderTwinnyAgentCard(createOptions({ messages: page }));
+    const budget = { requestBytes: 2200, taggedObjects: 80 };
+    const pages = paginateAgentCardMessages([{ id: "long", text }], render, budget);
+    expect(pages.flat().map((item) => item.text).join("")).toBe(text);
+    for (const page of pages) {
+      expect(measureLarkCard(render(page)).requestBytes).toBeLessThanOrEqual(budget.requestBytes);
+    }
+    expect(() => paginateAgentCardMessages([], render, { requestBytes: 1, taggedObjects: 1 })).toThrow("fixed content exceeds");
+  });
+});
 
 describe("markdownElement", () => {
   it("removes list indentation from fenced code blocks before rendering Lark card markdown", () => {
@@ -186,7 +411,7 @@ describe("renderTwinnyAgentCard", () => {
         }
       }
     });
-    expect(historyPanel?.elements?.[0]?.content).toBe("- step 1\n- step 2");
+    expect(historyPanel?.elements?.map((element) => element.content)).toEqual(["- step 1", "- step 2"]);
     expect(visibleProgress).toEqual(Array.from({ length: 10 }, (_, index) => `- step ${index + 3}`));
   });
 
@@ -648,7 +873,7 @@ describe("renderTwinnyAgentCard", () => {
       | { elements?: Array<{ content?: string }> }
       | undefined;
 
-    expect(processPanel?.elements?.[0]?.content).toBe(`- ${processText}`);
+    expect(processPanel?.elements?.[0]?.content).toBe(processText);
   });
 });
 
@@ -986,6 +1211,14 @@ describe("renderTwinnyResumeListCard", () => {
 });
 
 describe("renderTwinnyResumeHistoryCard", () => {
+  it("preserves multi-paragraph markdown and normalizes CRLF in history", () => {
+    const text = "# Heading\r\n\r\n- **Bold** [link](https://example.com)\r\n\r\n```js\r\nconst x = 1;\r\n```";
+    const card = renderTwinnyResumeHistoryCard({ messages: [{ role: "user", text }] });
+    const elements = (card.body as { elements: Array<{ content?: string }> }).elements;
+    expect(elements[0]?.content).toBe(`**User:**\n\n${text.replace(/\r\n/g, "\n")}`);
+    expect(text).toContain("\r\n");
+  });
+
   it("shows the latest ten messages and folds earlier history", () => {
     const card = renderTwinnyResumeHistoryCard({
       messages: Array.from({ length: 12 }, (_, index) => ({
@@ -1007,11 +1240,22 @@ describe("renderTwinnyResumeHistoryCard", () => {
       }
     });
     expect(historyPanel.elements?.[0]?.content).toContain("**User:** message 1");
-    expect(historyPanel.elements?.[0]?.content).toContain("**Assistant:** message 2");
+    expect(historyPanel.elements?.[1]?.content).toContain("**Assistant:** message 2");
     const serialized = JSON.stringify(card);
     expect(serialized).not.toContain("**User: **");
     expect(serialized).toContain("**User:** message 3");
     expect(serialized).toContain("**Assistant:** message 12");
+  });
+
+  it("isolates unclosed code fences from following history messages", () => {
+    const card = renderTwinnyResumeHistoryCard({ messages: [
+      { role: "user", text: "```js\nunfinished" },
+      { role: "assistant", text: "next response" }
+    ] });
+    const elements = (card.body as { elements: Array<{ content?: string }> }).elements;
+    expect(elements.map((element) => element.content)).toEqual([
+      "**User:**\n\n```js\nunfinished", "**Assistant:** next response"
+    ]);
   });
 });
 

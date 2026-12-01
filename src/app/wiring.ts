@@ -885,6 +885,16 @@ export function adaptConversationRepository(repository: ConversationRepository) 
     getLatestSteeredLarkMessageForTurn: repository.getLatestSteeredLarkMessageForTurn.bind(repository),
     listContiguousSteeredLarkMessagesBefore: repository.listContiguousSteeredLarkMessagesBefore.bind(repository),
     listUnfinishedLarkMessages: repository.listUnfinishedLarkMessages.bind(repository),
+    saveAgentCardCheckpoint: repository.saveAgentCardCheckpoint.bind(repository),
+    saveAgentCardCheckpointIncremental: repository.saveAgentCardCheckpointIncremental.bind(repository),
+    getAgentCardCheckpointWithRevision: repository.getAgentCardCheckpointWithRevision.bind(repository),
+    compareAndSaveAgentCardCheckpointIncremental: repository.compareAndSaveAgentCardCheckpointIncremental.bind(repository),
+    completeLarkMessagesWithIncrementalCardCheckpoint: repository.completeLarkMessagesWithIncrementalCardCheckpoint.bind(repository),
+    compareAndSaveAgentCardCheckpoint: repository.compareAndSaveAgentCardCheckpoint.bind(repository),
+    completeLarkMessagesWithCardCheckpoint: repository.completeLarkMessagesWithCardCheckpoint.bind(repository),
+    getAgentCardCheckpoint: repository.getAgentCardCheckpoint.bind(repository),
+    listTerminalAgentCardCheckpoints: repository.listTerminalAgentCardCheckpoints.bind(repository),
+    listTerminalAgentCardCheckpointCandidates: repository.listTerminalAgentCardCheckpointCandidates.bind(repository),
     upsertCodexThread: repository.upsertCodexThread.bind(repository),
     replaceCodexThreadForLarkThread: repository.replaceCodexThreadForLarkThread.bind(repository),
     updateCodexThreadTokenUsage: repository.updateCodexThreadTokenUsage.bind(repository),
@@ -1241,7 +1251,7 @@ function isGroupAutoActivationGreetingEnabled(config: TwinnyConfig): boolean {
     config.greeting.group.mode !== "none";
 }
 
-function adaptLarkSender(
+export function adaptLarkSender(
   sender: LarkMessageSender,
   workingReaction: string,
   completedReaction: string,
@@ -1263,19 +1273,19 @@ function adaptLarkSender(
     replyMarkdown: async (
       messageId: string,
       markdown: string,
-      options?: { replyInThread?: boolean }
+      options?: { replyInThread?: boolean; uuid?: string }
     ): Promise<{ messageId?: string; raw?: unknown }> => {
       return sender.replyMarkdown(messageId, markdown, options);
     },
     replyPost: async (
       messageId: string,
       content: Parameters<LarkMessageSender["replyPost"]>[1],
-      options?: { replyInThread?: boolean }
+      options?: { replyInThread?: boolean; uuid?: string }
     ): Promise<{ messageId?: string; raw?: unknown }> => {
       return sender.replyPost(messageId, content, options);
     },
-    replyFile: async (messageId: string, fileKey: string): Promise<{ messageId?: string }> => {
-      return sender.replyFile(messageId, fileKey);
+    replyFile: async (messageId: string, fileKey: string, options?: Parameters<LarkMessageSender["replyFile"]>[2]): Promise<{ messageId?: string }> => {
+      return sender.replyFile(messageId, fileKey, options);
     },
     replyImage: async (messageId: string, imageKey: string): Promise<{ messageId?: string }> => {
       return sender.replyImage(messageId, imageKey);

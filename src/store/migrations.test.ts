@@ -15,6 +15,101 @@ interface TableColumnRow {
 }
 
 describe("store migrations", () => {
+  it("upgrades version 16 item revisions without rewriting stored history", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 16) });
+      db.exec(`INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
+        VALUES ('m', 's', 't', '{"version":1,"card":{},"cardItems":{"messages":1,"pageMessages":null,"revision":"old"}}', 1);
+        INSERT INTO agent_card_checkpoint_items (message_id, kind, ordinal, item_json) VALUES ('m', 'messages', 0, '{"id":"one","text":"original"}');`);
+      const before = db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all();
+      const items = db.prepare("SELECT * FROM agent_card_checkpoint_items").all();
+      runStoreMigrations(db);
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all()).toEqual(before);
+      expect(db.prepare("SELECT * FROM agent_card_checkpoint_items").all()).toEqual(items);
+      db.exec("UPDATE agent_card_checkpoint_items SET item_json = '{\"id\":\"one\",\"text\":\"changed\"}' WHERE message_id = 'm'");
+      expect(db.prepare<[], { revision: string }>("SELECT item_revision AS revision FROM agent_card_checkpoints").get()!.revision).not.toBe("");
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all()).toEqual(before);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("upgrades the original version 14 pending index and uses it for recovery", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      const migrations = loadStoreMigrations();
+      const old14 = { ...migrations[13]!, sql: `CREATE INDEX agent_card_checkpoints_pending ON agent_card_checkpoints (message_id)
+        WHERE CASE WHEN json_valid(checkpoint_json) THEN
+          json_type(checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+          OR json_type(checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+          OR json_type(checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
+          OR json_array_length(checkpoint_json, '$.card.pendingArchives') > 0
+          OR json_array_length(checkpoint_json, '$.card.pendingFiles') > 0
+        ELSE 1 END;` };
+      runStoreMigrations(db, { migrations: [...migrations.slice(0, 13), old14] });
+      db.exec(`INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at)
+        VALUES ('fallback', 'event', 'user', 'message', 'completed', 'text', 1, 1)`);
+      db.exec(`INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at)
+        VALUES ('fallback', 'state', 'thread', '{"card":{"fallbackFinalOutcome":"unknown"}}', 1)`);
+      const before = db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all();
+      runStoreMigrations(db);
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints").all()).toEqual(before);
+      const query = `FROM agent_card_checkpoints c JOIN lark_messages m ON m.lark_message_id = c.message_id
+        WHERE m.status NOT IN ('processing', 'queued', 'steered')
+          AND CASE WHEN json_valid(c.checkpoint_json) THEN
+            json_type(c.checkpoint_json, '$.card.terminalPlan') IS NOT NULL
+            OR json_type(c.checkpoint_json, '$.card.pendingTerminal') IS NOT NULL
+            OR json_type(c.checkpoint_json, '$.card.pendingTerminalReplacement') IS NOT NULL
+            OR json_array_length(c.checkpoint_json, '$.card.pendingArchives') > 0
+            OR json_array_length(c.checkpoint_json, '$.card.pendingFiles') > 0
+            OR json_extract(c.checkpoint_json, '$.card.fallbackFinalOutcome') IN ('unknown', 'failed')
+          ELSE 1 END`;
+      expect(db.prepare(`SELECT c.message_id ${query}`).all()).toEqual([{ message_id: "fallback" }]);
+      expect(db.prepare<[], { detail: string }>(`EXPLAIN QUERY PLAN SELECT c.message_id ${query}`).all()
+        .some((row) => row.detail.includes("agent_card_checkpoints_pending"))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("indexes pending version 13 checkpoints without changing their contents", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 13) });
+      const insert = db.prepare<[string, string]>("INSERT INTO agent_card_checkpoints (message_id, state_key, thread_id, checkpoint_json, updated_at) VALUES (?, 'state', 'thread', ?, 1)");
+      insert.run("done", '{"card":{"pendingArchives":[]}}');
+      insert.run("pending", '{"card":{"pendingArchives":[{"messageId":"old"}]}}');
+      insert.run("invalid", "invalid json");
+      const before = db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints ORDER BY message_id").all();
+      runStoreMigrations(db);
+      expect(db.prepare("SELECT message_id, state_key, thread_id, checkpoint_json, updated_at FROM agent_card_checkpoints ORDER BY message_id").all()).toEqual(before);
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agent_card_checkpoints_pending'").get()).toEqual({ name: "agent_card_checkpoints_pending" });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("upgrades version 12 without changing existing goal, conversation or message data", () => {
+    const db = new TwinnyDatabase(":memory:");
+    try {
+      runStoreMigrations(db, { migrations: loadStoreMigrations().slice(0, 12) });
+      db.exec(`INSERT INTO conversations (conversation_key, type, chat_id, name, profile, thread_id, workspace, profile_codex_home, created_at, updated_at)
+        VALUES ('p2p_test', 'p2p', 'chat', 'name', 'guest', 'thread', '/workspace', '/home', 1, 1)`);
+      db.exec(`INSERT INTO threads (thread_id, conversation_key, profile, created_at, updated_at, goal_status)
+        VALUES ('thread', 'p2p_test', 'guest', 1, 1, 'active')`);
+      db.exec(`INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at)
+        VALUES ('message', 'event', 'user', 'message', 'processing', 'history', 1, 1)`);
+      runStoreMigrations(db);
+      expect(db.prepare('SELECT goal_status FROM threads WHERE thread_id = ?').get('thread')).toEqual({ goal_status: 'active' });
+      expect(db.prepare('SELECT workspace FROM conversations WHERE conversation_key = ?').get('p2p_test')).toEqual({ workspace: '/workspace' });
+      expect(db.prepare('SELECT text, status FROM lark_messages WHERE lark_message_id = ?').get('message')).toEqual({ text: 'history', status: 'processing' });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM agent_card_checkpoints').get()).toEqual({ count: 0 });
+    } finally {
+      db.close();
+    }
+  });
+
   it("migrates legacy silent cron markers once while ordinary jobs stay audible", () => {
     const db = new TwinnyDatabase(":memory:");
     try {
@@ -39,8 +134,8 @@ describe("store migrations", () => {
   it("loads the bundled store migrations", () => {
     const migrations = loadStoreMigrations();
 
-    expect(currentStoreSchemaVersion).toBe(12);
-    expect(migrations).toHaveLength(12);
+    expect(currentStoreSchemaVersion).toBe(17);
+    expect(migrations).toHaveLength(17);
     expect(migrations[0]).toMatchObject({
       version: 1,
       name: "0001_initial"
@@ -91,7 +186,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["agent_card_checkpoint_items", "agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
 
       const conversationColumns = db.prepare<[], TableColumnRow>("PRAGMA table_info(conversations)").all().map((row) => ({
         name: row.name,
@@ -378,7 +473,7 @@ describe("store migrations", () => {
         )
         .all()
         .map((row) => row.name);
-      expect(tables).toEqual(["conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
+      expect(tables).toEqual(["agent_card_checkpoint_items", "agent_card_checkpoints", "conversations", "cron_jobs", "human_turn_triggers", "lark_doc_watcher", "lark_messages", "threads"]);
     } finally {
       db.close();
     }

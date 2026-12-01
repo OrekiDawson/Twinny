@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execa } from "execa";
 import { createRuntimePaths, readConfigStatus } from "../config/index.js";
+import { expandHomePath } from "../config/paths.js";
 import { waitForRuntimeLockRelease } from "../service/lock.js";
 import type { TwinnyConfig } from "../types.js";
 import { createSystemdUserServiceUnit, systemdUnitNameForHomeRandom } from "./unit.js";
@@ -34,7 +35,7 @@ export async function installSystemdUserService(options: InstallSystemdUserServi
       unitName: runtime.unitName,
       twinnyHome: runtime.home,
       entrypoint: options.entrypoint,
-      environment: options.environment
+      environment: systemdServiceEnvironment(options.environment, options.env)
     }),
     { encoding: "utf8", mode: 0o600 }
   );
@@ -42,6 +43,14 @@ export async function installSystemdUserService(options: InstallSystemdUserServi
   await execa("systemctl", ["--user", "daemon-reload"]);
   await execa("systemctl", ["--user", "enable", runtime.unitName]);
   console.log(`Installed ${runtime.unitName} at ${runtime.unitPath}`);
+}
+
+export function systemdServiceEnvironment(
+  environment: Record<string, string | undefined> = {},
+  env: NodeJS.ProcessEnv = process.env
+): Record<string, string | undefined> {
+  const codexHome = (environment.CODEX_HOME ?? env.CODEX_HOME)?.trim();
+  return codexHome ? { ...environment, CODEX_HOME: path.resolve(expandHomePath(codexHome)) } : environment;
 }
 
 export async function uninstallSystemdUserService(options: SystemdUserServiceCommandOptions = {}): Promise<void> {
