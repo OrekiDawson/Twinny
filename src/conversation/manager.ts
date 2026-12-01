@@ -13161,7 +13161,9 @@ export class ConversationManager {
 
   private async recoverTerminalAgentCardCheckpointsOnce(targetKey?: string): Promise<{ completion: Promise<void> }> {
     const repository = this.options.repository;
-    const list = repository.listTerminalAgentCardCheckpointCandidates ?? repository.listTerminalAgentCardCheckpoints;
+    const list = (repository.getAgentCardCheckpoint || repository.getAgentCardCheckpointWithRevision)
+      ? repository.listTerminalAgentCardCheckpointCandidates ?? repository.listTerminalAgentCardCheckpoints
+      : repository.listTerminalAgentCardCheckpoints;
     if (!list || !repository.saveAgentCardCheckpoint) return { completion: Promise.resolve() };
     const target = targetKey ? JSON.parse(targetKey) as [string, string, string] : undefined;
     const rows = (await list.call(repository, target?.[2])).filter((row) =>

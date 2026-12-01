@@ -375,7 +375,11 @@ export class ConversationRepository {
       const row = this.db.prepare<[string, string, string], { checkpoint_json: string; item_revision: string }>(`
         SELECT checkpoint_json, item_revision FROM agent_card_checkpoints WHERE message_id = ? AND state_key = ? AND thread_id = ?
       `).get(messageId, stateKey, threadId);
-      return row === undefined ? undefined : { json: this.expandAgentCardCheckpoint(messageId, row.checkpoint_json), revision: checkpointRevision(row.checkpoint_json, row.item_revision) };
+      if (row === undefined) return undefined;
+      return {
+        json: this.expandAgentCardCheckpoint(messageId, row.checkpoint_json),
+        get revision() { return checkpointRevision(row.checkpoint_json, row.item_revision); }
+      };
     })();
   }
 
