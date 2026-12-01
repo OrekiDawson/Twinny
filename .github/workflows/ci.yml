@@ -104,5 +104,11 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm exec vitest run src/cli/install-wizard.test.ts -t "preserves the Codex home in platform-specific login instructions"
+          $report = Join-Path $env:RUNNER_TEMP 'windows-login-tests.json'
+          pnpm exec vitest run src/cli/install-wizard.test.ts -t "preserves the Codex home in platform-specific login instructions" --reporter=json --outputFile="$report"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $results = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          $passed = @($results.testResults | ForEach-Object { $_.assertionResults } | Where-Object {
+            $_.fullName -like '*preserves the Codex home in platform-specific login instructions*' -and $_.status -eq 'passed'
+          })
+          if ($passed.Count -lt 1) { throw 'Windows 登录提示测试没有实际通过。' }
