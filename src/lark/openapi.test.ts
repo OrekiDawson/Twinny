@@ -85,9 +85,11 @@ describe("LarkOpenApiClient", () => {
   });
 
   it("preserves a download rate limit without waiting for a stalled error body", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("stream cancellation failed"));
     const limited = {
       ...textResponse(429, "Too Many Requests", ""),
       headers: { get: (key: string) => key === "retry-after" ? "60" : null },
+      body: { cancel },
       text: () => new Promise<string>(() => {})
     };
     const fetch = sequenceFetch([{ code: 0, tenant_access_token: "token", expire: 7200 }, limited]);
@@ -95,6 +97,7 @@ describe("LarkOpenApiClient", () => {
       detail: { status: 429, retryAfterMs: 60_000 }
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("times out while waiting for a token and does not send later", async () => {

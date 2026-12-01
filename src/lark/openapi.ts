@@ -202,6 +202,11 @@ export class LarkOpenApiClient {
     if (!response.ok) {
       const retryAfterMs = parseRetryAfter(response.headers?.get("retry-after"), this.now());
       if (retryAfterMs !== undefined && (response.status === 429 || response.status >= 500)) {
+        try {
+          void response.body?.cancel().catch(() => undefined);
+        } catch {
+          // Preserve the HTTP failure even if the response stream cannot be cancelled.
+        }
         throw new LarkOpenApiError(
           `Lark OpenAPI download failed: status=${response.status}`,
           { status: response.status, retryable: true, retryAfterMs }
