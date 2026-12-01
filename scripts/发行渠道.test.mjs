@@ -154,6 +154,18 @@ test("failed upload can retry a starter asset only on the verified draft", async
   await assert.rejects(reconcileRelease(args), /Unsafe/);
 });
 
+test("a later duplicate starter prevents all asset deletions", async () => {
+  const files = new Map([["package.tgz", Buffer.from("payload")], ["SHA256SUMS", Buffer.from("sums")]]);
+  const release = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [
+    { id: 17, name: "package.tgz", state: "starter" },
+    { id: 18, name: "SHA256SUMS", state: "starter" },
+    { id: 19, name: "SHA256SUMS", state: "starter" }
+  ] };
+  let commands = 0;
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
+  assert.equal(commands, 0);
+});
+
 test("asset upload sends the exact byte length over HTTP", async () => {
   let received;
   const server = createServer(async (req, res) => {
