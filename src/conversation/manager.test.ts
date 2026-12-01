@@ -12242,6 +12242,12 @@ describe("ConversationManager", () => {
       if (mode === "on-message") {
         await vi.advanceTimersByTimeAsync(2_160_000);
         expect(repository.completeLarkMessagesWithCardCheckpoint).toHaveBeenCalledTimes(8);
+        manager.submitIncoming(message("m2", "next task"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(repository.completeLarkMessagesWithCardCheckpoint).toHaveBeenCalledTimes(9);
+        manager.submitIncoming(message("m3", "another task"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(repository.completeLarkMessagesWithCardCheckpoint).toHaveBeenCalledTimes(9);
       }
       db.exec("DROP TRIGGER fail_completion");
       if (mode === "automatic") {
@@ -12249,7 +12255,8 @@ describe("ConversationManager", () => {
         expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
         expect(codex.startTurn).toHaveBeenCalledTimes(1);
       }
-      manager.submitIncoming(message("m2", "next task"));
+      if (mode === "on-message") await vi.advanceTimersByTimeAsync(60_000);
+      manager.submitIncoming(message(mode === "on-message" ? "m4" : "m2", "next task"));
       await vi.advanceTimersByTimeAsync(0);
       expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
       expect(codex.startTurn).toHaveBeenCalledTimes(2);

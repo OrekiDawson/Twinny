@@ -1166,6 +1166,7 @@ interface ActiveTurn {
   telemetryTurnEndCaptured?: boolean;
   terminalCheckpointRetryAttempt?: number;
   terminalCheckpointRetryTimer?: NodeJS.Timeout;
+  terminalCheckpointRecoveryRetryAt?: number;
   cancelRequested: boolean;
   cancelledByOpenId?: string;
 }
@@ -1496,7 +1497,9 @@ export class ConversationManager {
         const active = state.active;
         if (active?.completedStatus === "completed" && !active.cancelRequested &&
           !active.terminalCheckpointRetryTimer &&
+          (active.terminalCheckpointRecoveryRetryAt ?? 0) <= Date.now() &&
           (active.terminalCheckpointRetryAttempt ?? 0) >= TERMINAL_CHECKPOINT_RETRY_DELAYS_MS.length) {
+          active.terminalCheckpointRecoveryRetryAt = Date.now() + 60_000;
           await this.finishActiveTurn(state, active.conversationKey, active);
         }
         await this.processSubmittedMessage(state, context, message);
@@ -7704,7 +7707,7 @@ export class ConversationManager {
     if (!active) {
       return state.suspendedActiveTurns.length === 0;
     }
-    return active.kind !== "compact" && !active.cancelRequested;
+    return active.kind !== "compact" && !active.cancelRequested && active.completedStatus === undefined;
   }
 
   private async forceSteerPendingMessage(
@@ -7713,7 +7716,7 @@ export class ConversationManager {
     message: PendingMessage
   ): Promise<LarkMessageStatus> {
     const active = state.active;
-    if (active && active.kind !== "compact" && !active.cancelRequested) {
+    if (active && active.kind !== "compact" && !active.cancelRequested && active.completedStatus === undefined) {
       await this.steerOrDefer(state, active, message);
       return "processing";
     }
@@ -7765,7 +7768,7 @@ export class ConversationManager {
       return false;
     }
 
-    if (active?.kind === "compact" || active?.cancelRequested) {
+    if (active?.kind === "compact" || active?.cancelRequested || active?.completedStatus !== undefined) {
       return false;
     }
 
