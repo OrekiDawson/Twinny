@@ -8910,6 +8910,44 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("cancels the side follow-up retry timer when its turn completes", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    turns[0]!.resolve({ ...completed("thread_1_side", "turn_1"), text: "first final" });
+    await waitForExpect(() => expect(lark.patchCard).toHaveBeenCalledWith("card_m_side_1", expect.objectContaining({ header: expect.objectContaining({ template: "green" }) })));
+    const finishedCard = vi.mocked(lark.patchCard).mock.calls.at(-1)![1] as Record<string, unknown>;
+    const actionValue = findTwinnyCardActionValue(finishedCard, "side_input_submit");
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let limited = false;
+    patchCard.mockImplementation(async (...args) => {
+      if (!limited && JSON.stringify(args[1]).includes("[收到追问] second question")) {
+        limited = true;
+        throw new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 });
+      }
+      return originalPatch?.(...args);
+    });
+    vi.useFakeTimers();
+    try {
+      await manager.submitCardAction({ eventId: "event_side_question", operatorOpenId: "ou_guest", openMessageId: "card_m_side_1", openChatId: "oc_ignored", actionTag: "input", actionValue, inputValue: "second question", raw: { event_id: "event_side_question" } });
+      for (let index = 0; index < 10 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) await vi.advanceTimersByTimeAsync(0);
+      expect(limited).toBe(true);
+      const pendingTimers = vi.getTimerCount();
+      expect(pendingTimers).toBeGreaterThanOrEqual(2);
+      turns[1]!.resolve(completed("thread_1_side", "turn_2"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBeLessThan(pendingTimers);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not let a stale completed side card retry overwrite a continued side session", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();
@@ -13503,6 +13541,26 @@ describe("ConversationManager", () => {
       await vi.advanceTimersByTimeAsync(0);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("does not resend a waiting card when recalling the previous card is rate limited", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.recallMessage).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 400, code: 230020, retryable: false, retryAfterMs: 60_000 }));
+    const manager = createManager({ codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "draft a plan"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready", plan: [{ step: "Unique plan step", status: "pending" }] });
+      expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
+      expect(timeoutSpy.mock.calls.some(([, delay]) => delay === 60_000)).toBe(false);
+      turns[0]!.resolve(completed("thread_1", "turn_1"));
+    } finally {
+      timeoutSpy.mockRestore();
     }
   });
 

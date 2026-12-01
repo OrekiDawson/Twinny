@@ -1172,6 +1172,7 @@ interface ActiveTurnCardState {
   completedPatchRetryTimer?: NodeJS.Timeout;
   acceptedPlanPatchTimer?: NodeJS.Timeout;
   waitingNotificationTimer?: NodeJS.Timeout;
+  sideFollowupPatchTimer?: ActiveTurnCardTimer;
   consecutiveRateLimitedPatches?: number;
   unavailableCardReplacements?: number;
   unavailableCardProbeAfterMs?: number;
@@ -6738,7 +6739,11 @@ export class ConversationManager {
     if (!card?.messageId || card.fallbackPlain) {
       return;
     }
+    if (card.sideFollowupPatchTimer?.ownerRunId === active.runId) return;
+    if (card.sideFollowupPatchTimer) clearTimeout(card.sideFollowupPatchTimer.handle);
     const timer = setTimeout(() => {
+      if (card.sideFollowupPatchTimer?.handle !== timer) return;
+      card.sideFollowupPatchTimer = undefined;
       void state.controlQueue.enqueue(async () => {
         if (!isSideTurnCurrent(state, active) || active.cancelRequested) {
           return;
@@ -6754,6 +6759,7 @@ export class ConversationManager {
       SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS,
       Math.max(card.rateLimitedUntilMs ?? 0, card.unavailableCardProbeAfterMs ?? 0) - Date.now()
     )));
+    card.sideFollowupPatchTimer = { ownerRunId: active.runId, handle: timer };
     timer.unref?.();
   }
 
@@ -12882,7 +12888,11 @@ export class ConversationManager {
       card.consecutiveRateLimitedPatches = 0;
       active.lastAgentReplyMessageId = waitingCardMessageId;
       card.lastRenderedJson = serialized;
-      await this.options.lark.recallMessage(previousMessageId);
+      try {
+        await this.options.lark.recallMessage(previousMessageId);
+      } catch (error) {
+        this.log.warn({ error, messageId: previousMessageId }, "failed to recall previous waiting card");
+      }
     } catch (error) {
       if (card.messageId && isLarkSingleMessageUpdateFrequencyLimit(error)) {
         this.recordNonTerminalAgentCardRateLimit(active, card, card.messageId, status, error);
@@ -13393,6 +13403,10 @@ export class ConversationManager {
 
   private stopAgentCardTimer(active: ActiveTurn): void {
     const card = active.card;
+    if (card?.sideFollowupPatchTimer?.ownerRunId === active.runId) {
+      clearTimeout(card.sideFollowupPatchTimer.handle);
+      card.sideFollowupPatchTimer = undefined;
+    }
     if (card?.waitingNotificationTimer) {
       clearTimeout(card.waitingNotificationTimer);
       card.waitingNotificationTimer = undefined;
@@ -17739,7 +17753,8 @@ function cloneActiveTurnCardForRecovery(card: ActiveTurnCardState | undefined): 
     timer: undefined,
     completedPatchRetryTimer: undefined,
     acceptedPlanPatchTimer: undefined,
-    waitingNotificationTimer: undefined
+    waitingNotificationTimer: undefined,
+    sideFollowupPatchTimer: undefined
   };
 }
 
