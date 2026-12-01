@@ -47,6 +47,13 @@ function assertRecoveryGate({ jobs }) {
   const recovery = jobs.recovery;
   assert.equal(recovery["continue-on-error"], undefined);
   const gate = recovery.steps.find(step => step.name === "等待来源证明和标签保护");
+  const contentCheck = recovery.steps.find(step => step.name === "核验原始发行包内容");
+  assert.ok(contentCheck);
+  assert.ok(recovery.steps.indexOf(contentCheck) < recovery.steps.indexOf(gate));
+  assert.equal(contentCheck.if, undefined);
+  assert.equal(contentCheck["continue-on-error"], undefined);
+  assert.match(contentCheck.run, /sha256sum -c/);
+  assert.match(contentCheck.run, /release-artifact-check\.mjs/);
   assert.ok(gate);
   assert.equal(gate.if, undefined);
   assert.equal(gate["continue-on-error"], undefined);

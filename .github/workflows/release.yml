@@ -243,6 +243,22 @@ jobs:
           SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
           RELEASE_VERSION: ${{ inputs.source_version }}
         run: node scripts/核验发行恢复.mjs
+      - name: 核验原始发行包内容
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifactId }}
+          ARTIFACT_DIGEST: ${{ steps.source.outputs.digest }}
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/recovery.zip"
+          echo "$ARTIFACT_DIGEST  $RUNNER_TEMP/recovery.zip" | sha256sum -c -
+          archive="codex-twinny-bridge-$RELEASE_VERSION.tgz"
+          diff -u <(printf '%s\n' "$archive" SHA256SUMS | LC_ALL=C sort) <(unzip -Z1 "$RUNNER_TEMP/recovery.zip" | LC_ALL=C sort)
+          mkdir -p "$RUNNER_TEMP/recovery-artifact"
+          unzip -p "$RUNNER_TEMP/recovery.zip" "$archive" > "$RUNNER_TEMP/recovery-artifact/$archive"
+          unzip -p "$RUNNER_TEMP/recovery.zip" SHA256SUMS > "$RUNNER_TEMP/recovery-artifact/SHA256SUMS"
+          node scripts/release-artifact-check.mjs "$RUNNER_TEMP/recovery-artifact" "$RELEASE_VERSION"
       - name: 等待来源证明和标签保护
         run: |
           echo '::error::历史补发尚未验证原始构建来源证明和发行标签不可变保护，禁止发布。'
