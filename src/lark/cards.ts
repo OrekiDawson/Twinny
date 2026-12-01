@@ -34,14 +34,24 @@ export function measureLarkCard(card: LarkCardJson): { bytes: number; requestByt
 export function fittingAgentCardMessageCount(
   messages: TwinnyAgentCardMessage[],
   render: (messages: TwinnyAgentCardMessage[]) => LarkCardJson,
-  budget: { requestBytes: number; taggedObjects: number }
+  budget: { requestBytes: number; taggedObjects: number },
+  start = 0
 ): number {
+  const length = Math.max(0, messages.length - start);
+  const fits = (count: number): boolean => {
+    const measured = measureLarkCard(render(messages.slice(start, start + count)));
+    return measured.requestBytes <= budget.requestBytes && measured.taggedObjects <= budget.taggedObjects;
+  };
   let low = 0;
-  let high = messages.length;
+  let high = Math.min(1, length);
+  while (high > 0 && fits(high)) {
+    low = high;
+    if (high === length) return high;
+    high = Math.min(high * 2, length);
+  }
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    const measured = measureLarkCard(render(messages.slice(0, middle)));
-    if (measured.requestBytes <= budget.requestBytes && measured.taggedObjects <= budget.taggedObjects) {
+    if (fits(middle)) {
       low = middle;
     } else {
       high = middle - 1;

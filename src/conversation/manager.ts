@@ -13292,28 +13292,30 @@ export class ConversationManager {
     while (card.messageId) {
       if (!card.pendingPage) {
         const start = card.pageStart ?? 0;
-        const messages = card.pageMessages!.slice(start);
+        const remainingCount = card.pageMessages!.length - start;
         const render = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "working", undefined, undefined, page);
-        const measured = measureLarkCard(this.renderAgentCard(state, active, targetStatus, finalElements, error, messages, summaryText));
-        if ((!flush || messages.length === 0) && measured.requestBytes <= AGENT_CARD_PAGE_BUDGET.requestBytes && measured.taggedObjects <= AGENT_CARD_PAGE_BUDGET.taggedObjects) return true;
+        const renderTarget = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, targetStatus, finalElements, error, page, summaryText);
+        const emptySize = remainingCount === 0 ? measureLarkCard(renderTarget([])) : undefined;
+        if ((!flush || remainingCount === 0) && (emptySize
+          ? emptySize.requestBytes <= AGENT_CARD_PAGE_BUDGET.requestBytes && emptySize.taggedObjects <= AGENT_CARD_PAGE_BUDGET.taggedObjects
+          : fittingAgentCardMessageCount(card.pageMessages!, renderTarget, AGENT_CARD_PAGE_BUDGET, start) === remainingCount)) return true;
         const archivedRender = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "archived", undefined, undefined, page);
-        const count = Math.min(fittingAgentCardMessageCount(messages, render, AGENT_CARD_PAGE_BUDGET), fittingAgentCardMessageCount(messages, archivedRender, AGENT_CARD_PAGE_BUDGET));
+        const count = Math.min(fittingAgentCardMessageCount(card.pageMessages!, render, AGENT_CARD_PAGE_BUDGET, start), fittingAgentCardMessageCount(card.pageMessages!, archivedRender, AGENT_CARD_PAGE_BUDGET, start));
         if (count === 0) {
           this.log.warn({ messageId: card.messageId }, "agent card content cannot be paginated within budget");
           return false;
         }
         const end = start + count;
-        const remaining = card.pageMessages!.slice(end);
-        const nextCount = fittingAgentCardMessageCount(remaining, render, AGENT_CARD_PAGE_BUDGET);
-        if (remaining.length > 0 && nextCount === 0) {
+        const nextCount = fittingAgentCardMessageCount(card.pageMessages!, render, AGENT_CARD_PAGE_BUDGET, end);
+        if (end < card.pageMessages!.length && nextCount === 0) {
           this.log.warn({ messageId: card.messageId }, "agent card message exceeds page budget");
           return false;
         }
         card.pendingPage = {
           end, previousMessageId: card.messageId,
           uuid: createLarkUuid("twinny-card-page", active.threadId, String(active.runId), card.messageId, String(end)),
-          archived: archivedRender(messages.slice(0, count)),
-          rendered: render(remaining.slice(0, nextCount))
+          archived: archivedRender(card.pageMessages!.slice(start, end)),
+          rendered: render(card.pageMessages!.slice(end, end + nextCount))
         };
       }
       const pending = card.pendingPage;
@@ -13724,16 +13726,15 @@ export class ConversationManager {
       const planPages: NonNullable<ActiveTurnCardState["terminalPlan"]>["pages"] = [];
       let planStart = card.pendingPage?.end ?? card.pageStart ?? 0;
       for (;;) {
-        const remaining = card.pageMessages!.slice(planStart);
-        const size = measureLarkCard(this.renderAgentCard(state, active, "finished", finalElements, undefined, remaining, output.summaryText));
-        if ((!flush || remaining.length === 0) && size.requestBytes <= AGENT_CARD_PAGE_BUDGET.requestBytes && size.taggedObjects <= AGENT_CARD_PAGE_BUDGET.taggedObjects) break;
-        const count = Math.min(fittingAgentCardMessageCount(remaining, renderWorking, AGENT_CARD_PAGE_BUDGET), fittingAgentCardMessageCount(remaining, renderArchived, AGENT_CARD_PAGE_BUDGET));
+        const remainingCount = card.pageMessages!.length - planStart;
+        const renderFinished = (page: TwinnyAgentCardMessage[]) => this.renderAgentCard(state, active, "finished", finalElements, undefined, page, output.summaryText);
+        if ((!flush || remainingCount === 0) && fittingAgentCardMessageCount(card.pageMessages!, renderFinished, AGENT_CARD_PAGE_BUDGET, planStart) === remainingCount) break;
+        const count = Math.min(fittingAgentCardMessageCount(card.pageMessages!, renderWorking, AGENT_CARD_PAGE_BUDGET, planStart), fittingAgentCardMessageCount(card.pageMessages!, renderArchived, AGENT_CARD_PAGE_BUDGET, planStart));
         if (count === 0) throw new Error("Terminal agent card content cannot be paginated within budget");
         const end = planStart + count;
-        const next = card.pageMessages!.slice(end);
-        const nextCount = fittingAgentCardMessageCount(next, renderWorking, AGENT_CARD_PAGE_BUDGET);
-        if (next.length > 0 && nextCount === 0) throw new Error("Terminal agent card message exceeds page budget");
-        planPages.push({ start: planStart, end, archived: renderArchived(remaining.slice(0, count)), rendered: renderWorking(next.slice(0, nextCount)) });
+        const nextCount = fittingAgentCardMessageCount(card.pageMessages!, renderWorking, AGENT_CARD_PAGE_BUDGET, end);
+        if (end < card.pageMessages!.length && nextCount === 0) throw new Error("Terminal agent card message exceeds page budget");
+        planPages.push({ start: planStart, end, archived: renderArchived(card.pageMessages!.slice(planStart, end)), rendered: renderWorking(card.pageMessages!.slice(end, end + nextCount)) });
         planStart = end;
       }
       const planVisibleMessages = card.pageMessages!.slice(planStart).filter((message) =>

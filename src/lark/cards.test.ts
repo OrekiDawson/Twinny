@@ -103,6 +103,24 @@ describe("archived progress cards", () => {
 });
 
 describe("fittingAgentCardMessageCount", () => {
+  it("limits rendering work to the page budget when starting deep in a long history", () => {
+    const messages = Array.from({ length: 10_000 }, (_, index) => ({ id: String(index), text: `progress ${index}` }));
+    let largestPage = 0;
+    const render = (page: typeof messages) => {
+      largestPage = Math.max(largestPage, page.length);
+      return renderTwinnyAgentCard(createOptions({ messages: page }));
+    };
+    const budget = { requestBytes: 10000, taggedObjects: 80 };
+    const start = 5000;
+    const count = fittingAgentCardMessageCount(messages, render, budget, start);
+    expect(count).toBeGreaterThan(0);
+    expect(largestPage).toBeLessThan(200);
+    const size = measureLarkCard(render(messages.slice(start, start + count)));
+    const next = measureLarkCard(render(messages.slice(start, start + count + 1)));
+    expect(size.requestBytes <= budget.requestBytes && size.taggedObjects <= budget.taggedObjects).toBe(true);
+    expect(next.requestBytes > budget.requestBytes || next.taggedObjects > budget.taggedObjects).toBe(true);
+  });
+
   it("finds a bounded prefix using the entire rendered card", () => {
     const messages = Array.from({ length: 1000 }, (_, index) => ({ id: String(index), text: `progress ${index}` }));
     const render = (page: typeof messages) => renderTwinnyAgentCard(createOptions({ messages: page }));
