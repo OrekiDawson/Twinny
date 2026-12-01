@@ -4,6 +4,20 @@ import { TWINNY_VERSION } from "../version.js";
 import { CodexProtocolClient, createInitializeParams } from "./protocol.js";
 
 describe("CodexProtocolClient", () => {
+  it("does not close the connection when one request cannot be serialized", async () => {
+    const readable = new PassThrough();
+    const protocol = new CodexProtocolClient(readable, new PassThrough(), { requestTimeoutMs: 0 });
+    protocol.start();
+    const first = protocol.request("one");
+    await expect(protocol.request("invalid", { value: 1n })).rejects.toMatchObject({
+      code: "CODEX_PROTOCOL_SERIALIZATION_ERROR"
+    });
+    readable.write(JSON.stringify({ id: "twinny-1", result: "ok" }) + "\n");
+    await expect(first).resolves.toBe("ok");
+    readable.end();
+    await protocol.waitForClose();
+  });
+
   it("closes the protocol and rejects future requests when the read stream fails", async () => {
     const readable = new PassThrough();
     const writable = new PassThrough();

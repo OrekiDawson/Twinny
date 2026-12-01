@@ -171,7 +171,14 @@ export class CodexProtocolClient extends EventEmitter {
     try {
       this.writeJson(message);
     } catch (error) {
-      this.failWritable(error);
+      if (error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_SERIALIZATION_ERROR") {
+        const pending = this.pending.get(id);
+        if (pending?.timeout) clearTimeout(pending.timeout);
+        this.pending.delete(id);
+        pending?.reject(error);
+      } else {
+        this.failWritable(error);
+      }
     }
 
     return promise as Promise<TResult>;
@@ -332,7 +339,12 @@ export class CodexProtocolClient extends EventEmitter {
     if (this.closed) {
       throw new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED");
     }
-    const line = `${JSON.stringify(message)}\n`;
+    let line: string;
+    try {
+      line = `${JSON.stringify(message)}\n`;
+    } catch (error) {
+      throw new TwinnyError("Codex protocol message serialization failed", "CODEX_PROTOCOL_SERIALIZATION_ERROR", error);
+    }
     this.writable.write(line, "utf8", (error) => {
       if (error) this.failWritable(error);
     });
