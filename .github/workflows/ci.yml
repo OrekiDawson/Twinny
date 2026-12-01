@@ -94,3 +94,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: pnpm/action-setup@v6.1.1
+        if: runner.os == 'Windows'
+        with:
+          version: 10.17.1
+          run_install: false
+      - name: 验证 Windows 登录提示
+        if: runner.os == 'Windows'
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec vitest run src/cli/install-wizard.test.ts -t "preserves the Codex home in platform-specific login instructions"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
