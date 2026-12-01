@@ -15487,7 +15487,7 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("keeps the initial plan page retry limit across plan updates", async () => {
+  it.each(["limited", "delivered"])("keeps the initial plan page retry limit across plan updates: %s", async (outcome) => {
     const { repository } = createRepository();
     repository.saveAgentCardCheckpoint = vi.fn();
     const { codex, turns } = createDeferredCodex();
@@ -15506,8 +15506,18 @@ describe("ConversationManager", () => {
         await vi.advanceTimersByTimeAsync(60_000);
       }
       expect(lark.replyCard).toHaveBeenCalledTimes(4);
-      await vi.advanceTimersByTimeAsync(600_000);
+      await vi.advanceTimersByTimeAsync(59_999);
       expect(lark.replyCard).toHaveBeenCalledTimes(4);
+      if (outcome === "delivered") vi.mocked(lark.replyCard).mockResolvedValueOnce({ messageId: "plan_page" });
+      await vi.advanceTimersByTimeAsync(1);
+      if (outcome === "limited") {
+        expect(lark.replyCard).toHaveBeenCalledTimes(5);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(lark.replyCard).toHaveBeenCalledTimes(5);
+      } else {
+        const snapshots = vi.mocked(repository.saveAgentCardCheckpoint).mock.calls.map((args) => JSON.parse(args[3]));
+        expect(snapshots.some((snapshot) => snapshot.card.messageId === "plan_page")).toBe(true);
+      }
     } finally {
       await manager.shutdown();
       vi.useRealTimers();

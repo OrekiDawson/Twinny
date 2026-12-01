@@ -13488,8 +13488,9 @@ export class ConversationManager {
           } catch (checkpointError) {
             this.log.warn({ error: checkpointError, messageId: active.replyMessageId }, "failed to save initial plan page failure");
           }
-          if (attempt < 2 && isRetryableAgentCardPatch(error)) {
-            const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+          const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+          const finalRateLimitRetry = attempt === 2 && typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0;
+          if ((attempt < 2 || finalRateLimitRetry) && isRetryableAgentCardPatch(error)) {
             const delay = typeof retryAfter === "number" && Number.isFinite(retryAfter)
               ? Math.max(SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS, retryAfter)
               : SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS;
