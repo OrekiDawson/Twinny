@@ -12326,7 +12326,7 @@ describe("ConversationManager", () => {
     }
   });
 
-  it.each([false, true])("wakes after a long persisted terminal retry deadline, repeated limits: %s", async (limited) => {
+  it.each(["success", "limited", "server"])("wakes after a long persisted terminal retry deadline: %s", async (mode) => {
     vi.useFakeTimers();
     const db = new TwinnyDatabase(":memory:");
     try {
@@ -12343,7 +12343,8 @@ describe("ConversationManager", () => {
       repository.getAgentCardCheckpoint = storage.getAgentCardCheckpoint.bind(storage);
       repository.listTerminalAgentCardCheckpoints = storage.listTerminalAgentCardCheckpoints.bind(storage);
       const lark = createLarkResponder();
-      if (limited) vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+      if (mode === "limited") vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+      if (mode === "server") vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("unavailable", { status: 503, retryable: true }));
       const manager = createManager({ repository, lark });
       await manager.recoverUnfinishedMessages();
       await (manager as unknown as { recoverTerminalAgentCardCheckpoints(): Promise<void> }).recoverTerminalAgentCardCheckpoints();
@@ -12351,10 +12352,16 @@ describe("ConversationManager", () => {
       expect(lark.patchCard).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(lark.patchCard).toHaveBeenCalledTimes(1);
-      if (limited) {
+      if (mode === "limited") {
         await vi.advanceTimersByTimeAsync(600_000);
         expect(lark.patchCard).toHaveBeenCalledTimes(3);
       } else {
+        if (mode === "server") {
+          await vi.advanceTimersByTimeAsync(29_999);
+          expect(lark.patchCard).toHaveBeenCalledTimes(1);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(lark.patchCard).toHaveBeenCalledTimes(2);
+        }
         expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingTerminal).toBeUndefined();
       }
       await manager.shutdown();

@@ -13194,8 +13194,12 @@ export class ConversationManager {
               const retryAfter = error && typeof error === "object"
                 ? (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs
                 : undefined;
-              if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
-                terminal.retryAfterAt = Date.now() + retryAfter;
+              const wakeupAttempts = this.terminalCardDeadlineWakeups.get(wakeupKey)?.attempts ?? 0;
+              const retryDelay = typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0
+                ? retryAfter
+                : isRetryableAgentCardPatch(error) ? [10_000, 30_000, 120_000][Math.min(wakeupAttempts, 2)] : undefined;
+              if (retryDelay !== undefined) {
+                terminal.retryAfterAt = Date.now() + retryDelay;
                 this.terminalCardRetryDeadlines.set(terminal.messageId, terminal.retryAfterAt);
                 this.scheduleTerminalCardDeadlineWakeup(wakeupKey, terminal.retryAfterAt);
                 await save();
