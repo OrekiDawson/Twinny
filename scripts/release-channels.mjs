@@ -151,7 +151,15 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
 }
 
-export async function reconcileRelease({ version, files, directory, getRelease, command }) {
+export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch) {
+  const response = await fetchImpl(`${base}/${id}/assets?name=${encodeURIComponent(name)}`, {
+    method: "POST", redirect: "error", body: bytes,
+    headers: { Authorization: `Bearer ${token}`, "User-Agent": "twinny-release", "Content-Type": "application/octet-stream", "Content-Length": String(bytes.length), Accept: "application/vnd.github+json" }
+  });
+  if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
+}
+
+export async function reconcileRelease({ version, files, directory, getRelease, command, upload }) {
   const { kind } = releasePolicy(version);
   let release = await getRelease();
   if (!release) {
@@ -164,7 +172,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   const missing = checkRelease(release, version, files);
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
   for (const name of missing) {
-    command("gh", ["api", "--method", "POST", `https://uploads.github.com/repos/${repo}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`, "--header", "Content-Type: application/octet-stream", "--input", path.join(directory, name)]);
+    await upload(release.id, name, files.get(name));
   }
   const checked = await getRelease();
   if (!checked || checkRelease(checked, version, files).length) throw new Error("GitHub release assets missing");
@@ -194,7 +202,7 @@ async function main() {
   if (!await checkNpm(version, archive)) throw new Error("npm version must exist before GitHub publication");
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers) });
+  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
   console.log(`GitHub release version and asset hashes verified: ${version}`);
 }
 
