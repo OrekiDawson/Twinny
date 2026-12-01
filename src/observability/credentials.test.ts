@@ -51,6 +51,17 @@ describe("credential redaction", () => {
     }
   });
 
+  it("redacts adjacent sensitive assignments after an authentication scheme", () => {
+    for (const scheme of ["Bearer", "Basic"]) {
+      for (const separator of [" ", "\n", "\r\n"]) {
+        for (const key of ["api_key", "token", "password"]) {
+          const result = redactCredentialText(`api_key=${scheme}${separator}${key}="fake-adjacent-secret"`);
+          expect(result).not.toContain("fake-adjacent-secret");
+        }
+      }
+    }
+  });
+
   it("omits serialized sensitive values containing literal line breaks", () => {
     for (const text of ['api_key=\\"first-secret\nsecond-secret\\"', '{\\"api_key\\":\\"first-secret\nsecond-secret\\"}']) {
       const result = redactCredentialText(text);
