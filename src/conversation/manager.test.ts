@@ -12118,6 +12118,57 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("retries once after the final scheduled fallback attempt is rate limited", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    for (let index = 0; index < 8; index++) {
+      vi.mocked(lark.replyMarkdown).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: index === 7 ? 60_000 : 100 }));
+    }
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final answer" });
+      await vi.advanceTimersByTimeAsync(2_211_000);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(8);
+      expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(8);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(9);
+      expect(repository.markLarkMessagesCompleted).toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops retrying when the extra rate limit attempt also fails", async () => {
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = vi.fn();
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    vi.mocked(lark.replyMarkdown).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 100 }));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final answer" });
+      await vi.advanceTimersByTimeAsync(4_000_000);
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(9);
+      expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries a final fallback after an explicitly rejected send", async () => {
     const { repository } = createRepository();
     repository.saveAgentCardCheckpoint = vi.fn();

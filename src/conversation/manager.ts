@@ -1166,6 +1166,7 @@ interface ActiveTurn {
   telemetryTurnEndCaptured?: boolean;
   terminalCheckpointRetryAttempt?: number;
   terminalCheckpointRetryTimer?: NodeJS.Timeout;
+  terminalCheckpointRateLimitRetryUsed?: boolean;
   terminalCheckpointRecoveryRetryAt?: number;
   cancelRequested: boolean;
   cancelledByOpenId?: string;
@@ -10606,13 +10607,14 @@ export class ConversationManager {
   private scheduleTerminalCheckpointRetry(state: ConversationState, active: ActiveTurn): void {
     const attempt = active.terminalCheckpointRetryAttempt ?? 0;
     const baseDelay = TERMINAL_CHECKPOINT_RETRY_DELAYS_MS[attempt];
-    if (this.shuttingDown || active.terminalCheckpointRetryTimer || baseDelay === undefined) {
-      if (baseDelay === undefined) this.log.error({ threadId: active.threadId }, "terminal checkpoint retries exhausted; turn remains waiting");
+    const retryAfterAt = active.card?.fallbackFinalRetryAfterAt ?? 0;
+    const rateLimitRetry = baseDelay === undefined && retryAfterAt > Date.now() && !active.terminalCheckpointRateLimitRetryUsed;
+    if (this.shuttingDown || active.terminalCheckpointRetryTimer || (baseDelay === undefined && !rateLimitRetry)) {
+      if (baseDelay === undefined && !rateLimitRetry) this.log.error({ threadId: active.threadId }, "terminal checkpoint retries exhausted; turn remains waiting");
       return;
     }
-    const retryAfterAt = active.card?.fallbackFinalRetryAfterAt ?? 0;
-    const delay = Math.min(2_147_483_647, Math.max(baseDelay, retryAfterAt - Date.now()));
-    active.terminalCheckpointRetryAttempt = attempt + 1;
+    const delay = Math.min(2_147_483_647, Math.max(baseDelay ?? 0, retryAfterAt - Date.now()));
+    if (!rateLimitRetry) active.terminalCheckpointRetryAttempt = attempt + 1;
     active.terminalCheckpointRetryTimer = setTimeout(() => {
       active.terminalCheckpointRetryTimer = undefined;
       if (this.shuttingDown || !isActiveTurnCurrent(state, active) || active.cancelRequested) return;
@@ -10621,6 +10623,7 @@ export class ConversationManager {
         this.scheduleTerminalCheckpointRetry(state, active);
         return;
       }
+      if (rateLimitRetry) active.terminalCheckpointRateLimitRetryUsed = true;
       void state.controlQueue.enqueue(() => active.kind === "side"
         ? this.finishSideTurn(state, active)
         : this.finishActiveTurn(state, active.conversationKey, active))
