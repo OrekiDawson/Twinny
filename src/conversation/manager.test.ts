@@ -13552,15 +13552,17 @@ describe("ConversationManager", () => {
     manager.submitIncoming(message("m1", "draft a plan"));
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
-    const timeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    vi.useFakeTimers();
     try {
       await turns[0]!.params.onPlanUpdated?.({ threadId: "thread_1", turnId: "turn_1", explanation: "Plan ready", plan: [{ step: "Unique plan step", status: "pending" }] });
       expect(lark.recallMessage).toHaveBeenCalledWith("card_m1_1");
       expect(lark.replyCard).toHaveBeenCalledTimes(2);
-      expect(timeoutSpy.mock.calls.some(([, delay]) => delay === 60_000)).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lark.replyCard).toHaveBeenCalledTimes(2);
       turns[0]!.resolve(completed("thread_1", "turn_1"));
+      await vi.advanceTimersByTimeAsync(0);
     } finally {
-      timeoutSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 
