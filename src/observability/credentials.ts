@@ -1,4 +1,4 @@
-const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|pin|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
+const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password|pin))$/i;
 const ASSIGNMENT = /((?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password|pin)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
 const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
 const SERIALIZED_SENSITIVE_VALUE = /(?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password|pin)(?:\\+["']\s*[:=]|["']?\s*[:=]\s*\\+["'])/i;
@@ -9,6 +9,14 @@ export function redactCredentialText(text: string): string {
     return "[diagnostic omitted: serialized value size limit exceeded]";
   }
   if (/[\r\n]/.test(text) && serializedSensitive) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === "object") {
+        return JSON.stringify(redactCredentials(parsed), null, 2);
+      }
+    } catch {
+      // Malformed diagnostics may contain an unclosed sensitive value.
+    }
     return "[diagnostic omitted: serialized sensitive value]";
   }
   const redact = (input: string) => input

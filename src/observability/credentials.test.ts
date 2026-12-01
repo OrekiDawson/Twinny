@@ -59,6 +59,15 @@ describe("credential redaction", () => {
     expect(result).not.toContain("12345678");
     expect(result).not.toContain("987654");
     expect(JSON.stringify(redactCredentials({ pin: 987654 }))).not.toContain("987654");
+    expect(JSON.stringify(redactCredentials({ user_pin: 987654 }))).not.toContain("987654");
+  });
+
+  it("preserves ordinary fields in formatted JSON with serialized credentials", () => {
+    const input = JSON.stringify({ message: "connection failed", payload: JSON.stringify({ user_pin: 987654 }) }, null, 2);
+    const result = redactCredentialText(input);
+    expect(result).toContain("connection failed");
+    expect(result).not.toContain("987654");
+    expect(result).not.toContain("diagnostic omitted");
   });
 
   it("masks complete Digest and proxy authorization headers", () => {
