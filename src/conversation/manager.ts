@@ -13340,6 +13340,10 @@ export class ConversationManager {
       } catch (error) {
         if (!isUnknownLarkSendOutcome(error)) {
           pending.outcomeUnknown = false;
+          const retryAfter = (error as { detail?: { retryAfterMs?: unknown } }).detail?.retryAfterMs;
+          if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+            card.rateLimitedUntilMs = Math.max(card.rateLimitedUntilMs ?? 0, Date.now() + retryAfter);
+          }
           await this.saveAgentCardCheckpoint(active, card);
         }
         this.log.warn({ error, messageId: pending.previousMessageId }, "failed to send agent card page; will retry when safe");
@@ -13519,6 +13523,7 @@ export class ConversationManager {
         this.log.warn({ error, messageId: result.messageId }, "failed to save initial plan page result");
         return;
       }
+      attempt = 0;
     }
 
     if (card.messageId && !(await this.advanceAgentCardPages(state, active, card, status))) {

@@ -15516,6 +15516,7 @@ describe("ConversationManager", () => {
     repository.saveAgentCardCheckpoint = vi.fn();
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
+    const originalReply = vi.mocked(lark.replyCard).getMockImplementation()!;
     vi.mocked(lark.replyCard).mockRejectedValueOnce(new Error("connection lost"));
     vi.mocked(lark.replyCard).mockRejectedValue(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
     const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
@@ -15532,7 +15533,11 @@ describe("ConversationManager", () => {
       expect(lark.replyCard).toHaveBeenCalledTimes(4);
       await vi.advanceTimersByTimeAsync(59_999);
       expect(lark.replyCard).toHaveBeenCalledTimes(4);
-      if (outcome === "delivered") vi.mocked(lark.replyCard).mockResolvedValueOnce({ messageId: "plan_page" });
+      if (outcome === "delivered") {
+        vi.mocked(lark.replyCard).mockImplementation(originalReply)
+          .mockResolvedValueOnce({ messageId: "plan_page" })
+          .mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+      }
       await vi.advanceTimersByTimeAsync(1);
       if (outcome === "limited") {
         expect(lark.replyCard).toHaveBeenCalledTimes(5);
@@ -15541,6 +15546,12 @@ describe("ConversationManager", () => {
       } else {
         const snapshots = vi.mocked(repository.saveAgentCardCheckpoint).mock.calls.map((args) => JSON.parse(args[3]));
         expect(snapshots.some((snapshot) => snapshot.card.messageId === "plan_page")).toBe(true);
+        const attempts = vi.mocked(lark.replyCard).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(lark.replyCard).toHaveBeenCalledTimes(attempts);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(vi.mocked(lark.replyCard).mock.calls.length).toBeGreaterThan(attempts);
+        expect(JSON.stringify([...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls])).toContain("确认计划");
       }
     } finally {
       await manager.shutdown();
