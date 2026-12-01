@@ -1882,6 +1882,12 @@ export class ConversationManager {
         clearTimeout(state.active.terminalCheckpointRetryTimer);
         state.active.terminalCheckpointRetryTimer = undefined;
       }
+      for (const side of state.sideTurns.values()) {
+        if (side.terminalCheckpointRetryTimer) {
+          clearTimeout(side.terminalCheckpointRetryTimer);
+          side.terminalCheckpointRetryTimer = undefined;
+        }
+      }
       state.submittedMessages.clear();
       state.processingMessage = undefined;
       state.queueNextMessage = false;
@@ -10578,8 +10584,10 @@ export class ConversationManager {
     active.terminalCheckpointRetryAttempt = attempt + 1;
     active.terminalCheckpointRetryTimer = setTimeout(() => {
       active.terminalCheckpointRetryTimer = undefined;
-      if (this.shuttingDown || state.active !== active || active.cancelRequested) return;
-      void state.controlQueue.enqueue(() => this.finishActiveTurn(state, active.conversationKey, active))
+      if (this.shuttingDown || !isActiveTurnCurrent(state, active) || active.cancelRequested) return;
+      void state.controlQueue.enqueue(() => active.kind === "side"
+        ? this.finishSideTurn(state, active)
+        : this.finishActiveTurn(state, active.conversationKey, active))
         .catch((error) => this.log.warn({ error, threadId: active.threadId }, "failed to retry terminal checkpoint"));
     }, delay);
     active.terminalCheckpointRetryTimer.unref?.();
@@ -10596,9 +10604,6 @@ export class ConversationManager {
       this.resumeGoalForActiveBestEffort(state, active);
       return;
     }
-    if (active.sideId !== undefined) {
-      state.sideTurns.delete(active.sideId);
-    }
     this.rememberThreadWaitSnapshot(active);
     this.captureTurnEnd(state, active);
     if (!active.agentCardFinishedEarly) {
@@ -10606,7 +10611,10 @@ export class ConversationManager {
     }
     if (!active.cancelRequested && active.completedStatus === "completed") {
       if (!active.agentCardFinishedEarly) {
-        await this.completeAgentCardBestEffort(state, active);
+        if (!(await this.completeAgentCardBestEffort(state, active))) {
+          this.scheduleTerminalCheckpointRetry(state, active);
+          return;
+        }
       }
       await this.markMessagesCompletedBestEffort([...active.processingMessageIds]);
       this.scheduleTerminalCardRecovery();
@@ -10621,6 +10629,9 @@ export class ConversationManager {
     }
     if (!active.agentCardFinishedEarly) {
       await this.updateThreadSummaryCardBestEffort(active.threadId);
+    }
+    if (active.sideId !== undefined) {
+      state.sideTurns.delete(active.sideId);
     }
     this.stopAgentCardTimer(active);
     await this.unsubscribeSideThreadBestEffort(active);
@@ -12834,6 +12845,7 @@ export class ConversationManager {
     if (active.agentCardFinishedEarly || active.kind !== "side" || active.cancelRequested || !isSideTurnCurrent(state, active)) {
       return;
     }
+    if (!(await this.completeAgentCardBestEffort(state, active))) return;
     active.agentCardFinishedEarly = true;
     this.log.info(
       {
@@ -12849,7 +12861,6 @@ export class ConversationManager {
       },
       "conversation side card finished from final answer item"
     );
-    await this.completeAgentCardBestEffort(state, active);
     await this.clearReactionBestEffort(active);
   }
 

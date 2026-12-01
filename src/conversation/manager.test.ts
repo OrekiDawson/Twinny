@@ -9129,6 +9129,30 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("retries side completion when the fallback checkpoint cannot be saved", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    save.mockImplementation(() => { throw new Error("database unavailable"); });
+    await turns[0]!.params.onAgentMessage?.({ id: "final", text: "side answer", phase: "final_answer" });
+    turns[0]!.resolve({ ...completed("thread_1_side", "turn_1"), text: "side answer" });
+    await vi.waitFor(() => expect(save.mock.calls.length).toBeGreaterThanOrEqual(4));
+    expect(lark.replyMarkdown).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+    save.mockImplementation(() => undefined);
+    await vi.waitFor(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalled(), { timeout: 4_000 });
+    expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+    expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    await manager.shutdown();
+  });
+
   it("renders a continued side session as finished from final_answer while the follow-up turn stays open", async () => {
     const workspace = "/tmp/twinny/workspaces/p2p_ou_guest";
     fs.mkdirSync(workspace, { recursive: true });
