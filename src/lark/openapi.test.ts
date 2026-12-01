@@ -64,6 +64,26 @@ describe("LarkOpenApiClient", () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
+  it("honors Retry-After before retrying a rate-limited read", async () => {
+    const limited = { ...textResponse(429, "Too Many Requests", ""), headers: { get: (key: string) => key === "retry-after" ? "1" : null } };
+    const fetch = sequenceFetch([
+      { code: 0, tenant_access_token: "token", expire: 7200 }, limited, { code: 0 }
+    ]);
+    const start = Date.now();
+    await expect(createOpenApiClient(fetch).request("/im/v1/messages")).resolves.toEqual({ code: 0 });
+    expect(Date.now() - start).toBeGreaterThanOrEqual(900);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry early when Retry-After exceeds the wait limit", async () => {
+    const limited = { ...textResponse(429, "Too Many Requests", ""), headers: { get: (key: string) => key === "retry-after" ? "60" : null } };
+    const fetch = sequenceFetch([{ code: 0, tenant_access_token: "token", expire: 7200 }, limited]);
+    await expect(createOpenApiClient(fetch).request("/im/v1/messages")).rejects.toMatchObject({
+      detail: { status: 429, retryAfterMs: 60_000 }
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("times out while waiting for a token and does not send later", async () => {
     let release!: (value: unknown) => void;
     const fetch = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));

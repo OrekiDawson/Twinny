@@ -36,7 +36,7 @@ export interface LarkOpenApiMultipartFile {
 export class LarkOpenApiError extends TwinnyError {
   constructor(
     message: string,
-    readonly detail: { status?: number; code?: number; responseBody?: unknown; retryable?: boolean },
+    readonly detail: { status?: number; code?: number; responseBody?: unknown; retryable?: boolean; retryAfterMs?: number },
     cause?: unknown
   ) {
     super(message, "LARK_OPENAPI_ERROR", cause);
@@ -51,6 +51,7 @@ export class LarkOpenApiClient {
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly now: () => number;
 
   constructor(options: LarkOpenApiClientOptions) {
     this.tokenManager = options.tokenManager;
@@ -59,6 +60,7 @@ export class LarkOpenApiClient {
     this.maxRetries = options.maxRetries ?? 2;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 100;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 20_000;
+    this.now = options.now ?? Date.now;
   }
 
   async request(pathname: string, options: LarkOpenApiRequestOptions = {}): Promise<unknown> {
@@ -74,7 +76,9 @@ export class LarkOpenApiClient {
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
           break;
         }
-        await sleep(this.retryBaseDelayMs * 2 ** attempt, options.signal);
+        const delay = this.retryDelay(error, attempt);
+        if (delay === undefined) break;
+        await sleep(delay, options.signal);
       }
     }
 
@@ -94,7 +98,9 @@ export class LarkOpenApiClient {
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
           break;
         }
-        await sleep(this.retryBaseDelayMs * 2 ** attempt, options.signal);
+        const delay = this.retryDelay(error, attempt);
+        if (delay === undefined) break;
+        await sleep(delay, options.signal);
       }
     }
 
@@ -119,11 +125,19 @@ export class LarkOpenApiClient {
         if (attempt >= attempts - 1 || !isRetryableError(error)) {
           break;
         }
-        await sleep(this.retryBaseDelayMs * 2 ** attempt, options.signal);
+        const delay = this.retryDelay(error, attempt);
+        if (delay === undefined) break;
+        await sleep(delay, options.signal);
       }
     }
 
     throw lastError;
+  }
+
+  private retryDelay(error: unknown, attempt: number): number | undefined {
+    const requested = error instanceof LarkOpenApiError ? error.detail.retryAfterMs : undefined;
+    const delay = Math.max(this.retryBaseDelayMs * 2 ** attempt, requested ?? 0);
+    return delay <= 30_000 ? delay : undefined;
   }
 
   private async withTimeout<T>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -164,7 +178,7 @@ export class LarkOpenApiClient {
       const retryable = response.status === 429 || response.status >= 500;
       throw new LarkOpenApiError(
         `Lark OpenAPI request failed: ${formatOpenApiFailure(response, record)}`,
-        { status: response.status, code, responseBody: body, retryable }
+        { status: response.status, code, responseBody: body, retryable, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()) }
       );
     }
 
@@ -193,7 +207,8 @@ export class LarkOpenApiClient {
           status: response.status,
           code: failure.code,
           responseBody: failure.body,
-          retryable: response.status === 429 || response.status >= 500
+          retryable: response.status === 429 || response.status >= 500,
+          retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now())
         }
       );
     }
@@ -246,7 +261,7 @@ export class LarkOpenApiClient {
       const retryable = response.status === 429 || response.status >= 500;
       throw new LarkOpenApiError(
         `Lark OpenAPI request failed: ${formatOpenApiFailure(response, record)}`,
-        { status: response.status, code, responseBody: body, retryable }
+        { status: response.status, code, responseBody: body, retryable, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()) }
       );
     }
 
@@ -263,6 +278,14 @@ export class LarkOpenApiClient {
     }
     return url.toString();
   }
+}
+
+function parseRetryAfter(value: string | null | undefined, now: number): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const date = Date.parse(trimmed);
+  return Number.isFinite(date) ? Math.max(0, date - now) : undefined;
 }
 
 function isRetryableError(error: unknown): boolean {
