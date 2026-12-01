@@ -22,6 +22,16 @@ describe("credential redaction", () => {
     expect(redacted).not.toContain("fake-nested-key");
   });
 
+  it("masks complete Digest and proxy authorization headers", () => {
+    const text = 'Authorization: Digest username="fake-user", response="fake-response"\nProxy-Authorization: Custom fake-proxy';
+    const result = redactCredentialText(text);
+    for (const secret of ["fake-user", "fake-response", "fake-proxy"]) expect(result).not.toContain(secret);
+  });
+
+  it("handles a long non-sensitive identifier without pathological backtracking", () => {
+    expect(redactCredentialText("a".repeat(100_000))).toHaveLength(100_000);
+  });
+
   it("masks errors and handles cyclic values", () => {
     const cyclic: Record<string, unknown> = { error: new Error("api_key=key-value") };
     cyclic.self = cyclic;

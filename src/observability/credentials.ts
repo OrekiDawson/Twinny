@@ -1,11 +1,37 @@
 const SENSITIVE_KEY = /^(?:authorization|proxy[-_]?authorization|token|secret|.*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))$/i;
-const ASSIGNMENT = /((?:["']?)(?:authorization|proxy[-_]?authorization|token|secret|[\w.-]*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|bearer[-_]?token|app[-_]?secret|client[-_]?secret|password))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
+const SENSITIVE_ASSIGNMENT_START = /(?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)["']?\s*[:=]\s*/gi;
+const ASSIGNMENT = /((?<![\w.-])["']?[\w.-]*(?:authorization|token|secret|api[-_]?key|password)["']?\s*[:=]\s*)(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi;
+const AUTHORIZATION = /((?<![\w.-])["']?(?:proxy[-_])?authorization["']?\s*[:=]\s*)[^\r\n]*/gi;
 
 export function redactCredentialText(text: string): string {
   return text
     .replace(/\\(["'])/g, "$1")
     .replace(/\b(Bearer|Basic)\s+[^\s,;"']+/gi, "$1 [REDACTED]")
-    .replace(ASSIGNMENT, "$1[REDACTED]");
+    .replace(ASSIGNMENT, "$1[REDACTED]")
+    .replace(AUTHORIZATION, "$1[REDACTED]");
+}
+
+function hasUnclosedSensitiveQuote(text: string): boolean {
+  SENSITIVE_ASSIGNMENT_START.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SENSITIVE_ASSIGNMENT_START.exec(text))) {
+    const start = SENSITIVE_ASSIGNMENT_START.lastIndex;
+    const quote = text[start];
+    if (quote !== '"' && quote !== "'") continue;
+    const triple = text.slice(start, start + 3) === quote.repeat(3);
+    const delimiter = triple ? quote.repeat(3) : quote;
+    let closed = false;
+    for (let i = start + delimiter.length; i < text.length; i++) {
+      if (text[i] === "\\") { i++; continue; }
+      if (text.startsWith(delimiter, i)) {
+        SENSITIVE_ASSIGNMENT_START.lastIndex = i + delimiter.length;
+        closed = true;
+        break;
+      }
+    }
+    if (!closed) return true;
+  }
+  return false;
 }
 
 export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_536): {
@@ -14,7 +40,12 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
 } {
   let pending = "";
   let discarded = false;
+  let disabled = false;
   const finishLine = () => {
+    if (!discarded && hasUnclosedSensitiveQuote(pending)) {
+      pending += "\n";
+      return;
+    }
     if (discarded) emit("[stderr line omitted: size limit exceeded]");
     else if (pending) emit(redactCredentialText(pending));
     pending = "";
@@ -22,11 +53,18 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
   };
   return {
     write(chunk) {
+      if (disabled) return;
       const parts = chunk.split("\n");
       for (let i = 0; i < parts.length; i++) {
         if (!discarded) {
           pending += parts[i];
           if (pending.length > limit) {
+            if (hasUnclosedSensitiveQuote(pending)) {
+              pending = "";
+              disabled = true;
+              emit("[stderr omitted: oversized sensitive value]");
+              return;
+            }
             pending = "";
             discarded = true;
           }
@@ -34,7 +72,15 @@ export function createSafeStderrLogger(emit: (line: string) => void, limit = 65_
         if (i < parts.length - 1) finishLine();
       }
     },
-    end: finishLine
+    end() {
+      if (disabled) return;
+      if (hasUnclosedSensitiveQuote(pending)) {
+        emit("[stderr omitted: incomplete sensitive value]");
+        pending = "";
+        return;
+      }
+      finishLine();
+    }
   };
 }
 

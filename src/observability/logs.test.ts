@@ -58,4 +58,43 @@ describe("credential-safe diagnostics", () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain("fake-key");
     expect(JSON.stringify(log.mock.calls)).toContain("normal");
   });
+
+  it("redacts sensitive quoted values spanning stderr lines and chunks", () => {
+    const log = vi.fn();
+    const stream = createSafeStderrLogger(log);
+    stream.write('api_key="""first-secret\n');
+    stream.write('second-secret\nthird-secret"""\nnormal\n');
+    const output = JSON.stringify(log.mock.calls);
+    for (const secret of ["first-secret", "second-secret", "third-secret"]) expect(output).not.toContain(secret);
+    expect(output).toContain("normal");
+  });
+
+  it("redacts multiline authorization values before processing the header", () => {
+    const log = vi.fn();
+    const stream = createSafeStderrLogger(log);
+    stream.write('Authorization: "Digest first-secret\n');
+    stream.write('second-secret"\nnormal\n');
+    const output = JSON.stringify(log.mock.calls);
+    expect(output).not.toContain("first-secret");
+    expect(output).not.toContain("second-secret");
+    expect(output).toContain("normal");
+  });
+
+  it("stops emitting stderr when a multiline sensitive value exceeds the limit", () => {
+    const log = vi.fn();
+    const stream = createSafeStderrLogger(log, 32);
+    stream.write('api_key="first-secret\n');
+    stream.write('second-secret-is-too-long\n');
+    stream.write('third-secret"\n');
+    stream.end();
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
+  });
+
+  it("never emits an unterminated multiline sensitive value", () => {
+    const log = vi.fn();
+    const stream = createSafeStderrLogger(log, 64);
+    stream.write('api_key="first-secret\nsecond-secret');
+    stream.end();
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
+  });
 });
