@@ -156,7 +156,7 @@ const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_FALLBACK_THRESHOLD = 3;
 const NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS = 10_000;
 const ACCEPTED_PLAN_CARD_PATCH_MAX_WAIT_MS = 120_000;
 const COMPLETED_AGENT_CARD_PATCH_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
-const TERMINAL_CHECKPOINT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000] as const;
+const TERMINAL_CHECKPOINT_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 30_000, 60_000, 300_000, 1_800_000] as const;
 const SIDE_FOLLOWUP_CARD_PATCH_RETRY_MS = 1_000;
 const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
 const RESUME_HISTORY_COLLAPSED_MESSAGE_LIMIT = 20;
@@ -1491,7 +1491,15 @@ export class ConversationManager {
     const state = this.getState(context.stateKey);
     state.submittedMessages.set(message.messageId, message);
     void state.controlQueue
-      .enqueue(() => this.processSubmittedMessage(state, context, message))
+      .enqueue(async () => {
+        const active = state.active;
+        if (active?.completedStatus === "completed" && !active.cancelRequested &&
+          !active.terminalCheckpointRetryTimer &&
+          (active.terminalCheckpointRetryAttempt ?? 0) >= TERMINAL_CHECKPOINT_RETRY_DELAYS_MS.length) {
+          await this.finishActiveTurn(state, active.conversationKey, active);
+        }
+        await this.processSubmittedMessage(state, context, message);
+      })
       .catch((error) => {
         this.options.telemetry?.captureError(error, {
           errorType: "conversation",

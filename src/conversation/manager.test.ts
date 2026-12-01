@@ -9153,6 +9153,36 @@ describe("ConversationManager", () => {
     await manager.shutdown();
   });
 
+  it("recovers side completion after the quick checkpoint retries are exhausted", async () => {
+    const { repository } = createRepository(conversationRecord());
+    const save = vi.fn();
+    repository.saveAgentCardCheckpoint = save;
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
+    const lark = createLarkResponder();
+    vi.mocked(lark.replyCard).mockRejectedValue(new Error("connection lost"));
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    save.mockImplementation(() => { throw new Error("database unavailable"); });
+    await turns[0]!.params.onAgentMessage?.({ id: "final", text: "side answer", phase: "final_answer" });
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1_side", "turn_1"), text: "side answer" });
+      await vi.advanceTimersByTimeAsync(51_000);
+      expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+      expect(lark.replyMarkdown).not.toHaveBeenCalled();
+      save.mockImplementation(() => undefined);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(repository.markLarkMessagesCompleted).toHaveBeenCalled();
+      expect(lark.replyMarkdown).toHaveBeenCalledTimes(1);
+      expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("renders a continued side session as finished from final_answer while the follow-up turn stays open", async () => {
     const workspace = "/tmp/twinny/workspaces/p2p_ou_guest";
     fs.mkdirSync(workspace, { recursive: true });
@@ -12122,6 +12152,48 @@ describe("ConversationManager", () => {
     expect(JSON.parse(storage.getAgentCardCheckpoint("m1", "p2p_ou_guest", "thread_1")!).card.pendingInitial.uuid).toBe(before.card.pendingInitial.uuid);
     first.turns[0]!.resolve(completed("thread_1", "turn_1"));
     second.turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it.each(["automatic", "on-message"])("recovers a terminal checkpoint after quick retries: %s", async (mode) => {
+    const db = new TwinnyDatabase(":memory:");
+    runStoreMigrations(db);
+    db.exec("INSERT INTO lark_messages (lark_message_id, event_id, lark_user_id, route_kind, status, text, received_at, updated_at) VALUES ('m1', 'e1', 'user', 'message', 'processing', 'request', 1, 1)");
+    const storage = new SqliteConversationRepository(db);
+    const { repository } = createRepository();
+    repository.saveAgentCardCheckpoint = storage.saveAgentCardCheckpoint.bind(storage);
+    repository.completeLarkMessagesWithCardCheckpoint = vi.fn(storage.completeLarkMessagesWithCardCheckpoint.bind(storage));
+    const { codex, turns } = createDeferredCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "request"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    db.exec("CREATE TRIGGER fail_completion BEFORE UPDATE OF status ON lark_messages BEGIN SELECT RAISE(ABORT, 'failed'); END");
+    vi.useFakeTimers();
+    try {
+      turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "original answer" });
+      await vi.advanceTimersByTimeAsync(51_000);
+      expect(repository.completeLarkMessagesWithCardCheckpoint).toHaveBeenCalledTimes(5);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("processing");
+      if (mode === "on-message") {
+        await vi.advanceTimersByTimeAsync(2_160_000);
+        expect(repository.completeLarkMessagesWithCardCheckpoint).toHaveBeenCalledTimes(8);
+      }
+      db.exec("DROP TRIGGER fail_completion");
+      if (mode === "automatic") {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+        expect(codex.startTurn).toHaveBeenCalledTimes(1);
+      }
+      manager.submitIncoming(message("m2", "next task"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(storage.getLarkMessageById("m1")?.status).toBe("completed");
+      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(codex.startTurn).mock.calls[1]![0].input).toContain("next task");
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+      db.close();
+    }
   });
 
   it("does not rewrite an unchanged terminal checkpoint during backoff", async () => {
