@@ -27,6 +27,22 @@ test("按查询尝试号补全缺失字段并拒绝不一致的响应", () => {
   assert.throws(() => jobsForAttempt([null], 1), /does not match/);
 });
 
+test("第二次平台重跑缺少尝试号时仍选择第二次验收记录", () => {
+  const x = fixture();
+  const first = x.jobs.slice(0, 3).map(({ run_attempt, ...job }) => job);
+  const second = x.jobs.slice(3).map(({ run_attempt, ...job }) => job);
+  x.jobs = [...jobsForAttempt(first, 1), ...jobsForAttempt(second, 2)];
+  assert.deepEqual(selectRecords(x), [10, 20, 12]);
+});
+
+test("第二次平台任务失败且缺少尝试号时不得回退旧成功记录", () => {
+  const x = fixture();
+  const first = x.jobs.slice(0, 3).map(({ run_attempt, ...job }) => job);
+  const second = x.jobs.slice(3).map(({ run_attempt, ...job }) => ({ ...job, conclusion: "failure" }));
+  x.jobs = [...jobsForAttempt(first, 1), ...jobsForAttempt(second, 2)];
+  assert.throws(() => selectRecords(x), /Latest acceptance job did not succeed/);
+});
+
 test("最近平台任务失败、重复、缺失或未完成时拒绝旧成功记录", () => {
   for (const mutate of [
     x => { x.jobs[3].conclusion = "failure"; },
