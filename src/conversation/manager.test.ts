@@ -14069,7 +14069,7 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("retries a first accepted plan patch after the server rate-limit window", async () => {
+  it.each(["http", "business"])("retries a first accepted plan patch after a %s rate limit", async (kind) => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     vi.mocked(lark.getMessageReadOpenIds).mockResolvedValue([]);
@@ -14090,7 +14090,10 @@ describe("ConversationManager", () => {
       patchCard.mockImplementation(async (...args) => {
         if (args[0] === "card_m1_1" && JSON.stringify(args[1]).includes("计划已确认")) {
           attempts += 1;
-          if (attempts === 1) throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 });
+          if (attempts === 1) {
+            if (kind === "business") throw larkSingleMessageUpdateRateLimitError();
+            throw new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 });
+          }
         }
         return originalPatch?.(...args);
       });
@@ -14105,7 +14108,8 @@ describe("ConversationManager", () => {
       }
       expect(codex.startTurn).toHaveBeenCalledTimes(2);
       expect(attempts).toBe(1);
-      await vi.advanceTimersByTimeAsync(59_999);
+      const delay = kind === "business" ? 10_000 : 60_000;
+      await vi.advanceTimersByTimeAsync(delay - 1);
       expect(attempts).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(attempts).toBe(2);

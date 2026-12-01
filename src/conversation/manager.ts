@@ -6988,8 +6988,8 @@ export class ConversationManager {
         const detail = error && typeof error === "object"
           ? (error as { detail?: { status?: unknown; retryAfterMs?: unknown } }).detail
           : undefined;
-        if (card?.messageId && detail?.status === 429) {
-          const delay = typeof detail.retryAfterMs === "number" && Number.isFinite(detail.retryAfterMs)
+        if (card?.messageId && (detail?.status === 429 || isLarkSingleMessageUpdateFrequencyLimit(error))) {
+          const delay = typeof detail?.retryAfterMs === "number" && Number.isFinite(detail.retryAfterMs)
             ? Math.max(NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS, detail.retryAfterMs)
             : NON_TERMINAL_AGENT_CARD_RATE_LIMIT_COOLDOWN_MS;
           if (delay <= 2_147_483_647) {
@@ -12770,7 +12770,7 @@ export class ConversationManager {
     try {
       await this.options.lark.patchCard(card.messageId, rendered);
     } catch (patchError) {
-      if (isNonTerminalAgentCardStatus(effectiveStatus) && isLarkSingleMessageUpdateFrequencyLimit(patchError)) {
+      if (effectiveStatus !== "accepted_plan" && isNonTerminalAgentCardStatus(effectiveStatus) && isLarkSingleMessageUpdateFrequencyLimit(patchError)) {
         this.recordNonTerminalAgentCardRateLimit(active, card, card.messageId, effectiveStatus, patchError);
         return false;
       }
