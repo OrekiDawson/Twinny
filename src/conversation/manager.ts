@@ -1471,6 +1471,7 @@ export class ConversationManager {
   private readonly threadRuntimeById = new Map<string, { hasUserMessage?: boolean }>();
   private readonly terminalCardRetryDeadlines = new Map<string, number>();
   private readonly terminalCardDeadlineWakeups = new Map<string, { deadline: number; attempts: number; timer?: NodeJS.Timeout }>();
+  private readonly archiveCardRetryDeadlines = new Map<string, number>();
   private readonly log: Logger;
   private shuttingDown = false;
   private cronTimer?: NodeJS.Timeout;
@@ -1887,6 +1888,7 @@ export class ConversationManager {
     this.terminalCardRetryDeadlines.clear();
     for (const wakeup of this.terminalCardDeadlineWakeups.values()) if (wakeup.timer) clearTimeout(wakeup.timer);
     this.terminalCardDeadlineWakeups.clear();
+    this.archiveCardRetryDeadlines.clear();
     if (this.terminalCardRecoveryTimer) {
       clearTimeout(this.terminalCardRecoveryTimer);
       this.terminalCardRecoveryTimer = undefined;
@@ -13368,10 +13370,12 @@ export class ConversationManager {
     save: () => Promise<void> | void,
     wakeupKey?: string
   ): Promise<void> {
-    if ((archive.retryAfterAt ?? 0) > Date.now()) {
-      if (wakeupKey) this.scheduleTerminalCardDeadlineWakeup(wakeupKey, archive.retryAfterAt!);
+    const retryAfterAt = Math.max(archive.retryAfterAt ?? 0, this.archiveCardRetryDeadlines.get(archive.messageId) ?? 0);
+    if (retryAfterAt > Date.now()) {
+      if (wakeupKey) this.scheduleTerminalCardDeadlineWakeup(wakeupKey, retryAfterAt);
       return;
     }
+    this.archiveCardRetryDeadlines.delete(archive.messageId);
     try {
       await this.options.lark.patchCard(archive.messageId, archive.rendered);
       card.pendingArchives = card.pendingArchives?.filter((item) => item !== archive);
@@ -13385,11 +13389,13 @@ export class ConversationManager {
         archive.retryCount = count;
         const backoff = [10_000, 30_000, 120_000][Math.min(count - 1, 2)]!;
         archive.retryAfterAt = Date.now() + (typeof retryAfter === "number" && Number.isFinite(retryAfter) ? Math.max(backoff, retryAfter) : backoff);
+        this.archiveCardRetryDeadlines.set(archive.messageId, archive.retryAfterAt);
         if (wakeupKey) this.scheduleTerminalCardDeadlineWakeup(wakeupKey, archive.retryAfterAt);
       }
     }
     try {
       await save();
+      this.archiveCardRetryDeadlines.delete(archive.messageId);
     } catch (error) {
       this.log.warn({ error, messageId: archive.messageId }, "failed to save archived agent card state");
     }

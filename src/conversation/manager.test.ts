@@ -11693,6 +11693,30 @@ describe("ConversationManager", () => {
     }
   });
 
+  it("keeps an archive deadline after a failed save and stale checkpoint reload", async () => {
+    vi.useFakeTimers();
+    const lark = createLarkResponder();
+    const manager = createManager({ lark });
+    const archive = { messageId: "old", rendered: { elements: [] } };
+    const other = { messageId: "other", rendered: { elements: [] } };
+    const card = { messages: [], pendingArchives: [archive, other] };
+    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("limited", { status: 429, retryable: true, retryAfterMs: 60_000 }));
+    try {
+      await (manager as any).archiveAgentCardPage(card, archive, vi.fn().mockRejectedValue(new Error("database unavailable")));
+      const reloadedArchive = { messageId: "old", rendered: { elements: [] } };
+      const reloadedCard = { messages: [], pendingArchives: [reloadedArchive, other] };
+      await (manager as any).archiveAgentCardPage(reloadedCard, other, vi.fn());
+      await (manager as any).archiveAgentCardPage(reloadedCard, reloadedArchive, vi.fn());
+      expect(vi.mocked(lark.patchCard).mock.calls.map(([id]) => id)).toEqual(["old", "other"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await (manager as any).archiveAgentCardPage(reloadedCard, reloadedArchive, vi.fn());
+      expect(vi.mocked(lark.patchCard).mock.calls.map(([id]) => id)).toEqual(["old", "other", "old"]);
+    } finally {
+      await manager.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("splits a long progress item and keeps the waiting and final cards bounded", async () => {
     const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
