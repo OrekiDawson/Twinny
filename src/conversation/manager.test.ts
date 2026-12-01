@@ -12248,8 +12248,19 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
     vi.mocked(lark.getMessageReadOpenIds).mockResolvedValueOnce([]);
-    vi.mocked(lark.patchCard).mockRejectedValueOnce(new LarkOpenApiError("rejected", { status: 200, code: 230001, retryable: false }));
+    const patchCard = vi.mocked(lark.patchCard);
+    const originalPatch = patchCard.getMockImplementation();
+    let rejectedCompletedPatch = false;
+    patchCard.mockImplementation(async (...args) => {
+      const header = (args[1] as { header?: { title?: { content?: string } } }).header;
+      if (!rejectedCompletedPatch && args[0] === "card_m1_1" && header?.title?.content === "已完成") {
+        rejectedCompletedPatch = true;
+        throw new LarkOpenApiError("rejected", { status: 200, code: 230001, retryable: false });
+      }
+      return originalPatch?.(...args);
+    });
     turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "final result" });
+    await waitForExpect(() => expect(rejectedCompletedPatch).toBe(true));
     await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.replyMarkdown).mock.calls)).toContain("final result"));
   });
 
