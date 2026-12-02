@@ -241,7 +241,7 @@ export async function resumeCodexThreadGoal(
     const isTemporaryPause = persistedGoal.status === "paused" && options.goalResumeWasPending === true &&
       options.goalResumePausedAt === persistedGoal.updatedAt;
     if (persistedGoal.status === "paused" && !isTemporaryPause) {
-      throw new TwinnyError("This Goal is paused and was not resumed.", "CODEX_THREAD_GOAL_PAUSED");
+      throw new TwinnyError("This Goal is paused and was not resumed.", "CODEX_THREAD_GOAL_PAUSED", persistedGoal);
     }
     goalWasActive = persistedGoal.status === "active" || isTemporaryPause;
     if (goalWasActive) {

@@ -14192,6 +14192,60 @@ describe("ConversationManager", () => {
     expect(completedSerialized).not.toContain("aggregate text");
   });
 
+  it.each(["completed", "interrupted"] as const)("renders a native paused Goal with a green header after a %s turn", async (status) => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+
+    manager.submitIncoming(message("m1", "/goal keep the target"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await goals[0]!.params.onAgentMessage?.({ id: "pause-report", text: "已保存交接", phase: "commentary" });
+    await goals[0]!.params.onGoalUpdated?.({
+      threadId: "thread_1", objective: "keep the target", status: "paused",
+      tokenBudget: null, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 2
+    }, "goal_1");
+    goals[0]!.resolve({ ...completed("thread_1", "goal_1", status), error: status === "interrupted" ? "Goal paused" : undefined });
+
+    await waitForExpect(() => {
+      const calls = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls];
+      const card = calls.map(([, card]) => card).find((card) => JSON.stringify(card).includes("目标已暂停"));
+      expect(card).toMatchObject({ header: expect.objectContaining({ template: "green", title: { tag: "plain_text", content: "目标已暂停" } }) });
+      expect(JSON.stringify(card)).toContain("已保存交接");
+      expect(JSON.stringify(card)).not.toContain("[ERROR]");
+    });
+    expect(codex.resumeGoal).not.toHaveBeenCalled();
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalled();
+  });
+
+  it("treats a native pause that races with passive resume as a paused Goal, not a failure", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const nativeGoal = { threadId: "thread_1", objective: "keep goal", status: "paused" as const,
+      tokenBudget: null, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 3 };
+    vi.mocked(codex.resumeGoal!).mockRejectedValueOnce(new TwinnyError("This Goal is paused and was not resumed.", "CODEX_THREAD_GOAL_PAUSED", nativeGoal));
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+
+    manager.submitIncoming(message("m1", "continue work"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onGoalUpdated?.({ ...nativeGoal, status: "active", updatedAt: 2 }, "turn_1");
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "交接已保存" });
+
+    await waitForExpect(() => {
+      const calls = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls];
+      const card = calls.map(([, card]) => card).find((card) => JSON.stringify(card).includes("目标已暂停"));
+      expect(card).toMatchObject({ header: expect.objectContaining({ template: "green", title: { tag: "plain_text", content: "目标已暂停" } }) });
+      expect(JSON.stringify(card)).not.toContain("[ERROR]");
+      expect(JSON.stringify(card)).not.toContain("This Goal is paused and was not resumed.");
+    });
+    expect(codex.resumeGoal).toHaveBeenCalledTimes(1);
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalled();
+    expect(repository.updateCodexThreadGoalStatus).toHaveBeenCalledWith({ codexThreadId: "thread_1", goalStatus: "paused", goalUpdatedAt: 3 });
+  });
+
   it("renders goal failure errors above the status line", async () => {
     const { codex, goals } = createDeferredGoalCodex();
     const lark = createLarkResponder();
