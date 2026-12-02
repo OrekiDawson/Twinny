@@ -12921,6 +12921,9 @@ export class ConversationManager {
     }
     const previousResultText = active.resultText;
     const previousFinalAgentMessageText = active.finalAgentMessageText;
+    const previousTurnStartThreadTokenUsage = active.turnStartThreadTokenUsage;
+    const previousTurnTokenUsage = active.turnTokenUsage;
+    const previousTurnTokenUsageBaseInitialized = active.turnTokenUsageBaseInitialized;
     active.completedStatus = undefined;
     active.resultError = undefined;
     active.resultText = undefined;
@@ -12977,6 +12980,9 @@ export class ConversationManager {
             active.completedStatus = "completed";
             active.resultText = previousResultText;
             active.finalAgentMessageText = previousFinalAgentMessageText;
+            active.turnStartThreadTokenUsage = previousTurnStartThreadTokenUsage;
+            active.turnTokenUsage = previousTurnTokenUsage;
+            active.turnTokenUsageBaseInitialized = previousTurnTokenUsageBaseInitialized;
             return;
           }
           active.completedStatus = "failed";
