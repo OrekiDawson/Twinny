@@ -8628,7 +8628,15 @@ export class ConversationManager {
             active.recoveryGoalHoldReason = "Goal 已暂停，但重启后无法确认原 turn 的最终状态；任务和队列已保留。";
             if (active.goal) active.goal.status = "paused";
             this.stopAgentCardTimer(active);
-            await this.patchAgentCardBestEffort(state, active, "working");
+            try {
+              if (active.card?.messageId) {
+                await this.patchAgentCardBestEffort(state, active, "working");
+              } else {
+                await this.createAgentCardBestEffort(state, active);
+              }
+            } catch (cardError) {
+              this.log.warn({ error: cardError, threadId: active.threadId }, "failed to update pending recovery goal card");
+            }
             this.log.warn({ threadId: active.threadId }, "paused goal retained without a confirmed turn outcome after recovery");
             await this.replyControlBestEffort(active.replyMessageId, "Goal 已暂停；重启后无法确认原 turn 的最终状态，任务和队列已保留。");
             return;
@@ -10731,7 +10739,9 @@ export class ConversationManager {
     await this.updateThreadSummaryCardBestEffort(active.threadId);
     await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "idle");
     this.stopAgentCardTimer(active);
-    if (!active.stopPending && (active.goal?.status !== "paused" || isExpectedPausedGoalTurn(active))) {
+    // The turn has ended; Goal status only controls the result presentation.
+    // An unconfirmed stop (including stop all) must still preserve its queue.
+    if (!active.stopPending && !active.preserveQueueOnStop) {
       await this.startPendingBatch(state, active.context);
     }
     this.notifyThreadIdleWatchersBestEffort(active.threadId);
@@ -15026,7 +15036,9 @@ export class ConversationManager {
       mode: active.mode,
       goalPaused: active.goal?.status === "paused",
       title: activeHasGoal(active) && status === "working"
-        ? active.recoveryGoalHoldReason ? "目标已暂停，上一轮状态待确认" : active.goal?.title
+        ? active.recoveryGoalHoldReason
+          ? active.goal?.status === "paused" ? "目标已暂停，上一轮状态待确认" : "目标状态待确认"
+          : active.goal?.title
         : activeHasGoal(active) && status === "finished"
           ? "已实现目标"
           : undefined,

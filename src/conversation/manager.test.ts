@@ -7040,7 +7040,7 @@ describe("ConversationManager", () => {
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
   });
 
-  it("does not report a paused Goal as achieved when the interrupt RPC fails", async () => {
+  it.each(["/stop", "/stop all"])("does not report a paused Goal as achieved when the interrupt RPC fails (%s)", async (command) => {
     const { codex, goals } = createDeferredGoalCodex();
     vi.mocked(codex.interruptTurn).mockRejectedValueOnce(new Error("transport failed"));
     const { repository } = createRepository();
@@ -7048,12 +7048,23 @@ describe("ConversationManager", () => {
     const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
     manager.submitIncoming(message("m1", "/goal keep"));
     await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
-    manager.submitIncoming(message("m2", "/stop"));
-    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("无法确认")));
+    manager.submitIncoming(message("m2", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("m3", command));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("无法确认")));
+    expect(codex.startTurn).not.toHaveBeenCalled();
     goals[0]!.resolve(completed("thread_1", "goal_1", "completed"));
     await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m1"]));
     expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalledWith(["m1"]);
     expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    if (command === "/stop all") {
+      await waitForDelay();
+      expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+      expect(codex.startTurn).not.toHaveBeenCalled();
+    } else {
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+      expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
+    }
   });
 
   it("does not report a paused Goal as achieved when the turn completes before interruption", async () => {
@@ -17826,7 +17837,9 @@ describe("ConversationManager", () => {
     await waitForExpect(() => {
       const cards = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls].map(([, card]) => card);
       expect(cards.some((card) => JSON.stringify(card).includes("目标已暂停，上一轮状态待确认"))).toBe(true);
-      expect(cards.some((card) => card.header?.template === "green" && JSON.stringify(card.header).includes("目标已暂停"))).toBe(false);
+      expect(cards).not.toContainEqual(expect.objectContaining({
+        header: expect.objectContaining({ template: "green", title: { tag: "plain_text", content: "目标已暂停" } })
+      }));
     });
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
     expect(codex.startTurn).not.toHaveBeenCalled();
