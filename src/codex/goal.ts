@@ -220,7 +220,8 @@ export async function resumeCodexThreadGoal(
       // A delayed notification for the internal pause can arrive after activation.
       // Read the current state; timestamps can have insufficient resolution to distinguish pauses.
       void getCodexThreadGoal(protocol, options.threadId, requestOptions).then((goal) => {
-        if (goal?.status === "paused") accumulator.recordGoal(goal, stringValue(params.turnId) ?? null);
+        // The read describes the current Goal, not the notification that triggered it.
+        if (goal?.status === "paused") accumulator.recordGoal(goal, null);
       }).catch((error: unknown) => accumulator.fail(error));
       return;
     }
@@ -286,6 +287,7 @@ export async function resumeCodexThreadGoal(
     }
     await options.afterSettingsValidated?.();
     if (goalWasActive) {
+      accumulator.retireObservedTurns();
       const goal = await setCodexThreadGoalStatus(protocol, options.threadId, "active", requestOptions);
       accumulator.recordGoal(goal, null);
       await options.afterGoalActivated?.();
@@ -314,6 +316,7 @@ class GoalOutputAccumulator {
   private readonly emittedAgentMessageIds = new Set<string>();
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
   private readonly completedTurnStatuses = new Map<string, string | undefined>();
+  private readonly retiredTurnIds = new Set<string>();
   private agentMessageCallbackChain = Promise.resolve();
   private readonly startedAt = Date.now();
   private turnId: string | undefined;
@@ -371,6 +374,12 @@ class GoalOutputAccumulator {
     this.rejectWait?.(this.completionError);
   }
 
+  retireObservedTurns(): void {
+    for (const id of this.completedTurnStatuses.keys()) this.retiredTurnIds.add(id);
+    if (this.turnId) this.retiredTurnIds.add(this.turnId);
+    this.turnId = undefined;
+  }
+
   recordGoal(goal: ThreadGoal, turnId: string | null): void {
     if (goal.threadId !== this.threadId) {
       return;
@@ -386,8 +395,15 @@ class GoalOutputAccumulator {
       this.terminalTurnId = undefined;
     }
     if (isTerminalGoalStatus(goal.status) || goal.status === "paused") {
+      const previousPausedTurnId = this.terminalGoal?.status === "paused" ? this.terminalTurnId : null;
       this.terminalGoal = goal;
-      this.terminalTurnId = turnId ?? this.turnId ?? null;
+      // Missing identity is not proof that no turn exists. Only bind a pause
+      // to an explicit ID or an observed, still-active turn.
+      const observedTurnId = this.turnId;
+      this.terminalTurnId = goal.status === "paused"
+        ? (turnId && !this.retiredTurnIds.has(turnId) ? turnId :
+          previousPausedTurnId ?? (observedTurnId && !this.completedTurnStatuses.has(observedTurnId) ? observedTurnId : null))
+        : turnId ?? observedTurnId ?? null;
       this.resolveTerminalIfReady();
     }
   }
@@ -429,16 +445,20 @@ class GoalOutputAccumulator {
       return;
     }
     const turnId = stringValue(params.turn.id);
-    if (!turnId) {
+    if (!turnId || this.retiredTurnIds.has(turnId)) {
       return;
     }
     this.turnId = turnId;
+    if (this.terminalGoal?.status === "paused" && !this.terminalTurnId) {
+      this.terminalTurnId = turnId;
+    }
     void Promise.resolve(this.callbacks.onTurnStarted?.(turnId)).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_TURN_STARTED_CALLBACK_FAILED");
       this.completionError = parsedError;
       this.rejectWait?.(parsedError);
     });
+    this.resolveTerminalIfReady();
   }
 
   private recordItemCompleted(params: unknown): void {
@@ -446,6 +466,7 @@ class GoalOutputAccumulator {
       return;
     }
     if (params.turnId) {
+      if (this.retiredTurnIds.has(params.turnId)) return;
       this.turnId = params.turnId;
     }
     const item = extractAgentMessage(params.item);
@@ -465,7 +486,8 @@ class GoalOutputAccumulator {
     }
     const completedTurnId = stringValue(params.turn.id);
     if (completedTurnId) {
-      this.turnId = completedTurnId;
+      if (this.retiredTurnIds.has(completedTurnId)) return;
+      if (!this.turnId || this.turnId === completedTurnId) this.turnId = completedTurnId;
       this.completedTurnStatuses.set(completedTurnId, params.turn.status);
     }
     for (const item of params.turn.items ?? []) {
@@ -565,6 +587,7 @@ class GoalOutputAccumulator {
   }
 
   private terminalReady(): boolean {
+    if (this.terminalGoal?.status === "paused" && !this.terminalTurnId) return false;
     return this.terminalTurnId === null ||
       this.terminalTurnId === undefined ||
       this.completedTurnStatuses.has(this.terminalTurnId);
@@ -598,7 +621,7 @@ class GoalOutputAccumulator {
     }
     if (goal.status === "paused") {
       const status = this.terminalTurnId ? this.completedTurnStatuses.get(this.terminalTurnId) : undefined;
-      if (status === "interrupted" || !this.terminalTurnId) return this.toResult("interrupted", "Goal paused");
+      if (status === "interrupted") return this.toResult("interrupted", "Goal paused");
       if (status === "completed") return this.toResult("completed");
       return this.toResult("failed", status === "failed" ? "Turn failed while Goal was paused" : "Paused Goal turn status is unknown");
     }
@@ -624,7 +647,7 @@ class GoalOutputAccumulator {
   private toResult(status: CodexTurnResult["status"], error?: string): CodexTurnResult {
     return {
       threadId: this.threadId,
-      turnId: this.turnId,
+      turnId: this.terminalGoal?.status === "paused" ? this.terminalTurnId ?? undefined : this.turnId,
       text: this.finalAnswerText ?? this.text,
       status,
       error,

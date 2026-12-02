@@ -1160,6 +1160,7 @@ interface ActiveTurn {
   stopTargetTurnId?: string;
   preserveQueueOnStop?: boolean;
   recoveryGoalHoldReason?: string;
+  goalPausedBeforeResume?: boolean;
   resultText?: string;
   resultError?: string;
   resultErrorCode?: string | null;
@@ -8626,7 +8627,8 @@ export class ConversationManager {
             active.stopPending = true;
             active.recoveryGoalHoldReason = "Goal 已暂停，但重启后无法确认原 turn 的最终状态；任务和队列已保留。";
             if (active.goal) active.goal.status = "paused";
-            await this.interruptAgentCardBestEffort(state, active);
+            this.stopAgentCardTimer(active);
+            await this.patchAgentCardBestEffort(state, active, "working");
             this.log.warn({ threadId: active.threadId }, "paused goal retained without a confirmed turn outcome after recovery");
             await this.replyControlBestEffort(active.replyMessageId, "Goal 已暂停；重启后无法确认原 turn 的最终状态，任务和队列已保留。");
             return;
@@ -10700,7 +10702,7 @@ export class ConversationManager {
       this.notifyThreadIdleWatchersBestEffort(active.threadId);
       return;
     }
-    if (active.completedStatus === "completed" && !(active.stopPending && active.goal?.status === "paused")) {
+    if (active.completedStatus === "completed" && active.goal?.status !== "paused") {
       const canMarkCompleted = await this.completeAgentCardBestEffort(state, active);
       if (!canMarkCompleted) {
         state.active = active;
@@ -10717,7 +10719,7 @@ export class ConversationManager {
       await this.replyInitialDocCommentTerminalBestEffort(active, "目标已暂停");
     } else {
       await this.markMessagesFailedBestEffort([...active.processingMessageIds]);
-      const error = active.stopPending && active.goal?.status === "paused" && active.completedStatus === "completed"
+      const error = active.goal?.status === "paused" && active.completedStatus === "completed"
         ? "Goal 已暂停；turn 在中断生效前结束，未确认中断。"
         : active.resultError ?? "Codex turn failed";
       await this.failAgentCardBestEffort(state, active, error);
@@ -10729,7 +10731,9 @@ export class ConversationManager {
     await this.updateThreadSummaryCardBestEffort(active.threadId);
     await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "idle");
     this.stopAgentCardTimer(active);
-    if (!active.stopPending) await this.startPendingBatch(state, active.context);
+    if (!active.stopPending && (active.goal?.status !== "paused" || isExpectedPausedGoalTurn(active))) {
+      await this.startPendingBatch(state, active.context);
+    }
     this.notifyThreadIdleWatchersBestEffort(active.threadId);
   }
 
@@ -10786,7 +10790,7 @@ export class ConversationManager {
     if (!active.agentCardFinishedEarly) {
       await this.clearReactionBestEffort(active);
     }
-    if (!active.cancelRequested && active.completedStatus === "completed") {
+    if (!active.cancelRequested && active.completedStatus === "completed" && active.goal?.status !== "paused") {
       if (!active.agentCardFinishedEarly) {
         if (!(await this.completeAgentCardBestEffort(state, active))) {
           this.scheduleTerminalCheckpointRetry(state, active);
@@ -10801,7 +10805,9 @@ export class ConversationManager {
     } else if (!active.cancelRequested) {
       await this.markMessagesFailedBestEffort([...active.processingMessageIds]);
       if (!active.agentCardFinishedEarly) {
-        await this.failAgentCardBestEffort(state, active, active.resultError ?? "Codex side turn failed");
+        await this.failAgentCardBestEffort(state, active, active.goal?.status === "paused" && active.completedStatus === "completed"
+          ? "Goal 已暂停；turn 在中断生效前结束，未确认中断。"
+          : active.resultError ?? "Codex side turn failed");
       }
     }
     if (!active.cancelRequested && hasClearableTerminalGoal(active)) {
@@ -12978,6 +12984,7 @@ export class ConversationManager {
               error.cause.threadId === activeRuntimeThreadId(active)) {
             this.recordGoalUpdateForActiveBestEffort(state, active, error.cause);
             active.completedStatus = "completed";
+            active.goalPausedBeforeResume = true;
             active.resultText = previousResultText;
             active.finalAgentMessageText = previousFinalAgentMessageText;
             active.turnStartThreadTokenUsage = previousTurnStartThreadTokenUsage;
@@ -15019,7 +15026,7 @@ export class ConversationManager {
       mode: active.mode,
       goalPaused: active.goal?.status === "paused",
       title: activeHasGoal(active) && status === "working"
-        ? active.goal?.title
+        ? active.recoveryGoalHoldReason ? "目标已暂停，上一轮状态待确认" : active.goal?.title
         : activeHasGoal(active) && status === "finished"
           ? "已实现目标"
           : undefined,
@@ -16721,7 +16728,10 @@ function activeHasGoal(active: ActiveTurn): boolean {
 }
 
 function isExpectedPausedGoalTurn(active: ActiveTurn): boolean {
-  return active.goal?.status === "paused" && active.completedStatus === "interrupted" && active.resultError === "Goal paused";
+  return active.goal?.status === "paused" && (
+    (active.completedStatus === "interrupted" && active.resultError === "Goal paused") ||
+    (active.completedStatus === "completed" && active.goalPausedBeforeResume === true)
+  );
 }
 
 function hasClearableTerminalGoal(active: ActiveTurn): boolean {

@@ -40,6 +40,21 @@ describe("runCodexThreadGoal", () => {
     await expect(result).resolves.toMatchObject({ status: "interrupted", turnId: "turn_1" });
   });
 
+  it("waits for turn identity when a pause notification arrives before turn start", async () => {
+    const protocol = new FakeGoalProtocol();
+    const result = runCodexThreadGoal(protocol as unknown as CodexProtocolClient, { threadId: "thread_1", cwd: "/tmp" }, { completionTimeoutMs: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    protocol.emit("notification", { method: "thread/goal/updated", params: { threadId: "thread_1", goal: { ...protocol.currentGoal, status: "paused" } } });
+    let done = false;
+    void result.then(() => { done = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(done).toBe(false);
+    protocol.emit("notification", { method: "turn/started", params: { threadId: "thread_1", turn: { id: "turn_1" } } });
+    expect(done).toBe(false);
+    protocol.emit("notification", { method: "turn/completed", params: { threadId: "thread_1", turn: { id: "turn_1", status: "interrupted", items: [] } } });
+    await expect(result).resolves.toMatchObject({ status: "interrupted", turnId: "turn_1" });
+  });
+
   it("ignores the temporary pause before activation and verifies delayed paused notifications", async () => {
     const protocol = new FakeGoalProtocol();
     const original = protocol.request.bind(protocol);
@@ -77,6 +92,10 @@ describe("runCodexThreadGoal", () => {
     expect(updates.mock.calls.some(([goal]) => goal.status === "paused")).toBe(false);
     protocol.emit("notification", { method: "turn/started", params: { threadId: "thread_1", turn: { id: "new_turn" } } });
     protocol.currentGoal = { ...protocol.currentGoal, status: "paused" };
+    // A delayed old notification reads the current pause, but must not reuse the old turn ID.
+    protocol.emit("notification", { method: "thread/goal/updated", params: { threadId: "thread_1", goal: stale, turnId: "old_turn" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(done).toBe(false);
     protocol.emit("notification", { method: "thread/goal/updated", params: { threadId: "thread_1", goal: protocol.currentGoal, turnId: "new_turn" } });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(done).toBe(false);

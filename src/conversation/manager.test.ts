@@ -7040,6 +7040,22 @@ describe("ConversationManager", () => {
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
   });
 
+  it("does not report a paused Goal as achieved when the interrupt RPC fails", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    vi.mocked(codex.interruptTurn).mockRejectedValueOnce(new Error("transport failed"));
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("无法确认")));
+    goals[0]!.resolve(completed("thread_1", "goal_1", "completed"));
+    await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m1"]));
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalledWith(["m1"]);
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+  });
+
   it("does not report a paused Goal as achieved when the turn completes before interruption", async () => {
     const { codex, goals } = createDeferredGoalCodex();
     const { repository } = createRepository();
@@ -17804,9 +17820,14 @@ describe("ConversationManager", () => {
       resumeGoal: vi.fn(async () => { throw new TwinnyError("Goal paused", "CODEX_THREAD_GOAL_PAUSED"); })
     });
     const lark = createLarkResponder();
-    const manager = createManager({ repository, codex, lark });
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
     await manager.recoverUnfinishedMessages();
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_goal_paused", expect.stringContaining("无法确认原 turn")));
+    await waitForExpect(() => {
+      const cards = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls].map(([, card]) => card);
+      expect(cards.some((card) => JSON.stringify(card).includes("目标已暂停，上一轮状态待确认"))).toBe(true);
+      expect(cards.some((card) => card.header?.template === "green" && JSON.stringify(card.header).includes("目标已暂停"))).toBe(false);
+    });
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
     expect(codex.startTurn).not.toHaveBeenCalled();
     expect(codex.runGoal).not.toHaveBeenCalled();
