@@ -269,7 +269,7 @@ impl ResponseDeliveryGuard {
         #[cfg(windows)]
         {
             let mut guard = Self::new(unusable, child.id());
-            guard.job_handle = child.job_handle().cloned();
+            guard.job_handle = Some(child.job_handle().clone());
             guard
         }
         #[cfg(not(windows))]

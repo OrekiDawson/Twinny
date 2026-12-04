@@ -227,11 +227,9 @@ impl ManagedProcess {
         self.child.wait().await
     }
 
-    pub fn job_handle(&self) -> Option<&JobObjectHandle> {
-        #[cfg(windows)]
-        return Some(&self.job_handle);
-        #[cfg(not(windows))]
-        None
+    #[cfg(windows)]
+    pub fn job_handle(&self) -> &JobObjectHandle {
+        &self.job_handle
     }
 
     pub fn start_kill(&mut self) -> io::Result<()> {
@@ -310,6 +308,9 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    #[cfg(unix)]
+    use nix::{sys::signal::kill, unistd::Pid};
 
     use super::{ProcessSpec, ShellCommand, ShellFlavor};
 
