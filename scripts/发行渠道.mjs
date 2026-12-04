@@ -32,6 +32,14 @@ export function releasePolicy(version, { allowLegacyAlpha = false } = {}) {
   return { kind, npmTag: kind === "stable" ? "latest" : kind === "beta" ? "beta" : "next", prerelease: kind !== "stable" };
 }
 
+function assertNpmCompatibleReleaseVersion(version) {
+  const parsed = parseSemVer(version);
+  if (parsed.build) throw new Error("npm normalizes SemVer build metadata; public release versions must omit build metadata");
+  if (version.length > 256 || parsed.core.some((component) => BigInt(component) > BigInt(Number.MAX_SAFE_INTEGER))) {
+    throw new Error("Public release version exceeds npm's supported SemVer limits");
+  }
+}
+
 export function verifyReleaseArchive(archive, version) {
   let tar;
   try {
@@ -90,7 +98,7 @@ export function verifyReleaseArchive(archive, version) {
 
 export async function ensureReleaseTag(version, commitSha, token, apiBase = "https://api.github.com", fetchImpl = fetch) {
   releaseKind(version);
-  if (parseSemVer(version).build) throw new Error("npm normalizes SemVer build metadata; public release versions must omit build metadata");
+  assertNpmCompatibleReleaseVersion(version);
   if (!/^[0-9a-f]{40}$/i.test(commitSha)) throw new Error("Release commit SHA must be a full Git SHA");
   if (!token) throw new Error("GitHub token is required to create a release tag");
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
@@ -305,6 +313,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
   function validateStarters(current) {
     if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
+    if (current.tag_name !== version) throw new Error("GitHub release tag mismatch; refusing to change a historical release");
     checkRelease({ ...current, assets: current.assets.filter((asset) => asset.state !== "starter") }, version, files);
     if (current.draft && !current.body?.includes(runMarker)) {
       throw new Error("Existing GitHub draft belongs to another workflow run; refusing to change it");
@@ -349,6 +358,7 @@ async function main() {
   const [channel, version, directory] = process.argv.slice(2);
   if (channel === "tag") {
     if (!version || !directory) throw new Error("Usage: 发行渠道.mjs tag <version> <commit-sha>");
+    assertNpmCompatibleReleaseVersion(version);
     const result = await ensureReleaseTag(version, directory, process.env.GH_TOKEN);
     console.log(`Release tag ${version}: ${result}`);
     return;
@@ -356,7 +366,7 @@ async function main() {
   if (!["npm", "github", "verify"].includes(channel) || !version || !directory) {
     throw new Error("Usage: 发行渠道.mjs <npm|github|verify> <version> <artifact-directory>");
   }
-  const { npmTag } = releasePolicy(version);
+  const { npmTag } = releasePolicy(version, { allowLegacyAlpha: channel === "verify" || channel === "github" });
   if (channel === "verify") {
     const archive = readFileSync(path.join(directory, `${packageName}-${version}.tgz`));
     verifyReleaseArchive(archive, version);

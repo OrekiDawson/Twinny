@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive } from "./发行渠道.mjs";
@@ -89,6 +91,9 @@ test("refuses a new tag when an immutable historical v-prefixed tag exists", asy
   await assert.rejects(ensureReleaseTag("1.0.0-beta.1+build.1", "a".repeat(40), "fake-token", "https://api.example.test", async () => {
     throw new Error("must not contact GitHub before rejecting npm-incompatible version metadata");
   }), /normalizes SemVer build metadata/);
+  await assert.rejects(ensureReleaseTag("9007199254740992.0.0", "a".repeat(40), "fake-token", "https://api.example.test", async () => {
+    throw new Error("must not contact GitHub before rejecting npm-incompatible core version");
+  }), /npm's supported SemVer limits/);
 });
 
 test("SemVer release channels accept stable, alpha, beta and RC project prereleases", () => {
@@ -355,6 +360,51 @@ test("release rechecks the current run marker before uploads and publication", a
   assert.equal(mutations, 0);
 });
 
+test("release rejects a historical tag returned by a later draft read before writes", async () => {
+  let reads = 0;
+  let mutations = 0;
+  const ownedDraft = { id: 93, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map([["package.tgz", bytes]]),
+    directory: "artifacts",
+    getRelease: async () => ++reads === 1 ? ownedDraft : { ...ownedDraft, tag_name: `v${version}` },
+    command: () => { mutations += 1; },
+    upload: async () => { mutations += 1; },
+    runId: "123"
+  }), /release tag mismatch/);
+  assert.equal(reads, 2);
+  assert.equal(mutations, 0);
+});
+
+test("release refuses publication if draft ownership changes after asset upload", async () => {
+  let reads = 0;
+  let uploads = 0;
+  let commands = 0;
+  const finalDraftWithoutMarker = {
+    id: 94, tag_name: version, prerelease: true, draft: true, assets: [
+      { name: "package.tgz", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }
+    ]
+  };
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map([["package.tgz", bytes]]),
+    directory: "artifacts",
+    getRelease: async () => {
+      reads += 1;
+      return reads < 3
+        ? { id: 94, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] }
+        : finalDraftWithoutMarker;
+    },
+    command: () => { commands += 1; },
+    upload: async () => { uploads += 1; },
+    runId: "123"
+  }), /belongs to another workflow run/);
+  assert.equal(reads, 3);
+  assert.equal(uploads, 1);
+  assert.equal(commands, 0);
+});
+
 test("asset upload sends the exact byte length over HTTP", async () => {
   let received;
   const server = createServer(async (req, res) => {
@@ -441,4 +491,23 @@ test("legacy multi-part Alpha history is read-only and cannot create new release
     command: () => { mutations += 1; }, upload: async () => { mutations += 1; }, runId: "123"
   }), /read-only and cannot create new releases/);
   assert.equal(mutations, 0);
+});
+
+test("verify CLI accepts a historical multi-part Alpha archive for read-only checks", () => {
+  const legacyVersion = "0.1.3-alpha.46622803584.1";
+  const directory = mkdtempSync(path.join(os.tmpdir(), "twinny-legacy-release-"));
+  const archive = tarball({
+    "package/package.json": JSON.stringify({ version: legacyVersion }),
+    "package/dist/version.json": JSON.stringify({ version: legacyVersion }),
+    "package/dist/version.js": `export const TWINNY_VERSION = ${JSON.stringify(legacyVersion)};\n`
+  });
+  try {
+    writeFileSync(path.join(directory, `codex-twinny-bridge-${legacyVersion}.tgz`), archive);
+    const script = fileURLToPath(new URL("./发行渠道.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [script, "verify", legacyVersion, directory], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /version metadata verified/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
