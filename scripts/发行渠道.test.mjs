@@ -111,6 +111,42 @@ test("发行列表页面大小受限", async () => {
   );
 });
 
+test("发行列表页面超限后减小分页并从头重扫", async () => {
+  const 请求地址列表 = [];
+  const 最新记录 = { tag_name: version, draft: false, prerelease: true };
+  const 最高版本 = await 校验发行候选顺序("0.1.3-alpha.124", "fake-token", "https://api.example.test", async (网址) => {
+    请求地址列表.push(网址);
+    if (网址.includes("per_page=100")) {
+      return new Response("[]", { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
+    }
+    return new Response(JSON.stringify([最新记录]));
+  }, async () => [{ tag: version, version, kind: "alpha" }]);
+  assert.equal(最高版本, version);
+  assert.deepEqual(请求地址列表, [
+    "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1",
+    "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=50&page=1"
+  ]);
+});
+
+test("发行历史扫描严格遵守分页请求预算", async () => {
+  let 请求次数 = 0;
+  const 页面记录 = Array.from({ length: 100 }, () => ({ tag_name: "unrelated", draft: true, prerelease: false }));
+  await assert.rejects(
+    校验发行候选顺序("0.1.3-alpha.124", "fake-token", "https://api.example.test", async (网址) => {
+      请求次数++;
+      const 请求网址 = new URL(网址);
+      const 每页数量 = Number(请求网址.searchParams.get("per_page"));
+      const 页码 = Number(请求网址.searchParams.get("page"));
+      if (每页数量 === 100 && 页码 === 100) {
+        return new Response("[]", { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
+      }
+      return new Response(JSON.stringify(页面记录.slice(0, 每页数量)));
+    }, async () => [{ tag: version, version, kind: "alpha" }]),
+    /查询预算/
+  );
+  assert.equal(请求次数, 150);
+});
+
 test("release ordering uses the highest SemVer tag regardless of release API order", async () => {
   const 高版本 = "0.1.3-alpha.1230004";
   await assert.rejects(

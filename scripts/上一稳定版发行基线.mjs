@@ -52,13 +52,12 @@ export async function 读取最新稳定版(请求函数 = fetch, 读取标签 =
     .sort((左侧发行, 右侧发行) => compareVersions(右侧发行.version, 左侧发行.version));
   if (!稳定版标签列表.length) return null;
   const 稳定版标签索引 = new Map(稳定版标签列表.map((标签) => [标签.tag, 标签]));
-  let 最高已发布稳定版 = null;
-  await 扫描已发布发行记录((发布) => {
+  const 最高已发布稳定版 = await 扫描已发布发行记录(null, (最高, 发布) => {
     const 标签 = 稳定版标签索引.get(发布.tag_name);
-    if (!标签 || 发布.prerelease) return;
+    if (!标签 || 发布.prerelease) return 最高;
     const 版本 = 解析稳定版版本(发布.tag_name);
     if (版本 !== 标签.version) throw new Error("GitHub stable release does not match its SemVer tag");
-    if (!最高已发布稳定版 || compareVersions(版本, 最高已发布稳定版.版本) > 0) 最高已发布稳定版 = { 发布, 版本 };
+    return !最高 || compareVersions(版本, 最高.版本) > 0 ? { 发布, 版本 } : 最高;
   }, 请求函数, 接口基址, undefined, "twinny-release-acceptance");
   return 最高已发布稳定版;
 }
