@@ -341,6 +341,10 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   const missing = checkRelease(release, version, files);
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
   for (const name of missing) {
+    const current = await getRelease();
+    validateStarters(current);
+    if (!current.draft) throw new Error("GitHub release is no longer a draft; refusing to upload assets");
+    if (!checkRelease(current, version, files).includes(name)) continue;
     await upload(release.id, name, files.get(name));
   }
   const checked = await getRelease();

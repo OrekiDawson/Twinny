@@ -392,7 +392,7 @@ test("release refuses publication if draft ownership changes after asset upload"
     directory: "artifacts",
     getRelease: async () => {
       reads += 1;
-      return reads < 3
+      return reads < 4
         ? { id: 94, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] }
         : finalDraftWithoutMarker;
     },
@@ -400,7 +400,32 @@ test("release refuses publication if draft ownership changes after asset upload"
     upload: async () => { uploads += 1; },
     runId: "123"
   }), /belongs to another workflow run/);
-  assert.equal(reads, 3);
+  assert.equal(reads, 4);
+  assert.equal(uploads, 1);
+  assert.equal(commands, 0);
+});
+
+test("release stops later asset uploads if the draft becomes public", async () => {
+  let reads = 0;
+  let uploads = 0;
+  let commands = 0;
+  const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
+  const ownedDraft = { id: 95, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  const publishedAfterFirstUpload = {
+    ...ownedDraft,
+    draft: false,
+    assets: [{ name: "package.tgz", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }]
+  };
+  await assert.rejects(reconcileRelease({
+    version,
+    files,
+    directory: "artifacts",
+    getRelease: async () => ++reads <= 3 ? ownedDraft : publishedAfterFirstUpload,
+    command: () => { commands += 1; },
+    upload: async () => { uploads += 1; },
+    runId: "123"
+  }), /no longer a draft/);
+  assert.equal(reads, 4);
   assert.equal(uploads, 1);
   assert.equal(commands, 0);
 });
