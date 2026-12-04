@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
 use icu_locale_core::Locale;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 const EN_US_RESOURCE: &str = include_str!("../../../locales/en-US.json");
 const ZH_CN_RESOURCE: &str = include_str!("../../../locales/zh-CN.json");
@@ -143,6 +146,60 @@ pub const ALL_LOCALE_OPTIONS: &[LocaleCode] = &[
     LocaleCode::KoKr,
 ];
 
+enum ResourceValue {
+    Object(BTreeMap<String, ResourceValue>),
+    String(String),
+}
+
+impl<'de> Deserialize<'de> for ResourceValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ResourceVisitor;
+
+        impl<'de> Visitor<'de> for ResourceVisitor {
+            type Value = ResourceValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a translation object or string value")
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let mut values = BTreeMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if values.contains_key(&key) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate translation resource key {key:?}"
+                        )));
+                    }
+                    values.insert(key, map.next_value()?);
+                }
+                Ok(ResourceValue::Object(values))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(ResourceValue::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(ResourceValue::String(value))
+            }
+        }
+
+        deserializer.deserialize_any(ResourceVisitor)
+    }
+}
+
 /// Parses a platform locale and maps it to a supported two-part language-region tag.
 /// Explicit Chinese script subtags take precedence over region defaults.
 pub fn normalize_locale(tag: &str) -> LocaleCode {
@@ -239,23 +296,26 @@ pub fn validate_resources() -> Result<(), String> {
 }
 
 fn flatten_resource(source: &str) -> Result<BTreeMap<String, String>, String> {
-    let value: serde_json::Value = serde_json::from_str(source)
+    let value: ResourceValue = serde_json::from_str(source)
         .map_err(|error| format!("invalid translation resource JSON: {error}"))?;
-    if !value.is_object() {
+    if !matches!(value, ResourceValue::Object(_)) {
         return Err("translation resource root must be a JSON object".to_owned());
     }
     let mut entries = BTreeMap::new();
     flatten_value(&value, "", &mut entries)?;
+    if entries.is_empty() {
+        return Err("translation resource must contain at least one message".to_owned());
+    }
     Ok(entries)
 }
 
 fn flatten_value(
-    value: &serde_json::Value,
+    value: &ResourceValue,
     prefix: &str,
     entries: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     match value {
-        serde_json::Value::Object(object) => {
+        ResourceValue::Object(object) => {
             for (key, value) in object {
                 if key.is_empty() || key.contains('.') {
                     return Err(format!(
@@ -274,13 +334,10 @@ fn flatten_value(
             }
             Ok(())
         }
-        serde_json::Value::String(message) => {
+        ResourceValue::String(message) => {
             entries.insert(prefix.to_owned(), message.clone());
             Ok(())
         }
-        _ => Err(format!(
-            "translation resource leaf {prefix} must be a string"
-        )),
     }
 }
 
@@ -424,6 +481,8 @@ mod tests {
     fn rejects_non_object_resource_roots_and_unmatched_placeholders() {
         assert!(flatten_resource(r#""#).is_err());
         assert!(flatten_resource(r#""plain text""#).is_err());
+        assert!(flatten_resource("{}").is_err());
+        assert!(flatten_resource(r#"{"retry":"first","retry":"second"}"#).is_err());
         assert!(
             flatten_resource(r#"{"common":{"retry":"nested"},"common.retry":"flat"}"#).is_err()
         );

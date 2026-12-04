@@ -136,6 +136,7 @@ name = "twinny-i18n"
 version = "0.1.0"
 dependencies = [
  "icu_locale_core",
+ "serde",
  "serde_json",
 ]
 
