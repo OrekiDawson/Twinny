@@ -6,7 +6,7 @@
 官方 Codex CLI/App Server 是唯一执行引擎。Twinny 提供 Rust 原生桥接、桌面工作台、飞书远程交互、配置与后台运行。P0 恢复真实 AD MOD 双端持续开发能力，优先 Windows 普通用户无黑框、Shell、并发、Goal/Steer、断线恢复；P1 完成原生迁移、配置认证、GUI、跨平台安装与交付；P2 优化体验。不得修改 AD MOD 业务或抢占其会话。保留上游 Twinny 用户可见功能与官方 Codex 原生语义，不模拟核心能力。
 
 ## 2. Rust 迁移与可靠性
-遵循根目录 `AGENTS.md` 中的 Rust 分组替换、即时清理、单向迁移及 CI 防回归规范，不在任务书重复维护长期规则。本阶段按独立业务组交付 Rust Workspace 和后端迁移；每组明确真实功能及目标平台验收，并更新迁移状态。使用官方 stable Rust、Tokio/Serde；Windows MSVC ABI 与 VS `link.exe`，通过项目级环境初始化避免 Coreutils 冲突；Linux GNU ABI + Clang/LLVM LLD，macOS 使用原生工具链，由各平台原生 Runner 构建。Release 使用 Thin LTO；剥离发行二进制符号前须生成并验证可追踪的独立调试符号。缺少依赖从官方渠道补齐，保持最小权限，不改全局安全策略。保留原生 JSONL RPC、流式事件、进程树回收、取消、Steer、多会话隔离、恢复、背压、有界队列及幂等。继承旧任务书的存储 EDQUOT/ENOSPC、UNKNOWN write、Subagent 模型继承/V1/V2/资源回收、飞书出站及卡片容量/续页/终态保护、换行与凭据保护；按证据定向修复，不重做已完成项。记录有效 LOC、依赖、包体积、内存等观察指标，不以 LOC 代替功能验收。生产切换须经过真实验收并保持 main 可构建、测试、运行及交付。
+本阶段建立 Cargo Workspace，并依照根目录 `AGENTS.md` 中的 Rust 分组迁移规范、原生平台工具链和调试符号规则，逐组交付业务模块。每组按其 Issue 定义真实功能及目标平台验收。迁移范围覆盖 App Server JSONL RPC、流式事件、进程树回收、取消、Steer、多会话隔离、断线恢复、背压、有界队列及幂等。继续处理旧任务书中仍有效的存储 EDQUOT/ENOSPC、UNKNOWN write、Subagent 模型继承/V1/V2/资源回收、飞书出站及卡片容量/续页/终态保护、换行与凭据保护问题；根据证据定向修复，不重复已完成项。记录有效 LOC、依赖、包体积和内存等观察指标，不以 LOC 代替功能验收。生产切换须经过真实验收，并保持 main 可构建、测试、运行及交付。
 
 ## 3. 配置、认证与迁移
 默认 CODEX_HOME 为 ~/.codex（Windows 用户主目录下 .codex），允许自定义、多环境及独立 CLI 路径；首次安装读取原配置，默认复用，保留未知字段、profile、外部修改及会话。参考 CC Switch 实现自管理，不依赖其运行；供应商预设取 OpenHub 最新实际支持 OpenAI Compatible 的条目，核实 Responses/App Server 兼容性，不自行转换协议。保留官方 ChatGPT 原生登录、官方 API Key、自定义兼容供应商、模型与推理强度；不得静默切换或回退付费 API。飞书 OAuth 独立。新目录提供 Skills、MCP、AGENTS 预览迁移，合并冲突、备份、原子写入、并发保护、回滚；默认不复制 auth.json、密钥或系统凭据，认证由官方流程管理。凭据安全存储，不回显。
