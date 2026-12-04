@@ -72,7 +72,10 @@ pub fn spawn_hidden(command: &mut Command) -> io::Result<Child> {
 }
 
 pub async fn terminate_and_wait(child: &mut Child) -> Result<ExitStatus, ProcessError> {
+    #[cfg(windows)]
     let mut tree_termination_error = None;
+    #[cfg(not(windows))]
+    let tree_termination_error: Option<String> = None;
     if child.try_wait()?.is_none() {
         #[cfg(windows)]
         if let Some(pid) = child.id()
