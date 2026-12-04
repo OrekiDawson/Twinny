@@ -1,0 +1,43 @@
+name: Rust 持续集成
+
+on:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/twinny-core/**"
+      - ".github/workflows/rust-ci.yml"
+  push:
+    branches:
+      - main
+      - feat/rust-backend-foundation
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/twinny-core/**"
+      - ".github/workflows/rust-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust 检查（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Rust 稳定版
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: 检查格式
+        run: cargo fmt --all -- --check
+      - name: 运行 Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: 运行测试
+        run: cargo test --workspace --locked
