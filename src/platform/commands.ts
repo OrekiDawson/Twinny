@@ -11,6 +11,7 @@ export interface ResolveExecutableOptions {
 export interface ShellCommand {
   command: string;
   args: string[];
+  windowsVerbatimArguments?: boolean;
 }
 
 export async function resolveExecutable(
@@ -20,7 +21,11 @@ export async function resolveExecutable(
   const platform = options.platform ?? process.platform;
   const runCommand = options.runCommand ?? execa;
   const command = platform === "win32" ? "where" : "which";
-  const result = await runCommand(command, [name], { reject: false, env: options.env });
+  const result = await runCommand(command, [name], {
+    reject: false,
+    env: options.env,
+    windowsHide: platform === "win32"
+  });
   if (result.exitCode !== 0) {
     return undefined;
   }
@@ -39,9 +44,11 @@ export function commandForPlatform(
   if (platform !== "win32" || !isWindowsCommandShim(command)) {
     return { command, args };
   }
+  const commandLine = `"${quoteCmdArgument(command)} ${args.map(quoteCmdArgument).join(" ")}"`;
   return {
     command: "cmd.exe",
-    args: ["/d", "/s", "/c", [quoteCmdArgument(command), ...args.map(quoteCmdArgument)].join(" ")]
+    args: ["/d", "/s", "/c", commandLine],
+    windowsVerbatimArguments: true
   };
 }
 
@@ -68,5 +75,5 @@ function isWindowsCommandShim(command: string): boolean {
 }
 
 function quoteCmdArgument(value: string): string {
-  return `"${value.replaceAll('"', '\\"')}"`;
+  return `"${value.replaceAll('"', '""')}"`;
 }

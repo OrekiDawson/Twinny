@@ -34,6 +34,7 @@ import {
   type UpgradeConfig
 } from "../types.js";
 import { createRuntimePaths, DEFAULT_CODEX_HOME, expandHomePath, resolveTwinnyHome, type ResolveHomeOptions } from "./paths.js";
+import { writePrivateFile } from "../platform/file-security.js";
 import { larkAppSecretAccountForHomeRandom } from "./secrets.js";
 
 export const DEFAULT_PROFILE_MODEL = "gpt-5.5";
@@ -359,8 +360,7 @@ export async function readTwinnyAuthFile(authFile: string): Promise<TwinnyAuthFi
 }
 
 export async function writeTwinnyAuthFile(auth: TwinnyAuthFile, authFile: string): Promise<void> {
-  await fs.mkdir(path.dirname(authFile), { recursive: true });
-  await fs.writeFile(authFile, serializeTwinnyAuthFile(auth), { encoding: "utf8", mode: 0o600 });
+  await writePrivateFile(authFile, serializeTwinnyAuthFile(auth));
 }
 
 export function serializeTwinnyAuthFile(auth: TwinnyAuthFile): string {

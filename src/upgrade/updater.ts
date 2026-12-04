@@ -332,6 +332,7 @@ async function scheduleHelper(options: {
   if (options.spawnHelper !== false) {
     const child = spawn(process.execPath, [helperScriptFile], {
       detached: true,
+      windowsHide: process.platform === "win32",
       stdio: "ignore",
       env: { ...process.env, TWINNY_HOME: paths.home }
     });
@@ -642,7 +643,10 @@ function processIsAlive(pid) {
 
 function run(command, args) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: process.platform === "win32"
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {

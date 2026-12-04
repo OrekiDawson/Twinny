@@ -4,7 +4,7 @@
 
 # Codex Twinny Bridge
 
-**把 Codex 留在电脑上，把开发现场带到飞书。**
+**把 Codex 留在自己的电脑上，也能从飞书继续开发。**
 
 [![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/codex-twinny-bridge)](https://github.com/OrekiDawson/codex-twinny-bridge/releases)
 [![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
@@ -13,13 +13,15 @@
 
 </div>
 
-## 为什么有这个项目？
+## 为什么做 Twinny？
 
-不必为了查看 Codex 的进度一直守在终端前，也不必每次离开电脑就中断手里的开发任务。
+我想在离开电脑时也能跟进手上的开发任务，而不必把代码和工具搬到另一台服务器上。Twinny 把本机运行的 Codex CLI 接入飞书（Feishu）或 Lark，让我能在手机上交代工作、补充要求、查看进度，回到电脑后也能接着原来的 Codex 会话。
 
-Codex Twinny Bridge 把运行在自己电脑上的 Codex CLI 接入飞书（Feishu）或 Lark。你可以在手机上交代任务、补充需求、查看进度，也可以回到电脑继续原来的会话。代码、工作目录和工具执行仍然由本机上的 Codex 管理。
+代码、工作目录和工具执行都留在本机，由 Codex 自己管理。Twinny 负责把聊天消息和 Codex 的原生交互可靠地接起来。
 
-这个项目源自 [Twinny](https://github.com/hachiwii/twinny)。我希望保留原项目自然的聊天式开发体验，同时让 Codex 的运行环境、模型和 API 供应商真正由使用者自己选择。
+这个项目从 [Twinny](https://github.com/hachiwii/twinny) 开始。我喜欢它直接、自然的聊天式开发体验，也希望能把它和自己选择的 Codex 环境、模型及 API 供应商一起使用。
+
+我希望 Twinny 尊重 Codex 原生的会话和任务体验：Codex 负责理解并执行工作，Twinny 专注于跨平台运行和远程交互。模型、第三方供应商和推理强度仍由使用者选择，实际能力也取决于所安装的 Codex 版本和供应商。
 
 ## 能做什么
 
@@ -31,9 +33,7 @@ Codex Twinny Bridge 把运行在自己电脑上的 Codex CLI 接入飞书（Feis
 
 ### 与原版 Twinny 的区别
 
-本 Fork 重点改善可自定义的 Codex 环境、第三方供应商接入和会话恢复，并处理 Codex Desktop 权限配置对本地托管服务的影响。面向个人开发者的 `host` profile 支持完整本地执行权限，guest profile 则保留自身的权限策略。
-
-它不是新的 AI 模型，也不是 API 中转站。模型能力、工具协议、上下文长度及费用仍取决于 Codex 版本和你选择的供应商。切换供应商时，双方必须具有兼容的协议和工具能力。
+Twinny 保留了原版的聊天式开发流程，并围绕 Codex 增加环境选择、第三方供应商配置和本机服务管理。它不是模型或 API 中转站；更换供应商时，请确认对方支持 Codex 所需的协议和工具能力。
 
 ## 快速开始
 
@@ -64,9 +64,7 @@ Codex Twinny Bridge 把运行在自己电脑上的 Codex CLI 接入飞书（Feis
 
 在线安装：
 
-当前稳定版使用 npm `latest`；下一目标版本为 `1.0.0`，尚待完整验收。`1.0.0-alpha.N` 和 `1.0.0-rc.N` 为预发行版，使用 npm `next`，不会自动替换稳定版。
-
-同一版本的 RC 接管 `next` 后，后续 Alpha 不会回退该标签；详见发行恢复文档。
+稳定版本通过 npm `latest` 发布；预发行版本使用 `next`，不会自动替换稳定版。版本和发布渠道以 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 为准。
 
 ```sh
 npm install -g codex-twinny-bridge
@@ -82,33 +80,33 @@ codex-twinny-bridge install
 
 离线安装软件包不需要联网；配置飞书机器人和使用远程模型仍需要网络。普通用户只需 Node.js 和 npm，无需 pnpm。
 
-安装向导会询问 Codex 程序路径、凭据方式与会话目录。根据提示完成飞书机器人注册、owner 授权及开发者后台配置。
+安装向导会询问 Codex 程序路径、凭据方式与会话目录，并引导你完成飞书机器人注册、owner 授权及开发者后台配置。
 
-默认使用 CC Switch 管理的 `~/.codex-3rdparty`；显式 `CODEX_HOME` 或 profile 配置可指定其他目录。`~/.codex` 留给 ChatGPT Desktop，项目工作目录通过 `-C` 指定，与配置目录分离。向导的免官方登录模式要求所选目录的 `config.toml` 已配置有效的 `model_provider`、供应商 `base_url` 和 `requires_openai_auth = false`。API 密钥请按照供应商的实际认证方式配置，不要写进公开仓库。
+默认使用 CC Switch 管理的 `~/.codex-3rdparty`；也可以通过 `CODEX_HOME` 或 profile 配置指定其他目录。`~/.codex` 留给 ChatGPT Desktop，项目工作目录通过 `-C` 单独指定。若使用免官方登录模式，所选目录的 `config.toml` 需要配置有效的 `model_provider`、供应商 `base_url` 和 `requires_openai_auth = false`。API 密钥按供应商要求配置并保存在本机，不要提交到仓库或 Issue。
 
 机器人使用飞书/Lark 的事件长连接（WebSocket），无需为了接收消息额外开放公网回调端口。具体权限、事件订阅和菜单配置见 [飞书/Lark 应用配置](./docs/usage.md#飞书lark-应用配置)。
 
 ### 3. 开始聊天
 
-安装完成后，向机器人发送：
+安装完成后，先向机器人发送：
 
 ```text
 /status
 ```
 
-确认当前会话和模型状态，再发送普通消息。例如：
+查看当前会话和模型后，就可以像平常聊天一样交代工作：
 
 ```text
 检查当前项目中尚未完成的任务，先修复一个可以独立验证的问题。
 ```
 
-如果希望 Codex 持续执行一个明确目标：
+需要让 Codex 围绕一个目标持续工作时，可以使用原生 Goal 指令：
 
 ```text
 /goal 修复项目的登录流程并完成相关测试
 ```
 
-在群聊中建议由 owner 先使用 `/activate owner_at host` 激活，仅允许 owner 通过 @ 机器人发送任务。不要在不可信的群聊中开放高权限 profile。
+在群聊中，owner 可以先用 `/activate owner_at host` 激活会话，并限制由 owner @ 机器人发送任务。只把执行权限较高的 profile 授权给可信的人和群聊。
 
 ## 常用指令
 
@@ -142,11 +140,11 @@ codex-twinny-bridge update
 
 ## 权限与隐私
 
-这是一座连接聊天软件与本地执行环境的桥，而不是面向陌生用户的沙箱服务。
+Twinny 把聊天软件接到本地执行环境，因此授权对象应当是你信任的人。
 
-当前主干的 `host` profile 使用 `danger-full-access`，可以在当前系统用户权限范围内执行命令，且无需逐次审批。请仅授权可信用户访问；协作场景使用独立 guest profile，限制文件、网络及工具权限。不要将高权限 host profile 绑定到允许所有成员发任务的群聊。
+`host` profile 当前使用 Codex 的 `danger-full-access` 沙箱设置，可在运行 Twinny 的系统用户权限范围内执行命令，不会因此获得系统管理员权限。协作时可以使用单独的 guest profile，并按需要限制文件、网络和工具访问。不要把 host profile 绑定到所有成员都能发任务的群聊。
 
-飞书应用密钥与主配置分开存放，具体位置因平台而异。支持遥测的构建可能发送经过处理的运行与可靠性数据，按项目设计不上传对话正文、API 密钥和凭据。可在 `config.toml` 中关闭：
+飞书应用密钥与主配置分开保存在本机用户目录，路径随平台而异。支持遥测的构建会发送经处理的运行与可靠性数据，不包含对话正文、API 密钥或其他凭据。可在 `config.toml` 中关闭遥测：
 
 ```toml
 [telemetry]
@@ -157,7 +155,7 @@ enabled = false
 
 ## 参与开发
 
-欢迎提交 [Issue](https://github.com/OrekiDawson/codex-twinny-bridge/issues) 和 Pull Request。报告故障时，建议附上版本、操作系统、脱敏错误信息与复现步骤，不要提交 API Key、机器人密钥或私有会话。
+欢迎提交 [Issue](https://github.com/OrekiDawson/codex-twinny-bridge/issues) 和 Pull Request。报告问题时，请提供版本、操作系统、脱敏后的错误信息和复现步骤；不要附上 API Key、机器人密钥或私有会话。
 
 本项目采用 TypeScript 和 Node.js。开发环境可使用：
 

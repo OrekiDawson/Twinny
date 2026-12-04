@@ -238,11 +238,11 @@ describe("install wizard helpers", () => {
       return { stdout: "", stderr: "unexpected", exitCode: 1 };
     });
 
-    await expect(detectCodexBinary({}, { runCommand: runCommand as unknown as CodexCommandRunner })).resolves.toEqual({
+    await expect(detectCodexBinary({}, { platform: "linux", runCommand: runCommand as unknown as CodexCommandRunner })).resolves.toEqual({
       binary: "/usr/local/bin/codex",
       version: "0.153.4"
     });
-    await expect(checkCodexLoginStatus("/usr/local/bin/codex", { runCommand: runCommand as unknown as CodexCommandRunner })).resolves.toEqual({
+    await expect(checkCodexLoginStatus("/usr/local/bin/codex", { platform: "linux", runCommand: runCommand as unknown as CodexCommandRunner })).resolves.toEqual({
       loggedIn: true
     });
     await expect(checkCodexLoginStatus("/usr/local/bin/codex", {
@@ -293,6 +293,7 @@ describe("install wizard helpers", () => {
 
     const result = await resolveServiceEntrypoint(home, {
       entrypoint,
+      platform: "linux",
       runNpmInstall: runNpmInstallMock as unknown as NpmInstallRunner
     });
 
@@ -321,7 +322,7 @@ describe("install wizard helpers", () => {
   it("detects missing lark-cli without installing it", async () => {
     const detectRunner = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 1 }));
 
-    await expect(detectLarkCliBinary({ runCommand: detectRunner as unknown as LarkCliDetectRunner })).resolves.toBeUndefined();
+    await expect(detectLarkCliBinary({ platform: "linux", runCommand: detectRunner as unknown as LarkCliDetectRunner })).resolves.toBeUndefined();
 
     expect(detectRunner).toHaveBeenCalledWith("which", ["lark-cli"], expect.objectContaining({ reject: false }));
   });

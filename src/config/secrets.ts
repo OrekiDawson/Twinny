@@ -2,6 +2,7 @@ import { execa, type Options as ExecaOptions } from "execa";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { TwinnyError } from "../errors.js";
+import { writePrivateFile } from "../platform/file-security.js";
 import type { RuntimePaths } from "../types.js";
 import { createRuntimePaths } from "./paths.js";
 
@@ -47,7 +48,7 @@ export class SecurityCliSecretStore implements SecretStore {
       const result = await execa(
         "security",
         ["find-generic-password", "-s", this.service, "-a", account, "-w"],
-        this.execaOptions
+        { ...this.execaOptions, windowsHide: process.platform === "win32" }
       );
       return typeof result.stdout === "string" ? result.stdout : String(result.stdout ?? "");
     } catch (error) {
@@ -63,7 +64,7 @@ export class SecurityCliSecretStore implements SecretStore {
       await execa(
         "security",
         ["add-generic-password", "-U", "-s", this.service, "-a", account, "-w", value],
-        this.execaOptions
+        { ...this.execaOptions, windowsHide: process.platform === "win32" }
       );
     } catch (error) {
       throw new TwinnyError(`failed to write secret ${account} to macOS Keychain`, "KEYCHAIN_WRITE_FAILED", error);
@@ -75,7 +76,7 @@ export class SecurityCliSecretStore implements SecretStore {
       await execa(
         "security",
         ["delete-generic-password", "-s", this.service, "-a", account],
-        this.execaOptions
+        { ...this.execaOptions, windowsHide: process.platform === "win32" }
       );
     } catch (error) {
       if (isSecurityNotFound(error)) {
@@ -147,9 +148,7 @@ export class FileSecretStore implements SecretStore {
 
   private async writeSecrets(secrets: Record<string, string>): Promise<void> {
     try {
-      await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-      await fs.writeFile(this.filePath, `${JSON.stringify(secrets, null, 2)}\n`, { mode: 0o600 });
-      await fs.chmod(this.filePath, 0o600);
+      await writePrivateFile(this.filePath, `${JSON.stringify(secrets, null, 2)}\n`);
     } catch (error) {
       throw new TwinnyError(`failed to write secret file ${this.filePath}`, "SECRET_FILE_WRITE_FAILED", error);
     }

@@ -198,10 +198,13 @@ export class CodexAppServer extends EventEmitter {
     const bashContext = new CodexBashContext();
     this.bashContext = bashContext;
     const invocation = commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
-    const spawnOptions = buildCodexAppServerSpawnOptions({
-      cwd: this.options.cwd ?? process.cwd(),
-      env: buildCodexAppServerEnv(this.options.codexHome, this.options.env ?? process.env)
-    }, process.platform);
+    const spawnOptions = {
+      ...buildCodexAppServerSpawnOptions({
+        cwd: this.options.cwd ?? process.cwd(),
+        env: buildCodexAppServerEnv(this.options.codexHome, this.options.env ?? process.env)
+      }, process.platform),
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments
+    };
     const child = spawn(invocation.command, invocation.args, spawnOptions);
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 
@@ -868,14 +871,16 @@ export class CodexAppServer extends EventEmitter {
       const result = await execa(invocation.command, invocation.args, {
         env: buildCodexAppServerEnv(this.options.codexHome, this.options.env ?? process.env),
         reject: false,
-        timeout: 5_000
+        timeout: 5_000,
+        windowsHide: process.platform === "win32",
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments
       });
       const version = result.stdout.trim() || result.stderr.trim();
       if (result.exitCode === 0 && parseCodexCliVersionOutput(version)) {
         return version;
       }
       this.emit("versionProbeFailed", {
-        binary: invocation.command,
+        binary: this.options.binary,
         reason: version ? "unparseable output" : "empty output",
         exitCode: result.exitCode ?? undefined,
         stderr: result.stderr.trim() || undefined
@@ -1011,6 +1016,7 @@ export function buildCodexAppServerSpawnOptions(
   return {
     ...options,
     detached: platform !== "win32",
+    windowsHide: platform === "win32",
     stdio: ["pipe", "pipe", "pipe"]
   };
 }
