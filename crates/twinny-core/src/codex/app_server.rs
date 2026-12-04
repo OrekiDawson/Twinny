@@ -224,12 +224,12 @@ impl AppServerProcess {
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
-        if self.unusable.load(Ordering::Acquire) {
-            return Err(AppServerError::SessionUnusable);
-        }
         if let Some(event) = pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
         {
             return Ok(event);
+        }
+        if self.unusable.load(Ordering::Acquire) {
+            return Err(AppServerError::SessionUnusable);
         }
         self.read_stream_event().await.map(|event| event.event)
     }
@@ -402,6 +402,8 @@ impl AppServerProcess {
     }
 
     async fn fail_stream_line_too_large(&mut self) -> AppServerError {
+        self.stdout_line_buffer = Vec::new();
+        self.stderr_line_buffer = Vec::new();
         self.unusable.store(true, Ordering::Release);
         let termination_error = self
             .terminate_and_wait()
@@ -542,9 +544,11 @@ impl AppServerProcess {
 }
 
 fn 是否为指定请求响应(message: &Value, id: u64) -> bool {
+    let 存在结果 = message.get("result").is_some();
+    let 存在错误 = message.get("error").is_some();
     message.get("id") == Some(&Value::from(id))
         && message.get("method").is_none()
-        && (message.get("result").is_some() || message.get("error").is_some())
+        && (存在结果 ^ 存在错误)
 }
 
 fn 是否为服务端请求(message: &Value) -> bool {
@@ -600,7 +604,7 @@ impl Drop for AppServerProcess {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-            if command.spawn().is_err() {
+            if !command.status().is_ok_and(|status| status.success()) {
                 let _ = self.child.start_kill();
             }
         } else {
@@ -683,6 +687,11 @@ mod tests {
             &json!({ "id": 17, "error": { "code": -1 } }),
             17
         ));
+        assert!(!是否为指定请求响应(
+            &json!({ "id": 17, "result": {}, "error": { "code": -1 } }),
+            17
+        ));
+        assert!(!是否为指定请求响应(&json!({ "id": 17 }), 17));
     }
 
     #[test]
@@ -763,9 +772,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_line_reads_preserve_bytes_consumed_before_the_next_stream_wakes() {
-        let (mut writer, stream) = tokio::io::duplex(16);
-        writer.write_all(b"abc").await.unwrap();
-        let mut reader = BufReader::new(stream);
+        let (mut 写入端, 读取端) = tokio::io::duplex(16);
+        写入端.write_all(b"abc").await.unwrap();
+        let mut reader = BufReader::new(读取端);
         let mut line = Vec::new();
         {
             let mut read = Box::pin(read_limited_line(&mut reader, &mut line, 16));
@@ -775,7 +784,7 @@ mod tests {
             }
         }
         assert_eq!(line, b"abc");
-        writer.write_all(b"def\n").await.unwrap();
+        写入端.write_all(b"def\n").await.unwrap();
         assert_eq!(
             read_limited_line(&mut reader, &mut line, 16).await.unwrap(),
             Some("abcdef".into())
