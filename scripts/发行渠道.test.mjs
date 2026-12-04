@@ -60,6 +60,12 @@ test("checks the package and runtime versions inside the release archive", () =>
   });
   assert.deepEqual(verifyReleaseArchive(archive, releaseVersion), { packageVersion: releaseVersion, runtimeVersion: releaseVersion });
   assert.throws(() => verifyReleaseArchive(archive, "1.0.0-beta.11"), /does not match/);
+  const mismatchedRuntime = tarball({
+    "package/package.json": JSON.stringify({ version: releaseVersion }),
+    "package/dist/version.json": JSON.stringify({ version: releaseVersion }),
+    "package/dist/version.js": `// ${JSON.stringify(releaseVersion)} is not the runtime export\nexport const TWINNY_VERSION = "wrong";\n`
+  });
+  assert.throws(() => verifyReleaseArchive(mismatchedRuntime, releaseVersion), /does not match/);
 });
 
 test("refuses a new tag when an immutable historical v-prefixed tag exists", async () => {
@@ -174,7 +180,8 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     if (args[1] === "create") {
       commands.push("create");
       assert.ok(args.includes("--draft"));
-      state = { id: 42, tag_name: version, prerelease: true, draft: true, assets: [] };
+      assert.ok(args.includes("<!-- twinny-release-run:123 -->"));
+      state = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
     } else if (args.includes("PATCH")) {
       commands.push("edit");
       assert.match(args[3], /releases\/42$/);
@@ -188,11 +195,11 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     assert.equal(state.draft, true);
     state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
   };
-  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload });
+  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload, runId: "123" });
   assert.deepEqual(commands, ["create", "upload", "upload", "edit"]);
-  state = { id: 42, tag_name: version, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
+  state = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
   commands.length = 0;
-  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload, runId: "123" }), /hash/);
   assert.equal(state.draft, true);
   assert.deepEqual(commands, []);
 });
@@ -204,16 +211,16 @@ test("RC creates a GitHub prerelease with an RC title", async () => {
     if (args[1] === "create") {
       assert.ok(args.includes("--prerelease"));
       assert.ok(args.includes(`RC ${rc}`));
-      state = { id: 42, tag_name: rc, prerelease: true, draft: true, assets: [] };
+      state = { id: 42, tag_name: rc, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
     } else if (args.includes("PATCH")) state.draft = false;
   };
-  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, command, upload: async () => {} });
+  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, command, upload: async () => {}, runId: "123" });
   assert.equal(state.draft, false);
 });
 
 test("failed upload requires manual inspection of starter assets before retry", async () => {
   const files = new Map([["package.tgz", Buffer.from("payload")]]);
-  let state = { id: 42, tag_name: version, prerelease: true, draft: true, assets: [] };
+  let state = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
   let failUpload = true;
   const getRelease = async () => structuredClone(state);
   const command = (_cmd, args) => {
@@ -227,7 +234,7 @@ test("failed upload requires manual inspection of starter assets before retry", 
     }
     state.assets.push({ id: 18, name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
   };
-  const args = { version, files, directory: "artifacts", getRelease, command, upload };
+  const args = { version, files, directory: "artifacts", getRelease, command, upload, runId: "123" };
   await assert.rejects(reconcileRelease(args), /upload failed/);
   failUpload = false;
   await assert.rejects(reconcileRelease(args), (error) => {
@@ -241,19 +248,20 @@ test("failed upload requires manual inspection of starter assets before retry", 
   state.assets = [];
   await reconcileRelease(args);
   assert.equal(state.draft, false);
-  state.assets = [{ id: 17, name: "package.tgz", state: "starter" }];
+  state.draft = true;
+  state.assets = [{ name: "package.tgz", state: "starter" }];
   await assert.rejects(reconcileRelease(args), /Unsafe/);
 });
 
 test("a later duplicate starter prevents all asset deletions", async () => {
   const files = new Map([["package.tgz", Buffer.from("payload")], ["SHA256SUMS", Buffer.from("sums")]]);
-  const release = { id: 42, tag_name: version, prerelease: true, draft: true, assets: [
+  const release = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [
     { id: 17, name: "package.tgz", state: "starter" },
     { id: 18, name: "SHA256SUMS", state: "starter" },
     { id: 19, name: "SHA256SUMS", state: "starter" }
   ] };
   let commands = 0;
-  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, command: () => { commands++; }, upload: async () => {}, runId: "123" }), /Duplicate/);
   assert.equal(commands, 0);
 });
 
@@ -268,8 +276,29 @@ test("legacy v-prefixed draft releases are rejected before inspecting starter as
     directory: "artifacts",
     getRelease: async () => legacyDraft,
     command: () => { mutations += 1; },
-    upload: async () => { mutations += 1; }
+    upload: async () => { mutations += 1; },
+    runId: "123"
   }), /Legacy v-prefixed releases are immutable/);
+  assert.equal(mutations, 0);
+});
+
+test("existing unprefixed releases are read-only unless a draft belongs to this workflow run", async () => {
+  const files = new Map([["package.tgz", bytes]]);
+  const published = { id: 77, tag_name: version, prerelease: true, draft: false, assets: [
+    { name: "package.tgz", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }
+  ] };
+  let mutations = 0;
+  await reconcileRelease({
+    version, files, directory: "artifacts", getRelease: async () => published,
+    command: () => { mutations += 1; }, upload: async () => { mutations += 1; }, runId: "123"
+  });
+  const unrelatedDraft = { ...published, draft: true, body: "manual draft", assets: [
+    { id: 78, name: "package.tgz", state: "starter" }
+  ] };
+  await assert.rejects(reconcileRelease({
+    version, files, directory: "artifacts", getRelease: async () => unrelatedDraft,
+    command: () => { mutations += 1; }, upload: async () => { mutations += 1; }, runId: "123"
+  }), /belongs to another workflow run/);
   assert.equal(mutations, 0);
 });
 
@@ -337,11 +366,11 @@ test("legacy v-prefixed releases remain readable but immutable", async () => {
   let calls = 0;
   await reconcileRelease({
     version, files, directory: "artifacts", getRelease: async () => legacy,
-    command: () => { calls += 1; }, upload: async () => { calls += 1; }
+    command: () => { calls += 1; }, upload: async () => { calls += 1; }, runId: "123"
   });
   assert.equal(calls, 0);
   await assert.rejects(reconcileRelease({
     version, files: new Map([["missing.tgz", bytes]]), directory: "artifacts", getRelease: async () => legacy,
-    command: () => { calls += 1; }, upload: async () => { calls += 1; }
+    command: () => { calls += 1; }, upload: async () => { calls += 1; }, runId: "123"
   }), /immutable/);
 });

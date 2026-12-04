@@ -71,8 +71,8 @@ export function verifyReleaseArchive(archive, version) {
   } catch (error) {
     throw new Error(`Release archive version metadata is invalid: ${error.message}`);
   }
-  const runtimeExport = `export const TWINNY_VERSION = ${JSON.stringify(version)};`;
-  if (packageVersion !== version || runtimeVersion !== version || !runtimeModule.includes(runtimeExport)) {
+  const expectedRuntimeModule = `export const TWINNY_VERSION = ${JSON.stringify(version)};\n`;
+  if (packageVersion !== version || runtimeVersion !== version || runtimeModule !== expectedRuntimeModule) {
     throw new Error(`Release archive version metadata does not match ${version}`);
   }
   return { packageVersion, runtimeVersion };
@@ -263,16 +263,20 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
   if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
 }
 
-export async function reconcileRelease({ version, files, directory, getRelease, command, upload }) {
+export async function reconcileRelease({ version, files, directory, getRelease, command, upload, runId }) {
   const { kind } = releasePolicy(version);
+  if (!/^\d+$/.test(runId ?? "")) throw new Error("A GitHub Actions run ID is required to reconcile a release");
+  const runMarker = `<!-- twinny-release-run:${runId} -->`;
   let release = await getRelease();
+  let createdHere = false;
   if (!release) {
     const label = kind === "rc" ? "RC" : kind === "beta" ? "Beta" : "Alpha";
-    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
+    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--notes-footer", runMarker, "--verify-tag", "--draft"];
     if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
     release = await getRelease();
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
+    createdHere = true;
   }
   const releaseId = release.id;
   const legacyTag = release.tag_name === `v${version}`;
@@ -281,6 +285,14 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     const missing = checkRelease(release, version, files);
     if (missing.length) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
     return;
+  }
+  if (!createdHere && !release.draft) {
+    const missing = checkRelease(release, version, files);
+    if (missing.length) throw new Error("Existing GitHub releases are immutable; refusing to change them");
+    return;
+  }
+  if (!createdHere && release.draft && !release.body?.includes(runMarker)) {
+    throw new Error("Existing GitHub draft belongs to another workflow run; refusing to change it");
   }
   function validateStarters(current) {
     if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
@@ -349,7 +361,7 @@ async function main() {
   if (!await checkNpm(version, archive)) throw new Error("npm version must exist before GitHub publication");
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN), runId: process.env.GITHUB_RUN_ID });
   console.log(`GitHub release version and asset hashes verified: ${version}`);
 }
 
