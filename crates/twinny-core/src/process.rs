@@ -509,10 +509,37 @@ mod tests {
         let mut stdout = process.take_stdout().unwrap();
         let mut output = Vec::new();
         stdout.read_to_end(&mut output).await.unwrap();
+        let mut stderr = process.take_stderr().unwrap();
+        let mut error_output = Vec::new();
+        stderr.read_to_end(&mut error_output).await.unwrap();
+        let status = process.wait().await.unwrap();
+
+        assert!(
+            status.success(),
+            "Git Bash exited with {status}; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&output),
+            String::from_utf8_lossy(&error_output)
+        );
+        assert_eq!(output, b"test value with spaces");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_shell_descendant_runs_without_a_console_window() {
+        let mut process = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn(
+                "[Console]::Out.Write('started'); ping.exe -n 5 127.0.0.1 > $null; [Console]::Out.Write('done')",
+                Path::new("."),
+            )
+            .await
+            .unwrap();
+        let mut stdout = process.take_stdout().unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).await.unwrap();
         let status = process.wait().await.unwrap();
 
         assert!(status.success());
-        assert_eq!(output, b"test value with spaces");
+        assert_eq!(output, b"starteddone");
     }
 
     #[tokio::test]
