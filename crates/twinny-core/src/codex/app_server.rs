@@ -23,7 +23,7 @@ pub enum AppServerError {
     Io(#[source] std::io::Error),
     #[error("Codex App Server sent invalid JSONL: {0}")]
     Protocol(#[from] serde_json::Error),
-    #[error("Codex App Server rejected a request: {错误}")]
+    #[error("Codex App Server rejected a request")]
     Remote { 错误: Value },
     #[error(
         "Codex App Server returned an invalid response envelope for request {请求编号} (termination error: {终止错误:?})"
@@ -150,13 +150,15 @@ pub struct AppServerProcess {
 
 struct ResponseDeliveryGuard {
     unusable: Arc<AtomicBool>,
+    process_id: Option<u32>,
     armed: bool,
 }
 
 impl ResponseDeliveryGuard {
-    fn new(unusable: Arc<AtomicBool>) -> Self {
+    fn new(unusable: Arc<AtomicBool>, process_id: Option<u32>) -> Self {
         Self {
             unusable,
+            process_id,
             armed: true,
         }
     }
@@ -170,6 +172,9 @@ impl Drop for ResponseDeliveryGuard {
     fn drop(&mut self) {
         if self.armed {
             self.unusable.store(true, Ordering::Release);
+            if let Some(process_id) = self.process_id {
+                terminate_process_tree_in_background(process_id);
+            }
         }
     }
 }
@@ -187,6 +192,9 @@ impl AppServerProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        #[cfg(unix)]
+        command.as_std_mut().process_group(0);
 
         if let Some(home) = codex_home {
             command.env("CODEX_HOME", home);
@@ -218,7 +226,7 @@ impl AppServerProcess {
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
-        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
+        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
         self.stdin
             .write_all(&encoded)
             .await
@@ -259,7 +267,8 @@ impl AppServerProcess {
         params: Value,
     ) -> Result<Value, AppServerError> {
         self.send(&request_envelope(id, method, params)).await?;
-        let mut rpc_response_guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
+        let mut rpc_response_guard =
+            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
 
         loop {
             match self.read_stream_event().await? {
@@ -271,12 +280,13 @@ impl AppServerProcess {
                         return Err(self.fail_invalid_response(id).await);
                     }
                     rpc_response_guard.complete();
-                    return if message.get("error").is_some() {
-                        Err(AppServerError::Remote {
-                            错误: message["error"].clone(),
-                        })
-                    } else {
-                        Ok(message)
+                    let mut message = message;
+                    return match message
+                        .as_object_mut()
+                        .and_then(|object| object.remove("error"))
+                    {
+                        Some(错误) => Err(AppServerError::Remote { 错误 }),
+                        None => Ok(message),
                     };
                 }
                 StreamEvent {
@@ -330,7 +340,8 @@ impl AppServerProcess {
         }
 
         self.send(&request_envelope(id, method, params)).await?;
-        let mut rpc_response_guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
+        let mut rpc_response_guard =
+            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
         loop {
             match self.read_stream_event().await? {
                 StreamEvent {
@@ -341,12 +352,13 @@ impl AppServerProcess {
                         return Err(self.fail_invalid_response(id).await);
                     }
                     rpc_response_guard.complete();
-                    return if message.get("error").is_some() {
-                        Err(AppServerError::Remote {
-                            错误: message["error"].clone(),
-                        })
-                    } else {
-                        Ok(message)
+                    let mut message = message;
+                    return match message
+                        .as_object_mut()
+                        .and_then(|object| object.remove("error"))
+                    {
+                        Some(错误) => Err(AppServerError::Remote { 错误 }),
+                        None => Ok(message),
                     };
                 }
                 StreamEvent {
@@ -378,7 +390,7 @@ impl AppServerProcess {
         };
 
         if let Some(response) = response {
-            let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
+            let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
             if let Err(error) = self.send(&response).await {
                 return Err(self.fail_event_handling(error).await);
             }
@@ -553,7 +565,7 @@ impl AppServerProcess {
         #[cfg(windows)]
         let mut tree_termination_error = None;
         #[cfg(not(windows))]
-        let tree_termination_error: Option<String> = None;
+        let mut tree_termination_error: Option<String> = None;
         if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
             #[cfg(windows)]
             if let Some(pid) = self.child.id()
@@ -566,7 +578,14 @@ impl AppServerProcess {
             }
 
             #[cfg(not(windows))]
-            self.child.start_kill().map_err(AppServerError::Io)?;
+            if let Some(pid) = self.child.id()
+                && let Err(error) = terminate_process_tree(pid)
+            {
+                tree_termination_error = Some(error.to_string());
+                if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
+                    self.child.start_kill().map_err(AppServerError::Io)?;
+                }
+            }
         }
         let status = self.child.wait().await.map_err(AppServerError::Io)?;
         if let Some(error) = tree_termination_error {
@@ -595,6 +614,65 @@ fn 是否为服务端请求(message: &Value) -> bool {
 fn event_queue_over_limit(queue_len: usize, queued_bytes: usize, event_bytes: usize) -> bool {
     queue_len >= MAX_QUEUED_EVENTS
         || queued_bytes.saturating_add(event_bytes) > MAX_QUEUED_EVENT_BYTES
+}
+
+#[cfg(unix)]
+fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
+    let process_group = i32::try_from(process_id).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "process ID is out of range",
+        )
+    })?;
+    // App Server children are placed in a dedicated process group before exec.
+    // SAFETY: kill accepts a negative process-group ID and does not dereference pointers.
+    let result = unsafe { libc::kill(-process_group, libc::SIGKILL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("taskkill.exe")
+        .args(["/PID", &process_id.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .status()?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "taskkill failed to terminate the process tree",
+        ))
+    }
+}
+
+fn terminate_process_tree_in_background(process_id: u32) {
+    #[cfg(unix)]
+    let _ = terminate_process_tree(process_id);
+
+    #[cfg(windows)]
+    if std::thread::Builder::new()
+        .name("twinny-process-tree-cleanup".into())
+        .spawn(move || {
+            let _ = terminate_process_tree(process_id);
+        })
+        .is_err()
+    {
+        // Thread creation failure is exceptionally rare. The caller's Child is
+        // still killed during AppServerProcess::drop as a best-effort fallback.
+    }
 }
 
 fn pop_queued_event(
@@ -631,24 +709,13 @@ impl Drop for AppServerProcess {
         // Async callers should use terminate_and_wait so the exit status is reaped.
         // Synchronous fallback prevents a dropped App Server and its descendants from
         // continuing work when cancellation prevents an async cleanup path.
-        #[cfg(windows)]
         if let Some(pid) = self.child.id() {
-            use std::os::windows::process::CommandExt;
-            let mut command = std::process::Command::new("taskkill.exe");
-            command
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-            if !command.status().is_ok_and(|status| status.success()) {
+            if terminate_process_tree(pid).is_err() {
                 let _ = self.child.start_kill();
             }
         } else {
             let _ = self.child.start_kill();
         }
-        #[cfg(not(windows))]
-        let _ = self.child.start_kill();
     }
 }
 
@@ -697,6 +764,9 @@ mod tests {
                 .as_std_mut()
                 .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         }
+
+        #[cfg(unix)]
+        command.as_std_mut().process_group(0);
 
         command.spawn()
     }
@@ -830,14 +900,14 @@ mod tests {
     #[test]
     fn an_interrupted_server_response_marks_the_session_unusable() {
         let unusable = Arc::new(AtomicBool::new(false));
-        drop(ResponseDeliveryGuard::new(Arc::clone(&unusable)));
+        drop(ResponseDeliveryGuard::new(Arc::clone(&unusable), None));
         assert!(unusable.load(Ordering::Acquire));
     }
 
     #[test]
     fn a_fully_written_server_response_keeps_the_session_usable() {
         let unusable = Arc::new(AtomicBool::new(false));
-        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&unusable));
+        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&unusable), None);
         guard.complete();
         drop(guard);
         assert!(!unusable.load(Ordering::Acquire));
@@ -920,6 +990,7 @@ mod tests {
             &response,
             Err(AppServerError::Remote { 错误 }) if 错误 == &expected
         ));
+        assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
 
         let mut process = remote_error_server().await;
@@ -930,6 +1001,7 @@ mod tests {
             &response,
             Err(AppServerError::Remote { 错误 }) if 错误 == &expected
         ));
+        assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
     }
 
@@ -955,6 +1027,19 @@ mod tests {
         )
         .await;
         assert!(matches!(next, Ok(Err(AppServerError::SessionUnusable))));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if process.try_wait().await.unwrap().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "cancelled RPC left its process tree running"
+        );
         process.terminate_and_wait().await.unwrap();
 
         let mut process = test_app_server(
@@ -977,6 +1062,19 @@ mod tests {
         )
         .await;
         assert!(matches!(next, Ok(Err(AppServerError::SessionUnusable))));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if process.try_wait().await.unwrap().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "cancelled RPC left its process tree running"
+        );
         process.terminate_and_wait().await.unwrap();
     }
 }
