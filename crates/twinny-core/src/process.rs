@@ -52,9 +52,50 @@ impl ShellCommand {
         script: &str,
         working_directory: impl AsRef<Path>,
     ) -> Result<ManagedProcess, ProcessError> {
-        ProcessSpec::new(&self.executable, working_directory.as_ref().to_path_buf())
-            .args(self.arguments(script))
-            .spawn()
+        self.spawn_with_env(
+            script,
+            working_directory,
+            std::iter::empty::<(OsString, OsString)>(),
+        )
+        .await
+    }
+
+    pub async fn spawn_with_env<I, K, V>(
+        &self,
+        script: &str,
+        working_directory: impl AsRef<Path>,
+        environment: I,
+    ) -> Result<ManagedProcess, ProcessError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        let mut command = Command::new(&self.executable);
+        command
+            .current_dir(working_directory)
+            .envs(
+                environment
+                    .into_iter()
+                    .map(|(key, value)| (key.into(), value.into())),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        if self.flavor == ShellFlavor::Cmd {
+            use std::os::windows::process::CommandExt;
+
+            command.args(["/D", "/S"]);
+            command.as_std_mut().raw_arg(format!("/C {script}"));
+        } else {
+            command.args(self.arguments(script));
+        }
+        #[cfg(not(windows))]
+        command.args(self.arguments(script));
+
+        ManagedProcess::spawn(command).map_err(ProcessError::Io)
     }
 
     fn arguments(&self, script: &str) -> Vec<OsString> {
@@ -407,15 +448,18 @@ mod tests {
         #[cfg(windows)]
         let (shell, script) = (
             ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell),
-            "[Console]::Out.Write('stdout'); [Console]::Error.Write('stderr'); exit 17",
+            "[Console]::Out.Write('stdout|' + $env:TWINNY_TEST_VALUE); [Console]::Error.Write('stderr'); exit 17",
         );
         #[cfg(not(windows))]
         let (shell, script) = (
             ShellCommand::new("sh", ShellFlavor::Posix),
-            "printf stdout; printf stderr >&2; exit 17",
+            "printf 'stdout|%s' \"$TWINNY_TEST_VALUE\"; printf stderr >&2; exit 17",
         );
 
-        let mut process = shell.spawn(script, Path::new(".")).await.unwrap();
+        let mut process = shell
+            .spawn_with_env(script, Path::new("."), [("TWINNY_TEST_VALUE", "env")])
+            .await
+            .unwrap();
         let mut stdout = process.take_stdout().unwrap();
         let mut stderr = process.take_stderr().unwrap();
         let mut stdout_bytes = Vec::new();
@@ -424,9 +468,51 @@ mod tests {
         stderr.read_to_end(&mut stderr_bytes).await.unwrap();
         let status = process.wait().await.unwrap();
 
-        assert_eq!(stdout_bytes, b"stdout");
+        assert_eq!(stdout_bytes, b"stdout|env");
         assert_eq!(stderr_bytes, b"stderr");
         assert_eq!(status.code(), Some(17));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_runs_a_quoted_script_path_with_environment() {
+        let directory = test_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let script = directory.join("script with spaces.cmd");
+        std::fs::write(
+            &script,
+            "@if \"%TWINNY_TEST_VALUE%\"==\"present\" exit /b 23\r\n@exit /b 1\r\n",
+        )
+        .unwrap();
+        let command = format!("call \"{}\"", script.display());
+        let mut process = ShellCommand::new("cmd.exe", ShellFlavor::Cmd)
+            .spawn_with_env(&command, &directory, [("TWINNY_TEST_VALUE", "present")])
+            .await
+            .unwrap();
+        let status = process.wait().await.unwrap();
+
+        assert_eq!(status.code(), Some(23));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn git_bash_receives_environment_and_preserves_quoted_arguments() {
+        let mut process = ShellCommand::new("bash.exe", ShellFlavor::GitBash)
+            .spawn_with_env(
+                "test \"$TWINNY_TEST_VALUE\" = present && printf '%s' \"test value with spaces\"",
+                Path::new("."),
+                [("TWINNY_TEST_VALUE", "present")],
+            )
+            .await
+            .unwrap();
+        let mut stdout = process.take_stdout().unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).await.unwrap();
+        let status = process.wait().await.unwrap();
+
+        assert!(status.success());
+        assert_eq!(output, b"test value with spaces");
     }
 
     #[tokio::test]
