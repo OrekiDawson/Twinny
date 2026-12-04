@@ -329,6 +329,43 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   assert.deepEqual(commands, []);
 });
 
+test("newly created GitHub drafts tolerate bounded release-index delay", async () => {
+  const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
+  let state = null;
+  let reads = 0;
+  const waits = [];
+  const getRelease = async () => {
+    reads++;
+    if (!state || reads < 4) return null;
+    return state;
+  };
+  const command = (_cmd, args) => {
+    if (args[1] === "create") {
+      state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [] };
+    } else if (args.includes("PATCH")) {
+      state.draft = false;
+    }
+  };
+  const upload = async (id, name, content) => {
+    assert.equal(id, 42);
+    state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
+  };
+
+  await reconcileRelease({
+    version,
+    files,
+    directory: "artifacts",
+    getRelease,
+    command,
+    upload,
+    waitForRelease: async (milliseconds) => waits.push(milliseconds)
+  });
+
+  assert.deepEqual(waits, [250, 500, 1000]);
+  assert.equal(reads, 7);
+  assert.equal(state.draft, false);
+});
+
 test("RC creates a GitHub prerelease with an RC title", async () => {
   const rc = "1.0.0-rc.1230001";
   let state = null;

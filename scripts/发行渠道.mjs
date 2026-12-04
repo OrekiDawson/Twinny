@@ -272,7 +272,16 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
   if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
 }
 
-export async function reconcileRelease({ version, files, directory, getRelease, command, upload }) {
+async function readNewRelease(getRelease, wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await wait(250 * 2 ** attempt);
+    const release = await getRelease();
+    if (release) return release;
+  }
+  return null;
+}
+
+export async function reconcileRelease({ version, files, directory, getRelease, command, upload, waitForRelease }) {
   const { kind } = releasePolicy(version);
   let release = await getRelease();
   if (!release) {
@@ -280,7 +289,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
     if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
-    release = await getRelease();
+    release = await readNewRelease(getRelease, waitForRelease);
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
   }
   const releaseId = release.id;
