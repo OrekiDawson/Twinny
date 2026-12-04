@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +20,8 @@ function main() {
 
   validateBuildVersion(buildVersion);
   cleanDist();
-  run("tsc", ["-p", "tsconfig.build.json"]);
+  const require = createRequire(import.meta.url);
+  run(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json"]);
   ensureBinExecutable();
   writeDistVersion(buildVersion);
   console.log(`Injected Twinny version ${buildVersion} into dist/version.js`);
