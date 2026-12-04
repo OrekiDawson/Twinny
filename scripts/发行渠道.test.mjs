@@ -180,7 +180,9 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     if (args[1] === "create") {
       commands.push("create");
       assert.ok(args.includes("--draft"));
-      assert.ok(args.includes("<!-- twinny-release-run:123 -->"));
+      const notesIndex = args.indexOf("--notes");
+      assert.equal(args[notesIndex + 1], "自动构建的 Alpha 预发行版本。\n\n<!-- twinny-release-run:123 -->");
+      assert.ok(!args.includes("--notes-footer"));
       state = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
     } else if (args.includes("PATCH")) {
       commands.push("edit");

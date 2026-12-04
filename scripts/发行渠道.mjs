@@ -271,7 +271,8 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   let createdHere = false;
   if (!release) {
     const label = kind === "rc" ? "RC" : kind === "beta" ? "Beta" : "Alpha";
-    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--notes-footer", runMarker, "--verify-tag", "--draft"];
+    const notes = kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`;
+    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", `${notes}\n\n${runMarker}`, "--verify-tag", "--draft"];
     if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
     release = await getRelease();
