@@ -1507,8 +1507,8 @@ mod tests {
     #[tokio::test]
     async fn plain_rpc_rejects_a_server_request_received_during_its_write() {
         let mut process = test_app_server(
-            r#"$stream = [Console]::OpenStandardInput(); $buffer = New-Object byte[] 4096; $read = 0; while ($read -lt $buffer.Length) { $count = $stream.Read($buffer, $read, $buffer.Length - $read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"id":"approval","method":"test/approval"}'); [Console]::Out.Flush(); while (($byte = $stream.ReadByte()) -ge 0 -and $byte -ne 10) {}"#,
-            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '{\"id\":\"approval\",\"method\":\"test/approval\"}\n'; IFS= read -r rest"#,
+            r#"$stream = [Console]::OpenStandardInput(); $buffer = New-Object byte[] 4096; $read = 0; while ($read -lt $buffer.Length) { $count = $stream.Read($buffer, $read, $buffer.Length - $read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"id":"approval","method":"test/approval"}'); [Console]::Out.Flush(); while (($byte = $stream.ReadByte()) -ge 0 -and $byte -ne 10) {}; Start-Sleep -Milliseconds 1000"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '{\"id\":\"approval\",\"method\":\"test/approval\"}\n'; IFS= read -r rest; sleep 1"#,
         )
         .await;
         let result = tokio::time::timeout(
