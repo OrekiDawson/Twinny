@@ -25,6 +25,8 @@ pub enum AppServerError {
     Protocol(#[from] serde_json::Error),
     #[error("Codex App Server rejected a request")]
     Remote,
+    #[error("Codex App Server returned an invalid response envelope for request {request_id}")]
+    响应信封无效 { request_id: u64 },
     #[error(
         "Codex App Server event handling failed; the session is unusable and termination was attempted: {source} (termination error: {termination_error:?})"
     )]
@@ -249,7 +251,11 @@ impl AppServerProcess {
                 StreamEvent {
                     event: AppServerEvent::Message(message),
                     ..
-                } if 是否为指定请求响应(&message, id) => {
+                } if 是否为指定请求消息(&message, id) => {
+                    if !响应信封有效(&message) {
+                        self.unusable.store(true, Ordering::Release);
+                        return Err(AppServerError::响应信封无效 { request_id: id });
+                    }
                     return if message.get("error").is_some() {
                         Err(AppServerError::Remote)
                     } else {
@@ -311,7 +317,11 @@ impl AppServerProcess {
                 StreamEvent {
                     event: AppServerEvent::Message(message),
                     ..
-                } if 是否为指定请求响应(&message, id) => {
+                } if 是否为指定请求消息(&message, id) => {
+                    if !响应信封有效(&message) {
+                        self.unusable.store(true, Ordering::Release);
+                        return Err(AppServerError::响应信封无效 { request_id: id });
+                    }
                     return if message.get("error").is_some() {
                         Err(AppServerError::Remote)
                     } else {
@@ -543,12 +553,12 @@ impl AppServerProcess {
     }
 }
 
-fn 是否为指定请求响应(message: &Value, id: u64) -> bool {
-    let 存在结果 = message.get("result").is_some();
-    let 存在错误 = message.get("error").is_some();
-    message.get("id") == Some(&Value::from(id))
-        && message.get("method").is_none()
-        && (存在结果 ^ 存在错误)
+fn 是否为指定请求消息(message: &Value, id: u64) -> bool {
+    message.get("id") == Some(&Value::from(id)) && message.get("method").is_none()
+}
+
+fn 响应信封有效(message: &Value) -> bool {
+    message.get("result").is_some() ^ message.get("error").is_some()
 }
 
 fn 是否为服务端请求(message: &Value) -> bool {
@@ -646,7 +656,7 @@ mod tests {
     use super::{
         AppServerEvent, LimitedLineError, ResponseDeliveryGuard, StreamEvent, app_server_args,
         event_queue_over_limit, model_list_request, pop_queued_event, read_limited_line,
-        是否为指定请求响应, 是否为服务端请求,
+        响应信封有效, 是否为指定请求消息, 是否为服务端请求,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -675,23 +685,27 @@ mod tests {
 
     #[test]
     fn does_not_consume_a_server_request_as_an_rpc_response_with_the_same_id() {
-        assert!(!是否为指定请求响应(
+        assert!(!是否为指定请求消息(
             &json!({ "id": 17, "method": "item/tool/call", "params": {} }),
             17
         ));
-        assert!(是否为指定请求响应(
+        assert!(是否为指定请求消息(
             &json!({ "id": 17, "result": {} }),
             17
         ));
-        assert!(是否为指定请求响应(
+        assert!(响应信封有效(&json!({ "id": 17, "result": {} })));
+        assert!(是否为指定请求消息(
             &json!({ "id": 17, "error": { "code": -1 } }),
             17
         ));
-        assert!(!是否为指定请求响应(
-            &json!({ "id": 17, "result": {}, "error": { "code": -1 } }),
-            17
+        assert!(响应信封有效(
+            &json!({ "id": 17, "error": { "code": -1 } })
         ));
-        assert!(!是否为指定请求响应(&json!({ "id": 17 }), 17));
+        assert!(是否为指定请求消息(&json!({ "id": 17 }), 17));
+        assert!(!响应信封有效(&json!({ "id": 17 })));
+        assert!(!响应信封有效(
+            &json!({ "id": 17, "result": {}, "error": { "code": -1 } })
+        ));
     }
 
     #[test]
@@ -774,10 +788,10 @@ mod tests {
     async fn cancelled_line_reads_preserve_bytes_consumed_before_the_next_stream_wakes() {
         let (mut 写入端, 读取端) = tokio::io::duplex(16);
         写入端.write_all(b"abc").await.unwrap();
-        let mut reader = BufReader::new(读取端);
+        let mut 缓冲读取器 = BufReader::new(读取端);
         let mut line = Vec::new();
         {
-            let mut read = Box::pin(read_limited_line(&mut reader, &mut line, 16));
+            let mut read = Box::pin(read_limited_line(&mut 缓冲读取器, &mut line, 16));
             tokio::select! {
                 result = &mut read => panic!("incomplete line unexpectedly completed: {result:?}"),
                 _ = tokio::task::yield_now() => {}
@@ -786,7 +800,9 @@ mod tests {
         assert_eq!(line, b"abc");
         写入端.write_all(b"def\n").await.unwrap();
         assert_eq!(
-            read_limited_line(&mut reader, &mut line, 16).await.unwrap(),
+            read_limited_line(&mut 缓冲读取器, &mut line, 16)
+                .await
+                .unwrap(),
             Some("abcdef".into())
         );
     }
