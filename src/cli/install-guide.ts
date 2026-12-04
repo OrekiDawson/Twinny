@@ -629,7 +629,10 @@ async function openLocalFileBestEffort(fileUrl: string): Promise<boolean> {
     : process.platform === "win32"
       ? { binary: "cmd", args: ["/c", "start", "", fileUrl] }
       : { binary: "xdg-open", args: [fileUrl] };
-  const result = await execa(command.binary, command.args, { reject: false });
+  const result = await execa(command.binary, command.args, {
+    reject: false,
+    windowsHide: process.platform === "win32"
+  });
   return result.exitCode === 0;
 }
 

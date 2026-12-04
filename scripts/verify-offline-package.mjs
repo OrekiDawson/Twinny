@@ -25,7 +25,7 @@ const upgradeFromLatest = process.argv[3] === "--upgrade-from-latest";
 if (process.argv[3] && !upgradeFromLatest) throw new Error("Unknown verification option");
 
 function run(command, args, runEnv = env) {
-  const result = spawnSync(command, args, { env: runEnv, encoding: "utf8" });
+  const result = spawnSync(command, args, { env: runEnv, encoding: "utf8", windowsHide: process.platform === "win32" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed (${result.status}): ${result.stderr}`);
   return result.stdout.trim();

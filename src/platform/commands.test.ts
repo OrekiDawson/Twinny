@@ -30,7 +30,8 @@ describe("platform commands", () => {
 
     expect(commandForPlatform("C:\\Tools\\codex.cmd", ["login", "status"], "win32")).toEqual({
       command: "cmd.exe",
-      args: ["/d", "/s", "/c", "\"C:\\Tools\\codex.cmd\" \"login\" \"status\""]
+      args: ["/d", "/s", "/c", "\"\"C:\\Tools\\codex.cmd\" \"login\" \"status\"\""],
+      windowsVerbatimArguments: true
     });
     expect(commandForPlatform("/usr/local/bin/codex", ["--version"], "linux")).toEqual({
       command: "/usr/local/bin/codex",

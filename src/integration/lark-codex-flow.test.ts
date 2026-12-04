@@ -1308,8 +1308,8 @@ describe("Lark to Codex integration flow", () => {
     expect(turnText).toContain("# Incident");
     expect(turnText).toContain("lark_file_key=\\\"img_in_1\\\"");
     expect(turnText).toContain("lark_file_key=\\\"video_in_1\\\"");
-    expect(turnText).toContain(path.join(expectedResourceDir, "img_in_1.png"));
-    expect(turnText).toContain(path.join(expectedResourceDir, "clip.mp4"));
+    expect(turnText).toContain(JSON.stringify(path.join(expectedResourceDir, "img_in_1.png")).slice(1, -1));
+    expect(turnText).toContain(JSON.stringify(path.join(expectedResourceDir, "clip.mp4")).slice(1, -1));
     expect(turnText).toContain("\"type\":\"localImage\"");
   });
 
@@ -2673,7 +2673,17 @@ rl.on("line", (line) => {
 `,
     { mode: 0o755 }
   );
-  return binary;
+  if (process.platform !== "win32") {
+    return binary;
+  }
+  const launcher = binary.replace(/\.mjs$/i, ".cmd");
+  const nodePath = process.execPath.replaceAll("%", "%%");
+  fs.writeFileSync(
+    launcher,
+    `@echo off\r\n"${nodePath}" "%~dp0${path.basename(binary)}" %*\r\n`,
+    "utf8"
+  );
+  return launcher;
 }
 
 function receiveMessageEvent(options: {

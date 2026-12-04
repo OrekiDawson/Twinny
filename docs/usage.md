@@ -18,7 +18,7 @@ codex-twinny-bridge install --system-daemon
 
 `--system-daemon` 会通过 `sudo` 把 plist 写入 `/Library/LaunchDaemons`，并用当前用户写入 `UserName`；后续 `start`、`stop`、`restart`、`status` 会根据 `config.toml` 中的 service 配置继续操作 LaunchDaemon。
 
-Windows 原生安装会创建用户级 Task Scheduler 任务，随用户登录启动。WSL2 如果没有启用 systemd，installer 不会安装托管服务；这种环境需要用 `TWINNY_HOME=/path/to/home codex-twinny-bridge run` 前台运行，或先启用 WSL systemd 后重新安装。
+Windows 原生安装默认把程序运行目录和 Twinny 数据放在 `%USERPROFILE%\Twinny`，从系统环境动态解析当前用户主目录，也允许通过 `TWINNY_HOME` 自定义。已有 `%USERPROFILE%\.codex-twinny-bridge` 数据会继续被发现，以保留现有配置、飞书授权、会话和任务状态。日志写入 `%LOCALAPPDATA%\Twinny\logs`。Windows 原生安装会创建当前用户级、受限运行级别的 Task Scheduler 任务，随用户登录启动；普通使用不要求管理员权限或 UAC。WSL2 如果没有启用 systemd，installer 不会安装托管服务；这种环境需要用 `TWINNY_HOME=/path/to/home codex-twinny-bridge run` 前台运行，或先启用 WSL systemd 后重新安装。
 
 常用服务命令：
 
@@ -34,7 +34,7 @@ codex-twinny-bridge uninstall
 
 如果不使用默认 home，给任意命令加上 `TWINNY_HOME=/path/to/home`。
 
-secret 会存放在 `config.toml` 之外。非 macOS 安装（包括 Windows）默认把 Lark `app_secret` 写入 `TWINNY_HOME/auth.json` 的 `lark_app_secret` 字段。macOS 安装默认使用系统 Keychain；如果加 `--disable-keychain` 或 Keychain 写入失败，也会写入 `auth.json`。启动时优先读取 `auth.json`，然后才回退到 `TWINNY_LARK_APP_SECRET` 和旧 secret store（macOS Keychain，其他平台 `runtime/secrets.json`）。
+secret 会存放在 `config.toml` 之外。非 macOS 安装（包括 Windows）默认把 Lark `app_secret` 写入 `TWINNY_HOME/auth.json` 的 `lark_app_secret` 字段；Windows 会为私有文件移除继承 ACL，并仅授予当前用户访问。macOS 安装默认使用系统 Keychain；如果加 `--disable-keychain` 或 Keychain 写入失败，也会写入 `auth.json`。启动时优先读取 `auth.json`，然后才回退到 `TWINNY_LARK_APP_SECRET` 和旧 secret store（macOS Keychain，其他平台 `runtime/secrets.json`）。
 
 ## 飞书/Lark 应用配置
 

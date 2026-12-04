@@ -58,7 +58,10 @@ export async function runDoctorChecks(): Promise<HealthSnapshot> {
   });
 
   await checkAsync(checks, "codex binary", async () => {
-    const result = await execa(config.codex.binary, ["--version"], { reject: false });
+    const result = await execa(config.codex.binary, ["--version"], {
+      reject: false,
+      windowsHide: process.platform === "win32"
+    });
     if (result.exitCode !== 0) {
       throw new Error(result.stderr || `exit ${result.exitCode}`);
     }

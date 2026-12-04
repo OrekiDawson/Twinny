@@ -57,7 +57,7 @@ export function createWindowsTaskLauncher(options: {
   const command = windowsEntrypointCommand(entrypoint);
   return [
     "@echo off",
-    "setlocal",
+    "setlocal DisableDelayedExpansion",
     ...Object.entries(environment).map(([key, value]) => `set "${key}=${escapeCmdSetValue(value)}"`),
     `if not exist "${escapeCmdPath(path.dirname(logPath))}" mkdir "${escapeCmdPath(path.dirname(logPath))}"`,
     `cd /d "${escapeCmdPath(options.twinnyHome)}"`,
@@ -88,13 +88,13 @@ export async function installWindowsTask(options: InstallWindowsTaskOptions = {}
     "/RL",
     "LIMITED",
     "/F"
-  ]);
+  ], { windowsHide: true });
   console.log(`Installed ${runtime.taskName} at ${runtime.launcherPath}`);
 }
 
 export async function uninstallWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
-  await runtime.runCommand("schtasks", ["/Delete", "/TN", runtime.taskName, "/F"], { reject: false });
+  await runtime.runCommand("schtasks", ["/Delete", "/TN", runtime.taskName, "/F"], { reject: false, windowsHide: true });
   if (fs.existsSync(runtime.launcherPath)) {
     fs.rmSync(runtime.launcherPath);
   }
@@ -103,13 +103,13 @@ export async function uninstallWindowsTask(options: WindowsTaskCommandOptions = 
 
 export async function startWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
-  await runtime.runCommand("schtasks", ["/Run", "/TN", runtime.taskName]);
+  await runtime.runCommand("schtasks", ["/Run", "/TN", runtime.taskName], { windowsHide: true });
   console.log(`Started ${runtime.taskName}`);
 }
 
 export async function stopWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
-  await runtime.runCommand("schtasks", ["/End", "/TN", runtime.taskName], { reject: false });
+  await runtime.runCommand("schtasks", ["/End", "/TN", runtime.taskName], { reject: false, windowsHide: true });
   await waitForRuntimeLockRelease({ home: runtime.home });
   console.log(`Stopped ${runtime.taskName}`);
 }
@@ -122,7 +122,8 @@ export async function restartWindowsTask(options: WindowsTaskCommandOptions = {}
 export async function statusWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
   const result = await runtime.runCommand("schtasks", ["/Query", "/TN", runtime.taskName, "/V", "/FO", "LIST"], {
-    reject: false
+    reject: false,
+    windowsHide: true
   });
   console.log(result.stdout || result.stderr || `${runtime.taskName} is not registered`);
 }
@@ -139,7 +140,7 @@ export async function tailWindowsTaskLogs(options: WindowsTaskCommandOptions = {
     "Bypass",
     "-Command",
     `Get-Content -LiteralPath ${quotePowerShellString(runtime.logPath)} -Tail 80 -Wait`
-  ], { stdio: "inherit" });
+  ], { stdio: "inherit", windowsHide: true });
 }
 
 export async function windowsTaskUsesEntrypoint(input: {
@@ -157,7 +158,12 @@ export async function windowsTaskUsesEntrypoint(input: {
     }
     throw error;
   }
-  return launcher.includes(normalizeWindowsPath(input.entrypoint));
+  const command = windowsEntrypointCommand(normalizeWindowsPath(input.entrypoint));
+  return launcher.split(/\r?\n/).some((line) => {
+    const invocation = line.trimStart();
+    return invocation.startsWith(command)
+      && /^(?:$|[ \t]|[0-9]?[<>])/.test(invocation.slice(command.length));
+  });
 }
 
 async function resolveWindowsTaskRuntime(options: InstallWindowsTaskOptions = {}): Promise<WindowsTaskRuntime> {
@@ -182,7 +188,8 @@ function windowsEntrypointCommand(entrypoint: string): string {
     return `${quoteCmdPath(process.execPath)} run`;
   }
   if (/\.(?:cmd|bat)$/i.test(entrypoint)) {
-    return `call ${quoteCmdPath(entrypoint)} run`;
+    // CALL reparses its command; protect a literal percent on both passes.
+    return `call ${quoteCmdPath(entrypoint).replaceAll("%", "%%")} run`;
   }
   if (/\.(?:exe|com)$/i.test(entrypoint)) {
     return `${quoteCmdPath(entrypoint)} run`;
@@ -215,11 +222,11 @@ function quoteCmdPath(value: string): string {
 }
 
 function escapeCmdPath(value: string): string {
-  return value.replaceAll('"', '\\"');
+  return value.replaceAll("%", "%%").replaceAll('"', '\\"');
 }
 
 function escapeCmdSetValue(value: string): string {
-  return value.replaceAll('"', '\\"');
+  return value.replaceAll("%", "%%").replaceAll('"', '\\"');
 }
 
 function quotePowerShellString(value: string): string {

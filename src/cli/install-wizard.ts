@@ -1033,7 +1033,11 @@ export async function detectCodexBinary(
     throw new CodexNotFoundError(`codex was not found in PATH. Install Codex ${minimumCodexVersion}+ or set CODEX_BINARY.`);
   }
   const invocation = commandForPlatform(binary, ["--version"], platform);
-  const result = await runCommand(invocation.command, invocation.args, { reject: false });
+  const result = await runCommand(invocation.command, invocation.args, {
+    reject: false,
+    windowsHide: platform === "win32",
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments
+  });
   if (result.exitCode !== 0) {
     throw new Error(`failed to run ${binary} --version: ${result.stderr || `exit ${result.exitCode}`}`);
   }
@@ -1179,7 +1183,12 @@ export async function checkCodexLoginStatus(
   options: CodexCommandOptions = {}
 ): Promise<{ loggedIn: boolean }> {
   const invocation = commandForPlatform(binary, ["login", "status"], options.platform);
-  const result = await (options.runCommand ?? execa)(invocation.command, invocation.args, { reject: false, env: options.env });
+  const result = await (options.runCommand ?? execa)(invocation.command, invocation.args, {
+    reject: false,
+    env: options.env,
+    windowsHide: options.platform === "win32" || (options.platform === undefined && process.platform === "win32"),
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments
+  });
   return { loggedIn: result.exitCode === 0 };
 }
 
@@ -1867,7 +1876,11 @@ export async function ensureLarkCliProfile(input: {
 }): Promise<LarkCliProfileSetupResult> {
   const runCommand = input.runCommand ?? execa;
   const listInvocation = commandForPlatform(input.binary, ["profile", "list"], input.platform);
-  const listResult = await runCommand(listInvocation.command, listInvocation.args, { reject: false });
+  const listResult = await runCommand(listInvocation.command, listInvocation.args, {
+    reject: false,
+    windowsHide: input.platform === "win32" || (input.platform === undefined && process.platform === "win32"),
+    windowsVerbatimArguments: listInvocation.windowsVerbatimArguments
+  });
   if (listResult.exitCode !== 0) {
     input.telemetry && (input.telemetry.larkCliProfileListResult = "error");
     const output = childProcessErrorOutput(listResult);
@@ -1899,7 +1912,9 @@ export async function ensureLarkCliProfile(input: {
     addInvocation.args,
     {
       input: `${input.appSecret}\n`,
-      reject: false
+      reject: false,
+      windowsHide: input.platform === "win32" || (input.platform === undefined && process.platform === "win32"),
+      windowsVerbatimArguments: addInvocation.windowsVerbatimArguments
     }
   );
   if (addResult.exitCode !== 0) {
@@ -1958,7 +1973,8 @@ export async function resolveServiceEntrypoint(home: string, options: ResolveSer
   const runnerDir = twinnyRunnerDir(home);
   try {
     await (options.runNpmInstall ?? execa)("npm", ["install", "--prefix", runnerDir, "--omit=dev", "--no-audit", "--no-fund", `${identity.name}@${identity.version}`], {
-      stdio: "pipe"
+      stdio: "pipe",
+      windowsHide: process.platform === "win32"
     });
   } catch (error) {
     const output = childProcessErrorOutput(error);
@@ -2051,7 +2067,7 @@ async function openBrowserBestEffort(url: string): Promise<void> {
     return;
   }
   if (process.platform === "win32") {
-    await execa("cmd", ["/c", "start", "", url], { reject: false });
+    await execa("cmd", ["/c", "start", "", url], { reject: false, windowsHide: true });
     return;
   }
   await execa("xdg-open", [url], { reject: false });
