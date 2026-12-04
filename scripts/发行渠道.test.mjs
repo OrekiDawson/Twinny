@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkRelease, compareVersions, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验稳定版候选版本 } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -17,11 +17,14 @@ const ciWorkflow = readFileSync(new URL("../.github/workflows/ci.yml", import.me
 const buildAction = readFileSync(new URL("../.github/actions/build-release/action.yml", import.meta.url), "utf8");
 const offlineVerifier = readFileSync(new URL("./verify-offline-package.mjs", import.meta.url), "utf8");
 const packageBuilder = readFileSync(new URL("./pack-release.mjs", import.meta.url), "utf8");
+const releasePublisher = readFileSync(new URL("./发行渠道.mjs", import.meta.url), "utf8");
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 test("GitHub Releases 不依赖 npm 发布", () => {
   assert.match(releaseWorkflow, /^\s+github:\s*$/m);
   assert.match(releaseWorkflow, /^\s+needs:\s*\[build, tag\]\s*$/m);
+  assert.match(releasePublisher, /校验发行候选顺序\(版本, 令牌, 接口基址, 请求函数\)/);
+  assert.match(releaseWorkflow, /queue: max/);
   assert.match(releaseWorkflow, /options:\s*\[alpha, rc, stable\]/);
   assert.match(releaseWorkflow, /scripts\/上一稳定版发行基线\.test\.mjs/);
   assert.match(releaseWorkflow, /name: 稳定版完整启动和升级验收门禁[\s\S]*?exit 1[\s\S]*?name: 保存已验收发行包/);
@@ -53,14 +56,34 @@ test("新发行标签不带 v 且历史标签保持不可变", async () => {
   const 请求记录 = [];
   const 标签创建结果 = await 确保发行标签(version, sha, "fake-token", "https://api.example.test", async (请求地址, 请求选项) => {
     请求记录.push({ 请求地址, 请求选项 });
+    if (请求地址.endsWith("/releases?per_page=100&page=1")) return new Response("[]");
     if (请求地址.endsWith(`/git/ref/tags/v${version}`)) return new Response(null, { status: 404 });
     assert.equal(请求地址, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/git/refs");
     assert.deepEqual(JSON.parse(请求选项.body), { ref: `refs/tags/${version}`, sha });
     return new Response(null, { status: 201 });
   });
   assert.equal(标签创建结果, "created");
-  await assert.rejects(确保发行标签(version, sha, "fake-token", "https://api.example.test", async () => new Response("{}", { status: 200 })), /Historical v-prefixed tag/);
-  assert.equal(请求记录.length, 2);
+  await assert.rejects(确保发行标签(version, sha, "fake-token", "https://api.example.test", async (请求地址) => {
+    if (请求地址.endsWith("/releases?per_page=100&page=1")) return new Response("[]");
+    return new Response("{}", { status: 200 });
+  }), /Historical v-prefixed tag/);
+  assert.equal(请求记录.length, 3);
+});
+
+test("release ordering rejects an older run after a newer same-channel release", async () => {
+  let 请求次数 = 0;
+  const 最新版本 = "v0.1.3-alpha.1230002";
+  const 结果 = await 校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (_网址) => {
+    请求次数++;
+    return new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }]));
+  });
+  assert.equal(结果, 最新版本.slice(1));
+  assert.equal(请求次数, 1);
+  await assert.rejects(
+    校验发行候选顺序("0.1.3-alpha.1230001", "fake-token", "https://api.example.test", async () =>
+      new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }]))),
+    /Refusing stale alpha release/
+  );
 });
 
 test("stable, alpha and RC releases use distinct channels", () => {

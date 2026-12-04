@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { compareVersions, releaseKind } from "./发行渠道.mjs";
 
 const 仓库名 = "OrekiDawson/codex-twinny-bridge";
@@ -48,32 +47,50 @@ async function 读取有大小限制的正文(响应, 最大字节, 说明) {
 }
 
 export async function 读取最新稳定版(请求函数 = fetch) {
-  let 最高版本;
   const 查询信号 = AbortSignal.timeout(请求超时毫秒);
-  for (let 页码 = 1; 页码 <= 20; 页码++) {
-    const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases?per_page=100&page=${页码}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" },
-      signal: 查询信号
-    });
-    if (!响应.ok) throw new Error(`读取 GitHub 发行历史失败：${响应.status}`);
-    const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 发行历史");
-    let 发布列表;
-    try {
-      发布列表 = JSON.parse(正文.toString("utf8"));
-    } catch {
-      throw new Error("GitHub 发行历史不是有效 JSON");
-    }
-    if (!Array.isArray(发布列表) || 发布列表.length > 100) throw new Error("GitHub 发行历史格式异常");
-    for (const 发布 of 发布列表) {
-      if (发布.draft || 发布.prerelease) continue;
-      const 版本 = 解析稳定版版本(发布.tag_name);
-      if (版本 && (!最高版本 || compareVersions(版本, 最高版本.版本) > 0)) 最高版本 = { 发布, 版本 };
-    }
-    const 下页链接 = /<[^>]+>;\s*rel="next"/.test(响应.headers.get("link") ?? "");
-    if (!下页链接) return 最高版本 ?? null;
-    if (页码 === 20) throw new Error("GitHub 稳定版发行历史超过安全分页上限");
+  const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/latest`, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" },
+    signal: 查询信号
+  });
+  if (响应.status === 404) return null;
+  if (!响应.ok) throw new Error(`读取 GitHub 最新稳定版失败：${响应.status}`);
+  const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 最新稳定版");
+  let 发布;
+  try {
+    发布 = JSON.parse(正文.toString("utf8"));
+  } catch {
+    throw new Error("GitHub 最新稳定版不是有效 JSON");
   }
-  throw new Error("GitHub 稳定版发行历史分页状态异常");
+  if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || 发布.draft || 发布.prerelease) {
+    throw new Error("GitHub 最新稳定版格式异常");
+  }
+  const 版本 = 解析稳定版版本(发布.tag_name);
+  if (!版本) throw new Error("GitHub latest endpoint did not return a stable SemVer release");
+  return { 发布, 版本 };
+}
+
+function 验证GitHub下载地址(网址) {
+  const 地址 = new URL(网址);
+  const 可信主机 = 地址.hostname === "github.com" || 地址.hostname.endsWith(".githubusercontent.com");
+  if (地址.protocol !== "https:" || !可信主机 || 地址.username || 地址.password || 地址.port) {
+    throw new Error("GitHub 稳定版下载重定向到非受信任主机");
+  }
+  return 地址;
+}
+
+async function 请求GitHub下载(网址, 选项, 请求函数) {
+  let 当前地址 = 网址;
+  for (let 跳转次数 = 0; 跳转次数 <= 5; 跳转次数++) {
+    const 已验证地址 = 验证GitHub下载地址(当前地址);
+    const 响应 = await 请求函数(已验证地址.href, { ...选项, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(响应.status)) return 响应;
+    const 跳转地址 = 响应.headers.get("location");
+    await 响应.body?.cancel();
+    if (!跳转地址) throw new Error("GitHub 稳定版下载重定向缺少目标地址");
+    if (跳转次数 === 5) throw new Error("GitHub 稳定版下载重定向次数超过限制");
+    当前地址 = new URL(跳转地址, 已验证地址).href;
+  }
+  throw new Error("GitHub 稳定版下载重定向状态异常");
 }
 
 async function 写入受限归档(响应, 文件路径, 最大字节) {
@@ -135,18 +152,11 @@ export async function 下载并校验稳定版产物({ 发布, 版本 }, 目录,
   }
   const 下载信号 = AbortSignal.timeout(请求超时毫秒);
   const 响应列表 = await Promise.all([
-    请求函数(归档资产[0].browser_download_url, { signal: 下载信号 }),
-    ...(校验资产.length ? [请求函数(校验资产[0].browser_download_url, { signal: 下载信号 })] : [])
+    请求GitHub下载(归档资产[0].browser_download_url, { signal: 下载信号 }, 请求函数),
+    ...(校验资产.length ? [请求GitHub下载(校验资产[0].browser_download_url, { signal: 下载信号 }, 请求函数)] : [])
   ]);
   if (响应列表.some((响应) => !响应.ok)) {
     throw new Error(`GitHub 稳定版下载失败：${响应列表.map((响应) => 响应.status).join("/")}`);
-  }
-  for (const 响应 of 响应列表) {
-    if (!响应.url) continue;
-    const 最终地址 = new URL(响应.url);
-    if (最终地址.protocol !== "https:" || (最终地址.hostname !== "github.com" && !最终地址.hostname.endsWith(".githubusercontent.com"))) {
-      throw new Error("GitHub 稳定版下载重定向到非受信任主机");
-    }
   }
   mkdirSync(目录, { recursive: true });
   const 归档路径 = path.join(目录, 文件名);
@@ -192,22 +202,4 @@ export function 比较稳定版版本(候选版本, 已发布版本) {
     throw new Error("GitHub 稳定版升级需要两个正式版本");
   }
   return compareVersions(候选版本, 已发布版本);
-}
-
-async function 生成稳定版发行基线() {
-  const 目录 = process.argv[2] && path.resolve(process.argv[2]);
-  if (!目录) throw new Error("Usage: node scripts/上一稳定版发行基线.mjs <output-directory>");
-  mkdirSync(目录, { recursive: true });
-  if (readdirSync(目录).length) throw new Error("Stable baseline output directory must be empty");
-  const 基线 = await 读取最新稳定版();
-  if (!基线) {
-    writeFileSync(path.join(目录, "baseline.json"), `${JSON.stringify({ version: null })}\n`, { flag: "wx" });
-    return;
-  }
-  const 下载结果 = await 下载并校验稳定版产物(基线, 目录);
-  writeFileSync(path.join(目录, "baseline.json"), `${JSON.stringify({ version: 下载结果.版本, file: 下载结果.文件名 })}\n`, { flag: "wx" });
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  生成稳定版发行基线().catch((错误) => { console.error(错误); process.exitCode = 1; });
 }
