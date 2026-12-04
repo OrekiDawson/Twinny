@@ -155,9 +155,9 @@ pub fn normalize_locale(tag: &str) -> LocaleCode {
 
     match language {
         "zh" => normalize_chinese(region, script),
-        "en" => english_locale(region),
-        "ja" if region == Some("JP") => LocaleCode::JaJp,
-        "ko" if region == Some("KR") => LocaleCode::KoKr,
+        "en" if matches!(script, None | Some("Latn")) => english_locale(region),
+        "ja" if matches!(script, None | Some("Jpan")) && region == Some("JP") => LocaleCode::JaJp,
+        "ko" if matches!(script, None | Some("Kore")) && region == Some("KR") => LocaleCode::KoKr,
         _ => LocaleCode::EnUs,
     }
 }
@@ -337,6 +337,9 @@ mod tests {
     #[test]
     fn unknown_languages_and_scripts_fall_back_to_english() {
         assert_eq!(normalize_locale("fr-FR"), LocaleCode::EnUs);
+        assert_eq!(normalize_locale("en-Cyrl-GB"), LocaleCode::EnUs);
+        assert_eq!(normalize_locale("ja-Latn-JP"), LocaleCode::EnUs);
+        assert_eq!(normalize_locale("ko-Latn-KR"), LocaleCode::EnUs);
         assert_eq!(normalize_locale("zh-Latn-CN"), LocaleCode::EnUs);
         assert_eq!(normalize_locale("not a locale"), LocaleCode::EnUs);
     }
