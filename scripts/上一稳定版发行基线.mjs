@@ -48,6 +48,7 @@ async function 读取有大小限制的正文(响应, 最大字节, 说明) {
 
 export async function 读取最新稳定版(请求函数 = fetch) {
   const 查询信号 = AbortSignal.timeout(请求超时毫秒);
+  // GitHub latest 是稳定版渠道索引；稳定发行门禁保证新稳定版 SemVer 只能递增，避免遍历大量 Alpha 记录。
   const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/latest`, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" },
     signal: 查询信号

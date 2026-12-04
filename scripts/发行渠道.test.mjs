@@ -86,6 +86,37 @@ test("release ordering rejects an older run after a newer same-channel release",
   );
 });
 
+test("release ordering checks later pages for a higher same-channel SemVer", async () => {
+  const 已检查地址 = [];
+  await assert.rejects(
+    校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (url) => {
+      已检查地址.push(url);
+      const 页码 = Number(new URL(url).searchParams.get("page"));
+      return new Response(JSON.stringify([{
+        tag_name: 页码 === 1 ? "0.1.3-alpha.1230002" : "0.1.3-alpha.1230004",
+        draft: false,
+        prerelease: true
+      }]), { headers: 页码 === 1 ? { link: '<https://api.example.test/page=2>; rel="next"' } : {} });
+    }),
+    /Refusing stale alpha release/
+  );
+  assert.equal(已检查地址.length, 2);
+});
+
+test("a first RC release is not blocked by a long Alpha-only history", async () => {
+  let 已检查页数 = 0;
+  const result = await 校验发行候选顺序("0.1.3-rc.1230001", "fake-token", "https://api.example.test", async () => {
+    已检查页数++;
+    return new Response(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({
+      tag_name: `0.1.3-alpha.${已检查页数 * 100 + index + 1}`,
+      draft: false,
+      prerelease: true
+    }))), { headers: { link: '<https://api.example.test/next>; rel="next"' } });
+  });
+  assert.equal(result, null);
+  assert.equal(已检查页数, 20);
+});
+
 test("stable, alpha and RC releases use distinct channels", () => {
   assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", prerelease: false });
   assert.deepEqual(releasePolicy(version), { kind: "alpha", prerelease: true });

@@ -103,31 +103,31 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
 export async function 校验发行候选顺序(候选版本, 令牌, 接口基址 = "https://api.github.com", 请求函数 = fetch) {
   const 渠道 = releaseKind(候选版本);
   if (!令牌) throw new Error("GitHub token is required to verify release order");
-  const headers = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  const 请求头 = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
   const 查询信号 = AbortSignal.timeout(30_000);
+  let 最高版本;
   for (let 页码 = 1; 页码 <= 20; 页码++) {
-    const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=100&page=${页码}`, { headers, signal: 查询信号 });
+    const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=100&page=${页码}`, { headers: 请求头, signal: 查询信号 });
     if (!响应.ok) throw new Error(`Release order lookup failed: ${响应.status}`);
     const 发布列表 = await 响应.json();
     if (!Array.isArray(发布列表) || 发布列表.length > 100) throw new Error("Invalid GitHub release list");
-    const 同渠道版本 = [];
     for (const 发布 of 发布列表) {
       if (发布.draft || typeof 发布.tag_name !== "string") continue;
       try {
         const 发行版本 = 发布.tag_name.startsWith("v") ? 发布.tag_name.slice(1) : 发布.tag_name;
-        if (releaseKind(发行版本) === 渠道) 同渠道版本.push(发行版本);
+        if (releaseKind(发行版本) === 渠道 && (!最高版本 || compareVersions(发行版本, 最高版本) > 0)) {
+          最高版本 = 发行版本;
+        }
       } catch {
         // 旧版标签不属于当前发行渠道时不参与版本顺序判断。
       }
     }
-    if (同渠道版本.length) {
-      const 最新版本 = 同渠道版本.reduce((当前, 版本) => compareVersions(版本, 当前) > 0 ? 版本 : 当前);
-      if (compareVersions(候选版本, 最新版本) < 0) {
-        throw new Error(`Refusing stale ${渠道} release ${候选版本}; newer ${渠道} release ${最新版本} already exists`);
-      }
-      return 最新版本;
+    if (最高版本 && compareVersions(候选版本, 最高版本) < 0) {
+      throw new Error(`Refusing stale ${渠道} release ${候选版本}; newer ${渠道} release ${最高版本} already exists`);
     }
-    if (!/<[^>]+>;\s*rel="next"/.test(响应.headers.get("link") ?? "")) return null;
+    const 存在下一页 = /<[^>]+>;\s*rel="next"/.test(响应.headers.get("link") ?? "");
+    if (!存在下一页) return 最高版本 ?? null;
+    if (页码 === 20 && !最高版本) return null;
   }
   throw new Error("GitHub release ordering lookup exceeded its page limit");
 }
@@ -152,19 +152,19 @@ export async function 确保发行标签(版本, 提交哈希, 令牌, 接口基
   releaseKind(版本);
   if (!/^[0-9a-f]{40}$/i.test(提交哈希)) throw new Error("Release commit SHA must be a full Git SHA");
   if (!令牌) throw new Error("GitHub token is required to create a release tag");
-  const headers = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  const 请求头 = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
   await 校验发行候选顺序(版本, 令牌, 接口基址, 请求函数);
-  const legacy = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(`v${版本}`)}`, { headers });
+  const legacy = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(`v${版本}`)}`, { headers: 请求头 });
   if (legacy.status === 200) throw new Error(`Historical v-prefixed tag v${版本} exists; refusing to create an alias`);
   if (legacy.status !== 404) throw new Error(`Historical tag lookup failed: ${legacy.status}`);
   const create = await 请求函数(`${接口基址}/repos/${repo}/git/refs`, {
     method: "POST",
-    headers: { ...headers, "Content-Type": "application/json" },
+    headers: { ...请求头, "Content-Type": "application/json" },
     body: JSON.stringify({ ref: `refs/tags/${版本}`, sha: 提交哈希 })
   });
   if (create.ok) return "created";
   if (create.status !== 422) throw new Error(`Release tag creation failed: ${create.status}`);
-  const current = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(版本)}`, { headers });
+  const current = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(版本)}`, { headers: 请求头 });
   if (!current.ok) throw new Error(`Existing release tag lookup failed: ${current.status}`);
   const 标签引用 = await current.json();
   if (标签引用.object?.type !== "commit" || 标签引用.object.sha !== 提交哈希) {
