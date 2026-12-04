@@ -46,9 +46,9 @@ pub enum AppServerError {
     )]
     StdoutClosed { termination_error: Option<String> },
     #[error(
-        "Codex App Server initiated a request during a plain RPC; the session was terminated (termination error: {termination_error:?})"
+        "Codex App Server initiated a request during a plain RPC; the session was terminated (termination error: {终止错误:?})"
     )]
-    ServerRequestRequiresHandler { termination_error: Option<String> },
+    服务端请求缺少处理器 { 终止错误: Option<String> },
     #[error(
         "Codex App Server stream line exceeded the 8 MiB limit; termination error: {termination_error:?}"
     )]
@@ -139,6 +139,7 @@ pub struct AppServerProcess {
     queued_events: VecDeque<StreamEvent>,
     queued_event_bytes: usize,
     unusable: Arc<AtomicBool>,
+    标准错误可排空: bool,
     terminated: bool,
 }
 
@@ -204,6 +205,7 @@ impl AppServerProcess {
             queued_events: VecDeque::new(),
             queued_event_bytes: 0,
             unusable: Arc::new(AtomicBool::new(false)),
+            标准错误可排空: false,
             terminated: false,
         })
     }
@@ -230,10 +232,17 @@ impl AppServerProcess {
         {
             return Ok(event);
         }
-        if self.unusable.load(Ordering::Acquire) {
+        if self.unusable.load(Ordering::Acquire) && !self.标准错误可排空 {
             return Err(AppServerError::SessionUnusable);
         }
-        self.read_stream_event().await.map(|event| event.event)
+        let event = self.read_stream_event().await?;
+        if matches!(
+            &event.event,
+            AppServerEvent::StderrClosed | AppServerEvent::Exited(_)
+        ) {
+            self.标准错误可排空 = false;
+        }
+        Ok(event.event)
     }
 
     /// Sends one JSON-RPC request and retains unrelated notifications for the caller.
@@ -380,6 +389,7 @@ impl AppServerProcess {
     }
 
     async fn fail_stdout_closed(&mut self) -> AppServerError {
+        self.标准错误可排空 = true;
         self.unusable.store(true, Ordering::Release);
         let termination_error = self
             .terminate_and_wait()
@@ -396,7 +406,9 @@ impl AppServerProcess {
             .await
             .err()
             .map(|error| error.to_string());
-        AppServerError::ServerRequestRequiresHandler { termination_error }
+        AppServerError::服务端请求缺少处理器 {
+            终止错误: termination_error,
+        }
     }
 
     async fn fail_event_buffer_limit(&mut self) -> AppServerError {
