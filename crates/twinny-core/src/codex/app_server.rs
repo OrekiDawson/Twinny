@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{
@@ -9,7 +10,18 @@ use std::sync::{
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+
+#[cfg(not(windows))]
+use tokio::process::Child;
+
+#[cfg(windows)]
+use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
+
+#[cfg(windows)]
+type ManagedChild = Box<dyn ChildWrapper>;
+#[cfg(not(windows))]
+type ManagedChild = Child;
 
 const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
@@ -46,6 +58,8 @@ pub enum AppServerError {
     SessionUnusable,
     #[error("event handler returned a response for a non-request App Server event")]
     InvalidEventResponse,
+    #[error("App Server event handler did not answer a server request")]
+    UnansweredServerRequest,
     #[error("Codex App Server exited before replying (code: {0:?})")]
     ProcessExited(Option<i32>),
     #[error(
@@ -138,7 +152,8 @@ where
 /// Owns one official `codex app-server --listen stdio://` child and its JSONL streams.
 /// Each Twinny session owns a separate instance; Codex protocol semantics remain upstream.
 pub struct AppServerProcess {
-    child: Child,
+    child: ManagedChild,
+    process_id: Option<u32>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr: BufReader<ChildStderr>,
@@ -151,6 +166,60 @@ pub struct AppServerProcess {
     unusable: Arc<AtomicBool>,
     标准错误可排空: bool,
     terminated: bool,
+}
+
+#[cfg(windows)]
+fn child_id(child: &ManagedChild) -> Option<u32> {
+    child.id()
+}
+
+#[cfg(not(windows))]
+fn child_id(child: &ManagedChild) -> Option<u32> {
+    child.id()
+}
+
+#[cfg(windows)]
+fn take_child_stdin(child: &mut ManagedChild) -> Option<ChildStdin> {
+    child.stdin().take()
+}
+
+#[cfg(not(windows))]
+fn take_child_stdin(child: &mut ManagedChild) -> Option<ChildStdin> {
+    child.stdin.take()
+}
+
+#[cfg(windows)]
+fn take_child_stdout(child: &mut ManagedChild) -> Option<ChildStdout> {
+    child.stdout().take()
+}
+
+#[cfg(not(windows))]
+fn take_child_stdout(child: &mut ManagedChild) -> Option<ChildStdout> {
+    child.stdout.take()
+}
+
+#[cfg(windows)]
+fn take_child_stderr(child: &mut ManagedChild) -> Option<ChildStderr> {
+    child.stderr().take()
+}
+
+#[cfg(not(windows))]
+fn take_child_stderr(child: &mut ManagedChild) -> Option<ChildStderr> {
+    child.stderr.take()
+}
+
+#[cfg(windows)]
+fn wait_for_root(
+    child: &mut ManagedChild,
+) -> impl Future<Output = std::io::Result<ExitStatus>> + '_ {
+    child.inner_mut().wait()
+}
+
+#[cfg(not(windows))]
+fn wait_for_root(
+    child: &mut ManagedChild,
+) -> impl Future<Output = std::io::Result<ExitStatus>> + '_ {
+    child.wait()
 }
 
 struct ResponseDeliveryGuard {
@@ -205,14 +274,27 @@ impl AppServerProcess {
             command.env("CODEX_HOME", home);
         }
 
-        hide_console_window(&mut command);
+        #[cfg(windows)]
+        let mut child = {
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+            let mut command = CommandWrap::from(command);
+            command
+                .wrap(CreationFlags(CREATE_NO_WINDOW))
+                .wrap(KillOnDrop)
+                .wrap(JobObject);
+            command.spawn().map_err(AppServerError::Spawn)?
+        };
+        #[cfg(not(windows))]
         let mut child = command.spawn().map_err(AppServerError::Spawn)?;
-        let stdin = child.stdin.take().expect("piped stdin must be present");
-        let stdout = child.stdout.take().expect("piped stdout must be present");
-        let stderr = child.stderr.take().expect("piped stderr must be present");
+        let stdin = take_child_stdin(&mut child).expect("piped stdin must be present");
+        let stdout = take_child_stdout(&mut child).expect("piped stdout must be present");
+        let stderr = take_child_stderr(&mut child).expect("piped stderr must be present");
+        let process_id = child_id(&child);
 
         Ok(Self {
             child,
+            process_id,
             stdin,
             stdout: BufReader::new(stdout),
             stderr: BufReader::new(stderr),
@@ -231,7 +313,8 @@ impl AppServerProcess {
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
-        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
+        let mut guard =
+            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
         self.stdin
             .write_all(&encoded)
             .await
@@ -273,7 +356,7 @@ impl AppServerProcess {
     ) -> Result<Value, AppServerError> {
         self.send(&request_envelope(id, method, params)).await?;
         let mut rpc_response_guard =
-            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
+            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
 
         loop {
             match self.read_stream_event().await? {
@@ -346,7 +429,7 @@ impl AppServerProcess {
 
         self.send(&request_envelope(id, method, params)).await?;
         let mut rpc_response_guard =
-            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
+            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
         loop {
             match self.read_stream_event().await? {
                 StreamEvent {
@@ -389,8 +472,12 @@ impl AppServerProcess {
     where
         F: FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError>,
     {
+        let is_server_request = matches!(&event, AppServerEvent::ServerRequest(_));
         let request_id = match &event {
-            AppServerEvent::ServerRequest(message) => message.get("id").and_then(Value::as_u64),
+            AppServerEvent::ServerRequest(message) => message
+                .get("id")
+                .filter(|id| 是否为有效请求编号(id))
+                .cloned(),
             _ => None,
         };
         let response = match on_event(event) {
@@ -398,21 +485,28 @@ impl AppServerProcess {
             Err(error) => return Err(self.fail_event_handling(error).await),
         };
 
-        if let Some(response) = response {
-            let Some(request_id) = request_id else {
+        let Some(response) = response else {
+            if is_server_request {
                 return Err(self
-                    .fail_event_handling(AppServerError::InvalidEventResponse)
+                    .fail_event_handling(AppServerError::UnansweredServerRequest)
                     .await);
-            };
-            let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
-            if let Err(error) = self
-                .send(&json!({ "id": request_id, "result": response }))
-                .await
-            {
-                return Err(self.fail_event_handling(error).await);
             }
-            guard.complete();
+            return Ok(());
+        };
+        let Some(request_id) = request_id else {
+            return Err(self
+                .fail_event_handling(AppServerError::InvalidEventResponse)
+                .await);
+        };
+        let mut guard =
+            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
+        if let Err(error) = self
+            .send(&json!({ "id": request_id, "result": response }))
+            .await
+        {
+            return Err(self.fail_event_handling(error).await);
         }
+        guard.complete();
         Ok(())
     }
 
@@ -527,13 +621,24 @@ impl AppServerProcess {
         enum ReadResult {
             Stdout(Result<Option<String>, LimitedLineError>),
             Stderr(Result<Option<String>, LimitedLineError>),
+            Exited(std::io::Result<ExitStatus>),
         }
 
         let read = tokio::select! {
+            status = wait_for_root(&mut self.child) => ReadResult::Exited(status),
             line = read_limited_line(&mut self.stdout, &mut self.stdout_line_buffer, MAX_STREAM_LINE_BYTES), if self.stdout_open => ReadResult::Stdout(line),
             line = read_limited_line(&mut self.stderr, &mut self.stderr_line_buffer, MAX_STREAM_LINE_BYTES), if self.stderr_open => ReadResult::Stderr(line),
         };
         match read {
+            ReadResult::Exited(Ok(status)) => {
+                self.unusable.store(true, Ordering::Release);
+                self.terminate_and_wait().await?;
+                Ok(StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    encoded_bytes: 0,
+                })
+            }
+            ReadResult::Exited(Err(error)) => Err(AppServerError::Io(error)),
             ReadResult::Stdout(Ok(Some(line))) => {
                 let encoded_bytes = line.len();
                 Ok(StreamEvent {
@@ -579,32 +684,23 @@ impl AppServerProcess {
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
         self.terminated = true;
-        #[cfg(windows)]
-        let mut tree_termination_error = None;
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         let mut tree_termination_error: Option<String> = None;
+        #[cfg(windows)]
         if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
-            #[cfg(windows)]
-            if let Some(pid) = self.child.id()
-                && let Err(error) = terminate_windows_process_tree(pid).await
-            {
-                tree_termination_error = Some(error.to_string());
-                if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
-                    self.child.start_kill().map_err(AppServerError::Io)?;
-                }
-            }
-
-            #[cfg(not(windows))]
-            if let Some(pid) = self.child.id()
-                && let Err(error) = terminate_process_tree(pid)
-            {
-                tree_termination_error = Some(error.to_string());
-                if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
-                    self.child.start_kill().map_err(AppServerError::Io)?;
-                }
+            self.child.start_kill().map_err(AppServerError::Io)?;
+        }
+        #[cfg(unix)]
+        if let Some(process_group_id) = self.process_id
+            && let Err(error) = terminate_process_tree(process_group_id)
+        {
+            tree_termination_error = Some(error.to_string());
+            if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
+                self.child.start_kill().map_err(AppServerError::Io)?;
             }
         }
         let status = self.child.wait().await.map_err(AppServerError::Io)?;
+        #[cfg(unix)]
         if let Some(error) = tree_termination_error {
             return Err(AppServerError::ProcessTreeTermination(error));
         }
@@ -612,7 +708,7 @@ impl AppServerProcess {
     }
 
     pub fn id(&self) -> Option<u32> {
-        self.child.id()
+        self.process_id
     }
 }
 
@@ -624,8 +720,12 @@ fn 响应信封有效(message: &Value) -> bool {
     message.get("result").is_some() ^ message.get("error").is_some()
 }
 
+fn 是否为有效请求编号(id: &Value) -> bool {
+    matches!(id, Value::String(_) | Value::Number(_))
+}
+
 fn 是否为服务端请求(message: &Value) -> bool {
-    message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null())
+    message.get("method").is_some() && message.get("id").is_some_and(是否为有效请求编号)
 }
 
 fn classify_message(message: Value) -> AppServerEvent {
@@ -656,11 +756,13 @@ fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
         )
     })?;
     // App Server children are placed in a dedicated process group before exec.
-    nix::sys::signal::kill(
+    match nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(-process_group),
         nix::sys::signal::Signal::SIGKILL,
-    )
-    .map_err(std::io::Error::from)
+    ) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(std::io::Error::from(error)),
+    }
 }
 
 #[cfg(windows)]
@@ -709,50 +811,23 @@ fn pop_queued_event(
     })
 }
 
-#[cfg(windows)]
-async fn terminate_windows_process_tree(pid: u32) -> Result<(), AppServerError> {
-    let mut command = Command::new("taskkill.exe");
-    command
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut command);
-    let output = command.output().await.map_err(AppServerError::Io)?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(AppServerError::ProcessTreeTermination(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
-    }
-}
-
 impl Drop for AppServerProcess {
     fn drop(&mut self) {
         // Async callers should use terminate_and_wait so the exit status is reaped.
         // Synchronous fallback prevents a dropped App Server and its descendants from
         // continuing work when cancellation prevents an async cleanup path.
-        if let Some(pid) = self.child.id() {
-            if terminate_process_tree(pid).is_err() {
+        #[cfg(windows)]
+        {
+            let _ = self.child.start_kill();
+        }
+        #[cfg(unix)]
+        if let Some(process_group_id) = self.process_id {
+            if terminate_process_tree(process_group_id).is_err() {
                 let _ = self.child.start_kill();
             }
-        } else {
-            let _ = self.child.start_kill();
         }
     }
 }
-
-#[cfg(windows)]
-fn hide_console_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-    command.as_std_mut().creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console_window(_command: &mut Command) {}
 
 pub fn app_server_args() -> [&'static str; 3] {
     ["app-server", "--listen", "stdio://"]
@@ -780,24 +855,31 @@ mod tests {
     use tokio::io::{AsyncWriteExt, BufReader};
     use tokio::process::Command;
 
-    fn spawn_test_child(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+    fn spawn_test_child(command: Command) -> std::io::Result<super::ManagedChild> {
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
+            use super::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+            let mut command = CommandWrap::from(command);
             command
-                .as_std_mut()
-                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+                .wrap(CreationFlags(CREATE_NO_WINDOW))
+                .wrap(KillOnDrop)
+                .wrap(JobObject);
+            command.spawn()
         }
 
         #[cfg(unix)]
-        command.process_group(0);
-
-        command.spawn()
+        {
+            let mut command = command;
+            command.process_group(0);
+            command.spawn()
+        }
     }
 
     async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
         let mut command = if cfg!(windows) {
-            let mut command = Command::new("powershell.exe");
+            let mut command = Command::new("pwsh.exe");
             command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
             command
         } else {
@@ -809,12 +891,14 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = spawn_test_child(&mut command).expect("test App Server should start");
-        let stdin = child.stdin.take().expect("test stdin should be piped");
-        let stdout = child.stdout.take().expect("test stdout should be piped");
-        let stderr = child.stderr.take().expect("test stderr should be piped");
+        let mut child = spawn_test_child(command).expect("test App Server should start");
+        let process_id = super::child_id(&child);
+        let stdin = super::take_child_stdin(&mut child).expect("test stdin should be piped");
+        let stdout = super::take_child_stdout(&mut child).expect("test stdout should be piped");
+        let stderr = super::take_child_stderr(&mut child).expect("test stderr should be piped");
         AppServerProcess {
             child,
+            process_id,
             stdin,
             stdout: BufReader::new(stdout),
             stderr: BufReader::new(stderr),
@@ -850,6 +934,22 @@ mod tests {
         test_app_server(
             r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":17,"result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
             r#"IFS= read -r request; printf '%s\n' '{"id":17,"method":"item/tool/call","params":{}}'; IFS= read -r reply; [ "$reply" = '{"id":17,"result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn string_id_server_request_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval-7","method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":"approval-7","result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":"approval-7","method":"item/tool/call","params":{}}'; IFS= read -r reply; [ "$reply" = '{"id":"approval-7","result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn unanswered_server_request_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval-8","method":"item/tool/call","params":{}}'); $null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":"approval-8","method":"item/tool/call","params":{}}'; IFS= read -r reply; exec sleep 60"#,
         )
         .await
     }
@@ -1075,6 +1175,57 @@ mod tests {
         assert_eq!(observed_requests, 1);
         assert_eq!(response["result"]["ok"], true);
         process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn string_id_server_request_is_replied_with_the_original_identifier() {
+        let mut process = string_id_server_request_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |event| match event {
+                AppServerEvent::ServerRequest(request) => {
+                    assert_eq!(request["id"], "approval-7");
+                    Ok(Some(json!({ "accepted": true })))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unanswered_server_request_fails_and_terminates_the_session() {
+        let mut process = unanswered_server_request_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |_| Ok(None))
+            .await;
+        assert!(matches!(
+            response,
+            Err(AppServerError::EventHandler { source, .. })
+                if matches!(*source, AppServerError::UnansweredServerRequest)
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn app_server_exit_terminates_descendants_and_unblocks_rpc() {
+        let mut process = test_app_server(
+            r#"$child = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; $null = [Console]::In.ReadLine(); exit 0"#,
+            r#"sleep 60 & IFS= read -r request; exit 0"#,
+        )
+        .await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(17, "test/request", json!({})),
+        )
+        .await
+        .expect("RPC should end when the App Server exits");
+        assert!(matches!(
+            response,
+            Err(AppServerError::ProcessExited(Some(0)))
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
     }
 
     #[tokio::test]
