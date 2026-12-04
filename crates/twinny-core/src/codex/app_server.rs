@@ -700,7 +700,7 @@ mod tests {
 
     async fn malformed_response_server() -> AppServerProcess {
         let mut command = if cfg!(windows) {
-            let mut command = Command::new("pwsh");
+            let mut command = Command::new("powershell.exe");
             command.args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -886,13 +886,17 @@ mod tests {
     #[tokio::test]
     async fn malformed_rpc_responses_terminate_the_app_server_process() {
         let mut process = malformed_response_server().await;
-        assert!(matches!(
-            process.request(17, "test/request", json!({})).await,
-            Err(AppServerError::响应信封无效 {
-                请求编号: 17,
-                终止错误: None
-            })
-        ));
+        let response = process.request(17, "test/request", json!({})).await;
+        assert!(
+            matches!(
+                &response,
+                Err(AppServerError::响应信封无效 {
+                    请求编号: 17,
+                    终止错误: None
+                })
+            ),
+            "unexpected RPC result: {response:?}"
+        );
         assert!(process.try_wait().await.unwrap().is_some());
 
         let mut process = malformed_response_server().await;
