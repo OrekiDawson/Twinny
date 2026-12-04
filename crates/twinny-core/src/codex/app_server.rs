@@ -334,7 +334,10 @@ impl AppServerProcess {
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
         self.unusable = true;
+        #[cfg(windows)]
         let mut tree_termination_error = None;
+        #[cfg(not(windows))]
+        let tree_termination_error: Option<String> = None;
         if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
             #[cfg(windows)]
             if let Some(pid) = self.child.id()
