@@ -166,15 +166,15 @@ describe("runCodexThreadGoal", () => {
       method: "thread/goal/updated",
       params: { threadId: "thread_1", turnId: "active_turn", goal: { ...staleReadback, status: "complete" } }
     });
+    resolveReadback({ goal: staleReadback });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updates.mock.calls.some(([goal, , source]) => goal.status === "paused" && source === "snapshot")).toBe(false);
+    expect(updates.mock.calls.at(-1)?.[0]).toMatchObject({ status: "complete" });
     protocol.emit("notification", {
       method: "turn/completed",
       params: { threadId: "thread_1", turn: { id: "active_turn", status: "completed", items: [] } }
     });
-    resolveReadback({ goal: staleReadback });
-    await new Promise((resolve) => setTimeout(resolve, 0));
     await expect(result).resolves.toMatchObject({ status: "completed", turnId: "active_turn" });
-    expect(updates.mock.calls.some(([goal, , source]) => goal.status === "paused" && source === "snapshot")).toBe(false);
-    expect(updates.mock.calls.at(-1)?.[0]).toMatchObject({ status: "complete" });
   });
 
   it.each(["completed", "failed"] as const)("does not report an interrupted turn when a paused Goal turn ended %s", async (status) => {
