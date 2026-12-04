@@ -170,8 +170,17 @@ async function request(url, options = {}, fetchImpl = fetch) {
 export function releaseReader(version, headers, fetchImpl = fetch) {
   const base = `https://api.github.com/repos/${repo}/releases`;
   let id;
-  return async ({ pageBudget = 发行分页请求预算, allowIncomplete = false } = {}) => {
+  return async ({ pageBudget = 发行分页请求预算, byTag = false } = {}) => {
     if (id === undefined) {
+      if (byTag) {
+        const response = await request(`${base}/tags/${encodeURIComponent(version)}`, { headers }, fetchImpl);
+        if (!response) return null;
+        const release = await response.json();
+        if (release.tag_name !== version) throw new Error("GitHub release tag mismatch");
+        if (!Number.isSafeInteger(release.id) || release.id <= 0) throw new Error("Invalid GitHub release ID");
+        id = release.id;
+        return release;
+      }
       const matches = [];
       if (!Number.isSafeInteger(pageBudget) || pageBudget < 1) throw new Error("Invalid GitHub release page budget");
       let hasNextPage = false;
@@ -181,11 +190,14 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
         const releases = await response.json();
         if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
         matches.push(...releases.filter((release) => release.tag_name === version));
-        hasNextPage = releases.length === 100;
+        const link = response.headers.get("link");
+        hasNextPage = link === null
+          ? releases.length === 100
+          : link.split(/,\s*</).some((entry) => /;\s*rel="?next"?(?:\s*;|\s*$)/i.test(entry));
         if (!hasNextPage) break;
       }
       if (matches.length > 1) throw new Error("Duplicate GitHub release tag");
-      if (matches.length === 0 && hasNextPage && !allowIncomplete) throw new Error("GitHub release history exceeds query budget");
+      if (hasNextPage) throw new Error("GitHub release history exceeds query budget");
       if (matches.length === 0) return null;
       if (!Number.isSafeInteger(matches[0].id) || matches[0].id <= 0) throw new Error("Invalid GitHub release ID");
       id = matches[0].id;
@@ -279,7 +291,7 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
 async function 等待新建发行可见性(读取发行, 等待 = (毫秒) => new Promise((resolve) => setTimeout(resolve, 毫秒))) {
   for (let 尝试次数 = 0; 尝试次数 < 5; 尝试次数++) {
     await 等待(250 * 2 ** 尝试次数);
-    const 发行记录 = await 读取发行({ pageBudget: 1, allowIncomplete: true });
+    const 发行记录 = await 读取发行({ byTag: true });
     if (发行记录) return 发行记录;
   }
   return null;

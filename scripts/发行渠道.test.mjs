@@ -482,22 +482,42 @@ test("GitHub release reader finds drafts in the release list and verifies their 
   await assert.rejects(duplicate(), /Duplicate/);
 });
 
-test("new-draft lookup retries share a one-page budget per visibility check", async () => {
+test("release reader refuses to cache a match before uniqueness scanning completes", async () => {
   const 请求地址 = [];
-  const reader = releaseReader(version, {}, async (url) => {
-    请求地址.push(url);
-    if (url.includes("/releases/42")) return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true }));
-    const 页码 = Number(new URL(url).searchParams.get("page"));
+  const 读取发行 = releaseReader(version, {}, async (网址) => {
+    请求地址.push(网址);
+    const 页码 = Number(new URL(网址).searchParams.get("page"));
     const releases = 页码 === 1
-      ? Array.from({ length: 100 }, (_, index) => ({ id: index + 1, tag_name: `other-${index}` }))
-      : [{ id: 42, tag_name: version, draft: true }];
+      ? [{ id: 42, tag_name: version, draft: true }, ...Array.from({ length: 99 }, (_, index) => ({ id: index + 1, tag_name: `other-${index}` }))]
+      : [{ id: 43, tag_name: version, draft: true }];
     return new Response(JSON.stringify(releases));
   });
 
-  assert.equal(await reader({ pageBudget: 1, allowIncomplete: true }), null);
-  assert.equal(请求地址.length, 1);
-  assert.equal((await reader()).id, 42);
-  assert.equal(请求地址.filter((url) => url.includes("?per_page=")).length, 3);
+  await assert.rejects(读取发行({ pageBudget: 1 }), /exceeds query budget/);
+  await assert.rejects(读取发行(), /Duplicate/);
+  assert.equal(请求地址.filter((网址) => 网址.includes("?per_page=")).length, 3);
+});
+
+test("new-draft visibility retries query the release by tag", async () => {
+  const 请求地址 = [];
+  let 已建立 = false;
+  const 读取发行 = releaseReader(version, {}, async (网址) => {
+    请求地址.push(网址);
+    if (网址.endsWith(`/releases/tags/${version}`)) {
+      return 已建立
+        ? new Response(JSON.stringify({ id: 42, tag_name: version, draft: true }))
+        : new Response(null, { status: 404 });
+    }
+    return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true }));
+  });
+
+  assert.equal(await 读取发行({ byTag: true }), null);
+  已建立 = true;
+  assert.equal((await 读取发行({ byTag: true })).id, 42);
+  assert.equal((await 读取发行()).id, 42);
+  assert.ok(请求地址[0].endsWith(`/releases/tags/${version}`));
+  assert.ok(请求地址[1].endsWith(`/releases/tags/${version}`));
+  assert.ok(请求地址[2].endsWith("/releases/42"));
 });
 
 test("new-draft lookup stops after its bounded visibility retries", async () => {
