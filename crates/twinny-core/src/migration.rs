@@ -153,7 +153,7 @@ impl MigrationPlan {
                 };
                 for (name, server) in servers {
                     let mut warnings = Vec::new();
-                    if server_contains_secret(&Value::Table(server.clone())) {
+                    if server_contains_secret(server) {
                         warnings.push(
                             "MCP 中包含疑似凭据字段；导入时会剔除，需在目标环境重新配置。"
                                 .to_owned(),
@@ -208,7 +208,7 @@ pub fn merge_mcp_config(
         .ok_or_else(|| MigrationError::Conflict("目标 mcp_servers 必须是 TOML 表".to_owned()))?;
     let mut imported = Vec::new();
     let mut skipped = Vec::new();
-    for (name, mut server) in source_servers {
+    for (mut name, mut server) in source_servers {
         let original_name = name.clone();
         if target_servers.contains_key(&name) {
             let key = format!("mcp:{name}");
@@ -502,7 +502,7 @@ fn scrub_secrets(value: &mut Value) {
     match value {
         Value::Table(table) => {
             table.retain(|key, _| !is_secret_key(key) && key != "env");
-            for item in table.values_mut() {
+            for (_, item) in table.iter_mut() {
                 scrub_secrets(item);
             }
         }
@@ -516,7 +516,7 @@ fn scrub_secrets(value: &mut Value) {
 }
 
 fn is_secret_key(key: &str) -> bool {
-    let normalized = key.to_ascii_lowercase().replace('-', "").replace('_', "");
+    let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
     [
         "apikey",
         "token",

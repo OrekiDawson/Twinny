@@ -23,7 +23,9 @@
 ## Rust 编译与链接工具链
 
 - Rust 使用官方 stable 工具链；CI 在 Windows、Linux、macOS 原生 Runner 上构建和验收，不用交叉链接器替代平台验证。
+- 开发机缺少本仓库所需的 Cargo、Rust target、MSVC、Windows SDK、WebView2 或前端构建工具时，先主动检查并通过官方渠道安装/修复必要组件；下载失败可安全重试并复用官方缓存，不因可解决的本机依赖缺失而长期停工。安装优先普通用户权限，必要系统级组件只做最小范围提权。
 - Windows 生产构建使用 MSVC ABI 和 Visual Studio 提供的 `link.exe`。MinGW 不作为默认或发行工具链；可单独评估 `lld-link` 作为开发加速选项，不强制替换生产链接器。
+- Windows 开发命令通过仓库的 MSVC 环境初始化入口调用 `VsDevCmd`/`vcvars64`，避免 Coreutils、Git Bash 或 Scoop 的同名 `link.exe` 抢先；不得为修复单个项目全局改写 PATH、删除 Coreutils 或影响其他项目。
 - Linux 使用 GNU ABI；可采用 Clang 驱动与 LLVM LLD 链接。必须验证目标 Runner 的 GNU 系统库、动态链接和发行兼容性。
 - 不为统一链接器而牺牲任一平台 ABI 或原生兼容性。
 - Release 构建启用 Thin LTO，并评估体积优化；生产二进制必须保留可独立归档/上传的调试符号或平台等效符号文件，确保崩溃可追踪。禁止在未生成并验证独立符号产物时直接剥离符号。

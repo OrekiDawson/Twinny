@@ -1,3 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/twinny-core"]
+
+[profile.release]
+lto = "thin"
+debug = 1
+strip = "none"
