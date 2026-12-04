@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const packageName = "codex-twinny-bridge";
 const repo = "OrekiDawson/codex-twinny-bridge";
@@ -28,6 +29,96 @@ export function releaseKind(version) {
 export function releasePolicy(version) {
   const kind = releaseKind(version);
   return { kind, npmTag: kind === "stable" ? "latest" : kind === "beta" ? "beta" : "next", prerelease: kind !== "stable" };
+}
+
+export function verifyReleaseArchive(archive, version) {
+  let tar;
+  try {
+    tar = gunzipSync(archive);
+  } catch (error) {
+    throw new Error(`Release archive is not a valid gzip tarball: ${error.message}`);
+  }
+  const entries = new Map();
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const name = header.toString("utf8", 0, 100).replace(/\0.*$/, "");
+    const prefix = header.toString("utf8", 345, 500).replace(/\0.*$/, "");
+    const fileName = prefix ? `${prefix}/${name}` : name;
+    const sizeText = header.toString("ascii", 124, 136).replace(/\0.*$/, "").trim();
+    const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
+    const contentStart = offset + 512;
+    const contentEnd = contentStart + size;
+    if (!Number.isSafeInteger(size) || size < 0 || contentEnd > tar.length) {
+      throw new Error(`Release archive contains an invalid tar entry: ${fileName}`);
+    }
+    if (["package/package.json", "package/dist/version.json", "package/dist/version.js"].includes(fileName)) {
+      entries.set(fileName, tar.subarray(contentStart, contentEnd).toString("utf8"));
+    }
+    offset = contentStart + Math.ceil(size / 512) * 512;
+  }
+  const packageJson = entries.get("package/package.json");
+  const runtimeJson = entries.get("package/dist/version.json");
+  const runtimeModule = entries.get("package/dist/version.js");
+  if (!packageJson || !runtimeJson || !runtimeModule) {
+    throw new Error("Release archive is missing package or runtime version metadata");
+  }
+  let packageVersion;
+  let runtimeVersion;
+  try {
+    packageVersion = JSON.parse(packageJson).version;
+    runtimeVersion = JSON.parse(runtimeJson).version;
+  } catch (error) {
+    throw new Error(`Release archive version metadata is invalid: ${error.message}`);
+  }
+  const runtimeExport = `export const TWINNY_VERSION = ${JSON.stringify(version)};`;
+  if (packageVersion !== version || runtimeVersion !== version || !runtimeModule.includes(runtimeExport)) {
+    throw new Error(`Release archive version metadata does not match ${version}`);
+  }
+  return { packageVersion, runtimeVersion };
+}
+
+export async function ensureReleaseTag(version, commitSha, token, apiBase = "https://api.github.com", fetchImpl = fetch) {
+  releaseKind(version);
+  if (!/^[0-9a-f]{40}$/i.test(commitSha)) throw new Error("Release commit SHA must be a full Git SHA");
+  if (!token) throw new Error("GitHub token is required to create a release tag");
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  const legacyUrl = `${apiBase}/repos/${repo}/git/ref/tags/${encodeURIComponent(`v${version}`)}`;
+  const legacy = await fetchImpl(legacyUrl, { headers });
+  if (legacy.status === 200) {
+    throw new Error(`Historical v-prefixed tag v${version} exists; refusing to create an alias`);
+  }
+  if (legacy.status !== 404) throw new Error(`Historical tag lookup failed: ${legacy.status}`);
+
+  const create = await fetchImpl(`${apiBase}/repos/${repo}/git/refs`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: `refs/tags/${version}`, sha: commitSha })
+  });
+  if (create.ok) return "created";
+  if (create.status !== 422) throw new Error(`Release tag creation failed: ${create.status}`);
+
+  const current = await fetchImpl(`${apiBase}/repos/${repo}/git/ref/tags/${encodeURIComponent(version)}`, { headers });
+  if (!current.ok) throw new Error(`Existing release tag lookup failed: ${current.status}`);
+  const reference = await current.json();
+  if (reference.object?.type !== "commit" || reference.object.sha !== commitSha) {
+    throw new Error("Existing release tag does not point directly to the expected commit");
+  }
+  return "verified";
+}
+
+export function npmPackOutputFilename(output) {
+  let result;
+  try {
+    result = JSON.parse(output);
+  } catch {
+    throw new Error("npm pack returned invalid JSON metadata");
+  }
+  const filename = Array.isArray(result) && result.length === 1 ? result[0]?.filename : undefined;
+  if (typeof filename !== "string" || filename !== path.basename(filename) || !filename.endsWith(".tgz")) {
+    throw new Error("npm pack did not report a safe tarball filename");
+  }
+  return filename;
 }
 
 export function compareVersions(a, b) {
@@ -185,6 +276,12 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
   const releaseId = release.id;
   const legacyTag = release.tag_name === `v${version}`;
+  if (legacyTag) {
+    if (release.draft) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
+    const missing = checkRelease(release, version, files);
+    if (missing.length) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
+    return;
+  }
   function validateStarters(current) {
     if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
     checkRelease({ ...current, assets: current.assets.filter((asset) => asset.state !== "starter") }, version, files);
@@ -207,10 +304,6 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   release = await getRelease();
   if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
   const missing = checkRelease(release, version, files);
-  if (legacyTag) {
-    if (release.draft || missing.length) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
-    return;
-  }
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
   for (const name of missing) {
     await upload(release.id, name, files.get(name));
@@ -226,11 +319,24 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
 
 async function main() {
   const [channel, version, directory] = process.argv.slice(2);
-  if (!["npm", "github"].includes(channel) || !directory) {
-    throw new Error("Usage: 发行渠道.mjs <npm|github> <version> <artifact-directory>");
+  if (channel === "tag") {
+    if (!version || !directory) throw new Error("Usage: 发行渠道.mjs tag <version> <commit-sha>");
+    const result = await ensureReleaseTag(version, directory, process.env.GH_TOKEN);
+    console.log(`Release tag ${version}: ${result}`);
+    return;
+  }
+  if (!["npm", "github", "verify"].includes(channel) || !version || !directory) {
+    throw new Error("Usage: 发行渠道.mjs <npm|github|verify> <version> <artifact-directory>");
   }
   const { npmTag } = releasePolicy(version);
+  if (channel === "verify") {
+    const archive = readFileSync(path.join(directory, `${packageName}-${version}.tgz`));
+    verifyReleaseArchive(archive, version);
+    console.log(`Release archive version metadata verified: ${version}`);
+    return;
+  }
   const { filename, archive, sums } = readArtifact(version, directory);
+  verifyReleaseArchive(archive, version);
   if (channel === "npm") {
     if (!await checkNpm(version, archive)) {
       const targetTag = await publishTag(version, npmTag);

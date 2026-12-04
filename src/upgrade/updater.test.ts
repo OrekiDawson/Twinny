@@ -4,7 +4,7 @@ import path from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTwinnyConfig } from "../config/index.js";
-import { checkForTwinnyUpgrade, prepareAndScheduleTwinnyUpgrade } from "./updater.js";
+import { checkForTwinnyUpgrade, prepareAndScheduleTwinnyUpgrade, twinnyChangelogUrl } from "./updater.js";
 
 type RunCommand = NonNullable<Parameters<typeof checkForTwinnyUpgrade>[0]["runCommand"]>;
 
@@ -17,6 +17,11 @@ afterEach(async () => {
 });
 
 describe("Twinny updater", () => {
+  it("links legacy changelog tags with v and new releases without v", () => {
+    expect(twinnyChangelogUrl("0.1.2")).toBe("https://github.com/OrekiDawson/codex-twinny-bridge/blob/v0.1.2/CHANGELOG.md");
+    expect(twinnyChangelogUrl("1.0.0-rc.1")).toBe("https://github.com/OrekiDawson/codex-twinny-bridge/blob/1.0.0-rc.1/CHANGELOG.md");
+  });
+
   it("checks npm dist-tags with the configured registry", async () => {
     const runCommand = npmMetadataCommand({
       latest: "1.2.0",

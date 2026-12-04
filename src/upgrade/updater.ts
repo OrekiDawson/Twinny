@@ -238,7 +238,20 @@ export async function scheduleTwinnyServiceRestart(
 }
 
 export function twinnyChangelogUrl(version: string): string {
-  return `https://github.com/hachiwii/twinny/blob/v${encodeURIComponent(version)}/CHANGELOG.md`;
+  const legacyVTags = new Set([
+    "0.1.0",
+    "0.1.1",
+    "0.1.2",
+    "0.1.3-alpha.46621190094.1",
+    "0.1.3-alpha.46622803584.1",
+    "0.1.4-alpha.46630942148.1",
+    "0.1.4-alpha.46644477413.1",
+    "1.0.0-alpha.466697613120001",
+    "1.0.0-alpha.473223930770001",
+    "1.0.0-alpha.473277009090001"
+  ]);
+  const tag = `${legacyVTags.has(version) ? "v" : ""}${encodeURIComponent(version)}`;
+  return `https://github.com/OrekiDawson/codex-twinny-bridge/blob/${tag}/CHANGELOG.md`;
 }
 
 async function readNpmPackageMetadata(options: {

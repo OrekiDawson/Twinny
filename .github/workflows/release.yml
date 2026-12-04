@@ -93,6 +93,9 @@ jobs:
           pnpm pack:release artifacts "${{ steps.version.outputs.version }}"
           ls -lh artifacts
 
+      - name: 核验发行归档中的版本元数据
+        run: node scripts/发行渠道.mjs verify "${{ steps.version.outputs.version }}" artifacts
+
       - name: 验证待发布离线包
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
@@ -161,18 +164,10 @@ jobs:
       - name: 为可信提交创建唯一标签
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
           RELEASE_SHA: ${{ github.sha }}
         run: |
-          if ! gh api --method POST "repos/$GH_REPO/git/refs" \
-            -f "ref=refs/tags/$RELEASE_VERSION" -f "sha=$RELEASE_SHA"; then
-            existing_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')
-            if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
-              echo "::error::发行标签未直接指向预期提交。"
-              exit 1
-            fi
-          fi
+          node scripts/发行渠道.mjs tag "$RELEASE_VERSION" "$RELEASE_SHA"
 
   npm:
     name: 发布至 npm

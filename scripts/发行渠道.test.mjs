@@ -6,7 +6,8 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
+import { gzipSync } from "node:zlib";
+import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.1230001";
 const bytes = Buffer.from("release archive");
@@ -19,6 +20,19 @@ const metadata = { name: "codex-twinny-bridge", version, dist: {
 const fetchWith = (meta, archive = bytes) => async (url) => url.endsWith("package.tgz")
   ? new Response(archive) : new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } });
 
+function tarball(files) {
+  const blocks = [];
+  for (const [name, value] of Object.entries(files)) {
+    const content = Buffer.from(value);
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, "utf8");
+    header.write(`${content.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+    blocks.push(header, content, Buffer.alloc((512 - content.length % 512) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
 test("npm publish receives a filesystem path for a relative artifact directory", () => {
   const filename = `codex-twinny-bridge-${version}.tgz`;
   let invocation;
@@ -26,6 +40,36 @@ test("npm publish receives a filesystem path for a relative artifact directory",
   assert.equal(invocation.command, "npm");
   assert.equal(invocation.args[1], path.resolve("artifacts", filename));
   assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
+});
+
+test("uses the npm-reported normalized tarball name and rejects unsafe paths", () => {
+  assert.equal(
+    npmPackOutputFilename(JSON.stringify([{ filename: "codex-twinny-bridge-1.0.0-beta.1.tgz" }])),
+    "codex-twinny-bridge-1.0.0-beta.1.tgz"
+  );
+  assert.throws(() => npmPackOutputFilename(JSON.stringify([{ filename: "../escape.tgz" }])), /safe tarball filename/);
+  assert.throws(() => npmPackOutputFilename("not-json"), /invalid JSON/);
+});
+
+test("checks the package and runtime versions inside the release archive", () => {
+  const releaseVersion = "1.0.0-beta.10+win.test";
+  const archive = tarball({
+    "package/package.json": JSON.stringify({ version: releaseVersion }),
+    "package/dist/version.json": JSON.stringify({ version: releaseVersion }),
+    "package/dist/version.js": `export const TWINNY_VERSION = ${JSON.stringify(releaseVersion)};\n`
+  });
+  assert.deepEqual(verifyReleaseArchive(archive, releaseVersion), { packageVersion: releaseVersion, runtimeVersion: releaseVersion });
+  assert.throws(() => verifyReleaseArchive(archive, "1.0.0-beta.11"), /does not match/);
+});
+
+test("refuses a new tag when an immutable historical v-prefixed tag exists", async () => {
+  const calls = [];
+  await assert.rejects(ensureReleaseTag("0.1.2", "a".repeat(40), "fake-token", "https://api.example.test", async (url, options) => {
+    calls.push({ url, options });
+    return new Response(JSON.stringify({ ref: "refs/tags/v0.1.2" }), { status: 200 });
+  }), /Historical v-prefixed tag v0.1.2 exists/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, undefined);
 });
 
 test("SemVer release channels accept stable, alpha, beta and RC project prereleases", () => {
@@ -211,6 +255,22 @@ test("a later duplicate starter prevents all asset deletions", async () => {
   let commands = 0;
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
   assert.equal(commands, 0);
+});
+
+test("legacy v-prefixed draft releases are rejected before inspecting starter assets", async () => {
+  const legacyDraft = { id: 77, tag_name: `v${version}`, prerelease: true, draft: true, assets: [
+    { id: 78, name: "package.tgz", state: "starter" }
+  ] };
+  let mutations = 0;
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map([["package.tgz", bytes]]),
+    directory: "artifacts",
+    getRelease: async () => legacyDraft,
+    command: () => { mutations += 1; },
+    upload: async () => { mutations += 1; }
+  }), /Legacy v-prefixed releases are immutable/);
+  assert.equal(mutations, 0);
 });
 
 test("asset upload sends the exact byte length over HTTP", async () => {

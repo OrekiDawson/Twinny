@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { releaseKind } from "./发行渠道.mjs";
+import { npmPackOutputFilename, releaseKind } from "./发行渠道.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(process.argv[2] ?? path.join(root, "artifacts"));
@@ -28,13 +28,16 @@ try {
   delete manifest.scripts.prepack;
   delete manifest.scripts.prepublishOnly;
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  run("npm", ["pack", "--ignore-scripts", "--silent", "--pack-destination", stage], stage);
-  copyFileSync(path.join(stage, filename), artifact, constants.COPYFILE_EXCL);
+  const npmPack = run("npm", ["pack", "--ignore-scripts", "--silent", "--json", "--pack-destination", stage], stage, { captureStdout: true });
+  const npmFilename = npmPackOutputFilename(npmPack.stdout);
+  const npmArtifact = path.join(stage, npmFilename);
+  if (!existsSync(npmArtifact)) throw new Error(`npm pack reported a missing artifact: ${npmFilename}`);
+  copyFileSync(npmArtifact, artifact, constants.COPYFILE_EXCL);
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }
 
-function run(command, args, cwd) {
+function run(command, args, cwd, { captureStdout = false } = {}) {
   let executable = command;
   if (process.platform === "win32") {
     const cli = command === "pnpm" ? process.env.npm_execpath : path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
@@ -46,7 +49,13 @@ function run(command, args, cwd) {
       args = [cli, ...args];
     }
   }
-  const result = spawnSync(executable, args, { cwd, stdio: "inherit", windowsHide: process.platform === "win32" });
+  const result = spawnSync(executable, args, {
+    cwd,
+    stdio: captureStdout ? ["ignore", "pipe", "inherit"] : "inherit",
+    encoding: captureStdout ? "utf8" : undefined,
+    windowsHide: process.platform === "win32"
+  });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status}`);
+  return result;
 }
