@@ -6,6 +6,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/twinny-core/**"
+      - "crates/twinny-i18n/**"
       - "scripts/cargo-msvc.cmd"
       - ".github/workflows/rust-ci.yml"
   push:
@@ -15,6 +16,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/twinny-core/**"
+      - "crates/twinny-i18n/**"
       - "scripts/cargo-msvc.cmd"
       - ".github/workflows/rust-ci.yml"
 

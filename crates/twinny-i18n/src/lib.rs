@@ -106,6 +106,23 @@ impl LocaleCode {
             _ => EN_US_RESOURCE,
         }
     }
+
+    /// Looks up a key in an optional region-specific overlay, then its language base resource.
+    /// The overlay must use the same nested JSON key structure as the base resources.
+    pub fn translation(
+        self,
+        key: &str,
+        regional_overlay: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        if let Some(overlay) = regional_overlay {
+            let overlay = flatten_resource(overlay)?;
+            if let Some(value) = overlay.get(key) {
+                return Ok(Some(value.clone()));
+            }
+        }
+
+        Ok(flatten_resource(self.resource_json())?.remove(key))
+    }
 }
 
 pub const ALL_LOCALE_OPTIONS: &[LocaleCode] = &[
@@ -157,7 +174,7 @@ fn normalize_chinese(region: Option<&str>, script: Option<&str>) -> LocaleCode {
             Some("SG") => LocaleCode::ZhSg,
             Some("MY") => LocaleCode::ZhMy,
             Some("CN") | None => LocaleCode::ZhCn,
-            Some(_) => LocaleCode::ZhCn,
+            Some(_) => LocaleCode::EnUs,
         },
     }
 }
@@ -166,7 +183,8 @@ fn simplified_locale(region: Option<&str>) -> LocaleCode {
     match region {
         Some("SG") => LocaleCode::ZhSg,
         Some("MY") => LocaleCode::ZhMy,
-        _ => LocaleCode::ZhCn,
+        Some("CN" | "TW" | "HK" | "MO") | None => LocaleCode::ZhCn,
+        Some(_) => LocaleCode::EnUs,
     }
 }
 
@@ -174,7 +192,9 @@ fn traditional_locale(region: Option<&str>) -> LocaleCode {
     match region {
         Some("HK") => LocaleCode::ZhHk,
         Some("MO") => LocaleCode::ZhMo,
-        _ => LocaleCode::ZhTw,
+        Some("CN" | "TW") | None => LocaleCode::ZhTw,
+        Some("SG" | "MY") => LocaleCode::ZhTw,
+        Some(_) => LocaleCode::EnUs,
     }
 }
 
@@ -221,6 +241,9 @@ pub fn validate_resources() -> Result<(), String> {
 fn flatten_resource(source: &str) -> Result<BTreeMap<String, String>, String> {
     let value: serde_json::Value = serde_json::from_str(source)
         .map_err(|error| format!("invalid translation resource JSON: {error}"))?;
+    if !value.is_object() {
+        return Err("translation resource root must be a JSON object".to_owned());
+    }
     let mut entries = BTreeMap::new();
     flatten_value(&value, "", &mut entries)?;
     Ok(entries)
@@ -255,10 +278,24 @@ fn flatten_value(
 
 fn placeholders(message: &str) -> Result<BTreeSet<String>, String> {
     let mut found = BTreeSet::new();
-    let mut remaining = message;
+    let mut offset = 0;
 
-    while let Some(start) = remaining.find("{{") {
-        let after_open = &remaining[start + 2..];
+    while offset < message.len() {
+        let rest = &message[offset..];
+        let next_open = rest.find("{{");
+        let next_close = rest.find("}}");
+
+        if matches!((next_open, next_close), (None, Some(_)))
+            || matches!((next_open, next_close), (Some(open), Some(close)) if close < open)
+        {
+            return Err(format!("unopened interpolation placeholder in {message:?}"));
+        }
+
+        let Some(start) = next_open else {
+            break;
+        };
+        let after_open_offset = offset + start + 2;
+        let after_open = &message[after_open_offset..];
         let Some(end) = after_open.find("}}") else {
             return Err(format!("unclosed interpolation placeholder in {message:?}"));
         };
@@ -267,11 +304,7 @@ fn placeholders(message: &str) -> Result<BTreeSet<String>, String> {
             return Err(format!("empty interpolation placeholder in {message:?}"));
         }
         found.insert(name.to_owned());
-        remaining = &after_open[end + 2..];
-    }
-
-    if remaining.contains("}}") {
-        return Err(format!("unopened interpolation placeholder in {message:?}"));
+        offset = after_open_offset + end + 2;
     }
     Ok(found)
 }
@@ -295,6 +328,9 @@ mod tests {
         assert_eq!(normalize_locale("zh-Hant-MO"), LocaleCode::ZhMo);
         assert_eq!(normalize_locale("zh-Hans-HK"), LocaleCode::ZhCn);
         assert_eq!(normalize_locale("zh-Hant-CN"), LocaleCode::ZhTw);
+        assert_eq!(normalize_locale("zh-US"), LocaleCode::EnUs);
+        assert_eq!(normalize_locale("zh-Hans-US"), LocaleCode::EnUs);
+        assert_eq!(normalize_locale("zh-Hant-US"), LocaleCode::EnUs);
         assert_eq!(normalize_locale("en-Latn-GB"), LocaleCode::EnGb);
     }
 
@@ -342,5 +378,32 @@ mod tests {
     #[test]
     fn shared_resources_have_matching_keys_and_placeholders() {
         validate_resources().expect("translation resources must remain in sync");
+    }
+
+    #[test]
+    fn regional_overlay_falls_back_to_language_base_key_by_key() {
+        let overlay = r#"{"common":{"retry":"Have another go"}}"#;
+        assert_eq!(
+            LocaleCode::EnGb
+                .translation("common.retry", Some(overlay))
+                .unwrap()
+                .as_deref(),
+            Some("Have another go")
+        );
+        assert_eq!(
+            LocaleCode::EnGb
+                .translation("common.followSystem", Some(overlay))
+                .unwrap()
+                .as_deref(),
+            Some("Follow system")
+        );
+    }
+
+    #[test]
+    fn rejects_non_object_resource_roots_and_unmatched_placeholders() {
+        assert!(flatten_resource(r#""#).is_err());
+        assert!(flatten_resource(r#""plain text""#).is_err());
+        assert!(placeholders("}} {{name}}").is_err());
+        assert!(placeholders("{{name").is_err());
     }
 }
