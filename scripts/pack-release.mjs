@@ -26,8 +26,6 @@ try {
   }
   run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--package-import-method=copy", "--ignore-scripts"], stage);
   manifest.bundleDependencies = true;
-  delete manifest.scripts.prepack;
-  delete manifest.scripts.prepublishOnly;
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   run("npm", ["pack", "--ignore-scripts", "--silent", "--pack-destination", stage], stage);
   copyFileSync(path.join(stage, filename), artifact, constants.COPYFILE_EXCL);
