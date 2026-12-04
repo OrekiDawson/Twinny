@@ -320,6 +320,7 @@ class GoalOutputAccumulator {
   private readonly completedTurnStatuses = new Map<string, string | undefined>();
   private readonly retiredTurnIds = new Set<string>();
   private activationGeneration = 0;
+  private goalStateRevision = 0;
   private agentMessageCallbackChain = Promise.resolve();
   private readonly startedAt = Date.now();
   private turnId: string | undefined;
@@ -384,12 +385,19 @@ class GoalOutputAccumulator {
     this.activationGeneration += 1;
   }
 
-  captureActivationTurn(): { generation: number; turnId: string | undefined } {
-    return { generation: this.activationGeneration, turnId: this.turnId };
+  captureActivationTurn(): { generation: number; turnId: string | undefined; goalStateRevision: number } {
+    return { generation: this.activationGeneration, turnId: this.turnId, goalStateRevision: this.goalStateRevision };
   }
 
-  recordGoalReadback(goal: ThreadGoal, observed: { generation: number; turnId: string | undefined }): void {
-    if (observed.generation !== this.activationGeneration || (observed.turnId && this.turnId !== observed.turnId)) {
+  recordGoalReadback(
+    goal: ThreadGoal,
+    observed: { generation: number; turnId: string | undefined; goalStateRevision: number }
+  ): void {
+    if (
+      observed.generation !== this.activationGeneration ||
+      observed.goalStateRevision !== this.goalStateRevision ||
+      (observed.turnId && this.turnId !== observed.turnId)
+    ) {
       return;
     }
     this.recordGoal(goal, observed.turnId ?? null, "snapshot");
@@ -399,6 +407,7 @@ class GoalOutputAccumulator {
     if (goal.threadId !== this.threadId) {
       return;
     }
+    this.goalStateRevision += 1;
     void Promise.resolve(this.callbacks.onGoalUpdated?.(goal, turnId, source)).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
