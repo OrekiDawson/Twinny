@@ -85,7 +85,7 @@ jobs:
         run: pnpm build --version "${{ steps.version.outputs.version }}"
 
       - name: 检查应用发行版本同步
-        run: node scripts/check-version-consistency.mjs "${{ steps.version.outputs.version }}"
+        run: node scripts/检查版本一致性.mjs "${{ steps.version.outputs.version }}"
 
       - name: 打包发行文件
         run: |

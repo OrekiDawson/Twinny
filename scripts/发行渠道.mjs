@@ -15,8 +15,13 @@ function digest(buffer, algorithm, encoding = "hex") {
 export function releaseKind(version) {
   const parsed = parseSemVer(version);
   if (!parsed.prerelease) return "stable";
-  const projectPrerelease = /^(alpha|beta|rc)\.([1-9]\d*)$/.exec(parsed.prerelease.join("."));
+  const prerelease = parsed.prerelease.join(".");
+  const projectPrerelease = /^(alpha|beta|rc)\.([1-9]\d*)$/.exec(prerelease);
   if (projectPrerelease) return projectPrerelease[1];
+  // Preserve recovery/read access for prereleases created before the project
+  // standardized on a single alpha.N identifier.
+  const legacyAlpha = /^alpha\.([1-9]\d*)\.([1-9]\d*)$/.exec(prerelease);
+  if (legacyAlpha) return "alpha";
   throw new Error("Invalid release version");
 }
 

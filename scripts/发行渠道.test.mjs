@@ -34,6 +34,7 @@ test("SemVer release channels accept stable, alpha, beta and RC project prerelea
   assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", npmTag: "next", prerelease: true });
   assert.deepEqual(releasePolicy("1.0.0-beta.123+win.x64"), { kind: "beta", npmTag: "beta", prerelease: true });
   assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("0.1.3-alpha.46622803584.1"), { kind: "alpha", npmTag: "next", prerelease: true });
   assert.deepEqual(releasePolicy("1.2.3+build.001"), { kind: "stable", npmTag: "latest", prerelease: false });
   for (const invalid of ["v1.2.3", "01.2.3", "1.2.3-alpha.01", "1.2.3-alpha.1.0", "1.2.3-01", "1.2.3+", "1.2.3+build..id"]) {
     assert.throws(() => releasePolicy(invalid), /Invalid/);

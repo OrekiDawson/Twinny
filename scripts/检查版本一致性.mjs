@@ -4,21 +4,21 @@ import { fileURLToPath } from "node:url";
 import { parseSemVer, releaseKind } from "./发行渠道.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const expected = process.argv[2];
 const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+const expected = process.argv[2] ?? manifest.version;
 
 if (manifest.name !== "codex-twinny-bridge" || typeof manifest.version !== "string") {
   throw new Error("package.json must declare the Twinny application name and authoritative SemVer version");
 }
 parseSemVer(manifest.version);
-if (expected) releaseKind(expected);
+releaseKind(expected);
 
 const versionJsonPath = path.join(root, "dist", "version.json");
 const versionJsPath = path.join(root, "dist", "version.js");
 const builtVersion = JSON.parse(readFileSync(versionJsonPath, "utf8")).version;
 if (typeof builtVersion !== "string") throw new Error("dist/version.json is missing its version string");
 parseSemVer(builtVersion);
-if (expected && builtVersion !== expected) {
+if (builtVersion !== expected) {
   throw new Error(`Built app version ${builtVersion} does not match release version ${expected}`);
 }
 const builtModule = readFileSync(versionJsPath, "utf8");
