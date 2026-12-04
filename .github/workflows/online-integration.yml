@@ -1,0 +1,28 @@
+name: 可信线上集成测试
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  online:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    name: DeepSeek Responses 与飞书应用认证
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出可信 main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: 运行低消耗真实集成请求
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          TWINNY_LARK_APP_ID: ${{ secrets.TWINNY_LARK_APP_ID }}
+          TWINNY_LARK_APP_SECRET: ${{ secrets.TWINNY_LARK_APP_SECRET }}
+        run: cargo test --locked -p twinny-core --test online_integration -- --ignored --test-threads=1

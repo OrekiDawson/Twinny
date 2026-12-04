@@ -5,8 +5,10 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "deny.toml"
       - "crates/twinny-core/**"
       - ".github/workflows/rust-ci.yml"
+      - ".github/workflows/online-integration.yml"
   push:
     branches:
       - main
@@ -14,8 +16,10 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "deny.toml"
       - "crates/twinny-core/**"
       - ".github/workflows/rust-ci.yml"
+      - ".github/workflows/online-integration.yml"
 
 permissions:
   contents: read
@@ -41,3 +45,21 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: 运行测试
         run: cargo test --workspace --locked
+
+  supply-chain:
+    name: Rust 依赖安全与许可证检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Rust 稳定版
+        uses: dtolnay/rust-toolchain@stable
+      - name: 安装 cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: 检查已知安全公告
+        run: cargo audit
+      - name: 安装 cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: 检查依赖来源、许可证及重复版本
+        run: cargo deny check

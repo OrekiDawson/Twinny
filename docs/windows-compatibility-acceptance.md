@@ -30,16 +30,28 @@
 | 正式安装包 | GUI EXE 安装、静默部署、覆盖升级、失败回滚、卸载/重装可用；验证应用列表入口、开始菜单项、可选桌面项及 SHA-256 |
 | Codex 执行 | 保留用户的 `CODEX_HOME`、`codex-3rdparty`、IKunCode 与 `gpt-6.1-terra high` 配置；真实 Codex 请求可启动 App Server 并返回结果 |
 | Shell 与 Git | Git Bash、PowerShell、CMD、Git 和 GitHub CLI 的文件、网络及仓库操作可用；不产生可见黑框 |
-| OAuth | 保留既有飞书授权；授权时仅显示用户请求的浏览器 GUI，后台回调监听不弹控制台 |
+| Codex 认证 | ChatGPT 原生登录默认推荐；浏览器/官方设备授权只调用 Codex CLI 支持的流程；检查已有登录状态、账号切换、退出、重新授权及凭据保留；分别验证官方 API Key 与 Responses 兼容 Provider，不混用认证状态、不自动回退 |
+| 环境与迁移 | 自动检测/手动选择 CLI 和 `CODEX_HOME`；新建独立环境；复制 Skills/MCP/AGENTS；逐项冲突处理、失败回滚；不复制认证密钥；现有会话不中断；验证 Skills 可发现和 MCP 加载 |
+| 飞书 OAuth | 保留既有飞书授权；它与 Codex 账号相互独立。授权时仅显示用户请求的浏览器 GUI，后台回调监听不弹控制台 |
 | 并发与长跑 | 双会话并行、Steer、`/goal` 长跑、异常退出恢复、子进程回收、断线重连和会话恢复正常 |
 | 后台计划任务 | 普通用户权限注册、启动、停止、日志读取与重启恢复正常，且无控制台窗口 |
 
 每次验收记录 Windows 版本、是否为管理员、用户令牌类型、提交 SHA、操作步骤、进程链、窗口观察结果、权限错误原文及日志位置。未能在真实 Windows 桌面执行的项目标记为 **NOT VERIFIED**，不得以模拟、单测或静态检查替代。
 
+## 可信线上集成测试
+
+- 普通 `pull_request` CI 不注入 Repository Secrets。线上工作流仅允许可信仓库分支受控触发，并把 `OPENAI_API_KEY`、`TWINNY_LARK_APP_ID`、`TWINNY_LARK_APP_SECRET` 限定传给必要步骤；fork PR 和不可信代码不得接触 Secrets。
+- 以低 Token、低费用真实请求验证 OpenAI Responses、官方 Codex App Server 和 Rust 网络路径；飞书认证与消息测试限定隔离授权会话。ChatGPT 原生登录须独立做桌面授权验收。
+- 任何真实集成结果均须脱敏；报告不含凭据或敏感响应体。失败必须标为失败，不可用 Mock 代替。测试不能改变生产默认供应商或触发自动付费回退。
 ## 权限受限的受管执行层
 
 若当前自动化环境拒绝任务计划程序、桌面交互、进程终止或其他 OS 操作，先保存可核验错误（例如拒绝访问/HRESULT），区分 Twinny 代码路径与受管执行层的能力边界。不得自动提升权限或修改系统策略。该场景仍为 **NOT VERIFIED**，需在用户普通桌面权限环境中另行完成验收。
 
+## 原生编译与发行符号
+
+- 使用官方 stable Rust；Windows 用 MSVC ABI 和 `link.exe` 原生构建，Linux 用 GNU ABI，可使用 Clang/LLVM LLD；macOS 使用原生 Apple 工具链。各平台 CI 必须由对应原生 Runner 执行。
+- Windows 不以 MinGW 为默认生产工具链。`lld-link` 仅可作为验证过的开发加速选项。
+- Release 启用 Thin LTO；体积裁剪必须保留并归档独立 PDB/dSYM/debug 符号等平台符号文件。验收构建产物时确认符号与二进制版本对应。
 ## 跨平台回归门禁
 
 - Windows 修复不得改变 Linux/macOS 的 Shell、服务、进程组信号、文件权限或安装行为。

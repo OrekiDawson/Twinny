@@ -11,12 +11,61 @@
 - 迁移必须保留配置、OAuth 凭据、会话及任务状态的读取和兼容迁移；不擅自切换模型供应商，也不回退到 OpenAI 付费 API。
 - 记录迁移前后有效业务代码行数、依赖数、包体积、内存和后台行为作为观察数据，不把减少行数当作目标。
 
-## 凭据
+## 依赖与供应链安全
 
-- 源码、提交、日志和发行产物不得包含凭据。可由仓库维护者手动设置确有需要的 GitHub Actions Secrets；优先采用 OIDC 和最小权限，并只传给实际需要该凭据的步骤。
-- 不在 PR、评论、终端输出或诊断信息中读取、复制或回显 Secret 值。测试和发行流程应使用虚构值或 GitHub 提供的短期 `GITHUB_TOKEN`。
-- DeepSeek 等第三方密钥只能供显式选定的对应 Provider 使用；不得因变量名或缺失配置而切换到 OpenAI 官方 API。
+- Rust 优先使用标准库及成熟、活跃维护的 crate；保留 Tokio、Serde、serde_json、thiserror 等合理基础依赖，按需启用 features，避免 `full` 和功能重复的依赖。
+- 使用最新兼容稳定版本，不盲目追新或无故降级；提交并维护 `Cargo.lock`，生产构建及 CI 使用 `--locked`。
+- Rust CI 必须运行 `cargo audit` 与 `cargo deny`，检查已知漏洞、恶意/异常来源和许可证冲突。Socket.dev 检查继续保留；其综合评分只作风险参考，低分须看具体原因，不以评分本身作为门禁或替换成熟依赖的理由。
+- 不关闭真实安全检查、不为绕过告警随意加白名单或降级依赖。漏洞按可利用性和影响处理；许可证策略保持明确且可审计。
+- Rust 模块替换后，同步删除已无生产/测试用途的 TypeScript 实现和 npm 依赖，重点逐项评估 `undici`、`proper-lockfile`、`execa`、`commander`、`pino`/`pino-pretty`、`posthog-node`、`@larksuiteoapi/node-sdk`、`zod`、`vitest`/coverage。仍由 GUI、构建或未迁移模块使用的依赖可以保留；迁移未完成时不得误删仍在用代码。
+- 最终生产运行不依赖 Node.js、npm、pnpm 或 Node.js Sidecar。GUI 构建和测试阶段可继续使用 Node.js。
+- 迁移指标记录 Rust/TypeScript 有效业务代码行数、直接/间接及生产依赖数量、安装包和安装后占用、空闲/双会话内存、冷启动及后台稳定性。指标用于比较，不设脱离真实需求的减量目标。
+## Rust 编译与链接工具链
 
+- Rust 使用官方 stable 工具链；CI 在 Windows、Linux、macOS 原生 Runner 上构建和验收，不用交叉链接器替代平台验证。
+- Windows 生产构建使用 MSVC ABI 和 Visual Studio 提供的 `link.exe`。MinGW 不作为默认或发行工具链；可单独评估 `lld-link` 作为开发加速选项，不强制替换生产链接器。
+- Linux 使用 GNU ABI；可采用 Clang 驱动与 LLVM LLD 链接。必须验证目标 Runner 的 GNU 系统库、动态链接和发行兼容性。
+- 不为统一链接器而牺牲任一平台 ABI 或原生兼容性。
+- Release 构建启用 Thin LTO，并评估体积优化；生产二进制必须保留可独立归档/上传的调试符号或平台等效符号文件，确保崩溃可追踪。禁止在未生成并验证独立符号产物时直接剥离符号。
+## 供应商注册表与动态模型
+
+- 第三方供应商预设的唯一来源是 OpenHub 最新源码中已实现的 Provider Registry；不得从聊天记录、任务书、models.dev、官网名单或猜测重建预设。OpenHub 的任务书可提供背景，但不能替代已实现的注册表。当前检查到的 OpenHub `main` 尚无已实现的 AI Provider Registry，因此在其源码出现前只保留官方 OpenAI 与自定义入口，不新建第三方预设。
+- 以每次同步的 OpenHub commit 为版本依据，保持供应商显示名、稳定 ID、排序、图标、官网和对应 Base URL 与其注册表一致。缺少或无法对应的字段保持缺失，并阻止声称完成同步；不得自行造值。
+- 当前 Codex 兼容范围限 OpenAI Compatible 且使用 Responses API。Chat Completions 的支持状态必须单独表示；Codex 不支持 `wire_api = "chat"`，不可把 Chat Completions 供应商标成可用，也不可加协议转换层。支持多种协议的供应商只采用其明确可用的 Responses 配置。
+- 供应商预设的存在不等于 Codex 可用。只有 OpenHub 来源配置和 Codex Responses 实际兼容依据都明确时才能标记可用；未知状态应显示为未验证。官方 ChatGPT 账号原生登录、OpenAI 官方 API Key 登录和用户自定义 OpenAI Compatible 入口始终保留。
+- 安装向导与 Tauri/Material Design 3 设置中心只能读取同一份 Rust 注册表；不维护第二份 TypeScript 预设清单。用户可覆盖 Base URL、模型和 Provider 参数，升级不得覆盖用户值。
+- 模型清单从用户当前选中的 Provider、区域、Base URL 和凭据所对应的 Models API 动态获取；不得把 models.dev 当成实际可用模型列表或把密钥发给它。models.dev 只可在不上传凭据的前提下补充缓存的名称/能力元数据。
+- 动态模型列表采用有界缓存、手动刷新和失败时同一 Provider 的过期缓存回退；端点或配置/凭据版本变化时失效。Models API 不可用时允许用户手输模型 ID，不擅自改选供应商或跨供应商故障转移；不得用可能计费的推理请求探测模型。
+- Twinny 不依赖 OpenHub 在线，也不在运行时请求 OpenHub。允许开发期/构建期同步已审查的注册表快照，并记录源 commit 与许可/署名信息。
+
+## Codex 原生认证
+
+- 首次向导和 Material Design 3 设置中心提供 ChatGPT 账号原生登录（默认推荐）、OpenAI 官方 API Key、OpenAI Compatible 第三方 API 三种独立认证方式。飞书授权单独管理，不混入 Codex 认证。
+- ChatGPT 浏览器 OAuth 和设备授权一律启动当前 Codex CLI/App Server 官方支持的流程；Twinny 不实现 OAuth、不逆向私有接口、不自行处理 Codex Token。不得在注册表或 UI 中暴露敏感 Token。
+- 读取和显示登录状态使用官方 Codex 行为；支持用户主动切换账号、退出和重新授权，且不得擅自切换认证方式。登录进程可能影响当前 Codex HOME 的凭据时，应先明确告知用户并保护已有会话，不自动中断其他会话。
+- 复用已有 Codex HOME 与官方凭据，不要求已有用户重新授权。ChatGPT 登录凭据和 API Key 配置分离；API Key 仅写入官方支持的凭据存储/环境变量路径，不复制到 Twinny 日志或明文导出。
+- 不以 OpenAI API Key、第三方 Provider 或任何付费故障转移替代 ChatGPT 登录。官方认证命令的 GUI 启动需保留用户可见的浏览器授权入口，同时后台父/子控制台窗口按平台规则隐藏。
+
+## Codex 环境与一键迁移
+
+- GUI 支持自动检测和手动选择 Codex CLI 可执行文件/安装目录，并允许选择现有 `CODEX_HOME` 或创建独立目录。多个环境的路径、认证方式、Provider、模型及推理强度彼此隔离。
+- 首次向导与设置中心调用相同 Rust 环境管理和迁移服务；环境切换默认仅影响新会话，不得改变或中断正在运行会话绑定的 Codex 环境。
+- 一键迁移只复制，不移动、删除或修改源数据。开始前展示清单/摘要；冲突逐项提供跳过、覆盖、保留副本选项；迁移失败回滚本次已写入内容。
+- 默认迁移官方用户级 Skills（含资源/脚本/依赖说明）、MCP 配置和用户级 `AGENTS.md`。只有 Codex 官方机制能安全恢复时才提供历史会话/任务迁移。
+- MCP 配置使用 TOML 结构化解析和按条目合并；不得整体覆盖目标 `config.toml`。目标环境已有的认证、Provider、模型、推理强度及其他用户配置必须保留。
+- 默认排除 `auth.json`、API Key、OAuth/访问令牌、私钥及其他凭据；提供兼容的 Skill/MCP 依赖检查，识别外部环境变量、绝对路径、符号链接和系统凭据依赖，迁移前清楚展示需要手工处理的内容。
+- 迁移实现完全使用 Rust 文件/配置 API，不调用 Node.js 后端或不必要的 Shell 中间层；遵循当前 Codex 官方目录和原生配置格式，不创建 Twinny 私有兼容格式。
+- 完成后检查 Skills 是否可发现、MCP 配置是否可加载，并在不自动发起收费请求的前提下报告连接状态；真实连接测试必须由用户主动触发。
+
+## 凭据与可信线上集成测试
+
+- 源码、提交、日志、测试报告、构建产物和发行包不得包含凭据。维护者已配置的 Actions Repository Secrets `OPENAI_API_KEY`、`TWINNY_LARK_APP_ID`、`TWINNY_LARK_APP_SECRET` 仅用于明确授权的线上集成测试。
+- 只有可信仓库分支上的受控工作流可注入这些 Secrets。`pull_request` 工作流和来自 fork/不可信分支的代码绝不获得 Secrets；线上测试优先由受限的手动触发工作流运行，并限定可信分支。
+- Secret 只传给实际需要的单一步骤，使用 GitHub 日志脱敏；不打印请求头、Token、Key、完整环境变量、敏感响应体或可能含凭据的异常。测试报告只保存通过/失败、HTTP 状态类别和脱敏诊断。
+- 线上测试允许低成本官方 API Responses 请求、官方 Codex App Server 模型请求、飞书应用认证/Token 获取/API 连接及授权测试会话消息收发、Rust 真实网络测试，以及迁移前后协议行为对比。每个关键迁移节点运行一次必要用例，避免重复收费请求和无意义长跑。
+- 飞书消息测试只使用明确指定的隔离测试会话；不得向普通用户会话发送测试消息。ChatGPT 账号原生登录另行在桌面真实授权验收，不以 API Key 测试代替。
+- 线上测试不得自动把官方 API 设置为生产默认 Provider；不得把测试密钥写入配置样例、源码、日志、测试报告、缓存或产物。DeepSeek 等密钥仅供用户显式选中的对应 Provider，禁止自动回退或切换供应商。
+- 线上集成失败如实报告，禁止用 Mock、跳过步骤或静态检查结果冒充真实通过。普通 PR CI 继续无 Secrets 地运行。
 ## Codex 配置目录
 
 - Codex 默认使用 CC Switch 管理的 `~/.codex-3rdparty`；显式设置的 `CODEX_HOME` 和 profile 配置必须传递给子进程。

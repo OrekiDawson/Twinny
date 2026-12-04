@@ -1,7 +1,8 @@
+use std::collections::VecDeque;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
@@ -14,6 +15,10 @@ pub enum AppServerError {
     Io(#[source] std::io::Error),
     #[error("Codex App Server sent invalid JSONL: {0}")]
     Protocol(#[from] serde_json::Error),
+    #[error("Codex App Server rejected a request")]
+    Remote,
+    #[error("Codex App Server exited before replying (code: {0:?})")]
+    ProcessExited(Option<i32>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -34,6 +39,7 @@ pub struct AppServerProcess {
     stderr: Lines<BufReader<ChildStderr>>,
     stdout_open: bool,
     stderr_open: bool,
+    queued_events: VecDeque<AppServerEvent>,
 }
 
 impl AppServerProcess {
@@ -67,6 +73,7 @@ impl AppServerProcess {
             stderr: BufReader::new(stderr).lines(),
             stdout_open: true,
             stderr_open: true,
+            queued_events: VecDeque::new(),
         })
     }
 
@@ -84,6 +91,52 @@ impl AppServerProcess {
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
+        if let Some(event) = self.queued_events.pop_front() {
+            return Ok(event);
+        }
+        self.read_stream_event().await
+    }
+
+    /// Sends one JSON-RPC request and retains unrelated notifications for the caller.
+    /// Callers serialize access to a process; independent sessions use independent processes.
+    pub async fn request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, AppServerError> {
+        self.send(&request_envelope(id, method, params)).await?;
+
+        loop {
+            match self.read_stream_event().await? {
+                AppServerEvent::Message(message) if message.get("id") == Some(&Value::from(id)) => {
+                    return if message.get("error").is_some() {
+                        Err(AppServerError::Remote)
+                    } else {
+                        Ok(message)
+                    };
+                }
+                AppServerEvent::Exited(status) => {
+                    return Err(AppServerError::ProcessExited(status.code()));
+                }
+                event => self.queued_events.push_back(event),
+            }
+        }
+    }
+
+    /// Reads the model catalog exposed by the official Codex App Server.
+    /// Codex selects and refreshes the catalog for its active provider.
+    pub async fn list_models(
+        &mut self,
+        request_id: u64,
+        provider_id: Option<&str>,
+    ) -> Result<Value, AppServerError> {
+        let request = model_list_request(request_id, provider_id);
+        self.request(request_id, "model/list", request["params"].clone())
+            .await
+    }
+
+    async fn read_stream_event(&mut self) -> Result<AppServerEvent, AppServerError> {
         if !self.stdout_open && !self.stderr_open {
             return self
                 .child
@@ -152,12 +205,36 @@ pub fn app_server_args() -> [&'static str; 3] {
     ["app-server", "--listen", "stdio://"]
 }
 
+fn request_envelope(id: u64, method: &str, params: Value) -> Value {
+    json!({ "id": id, "method": method, "params": params })
+}
+
+pub fn model_list_request(request_id: u64, provider_id: Option<&str>) -> Value {
+    let params = provider_id
+        .map(|provider_id| json!({ "modelProvider": provider_id }))
+        .unwrap_or_else(|| json!({}));
+    request_envelope(request_id, "model/list", params)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::app_server_args;
+    use super::{app_server_args, model_list_request};
+    use serde_json::json;
 
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
         assert_eq!(app_server_args(), ["app-server", "--listen", "stdio://"]);
+    }
+
+    #[test]
+    fn delegates_dynamic_model_discovery_to_the_official_app_server() {
+        assert_eq!(
+            model_list_request(17, Some("deepseek")),
+            json!({ "id": 17, "method": "model/list", "params": { "modelProvider": "deepseek" } })
+        );
+        assert_eq!(
+            model_list_request(18, None),
+            json!({ "id": 18, "method": "model/list", "params": {} })
+        );
     }
 }
