@@ -97,7 +97,8 @@ test("SemVer release channels accept stable, alpha, beta and RC project prerelea
   assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", npmTag: "next", prerelease: true });
   assert.deepEqual(releasePolicy("1.0.0-beta.123+win.x64"), { kind: "beta", npmTag: "beta", prerelease: true });
   assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", npmTag: "next", prerelease: true });
-  assert.deepEqual(releasePolicy("0.1.3-alpha.46622803584.1"), { kind: "alpha", npmTag: "next", prerelease: true });
+  assert.throws(() => releasePolicy("0.1.3-alpha.46622803584.1"), /Invalid release version/);
+  assert.deepEqual(releasePolicy("0.1.3-alpha.46622803584.1", { allowLegacyAlpha: true }), { kind: "alpha", npmTag: "next", prerelease: true });
   assert.deepEqual(releasePolicy("1.2.3+build.001"), { kind: "stable", npmTag: "latest", prerelease: false });
   for (const invalid of ["v1.2.3", "01.2.3", "1.2.3-alpha.01", "1.2.3-alpha.1.0", "1.2.3-01", "1.2.3+", "1.2.3+build..id"]) {
     assert.throws(() => releasePolicy(invalid), /Invalid/);
@@ -293,7 +294,7 @@ test("legacy v-prefixed draft releases are rejected before inspecting starter as
     command: () => { mutations += 1; },
     upload: async () => { mutations += 1; },
     runId: "123"
-  }), /Legacy v-prefixed releases are immutable/);
+  }), /Legacy releases are immutable/);
   assert.equal(mutations, 0);
 });
 
@@ -407,4 +408,19 @@ test("legacy v-prefixed releases remain readable but immutable", async () => {
     version, files: new Map([["missing.tgz", bytes]]), directory: "artifacts", getRelease: async () => legacy,
     command: () => { calls += 1; }, upload: async () => { calls += 1; }, runId: "123"
   }), /immutable/);
+});
+
+test("legacy multi-part Alpha history is read-only and cannot create new releases", async () => {
+  const legacyVersion = "0.1.3-alpha.46622803584.1";
+  const release = { id: 77, tag_name: legacyVersion, prerelease: true, draft: false, assets: [] };
+  let mutations = 0;
+  await reconcileRelease({
+    version: legacyVersion, files: new Map(), directory: "artifacts", getRelease: async () => release,
+    command: () => { mutations += 1; }, upload: async () => { mutations += 1; }, runId: "123"
+  });
+  await assert.rejects(reconcileRelease({
+    version: legacyVersion, files: new Map(), directory: "artifacts", getRelease: async () => null,
+    command: () => { mutations += 1; }, upload: async () => { mutations += 1; }, runId: "123"
+  }), /read-only and cannot create new releases/);
+  assert.equal(mutations, 0);
 });

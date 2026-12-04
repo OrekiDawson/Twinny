@@ -19,15 +19,16 @@ export function releaseKind(version) {
   const prerelease = parsed.prerelease.join(".");
   const projectPrerelease = /^(alpha|beta|rc)\.([1-9]\d*)$/.exec(prerelease);
   if (projectPrerelease) return projectPrerelease[1];
-  // Preserve recovery/read access for prereleases created before the project
-  // standardized on a single alpha.N identifier.
-  const legacyAlpha = /^alpha\.([1-9]\d*)\.([1-9]\d*)$/.exec(prerelease);
-  if (legacyAlpha) return "alpha";
   throw new Error("Invalid release version");
 }
 
-export function releasePolicy(version) {
-  const kind = releaseKind(version);
+function isLegacyAlphaVersion(version) {
+  const parsed = parseSemVer(version);
+  return /^alpha\.[1-9]\d*\.[1-9]\d*$/.test(parsed.prerelease?.join(".") ?? "");
+}
+
+export function releasePolicy(version, { allowLegacyAlpha = false } = {}) {
+  const kind = allowLegacyAlpha && isLegacyAlphaVersion(version) ? "alpha" : releaseKind(version);
   return { kind, npmTag: kind === "stable" ? "latest" : kind === "beta" ? "beta" : "next", prerelease: kind !== "stable" };
 }
 
@@ -180,7 +181,7 @@ export function assertStableUpgrade(previous, candidate) {
 }
 
 export function readArtifact(version, directory) {
-  releaseKind(version);
+  releasePolicy(version, { allowLegacyAlpha: true });
   const filename = `${packageName}-${version}.tgz`;
   const archive = readFileSync(path.join(directory, filename));
   const sums = readFileSync(path.join(directory, "SHA256SUMS"));
@@ -240,7 +241,7 @@ export async function checkNpm(version, bytes, base = registry, fetchImpl = fetc
 }
 
 export function checkRelease(release, version, files) {
-  if (!Number.isSafeInteger(release.id) || release.id <= 0 || ![version, `v${version}`].includes(release.tag_name) || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
+  if (!Number.isSafeInteger(release.id) || release.id <= 0 || ![version, `v${version}`].includes(release.tag_name) || release.prerelease !== releasePolicy(version, { allowLegacyAlpha: true }).prerelease || typeof release.draft !== "boolean") {
     throw new Error("GitHub release identity mismatch");
   }
   const missing = [];
@@ -275,11 +276,12 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
 }
 
 export async function reconcileRelease({ version, files, directory, getRelease, command, upload, runId }) {
-  const { kind } = releasePolicy(version);
+  const { kind } = releasePolicy(version, { allowLegacyAlpha: true });
   if (!/^\d+$/.test(runId ?? "")) throw new Error("A GitHub Actions run ID is required to reconcile a release");
   const runMarker = `<!-- twinny-release-run:${runId} -->`;
   let release = await getRelease();
   if (!release) {
+    if (isLegacyAlphaVersion(version)) throw new Error("Legacy Alpha versions are read-only and cannot create new releases");
     const label = kind === "rc" ? "RC" : kind === "beta" ? "Beta" : "Alpha";
     const notes = kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`;
     const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", `${notes}\n\n${runMarker}`, "--verify-tag", "--draft"];
@@ -290,10 +292,10 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
   const releaseId = release.id;
   const legacyTag = release.tag_name === `v${version}`;
-  if (legacyTag) {
-    if (release.draft) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
+  if (legacyTag || isLegacyAlphaVersion(version)) {
+    if (release.draft) throw new Error("Legacy releases are immutable; refusing to change them");
     const missing = checkRelease(release, version, files);
-    if (missing.length) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
+    if (missing.length) throw new Error("Legacy releases are immutable; refusing to change them");
     return;
   }
   if (!release.draft) {
