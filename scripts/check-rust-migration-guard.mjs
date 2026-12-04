@@ -28,9 +28,8 @@ export function checkMigrationGuard(root = repositoryRoot) {
   }
 
   const ids = new Set();
-  const sourceFiles = listSourceFiles(path.join(root, "src"));
-  const sourceContents = sourceFiles.map((file) => ({
-    file,
+  const sourceContents = listSourceFiles(path.join(root, "src")).map((file) => ({
+    relativePath: path.relative(root, file).replaceAll("\\", "/"),
     text: readFileSync(file, "utf8"),
   }));
 
@@ -48,11 +47,14 @@ export function checkMigrationGuard(root = repositoryRoot) {
       errors.push(`${module.id}: rustEntrypoint is required`);
     }
 
+    let valid = true;
     for (const field of ["legacyPaths", "forbiddenImports", "forbiddenDependencies", "forbiddenPackageEntries"]) {
       if (!Array.isArray(module[field]) || module[field].some((value) => typeof value !== "string" || value.trim() === "")) {
         errors.push(`${module.id}: ${field} must be an array of non-empty strings`);
+        valid = false;
       }
     }
+    if (!valid) continue;
 
     for (const legacyPath of module.legacyPaths ?? []) {
       if (path.isAbsolute(legacyPath) || legacyPath.split(/[\\/]/).includes("..")) {
@@ -62,27 +64,28 @@ export function checkMigrationGuard(root = repositoryRoot) {
       }
     }
 
-    for (const specifier of module.forbiddenImports ?? []) {
-      const escaped = escapeRegExp(specifier.replaceAll("\\", "/"));
-      const pattern = new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*(?:\\(\\s*)?|\\brequire\\s*\\(\\s*)["']${escaped}(?:["'/])`);
-      for (const { file, text } of sourceContents) {
-        if (pattern.test(text.replaceAll("\\", "/"))) {
-          errors.push(`${module.id}: retired import ${specifier} found in ${path.relative(root, file)}`);
-        }
+    for (const specifier of module.forbiddenImports) {
+      const pattern = importPattern(specifier);
+      for (const { relativePath, text } of sourceContents) {
+        if (pattern.test(text)) errors.push(`${module.id}: retired import ${specifier} found in ${relativePath}`);
       }
     }
 
     for (const dependency of module.forbiddenDependencies ?? []) {
-      if (packageJson.dependencies?.[dependency] || packageJson.optionalDependencies?.[dependency]) {
+      if (packageJson.dependencies?.[dependency] || packageJson.optionalDependencies?.[dependency] || packageJson.peerDependencies?.[dependency]) {
         errors.push(`${module.id}: retired production dependency remains: ${dependency}`);
       }
     }
 
     for (const pointer of module.forbiddenPackageEntries ?? []) {
-      const segments = pointer.split("/").filter(Boolean).map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+      if (!isValidJsonPointer(pointer)) {
+        errors.push(`${module.id}: invalid package entry JSON pointer ${pointer}`);
+        continue;
+      }
+      const segments = pointer.slice(1).split("/").map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
       let value = packageJson;
       for (const segment of segments) value = value?.[segment];
-      if (segments.length > 0 && value !== undefined) {
+      if (value !== undefined) {
         errors.push(`${module.id}: retired package entry remains: ${pointer}`);
       }
     }
@@ -103,8 +106,15 @@ function listSourceFiles(directory) {
   });
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function importPattern(specifier) {
+  const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const trivia = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*)*`;
+  return new RegExp(String.raw`(?:\bfrom${trivia}|\bimport${trivia}(?:\(${trivia})?|\brequire${trivia}\(${trivia}|\.require${trivia}\(${trivia})["'\x60]${escaped}(?:["'\x60/])`);
+}
+
+function isValidJsonPointer(pointer) {
+  if (typeof pointer !== "string" || !pointer.startsWith("/") || pointer.length < 2) return false;
+  return pointer.slice(1).split("/").every((segment) => segment !== "" && !/~(?![01])/.test(segment));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

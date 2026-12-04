@@ -41,14 +41,16 @@ test("retired source, imports, production dependencies and package entries fail"
     forbiddenPackageEntries: ["/bin/legacy-runtime"],
   });
   writeFileSync(path.join(root, "src", "legacy-runtime.ts"), "export {};");
-  writeFileSync(path.join(root, "src", "index.ts"), 'import "legacy-runtime";');
+  writeFileSync(path.join(root, "src", "index.ts"), 'import /* retained for testing */ "legacy-runtime";');
+  writeFileSync(path.join(root, "src", "dynamic.ts"), 'const imported = import(`legacy-runtime`);');
+  writeFileSync(path.join(root, "src", "require.ts"), 'const required = module.require("legacy-runtime");');
   writeFileSync(path.join(root, "package.json"), JSON.stringify({
     dependencies: { "legacy-runtime-package": "1.0.0" },
     bin: { "legacy-runtime": "dist/legacy.js" },
   }));
 
   const errors = checkMigrationGuard(root);
-  assert.equal(errors.length, 4);
+  assert.equal(errors.length, 6);
   assert.match(errors.join("\n"), /retired source path still exists/);
   assert.match(errors.join("\n"), /retired import/);
   assert.match(errors.join("\n"), /retired production dependency remains/);
@@ -66,4 +68,30 @@ test("invalid ledger entries fail closed", (t) => {
   });
   const errors = checkMigrationGuard(root);
   assert.ok(errors.some((error) => error.includes("Invalid or duplicate retired module id")));
+});
+
+test("malformed field types and package pointers fail with validation errors", (t) => {
+  const root = fixture(t, {
+    id: "codex-runtime",
+    rustEntrypoint: "twinny_core::runtime",
+    legacyPaths: {},
+    forbiddenImports: [],
+    forbiddenDependencies: [],
+    forbiddenPackageEntries: ["/bin//invalid"],
+  });
+  const errors = checkMigrationGuard(root);
+  assert.ok(errors.some((error) => error.includes("legacyPaths must be an array")));
+  assert.ok(!errors.some((error) => error.includes("TypeError")));
+});
+
+test("empty package entry pointers fail with a validation error", (t) => {
+  const root = fixture(t, {
+    id: "codex-runtime",
+    rustEntrypoint: "twinny_core::runtime",
+    legacyPaths: [],
+    forbiddenImports: [],
+    forbiddenDependencies: [],
+    forbiddenPackageEntries: ["/bin//invalid"],
+  });
+  assert.ok(checkMigrationGuard(root).some((error) => error.includes("invalid package entry JSON pointer")));
 });
