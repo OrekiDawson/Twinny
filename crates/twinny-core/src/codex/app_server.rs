@@ -236,10 +236,10 @@ impl AppServerProcess {
             Err(error) => return Err(self.fail_event_handling(error).await),
         };
 
-        if let Some(response) = response {
-            if let Err(error) = self.send(&response).await {
-                return Err(self.fail_event_handling(error).await);
-            }
+        if let Some(response) = response
+            && let Err(error) = self.send(&response).await
+        {
+            return Err(self.fail_event_handling(error).await);
         }
         Ok(())
     }
@@ -337,12 +337,12 @@ impl AppServerProcess {
         let mut tree_termination_error = None;
         if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
             #[cfg(windows)]
-            if let Some(pid) = self.child.id() {
-                if let Err(error) = terminate_windows_process_tree(pid).await {
-                    tree_termination_error = Some(error.to_string());
-                    if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
-                        self.child.start_kill().map_err(AppServerError::Io)?;
-                    }
+            if let Some(pid) = self.child.id()
+                && let Err(error) = terminate_windows_process_tree(pid).await
+            {
+                tree_termination_error = Some(error.to_string());
+                if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
+                    self.child.start_kill().map_err(AppServerError::Io)?;
                 }
             }
 
