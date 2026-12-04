@@ -301,7 +301,7 @@ export async function createDraftRelease(version, token, fetchImpl = fetch, base
       body: kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`,
       draft: true,
       prerelease: kind !== "stable",
-      make_latest: "false"
+      make_latest: kind === "stable" ? "true" : "false"
     })
   });
   if (!response.ok) throw new Error(`GitHub release creation failed: ${response.status}`);

@@ -517,6 +517,19 @@ test("draft creation rejects unexpected GitHub release metadata", async (t) => {
   }
 });
 
+test("stable releases may become latest while prereleases cannot", async () => {
+  const payloads = [];
+  for (const candidate of [version, "1.0.0"]) {
+    const prerelease = releasePolicy(candidate).kind !== "stable";
+    await createDraftRelease(candidate, "fake-token", async (_url, options) => {
+      payloads.push(JSON.parse(options.body));
+      return new Response(JSON.stringify({ id: payloads.length, tag_name: candidate, draft: true, prerelease }), { status: 201 });
+    }, "https://api.example.test");
+  }
+  assert.equal(payloads[0].make_latest, "false");
+  assert.equal(payloads[1].make_latest, "true");
+});
+
 test("release reader refuses to cache a match before uniqueness scanning completes", async () => {
   const 请求地址 = [];
   const 读取发行 = releaseReader(version, {}, async (网址) => {
