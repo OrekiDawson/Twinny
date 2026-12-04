@@ -170,17 +170,17 @@ async function request(url, options = {}, fetchImpl = fetch) {
 export function releaseReader(version, headers, fetchImpl = fetch) {
   const base = `https://api.github.com/repos/${repo}/releases`;
   let id;
-  return async ({ pageBudget = 发行分页请求预算, byTag = false } = {}) => {
+  return async ({ pageBudget = 发行分页请求预算, releaseId } = {}) => {
+    if (releaseId !== undefined) {
+      if (!Number.isSafeInteger(releaseId) || releaseId <= 0) throw new Error("Invalid GitHub release ID");
+      const response = await request(`${base}/${releaseId}`, { headers }, fetchImpl);
+      if (!response) return null;
+      const release = await response.json();
+      if (release.id !== releaseId || release.tag_name !== version) throw new Error("GitHub release identity mismatch");
+      id = releaseId;
+      return release;
+    }
     if (id === undefined) {
-      if (byTag) {
-        const response = await request(`${base}/tags/${encodeURIComponent(version)}`, { headers }, fetchImpl);
-        if (!response) return null;
-        const release = await response.json();
-        if (release.tag_name !== version) throw new Error("GitHub release tag mismatch");
-        if (!Number.isSafeInteger(release.id) || release.id <= 0) throw new Error("Invalid GitHub release ID");
-        id = release.id;
-        return release;
-      }
       const matches = [];
       if (!Number.isSafeInteger(pageBudget) || pageBudget < 1) throw new Error("Invalid GitHub release page budget");
       let hasNextPage = false;
@@ -288,24 +288,47 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
   if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
 }
 
-async function 等待新建发行可见性(读取发行, 等待 = (毫秒) => new Promise((resolve) => setTimeout(resolve, 毫秒))) {
+export async function createDraftRelease(version, token, fetchImpl = fetch, base = "https://api.github.com") {
+  const { kind } = releasePolicy(version);
+  if (!token) throw new Error("GitHub token is required to create a draft release");
+  const label = kind === "rc" ? "RC" : "Alpha";
+  const response = await fetchImpl(`${base}/repos/${repo}/releases`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "twinny-release" },
+    body: JSON.stringify({
+      tag_name: version,
+      name: kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`,
+      body: kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`,
+      draft: true,
+      prerelease: kind !== "stable",
+      make_latest: "false"
+    })
+  });
+  if (!response.ok) throw new Error(`GitHub release creation failed: ${response.status}`);
+  const release = await response.json();
+  if (!Number.isSafeInteger(release.id) || release.id <= 0 || release.tag_name !== version || !release.draft || release.prerelease !== (kind !== "stable")) {
+    throw new Error("GitHub created a draft with unexpected release metadata");
+  }
+  return release;
+}
+
+async function 等待新建发行可见性(发行编号, 读取发行, 等待 = (毫秒) => new Promise((resolve) => setTimeout(resolve, 毫秒))) {
   for (let 尝试次数 = 0; 尝试次数 < 5; 尝试次数++) {
     await 等待(250 * 2 ** 尝试次数);
-    const 发行记录 = await 读取发行({ byTag: true });
+    const 发行记录 = await 读取发行({ releaseId: 发行编号 });
     if (发行记录) return 发行记录;
   }
   return null;
 }
 
-export async function reconcileRelease({ version, files, directory, getRelease, command, upload, waitForRelease }) {
+export async function reconcileRelease({ version, files, directory, getRelease, createDraft, command, upload, waitForRelease }) {
   const { kind } = releasePolicy(version);
   let release = await getRelease();
   if (!release) {
-    const label = kind === "rc" ? "RC" : "Alpha";
-    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
-    if (kind !== "stable") args.push("--prerelease");
-    command("gh", args);
-    release = await 等待新建发行可见性(getRelease, waitForRelease);
+    if (typeof createDraft !== "function") throw new Error("GitHub draft release creator is required");
+    const created = await createDraft(version, kind);
+    if (!Number.isSafeInteger(created?.id) || created.id <= 0) throw new Error("GitHub draft creation returned an invalid ID");
+    release = await 等待新建发行可见性(created.id, getRelease, waitForRelease);
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
   }
   const releaseId = release.id;
@@ -358,7 +381,7 @@ async function main() {
   const { filename, archive, sums } = readArtifact(版本, 产物目录);
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version: 版本, files, directory: 产物目录, command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN), command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
   console.log(`GitHub release version and asset hashes verified: ${版本}`);
 }
 

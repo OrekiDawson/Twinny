@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkRelease, compareVersions, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, createDraftRelease, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -320,7 +320,7 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     assert.equal(state.draft, true);
     state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
   };
-  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload });
+  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, createDraft: async () => { command("gh", ["release", "create", version, "--draft", "--prerelease"]); return { id: 42 }; }, command, upload });
   assert.deepEqual(commands, ["create", "upload", "upload", "edit"]);
   state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
   commands.length = 0;
@@ -334,8 +334,9 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
   let state = null;
   let reads = 0;
   const waits = [];
-  const getRelease = async () => {
+  const getRelease = async (options = {}) => {
     reads++;
+    if (reads > 1 && reads < 5) assert.equal(options.releaseId, 42);
     if (!state || reads < 4) return null;
     return state;
   };
@@ -356,6 +357,7 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
     files,
     directory: "artifacts",
     getRelease,
+    createDraft: async () => { command("gh", ["release", "create", version, "--draft", "--prerelease"]); return { id: 42 }; },
     command,
     upload: 模拟上传附件,
     waitForRelease: async (milliseconds) => waits.push(milliseconds)
@@ -378,7 +380,7 @@ test("RC creates a GitHub prerelease with an RC title", async () => {
       state = { id: 42, tag_name: rc, prerelease: true, draft: true, assets: [] };
     } else if (args.includes("PATCH")) state.draft = false;
   };
-  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, command, upload: async () => {} });
+  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, createDraft: async () => { command("gh", ["release", "create", rc, "--draft", "--prerelease", `RC ${rc}`]); return { id: 42 }; }, command, upload: async () => {} });
   assert.equal(state.draft, false);
 });
 
@@ -398,7 +400,7 @@ test("failed upload requires manual inspection of starter assets before retry", 
     }
     state.assets.push({ id: 18, name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
   };
-  const args = { version, files, directory: "artifacts", getRelease, command, upload };
+  const args = { version, files, directory: "artifacts", getRelease, createDraft: async () => { command("gh", ["release", "create", version]); return { id: 42 }; }, command, upload };
   await assert.rejects(reconcileRelease(args), /upload failed/);
   failUpload = false;
   await assert.rejects(reconcileRelease(args), (error) => {
@@ -424,7 +426,7 @@ test("a later duplicate starter prevents all asset deletions", async () => {
     { id: 19, name: "SHA256SUMS", state: "starter" }
   ] };
   let commands = 0;
-  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
+  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, createDraft: async () => { commands++; return { id: 42 }; }, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
   assert.equal(commands, 0);
 });
 
@@ -482,6 +484,25 @@ test("GitHub release reader finds drafts in the release list and verifies their 
   await assert.rejects(duplicate(), /Duplicate/);
 });
 
+test("draft creation returns and validates the GitHub release ID", async () => {
+  let capturedRequest;
+  const created = await createDraftRelease(version, "fake-token", async (url, options) => {
+    capturedRequest = { url, options };
+    return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true, prerelease: true }), { status: 201 });
+  }, "https://api.example.test");
+  assert.equal(created.id, 42);
+  assert.equal(capturedRequest.url, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases");
+  assert.deepEqual(JSON.parse(capturedRequest.options.body), {
+    tag_name: version,
+    name: `Alpha ${version}`,
+    body: "自动构建的 Alpha 预发行版本。",
+    draft: true,
+    prerelease: true,
+    make_latest: "false"
+  });
+  assert.equal(capturedRequest.options.headers.Authorization, "Bearer fake-token");
+});
+
 test("release reader refuses to cache a match before uniqueness scanning completes", async () => {
   const 请求地址 = [];
   const 读取发行 = releaseReader(version, {}, async (网址) => {
@@ -498,26 +519,17 @@ test("release reader refuses to cache a match before uniqueness scanning complet
   assert.equal(请求地址.filter((网址) => 网址.includes("?per_page=")).length, 3);
 });
 
-test("new-draft visibility retries query the release by tag", async () => {
+test("new-draft visibility retries query the release by ID", async () => {
   const 请求地址 = [];
-  let 已建立 = false;
   const 读取发行 = releaseReader(version, {}, async (网址) => {
     请求地址.push(网址);
-    if (网址.endsWith(`/releases/tags/${version}`)) {
-      return 已建立
-        ? new Response(JSON.stringify({ id: 42, tag_name: version, draft: true }))
-        : new Response(null, { status: 404 });
-    }
     return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true }));
   });
 
-  assert.equal(await 读取发行({ byTag: true }), null);
-  已建立 = true;
-  assert.equal((await 读取发行({ byTag: true })).id, 42);
+  assert.equal((await 读取发行({ releaseId: 42 })).id, 42);
   assert.equal((await 读取发行()).id, 42);
-  assert.ok(请求地址[0].endsWith(`/releases/tags/${version}`));
-  assert.ok(请求地址[1].endsWith(`/releases/tags/${version}`));
-  assert.ok(请求地址[2].endsWith("/releases/42"));
+  assert.ok(请求地址[0].endsWith("/releases/42"));
+  assert.ok(请求地址[1].endsWith("/releases/42"));
 });
 
 test("new-draft lookup stops after its bounded visibility retries", async () => {
@@ -527,6 +539,7 @@ test("new-draft lookup stops after its bounded visibility retries", async () => 
     version,
     files: new Map(),
     directory: "artifacts",
+    createDraft: async () => ({ id: 42 }),
     getRelease: async () => { 读取次数++; return null; },
     command: (_命令, 参数) => { if (参数[1] === "create") return; },
     upload: async () => {},
