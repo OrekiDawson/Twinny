@@ -1143,6 +1143,8 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       profile: ProfileName;
       threadId: string;
     }) => pool.get(profile).getThreadGoal(threadId),
+    pauseThreadGoal: async ({ profile, threadId }: { profile: ProfileName; threadId: string }) =>
+      pool.get(profile).pauseThreadGoal(threadId),
     clearThreadGoal: async ({
       profile,
       threadId

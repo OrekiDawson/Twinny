@@ -254,6 +254,7 @@ export type TwinnyAgentCardWaiting =
 
 export interface RenderTwinnyAgentCardOptions {
   status: TwinnyAgentCardStatus;
+  goalPaused?: boolean;
   messages: TwinnyAgentCardMessage[];
   elapsedMs: number;
   runtimeStats?: TwinnyAgentCardRuntimeStats;
@@ -438,7 +439,8 @@ const RESUME_HISTORY_VISIBLE_MESSAGE_LIMIT = 10;
 export function renderTwinnyAgentCard(options: RenderTwinnyAgentCardOptions): LarkCardJson {
   const header = STATUS_HEADER[options.status];
   const parsedPlan = options.waiting?.kind === "plan" ? parsePlanMarkdown(options.waiting.planText) : undefined;
-  const title = cardHeaderTitle(options, header.title, parsedPlan);
+  const goalPaused = options.goalPaused === true && (options.status === "finished" || options.status === "interrupted");
+  const title = goalPaused ? "目标已暂停" : cardHeaderTitle(options, header.title, parsedPlan);
   const subtitle = cardHeaderSubtitle(options, header, parsedPlan);
   const summaryContent = cardListSummaryContent(options, title);
   return {
@@ -480,7 +482,7 @@ export function renderTwinnyAgentCard(options: RenderTwinnyAgentCardOptions): La
         tag: "plain_text",
         content: subtitle
       },
-      template: header.template,
+      template: goalPaused ? STATUS_HEADER.finished.template : header.template,
       ...(options.iconImageKey
         ? {
             icon: {

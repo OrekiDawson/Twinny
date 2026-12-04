@@ -3444,12 +3444,10 @@ describe("ConversationManager", () => {
       rawArguments: { thread_id: "thread_topic" }
     }));
 
-    expect(payload).toMatchObject({
-      ok: true, interrupted: true,
-      previous_state: { status: "working", turn_id: "turn_1", queued_message_count: 1 },
-      cleared_messages: [{ message_id: "queued_stop", sender_open_id: "ou_guest", text: "do this later" }]
-    });
-    expect(repository.getLarkMessageById("queued_stop")).toMatchObject({ status: "cleared" });
+    expect(payload).toMatchObject({ ok: false, error: { message: expect.stringContaining("尚未确认") } });
+    expect(repository.getLarkMessageById("queued_stop")).toMatchObject({ status: "queued" });
+    turns[0]!.resolve(completed("thread_topic", "turn_1", "interrupted"));
+    await waitForExpect(() => expect(repository.getLarkMessageById("queued_stop")).toMatchObject({ status: "cleared" }));
     const idle = dynamicToolPayload(await turns[1]!.params.onDynamicToolCall!({
       requestId: "req_stop_again", threadId: "thread_main", turnId: "turn_2", callId: "call_stop_again",
       tool: "stop_thread", targetThreadId: "thread_topic", rawArguments: { thread_id: "thread_topic" }
@@ -3466,7 +3464,6 @@ describe("ConversationManager", () => {
     );
     expect(codex.steerTurn).not.toHaveBeenCalled();
 
-    turns[0]!.resolve(completed("thread_topic", "turn_1", "interrupted"));
     await waitForDelay();
     expect(codex.startTurn).toHaveBeenCalledTimes(2);
     turns[1]!.resolve(completed("thread_main", "turn_2"));
@@ -6282,7 +6279,7 @@ describe("ConversationManager", () => {
 
   it("records queued messages as cleared when /stop drains the pending batch", async () => {
     const { repository } = createRepository();
-    const { codex } = createDeferredCodex();
+    const { codex, turns } = createDeferredCodex();
     const lark = createLarkResponder();
     const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
 
@@ -6292,7 +6289,9 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
     await waitForExpect(() => expect(lark.addQueuedReaction).toHaveBeenCalledWith("m2"));
     manager.submitIncoming(message("m3", "/stop"));
-
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("尚未确认")));
+    expect(repository.markLarkMessagesCleared).not.toHaveBeenCalledWith(["m2"]);
+    turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
     await waitForExpect(() => expect(repository.markLarkMessagesCleared).toHaveBeenCalledWith(["m2"]));
     expect(lark.removeReaction).toHaveBeenCalledWith({ messageId: "m2", reactionId: "queued_m2" });
     expect(repository.insertLarkMessage).toHaveBeenCalledWith(
@@ -6304,8 +6303,7 @@ describe("ConversationManager", () => {
       })
     );
     expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["m1"]);
-    expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m3"]);
-    expect(lark.replyText).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m3"]);
   });
 
   it("replies to /help with available slash command usage", async () => {
@@ -6931,11 +6929,12 @@ describe("ConversationManager", () => {
     expect(codex.interruptTurn).toHaveBeenCalledWith(
       expect.objectContaining({ profile: "guest", threadId: "thread_1", turnId: "turn_1" })
     );
-    expect(lark.removeReaction).toHaveBeenCalledWith({ messageId: "m1", reactionId: "r_m1" });
-    expect(lark.replyText).not.toHaveBeenCalled();
-
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("尚未确认")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(lark.removeReaction).not.toHaveBeenCalledWith({ messageId: "m1", reactionId: "r_m1" });
     turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
-    await waitForDelay();
+    await waitForExpect(() => expect(lark.removeReaction).toHaveBeenCalledWith({ messageId: "m1", reactionId: "r_m1" }));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
     expect(codex.startTurn).toHaveBeenCalledTimes(1);
   });
 
@@ -6950,6 +6949,8 @@ describe("ConversationManager", () => {
 
     manager.submitIncoming(groupMessage("g2", "/stop", { senderOpenId: "ou_cancel" }));
 
+    await waitForExpect(() => expect(codex.interruptTurn).toHaveBeenCalledTimes(1));
+    turns[0]!.resolve(completed("thread_group", "turn_1", "interrupted"));
     await waitForExpect(() => {
       const interruptedCard = vi
         .mocked(lark.patchCard)
@@ -6959,29 +6960,179 @@ describe("ConversationManager", () => {
       expect(JSON.stringify(interruptedCard)).toContain("With [Twinny]");
     });
 
-    turns[0]!.resolve(completed("thread_group", "turn_1", "interrupted"));
   });
 
-  it("clears the active goal before stopping it", async () => {
+  it.each(["/stop", "/new"])("pauses the active goal before %s", async (command) => {
     const { codex, goals } = createDeferredGoalCodex();
     const manager = createManager({ codex });
 
     manager.submitIncoming(message("m1", "/goal finish the target"));
     await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
 
-    manager.submitIncoming(message("m2", "/stop"));
+    manager.submitIncoming(message("m2", command));
 
-    await waitForExpect(() => expect(codex.clearThreadGoal).toHaveBeenCalledWith({ profile: "guest", threadId: "thread_1" }));
+    await waitForExpect(() => expect(codex.pauseThreadGoal).toHaveBeenCalledWith({ profile: "guest", threadId: "thread_1" }));
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
     expect(codex.interruptTurn).toHaveBeenCalledWith(
       expect.objectContaining({ profile: "guest", threadId: "thread_1", turnId: "goal_1" })
     );
-    const clearOrder = vi.mocked(codex.clearThreadGoal!).mock.invocationCallOrder[0];
+    const clearOrder = vi.mocked(codex.pauseThreadGoal!).mock.invocationCallOrder[0];
     const interruptOrder = vi.mocked(codex.interruptTurn).mock.invocationCallOrder[0];
     expect(clearOrder).toBeDefined();
     expect(interruptOrder).toBeDefined();
     expect(clearOrder!).toBeLessThan(interruptOrder!);
 
     goals[0]!.resolve(completed("thread_1", "goal_1", "interrupted"));
+  });
+
+  it.each(["/stop", "/new"])("reports interrupt failure for %s without detaching the active turn", async (command) => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    vi.mocked(codex.interruptTurn).mockRejectedValue(new Error("transport failed"));
+    const manager = createManager({ codex, repository, lark });
+    manager.submitIncoming(message("m1", "work"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", command));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("中断任务失败")));
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m1"]);
+    expect(codex.startThread).toHaveBeenCalledTimes(1);
+    expect(codex.interruptTurn).toHaveBeenCalledTimes(1);
+    turns[0]!.resolve(completed("thread_1", "turn_1"));
+  });
+
+  it.each(["/stop", "/new"])("keeps state when %s cannot confirm a missing turn", async (command) => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    vi.mocked(codex.interruptTurn).mockRejectedValue(new TwinnyError("no active turn to interrupt", "CODEX_REQUEST_FAILED", { code: -32600, message: "no active turn to interrupt" }));
+    const manager = createManager({ codex, repository, lark });
+    manager.submitIncoming(message("m1", "work"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("m3", command));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("未找到活动 turn")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m1"]);
+    expect(codex.startThread).toHaveBeenCalledTimes(1);
+    turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+    await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["m1"]));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
+  });
+
+  it.each(["completed", "failed"] as const)("keeps queued work when the accepted interrupt ends %s", async (status) => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark });
+    manager.submitIncoming(message("m1", "work"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("m3", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("尚未确认")));
+    turns[0]!.resolve(completed("thread_1", "turn_1", status));
+    await waitForExpect(() => expect(status === "completed" ? repository.markLarkMessagesCompleted : repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m1"]));
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m1"]);
+    expect(repository.markLarkMessagesCleared).not.toHaveBeenCalledWith(["m2"]);
+    expect(codex.startTurn).toHaveBeenCalledTimes(1);
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+  });
+
+  it.each(["/stop", "/stop all"])("does not report a paused Goal as achieved when the interrupt RPC fails (%s)", async (command) => {
+    const { codex, goals } = createDeferredGoalCodex();
+    vi.mocked(codex.interruptTurn).mockRejectedValueOnce(new Error("transport failed"));
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("m3", command));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("无法确认")));
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    goals[0]!.resolve(completed("thread_1", "goal_1", "completed"));
+    await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m1"]));
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalledWith(["m1"]);
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    if (command === "/stop all") {
+      await waitForDelay();
+      expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+      expect(codex.startTurn).not.toHaveBeenCalled();
+    } else {
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+      expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
+    }
+  });
+
+  it("does not report a paused Goal as achieved when the turn completes before interruption", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("m1", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("尚未确认")));
+    goals[0]!.resolve(completed("thread_1", "goal_1", "completed"));
+    await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m1"]));
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m1"]);
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+  });
+
+  it("retains the active turn and queue if the completion belongs to a different turn", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark });
+    manager.submitIncoming(message("m1", "work"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("尚未确认")));
+    manager.submitIncoming(message("m3", "keep for later"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    expect(codex.steerTurn).not.toHaveBeenCalled();
+    turns[0]!.resolve(completed("thread_1", "other_turn", "interrupted"));
+    await waitForDelay();
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m1"]);
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    manager.submitIncoming(message("m4", "/new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m4", expect.stringContaining("未确认目标 turn")));
+    expect(codex.startThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not create a new thread when a Goal has not appeared and has no turn ID", async () => {
+    const pending = deferred<CodexTurnResult>();
+    const codex = createCodex({ runGoal: vi.fn(() => pending.promise), pauseThreadGoal: vi.fn(async () => null) });
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark });
+    manager.submitIncoming(message("m1", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("尚未找到原生 Goal")));
+    expect(codex.startThread).toHaveBeenCalledTimes(1);
+    expect(codex.interruptTurn).not.toHaveBeenCalled();
+    pending.resolve(completed("thread_1", "goal_1", "interrupted"));
+  });
+
+  it("pauses a Goal without claiming interruption when its turn ID has not arrived", async () => {
+    const pending = deferred<CodexTurnResult>();
+    const codex = createCodex({ runGoal: vi.fn(() => pending.promise) });
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark });
+    manager.submitIncoming(message("m1", "/goal keep the objective"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m2", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m2", expect.stringContaining("无法确认中断")));
+    expect(codex.pauseThreadGoal).toHaveBeenCalledWith({ profile: "guest", threadId: "thread_1" });
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(codex.interruptTurn).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m1"]);
+    expect(codex.resumeGoal).not.toHaveBeenCalled();
+    pending.resolve(completed("thread_1", "goal_1", "interrupted"));
   });
 
   it("interrupts the active message and starts only the next queued message on /next", async () => {
@@ -9881,6 +10032,40 @@ describe("ConversationManager", () => {
     });
   });
 
+  it("keeps live Goal updates without turn IDs and isolates resume snapshots from ordinary messages", async () => {
+    const live = createDeferredCodex();
+    const liveRepo = createRepository();
+    const liveLark = createLarkResponder();
+    const liveManager = createManager({ repository: liveRepo.repository, codex: live.codex, lark: liveLark, config: cardModeConfig() });
+    liveManager.submitIncoming(message("m_live_goal", "ordinary request"));
+    await waitForExpect(() => expect(liveLark.replyCard).toHaveBeenCalledTimes(1));
+    await vi.mocked(live.codex.startTurn).mock.calls[0]![0].onGoalUpdated?.({
+      threadId: "thread_1", objective: "live goal", status: "complete",
+      tokenBudget: null, tokensUsed: 4, timeUsedSeconds: 5, createdAt: 1, updatedAt: 2
+    }, null, "notification");
+    live.turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => {
+      const cards = [...vi.mocked(liveLark.replyCard).mock.calls, ...vi.mocked(liveLark.patchCard).mock.calls];
+      expect(JSON.stringify(cards)).toContain("已实现目标");
+    });
+    await waitForExpect(() => expect(liveRepo.repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_live_goal"]));
+
+    const snapshot = createDeferredCodex();
+    const snapshotRepo = createRepository();
+    const snapshotLark = createLarkResponder();
+    const snapshotManager = createManager({ repository: snapshotRepo.repository, codex: snapshot.codex, lark: snapshotLark, config: cardModeConfig() });
+    snapshotManager.submitIncoming(message("m_goal_snapshot", "ordinary request"));
+    await waitForExpect(() => expect(snapshotLark.replyCard).toHaveBeenCalledTimes(1));
+    await vi.mocked(snapshot.codex.startTurn).mock.calls[0]![0].onGoalUpdated?.({
+      threadId: "thread_1", objective: "old stored goal", status: "active",
+      tokenBudget: null, tokensUsed: 4, timeUsedSeconds: 5, createdAt: 1, updatedAt: 2
+    }, null, "snapshot");
+    expect(JSON.stringify(vi.mocked(snapshotLark.patchCard).mock.calls)).not.toContain("实现目标中：old stored goal");
+    snapshot.turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => expect(snapshotRepo.repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_goal_snapshot"]));
+    expect(snapshot.codex.resumeGoal).not.toHaveBeenCalled();
+  });
+
   it("switches a side turn to a goal card only after a passive Codex goal notification", async () => {
     const sideTurn = deferred<CodexTurnResult>();
     const { repository } = createRepository(conversationRecord());
@@ -9992,15 +10177,15 @@ describe("ConversationManager", () => {
     expect(codex.interruptTurn).not.toHaveBeenCalledWith(
       expect.objectContaining({ threadId: "thread_1", turnId: "turn_1" })
     );
-    expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["m_side"]);
-    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_main"]);
-    expect(lark.replyText).not.toHaveBeenCalled();
-
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_stop_side", expect.stringContaining("尚未确认")));
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_side"]);
     turns[1]!.resolve(completed("thread_1_side", "turn_2", "interrupted"));
+    await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["m_side"]));
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_main"]);
     turns[0]!.resolve(completed("thread_1", "turn_1"));
   });
 
-  it("releases a side id after card cancel when Codex reports no active turn", async () => {
+  it("retains a side id after card cancel when Codex reports no active turn", async () => {
     const { repository } = createRepository(conversationRecord(), {
       codexThreads: [codexThreadRecord()]
     });
@@ -10040,7 +10225,7 @@ describe("ConversationManager", () => {
       "m_side_2",
       expect.objectContaining({
         header: expect.objectContaining({
-          subtitle: { tag: "plain_text", content: "临时会话 [1]" }
+          subtitle: { tag: "plain_text", content: "临时会话 [2]" }
         })
       })
     );
@@ -10070,12 +10255,41 @@ describe("ConversationManager", () => {
     expect(codex.interruptTurn).toHaveBeenCalledWith(
       expect.objectContaining({ profile: "guest", threadId: "thread_group_side_2", turnId: "turn_2" })
     );
-    expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["g_side_1"]);
-    expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["g_side_2"]);
-    expect(lark.replyText).not.toHaveBeenCalled();
-
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("g_stop_all", expect.stringContaining("尚未确认")));
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["g_side_1"]);
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["g_side_2"]);
     turns[0]!.resolve(completed("thread_group_side_1", "turn_1", "interrupted"));
     turns[1]!.resolve(completed("thread_group_side_2", "turn_2", "interrupted"));
+    await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["g_side_1"]));
+    await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["g_side_2"]));
+  });
+
+  it("reports each /stop all failure and retains the queue after a delayed main interruption", async () => {
+    const { repository } = createRepository();
+    const { codex, turns } = createDeferredCodex();
+    vi.mocked(codex.interruptTurn).mockImplementation(async ({ threadId }) => {
+      if (threadId.endsWith("_fork")) throw new Error("side transport failed");
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+    manager.submitIncoming(message("m_main", "work"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m_side", "/side inspect"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+    manager.submitIncoming(message("m_queued", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("m_stop_all", "/stop all"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_stop_all", expect.stringContaining("队列已保留")));
+    const reply = vi.mocked(lark.replyText).mock.calls.find(([id]) => id === "m_stop_all")![1];
+    expect(reply).toContain("主任务：中断请求已提交");
+    expect(reply).toContain("临时会话 [1]：中断任务失败");
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+    await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["m_main"]));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(repository.markLarkMessagesCleared).not.toHaveBeenCalledWith(["m_queued"]);
+    expect(codex.startTurn).toHaveBeenCalledTimes(2);
+    turns[1]!.resolve(completed("thread_1_fork", "turn_2"));
   });
 
   it("rebuilds /thread text replies with send-side at mentions", async () => {
@@ -10431,14 +10645,20 @@ describe("ConversationManager", () => {
     manager.submitIncoming(message("m2", "/queue stale"));
     await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
     manager.submitIncoming(message("m3", "/new"));
-    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", "已新开 Codex thread：thread_new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3", expect.stringContaining("尚未确认")));
+    expect(codex.startThread).not.toHaveBeenCalled();
+    expect(row.codexThreadId).toBe("thread_old");
+    turns[0]!.resolve(completed("thread_old", "turn_1", "interrupted"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(0));
+    manager.submitIncoming(message("m3_retry", "/new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m3_retry", "已新开 Codex thread：thread_new"));
     manager.submitIncoming(message("m4", "after new"));
 
     expect(codex.interruptTurn).toHaveBeenCalledWith(
       expect.objectContaining({ profile: "guest", threadId: "thread_old", turnId: "turn_1" })
     );
     expect(row.codexThreadId).toBe("thread_new");
-    expect(lark.replyText).toHaveBeenCalledWith("m3", "已新开 Codex thread：thread_new");
+    expect(lark.replyText).toHaveBeenCalledWith("m3_retry", "已新开 Codex thread：thread_new");
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
     expect(codex.startTurn).toHaveBeenNthCalledWith(
       2,
@@ -10451,7 +10671,6 @@ describe("ConversationManager", () => {
       expect(repository.getCodexThreadById("thread_new")).toMatchObject({ codexThreadHasRollout: true })
     );
 
-    turns[0]!.resolve(completed("thread_old", "turn_1", "interrupted"));
     turns[1]!.resolve(completed("thread_new", "turn_2"));
   });
 
@@ -13970,14 +14189,14 @@ describe("ConversationManager", () => {
     expect(completedSerialized).not.toContain("工作过程");
   });
 
-  it("renders a multi-paragraph goal without changing the existing Codex objective", async () => {
+  it("preserves a multi-paragraph goal in the native Codex objective", async () => {
     const { codex, goals } = createDeferredGoalCodex();
     const lark = createLarkResponder();
     const manager = createManager({ codex, lark, config: cardModeConfig() });
-    const text = "# Goal\n\n- **First**\n- Second";
+    const text = "# 长期目标 🚀\n\n- **第一阶段**\n- [参考](https://example.com/说明)\n\n第二阶段";
     manager.submitIncoming(message("m1", `/goal ${text}`));
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
-    expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective: "# Goal - **First** - Second" }));
+    expect(codex.runGoal).toHaveBeenCalledWith(expect.objectContaining({ objective: text }));
     expect(JSON.stringify(vi.mocked(lark.replyCard).mock.calls[0]![1])).toContain(
       JSON.stringify(`[设置目标]\n\n${text}`).slice(1, -1)
     );
@@ -14032,6 +14251,60 @@ describe("ConversationManager", () => {
     expect(completedSerialized).toContain("[设置目标] 012345678901234567890123456789abcdef");
     expect(completedSerialized).toContain("doing the goal");
     expect(completedSerialized).not.toContain("aggregate text");
+  });
+
+  it.each(["completed", "interrupted"] as const)("renders a native paused Goal with a green header after a %s turn", async (status) => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+
+    manager.submitIncoming(message("m1", "/goal keep the target"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await goals[0]!.params.onAgentMessage?.({ id: "pause-report", text: "已保存交接", phase: "commentary" });
+    await goals[0]!.params.onGoalUpdated?.({
+      threadId: "thread_1", objective: "keep the target", status: "paused",
+      tokenBudget: null, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 2
+    }, "goal_1");
+    goals[0]!.resolve({ ...completed("thread_1", "goal_1", status), error: status === "interrupted" ? "Goal paused" : undefined });
+
+    await waitForExpect(() => {
+      const calls = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls];
+      const card = calls.map(([, card]) => card).find((card) => JSON.stringify(card).includes("目标已暂停"));
+      expect(card).toMatchObject({ header: expect.objectContaining({ template: "green", title: { tag: "plain_text", content: "目标已暂停" } }) });
+      expect(JSON.stringify(card)).toContain("已保存交接");
+      expect(JSON.stringify(card)).not.toContain("[ERROR]");
+    });
+    expect(codex.resumeGoal).not.toHaveBeenCalled();
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalled();
+  });
+
+  it("treats a native pause that races with passive resume as a paused Goal, not a failure", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const nativeGoal = { threadId: "thread_1", objective: "keep goal", status: "paused" as const,
+      tokenBudget: null, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 3 };
+    vi.mocked(codex.resumeGoal!).mockRejectedValueOnce(new TwinnyError("This Goal is paused and was not resumed.", "CODEX_THREAD_GOAL_PAUSED", nativeGoal));
+    const manager = createManager({ codex, repository, lark, config: cardModeConfig() });
+
+    manager.submitIncoming(message("m1", "continue work"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    await turns[0]!.params.onGoalUpdated?.({ ...nativeGoal, status: "active", updatedAt: 2 }, "turn_1");
+    turns[0]!.resolve({ ...completed("thread_1", "turn_1"), text: "交接已保存" });
+
+    await waitForExpect(() => {
+      const calls = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls];
+      const card = calls.map(([, card]) => card).find((card) => JSON.stringify(card).includes("目标已暂停"));
+      expect(card).toMatchObject({ header: expect.objectContaining({ template: "green", title: { tag: "plain_text", content: "目标已暂停" } }) });
+      expect(JSON.stringify(card)).not.toContain("[ERROR]");
+      expect(JSON.stringify(card)).not.toContain("This Goal is paused and was not resumed.");
+    });
+    expect(codex.resumeGoal).toHaveBeenCalledTimes(1);
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalled();
+    expect(repository.updateCodexThreadGoalStatus).toHaveBeenCalledWith({ codexThreadId: "thread_1", goalStatus: "paused", goalUpdatedAt: 3 });
   });
 
   it("renders goal failure errors above the status line", async () => {
@@ -17569,6 +17842,81 @@ describe("ConversationManager", () => {
     expect(lark.replyText).not.toHaveBeenCalledWith("m_goal", "处理失败：Goal missed after relaunching");
   });
 
+  it("retains a user-paused Goal and its queue after restart without changing native usage", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_recovered" });
+    const record = larkMessageRecord({
+      larkMessageId: "m_goal_paused", eventId: "e_m_goal_paused", codexThreadId: "thread_recovered",
+      routeKind: "goal_message", status: "processing", text: "keep goal",
+      rawEventJson: JSON.stringify(rawReceiveEvent("m_goal_paused", "/goal keep goal"))
+    });
+    const queued = larkMessageRecord({
+      larkMessageId: "m_queued", eventId: "e_m_queued", codexThreadId: "thread_recovered",
+      status: "queued", text: "keep queued",
+      rawEventJson: JSON.stringify(rawReceiveEvent("m_queued", "keep queued"))
+    });
+    const { repository } = createRepository(row, {
+      larkMessages: [record, queued],
+      codexThreads: [codexThreadRecord({ codexThreadId: "thread_recovered", conversationKey: "p2p_ou_guest", profile: "guest", goalStatus: "paused" })]
+    });
+    const goal = { threadId: "thread_recovered", objective: "keep goal", status: "paused" as const,
+      tokenBudget: 200, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 2 };
+    const codex = createCodex({
+      getThreadGoal: vi.fn(async () => goal),
+      resumeGoal: vi.fn(async () => { throw new TwinnyError("Goal paused", "CODEX_THREAD_GOAL_PAUSED"); })
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    const startAgentCardTimer = vi.spyOn(
+      manager as unknown as { startAgentCardTimer: (...args: unknown[]) => void },
+      "startAgentCardTimer"
+    );
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_goal_paused", expect.stringContaining("无法确认原 turn")));
+    await waitForExpect(() => {
+      const cards = [...vi.mocked(lark.replyCard).mock.calls, ...vi.mocked(lark.patchCard).mock.calls].map(([, card]) => card);
+      expect(cards.some((card) => JSON.stringify(card).includes("目标已暂停，上一轮状态待确认"))).toBe(true);
+      expect(cards).not.toContainEqual(expect.objectContaining({
+        header: expect.objectContaining({ template: "green", title: { tag: "plain_text", content: "目标已暂停" } })
+      }));
+    });
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(codex.runGoal).not.toHaveBeenCalled();
+    expect(startAgentCardTimer).toHaveBeenCalledTimes(1);
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(codex.pauseThreadGoal).not.toHaveBeenCalled();
+    expect(goal).toMatchObject({ status: "paused", tokensUsed: 17, timeUsedSeconds: 42 });
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalledWith(["m_goal_paused"]);
+    manager.submitIncoming(message("m_stop_paused", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_stop_paused", expect.stringContaining("无法确认原 turn")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+  });
+
+  it("does not start a normal recovery turn when a persisted Goal cannot be read", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_recovered" });
+    const record = larkMessageRecord({
+      larkMessageId: "m_goal_unreadable", eventId: "e_m_goal_unreadable", codexThreadId: "thread_recovered",
+      routeKind: "goal_message", status: "processing", text: "keep goal",
+      rawEventJson: JSON.stringify(rawReceiveEvent("m_goal_unreadable", "/goal keep goal"))
+    });
+    const { repository } = createRepository(row, {
+      larkMessages: [record],
+      codexThreads: [codexThreadRecord({ codexThreadId: "thread_recovered", conversationKey: "p2p_ou_guest", profile: "guest", goalStatus: "paused" })]
+    });
+    const codex = createCodex({ getThreadGoal: vi.fn(async () => { throw new Error("unavailable"); }) });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_goal_unreadable", expect.stringContaining("无法确认原生 Goal 状态")));
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(codex.resumeGoal).not.toHaveBeenCalled();
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalledWith(["m_goal_unreadable"]);
+    manager.submitIncoming(message("m_new_unreadable", "/new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_new_unreadable", expect.stringContaining("无法确认原生 Goal 状态")));
+    expect(codex.startThread).not.toHaveBeenCalled();
+  });
+
   it("does not use route_kind=goal_message alone to recover a goal", async () => {
     const row = conversationRecord({ codexThreadId: "thread_recovered" });
     const record = larkMessageRecord({
@@ -18703,6 +19051,10 @@ function createCodex(overrides: Partial<CodexBridge> = {}): CodexBridge {
       timeUsedSeconds: 0,
       createdAt: 1,
       updatedAt: 1
+    })),
+    pauseThreadGoal: vi.fn(async ({ threadId }) => ({
+      threadId, objective: "active goal", status: "paused" as const,
+      tokenBudget: null, tokensUsed: 12, timeUsedSeconds: 34, createdAt: 1, updatedAt: 2
     })),
     clearThreadGoal: vi.fn(async () => undefined),
     runGoal: vi.fn(async ({ threadId, objective, onTurnStarted }) => {

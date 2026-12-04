@@ -1,4 +1,4 @@
-import type { CodexThreadTokenUsageUpdate } from "../types.js";
+import type { CodexThreadMode, CodexThreadTokenUsageUpdate } from "../types.js";
 import type { CodexNotificationMessage, CodexProtocolClient } from "./protocol.js";
 
 export type CodexApprovalPolicy = "never";
@@ -30,6 +30,14 @@ export interface ThreadSettingsUpdateParams {
   threadId: string;
   model?: string;
   effort?: string | null;
+  collaborationMode?: {
+    mode: CodexThreadMode;
+    settings: {
+      model: string;
+      reasoning_effort: string | null;
+      developer_instructions: string | null;
+    };
+  };
 }
 
 export interface ThreadForkParams extends ThreadRuntimeParams {
