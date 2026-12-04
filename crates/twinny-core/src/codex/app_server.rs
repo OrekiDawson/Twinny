@@ -315,17 +315,47 @@ impl AppServerProcess {
         let encoded = serde_json::to_vec(message)?;
         let mut guard =
             ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
-        self.stdin
-            .write_all(&encoded)
-            .await
-            .map_err(AppServerError::Io)?;
-        self.stdin
-            .write_all(b"\n")
-            .await
-            .map_err(AppServerError::Io)?;
-        self.stdin.flush().await.map_err(AppServerError::Io)?;
-        guard.complete();
-        Ok(())
+        enum WriteResult {
+            Written(std::io::Result<()>),
+            Exited(std::io::Result<ExitStatus>),
+        }
+        let result = {
+            let stdin = &mut self.stdin;
+            let child = &mut self.child;
+            let write = async {
+                stdin.write_all(&encoded).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.flush().await
+            };
+            tokio::pin!(write);
+            tokio::select! {
+                biased;
+                result = &mut write => WriteResult::Written(result),
+                status = wait_for_root(child) => WriteResult::Exited(status),
+            }
+        };
+        match result {
+            WriteResult::Written(result) => {
+                result.map_err(AppServerError::Io)?;
+                guard.complete();
+                Ok(())
+            }
+            WriteResult::Exited(status) => {
+                self.unusable.store(true, Ordering::Release);
+                guard.complete();
+                let cleanup = self.terminate_and_wait().await;
+                match status {
+                    Ok(status) => {
+                        cleanup?;
+                        Err(AppServerError::ProcessExited(status.code()))
+                    }
+                    Err(error) => {
+                        cleanup?;
+                        Err(AppServerError::Io(error))
+                    }
+                }
+            }
+        }
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
@@ -625,9 +655,10 @@ impl AppServerProcess {
         }
 
         let read = tokio::select! {
-            status = wait_for_root(&mut self.child) => ReadResult::Exited(status),
+            biased;
             line = read_limited_line(&mut self.stdout, &mut self.stdout_line_buffer, MAX_STREAM_LINE_BYTES), if self.stdout_open => ReadResult::Stdout(line),
             line = read_limited_line(&mut self.stderr, &mut self.stderr_line_buffer, MAX_STREAM_LINE_BYTES), if self.stderr_open => ReadResult::Stderr(line),
+            status = wait_for_root(&mut self.child) => ReadResult::Exited(status),
         };
         match read {
             ReadResult::Exited(Ok(status)) => {
@@ -687,9 +718,7 @@ impl AppServerProcess {
         #[cfg(unix)]
         let mut tree_termination_error: Option<String> = None;
         #[cfg(windows)]
-        if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
-            self.child.start_kill().map_err(AppServerError::Io)?;
-        }
+        self.child.start_kill().map_err(AppServerError::Io)?;
         #[cfg(unix)]
         if let Some(process_group_id) = self.process_id
             && let Err(error) = terminate_process_tree(process_group_id)
@@ -1226,6 +1255,56 @@ mod tests {
             Err(AppServerError::ProcessExited(Some(0)))
         ));
         assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn delivers_a_complete_response_that_was_written_before_root_exit() {
+        let mut process = test_app_server(
+            r#"$hold = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; $null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); exit 0"#,
+            r#"sleep 60 & IFS= read -r request; printf '{"id":17,"result":{"ok":true}}\n'; exit 0"#,
+        )
+        .await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(17, "test/request", json!({})),
+        )
+        .await
+        .expect("complete response should be delivered even when the root exits")
+        .expect("the already-written response should remain valid");
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn root_exit_during_a_blocked_rpc_write_terminates_descendants() {
+        let mut process = test_app_server(
+            r#"$hold = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; exit 0"#,
+            "sleep 60 & exit 0",
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+            ),
+        )
+        .await
+        .expect("RPC write should stop when the root process exits");
+        assert!(
+            matches!(
+                result,
+                Err(AppServerError::ProcessExited(_)) | Err(AppServerError::Io(_))
+            ),
+            "unexpected RPC result after root exit: {result:?}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), process.child.wait())
+                .await
+                .is_ok(),
+            "root process was not reaped after the blocked write"
+        );
     }
 
     #[tokio::test]
