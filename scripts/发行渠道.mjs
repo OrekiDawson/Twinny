@@ -268,7 +268,6 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   if (!/^\d+$/.test(runId ?? "")) throw new Error("A GitHub Actions run ID is required to reconcile a release");
   const runMarker = `<!-- twinny-release-run:${runId} -->`;
   let release = await getRelease();
-  let createdHere = false;
   if (!release) {
     const label = kind === "rc" ? "RC" : kind === "beta" ? "Beta" : "Alpha";
     const notes = kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`;
@@ -277,7 +276,6 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     command("gh", args);
     release = await getRelease();
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
-    createdHere = true;
   }
   const releaseId = release.id;
   const legacyTag = release.tag_name === `v${version}`;
@@ -287,12 +285,12 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     if (missing.length) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
     return;
   }
-  if (!createdHere && !release.draft) {
+  if (!release.draft) {
     const missing = checkRelease(release, version, files);
     if (missing.length) throw new Error("Existing GitHub releases are immutable; refusing to change them");
     return;
   }
-  if (!createdHere && release.draft && !release.body?.includes(runMarker)) {
+  if (release.draft && !release.body?.includes(runMarker)) {
     throw new Error("Existing GitHub draft belongs to another workflow run; refusing to change it");
   }
   function validateStarters(current) {

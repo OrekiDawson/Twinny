@@ -304,6 +304,25 @@ test("existing unprefixed releases are read-only unless a draft belongs to this 
   assert.equal(mutations, 0);
 });
 
+test("release creation rechecks ownership before changing the returned draft", async () => {
+  let reads = 0;
+  let subsequentMutations = 0;
+  const unrelatedDraft = { id: 91, tag_name: version, prerelease: true, draft: true, body: "operator draft", assets: [] };
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map([["package.tgz", bytes]]),
+    directory: "artifacts",
+    getRelease: async () => ++reads === 1 ? null : unrelatedDraft,
+    command: (_cmd, args) => {
+      assert.equal(args[1], "create");
+    },
+    upload: async () => { subsequentMutations += 1; },
+    runId: "123"
+  }), /belongs to another workflow run/);
+  assert.equal(reads, 2);
+  assert.equal(subsequentMutations, 0);
+});
+
 test("asset upload sends the exact byte length over HTTP", async () => {
   let received;
   const server = createServer(async (req, res) => {
