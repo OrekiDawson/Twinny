@@ -368,6 +368,45 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
   assert.equal(state.draft, false);
 });
 
+test("新建草稿按 ID 查询超时后重试同一发行且不重复创建", async () => {
+  const files = new Map();
+  let state = null;
+  let draftsCreated = 0;
+  let idReads = 0;
+  const waits = [];
+  const getRelease = async (options = {}) => {
+    if (options.releaseId !== undefined) {
+      assert.equal(options.releaseId, 42);
+      idReads++;
+      if (idReads === 1) throw Object.assign(new Error("request timed out"), { name: "TimeoutError" });
+    }
+    return state;
+  };
+  const command = (_command, args) => {
+    if (args.includes("PATCH")) state.draft = false;
+  };
+
+  await reconcileRelease({
+    version,
+    files,
+    directory: "artifacts",
+    getRelease,
+    createDraft: async () => {
+      draftsCreated++;
+      state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [] };
+      return { id: 42 };
+    },
+    command,
+    upload: async () => {},
+    waitForRelease: async (milliseconds) => waits.push(milliseconds)
+  });
+
+  assert.equal(draftsCreated, 1);
+  assert.equal(idReads, 2);
+  assert.deepEqual(waits, [250, 500]);
+  assert.equal(state.draft, false);
+});
+
 test("RC creates a GitHub prerelease with an RC title", async () => {
   const rc = "1.0.0-rc.1230001";
   let state = null;

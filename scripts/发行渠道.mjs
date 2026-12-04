@@ -325,11 +325,18 @@ export async function createDraftRelease(version, token, expectedCommitSha, fetc
 }
 
 async function 等待新建发行可见性(发行编号, 读取发行, 等待 = (毫秒) => new Promise((resolve) => setTimeout(resolve, 毫秒))) {
+  let 最后读取超时;
   for (let 尝试次数 = 0; 尝试次数 < 5; 尝试次数++) {
     await 等待(250 * 2 ** 尝试次数);
-    const 发行记录 = await 读取发行({ releaseId: 发行编号 });
-    if (发行记录) return 发行记录;
+    try {
+      const 发行记录 = await 读取发行({ releaseId: 发行编号 });
+      if (发行记录) return 发行记录;
+    } catch (错误) {
+      if (错误?.name !== "TimeoutError" && 错误?.name !== "AbortError") throw 错误;
+      最后读取超时 = 错误;
+    }
   }
+  if (最后读取超时) throw 最后读取超时;
   return null;
 }
 
