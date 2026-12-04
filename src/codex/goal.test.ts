@@ -137,6 +137,7 @@ describe("runCodexThreadGoal", () => {
   it("ignores a paused Goal readback after a newer state notification", async () => {
     const protocol = new FakeGoalProtocol();
     const original = protocol.request.bind(protocol);
+    const updates = vi.fn();
     let holdReadback = false;
     let resolveReadback!: (value: { goal: ThreadGoal }) => void;
     const readback = new Promise<{ goal: ThreadGoal }>((resolve) => { resolveReadback = resolve; });
@@ -153,6 +154,7 @@ describe("runCodexThreadGoal", () => {
     const setup = new Promise<void>((resolve) => { setupFinished = resolve; });
     const result = resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
       threadId: "thread_1", cwd: "/tmp", model: "gpt-6.1-terra", modelProvider: "custom",
+      onGoalUpdated: updates,
       afterResumeSetup: () => setupFinished()
     }, { completionTimeoutMs: 1000 });
     await setup;
@@ -169,7 +171,10 @@ describe("runCodexThreadGoal", () => {
       params: { threadId: "thread_1", turn: { id: "active_turn", status: "completed", items: [] } }
     });
     resolveReadback({ goal: staleReadback });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await expect(result).resolves.toMatchObject({ status: "completed", turnId: "active_turn" });
+    expect(updates.mock.calls.some(([goal, , source]) => goal.status === "paused" && source === "snapshot")).toBe(false);
+    expect(updates.mock.calls.at(-1)?.[0]).toMatchObject({ status: "complete" });
   });
 
   it.each(["completed", "failed"] as const)("does not report an interrupted turn when a paused Goal turn ended %s", async (status) => {
