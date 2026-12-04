@@ -71,15 +71,16 @@ test("新发行标签不带 v 且历史标签保持不可变", async () => {
 test("release ordering rejects an older run after a newer same-channel release", async () => {
   let 请求次数 = 0;
   const 最新版本 = "0.1.3-alpha.1230002";
-  const 结果 = await 校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (_网址) => {
+  const 结果 = await 校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (网址) => {
+    assert.equal(网址, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1");
     请求次数++;
-    return new Response(JSON.stringify({ tag_name: 最新版本, draft: false, prerelease: true }));
+    return new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }]));
   }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
   assert.equal(结果, 最新版本);
   assert.equal(请求次数, 1);
   await assert.rejects(
     校验发行候选顺序("0.1.3-alpha.1230001", "fake-token", "https://api.example.test", async () =>
-      new Response(JSON.stringify({ tag_name: 最新版本, draft: false, prerelease: true })),
+      new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }])),
     async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]),
     /Refusing stale alpha release/
   );
@@ -89,7 +90,7 @@ test("release ordering uses the highest SemVer tag regardless of release API ord
   const 高版本 = "0.1.3-alpha.1230004";
   await assert.rejects(
     校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async () =>
-      new Response(JSON.stringify({ tag_name: 高版本, draft: false, prerelease: true })),
+      new Response(JSON.stringify([{ tag_name: 高版本, draft: false, prerelease: true }])),
     async () => [
       { tag: "0.1.3-alpha.1230002", version: "0.1.3-alpha.1230002", kind: "alpha" },
       { tag: 高版本, version: 高版本, kind: "alpha" }
@@ -108,6 +109,19 @@ test("a first RC release is not blocked by a long Alpha-only history", async () 
     throw new Error("A first RC should not query an RC release record");
   }, async () => alphaHistory);
   assert.equal(result, null);
+});
+
+test("an unpublished higher tag does not block a newer run than the highest published same-channel release", async () => {
+  const 第二版 = "0.1.3-rc.2";
+  const 未发布第四版 = "0.1.3-rc.4";
+  const 结果 = await 校验发行候选顺序("0.1.3-rc.3", "fake-token", "https://api.example.test", async () =>
+    new Response(JSON.stringify([{ tag_name: 第二版, draft: false, prerelease: true }])),
+  async () => [
+    { tag: 未发布第四版, version: 未发布第四版, kind: "rc" },
+    { tag: "0.1.3-rc.3", version: "0.1.3-rc.3", kind: "rc" },
+    { tag: 第二版, version: 第二版, kind: "rc" }
+  ]);
+  assert.equal(结果, 第二版);
 });
 
 test("stable, alpha and RC releases use distinct channels", () => {

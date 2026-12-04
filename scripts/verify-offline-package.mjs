@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import os from "node:os";
 import path from "node:path";
 import { assertStableUpgrade, 校验稳定版候选版本 } from "./发行渠道.mjs";
-import { 下载并校验稳定版产物, 读取最新稳定版 } from "./上一稳定版发行基线.mjs";
+import { 下载并校验稳定版产物, 读取最新稳定版, 要求稳定版升级基线 } from "./上一稳定版发行基线.mjs";
 
 const artifact = process.argv[2];
 const expectedVersion = process.env.RELEASE_VERSION;
@@ -51,14 +51,12 @@ try {
     : path.join(prefix, "lib", "node_modules", "codex-twinny-bridge");
   let 上一版本;
   if (从GitHub稳定版升级) {
-    const 稳定版基线 = await 读取最新稳定版();
-    if (稳定版基线) {
-      assertStableUpgrade(稳定版基线.版本, expectedVersion);
-      const 下载结果 = await 下载并校验稳定版产物(稳定版基线, 上一发行目录);
-      run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", 上一版本缓存, "--no-audit", "--no-fund", path.join(上一发行目录, 下载结果.文件名)], 上一版本安装环境);
-      if (installedCommandVersion() !== 下载结果.版本) throw new Error("Previous GitHub stable release did not start");
-      上一版本 = 下载结果.版本;
-    }
+    const 稳定版基线 = 要求稳定版升级基线(await 读取最新稳定版());
+    assertStableUpgrade(稳定版基线.版本, expectedVersion);
+    const 下载结果 = await 下载并校验稳定版产物(稳定版基线, 上一发行目录);
+    run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", 上一版本缓存, "--no-audit", "--no-fund", path.join(上一发行目录, 下载结果.文件名)], 上一版本安装环境);
+    if (installedCommandVersion() !== 下载结果.版本) throw new Error("Previous GitHub stable release did not start");
+    上一版本 = 下载结果.版本;
   }
   run(npm, [...npmArgs, ...install]);
   const installedVersion = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")).version;

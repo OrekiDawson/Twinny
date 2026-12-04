@@ -24,21 +24,55 @@ export function releasePolicy(version) {
 }
 
 export function 读取发行标签() {
-  const output = execFileSync("git", ["ls-remote", "--tags", "--refs", `https://github.com/${repo}.git`], {
+  const 输出文本 = execFileSync("git", ["ls-remote", "--tags", "--refs", `https://github.com/${repo}.git`], {
     encoding: "utf8",
     timeout: 30_000,
     windowsHide: process.platform === "win32"
   });
-  return output.split(/\r?\n/).flatMap((line) => {
-    const tag = line.split(/\s+/, 2)[1]?.replace(/^refs\/tags\//, "");
-    if (!tag) return [];
-    const version = tag.startsWith("v") ? tag.slice(1) : tag;
+  return 输出文本.split(/\r?\n/).flatMap((输出行) => {
+    const 标签名 = 输出行.split(/\s+/, 2)[1]?.replace(/^refs\/tags\//, "");
+    if (!标签名) return [];
+    const 版本 = 标签名.startsWith("v") ? 标签名.slice(1) : 标签名;
     try {
-      return [{ tag, version, kind: releaseKind(version) }];
+      return [{ tag: 标签名, version: 版本, kind: releaseKind(版本) }];
     } catch {
       return [];
     }
   });
+}
+
+export async function 读取已发布发行记录(请求函数 = fetch, 接口基址 = "https://api.github.com", 令牌, 用户代理 = "twinny-release") {
+  const 请求头 = { Accept: "application/vnd.github+json", "User-Agent": 用户代理 };
+  if (令牌) 请求头.Authorization = `Bearer ${令牌}`;
+  const 查询信号 = AbortSignal.timeout(30_000);
+  const 发行记录列表 = [];
+  for (let 页码 = 1; 页码 <= 100; 页码++) {
+    const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=100&page=${页码}`, {
+      headers: 请求头,
+      signal: 查询信号
+    });
+    if (!响应.ok) throw new Error(`读取 GitHub 发行列表失败：${响应.status}`);
+    const 页面记录 = await 响应.json();
+    if (!Array.isArray(页面记录)) throw new Error("GitHub 发行列表不是有效数组");
+    发行记录列表.push(...页面记录.filter((发布) => 发布 && typeof 发布 === "object" && !发布.draft));
+    if (页面记录.length < 100) return 发行记录列表;
+  }
+  throw new Error("GitHub 发行历史超过安全分页上限");
+}
+
+function 选择最高已发布同渠道版本(发行记录列表, 标签列表, 渠道) {
+  const 标签版本 = new Map(标签列表.map((记录) => [记录.tag, 记录]));
+  const 有效记录 = [];
+  for (const 发布 of 发行记录列表) {
+    const 对应标签 = 标签版本.get(发布.tag_name);
+    if (!对应标签) continue;
+    if (对应标签.kind === "stable" && 发布.prerelease) continue;
+    if (Boolean(发布.prerelease) !== (对应标签.kind !== "stable")) {
+      throw new Error("GitHub Release channel does not match its SemVer tag");
+    }
+    if (对应标签.kind === 渠道) 有效记录.push(对应标签);
+  }
+  return 有效记录.reduce((最高, 当前) => !最高 || compareVersions(当前.version, 最高.version) > 0 ? 当前 : 最高, null);
 }
 
 export function compareVersions(a, b) {
@@ -124,20 +158,11 @@ export async function 校验发行候选顺序(候选版本, 令牌, 接口基�
   const 请求头 = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
   const 发布标签 = await 读取标签();
   if (!Array.isArray(发布标签)) throw new Error("Invalid GitHub release tag index");
-  const 同渠道标签 = 发布标签.filter((entry) => entry?.kind === 渠道 && typeof entry.version === "string" && typeof entry.tag === "string");
-  const 最高记录 = 同渠道标签.reduce((最高, 当前) => !最高 || compareVersions(当前.version, 最高.version) > 0 ? 当前 : 最高, null);
+  const 同渠道标签 = 发布标签.filter((记录) => 记录?.kind === 渠道 && typeof 记录.version === "string" && typeof 记录.tag === "string");
+  if (!同渠道标签.length) return null;
+  const 发行记录列表 = await 读取已发布发行记录(请求函数, 接口基址, 令牌);
+  const 最高记录 = 选择最高已发布同渠道版本(发行记录列表, 同渠道标签, 渠道);
   if (!最高记录) return null;
-
-  const 查询信号 = AbortSignal.timeout(30_000);
-  const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases/tags/${encodeURIComponent(最高记录.tag)}`, { headers: 请求头, signal: 查询信号 });
-  if (响应.status !== 404) {
-    if (!响应.ok) throw new Error(`Release tag verification failed: ${响应.status}`);
-    const 发布 = await 响应.json();
-    const 发布版本 = typeof 发布?.tag_name === "string" && 发布.tag_name.startsWith("v") ? 发布.tag_name.slice(1) : 发布?.tag_name;
-    if (发布版本 !== 最高记录.version || Boolean(发布.prerelease) !== (渠道 !== "stable")) {
-      throw new Error("Release record does not match its SemVer tag channel");
-    }
-  }
   if (compareVersions(候选版本, 最高记录.version) < 0) {
     throw new Error(`Refusing stale ${渠道} release ${候选版本}; newer ${渠道} release ${最高记录.version} already exists`);
   }

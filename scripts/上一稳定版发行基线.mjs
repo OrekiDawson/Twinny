@@ -3,7 +3,7 @@ import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, re
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
-import { compareVersions, releaseKind, 读取发行标签 } from "./发行渠道.mjs";
+import { compareVersions, releaseKind, 读取发行标签, 读取已发布发行记录 } from "./发行渠道.mjs";
 
 const 仓库名 = "OrekiDawson/codex-twinny-bridge";
 const 接口基址 = "https://api.github.com";
@@ -47,35 +47,27 @@ async function 读取有大小限制的正文(响应, 最大字节, 说明) {
 }
 
 export async function 读取最新稳定版(请求函数 = fetch, 读取标签 = 读取发行标签) {
-  const 查询信号 = AbortSignal.timeout(请求超时毫秒);
   const 稳定版标签列表 = (await 读取标签())
     .filter((entry) => entry?.kind === "stable" && typeof entry.tag === "string" && typeof entry.version === "string")
     .sort((left, right) => compareVersions(right.version, left.version));
-  const headers = { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" };
-  for (const 标签 of 稳定版标签列表) {
-    // SemVer tag refs form the immutable candidate index; skip tags with no published Release.
-    const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/tags/${encodeURIComponent(标签.tag)}`, {
-      headers,
-      signal: 查询信号
-    });
-    if (响应.status === 404) continue;
-    if (!响应.ok) throw new Error(`读取 GitHub 稳定版发行记录失败：${响应.status}`);
-    const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 稳定版发行记录");
-    let 发布;
-    try {
-      发布 = JSON.parse(正文.toString("utf8"));
-    } catch {
-      throw new Error("GitHub 稳定版发行记录不是有效 JSON");
-    }
-    if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || 发布.tag_name !== 标签.tag || 发布.prerelease) {
-      throw new Error("GitHub 稳定版发行记录与 SemVer 标签不一致");
-    }
-    if (发布.draft) continue;
+  if (!稳定版标签列表.length) return null;
+  const 发行记录列表 = await 读取已发布发行记录(请求函数, 接口基址, undefined, "twinny-release-acceptance");
+  const 稳定版标签索引 = new Map(稳定版标签列表.map((标签) => [标签.tag, 标签]));
+  const 已发布稳定版 = [];
+  for (const 发布 of 发行记录列表) {
+    const 标签 = 稳定版标签索引.get(发布.tag_name);
+    if (!标签) continue;
+    if (发布.prerelease) continue;
     const 版本 = 解析稳定版版本(发布.tag_name);
     if (版本 !== 标签.version) throw new Error("GitHub stable release does not match its SemVer tag");
-    return { 发布, 版本 };
+    已发布稳定版.push({ 发布, 版本 });
   }
-  return null;
+  return 已发布稳定版.sort((left, right) => compareVersions(right.版本, left.版本))[0] ?? null;
+}
+
+export function 要求稳定版升级基线(基线) {
+  if (!基线) throw new Error("显式稳定版升级验收没有找到已发布稳定版基线");
+  return 基线;
 }
 
 function 验证GitHub下载地址(网址) {

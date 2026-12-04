@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { 比较稳定版版本, 下载并校验稳定版产物, 读取最新稳定版, 校验稳定版本地归档 } from "./上一稳定版发行基线.mjs";
+import { 比较稳定版版本, 下载并校验稳定版产物, 读取最新稳定版, 校验稳定版本地归档, 要求稳定版升级基线 } from "./上一稳定版发行基线.mjs";
 
 const 版本 = "1.2.3";
 const 归档 = Buffer.from("historical stable release");
@@ -28,9 +28,9 @@ test("从 SemVer 标签索引选择最高稳定版并核验对应 Release", asyn
   let 请求次数 = 0;
   const 基线 = await 读取最新稳定版(async (网址, 选项) => {
     请求次数++;
-    assert.equal(网址, `https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases/tags/v${版本}`);
+    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1");
     请求选项 = 选项;
-    return new Response(JSON.stringify(发布));
+    return new Response(JSON.stringify([发布]));
   }, async () => [
     { tag: "v1.0.0", version: "1.0.0", kind: "stable" },
     { tag: `v${版本}`, version: 版本, kind: "stable" }
@@ -46,32 +46,45 @@ test("没有稳定版 SemVer 标签时返回空基线", async () => {
   assert.equal(await 读取最新稳定版(async () => { throw new Error("should not query without a stable tag"); }, async () => []), null);
 });
 
-test("最高稳定标签没有有效的已发布 Release 时拒绝", async () => {
+test("SemVer 稳定标签对应的 GitHub 预发行不会成为稳定升级基线", async () => {
   const 读取标签 = async () => [{ tag: `v${版本}`, version: 版本, kind: "stable" }];
-  await assert.rejects(读取最新稳定版(async () => new Response(JSON.stringify({ ...发布, prerelease: true })), 读取标签), /与 SemVer 标签不一致/);
-  await assert.rejects(读取最新稳定版(async () => new Response(JSON.stringify({ ...发布, tag_name: "v1.2.3-rc.1" })), 读取标签), /与 SemVer 标签不一致/);
-  assert.equal(await 读取最新稳定版(async () => new Response("Not Found", { status: 404 }), 读取标签), null);
+  assert.equal(await 读取最新稳定版(async () => new Response(JSON.stringify([{ ...发布, prerelease: true }])), 读取标签), null);
+  assert.equal(await 读取最新稳定版(async () => new Response(JSON.stringify([{ ...发布, tag_name: "v1.2.3-rc.1", prerelease: true }])), 读取标签), null);
+  assert.equal(await 读取最新稳定版(async () => new Response(JSON.stringify([])), 读取标签), null);
 });
 
 test("最高稳定 tag 没有已发布 Release 时回退到上一最高已发布稳定版", async () => {
-  const 请求地址 = [];
   const 标签 = async () => [
     { tag: "2.0.0", version: "2.0.0", kind: "stable" },
     { tag: "v1.9.0", version: "1.9.0", kind: "stable" }
   ];
   const 基线 = await 读取最新稳定版(async (网址) => {
-    请求地址.push(网址);
-    return 网址.endsWith("/2.0.0")
-      ? new Response("Not Found", { status: 404 })
-      : new Response(JSON.stringify({ ...发布, tag_name: "v1.9.0" }));
+    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1");
+    return new Response(JSON.stringify([{ ...发布, tag_name: "v1.9.0" }]));
   }, 标签);
   assert.equal(基线.版本, "1.9.0");
-  assert.deepEqual(请求地址.map((网址) => new URL(网址).pathname.split("/").at(-1)), ["2.0.0", "v1.9.0"]);
+});
+
+test("更高的 SemVer 稳定标签被 GitHub 标为预发行时仍选用较低正式版", async () => {
+  const 标签 = async () => [
+    { tag: "2.0.0", version: "2.0.0", kind: "stable" },
+    { tag: "v1.9.0", version: "1.9.0", kind: "stable" }
+  ];
+  const 基线 = await 读取最新稳定版(async () => new Response(JSON.stringify([
+    { ...发布, tag_name: "2.0.0", prerelease: true },
+    { ...发布, tag_name: "v1.9.0" }
+  ])), 标签);
+  assert.equal(基线.版本, "1.9.0");
 });
 
 test("稳定版基线网络错误不会被当作未发布 tag 跳过", async () => {
   const 读取标签 = async () => [{ tag: `v${版本}`, version: 版本, kind: "stable" }];
-  await assert.rejects(读取最新稳定版(async () => new Response("Unavailable", { status: 503 }), 读取标签), /发行记录失败：503/);
+  await assert.rejects(读取最新稳定版(async () => new Response("Unavailable", { status: 503 }), 读取标签), /发行列表失败：503/);
+});
+
+test("显式升级验收在没有已发布稳定版基线时失败", () => {
+  assert.throws(() => 要求稳定版升级基线(null), /没有找到已发布稳定版基线/);
+  assert.deepEqual(要求稳定版升级基线({ 版本 }), { 版本 });
 });
 
 test("稳定版归档与校验文件下载共用同一超时信号", async () => {
