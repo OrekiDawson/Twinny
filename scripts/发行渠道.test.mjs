@@ -337,6 +337,24 @@ test("release creation rechecks ownership before changing the returned draft", a
   assert.equal(subsequentMutations, 0);
 });
 
+test("release rechecks the current run marker before uploads and publication", async () => {
+  let reads = 0;
+  let mutations = 0;
+  const ownedDraft = { id: 92, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  const replacedDraft = { ...ownedDraft, body: "operator changed the draft" };
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map([["package.tgz", bytes]]),
+    directory: "artifacts",
+    getRelease: async () => ++reads === 1 ? ownedDraft : replacedDraft,
+    command: () => { mutations += 1; },
+    upload: async () => { mutations += 1; },
+    runId: "123"
+  }), /belongs to another workflow run/);
+  assert.equal(reads, 2);
+  assert.equal(mutations, 0);
+});
+
 test("asset upload sends the exact byte length over HTTP", async () => {
   let received;
   const server = createServer(async (req, res) => {

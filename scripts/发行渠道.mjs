@@ -303,12 +303,12 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     if (missing.length) throw new Error("Existing GitHub releases are immutable; refusing to change them");
     return;
   }
-  if (release.draft && !release.body?.includes(runMarker)) {
-    throw new Error("Existing GitHub draft belongs to another workflow run; refusing to change it");
-  }
   function validateStarters(current) {
     if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
     checkRelease({ ...current, assets: current.assets.filter((asset) => asset.state !== "starter") }, version, files);
+    if (current.draft && !current.body?.includes(runMarker)) {
+      throw new Error("Existing GitHub draft belongs to another workflow run; refusing to change it");
+    }
     const starters = [];
     for (const [name] of files) {
       const assets = current.assets.filter((asset) => asset.name === name);
@@ -327,12 +327,16 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
   release = await getRelease();
   if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
+  const currentStarters = validateStarters(release);
+  if (currentStarters.length) throw new Error("GitHub starter assets require manual inspection before retry");
   const missing = checkRelease(release, version, files);
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
   for (const name of missing) {
     await upload(release.id, name, files.get(name));
   }
   const checked = await getRelease();
+  const checkedStarters = validateStarters(checked);
+  if (checkedStarters.length) throw new Error("GitHub starter assets require manual inspection before retry");
   if (!checked || checkRelease(checked, version, files).length) throw new Error("GitHub release assets missing");
   if (checked.draft) {
     command("gh", ["api", "--method", "PATCH", `repos/${repo}/releases/${checked.id}`, "-F", "draft=false"]);
