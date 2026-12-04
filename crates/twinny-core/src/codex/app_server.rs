@@ -194,7 +194,7 @@ impl AppServerProcess {
             .stderr(Stdio::piped());
 
         #[cfg(unix)]
-        command.as_std_mut().process_group(0);
+        command.process_group(0);
 
         if let Some(home) = codex_home {
             command.env("CODEX_HOME", home);
@@ -625,17 +625,18 @@ fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
         )
     })?;
     // App Server children are placed in a dedicated process group before exec.
-    // SAFETY: kill accepts a negative process-group ID and does not dereference pointers.
-    let result = unsafe { libc::kill(-process_group, libc::SIGKILL) };
-    if result == 0 {
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &format!("-{process_group}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
         Ok(())
     } else {
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Ok(())
-        } else {
-            Err(error)
-        }
+        Err(std::io::Error::other(
+            "kill failed to terminate the process group",
+        ))
     }
 }
 
@@ -766,7 +767,7 @@ mod tests {
         }
 
         #[cfg(unix)]
-        command.as_std_mut().process_group(0);
+        command.process_group(0);
 
         command.spawn()
     }
