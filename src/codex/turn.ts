@@ -14,7 +14,7 @@ import type {
   LarkDocWatchMode
 } from "../types.js";
 import type { CodexNotificationMessage, CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
-import { isThreadGoal, type ThreadGoal } from "./goal.js";
+import { isThreadGoal, type CodexGoalUpdateSource, type ThreadGoal } from "./goal.js";
 
 export interface TextTurnInput {
   type: "text";
@@ -70,7 +70,7 @@ export interface TurnStartOptions {
   onImageGeneration?: (image: CodexImageGeneration) => Promise<void> | void;
   onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
   onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
-  onGoalUpdated?: (goal: ThreadGoal, turnId: string | null) => Promise<void> | void;
+  onGoalUpdated?: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => Promise<void> | void;
   onGoalCleared?: () => Promise<void> | void;
   onPlanUpdated?: (plan: CodexPlanUpdate) => Promise<void> | void;
   onRequestUserInput?: (
@@ -527,7 +527,7 @@ export class TurnOutputAccumulator {
       onImageGeneration?: (image: CodexImageGeneration) => Promise<void> | void;
       onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
       onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
-      onGoalUpdated?: (goal: ThreadGoal, turnId: string | null) => Promise<void> | void;
+      onGoalUpdated?: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => Promise<void> | void;
       onGoalCleared?: () => Promise<void> | void;
       onPlanUpdated?: (plan: CodexPlanUpdate) => Promise<void> | void;
     } = {}
@@ -778,7 +778,7 @@ export class TurnOutputAccumulator {
     if (!this.matchesCurrentTurn(turnId)) {
       return;
     }
-    void Promise.resolve(this.callbacks.onGoalUpdated?.(params.goal, turnId ?? null)).catch((error: unknown) => {
+    void Promise.resolve(this.callbacks.onGoalUpdated?.(params.goal, turnId ?? null, "notification")).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
       this.completionError = parsedError;

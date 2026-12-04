@@ -4,10 +4,36 @@ import {
   buildThreadForkParams,
   buildThreadResumeParams,
   buildThreadStartParams,
-  rollbackCodexThread
+  rollbackCodexThread,
+  updateCodexThreadSettings
 } from "./thread.js";
 
 describe("codex thread payloads", () => {
+  it.each([
+    { mode: "default" as const, model: "model-from-config", effort: "high", instructions: null },
+    { mode: "plan" as const, model: "another-model", effort: null, instructions: "custom instructions" }
+  ])("passes full collaboration settings to thread/settings/update ($mode)", async ({ mode, model, effort, instructions }) => {
+    const request = vi.fn().mockResolvedValue({});
+    const protocol = { request } as unknown as CodexProtocolClient;
+
+    await updateCodexThreadSettings(protocol, {
+      threadId: "thread_123",
+      collaborationMode: {
+        mode,
+        settings: { model, reasoning_effort: effort, developer_instructions: instructions }
+      }
+    });
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith("thread/settings/update", {
+      threadId: "thread_123",
+      collaborationMode: {
+        mode,
+        settings: { model, reasoning_effort: effort, developer_instructions: instructions }
+      }
+    });
+  });
+
   it("preserves the scoped hook trust override on start, fork and resume alongside model effort", () => {
     const config = { "hooks.state": { target: { trusted_hash: "sha256:reviewed" } } };
     expect(buildThreadStartParams({ cwd: "/workspace", effort: "high", config }).config).toEqual({

@@ -30,6 +30,7 @@ import {
   resumeCodexThreadGoal,
   runCodexThreadGoal,
   setCodexThreadGoal,
+  setCodexThreadGoalStatus,
   type GoalResumeOptions,
   type GoalRunOptions,
   type ThreadGoal
@@ -507,6 +508,16 @@ export class CodexAppServer extends EventEmitter {
     return getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
 
+  async pauseThreadGoal(threadId: string): Promise<ThreadGoal | null> {
+    return this.withGoalResumeLock(threadId, async () => {
+      const goal = await getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+      // Remove recovery intent before pausing so a lost response cannot reactivate it.
+      await this.clearPendingGoalResume(threadId);
+      if (!goal || goal.status !== "active") return goal;
+      return setCodexThreadGoalStatus(this.protocol, threadId, "paused", { requestTimeoutMs: this.options.requestTimeoutMs });
+    });
+  }
+
   async clearThreadGoal(threadId: string): Promise<void> {
     await clearCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
@@ -520,17 +531,21 @@ export class CodexAppServer extends EventEmitter {
     return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
       runCodexThreadGoal(this.protocol, {
         ...tracked,
-        beforeRun: () => this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config),
+        beforeRun: async () => {
+          await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
+          await this.setGoalDefaultMode(options.threadId, modelSettings);
+        },
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
       }, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
-    return this.withGoalResumeLock(options.threadId, () => this.resumeGoalLocked(options));
+    return this.withGoalResumeLock(options.threadId, () =>
+      this.withGoalResumeLock(options.threadId, (release) => this.resumeGoalLocked(options, release)), "running");
   }
 
-  private async resumeGoalLocked(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
+  private async resumeGoalLocked(options: GoalResumeOptions, release: () => Promise<void>): Promise<import("../types.js").CodexTurnResult> {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
@@ -551,6 +566,7 @@ export class CodexAppServer extends EventEmitter {
         beforeGoalPause: () => this.markPendingGoalResume(options.threadId, -1),
         afterGoalPaused: (goal) => this.markPendingGoalResume(options.threadId, goal.updatedAt),
         afterGoalActivated: () => this.clearPendingGoalResume(options.threadId),
+        afterResumeSetup: release,
         afterResume: async () => {
           const updated = await this.updateThreadModelSettings(options.threadId, modelSettings);
           if (!updated && this.threadSettingsUpdateSupported === false) {
@@ -559,7 +575,10 @@ export class CodexAppServer extends EventEmitter {
           if (!updated) throw new TwinnyError("Could not apply the active model settings to the resumed Goal.", "CODEX_MODEL_SETTINGS_UNCONFIRMED");
           return true;
         },
-        afterSettingsValidated: () => this.rememberThreadModelSettings(options.threadId, modelSettings, config),
+        afterSettingsValidated: async () => {
+          await this.setGoalDefaultMode(options.threadId, modelSettings);
+          this.rememberThreadModelSettings(options.threadId, modelSettings, config);
+        },
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
       }, { requestTimeoutMs: this.options.requestTimeoutMs }));
@@ -712,6 +731,23 @@ export class CodexAppServer extends EventEmitter {
     }
   }
 
+  private async setGoalDefaultMode(
+    threadId: string,
+    modelSettings: { model: string; effort: string | null }
+  ): Promise<void> {
+    await updateCodexThreadSettings(this.protocol, {
+      threadId,
+      collaborationMode: {
+        mode: "default",
+        settings: {
+          model: modelSettings.model,
+          reasoning_effort: modelSettings.effort,
+          developer_instructions: null
+        }
+      }
+    });
+  }
+
   private async updateThreadModelSettings(
     threadId: string,
     modelSettings: { model: string; effort: string | null; modelProvider: string }
@@ -739,10 +775,10 @@ export class CodexAppServer extends EventEmitter {
     return path.join(this.options.codexHome, "twinny-pending-goal-resumes.json");
   }
 
-  private async withGoalResumeLock<T>(threadId: string, run: () => Promise<T>): Promise<T> {
+  private async withGoalResumeLock<T>(threadId: string, run: (release: () => Promise<void>) => Promise<T>, scope: "resume" | "running" = "resume"): Promise<T> {
     await fs.mkdir(this.options.codexHome, { recursive: true });
     const key = createHash("sha256").update(threadId).digest("hex");
-    const target = path.join(this.options.codexHome, `twinny-goal-resume-${key}.locktarget`);
+    const target = path.join(this.options.codexHome, `twinny-goal-${scope}-${key}.locktarget`);
     await fs.appendFile(target, "", { mode: 0o600 });
     let release: () => Promise<void>;
     try {
@@ -753,10 +789,17 @@ export class CodexAppServer extends EventEmitter {
       }
       throw error;
     }
+    let released = false;
+    const releaseOnce = async (): Promise<void> => {
+      if (!released) {
+        await release();
+        released = true;
+      }
+    };
     try {
-      return await run();
+      return await run(releaseOnce);
     } finally {
-      await release();
+      await releaseOnce();
     }
   }
 

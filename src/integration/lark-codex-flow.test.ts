@@ -322,7 +322,7 @@ describe("Lark to Codex integration flow", () => {
         reply: {
           goal: {
             threadId: "guest_thread_1",
-            objective: "ship queued goal /plan ignored",
+            objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
             status: "active",
             tokenBudget: null,
             tokensUsed: 0,
@@ -377,7 +377,7 @@ describe("Lark to Codex integration flow", () => {
             turnId: "goal_turn_queued",
             goal: {
               threadId: "guest_thread_1",
-              objective: "ship queued goal /plan ignored",
+              objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
               status: "complete",
               tokenBudget: null,
               tokensUsed: 0,
@@ -401,14 +401,14 @@ describe("Lark to Codex integration flow", () => {
       data: receiveMessageEvent({
         eventId: "e_goal_queued",
         messageId: "m_goal_queued",
-        text: "/queue /goal ship queued goal /plan ignored"
+        text: "/queue /goal ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)"
       })
     }));
     await harness.waitForExpect(() => {
       expect(harness.repository.getLarkMessageById("m_goal_queued")).toMatchObject({
         routeKind: "goal_message",
         status: "queued",
-        text: "ship queued goal /plan ignored"
+        text: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)"
       });
     });
     await waitForDelay(40);
@@ -434,7 +434,7 @@ describe("Lark to Codex integration flow", () => {
     const goalSet = codexOut(trace, "thread/goal/set")[0]!;
     expect(goalSet.message.params).toMatchObject({
       threadId: "guest_thread_1",
-      objective: "ship queued goal /plan ignored",
+      objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
       status: "active"
     });
     expect(goalSet.message.params).not.toHaveProperty("tokenBudget");
@@ -1425,12 +1425,12 @@ describe("Lark to Codex integration flow", () => {
       },
       {
         profile: "guest",
-        after: { method: "account/rateLimits/read" },
+        after: { method: "account/rateLimits/read", nth: 1 },
         notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "compact_1" } } }
       },
       {
         profile: "guest",
-        after: { method: "turn/interrupt", nth: 1 },
+        after: { method: "account/rateLimits/read", nth: 2 },
         notify: {
           method: "turn/completed",
           params: {
@@ -1490,8 +1490,17 @@ describe("Lark to Codex integration flow", () => {
       const interruptId = codexOut(items, "turn/interrupt")[0]?.id;
       return interruptId !== undefined && items.some((entry) => entry.kind === "codex.in" && entry.message.id === interruptId);
     }, "compact interrupt response");
+    await harness.waitForTrace(
+      (trace) => larkOut(trace).some((entry) => entry.path === "/im/v1/messages/m_compact_stop/reply" && traceText(entry).includes("尚未确认 turn 最终状态")),
+      "compact stop unconfirmed receipt"
+    );
+    expect(harness.repository.getLarkMessageById("m_compact_during")).toMatchObject({ status: "queued" });
+    expect(harness.repository.getLarkMessageById("m_compact")).toMatchObject({ status: "processing" });
+    expect(codexOut(harness.readTrace(), "turn/start")).toHaveLength(1);
+    await harness.releaseFakeTurn();
     await harness.waitForExpect(() => {
       expect(harness.repository.getLarkMessageById("m_compact_during")).toMatchObject({ status: "cleared" });
+      expect(harness.repository.getLarkMessageById("m_compact")).toMatchObject({ status: "interrupted" });
     });
 
     const trace = harness.readTrace();
@@ -1500,7 +1509,7 @@ describe("Lark to Codex integration flow", () => {
       (entry) => entry.kind === "codex.in" && traceText(entry).includes("compact_1") && traceText(entry).includes("turn/started")
     );
     expect(queuedIndex).toBeGreaterThanOrEqual(0);
-    expect(larkOut(trace).some((entry) => entry.path === "/im/v1/messages/m_compact_stop/reply")).toBe(false);
+    expect(larkOut(trace).filter((entry) => entry.path === "/im/v1/messages/m_compact_stop/reply")).toHaveLength(1);
     expect(compactStartedIndex).toBeGreaterThan(queuedIndex);
     expect(codexOut(trace, "turn/steer")).toHaveLength(0);
   });
@@ -2327,6 +2336,7 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool): CodexBridge {
       pool.get(profile).compactThread({ threadId, cwd, onTurnStarted, onTokenUsage }),
     setThreadGoal: async ({ profile, threadId, objective }) => pool.get(profile).setThreadGoal(threadId, objective),
     getThreadGoal: async ({ profile, threadId }) => pool.get(profile).getThreadGoal(threadId),
+    pauseThreadGoal: async ({ profile, threadId }) => pool.get(profile).pauseThreadGoal(threadId),
     clearThreadGoal: async ({ profile, threadId }) => {
       await pool.get(profile).clearThreadGoal(threadId);
     },
@@ -2508,7 +2518,8 @@ function defaultResult(message, method, nth) {
   }
   if (method === "thread/settings/update") {
     const stored = threadSettings.get(message.params.threadId) ?? {};
-    threadSettings.set(message.params.threadId, { ...stored, model: message.params.model });
+    const model = message.params.model ?? message.params.collaborationMode?.settings?.model ?? stored.model;
+    threadSettings.set(message.params.threadId, { ...stored, model });
     saveThreadSettings();
     return {};
   }

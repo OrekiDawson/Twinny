@@ -476,11 +476,20 @@ function normalizePostContent(content: unknown): NormalizedPostContent | null {
   }
 
   const paragraphs = Array.isArray(post.content) ? post.content : [];
+  const commandText = paragraphs.map((paragraph: unknown) => Array.isArray(paragraph) ? paragraph.map((node: unknown) =>
+    isRecord(node) && (node.tag === "text" || node.tag === "md") ? stringValue(node.text) ?? "" : ""
+  ).join("") : "").join("\n\n");
+  const preserveGoalParagraphs = !title && /^\s*(?:\/cron\s+(?:@\S+|(?:\S+\s+){4,5}\S+)\s+)?(?:\/(?:queue|steer|thread|fork)\s+)*\/goal(?:\s|$)/i.test(commandText);
   for (const paragraph of paragraphs) {
     if (!Array.isArray(paragraph)) {
       continue;
     }
-    const rendered = renderPostParagraph(paragraph, resources);
+    const rendered = renderPostParagraph(paragraph, resources, preserveGoalParagraphs);
+    if (preserveGoalParagraphs) {
+      parts.push(rendered.text);
+      plainParts.push(rendered.plainText);
+      continue;
+    }
     const text = rendered.text.trim();
     const plainText = rendered.plainText.trim();
     if (text) {
@@ -716,9 +725,16 @@ function isDiscardedCardElementTag(tag: string | undefined): boolean {
 
 function renderPostParagraph(
   paragraph: unknown[],
-  resources: IncomingLarkMessageResource[]
+  resources: IncomingLarkMessageResource[],
+  preserveGoalText = false
 ): { text: string; plainText: string } {
-  const nodes = paragraph.map((node) => renderPostNode(node, resources));
+  const nodes = paragraph.map((node) => {
+    const rendered = renderPostNode(node, resources);
+    if (preserveGoalText && isRecord(node) && node.tag === "text" && (!Array.isArray(node.style) || node.style.length === 0)) {
+      return { ...rendered, text: rendered.plainText };
+    }
+    return rendered;
+  });
   return {
     text: nodes.map((node) => node.text).join(""),
     plainText: nodes.map((node) => node.plainText).join("")
