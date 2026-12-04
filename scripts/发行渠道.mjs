@@ -161,7 +161,10 @@ export function readArtifact(version, directory) {
 }
 
 async function request(url, options = {}, fetchImpl = fetch) {
-  const response = await fetchImpl(url, options);
+  const response = await fetchImpl(url, {
+    ...options,
+    signal: options.signal ?? AbortSignal.timeout(30_000)
+  });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Remote request failed: ${response.status} ${url}`);
   return response;
@@ -288,13 +291,22 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
   if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
 }
 
-export async function createDraftRelease(version, token, fetchImpl = fetch, base = "https://api.github.com") {
+export async function createDraftRelease(version, token, expectedCommitSha, fetchImpl = fetch, base = "https://api.github.com") {
   const { kind } = releasePolicy(version);
   if (!token) throw new Error("GitHub token is required to create a draft release");
+  if (!/^[0-9a-f]{40}$/i.test(expectedCommitSha ?? "")) throw new Error("Release commit SHA must be a full Git SHA");
+  const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  const tagResponse = await request(`${base}/repos/${repo}/git/ref/tags/${encodeURIComponent(version)}`, { headers }, fetchImpl);
+  if (!tagResponse) throw new Error("GitHub release tag is missing; refusing to create a draft");
+  const tag = await tagResponse.json();
+  if (tag.ref !== `refs/tags/${version}` || tag.object?.type !== "commit" || tag.object.sha !== expectedCommitSha) {
+    throw new Error("GitHub release tag does not point directly to the expected commit");
+  }
   const label = kind === "rc" ? "RC" : "Alpha";
   const response = await fetchImpl(`${base}/repos/${repo}/releases`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "twinny-release" },
+    headers: { ...headers, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(30_000),
     body: JSON.stringify({
       tag_name: version,
       name: kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`,
@@ -381,7 +393,7 @@ async function main() {
   const { filename, archive, sums } = readArtifact(版本, 产物目录);
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN), command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN, process.env.GITHUB_SHA), command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
   console.log(`GitHub release version and asset hashes verified: ${版本}`);
 }
 

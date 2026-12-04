@@ -486,8 +486,13 @@ test("GitHub release reader finds drafts in the release list and verifies their 
 
 test("draft creation returns and validates the GitHub release ID", async () => {
   let capturedRequest;
-  const created = await createDraftRelease(version, "fake-token", async (url, options) => {
+  const expectedCommitSha = "0123456789abcdef0123456789abcdef01234567";
+  const created = await createDraftRelease(version, "fake-token", expectedCommitSha, async (url, options) => {
     capturedRequest = { url, options };
+    if (options.method !== "POST") {
+      assert.ok(url.endsWith(`/git/ref/tags/${version}`));
+      return new Response(JSON.stringify({ ref: `refs/tags/${version}`, object: { type: "commit", sha: expectedCommitSha } }));
+    }
     return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true, prerelease: true }), { status: 201 });
   }, "https://api.example.test");
   assert.equal(created.id, 42);
@@ -503,6 +508,24 @@ test("draft creation returns and validates the GitHub release ID", async () => {
   assert.equal(capturedRequest.options.headers.Authorization, "Bearer fake-token");
 });
 
+test("draft creation requires an existing tag pointing to the expected commit", async (t) => {
+  const expectedCommitSha = "0123456789abcdef0123456789abcdef01234567";
+  for (const { name, response, message } of [
+    { name: "missing tag", response: new Response(null, { status: 404 }), message: /tag is missing/ },
+    { name: "tag points to another commit", response: new Response(JSON.stringify({ ref: `refs/tags/${version}`, object: { type: "commit", sha: "abcdef0123456789abcdef0123456789abcdef01" } })), message: /expected commit/ },
+    { name: "annotated or non-commit tag", response: new Response(JSON.stringify({ ref: `refs/tags/${version}`, object: { type: "tag", sha: expectedCommitSha } })), message: /expected commit/ }
+  ]) {
+    await t.test(name, async () => {
+      let created = false;
+      await assert.rejects(createDraftRelease(version, "fake-token", expectedCommitSha, async (_url, options) => {
+        if (options.method === "POST") created = true;
+        return response;
+      }, "https://api.example.test"), message);
+      assert.equal(created, false);
+    });
+  }
+});
+
 test("draft creation rejects unexpected GitHub release metadata", async (t) => {
   const invalidMetadata = [
     { name: "invalid ID", release: { id: 0, tag_name: version, draft: true, prerelease: true } },
@@ -510,18 +533,37 @@ test("draft creation rejects unexpected GitHub release metadata", async (t) => {
     { name: "wrong prerelease state", release: { id: 42, tag_name: version, draft: true, prerelease: false } },
     { name: "not a draft", release: { id: 42, tag_name: version, draft: false, prerelease: true } }
   ];
+  const expectedCommitSha = "0123456789abcdef0123456789abcdef01234567";
   for (const { name, release } of invalidMetadata) {
     await t.test(name, async () => {
-      await assert.rejects(createDraftRelease(version, "fake-token", async () => new Response(JSON.stringify(release), { status: 201 })), /unexpected release metadata/);
+      await assert.rejects(createDraftRelease(version, "fake-token", expectedCommitSha, async (_url, options) => options.method === "POST"
+        ? new Response(JSON.stringify(release), { status: 201 })
+        : new Response(JSON.stringify({ ref: `refs/tags/${version}`, object: { type: "commit", sha: expectedCommitSha } }))), /unexpected release metadata/);
     });
   }
+});
+
+test("RC draft sends the prerelease title and flag to GitHub", async () => {
+  const rc = "1.0.0-rc.1230001";
+  const expectedCommitSha = "0123456789abcdef0123456789abcdef01234567";
+  let releaseRequest;
+  await createDraftRelease(rc, "fake-token", expectedCommitSha, async (_url, options) => {
+    if (options.method !== "POST") return new Response(JSON.stringify({ ref: `refs/tags/${rc}`, object: { type: "commit", sha: expectedCommitSha } }));
+    releaseRequest = JSON.parse(options.body);
+    return new Response(JSON.stringify({ id: 42, tag_name: rc, draft: true, prerelease: true }), { status: 201 });
+  }, "https://api.example.test");
+  assert.equal(releaseRequest.name, `RC ${rc}`);
+  assert.equal(releaseRequest.prerelease, true);
+  assert.equal(releaseRequest.make_latest, "false");
 });
 
 test("stable releases may become latest while prereleases cannot", async () => {
   const payloads = [];
   for (const candidate of [version, "1.0.0"]) {
     const prerelease = releasePolicy(candidate).kind !== "stable";
-    await createDraftRelease(candidate, "fake-token", async (_url, options) => {
+    const expectedCommitSha = "0123456789abcdef0123456789abcdef01234567";
+    await createDraftRelease(candidate, "fake-token", expectedCommitSha, async (url, options) => {
+      if (options.method !== "POST") return new Response(JSON.stringify({ ref: `refs/tags/${candidate}`, object: { type: "commit", sha: expectedCommitSha } }));
       payloads.push(JSON.parse(options.body));
       return new Response(JSON.stringify({ id: payloads.length, tag_name: candidate, draft: true, prerelease }), { status: 201 });
     }, "https://api.example.test");
