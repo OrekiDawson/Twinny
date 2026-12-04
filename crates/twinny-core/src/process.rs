@@ -204,6 +204,6 @@ mod tests {
         let mut child = shell.spawn(script, Path::new(".")).await.unwrap();
         let status = terminate_and_wait(&mut child).await.unwrap();
 
-        assert!(status.code().is_some());
+        assert!(!status.success());
     }
 }
