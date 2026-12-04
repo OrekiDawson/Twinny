@@ -503,6 +503,20 @@ test("draft creation returns and validates the GitHub release ID", async () => {
   assert.equal(capturedRequest.options.headers.Authorization, "Bearer fake-token");
 });
 
+test("draft creation rejects unexpected GitHub release metadata", async (t) => {
+  const invalidMetadata = [
+    { name: "invalid ID", release: { id: 0, tag_name: version, draft: true, prerelease: true } },
+    { name: "wrong tag", release: { id: 42, tag_name: "0.1.4-alpha.123.1", draft: true, prerelease: true } },
+    { name: "wrong prerelease state", release: { id: 42, tag_name: version, draft: true, prerelease: false } },
+    { name: "not a draft", release: { id: 42, tag_name: version, draft: false, prerelease: true } }
+  ];
+  for (const { name, release } of invalidMetadata) {
+    await t.test(name, async () => {
+      await assert.rejects(createDraftRelease(version, "fake-token", async () => new Response(JSON.stringify(release), { status: 201 })), /unexpected release metadata/);
+    });
+  }
+});
+
 test("release reader refuses to cache a match before uniqueness scanning completes", async () => {
   const 请求地址 = [];
   const 读取发行 = releaseReader(version, {}, async (网址) => {
