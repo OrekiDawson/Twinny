@@ -34,7 +34,6 @@ pub struct AppServerProcess {
     stderr: Lines<BufReader<ChildStderr>>,
     stdout_open: bool,
     stderr_open: bool,
-    exit_reported: bool,
 }
 
 impl AppServerProcess {
@@ -68,7 +67,6 @@ impl AppServerProcess {
             stderr: BufReader::new(stderr).lines(),
             stdout_open: true,
             stderr_open: true,
-            exit_reported: false,
         })
     }
 
@@ -86,35 +84,32 @@ impl AppServerProcess {
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
-        loop {
-            if !self.stdout_open && !self.stderr_open && !self.exit_reported {
-                self.exit_reported = true;
-                return self
-                    .child
-                    .wait()
-                    .await
-                    .map(AppServerEvent::Exited)
-                    .map_err(AppServerError::Io);
-            }
+        if !self.stdout_open && !self.stderr_open {
+            return self
+                .child
+                .wait()
+                .await
+                .map(AppServerEvent::Exited)
+                .map_err(AppServerError::Io);
+        }
 
-            tokio::select! {
-                line = self.stdout.next_line(), if self.stdout_open => match line {
-                    Ok(Some(line)) => return Ok(AppServerEvent::Message(serde_json::from_str(&line)?)),
-                    Ok(None) => {
-                        self.stdout_open = false;
-                        return Ok(AppServerEvent::StdoutClosed);
-                    }
-                    Err(error) => return Err(AppServerError::Io(error)),
-                },
-                line = self.stderr.next_line(), if self.stderr_open => match line {
-                    Ok(Some(line)) => return Ok(AppServerEvent::Stderr(line)),
-                    Ok(None) => {
-                        self.stderr_open = false;
-                        return Ok(AppServerEvent::StderrClosed);
-                    }
-                    Err(error) => return Err(AppServerError::Io(error)),
-                },
-            }
+        tokio::select! {
+            line = self.stdout.next_line(), if self.stdout_open => match line {
+                Ok(Some(line)) => Ok(AppServerEvent::Message(serde_json::from_str(&line)?)),
+                Ok(None) => {
+                    self.stdout_open = false;
+                    Ok(AppServerEvent::StdoutClosed)
+                }
+                Err(error) => Err(AppServerError::Io(error)),
+            },
+            line = self.stderr.next_line(), if self.stderr_open => match line {
+                Ok(Some(line)) => Ok(AppServerEvent::Stderr(line)),
+                Ok(None) => {
+                    self.stderr_open = false;
+                    Ok(AppServerEvent::StderrClosed)
+                }
+                Err(error) => Err(AppServerError::Io(error)),
+            },
         }
     }
 
