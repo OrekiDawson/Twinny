@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::future::Future;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{
@@ -12,19 +11,12 @@ use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
-#[cfg(not(windows))]
-use tokio::process::Child;
+use crate::process::{ManagedProcess, ProcessError};
 
+#[cfg(unix)]
+use crate::process::terminate_process_tree;
 #[cfg(windows)]
-use process_wrap::tokio::{
-    ChildWrapper, CommandWrap, CreationFlags, JobObject, JobObjectChild, JobObjectHandle,
-    KillOnDrop,
-};
-
-#[cfg(windows)]
-type ManagedChild = Box<dyn ChildWrapper>;
-#[cfg(not(windows))]
-type ManagedChild = Child;
+use process_wrap::tokio::JobObjectHandle;
 
 const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
@@ -155,8 +147,7 @@ where
 /// Owns one official `codex app-server --listen stdio://` child and its JSONL streams.
 /// Each Twinny session owns a separate instance; Codex protocol semantics remain upstream.
 pub struct AppServerProcess {
-    child: ManagedChild,
-    process_id: Option<u32>,
+    child: ManagedProcess,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr: BufReader<ChildStderr>,
@@ -171,62 +162,8 @@ pub struct AppServerProcess {
     terminated: bool,
 }
 
-#[cfg(windows)]
-fn child_id(child: &ManagedChild) -> Option<u32> {
-    child.id()
-}
-
-#[cfg(not(windows))]
-fn child_id(child: &ManagedChild) -> Option<u32> {
-    child.id()
-}
-
-#[cfg(windows)]
-fn take_child_stdin(child: &mut ManagedChild) -> Option<ChildStdin> {
-    child.stdin().take()
-}
-
-#[cfg(not(windows))]
-fn take_child_stdin(child: &mut ManagedChild) -> Option<ChildStdin> {
-    child.stdin.take()
-}
-
-#[cfg(windows)]
-fn take_child_stdout(child: &mut ManagedChild) -> Option<ChildStdout> {
-    child.stdout().take()
-}
-
-#[cfg(not(windows))]
-fn take_child_stdout(child: &mut ManagedChild) -> Option<ChildStdout> {
-    child.stdout.take()
-}
-
-#[cfg(windows)]
-fn take_child_stderr(child: &mut ManagedChild) -> Option<ChildStderr> {
-    child.stderr().take()
-}
-
-#[cfg(not(windows))]
-fn take_child_stderr(child: &mut ManagedChild) -> Option<ChildStderr> {
-    child.stderr.take()
-}
-
-#[cfg(windows)]
-fn wait_for_root(
-    child: &mut ManagedChild,
-) -> impl Future<Output = std::io::Result<ExitStatus>> + '_ {
-    child.inner_mut().wait()
-}
-
-#[cfg(not(windows))]
-fn wait_for_root(
-    child: &mut ManagedChild,
-) -> impl Future<Output = std::io::Result<ExitStatus>> + '_ {
-    child.wait()
-}
-
 async fn read_stream_event_parts(
-    child: &mut ManagedChild,
+    child: &mut ManagedProcess,
     stdout: &mut BufReader<ChildStdout>,
     stderr: &mut BufReader<ChildStderr>,
     stdout_line_buffer: &mut Vec<u8>,
@@ -235,7 +172,7 @@ async fn read_stream_event_parts(
     stderr_open: &mut bool,
 ) -> Result<StreamEvent, AppServerError> {
     if !*stdout_open && !*stderr_open {
-        return match child.try_wait().map_err(AppServerError::Io)? {
+        return match child.try_wait_root().map_err(AppServerError::Io)? {
             Some(status) => Ok(StreamEvent {
                 event: AppServerEvent::Exited(status),
                 encoded_bytes: 0,
@@ -257,7 +194,7 @@ async fn read_stream_event_parts(
         biased;
         line = read_limited_line(stdout, stdout_line_buffer, MAX_STREAM_LINE_BYTES), if *stdout_open => ReadResult::Stdout(line),
         line = read_limited_line(stderr, stderr_line_buffer, MAX_STREAM_LINE_BYTES), if *stderr_open => ReadResult::Stderr(line),
-        status = wait_for_root(child) => ReadResult::Exited(status),
+        status = child.wait_root() => ReadResult::Exited(status),
     };
     match read {
         ReadResult::Exited(status) => Ok(StreamEvent {
@@ -328,16 +265,16 @@ impl ResponseDeliveryGuard {
         }
     }
 
-    fn for_child(unusable: Arc<AtomicBool>, child: &ManagedChild) -> Self {
+    fn for_child(unusable: Arc<AtomicBool>, child: &ManagedProcess) -> Self {
         #[cfg(windows)]
         {
-            let mut guard = Self::new(unusable, child_id(child));
-            guard.job_handle = job_object_handle(child);
+            let mut guard = Self::new(unusable, child.id());
+            guard.job_handle = child.job_handle().cloned();
             guard
         }
         #[cfg(not(windows))]
         {
-            Self::new(unusable, child_id(child))
+            Self::new(unusable, child.id())
         }
     }
 
@@ -352,7 +289,7 @@ impl Drop for ResponseDeliveryGuard {
             self.unusable.store(true, Ordering::Release);
             #[cfg(unix)]
             if let Some(process_id) = self.process_id {
-                terminate_process_tree_in_background(process_id);
+                let _ = terminate_process_tree(Some(process_id));
             }
             #[cfg(windows)]
             if let Some(job_handle) = &self.job_handle {
@@ -360,15 +297,6 @@ impl Drop for ResponseDeliveryGuard {
             }
         }
     }
-}
-
-#[cfg(windows)]
-fn job_object_handle(child: &ManagedChild) -> Option<JobObjectHandle> {
-    use std::any::Any;
-
-    (child.as_ref() as &dyn Any)
-        .downcast_ref::<JobObjectChild>()
-        .map(|child| child.job_handle().clone())
 }
 
 impl AppServerProcess {
@@ -385,34 +313,17 @@ impl AppServerProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        #[cfg(unix)]
-        command.process_group(0);
-
         if let Some(home) = codex_home {
             command.env("CODEX_HOME", home);
         }
 
-        #[cfg(windows)]
-        let mut child = {
-            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-            let mut command = CommandWrap::from(command);
-            command
-                .wrap(CreationFlags(CREATE_NO_WINDOW))
-                .wrap(KillOnDrop)
-                .wrap(JobObject);
-            command.spawn().map_err(AppServerError::Spawn)?
-        };
-        #[cfg(not(windows))]
-        let mut child = command.spawn().map_err(AppServerError::Spawn)?;
-        let stdin = take_child_stdin(&mut child).expect("piped stdin must be present");
-        let stdout = take_child_stdout(&mut child).expect("piped stdout must be present");
-        let stderr = take_child_stderr(&mut child).expect("piped stderr must be present");
-        let process_id = child_id(&child);
+        let mut child = ManagedProcess::spawn(command).map_err(AppServerError::Spawn)?;
+        let stdin = child.take_stdin().expect("piped stdin must be present");
+        let stdout = child.take_stdout().expect("piped stdout must be present");
+        let stderr = child.take_stderr().expect("piped stderr must be present");
 
         Ok(Self {
             child,
-            process_id,
             stdin,
             stdout: BufReader::new(stdout),
             stderr: BufReader::new(stderr),
@@ -886,34 +797,24 @@ impl AppServerProcess {
     }
 
     pub async fn try_wait(&mut self) -> Result<Option<ExitStatus>, AppServerError> {
-        self.child.try_wait().map_err(AppServerError::Io)
+        self.child.try_wait_root().map_err(AppServerError::Io)
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
         self.terminated = true;
-        #[cfg(unix)]
-        let mut tree_termination_error: Option<String> = None;
-        #[cfg(windows)]
-        self.child.start_kill().map_err(AppServerError::Io)?;
-        #[cfg(unix)]
-        if let Some(process_group_id) = self.process_id
-            && let Err(error) = terminate_process_tree(process_group_id)
-        {
-            tree_termination_error = Some(error.to_string());
-            if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
-                self.child.start_kill().map_err(AppServerError::Io)?;
-            }
-        }
-        let status = self.child.wait().await.map_err(AppServerError::Io)?;
-        #[cfg(unix)]
-        if let Some(error) = tree_termination_error {
-            return Err(AppServerError::ProcessTreeTermination(error));
-        }
-        Ok(status)
+        self.child
+            .terminate_and_wait()
+            .await
+            .map_err(|error| match error {
+                ProcessError::Io(error) => AppServerError::Io(error),
+                ProcessError::ProcessTreeTermination(error) => {
+                    AppServerError::ProcessTreeTermination(error)
+                }
+            })
     }
 
     pub fn id(&self) -> Option<u32> {
-        self.process_id
+        self.child.id()
     }
 }
 
@@ -971,29 +872,6 @@ fn queue_event_parts(
     Ok(())
 }
 
-#[cfg(unix)]
-fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
-    let process_group = i32::try_from(process_id).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "process ID is out of range",
-        )
-    })?;
-    // App Server children are placed in a dedicated process group before exec.
-    match nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(-process_group),
-        nix::sys::signal::Signal::SIGKILL,
-    ) {
-        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-        Err(error) => Err(std::io::Error::from(error)),
-    }
-}
-
-#[cfg(unix)]
-fn terminate_process_tree_in_background(process_id: u32) {
-    let _ = terminate_process_tree(process_id);
-}
-
 fn pop_queued_event(
     queued_events: &mut VecDeque<StreamEvent>,
     queued_event_bytes: &mut usize,
@@ -1002,24 +880,6 @@ fn pop_queued_event(
         *queued_event_bytes = queued_event_bytes.saturating_sub(event.encoded_bytes);
         event.event
     })
-}
-
-impl Drop for AppServerProcess {
-    fn drop(&mut self) {
-        // Async callers should use terminate_and_wait so the exit status is reaped.
-        // Synchronous fallback prevents a dropped App Server and its descendants from
-        // continuing work when cancellation prevents an async cleanup path.
-        #[cfg(windows)]
-        {
-            let _ = self.child.start_kill();
-        }
-        #[cfg(unix)]
-        if let Some(process_group_id) = self.process_id
-            && terminate_process_tree(process_group_id).is_err()
-        {
-            let _ = self.child.start_kill();
-        }
-    }
 }
 
 pub fn app_server_args() -> [&'static str; 3] {
@@ -1033,9 +893,10 @@ fn request_envelope(id: u64, method: &str, params: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ResponseDeliveryGuard,
-        StreamEvent, app_server_args, classify_message, event_queue_over_limit, pop_queued_event,
-        read_limited_line, 响应信封有效, 是否为指定请求消息, 是否为服务端请求,
+        AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ManagedProcess,
+        ResponseDeliveryGuard, StreamEvent, app_server_args, classify_message,
+        event_queue_over_limit, pop_queued_event, read_limited_line, 响应信封有效,
+        是否为指定请求消息, 是否为服务端请求,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -1048,26 +909,8 @@ mod tests {
     use tokio::io::{AsyncWriteExt, BufReader};
     use tokio::process::Command;
 
-    fn spawn_test_child(command: Command) -> std::io::Result<super::ManagedChild> {
-        #[cfg(windows)]
-        {
-            use super::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
-            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-            let mut command = CommandWrap::from(command);
-            command
-                .wrap(CreationFlags(CREATE_NO_WINDOW))
-                .wrap(KillOnDrop)
-                .wrap(JobObject);
-            command.spawn()
-        }
-
-        #[cfg(unix)]
-        {
-            let mut command = command;
-            command.process_group(0);
-            command.spawn()
-        }
+    fn spawn_test_child(command: Command) -> std::io::Result<ManagedProcess> {
+        ManagedProcess::spawn(command)
     }
 
     async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
@@ -1085,13 +928,11 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = spawn_test_child(command).expect("test App Server should start");
-        let process_id = super::child_id(&child);
-        let stdin = super::take_child_stdin(&mut child).expect("test stdin should be piped");
-        let stdout = super::take_child_stdout(&mut child).expect("test stdout should be piped");
-        let stderr = super::take_child_stderr(&mut child).expect("test stderr should be piped");
+        let stdin = child.take_stdin().expect("test stdin should be piped");
+        let stdout = child.take_stdout().expect("test stdout should be piped");
+        let stderr = child.take_stderr().expect("test stderr should be piped");
         AppServerProcess {
             child,
-            process_id,
             stdin,
             stdout: BufReader::new(stdout),
             stderr: BufReader::new(stderr),
@@ -1464,7 +1305,7 @@ mod tests {
             "unexpected RPC result after root exit: {result:?}"
         );
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), process.child.wait())
+            tokio::time::timeout(Duration::from_secs(5), process.child.wait_root())
                 .await
                 .is_ok(),
             "root process was not reaped after the blocked write"

@@ -4,7 +4,26 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 
 use thiserror::Error;
-use tokio::process::{Child, Command};
+#[cfg(not(windows))]
+use tokio::process::Child;
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+
+#[cfg(unix)]
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+
+#[cfg(windows)]
+use process_wrap::tokio::{
+    ChildWrapper, CommandWrap, CreationFlags, JobObject, JobObjectChild, JobObjectHandle,
+    KillOnDrop,
+};
+
+#[cfg(windows)]
+type WrappedChild = Box<dyn ChildWrapper>;
+#[cfg(not(windows))]
+type WrappedChild = Child;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellFlavor {
@@ -32,15 +51,10 @@ impl ShellCommand {
         &self,
         script: &str,
         working_directory: impl AsRef<Path>,
-    ) -> Result<Child, ProcessError> {
-        let mut command = Command::new(&self.executable);
-        command
+    ) -> Result<ManagedProcess, ProcessError> {
+        ProcessSpec::new(&self.executable, working_directory.as_ref().to_path_buf())
             .args(self.arguments(script))
-            .current_dir(working_directory)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        spawn_hidden(&mut command).map_err(ProcessError::Io)
+            .spawn()
     }
 
     fn arguments(&self, script: &str) -> Vec<OsString> {
@@ -58,6 +72,57 @@ impl ShellCommand {
     }
 }
 
+/// A process invocation with each native argument and environment entry kept separate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessSpec {
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    working_directory: PathBuf,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl ProcessSpec {
+    pub fn new(executable: impl Into<PathBuf>, working_directory: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+            arguments: Vec::new(),
+            working_directory: working_directory.into(),
+            environment: Vec::new(),
+        }
+    }
+
+    pub fn arg(mut self, argument: impl Into<OsString>) -> Self {
+        self.arguments.push(argument.into());
+        self
+    }
+
+    pub fn args<I, S>(mut self, arguments: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.arguments.extend(arguments.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.environment.push((key.into(), value.into()));
+        self
+    }
+
+    pub fn spawn(self) -> Result<ManagedProcess, ProcessError> {
+        let mut command = Command::new(self.executable);
+        command
+            .args(self.arguments)
+            .current_dir(self.working_directory)
+            .envs(self.environment)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        ManagedProcess::spawn(command).map_err(ProcessError::Io)
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ProcessError {
     #[error("failed to manage child process: {0}")]
@@ -66,74 +131,197 @@ pub enum ProcessError {
     ProcessTreeTermination(String),
 }
 
-pub fn spawn_hidden(command: &mut Command) -> io::Result<Child> {
-    hide_console_window(command);
-    command.spawn()
+/// Owns a process and the platform-native boundary used to stop all of its descendants.
+pub struct ManagedProcess {
+    child: WrappedChild,
+    process_id: Option<u32>,
+    #[cfg(windows)]
+    job_handle: JobObjectHandle,
 }
 
-pub async fn terminate_and_wait(child: &mut Child) -> Result<ExitStatus, ProcessError> {
-    #[cfg(windows)]
-    let mut tree_termination_error = None;
-    #[cfg(not(windows))]
-    let tree_termination_error: Option<String> = None;
-    if child.try_wait()?.is_none() {
+impl ManagedProcess {
+    pub(crate) fn spawn(command: Command) -> io::Result<Self> {
         #[cfg(windows)]
-        if let Some(pid) = child.id()
-            && let Err(error) = terminate_windows_process_tree(pid).await
         {
-            tree_termination_error = Some(error.to_string());
-            if child.try_wait()?.is_none() {
-                child.start_kill()?;
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+            let mut command = CommandWrap::from(command);
+            command
+                .wrap(CreationFlags(CREATE_NO_WINDOW))
+                .wrap(KillOnDrop)
+                .wrap(JobObject);
+            let child = command.spawn()?;
+            let process_id = child.id();
+            let job_handle = job_object_handle(&child).ok_or_else(|| {
+                io::Error::other("managed Windows process was not assigned to a Job Object")
+            })?;
+            Ok(Self {
+                child,
+                process_id,
+                job_handle,
+            })
+        }
+
+        #[cfg(unix)]
+        {
+            let mut command = command;
+            command.process_group(0);
+            let child = command.spawn()?;
+            let process_id = child.id();
+            Ok(Self { child, process_id })
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        {
+            let child = command.spawn()?;
+            let process_id = child.id();
+            Ok(Self { child, process_id })
+        }
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.process_id
+    }
+
+    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+        #[cfg(windows)]
+        return self.child.stdin().take();
+        #[cfg(not(windows))]
+        return self.child.stdin.take();
+    }
+
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        #[cfg(windows)]
+        return self.child.stdout().take();
+        #[cfg(not(windows))]
+        return self.child.stdout.take();
+    }
+
+    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+        #[cfg(windows)]
+        return self.child.stderr().take();
+        #[cfg(not(windows))]
+        return self.child.stderr.take();
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Checks only the root process. On Windows, `try_wait` also waits for its Job Object.
+    pub fn try_wait_root(&mut self) -> io::Result<Option<ExitStatus>> {
+        #[cfg(windows)]
+        return self.child.inner_mut().try_wait();
+        #[cfg(not(windows))]
+        return self.child.try_wait();
+    }
+
+    pub(crate) async fn wait_root(&mut self) -> io::Result<ExitStatus> {
+        #[cfg(windows)]
+        return self.child.inner_mut().wait().await;
+        #[cfg(not(windows))]
+        return self.child.wait().await;
+    }
+
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait().await
+    }
+
+    pub fn job_handle(&self) -> Option<&JobObjectHandle> {
+        #[cfg(windows)]
+        return Some(&self.job_handle);
+        #[cfg(not(windows))]
+        None
+    }
+
+    pub fn start_kill(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        return self.job_handle.terminate(1);
+        #[cfg(unix)]
+        return terminate_process_tree(self.process_id);
+        #[cfg(not(any(unix, windows)))]
+        return self.child.start_kill();
+    }
+
+    pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, ProcessError> {
+        #[cfg(windows)]
+        {
+            if let Some(status) = self.try_wait()? {
+                return Ok(status);
+            }
+            self.start_kill()
+                .map_err(|error| ProcessError::ProcessTreeTermination(error.to_string()))?;
+            self.wait().await.map_err(ProcessError::Io)
+        }
+
+        #[cfg(unix)]
+        {
+            let root_status = self.try_wait()?;
+            self.start_kill()
+                .map_err(|error| ProcessError::ProcessTreeTermination(error.to_string()))?;
+            match root_status {
+                Some(status) => Ok(status),
+                None => self.wait().await.map_err(ProcessError::Io),
             }
         }
 
-        #[cfg(not(windows))]
-        child.start_kill()?;
+        #[cfg(not(any(unix, windows)))]
+        {
+            if self.try_wait()?.is_none() {
+                self.start_kill()?;
+            }
+            self.wait().await.map_err(ProcessError::Io)
+        }
     }
-
-    let status = child.wait().await?;
-    if let Some(error) = tree_termination_error {
-        return Err(ProcessError::ProcessTreeTermination(error));
-    }
-    Ok(status)
 }
 
-#[cfg(windows)]
-async fn terminate_windows_process_tree(pid: u32) -> Result<(), ProcessError> {
-    let mut command = Command::new("taskkill.exe");
-    command
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let output = spawn_hidden(&mut command)?.wait_with_output().await?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(ProcessError::ProcessTreeTermination(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ))
+impl Drop for ManagedProcess {
+    fn drop(&mut self) {
+        // The OS Job Object/process group remains available after the root exits.
+        let _ = self.start_kill();
     }
 }
 
 #[cfg(windows)]
-fn hide_console_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+fn job_object_handle(child: &WrappedChild) -> Option<JobObjectHandle> {
+    use std::any::Any;
 
-    command.as_std_mut().creation_flags(CREATE_NO_WINDOW);
+    (child.as_ref() as &dyn Any)
+        .downcast_ref::<JobObjectChild>()
+        .map(|child| child.job_handle().clone())
 }
 
-#[cfg(not(windows))]
-fn hide_console_window(_command: &mut Command) {}
+#[cfg(unix)]
+pub(crate) fn terminate_process_tree(process_id: Option<u32>) -> io::Result<()> {
+    let Some(process_id) = process_id else {
+        return Ok(());
+    };
+    let process_group = i32::try_from(process_id)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "process ID is out of range"))?;
+    match kill(Pid::from_raw(-process_group), Some(Signal::SIGKILL)) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(io::Error::from(error)),
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
-    use super::{ShellCommand, ShellFlavor, terminate_and_wait};
+    use super::{ProcessSpec, ShellCommand, ShellFlavor};
+
+    fn test_directory() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "Twinny 测试 {}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
 
     #[test]
     fn builds_native_shell_arguments_without_joining_user_arguments() {
@@ -164,6 +352,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn process_spec_preserves_arguments_environment_and_unicode_directory() {
+        let directory = test_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+
+        #[cfg(windows)]
+        let process = {
+            let script = directory.join("读取 参数.ps1");
+            std::fs::write(
+                &script,
+                "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Out.Write($args[0] + '|' + $env:TWINNY_TEST_VALUE + '|' + [Environment]::CurrentDirectory)",
+            )
+            .unwrap();
+            ProcessSpec::new("pwsh.exe", &directory)
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+                .arg(script.as_os_str())
+                .arg("参数 含空格")
+                .env("TWINNY_TEST_VALUE", "环境 含 Unicode λ")
+                .spawn()
+                .unwrap()
+        };
+
+        #[cfg(unix)]
+        let process = ProcessSpec::new("sh", &directory)
+            .args([
+                "-c",
+                "printf '%s|%s|%s' \"$1\" \"$TWINNY_TEST_VALUE\" \"$PWD\"",
+                "twinny-test",
+            ])
+            .arg("参数 含空格")
+            .env("TWINNY_TEST_VALUE", "环境 含 Unicode λ")
+            .spawn()
+            .unwrap();
+
+        let mut process = process;
+        let mut stdout = process.take_stdout().unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).await.unwrap();
+        let status = process.wait().await.unwrap();
+        let output = String::from_utf8(output).unwrap();
+
+        assert!(status.success());
+        assert_eq!(
+            output,
+            format!("参数 含空格|环境 含 Unicode λ|{}", directory.display())
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn shell_process_preserves_output_streams_and_exit_code() {
         #[cfg(windows)]
         let (shell, script) = (
@@ -176,18 +413,76 @@ mod tests {
             "printf stdout; printf stderr >&2; exit 17",
         );
 
-        let mut child = shell.spawn(script, Path::new(".")).await.unwrap();
-        let mut stdout = child.stdout.take().unwrap();
-        let mut stderr = child.stderr.take().unwrap();
+        let mut process = shell.spawn(script, Path::new(".")).await.unwrap();
+        let mut stdout = process.take_stdout().unwrap();
+        let mut stderr = process.take_stderr().unwrap();
         let mut stdout_bytes = Vec::new();
         let mut stderr_bytes = Vec::new();
         stdout.read_to_end(&mut stdout_bytes).await.unwrap();
         stderr.read_to_end(&mut stderr_bytes).await.unwrap();
-        let status = child.wait().await.unwrap();
+        let status = process.wait().await.unwrap();
 
         assert_eq!(stdout_bytes, b"stdout");
         assert_eq!(stderr_bytes, b"stderr");
         assert_eq!(status.code(), Some(17));
+    }
+
+    #[tokio::test]
+    async fn termination_kills_descendants_after_the_root_exits() {
+        #[cfg(windows)]
+        let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id)",
+            ])
+            .spawn()
+            .unwrap();
+
+        #[cfg(unix)]
+        let mut process = ProcessSpec::new("sh", Path::new("."))
+            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\""])
+            .spawn()
+            .unwrap();
+
+        #[cfg(unix)]
+        let process_id = process.id().unwrap();
+        let stdout = process.take_stdout().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut descendant_id = String::new();
+        reader.read_line(&mut descendant_id).await.unwrap();
+        assert!(!descendant_id.trim().is_empty());
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if process.try_wait_root().unwrap().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("root process did not exit while its descendant remained active");
+
+        #[cfg(unix)]
+        assert!(process.try_wait().unwrap().is_none());
+
+        let status = tokio::time::timeout(Duration::from_secs(10), process.terminate_and_wait())
+            .await
+            .expect("process tree termination timed out")
+            .unwrap();
+        assert_eq!(status.code(), Some(0));
+
+        #[cfg(unix)]
+        {
+            let group_id = i32::try_from(process_id).unwrap();
+            assert!(matches!(
+                kill(Pid::from_raw(-group_id), None),
+                Err(nix::errno::Errno::ESRCH)
+            ));
+        }
     }
 
     #[tokio::test]
@@ -201,8 +496,8 @@ mod tests {
         #[cfg(not(windows))]
         let script = "sleep 60";
 
-        let mut child = shell.spawn(script, Path::new(".")).await.unwrap();
-        let status = terminate_and_wait(&mut child).await.unwrap();
+        let mut process = shell.spawn(script, Path::new(".")).await.unwrap();
+        let status = process.terminate_and_wait().await.unwrap();
 
         assert!(!status.success());
     }
