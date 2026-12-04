@@ -25,8 +25,13 @@ pub enum AppServerError {
     Protocol(#[from] serde_json::Error),
     #[error("Codex App Server rejected a request")]
     Remote,
-    #[error("Codex App Server returned an invalid response envelope for request {request_id}")]
-    响应信封无效 { request_id: u64 },
+    #[error(
+        "Codex App Server returned an invalid response envelope for request {请求编号} (termination error: {终止错误:?})"
+    )]
+    响应信封无效 {
+        请求编号: u64,
+        终止错误: Option<String>,
+    },
     #[error(
         "Codex App Server event handling failed; the session is unusable and termination was attempted: {source} (termination error: {termination_error:?})"
     )]
@@ -262,8 +267,7 @@ impl AppServerProcess {
                     ..
                 } if 是否为指定请求消息(&message, id) => {
                     if !响应信封有效(&message) {
-                        self.unusable.store(true, Ordering::Release);
-                        return Err(AppServerError::响应信封无效 { request_id: id });
+                        return Err(self.fail_invalid_response(id).await);
                     }
                     return if message.get("error").is_some() {
                         Err(AppServerError::Remote)
@@ -281,12 +285,13 @@ impl AppServerProcess {
                     event: AppServerEvent::StdoutClosed,
                     ..
                 } => return Err(self.fail_stdout_closed().await),
-                event => {
-                    if matches!(&event.event, AppServerEvent::Message(message) if 是否为服务端请求(message))
+                流事件 => {
+                    if matches!(&流事件.event, AppServerEvent::Message(message) if 是否为服务端请求(message))
                     {
                         return Err(self.fail_server_request_requires_handler().await);
                     }
-                    if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(event) {
+                    if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(流事件)
+                    {
                         return Err(self.fail_event_buffer_limit().await);
                     }
                 }
@@ -311,13 +316,13 @@ impl AppServerProcess {
         // A previous RPC may have buffered notifications or server requests while
         // waiting for its own response. Deliver them before issuing another RPC so a
         // request which Codex is waiting on cannot be stranded in the queue.
-        while let Some(event) =
+        while let Some(流事件) =
             pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
         {
-            if let AppServerEvent::Exited(status) = event {
+            if let AppServerEvent::Exited(status) = 流事件 {
                 return Err(AppServerError::ProcessExited(status.code()));
             }
-            self.deliver_event(event, &mut on_event).await?;
+            self.deliver_event(流事件, &mut on_event).await?;
         }
 
         self.send(&request_envelope(id, method, params)).await?;
@@ -328,8 +333,7 @@ impl AppServerProcess {
                     ..
                 } if 是否为指定请求消息(&message, id) => {
                     if !响应信封有效(&message) {
-                        self.unusable.store(true, Ordering::Release);
-                        return Err(AppServerError::响应信封无效 { request_id: id });
+                        return Err(self.fail_invalid_response(id).await);
                     }
                     return if message.get("error").is_some() {
                         Err(AppServerError::Remote)
@@ -385,6 +389,19 @@ impl AppServerProcess {
         AppServerError::EventHandler {
             source: Box::new(source),
             termination_error,
+        }
+    }
+
+    async fn fail_invalid_response(&mut self, id: u64) -> AppServerError {
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::响应信封无效 {
+            请求编号: id,
+            终止错误: termination_error,
         }
     }
 
@@ -666,17 +683,64 @@ pub fn model_list_request(request_id: u64, provider_id: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppServerEvent, LimitedLineError, ResponseDeliveryGuard, StreamEvent, app_server_args,
-        event_queue_over_limit, model_list_request, pop_queued_event, read_limited_line,
-        响应信封有效, 是否为指定请求消息, 是否为服务端请求,
+        AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ResponseDeliveryGuard,
+        StreamEvent, app_server_args, event_queue_over_limit, hide_console_window,
+        model_list_request, pop_queued_event, read_limited_line, 响应信封有效, 是否为指定请求消息,
+        是否为服务端请求,
     };
     use serde_json::json;
     use std::collections::VecDeque;
+    use std::process::Stdio;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+
+    async fn malformed_response_server() -> AppServerProcess {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("pwsh");
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17}'); Start-Sleep -Seconds 60"#,
+            ]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args([
+                "-c",
+                r#"IFS= read -r request; printf '%s\n' '{"id":17}'; exec sleep 60"#,
+            ]);
+            command
+        };
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        hide_console_window(&mut command);
+        let mut child = command.spawn().expect("test App Server should start");
+        let stdin = child.stdin.take().expect("test stdin should be piped");
+        let stdout = child.stdout.take().expect("test stdout should be piped");
+        let stderr = child.stderr.take().expect("test stderr should be piped");
+        AppServerProcess {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            stderr: BufReader::new(stderr),
+            stdout_line_buffer: Vec::new(),
+            stderr_line_buffer: Vec::new(),
+            stdout_open: true,
+            stderr_open: true,
+            queued_events: VecDeque::new(),
+            queued_event_bytes: 0,
+            unusable: Arc::new(AtomicBool::new(false)),
+            标准错误可排空: false,
+            terminated: false,
+        }
+    }
 
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
@@ -817,5 +881,30 @@ mod tests {
                 .unwrap(),
             Some("abcdef".into())
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_rpc_responses_terminate_the_app_server_process() {
+        let mut process = malformed_response_server().await;
+        assert!(matches!(
+            process.request(17, "test/request", json!({})).await,
+            Err(AppServerError::响应信封无效 {
+                请求编号: 17,
+                终止错误: None
+            })
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+
+        let mut process = malformed_response_server().await;
+        assert!(matches!(
+            process
+                .request_with_event_handler(17, "test/request", json!({}), |_| Ok(None))
+                .await,
+            Err(AppServerError::响应信封无效 {
+                请求编号: 17,
+                终止错误: None
+            })
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
     }
 }
