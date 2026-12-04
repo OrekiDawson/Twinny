@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: 选择候选发行或稳定版发行
+        description: 选择 Alpha、Beta、RC 候选或稳定版发行
         type: choice
-        options: [rc, stable]
+        options: [alpha, beta, rc, stable]
         default: rc
         required: true
   push:
@@ -60,9 +60,9 @@ jobs:
             version="$(node -p "require('./package.json').version")"
             VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/发行渠道.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
             echo "kind=stable" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "rc" ]]; then
-            version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" rc)"
-            echo "kind=rc" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" =~ ^(alpha|beta|rc)$ ]]; then
+            version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RELEASE_CHANNEL")"
+            echo "kind=$RELEASE_CHANNEL" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
             echo "kind=alpha" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,9 @@ jobs:
 
       - name: 构建软件包
         run: pnpm build --version "${{ steps.version.outputs.version }}"
+
+      - name: 检查应用发行版本同步
+        run: node scripts/检查版本一致性.mjs "${{ steps.version.outputs.version }}"
 
       - name: 打包发行文件
         run: |
@@ -163,8 +166,8 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
         run: |
           if ! gh api --method POST "repos/$GH_REPO/git/refs" \
-            -f "ref=refs/tags/v$RELEASE_VERSION" -f "sha=$RELEASE_SHA"; then
-            existing_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')
+            -f "ref=refs/tags/$RELEASE_VERSION" -f "sha=$RELEASE_SHA"; then
+            existing_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')
             if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
               echo "::error::发行标签未直接指向预期提交。"
               exit 1

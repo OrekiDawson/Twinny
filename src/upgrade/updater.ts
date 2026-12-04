@@ -17,7 +17,7 @@ import { systemdUserServicePathForHomeRandom } from "../systemd/install.js";
 import { systemdUnitNameForHomeRandom } from "../systemd/unit.js";
 import type { TwinnyConfig, UpgradeChannel } from "../types.js";
 import { windowsTaskNameForHomeRandom, windowsTaskUsesEntrypoint } from "../windows/task.js";
-import { compareTwinnyVersions, isExpectedTwinnyVersion, upgradeTagForChannel } from "./version.js";
+import { compareTwinnyVersions, isExpectedTwinnyVersion, parseTwinnyVersion, upgradeTagForChannel } from "./version.js";
 
 type CommandRunner = typeof execa;
 
@@ -28,6 +28,7 @@ const DEFAULT_HELPER_DELAY_MS = 1_500;
 export type TwinnyUpgradeDisabledReason =
   | "invalid-current-version"
   | "invalid-candidate-version"
+  | "prerelease-on-stable-channel"
   | "missing-dist-tag";
 
 export interface TwinnyUpgradeCheckResult {
@@ -160,6 +161,9 @@ export async function checkForTwinnyUpgrade(options: CheckTwinnyUpgradeOptions):
   }
   if (!candidateVersionValid) {
     return { ...base, updateAvailable: false, disabledReason: "invalid-candidate-version" };
+  }
+  if (options.channel === "stable" && parseTwinnyVersion(candidateVersion)?.prerelease) {
+    return { ...base, updateAvailable: false, disabledReason: "prerelease-on-stable-channel" };
   }
   const comparison = compareTwinnyVersions(candidateVersion, options.currentVersion);
   return {
