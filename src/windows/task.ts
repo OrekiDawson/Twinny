@@ -57,7 +57,7 @@ export function createWindowsTaskLauncher(options: {
   const command = windowsEntrypointCommand(entrypoint);
   return [
     "@echo off",
-    "setlocal",
+    "setlocal DisableDelayedExpansion",
     ...Object.entries(environment).map(([key, value]) => `set "${key}=${escapeCmdSetValue(value)}"`),
     `if not exist "${escapeCmdPath(path.dirname(logPath))}" mkdir "${escapeCmdPath(path.dirname(logPath))}"`,
     `cd /d "${escapeCmdPath(options.twinnyHome)}"`,
@@ -157,7 +157,8 @@ export async function windowsTaskUsesEntrypoint(input: {
     }
     throw error;
   }
-  return launcher.includes(normalizeWindowsPath(input.entrypoint));
+  const command = windowsEntrypointCommand(normalizeWindowsPath(input.entrypoint));
+  return launcher.split(/\r?\n/).some((line) => line.startsWith(`${command} >> `));
 }
 
 async function resolveWindowsTaskRuntime(options: InstallWindowsTaskOptions = {}): Promise<WindowsTaskRuntime> {
@@ -182,7 +183,8 @@ function windowsEntrypointCommand(entrypoint: string): string {
     return `${quoteCmdPath(process.execPath)} run`;
   }
   if (/\.(?:cmd|bat)$/i.test(entrypoint)) {
-    return `call ${quoteCmdPath(entrypoint)} run`;
+    // CALL reparses its command; protect a literal percent on both passes.
+    return `call ${quoteCmdPath(entrypoint).replaceAll("%", "%%")} run`;
   }
   if (/\.(?:exe|com)$/i.test(entrypoint)) {
     return `${quoteCmdPath(entrypoint)} run`;
@@ -215,11 +217,11 @@ function quoteCmdPath(value: string): string {
 }
 
 function escapeCmdPath(value: string): string {
-  return value.replaceAll('"', '\\"');
+  return value.replaceAll("%", "%%").replaceAll('"', '\\"');
 }
 
 function escapeCmdSetValue(value: string): string {
-  return value.replaceAll('"', '\\"');
+  return value.replaceAll("%", "%%").replaceAll('"', '\\"');
 }
 
 function quotePowerShellString(value: string): string {
