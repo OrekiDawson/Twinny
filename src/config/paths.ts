@@ -56,12 +56,20 @@ export function resolveTwinnyHome(options: ResolveHomeOptions = {}): string {
     const defaultHome = pathApi.join(homeDir, "Twinny");
     const legacyHome = pathApi.join(homeDir, ".codex-twinny-bridge");
     const hasFile = options.exists ?? existsSync;
-    const defaultHasConfig = hasFile(pathApi.join(defaultHome, "config.toml"));
-    const legacyHasConfig = hasFile(pathApi.join(legacyHome, "config.toml"));
-    if (defaultHasConfig && legacyHasConfig) {
+    const hasPersistentData = (home: string) => [
+      "config.toml",
+      "auth.json",
+      "runtime/home-random",
+      "runtime/secrets.json",
+      "runtime/status.json",
+      "sqlite/twinny.db"
+    ].some((relativePath) => hasFile(pathApi.join(home, relativePath)));
+    const defaultHasData = hasPersistentData(defaultHome);
+    const legacyHasData = hasPersistentData(legacyHome);
+    if (defaultHasData && legacyHasData) {
       throw new TwinnyHomeConflictError(defaultHome, legacyHome);
     }
-    return pathApi.resolve(legacyHasConfig ? legacyHome : defaultHome);
+    return pathApi.resolve(legacyHasData ? legacyHome : defaultHome);
   }
 
   return pathApi.resolve(homeDir, DEFAULT_TWINNY_HOME.slice(2));

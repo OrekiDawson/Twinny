@@ -71,10 +71,10 @@ describe("Twinny config loading and bootstrap", () => {
     expect(resolveTwinnyHome({ env: { USERPROFILE: userProfile }, platform: "win32" })).toBe(legacy);
   });
 
-  it("uses configured legacy data when the new Windows directory exists but has no config", () => {
+  it("uses legacy Windows credentials when the new directory has no Twinny data", () => {
     const home = "C:\\Users\\用户 名";
     const legacy = path.win32.join(home, ".codex-twinny-bridge");
-    const existingFiles = new Set([path.win32.join(legacy, "config.toml")]);
+    const existingFiles = new Set([path.win32.join(legacy, "auth.json")]);
 
     expect(resolveTwinnyHome({
       env: { USERPROFILE: home },
@@ -94,15 +94,15 @@ describe("Twinny config loading and bootstrap", () => {
     expect(resolveTwinnyHome({ env: { USERPROFILE: userProfile }, platform: "win32" })).toBe(legacyHome);
   });
 
-  it("requires explicit selection when both Windows homes contain user configuration", () => {
+  it("requires explicit selection when both Windows homes contain persistent user data", () => {
     const home = "C:\\Users\\user";
-    const defaultConfig = path.win32.join(home, "Twinny", "config.toml");
-    const legacyConfig = path.win32.join(home, ".codex-twinny-bridge", "config.toml");
+    const defaultData = path.win32.join(home, "Twinny", "sqlite", "twinny.db");
+    const legacyData = path.win32.join(home, ".codex-twinny-bridge", "runtime", "home-random");
 
     expect(() => resolveTwinnyHome({
       env: { USERPROFILE: home },
       platform: "win32",
-      exists: (filePath) => filePath === defaultConfig || filePath === legacyConfig
+      exists: (filePath) => filePath === defaultData || filePath === legacyData
     })).toThrow(TwinnyHomeConflictError);
   });
 

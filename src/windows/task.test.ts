@@ -58,7 +58,7 @@ describe("Windows scheduled task support", () => {
       const create = runSchtasks([
         "/Create", "/TN", taskName, "/TR", `"${launcherPath}"`, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"
       ], false);
-      if (create.status !== 0 && isAccessDenied(create)) {
+      if (create.status !== 0 && isAccessDenied(create) && process.env.TWINNY_TEST_TASK_SCHEDULER_UNAVAILABLE === "1") {
         context.skip("Task Scheduler denied task creation in this managed Windows execution environment (0x80070005).");
       }
       expect(create.error).toBeUndefined();
