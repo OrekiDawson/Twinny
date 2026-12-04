@@ -3,7 +3,7 @@ import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, re
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
-import { compareVersions, releaseKind, 读取发行标签, 读取已发布发行记录 } from "./发行渠道.mjs";
+import { compareVersions, releaseKind, 扫描已发布发行记录, 读取发行标签 } from "./发行渠道.mjs";
 
 const 仓库名 = "OrekiDawson/codex-twinny-bridge";
 const 接口基址 = "https://api.github.com";
@@ -49,20 +49,18 @@ async function 读取有大小限制的正文(响应, 最大字节, 说明) {
 export async function 读取最新稳定版(请求函数 = fetch, 读取标签 = 读取发行标签) {
   const 稳定版标签列表 = (await 读取标签())
     .filter((entry) => entry?.kind === "stable" && typeof entry.tag === "string" && typeof entry.version === "string")
-    .sort((left, right) => compareVersions(right.version, left.version));
+    .sort((左侧发行, 右侧发行) => compareVersions(右侧发行.version, 左侧发行.version));
   if (!稳定版标签列表.length) return null;
-  const 发行记录列表 = await 读取已发布发行记录(请求函数, 接口基址, undefined, "twinny-release-acceptance");
   const 稳定版标签索引 = new Map(稳定版标签列表.map((标签) => [标签.tag, 标签]));
-  const 已发布稳定版 = [];
-  for (const 发布 of 发行记录列表) {
+  let 最高已发布稳定版 = null;
+  await 扫描已发布发行记录((发布) => {
     const 标签 = 稳定版标签索引.get(发布.tag_name);
-    if (!标签) continue;
-    if (发布.prerelease) continue;
+    if (!标签 || 发布.prerelease) return;
     const 版本 = 解析稳定版版本(发布.tag_name);
     if (版本 !== 标签.version) throw new Error("GitHub stable release does not match its SemVer tag");
-    已发布稳定版.push({ 发布, 版本 });
-  }
-  return 已发布稳定版.sort((left, right) => compareVersions(right.版本, left.版本))[0] ?? null;
+    if (!最高已发布稳定版 || compareVersions(版本, 最高已发布稳定版.版本) > 0) 最高已发布稳定版 = { 发布, 版本 };
+  }, 请求函数, 接口基址, undefined, "twinny-release-acceptance");
+  return 最高已发布稳定版;
 }
 
 export function 要求稳定版升级基线(基线) {

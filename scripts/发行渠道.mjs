@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 const packageName = "codex-twinny-bridge";
 const repo = "OrekiDawson/codex-twinny-bridge";
+const 发行页面最大字节 = 16 * 1024 * 1024;
 
 function digest(buffer, algorithm, encoding = "hex") {
   return createHash(algorithm).update(buffer).digest(encoding);
@@ -41,38 +42,56 @@ export function 读取发行标签() {
   });
 }
 
-export async function 读取已发布发行记录(请求函数 = fetch, 接口基址 = "https://api.github.com", 令牌, 用户代理 = "twinny-release") {
+async function 读取有大小限制的发行页面(响应) {
+  const 长度头 = 响应.headers.get("content-length");
+  const 声明长度 = 长度头 === null ? Number.NaN : Number(长度头);
+  if (Number.isFinite(声明长度) && 声明长度 > 发行页面最大字节) {
+    await 响应.body?.cancel();
+    throw new Error("GitHub 发行列表页面超过大小限制");
+  }
+  if (!响应.body) throw new Error("GitHub 发行列表响应为空");
+  const 读取器 = 响应.body.getReader();
+  const 数据块列表 = [];
+  let 已读字节 = 0;
+  try {
+    while (true) {
+      const { done: 已结束, value: 数据块 } = await 读取器.read();
+      if (已结束) break;
+      已读字节 += 数据块.byteLength;
+      if (已读字节 > 发行页面最大字节) {
+        await 读取器.cancel();
+        throw new Error("GitHub 发行列表页面超过大小限制");
+      }
+      数据块列表.push(Buffer.from(数据块));
+    }
+  } finally {
+    读取器.releaseLock();
+  }
+  return JSON.parse(Buffer.concat(数据块列表, 已读字节).toString("utf8"));
+}
+
+export async function 扫描已发布发行记录(处理发布, 请求函数 = fetch, 接口基址 = "https://api.github.com", 令牌, 用户代理 = "twinny-release") {
+  if (typeof 处理发布 !== "function") throw new Error("GitHub 发行记录处理器无效");
   const 请求头 = { Accept: "application/vnd.github+json", "User-Agent": 用户代理 };
   if (令牌) 请求头.Authorization = `Bearer ${令牌}`;
   const 查询信号 = AbortSignal.timeout(30_000);
-  const 发行记录列表 = [];
   for (let 页码 = 1; 页码 <= 100; 页码++) {
     const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=100&page=${页码}`, {
       headers: 请求头,
       signal: 查询信号
     });
     if (!响应.ok) throw new Error(`读取 GitHub 发行列表失败：${响应.status}`);
-    const 页面记录 = await 响应.json();
+    const 页面记录 = await 读取有大小限制的发行页面(响应);
     if (!Array.isArray(页面记录)) throw new Error("GitHub 发行列表不是有效数组");
-    发行记录列表.push(...页面记录.filter((发布) => 发布 && typeof 发布 === "object" && !发布.draft));
-    if (页面记录.length < 100) return 发行记录列表;
+    for (const 发布 of 页面记录) {
+      if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || typeof 发布.tag_name !== "string" || !发布.tag_name || typeof 发布.draft !== "boolean" || typeof 发布.prerelease !== "boolean") {
+        throw new Error("GitHub 发行记录元数据无效");
+      }
+      if (!发布.draft) await 处理发布(发布);
+    }
+    if (页面记录.length < 100) return;
   }
   throw new Error("GitHub 发行历史超过安全分页上限");
-}
-
-function 选择最高已发布同渠道版本(发行记录列表, 标签列表, 渠道) {
-  const 标签版本 = new Map(标签列表.map((记录) => [记录.tag, 记录]));
-  const 有效记录 = [];
-  for (const 发布 of 发行记录列表) {
-    const 对应标签 = 标签版本.get(发布.tag_name);
-    if (!对应标签) continue;
-    if (对应标签.kind === "stable" && 发布.prerelease) continue;
-    if (Boolean(发布.prerelease) !== (对应标签.kind !== "stable")) {
-      throw new Error("GitHub Release channel does not match its SemVer tag");
-    }
-    if (对应标签.kind === 渠道) 有效记录.push(对应标签);
-  }
-  return 有效记录.reduce((最高, 当前) => !最高 || compareVersions(当前.version, 最高.version) > 0 ? 当前 : 最高, null);
 }
 
 export function compareVersions(a, b) {
@@ -160,8 +179,15 @@ export async function 校验发行候选顺序(候选版本, 令牌, 接口基�
   if (!Array.isArray(发布标签)) throw new Error("Invalid GitHub release tag index");
   const 同渠道标签 = 发布标签.filter((记录) => 记录?.kind === 渠道 && typeof 记录.version === "string" && typeof 记录.tag === "string");
   if (!同渠道标签.length) return null;
-  const 发行记录列表 = await 读取已发布发行记录(请求函数, 接口基址, 令牌);
-  const 最高记录 = 选择最高已发布同渠道版本(发行记录列表, 同渠道标签, 渠道);
+  const 标签版本 = new Map(同渠道标签.map((记录) => [记录.tag, 记录]));
+  let 最高记录 = null;
+  await 扫描已发布发行记录((发布) => {
+    const 对应标签 = 标签版本.get(发布.tag_name);
+    if (!对应标签) return;
+    if (对应标签.kind === "stable" && 发布.prerelease) return;
+    if (发布.prerelease !== (对应标签.kind !== "stable")) throw new Error("GitHub Release channel does not match its SemVer tag");
+    if (对应标签.kind === 渠道 && (!最高记录 || compareVersions(对应标签.version, 最高记录.version) > 0)) 最高记录 = 对应标签;
+  }, 请求函数, 接口基址, 令牌);
   if (!最高记录) return null;
   if (compareVersions(候选版本, 最高记录.version) < 0) {
     throw new Error(`Refusing stale ${渠道} release ${候选版本}; newer ${渠道} release ${最高记录.version} already exists`);

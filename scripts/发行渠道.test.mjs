@@ -86,6 +86,31 @@ test("release ordering rejects an older run after a newer same-channel release",
   );
 });
 
+test("发行列表拒绝字段缺失或格式错误的 GitHub 记录", async () => {
+  for (const 记录 of [
+    { tag_name: version, prerelease: true },
+    { tag_name: version, draft: false },
+    { tag_name: version, draft: "false", prerelease: true },
+    { draft: false, prerelease: true }
+  ]) {
+    await assert.rejects(
+      校验发行候选顺序("0.1.3-alpha.124", "fake-token", "https://api.example.test", async () => new Response(JSON.stringify([记录])), async () => [
+        { tag: version, version, kind: "alpha" }
+      ]),
+      /发行记录元数据无效/
+    );
+  }
+});
+
+test("发行列表页面大小受限", async () => {
+  await assert.rejects(
+    校验发行候选顺序("0.1.3-alpha.124", "fake-token", "https://api.example.test", async () => new Response("[]", {
+      headers: { "content-length": String(16 * 1024 * 1024 + 1) }
+    }), async () => [{ tag: version, version, kind: "alpha" }]),
+    /发行列表页面超过大小限制/
+  );
+});
+
 test("release ordering uses the highest SemVer tag regardless of release API order", async () => {
   const 高版本 = "0.1.3-alpha.1230004";
   await assert.rejects(
