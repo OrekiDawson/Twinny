@@ -1,38 +1,73 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
 const sums = Buffer.from("checksums");
 const hash = (value, algorithm, encoding = "hex") => createHash(algorithm).update(value).digest(encoding);
-const metadata = { name: "codex-twinny-bridge", version, dist: {
-  integrity: `sha512-${hash(bytes, "sha512", "base64")}`,
-  tarball: "https://registry.example/package.tgz"
-} };
-const fetchWith = (meta, archive = bytes) => async (url) => url.endsWith("package.tgz")
-  ? new Response(archive) : new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } });
+const releaseWorkflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+const ciWorkflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+const buildAction = readFileSync(new URL("../.github/actions/build-release/action.yml", import.meta.url), "utf8");
+const offlineVerifier = readFileSync(new URL("./verify-offline-package.mjs", import.meta.url), "utf8");
+const packageBuilder = readFileSync(new URL("./pack-release.mjs", import.meta.url), "utf8");
+const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
-test("npm publish receives a filesystem path for a relative artifact directory", () => {
-  const filename = `codex-twinny-bridge-${version}.tgz`;
-  let invocation;
-  publishNpmArtifact("artifacts", filename, "next", (command, args) => { invocation = { command, args }; });
-  assert.equal(invocation.command, "npm");
-  assert.equal(invocation.args[1], path.resolve("artifacts", filename));
-  assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
+test("GitHub Releases 不依赖 npm 发布", () => {
+  assert.match(releaseWorkflow, /^\s+github:\s*$/m);
+  assert.match(releaseWorkflow, /^\s+needs:\s*\[build, tag\]\s*$/m);
+  assert.match(releaseWorkflow, /options:\s*\[alpha, rc, stable\]/);
+  assert.match(releaseWorkflow, /scripts\/上一稳定版发行基线\.test\.mjs/);
+  assert.match(releaseWorkflow, /name: 稳定版完整启动和升级验收门禁[\s\S]*?exit 1[\s\S]*?name: 保存已验收发行包/);
+  assert.doesNotMatch(releaseWorkflow, /stable-upgrade-baseline|--upgrade-from-github-stable/);
+  assert.doesNotMatch(releaseWorkflow, /^\s+npm:\s*$/m);
+  assert.doesNotMatch(releaseWorkflow, /npm publish|registry-url:\s*https:\/\/registry\.npmjs\.org|id-token:\s*write|发行渠道\.mjs npm/);
+  assert.doesNotMatch(ciWorkflow, /npm publish|registry-url:\s*https:\/\/registry\.npmjs\.org|id-token:\s*write|发行渠道\.mjs npm/);
+  assert.match(ciWorkflow, /docker:\/\/rhysd\/actionlint@sha256:[a-f0-9]{64}/);
+  assert.match(ciWorkflow, /persist-credentials:\s*false/);
+  assert.doesNotMatch(offlineVerifier, /npm view|npm publish/);
+  assert.match(offlineVerifier, /npm_config_registry:\s*"https:\/\/registry\.npmjs\.org\//);
+  assert.match(offlineVerifier, /\["--upgrade-from-github-stable", "--upgrade-from-latest"\]/);
+  assert.match(offlineVerifier, /path\.join\(上一发行目录, 下载结果\.文件名\)/);
+  assert.doesNotMatch(offlineVerifier, /校验稳定版本地归档/);
+  assert.match(offlineVerifier, /上一版本缓存/);
+  assert.doesNotMatch(packageBuilder, /prepack|prepublishOnly/);
+  assert.match(ciWorkflow, /uses: \.\/\.github\/actions\/build-release/);
+  assert.match(releaseWorkflow, /uses: \.\/\.github\/actions\/build-release/);
+  assert.match(buildAction, /sha256sum/);
+  assert.match(ciWorkflow, /retention-days: 7/);
+  assert.equal(manifest.publishConfig, undefined);
+  assert.equal(manifest.scripts.prepack, undefined);
+  assert.equal(manifest.scripts.prepublishOnly, undefined);
+  assert.equal(manifest.scripts["release:dry-run"], undefined);
+});
+
+test("新发行标签不带 v 且历史标签保持不可变", async () => {
+  const sha = "a".repeat(40);
+  const 请求记录 = [];
+  const 标签创建结果 = await 确保发行标签(version, sha, "fake-token", "https://api.example.test", async (请求地址, 请求选项) => {
+    请求记录.push({ 请求地址, 请求选项 });
+    if (请求地址.endsWith(`/git/ref/tags/v${version}`)) return new Response(null, { status: 404 });
+    assert.equal(请求地址, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/git/refs");
+    assert.deepEqual(JSON.parse(请求选项.body), { ref: `refs/tags/${version}`, sha });
+    return new Response(null, { status: 201 });
+  });
+  assert.equal(标签创建结果, "created");
+  await assert.rejects(确保发行标签(version, sha, "fake-token", "https://api.example.test", async () => new Response("{}", { status: 200 })), /Historical v-prefixed tag/);
+  assert.equal(请求记录.length, 2);
 });
 
 test("stable, alpha and RC releases use distinct channels", () => {
-  assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", npmTag: "latest", prerelease: false });
-  assert.deepEqual(releasePolicy(version), { kind: "alpha", npmTag: "next", prerelease: true });
-  assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", npmTag: "next", prerelease: true });
-  assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", prerelease: false });
+  assert.deepEqual(releasePolicy(version), { kind: "alpha", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", prerelease: true });
   for (const invalid of ["1.2.3-beta.1", "01.2.3", "1.2.3+test", "1.2.3-alpha.1.0"]) {
     assert.throws(() => releasePolicy(invalid), /Invalid/);
   }
@@ -46,31 +81,10 @@ test("stable upgrade requires a strictly newer stable version", () => {
   assert.throws(() => assertStableUpgrade("1.2.3", "1.2.4-alpha.1.1"), /stable/);
 });
 
-test("older recovery does not move next or latest backwards", async () => {
-  const tags = (value) => async () => new Response(JSON.stringify(value));
-  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.124.1" })), "recovery-0-1-3-alpha-123-1");
-  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.122.1" })), "next");
-  assert.equal(await publishTag("1.2.3", "latest", "https://registry.example", tags({ latest: "1.2.4" })), "recovery-1-2-3");
-  assert.equal(compareVersions("1.0.0-alpha.10", "1.0.0-alpha.9"), 1);
-  assert.equal(compareVersions("1.0.0", "1.0.0-rc.1"), 1);
-  await assert.rejects(publishTag(version, "next", "https://registry.example", tags({ next: "bad" })), /Invalid/);
-  await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
-});
-
-test("RC keeps next ahead of later Alpha builds of the same version", async () => {
-  const tags = async () => new Response(JSON.stringify({ next: "1.0.0-rc.1" }));
-  assert.equal(await publishTag("1.0.0-alpha.999", "next", "https://registry.example", tags), "recovery-1-0-0-alpha-999");
-  assert.equal(await publishTag("1.0.0-rc.2", "next", "https://registry.example", tags), "next");
-});
-
-test("first publication requires both tag and package metadata to be absent", async () => {
-  const missing = async () => new Response(null, { status: 404 });
-  assert.equal(await checkNpm(version, bytes, "https://registry.example", missing), false);
-  assert.equal(await publishTag(version, "next", "https://registry.example", missing), "next");
-  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
-    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response("{}")), /existing package/);
-  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
-    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response(null, { status: 503 })), /503/);
+test("稳定版升级验收即使没有历史基线也拒绝预发行候选", () => {
+  assert.equal(校验稳定版候选版本("1.2.3"), "1.2.3");
+  assert.throws(() => 校验稳定版候选版本("1.2.3-alpha.1"), /stable candidate version/);
+  assert.throws(() => 校验稳定版候选版本("1.2.3-rc.1"), /stable candidate version/);
 });
 
 test("local artifact verification rejects tampering and invalid versions", () => {
@@ -88,19 +102,9 @@ test("local artifact verification rejects tampering and invalid versions", () =>
   }
 });
 
-test("npm retry accepts only the same version and archive", async () => {
-  assert.equal(await checkNpm(version, bytes, "https://registry.example", fetchWith(metadata)), true);
-  assert.equal(await checkNpm(version, bytes, "https://registry.example", async () => new Response(null, { status: 404 })), false);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, version: "0.0.1" })), /identity/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith(metadata, Buffer.from("other"))), /hash/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, dist: { ...metadata.dist, integrity: "sha512-wrong" } })), /integrity/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, dist: { ...metadata.dist, tarball: "https://other.example/a" } })), /origin/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
-});
-
 test("GitHub retry only fills missing assets and rejects conflicting content", () => {
   const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
-  const release = { id: 42, tag_name: `v${version}`, prerelease: true, draft: false, assets: [
+  const release = { id: 42, tag_name: `${version}`, prerelease: true, draft: false, assets: [
     { name: "package.tgz", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }
   ] };
   assert.deepEqual(checkRelease(release, version, files), ["SHA256SUMS"]);
@@ -108,9 +112,9 @@ test("GitHub retry only fills missing assets and rejects conflicting content", (
   assert.throws(() => checkRelease({ ...release, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, version, files), /hash/);
   assert.throws(() => checkRelease({ ...release, assets: [...release.assets, release.assets[0]] }, version, files), /Duplicate/);
   assert.deepEqual(checkRelease({ ...release, draft: true }, version, files), ["SHA256SUMS"]);
-  assert.deepEqual(checkRelease({ ...release, tag_name: "v1.2.3", prerelease: false }, "1.2.3", files), ["SHA256SUMS"]);
-  assert.throws(() => checkRelease({ ...release, tag_name: "v1.2.3" }, "1.2.3", files), /identity/);
-  assert.throws(() => checkRelease({ ...release, tag_name: "v1.2.3", prerelease: false, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, "1.2.3", files), /hash/);
+  assert.deepEqual(checkRelease({ ...release, tag_name: "1.2.3", prerelease: false }, "1.2.3", files), ["SHA256SUMS"]);
+  assert.throws(() => checkRelease({ ...release, tag_name: "1.2.3" }, "1.2.3", files), /identity/);
+  assert.throws(() => checkRelease({ ...release, tag_name: "1.2.3", prerelease: false, assets: [{ ...release.assets[0], digest: "sha256:wrong" }] }, "1.2.3", files), /hash/);
 });
 
 test("GitHub release stays draft until uploaded assets match", async () => {
@@ -121,7 +125,7 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     if (args[1] === "create") {
       commands.push("create");
       assert.ok(args.includes("--draft"));
-      state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
+      state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [] };
     } else if (args.includes("PATCH")) {
       commands.push("edit");
       assert.match(args[3], /releases\/42$/);
@@ -137,7 +141,7 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   };
   await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload });
   assert.deepEqual(commands, ["create", "upload", "upload", "edit"]);
-  state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
+  state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
   commands.length = 0;
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
   assert.equal(state.draft, true);
@@ -151,7 +155,9 @@ test("RC creates a GitHub prerelease with an RC title", async () => {
     if (args[1] === "create") {
       assert.ok(args.includes("--prerelease"));
       assert.ok(args.includes(`RC ${rc}`));
-      state = { id: 42, tag_name: `v${rc}`, prerelease: true, draft: true, assets: [] };
+      assert.ok(args.includes(rc));
+      assert.ok(!args.includes(`v${rc}`));
+      state = { id: 42, tag_name: rc, prerelease: true, draft: true, assets: [] };
     } else if (args.includes("PATCH")) state.draft = false;
   };
   await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, command, upload: async () => {} });
@@ -160,7 +166,7 @@ test("RC creates a GitHub prerelease with an RC title", async () => {
 
 test("failed upload requires manual inspection of starter assets before retry", async () => {
   const files = new Map([["package.tgz", Buffer.from("payload")]]);
-  let state = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [] };
+  let state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [] };
   let failUpload = true;
   const getRelease = async () => structuredClone(state);
   const command = (_cmd, args) => {
@@ -194,7 +200,7 @@ test("failed upload requires manual inspection of starter assets before retry", 
 
 test("a later duplicate starter prevents all asset deletions", async () => {
   const files = new Map([["package.tgz", Buffer.from("payload")], ["SHA256SUMS", Buffer.from("sums")]]);
-  const release = { id: 42, tag_name: `v${version}`, prerelease: true, draft: true, assets: [
+  const release = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [
     { id: 17, name: "package.tgz", state: "starter" },
     { id: 18, name: "SHA256SUMS", state: "starter" },
     { id: 19, name: "SHA256SUMS", state: "starter" }
@@ -243,17 +249,17 @@ test("GitHub release reader finds drafts in the release list and verifies their 
   const reader = releaseReader(version, {}, async (url) => {
     urls.push(url);
     return new Response(JSON.stringify(url.includes("?per_page=")
-      ? [{ id: 42, tag_name: `v${version}`, draft: true }]
-      : { id: 42, tag_name: `v${version}`, draft: true }));
+      ? [{ id: 42, tag_name: `${version}`, draft: true }]
+      : { id: 42, tag_name: `${version}`, draft: true }));
   });
   assert.equal((await reader()).draft, true);
   assert.equal((await reader()).id, 42);
   assert.equal(urls.filter((url) => url.includes("?per_page=")).length, 1);
   const invalid = releaseReader(version, {}, async (url) => new Response(JSON.stringify(url.includes("?per_page=")
-    ? [{ id: 42, tag_name: `v${version}` }] : { id: 43 })));
+    ? [{ id: 42, tag_name: `${version}` }] : { id: 43 })));
   await assert.rejects(invalid(), /ID mismatch/);
   const duplicate = releaseReader(version, {}, async () => new Response(JSON.stringify([
-    { id: 42, tag_name: `v${version}` }, { id: 43, tag_name: `v${version}` }
+    { id: 42, tag_name: `${version}` }, { id: 43, tag_name: `${version}` }
   ])));
   await assert.rejects(duplicate(), /Duplicate/);
 });

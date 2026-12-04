@@ -6,8 +6,8 @@ on:
       channel:
         description: 选择候选发行或稳定版发行
         type: choice
-        options: [rc, stable]
-        default: rc
+        options: [alpha, rc, stable]
+        default: alpha
         required: true
   push:
     branches:
@@ -47,7 +47,6 @@ jobs:
         with:
           node-version: "22.18.0"
           cache: pnpm
-          registry-url: "https://registry.npmjs.org"
 
       - name: 确定发行版本
         id: version
@@ -60,6 +59,9 @@ jobs:
             version="$(node -p "require('./package.json').version")"
             VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/发行渠道.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
             echo "kind=stable" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "alpha" ]]; then
+            version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
+            echo "kind=alpha" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "rc" ]]; then
             version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" rc)"
             echo "kind=rc" >> "$GITHUB_OUTPUT"
@@ -79,24 +81,25 @@ jobs:
         run: |
           pnpm typecheck
           pnpm test
-          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/上一稳定版发行基线.test.mjs
 
-      - name: 构建软件包
-        run: pnpm build --version "${{ steps.version.outputs.version }}"
-
-      - name: 打包发行文件
-        run: |
-          mkdir -p artifacts
-          pnpm pack:release artifacts "${{ steps.version.outputs.version }}"
-          ls -lh artifacts
+      - name: 构建并校验发行归档
+        uses: ./.github/actions/build-release
+        with:
+          version: ${{ steps.version.outputs.version }}
+          artifact-directory: artifacts
 
       - name: 验证待发布离线包
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz"
 
-      - name: 记录发行包校验值
-        run: cd artifacts && sha256sum codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz > SHA256SUMS
+      - name: 稳定版完整启动和升级验收门禁
+        if: steps.version.outputs.kind == 'stable'
+        shell: bash
+        run: |
+          echo "::error::稳定版真实旧版本升级和守护进程启动验收尚未实现，禁止发布。"
+          exit 1
 
       - name: 保存已验收发行包
         uses: actions/upload-artifact@v4
@@ -130,23 +133,12 @@ jobs:
       - name: 校验并离线安装、重复安装和卸载
         env:
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
-          RELEASE_KIND: ${{ needs.build.outputs.kind }}
         run: |
           node scripts/release-artifact-check.mjs artifacts "$env:RELEASE_VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:RELEASE_KIND -eq 'stable') {
-            node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz" --upgrade-from-latest
-          } else {
-            node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
-          }
+          node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
-      - name: 稳定版完整启动和升级验收门禁
-        if: needs.build.outputs.kind == 'stable'
-        shell: bash
-        run: |
-          echo "::error::稳定版真实旧版本升级和守护进程启动验收尚未实现，禁止发布。"
-          exit 1
 
   tag:
     name: 创建发行标签
@@ -155,48 +147,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: 为可信提交创建唯一标签
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
           RELEASE_SHA: ${{ github.sha }}
-        run: |
-          if ! gh api --method POST "repos/$GH_REPO/git/refs" \
-            -f "ref=refs/tags/v$RELEASE_VERSION" -f "sha=$RELEASE_SHA"; then
-            existing_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$RELEASE_VERSION" --jq '.object | select(.type == "commit") | .sha')
-            if [[ "$existing_sha" != "$RELEASE_SHA" ]]; then
-              echo "::error::发行标签未直接指向预期提交。"
-              exit 1
-            fi
-          fi
-
-  npm:
-    name: 发布至 npm
-    needs: [build, tag]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.18.0"
-          registry-url: "https://registry.npmjs.org"
-      - run: npm install --global npm@11.5.1
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-${{ needs.build.outputs.version }}
-          path: artifacts
-      - name: 校验并发布
-        run: node scripts/发行渠道.mjs npm "${{ needs.build.outputs.version }}" artifacts
+        run: node scripts/发行渠道.mjs tag "$RELEASE_VERSION" "$RELEASE_SHA"
 
   github:
     name: 发布 GitHub Release
-    needs: [build, tag, npm]
+    needs: [build, tag]
     runs-on: ubuntu-latest
     permissions:
       contents: write

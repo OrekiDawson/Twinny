@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { assertStableUpgrade } from "./发行渠道.mjs";
+import { assertStableUpgrade, 校验稳定版候选版本 } from "./发行渠道.mjs";
+import { 下载并校验稳定版产物, 读取最新稳定版 } from "./上一稳定版发行基线.mjs";
 
 const artifact = process.argv[2];
 const expectedVersion = process.env.RELEASE_VERSION;
@@ -12,17 +13,20 @@ const packagePath = path.resolve(artifact);
 const root = mkdtempSync(path.join(os.tmpdir(), "twinny-offline-package-"));
 const prefix = path.join(root, "prefix");
 const cache = path.join(root, "empty-cache");
-const previousCache = path.join(root, "previous-cache");
+const 上一发行目录 = path.join(root, "previous-github-release");
+const 上一版本缓存 = path.join(root, "previous-version-cache");
 const data = path.join(root, "user-data");
 const marker = path.join(data, "history-and-goal-marker");
 const npm = process.platform === "win32" ? process.execPath : "npm";
+const 上一版本安装环境 = { ...process.env, TWINNY_HOME: data, npm_config_registry: "https://registry.npmjs.org/" };
 const npmArgs = process.platform === "win32"
   ? [path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")]
   : [];
 const env = { ...process.env, TWINNY_HOME: data, npm_config_registry: "http://127.0.0.1:9" };
-const onlineEnv = { ...env, npm_config_registry: "https://registry.npmjs.org" };
-const upgradeFromLatest = process.argv[3] === "--upgrade-from-latest";
-if (process.argv[3] && !upgradeFromLatest) throw new Error("Unknown verification option");
+const 从GitHub稳定版升级 = ["--upgrade-from-github-stable", "--upgrade-from-latest"].includes(process.argv[3]);
+if (process.argv[3] && !从GitHub稳定版升级) throw new Error("Unknown verification option");
+if (process.argv.length > 4) throw new Error("Unexpected verification argument");
+if (从GitHub稳定版升级) 校验稳定版候选版本(expectedVersion);
 
 function run(command, args, runEnv = env) {
   const result = spawnSync(command, args, { env: runEnv, encoding: "utf8", windowsHide: process.platform === "win32" });
@@ -45,20 +49,21 @@ try {
   const packageDir = process.platform === "win32"
     ? path.join(prefix, "node_modules", "codex-twinny-bridge")
     : path.join(prefix, "lib", "node_modules", "codex-twinny-bridge");
-  let previousVersion;
-  if (upgradeFromLatest) {
-    previousVersion = JSON.parse(run(npm, [...npmArgs, "view", "codex-twinny-bridge@latest", "version", "--json"], onlineEnv));
-    if (typeof previousVersion !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(previousVersion)) throw new Error("Invalid previous stable version");
-    run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", previousCache, "--no-audit", "--no-fund", `codex-twinny-bridge@${previousVersion}`], onlineEnv);
-    if (installedCommandVersion() !== previousVersion) throw new Error("Previous version did not start");
+  let 上一版本;
+  if (从GitHub稳定版升级) {
+    const 稳定版基线 = await 读取最新稳定版();
+    if (稳定版基线) {
+      assertStableUpgrade(稳定版基线.版本, expectedVersion);
+      const 下载结果 = await 下载并校验稳定版产物(稳定版基线, 上一发行目录);
+      run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", 上一版本缓存, "--no-audit", "--no-fund", path.join(上一发行目录, 下载结果.文件名)], 上一版本安装环境);
+      if (installedCommandVersion() !== 下载结果.版本) throw new Error("Previous GitHub stable release did not start");
+      上一版本 = 下载结果.版本;
+    }
   }
   run(npm, [...npmArgs, ...install]);
   const installedVersion = JSON.parse(readFileSync(path.join(packageDir, "package.json"), "utf8")).version;
   if (installedVersion !== expectedVersion) throw new Error(`Expected ${expectedVersion}, installed ${installedVersion}`);
-  if (previousVersion) {
-    assertStableUpgrade(previousVersion, installedVersion);
-    if (readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed during upgrade");
-  }
+  if (上一版本 && readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed during GitHub stable upgrade");
   const actualVersion = installedCommandVersion();
   if (actualVersion !== installedVersion) throw new Error(`Version mismatch: ${actualVersion} != ${installedVersion}`);
   run(process.execPath, ["--input-type=module", "-e",
@@ -68,7 +73,7 @@ try {
   if (installedCommandVersion() !== installedVersion) throw new Error("Version mismatch after reinstall");
   run(npm, [...npmArgs, "uninstall", "--global", "--prefix", prefix, "--cache", cache, "--offline", "--no-audit", "--no-fund", "codex-twinny-bridge"]);
   if (readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed");
-  process.stdout.write(`Offline package install, ${previousVersion ? `upgrade from ${previousVersion}, ` : ""}reinstall and uninstall passed: ${installedVersion}\n`);
+  process.stdout.write(`Offline package install, ${上一版本 ? `upgrade from GitHub stable ${上一版本}, ` : ""}reinstall and uninstall passed: ${installedVersion}\n`);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

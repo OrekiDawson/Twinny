@@ -76,7 +76,7 @@
 
 ### Twinny 发行补充
 
-- 旧 TypeScript/npm 包仅在该后端仍受支持期间按现有发行渠道维护：优先使用 npm Trusted Publishing；授权缺失时明确失败。每个版本只构建一次，GitHub Release 与 npm 复用同一份已验收产物；单渠道失败时可从该产物安全补发。预发行与稳定版分别使用 `next` 和 `latest` 渠道；旧后端退役后不保留生产运行时依赖。
+- GitHub Releases 是 Twinny 唯一自动发行渠道。npm/pnpm 可用于构建和打包，但工作流不得发布至 npm registry，也不得依赖 npm 发布权限；历史 npm 版本保持不变。
 
 ### 凭据与真实线上测试
 

@@ -1,0 +1,25 @@
+name: 构建并校验 Twinny 发行归档
+description: 复用 CI Dry Run 与正式 GitHub Release 的构建、打包和校验步骤
+inputs:
+  version:
+    description: SemVer 发行版本
+    required: true
+  artifact-directory:
+    description: 发行归档输出目录
+    required: false
+    default: artifacts
+runs:
+  using: composite
+  steps:
+    - name: 构建、打包并生成 SHA-256
+      shell: bash
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+        ARTIFACT_DIRECTORY: ${{ inputs.artifact-directory }}
+      run: |
+        set -euo pipefail
+        pnpm build --version "$RELEASE_VERSION"
+        pnpm pack:release "$ARTIFACT_DIRECTORY" "$RELEASE_VERSION"
+        filename="codex-twinny-bridge-${RELEASE_VERSION}.tgz"
+        (cd "$ARTIFACT_DIRECTORY" && sha256sum "$filename" > SHA256SUMS)
+        node scripts/release-artifact-check.mjs "$ARTIFACT_DIRECTORY" "$RELEASE_VERSION"

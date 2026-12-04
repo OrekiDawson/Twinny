@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url";
 
 const packageName = "codex-twinny-bridge";
 const repo = "OrekiDawson/codex-twinny-bridge";
-const registry = "https://registry.npmjs.org";
 
 function digest(buffer, algorithm, encoding = "hex") {
   return createHash(algorithm).update(buffer).digest(encoding);
@@ -21,7 +20,7 @@ export function releaseKind(version) {
 
 export function releasePolicy(version) {
   const kind = releaseKind(version);
-  return { kind, npmTag: kind === "stable" ? "latest" : "next", prerelease: kind !== "stable" };
+  return { kind, prerelease: kind !== "stable" };
 }
 
 export function compareVersions(a, b) {
@@ -45,29 +44,17 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-export async function publishTag(version, tag, base = registry, fetchImpl = fetch) {
-  const response = await request(`${base}/-/package/${packageName}/dist-tags`, {}, fetchImpl);
-  if (!response) {
-    const packageResponse = await request(`${base}/${packageName}`, {}, fetchImpl);
-    if (packageResponse) throw new Error("npm dist-tags unavailable for existing package");
-    return tag;
-  }
-  const tags = await response.json();
-  if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new Error("Invalid npm dist-tags");
-  const current = tags[tag];
-  if (current !== undefined && (typeof current !== "string" || compareVersions(version, current) <= 0)) {
-    if (typeof current !== "string") throw new Error("Invalid npm dist-tag version");
-    return `recovery-${version.replaceAll(".", "-")}`;
-  }
-  return tag;
-}
-
 export function assertStableUpgrade(previous, candidate) {
   if (releaseKind(previous) !== "stable" || releaseKind(candidate) !== "stable") throw new Error("Upgrade requires stable versions");
   const before = previous.split(".").map(BigInt);
   const after = candidate.split(".").map(BigInt);
   const firstDifference = after.findIndex((value, index) => value !== before[index]);
   if (firstDifference < 0 || after[firstDifference] < before[firstDifference]) throw new Error("Candidate must be newer than the previous stable version");
+}
+
+export function 校验稳定版候选版本(候选版本) {
+  if (releaseKind(候选版本) !== "stable") throw new Error("GitHub stable-upgrade verification requires a stable candidate version");
+  return 候选版本;
 }
 
 export function readArtifact(version, directory) {
@@ -97,7 +84,7 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
         if (!response) throw new Error("GitHub release list unavailable");
         const releases = await response.json();
         if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
-        matches.push(...releases.filter((release) => release.tag_name === `v${version}`));
+        matches.push(...releases.filter((release) => release.tag_name === version));
         if (releases.length < 100) break;
       }
       if (matches.length > 1) throw new Error("Duplicate GitHub release tag");
@@ -113,25 +100,8 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
   };
 }
 
-export async function checkNpm(version, bytes, base = registry, fetchImpl = fetch) {
-  const response = await request(`${base}/${packageName}/${encodeURIComponent(version)}`, {}, fetchImpl);
-  if (!response) return false;
-  const metadata = await response.json();
-  if (metadata.name !== packageName || metadata.version !== version) throw new Error("npm package identity mismatch");
-  const expectedIntegrity = `sha512-${digest(bytes, "sha512", "base64")}`;
-  if (metadata.dist?.integrity !== expectedIntegrity) throw new Error("npm integrity mismatch");
-  const tarball = new URL(metadata.dist.tarball);
-  if (tarball.origin !== new URL(base).origin) throw new Error("Unexpected npm tarball origin");
-  const archive = await request(tarball.href, { redirect: "error" }, fetchImpl);
-  if (!archive) throw new Error("npm tarball missing");
-  if (digest(Buffer.from(await archive.arrayBuffer()), "sha256") !== digest(bytes, "sha256")) {
-    throw new Error("npm tarball hash mismatch");
-  }
-  return true;
-}
-
 export function checkRelease(release, version, files) {
-  if (!Number.isSafeInteger(release.id) || release.id <= 0 || release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
+  if (!Number.isSafeInteger(release.id) || release.id <= 0 || release.tag_name !== version || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
     throw new Error("GitHub release identity mismatch");
   }
   const missing = [];
@@ -146,14 +116,34 @@ export function checkRelease(release, version, files) {
   return missing;
 }
 
+export async function 确保发行标签(版本, 提交哈希, 令牌, 接口基址 = "https://api.github.com", 请求函数 = fetch) {
+  releaseKind(版本);
+  if (!/^[0-9a-f]{40}$/i.test(提交哈希)) throw new Error("Release commit SHA must be a full Git SHA");
+  if (!令牌) throw new Error("GitHub token is required to create a release tag");
+  const headers = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  const legacy = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(`v${版本}`)}`, { headers });
+  if (legacy.status === 200) throw new Error(`Historical v-prefixed tag v${版本} exists; refusing to create an alias`);
+  if (legacy.status !== 404) throw new Error(`Historical tag lookup failed: ${legacy.status}`);
+  const create = await 请求函数(`${接口基址}/repos/${repo}/git/refs`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: `refs/tags/${版本}`, sha: 提交哈希 })
+  });
+  if (create.ok) return "created";
+  if (create.status !== 422) throw new Error(`Release tag creation failed: ${create.status}`);
+  const current = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(版本)}`, { headers });
+  if (!current.ok) throw new Error(`Existing release tag lookup failed: ${current.status}`);
+  const reference = await current.json();
+  if (reference.object?.type !== "commit" || reference.object.sha !== 提交哈希) {
+    throw new Error("Existing release tag does not point directly to the expected commit");
+  }
+  return "verified";
+}
+
 function run(command, args) {
   const result = spawnSync(command, args, { stdio: "inherit", windowsHide: process.platform === "win32" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
-}
-
-export function publishNpmArtifact(directory, filename, tag, command = run) {
-  command("npm", ["publish", path.resolve(directory, filename), "--provenance", "--access", "public", "--tag", tag]);
 }
 
 export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch, timeoutMs = 180_000) {
@@ -169,7 +159,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   let release = await getRelease();
   if (!release) {
     const label = kind === "rc" ? "RC" : "Alpha";
-    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
+    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
     if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
     release = await getRelease();
@@ -212,26 +202,21 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
 }
 
 async function main() {
-  const [channel, version, directory] = process.argv.slice(2);
-  if (!["npm", "github"].includes(channel) || !directory) {
-    throw new Error("Usage: 发行渠道.mjs <npm|github> <version> <artifact-directory>");
-  }
-  const { npmTag } = releasePolicy(version);
-  const { filename, archive, sums } = readArtifact(version, directory);
-  if (channel === "npm") {
-    if (!await checkNpm(version, archive)) {
-      const targetTag = await publishTag(version, npmTag);
-      publishNpmArtifact(directory, filename, targetTag);
-    }
-    if (!await checkNpm(version, archive)) throw new Error("Published npm version missing");
-    console.log(`npm version and archive verified: ${version}`);
+  const [渠道, 版本, 渠道参数] = process.argv.slice(2);
+  if (渠道 === "tag" && 版本 && 渠道参数) {
+    const 提交哈希 = 渠道参数;
+    console.log(await 确保发行标签(版本, 提交哈希, process.env.GH_TOKEN));
     return;
   }
-  if (!await checkNpm(version, archive)) throw new Error("npm version must exist before GitHub publication");
+  if (渠道 !== "github" || !渠道参数) {
+    throw new Error("Usage: 发行渠道.mjs <tag <version> <commit-sha>|github <version> <artifact-directory>>");
+  }
+  const 产物目录 = 渠道参数;
+  const { filename, archive, sums } = readArtifact(版本, 产物目录);
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
-  console.log(`GitHub release version and asset hashes verified: ${version}`);
+  await reconcileRelease({ version: 版本, files, directory: 产物目录, command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  console.log(`GitHub release version and asset hashes verified: ${版本}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

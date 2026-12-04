@@ -40,15 +40,9 @@
     "build": "node scripts/build.mjs",
     "pack:release": "node scripts/pack-release.mjs",
     "dev": "tsx src/main.ts",
-    "prepack": "node scripts/build.mjs --version $npm_package_version",
-    "prepublishOnly": "pnpm typecheck && pnpm test",
-    "release:dry-run": "npm pack --dry-run --registry https://registry.npmjs.org",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
-  },
-  "publishConfig": {
-    "registry": "https://registry.npmjs.org"
   },
   "packageManager": "pnpm@10.17.1",
   "pnpm": {
