@@ -10032,6 +10032,40 @@ describe("ConversationManager", () => {
     });
   });
 
+  it("keeps live Goal updates without turn IDs and isolates resume snapshots from ordinary messages", async () => {
+    const live = createDeferredCodex();
+    const liveRepo = createRepository();
+    const liveLark = createLarkResponder();
+    const liveManager = createManager({ repository: liveRepo.repository, codex: live.codex, lark: liveLark, config: cardModeConfig() });
+    liveManager.submitIncoming(message("m_live_goal", "ordinary request"));
+    await waitForExpect(() => expect(liveLark.replyCard).toHaveBeenCalledTimes(1));
+    await vi.mocked(live.codex.startTurn).mock.calls[0]![0].onGoalUpdated?.({
+      threadId: "thread_1", objective: "live goal", status: "complete",
+      tokenBudget: null, tokensUsed: 4, timeUsedSeconds: 5, createdAt: 1, updatedAt: 2
+    }, null, "notification");
+    live.turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => {
+      const cards = [...vi.mocked(liveLark.replyCard).mock.calls, ...vi.mocked(liveLark.patchCard).mock.calls];
+      expect(JSON.stringify(cards)).toContain("已实现目标");
+    });
+    await waitForExpect(() => expect(liveRepo.repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_live_goal"]));
+
+    const snapshot = createDeferredCodex();
+    const snapshotRepo = createRepository();
+    const snapshotLark = createLarkResponder();
+    const snapshotManager = createManager({ repository: snapshotRepo.repository, codex: snapshot.codex, lark: snapshotLark, config: cardModeConfig() });
+    snapshotManager.submitIncoming(message("m_goal_snapshot", "ordinary request"));
+    await waitForExpect(() => expect(snapshotLark.replyCard).toHaveBeenCalledTimes(1));
+    await vi.mocked(snapshot.codex.startTurn).mock.calls[0]![0].onGoalUpdated?.({
+      threadId: "thread_1", objective: "old stored goal", status: "active",
+      tokenBudget: null, tokensUsed: 4, timeUsedSeconds: 5, createdAt: 1, updatedAt: 2
+    }, null, "snapshot");
+    expect(JSON.stringify(vi.mocked(snapshotLark.patchCard).mock.calls)).not.toContain("实现目标中：old stored goal");
+    snapshot.turns[0]!.resolve(completed("thread_1", "turn_1"));
+    await waitForExpect(() => expect(snapshotRepo.repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_goal_snapshot"]));
+    expect(snapshot.codex.resumeGoal).not.toHaveBeenCalled();
+  });
+
   it("switches a side turn to a goal card only after a passive Codex goal notification", async () => {
     const sideTurn = deferred<CodexTurnResult>();
     const { repository } = createRepository(conversationRecord());
@@ -17832,6 +17866,10 @@ describe("ConversationManager", () => {
     });
     const lark = createLarkResponder();
     const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    const startAgentCardTimer = vi.spyOn(
+      manager as unknown as { startAgentCardTimer: (...args: unknown[]) => void },
+      "startAgentCardTimer"
+    );
     await manager.recoverUnfinishedMessages();
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_goal_paused", expect.stringContaining("无法确认原 turn")));
     await waitForExpect(() => {
@@ -17844,6 +17882,7 @@ describe("ConversationManager", () => {
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
     expect(codex.startTurn).not.toHaveBeenCalled();
     expect(codex.runGoal).not.toHaveBeenCalled();
+    expect(startAgentCardTimer).toHaveBeenCalledTimes(1);
     expect(codex.clearThreadGoal).not.toHaveBeenCalled();
     expect(codex.pauseThreadGoal).not.toHaveBeenCalled();
     expect(goal).toMatchObject({ status: "paused", tokensUsed: 17, timeUsedSeconds: 42 });

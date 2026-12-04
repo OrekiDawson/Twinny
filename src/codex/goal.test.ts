@@ -103,6 +103,37 @@ describe("runCodexThreadGoal", () => {
     await expect(result).resolves.toMatchObject({ status: "interrupted", turnId: "new_turn" });
   });
 
+  it("uses the activation turn when a paused Goal readback arrives after turn completion", async () => {
+    const protocol = new FakeGoalProtocol();
+    const original = protocol.request.bind(protocol);
+    let holdReadback = false;
+    let resolveReadback!: (value: { goal: ThreadGoal }) => void;
+    const readback = new Promise<{ goal: ThreadGoal }>((resolve) => { resolveReadback = resolve; });
+    protocol.request = async (method, params) => {
+      if (method === "thread/goal/set" && (params as { status?: string }).status === "active") {
+        const response = await original(method, params);
+        holdReadback = true;
+        return response as never;
+      }
+      if (method === "thread/goal/get" && holdReadback) return await readback as never;
+      return original(method, params) as never;
+    };
+    let setupFinished!: () => void;
+    const setup = new Promise<void>((resolve) => { setupFinished = resolve; });
+    const result = resumeCodexThreadGoal(protocol as unknown as CodexProtocolClient, {
+      threadId: "thread_1", cwd: "/tmp", model: "gpt-6.1-terra", modelProvider: "custom",
+      afterResumeSetup: () => setupFinished()
+    }, { completionTimeoutMs: 1000 });
+    await setup;
+    protocol.emit("notification", { method: "turn/started", params: { threadId: "thread_1", turn: { id: "active_turn" } } });
+    protocol.currentGoal = { ...protocol.currentGoal, status: "paused" };
+    protocol.emit("notification", { method: "thread/goal/updated", params: { threadId: "thread_1", goal: protocol.currentGoal } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    protocol.emit("notification", { method: "turn/completed", params: { threadId: "thread_1", turn: { id: "active_turn", status: "interrupted", items: [] } } });
+    resolveReadback({ goal: protocol.currentGoal });
+    await expect(result).resolves.toMatchObject({ status: "interrupted", turnId: "active_turn" });
+  });
+
   it.each(["completed", "failed"] as const)("does not report an interrupted turn when a paused Goal turn ended %s", async (status) => {
     const protocol = new FakeGoalProtocol();
     const result = runCodexThreadGoal(protocol as unknown as CodexProtocolClient, { threadId: "thread_1", cwd: "/tmp" }, { completionTimeoutMs: 1000 });

@@ -140,6 +140,39 @@ describe("normalizeIncomingLarkMessage", () => {
     });
   });
 
+  it.each(["/goal", "/queue /goal", "/thread /goal", "/cron */5 * * * * /queue /goal"])("preserves whitespace and empty paragraphs in rich text %s commands", (command) => {
+    const normalized = normalizeIncomingLarkMessage(receiveEvent({
+      message: {
+        message_type: "post",
+        content: JSON.stringify({ title: "", content: [
+          [{ tag: "text", text: `${command}  第一阶段  ` }],
+          [],
+          [{ tag: "text", text: "  缩进😀 - `code`  " }]
+        ] })
+      }
+    }));
+    expect(normalized?.plainText).toBe(`${command}  第一阶段  \n\n\n\n  缩进😀 - \`code\`  `);
+    expect(normalized?.text).toBe(`${command}  第一阶段  \n\n\n\n  缩进😀 - \`code\`  `);
+  });
+
+  it("preserves a rich text goal after an empty leading paragraph", () => {
+    const normalized = normalizeIncomingLarkMessage(receiveEvent({ message: {
+      message_type: "post", content: JSON.stringify({ title: "", content: [
+        [], [{ tag: "text", text: "/goal first  " }], [], [{ tag: "text", text: "last  " }]
+      ] })
+    } }));
+    expect(normalized?.plainText).toBe("\n\n/goal first  \n\n\n\nlast  ");
+  });
+
+  it("preserves a Goal when its wrapper appears in another paragraph", () => {
+    const normalized = normalizeIncomingLarkMessage(receiveEvent({ message: {
+      message_type: "post", content: JSON.stringify({ title: "", content: [
+        [{ tag: "text", text: "/queue" }], [{ tag: "text", text: "/goal first  " }], [], [{ tag: "text", text: "last  " }]
+      ] })
+    } }));
+    expect(normalized?.plainText).toBe("/queue\n\n/goal first  \n\n\n\nlast  ");
+  });
+
   it("restores command token encoding metadata from synthetic messages", () => {
     const raw = {
       ...receiveEvent({

@@ -52,6 +52,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
+import type { CodexGoalUpdateSource } from "../codex/goal.js";
 import {
   formatLarkFeatureCheckIssueText,
   type LarkFeatureCheckResult,
@@ -738,7 +739,7 @@ export interface CodexBridge {
     onImageGeneration?: (image: CodexImageGeneration) => Promise<void> | void;
     onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
     onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
-    onGoalUpdated?: (goal: ThreadGoal, turnId: string | null) => Promise<void> | void;
+    onGoalUpdated?: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => Promise<void> | void;
     onGoalCleared?: () => Promise<void> | void;
     onPlanUpdated?: (plan: CodexPlanUpdate) => Promise<void> | void;
     onRequestUserInput?: (
@@ -810,7 +811,7 @@ export interface CodexBridge {
     onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
     onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
     onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
-    onGoalUpdated?: (goal: ThreadGoal, turnId: string | null) => Promise<void> | void;
+    onGoalUpdated?: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => Promise<void> | void;
     onGoalCleared?: () => Promise<void> | void;
     onRequestUserInput?: (
       request: CodexRequestUserInputRequest,
@@ -831,7 +832,7 @@ export interface CodexBridge {
     onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
     onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
     onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
-    onGoalUpdated?: (goal: ThreadGoal, turnId: string | null) => Promise<void> | void;
+    onGoalUpdated?: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => Promise<void> | void;
     onGoalCleared?: () => Promise<void> | void;
     onRequestUserInput?: (
       request: CodexRequestUserInputRequest,
@@ -1160,7 +1161,7 @@ interface ActiveTurn {
   stopTargetTurnId?: string;
   preserveQueueOnStop?: boolean;
   recoveryGoalHoldReason?: string;
-  goalPausedBeforeResume?: boolean;
+  goalPausedBeforeTurnCompleted?: boolean;
   resultText?: string;
   resultError?: string;
   resultErrorCode?: string | null;
@@ -5815,7 +5816,7 @@ export class ConversationManager {
           onImageGeneration: (image) => this.recordImageGenerationForActiveBestEffort(state, active, image),
           onCodexError: (codexError) => this.recordCodexErrorForActiveBestEffort(state, active, codexError),
           onTokenUsage: (usage) => this.recordSideTokenUsageBestEffort(state, active, usage),
-          onGoalUpdated: (goal, turnId) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId),
+          onGoalUpdated: (goal, turnId, source) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId, source),
           onGoalCleared: () => this.recordGoalClearedForActiveBestEffort(state, active),
           onDynamicToolCall: (request) => this.handleTwinnyDynamicToolCall(state, active, request)
         });
@@ -8579,7 +8580,7 @@ export class ConversationManager {
           onAgentMessage: (agentMessage: CodexAgentMessage) => this.replyAgentMessageForActiveBestEffort(state, active, agentMessage),
           onCodexError: (error: CodexErrorNotification) => this.recordCodexErrorForActiveBestEffort(state, active, error),
           onTokenUsage: (usage: CodexThreadTokenUsageUpdate) => this.recordThreadTokenUsageBestEffort(state, active, usage),
-          onGoalUpdated: (goal: ThreadGoal, turnId: string | null) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId),
+          onGoalUpdated: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId, source),
           onGoalCleared: () => this.recordGoalClearedForActiveBestEffort(state, active),
           onRequestUserInput: (
             request: CodexRequestUserInputRequest,
@@ -8632,7 +8633,7 @@ export class ConversationManager {
               if (active.card?.messageId) {
                 await this.patchAgentCardBestEffort(state, active, "working");
               } else {
-                await this.createAgentCardBestEffort(state, active);
+                await this.createAgentCardBestEffort(state, active, { startTimer: false });
               }
             } catch (cardError) {
               this.log.warn({ error: cardError, threadId: active.threadId }, "failed to update pending recovery goal card");
@@ -8928,7 +8929,7 @@ export class ConversationManager {
           onImageGeneration: (image) => this.recordImageGenerationForActiveBestEffort(state, active, image),
           onCodexError: (error) => this.recordCodexErrorForActiveBestEffort(state, active, error),
           onTokenUsage: (usage) => this.recordThreadTokenUsageBestEffort(state, active, usage),
-          onGoalUpdated: (goal, turnId) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId),
+          onGoalUpdated: (goal, turnId, source) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId, source),
           onGoalCleared: () => this.recordGoalClearedForActiveBestEffort(state, active),
           onPlanUpdated: (plan) => this.handlePlanUpdated(state, active, plan),
           onRequestUserInput: (request, responder) => this.handleRequestUserInput(state, active, request, responder),
@@ -12829,7 +12830,8 @@ export class ConversationManager {
     state: ConversationState,
     active: ActiveTurn,
     goal: ThreadGoal,
-    _turnId: string | null = null
+    _turnId: string | null = null,
+    source: CodexGoalUpdateSource = "notification"
   ): void {
     if (!isActiveTurnCurrent(state, active) || active.cancelRequested) {
       return;
@@ -12841,6 +12843,12 @@ export class ConversationManager {
       this.updateThreadGoalStatusBestEffort(goal);
     }
     if (active.kind === "compact") {
+      return;
+    }
+    // A thread resume reports the stored Goal as a snapshot. It must not
+    // convert an unrelated ordinary message into a Goal turn. Live protocol
+    // notifications remain meaningful even when Codex omits the turn ID.
+    if (source === "snapshot" && _turnId === null && active.kind !== "goal" && !active.goal) {
       return;
     }
     if (active.kind !== "goal" && active.kind !== "side") {
@@ -12855,6 +12863,9 @@ export class ConversationManager {
       completed: goal.status === "complete",
       recovering: active.goal?.recovering
     };
+    if (goal.status === "paused" && active.completedStatus === undefined) {
+      active.goalPausedBeforeTurnCompleted = true;
+    }
     if (goal.objective && previousObjective !== goal.objective && active.card) {
       const messageId = `goal:${goal.threadId}:${goal.updatedAt}:set`;
       if (!active.card.messages.some((message) => message.id === messageId)) {
@@ -12974,7 +12985,7 @@ export class ConversationManager {
           onTokenUsage: (usage) => active.kind === "side"
             ? this.recordSideTokenUsageBestEffort(state, active, usage)
             : this.recordThreadTokenUsageBestEffort(state, active, usage),
-          onGoalUpdated: (goal, turnId) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId),
+          onGoalUpdated: (goal, turnId, source) => this.recordGoalUpdateForActiveBestEffort(state, active, goal, turnId, source),
           onGoalCleared: () => this.recordGoalClearedForActiveBestEffort(state, active),
           onRequestUserInput: active.kind === "side"
             ? undefined
@@ -12992,9 +13003,9 @@ export class ConversationManager {
           if (error instanceof TwinnyError && error.code === "CODEX_THREAD_GOAL_PAUSED" &&
               isThreadGoal(error.cause) && error.cause.status === "paused" &&
               error.cause.threadId === activeRuntimeThreadId(active)) {
-            this.recordGoalUpdateForActiveBestEffort(state, active, error.cause);
+            this.recordGoalUpdateForActiveBestEffort(state, active, error.cause, null, "snapshot");
             active.completedStatus = "completed";
-            active.goalPausedBeforeResume = true;
+            active.goalPausedBeforeTurnCompleted = true;
             active.resultText = previousResultText;
             active.finalAgentMessageText = previousFinalAgentMessageText;
             active.turnStartThreadTokenUsage = previousTurnStartThreadTokenUsage;
@@ -13129,7 +13140,11 @@ export class ConversationManager {
     await this.clearReactionBestEffort(active);
   }
 
-  private async createAgentCardBestEffort(state: ConversationState, active: ActiveTurn): Promise<boolean> {
+  private async createAgentCardBestEffort(
+    state: ConversationState,
+    active: ActiveTurn,
+    options: { startTimer?: boolean } = {}
+  ): Promise<boolean> {
     if (isSilentCronActive(active)) {
       active.card = undefined;
       return false;
@@ -13143,7 +13158,7 @@ export class ConversationManager {
       if (!updated && card.fallbackPlain) {
         return false;
       }
-      this.startAgentCardTimer(state, active);
+      if (options.startTimer !== false) this.startAgentCardTimer(state, active);
       return true;
     }
     if (card.pendingInitial?.outcomeUnknown) {
@@ -13188,13 +13203,13 @@ export class ConversationManager {
       }
       card.lastRenderedJson = JSON.stringify(rendered);
       await this.saveAgentCardCheckpoint(active, card);
-      this.startAgentCardTimer(state, active);
+      if (options.startTimer !== false) this.startAgentCardTimer(state, active);
       if (count < messages.length) await this.patchAgentCardBestEffort(state, active, "working");
       return true;
     } catch (error) {
       if (card.messageId) {
         this.log.warn({ error, messageId: card.messageId }, "agent card created but checkpoint or update failed");
-        this.startAgentCardTimer(state, active);
+        if (options.startTimer !== false) this.startAgentCardTimer(state, active);
         return true;
       }
       if (card.pendingInitial?.outcomeUnknown && isUnknownLarkSendOutcome(error)) {
@@ -16742,7 +16757,7 @@ function activeHasGoal(active: ActiveTurn): boolean {
 function isExpectedPausedGoalTurn(active: ActiveTurn): boolean {
   return active.goal?.status === "paused" && (
     (active.completedStatus === "interrupted" && active.resultError === "Goal paused") ||
-    (active.completedStatus === "completed" && active.goalPausedBeforeResume === true)
+    (active.completedStatus === "completed" && active.goalPausedBeforeTurnCompleted === true)
   );
 }
 

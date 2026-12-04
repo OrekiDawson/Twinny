@@ -25,6 +25,7 @@ import type { CodexNotificationMessage, CodexProtocolClient, CodexRequestMessage
 import { resumeCodexThread, updateCodexThreadSettings, type ThreadRuntimeOptions } from "./thread.js";
 
 export type ThreadGoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete";
+export type CodexGoalUpdateSource = "snapshot" | "notification";
 
 export interface ThreadGoal {
   threadId: string;
@@ -74,7 +75,7 @@ export interface GoalRunOptions {
   onAgentMessage?: (message: CodexAgentMessage) => Promise<void> | void;
   onCodexError?: (error: CodexErrorNotification) => Promise<void> | void;
   onTokenUsage?: (usage: CodexThreadTokenUsageUpdate) => Promise<void> | void;
-  onGoalUpdated?: (goal: ThreadGoal, turnId: string | null) => Promise<void> | void;
+  onGoalUpdated?: (goal: ThreadGoal, turnId: string | null, source?: CodexGoalUpdateSource) => Promise<void> | void;
   onGoalCleared?: () => Promise<void> | void;
   onRequestUserInput?: (
     request: CodexRequestUserInputRequest,
@@ -186,13 +187,13 @@ export async function runCodexThreadGoal(
         threadId: options.threadId,
         objective: options.objective
       }, requestOptions);
-      accumulator.recordGoal(goal, null);
+      accumulator.recordGoal(goal, null, "snapshot");
     } else {
       const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
       if (!goal) {
         throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
       }
-      accumulator.recordGoal(goal, null);
+      accumulator.recordGoal(goal, null, "snapshot");
     }
     return await accumulator.wait(requestOptions.completionTimeoutMs);
   } catch (error) {
@@ -219,9 +220,10 @@ export async function resumeCodexThreadGoal(
       if (!setupComplete) return;
       // A delayed notification for the internal pause can arrive after activation.
       // Read the current state; timestamps can have insufficient resolution to distinguish pauses.
+      const readbackTurn = accumulator.captureActivationTurn();
       void getCodexThreadGoal(protocol, options.threadId, requestOptions).then((goal) => {
         // The read describes the current Goal, not the notification that triggered it.
-        if (goal?.status === "paused") accumulator.recordGoal(goal, null);
+        if (goal?.status === "paused") accumulator.recordGoalReadback(goal, readbackTurn);
       }).catch((error: unknown) => accumulator.fail(error));
       return;
     }
@@ -289,14 +291,14 @@ export async function resumeCodexThreadGoal(
     if (goalWasActive) {
       accumulator.retireObservedTurns();
       const goal = await setCodexThreadGoalStatus(protocol, options.threadId, "active", requestOptions);
-      accumulator.recordGoal(goal, null);
+      accumulator.recordGoal(goal, null, "snapshot");
       await options.afterGoalActivated?.();
     } else {
       const goal = await getCodexThreadGoal(protocol, options.threadId, requestOptions);
       if (!goal) {
         throw new TwinnyError("Goal missed after relaunching", "CODEX_THREAD_GOAL_MISSING");
       }
-      accumulator.recordGoal(goal, null);
+      accumulator.recordGoal(goal, null, "snapshot");
     }
     setupComplete = true;
     await options.afterResumeSetup?.();
@@ -317,6 +319,7 @@ class GoalOutputAccumulator {
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
   private readonly completedTurnStatuses = new Map<string, string | undefined>();
   private readonly retiredTurnIds = new Set<string>();
+  private activationGeneration = 0;
   private agentMessageCallbackChain = Promise.resolve();
   private readonly startedAt = Date.now();
   private turnId: string | undefined;
@@ -378,13 +381,25 @@ class GoalOutputAccumulator {
     for (const id of this.completedTurnStatuses.keys()) this.retiredTurnIds.add(id);
     if (this.turnId) this.retiredTurnIds.add(this.turnId);
     this.turnId = undefined;
+    this.activationGeneration += 1;
   }
 
-  recordGoal(goal: ThreadGoal, turnId: string | null): void {
+  captureActivationTurn(): { generation: number; turnId: string | undefined } {
+    return { generation: this.activationGeneration, turnId: this.turnId };
+  }
+
+  recordGoalReadback(goal: ThreadGoal, observed: { generation: number; turnId: string | undefined }): void {
+    if (observed.generation !== this.activationGeneration || (observed.turnId && this.turnId !== observed.turnId)) {
+      return;
+    }
+    this.recordGoal(goal, observed.turnId ?? null, "snapshot");
+  }
+
+  recordGoal(goal: ThreadGoal, turnId: string | null, source: CodexGoalUpdateSource = "notification"): void {
     if (goal.threadId !== this.threadId) {
       return;
     }
-    void Promise.resolve(this.callbacks.onGoalUpdated?.(goal, turnId)).catch((error: unknown) => {
+    void Promise.resolve(this.callbacks.onGoalUpdated?.(goal, turnId, source)).catch((error: unknown) => {
       const parsedError =
         error instanceof Error ? error : new TwinnyError(toErrorMessage(error), "CODEX_THREAD_GOAL_CALLBACK_FAILED");
       this.completionError = parsedError;
@@ -529,7 +544,7 @@ class GoalOutputAccumulator {
     if (!isRecord(params) || params.threadId !== this.threadId || !isThreadGoal(params.goal)) {
       return;
     }
-    this.recordGoal(params.goal, stringValue(params.turnId) ?? null);
+    this.recordGoal(params.goal, stringValue(params.turnId) ?? null, "notification");
   }
 
   private recordGoalCleared(params: unknown): void {
