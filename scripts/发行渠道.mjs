@@ -170,18 +170,22 @@ async function request(url, options = {}, fetchImpl = fetch) {
 export function releaseReader(version, headers, fetchImpl = fetch) {
   const base = `https://api.github.com/repos/${repo}/releases`;
   let id;
-  return async () => {
+  return async ({ pageBudget = 发行分页请求预算, allowIncomplete = false } = {}) => {
     if (id === undefined) {
       const matches = [];
-      for (let page = 1; ; page++) {
+      if (!Number.isSafeInteger(pageBudget) || pageBudget < 1) throw new Error("Invalid GitHub release page budget");
+      let hasNextPage = false;
+      for (let page = 1; page <= pageBudget; page++) {
         const response = await request(`${base}?per_page=100&page=${page}`, { headers }, fetchImpl);
         if (!response) throw new Error("GitHub release list unavailable");
         const releases = await response.json();
         if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
         matches.push(...releases.filter((release) => release.tag_name === version));
-        if (releases.length < 100) break;
+        hasNextPage = releases.length === 100;
+        if (!hasNextPage) break;
       }
       if (matches.length > 1) throw new Error("Duplicate GitHub release tag");
+      if (matches.length === 0 && hasNextPage && !allowIncomplete) throw new Error("GitHub release history exceeds query budget");
       if (matches.length === 0) return null;
       if (!Number.isSafeInteger(matches[0].id) || matches[0].id <= 0) throw new Error("Invalid GitHub release ID");
       id = matches[0].id;
@@ -272,11 +276,11 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
   if (!response.ok) throw new Error(`GitHub asset upload failed: ${response.status}`);
 }
 
-async function readNewRelease(getRelease, wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    await wait(250 * 2 ** attempt);
-    const release = await getRelease();
-    if (release) return release;
+async function 等待新建发行可见性(读取发行, 等待 = (毫秒) => new Promise((resolve) => setTimeout(resolve, 毫秒))) {
+  for (let 尝试次数 = 0; 尝试次数 < 5; 尝试次数++) {
+    await 等待(250 * 2 ** 尝试次数);
+    const 发行记录 = await 读取发行({ pageBudget: 1, allowIncomplete: true });
+    if (发行记录) return 发行记录;
   }
   return null;
 }
@@ -289,7 +293,7 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
     if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
-    release = await readNewRelease(getRelease, waitForRelease);
+    release = await 等待新建发行可见性(getRelease, waitForRelease);
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
   }
   const releaseId = release.id;

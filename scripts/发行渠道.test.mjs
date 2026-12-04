@@ -346,9 +346,9 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
       state.draft = false;
     }
   };
-  const upload = async (id, name, content) => {
-    assert.equal(id, 42);
-    state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
+  const 模拟上传附件 = async (发行编号, 附件名称, 附件内容) => {
+    assert.equal(发行编号, 42);
+    state.assets.push({ name: 附件名称, state: "uploaded", digest: `sha256:${hash(附件内容, "sha256")}` });
   };
 
   await reconcileRelease({
@@ -357,7 +357,7 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
     directory: "artifacts",
     getRelease,
     command,
-    upload,
+    upload: 模拟上传附件,
     waitForRelease: async (milliseconds) => waits.push(milliseconds)
   });
 
@@ -480,4 +480,38 @@ test("GitHub release reader finds drafts in the release list and verifies their 
     { id: 42, tag_name: `${version}` }, { id: 43, tag_name: `${version}` }
   ])));
   await assert.rejects(duplicate(), /Duplicate/);
+});
+
+test("new-draft lookup retries share a one-page budget per visibility check", async () => {
+  const 请求地址 = [];
+  const reader = releaseReader(version, {}, async (url) => {
+    请求地址.push(url);
+    if (url.includes("/releases/42")) return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true }));
+    const 页码 = Number(new URL(url).searchParams.get("page"));
+    const releases = 页码 === 1
+      ? Array.from({ length: 100 }, (_, index) => ({ id: index + 1, tag_name: `other-${index}` }))
+      : [{ id: 42, tag_name: version, draft: true }];
+    return new Response(JSON.stringify(releases));
+  });
+
+  assert.equal(await reader({ pageBudget: 1, allowIncomplete: true }), null);
+  assert.equal(请求地址.length, 1);
+  assert.equal((await reader()).id, 42);
+  assert.equal(请求地址.filter((url) => url.includes("?per_page=")).length, 3);
+});
+
+test("new-draft lookup stops after its bounded visibility retries", async () => {
+  const 等待间隔 = [];
+  let 读取次数 = 0;
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map(),
+    directory: "artifacts",
+    getRelease: async () => { 读取次数++; return null; },
+    command: (_命令, 参数) => { if (参数[1] === "create") return; },
+    upload: async () => {},
+    waitForRelease: async (毫秒) => 等待间隔.push(毫秒)
+  }), /draft missing/);
+  assert.equal(读取次数, 6);
+  assert.deepEqual(等待间隔, [250, 500, 1000, 2000, 4000]);
 });
