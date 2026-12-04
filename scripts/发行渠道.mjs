@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -21,6 +21,24 @@ export function releaseKind(version) {
 export function releasePolicy(version) {
   const kind = releaseKind(version);
   return { kind, prerelease: kind !== "stable" };
+}
+
+export function 读取发行标签() {
+  const output = execFileSync("git", ["ls-remote", "--tags", "--refs", `https://github.com/${repo}.git`], {
+    encoding: "utf8",
+    timeout: 30_000,
+    windowsHide: process.platform === "win32"
+  });
+  return output.split(/\r?\n/).flatMap((line) => {
+    const tag = line.split(/\s+/, 2)[1]?.replace(/^refs\/tags\//, "");
+    if (!tag) return [];
+    const version = tag.startsWith("v") ? tag.slice(1) : tag;
+    try {
+      return [{ tag, version, kind: releaseKind(version) }];
+    } catch {
+      return [];
+    }
+  });
 }
 
 export function compareVersions(a, b) {
@@ -100,36 +118,30 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
   };
 }
 
-export async function 校验发行候选顺序(候选版本, 令牌, 接口基址 = "https://api.github.com", 请求函数 = fetch) {
+export async function 校验发行候选顺序(候选版本, 令牌, 接口基址 = "https://api.github.com", 请求函数 = fetch, 读取标签 = 读取发行标签) {
   const 渠道 = releaseKind(候选版本);
   if (!令牌) throw new Error("GitHub token is required to verify release order");
   const 请求头 = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
+  const 发布标签 = await 读取标签();
+  if (!Array.isArray(发布标签)) throw new Error("Invalid GitHub release tag index");
+  const 同渠道标签 = 发布标签.filter((entry) => entry?.kind === 渠道 && typeof entry.version === "string" && typeof entry.tag === "string");
+  const 最高记录 = 同渠道标签.reduce((最高, 当前) => !最高 || compareVersions(当前.version, 最高.version) > 0 ? 当前 : 最高, null);
+  if (!最高记录) return null;
+
   const 查询信号 = AbortSignal.timeout(30_000);
-  let 最高版本;
-  for (let 页码 = 1; 页码 <= 20; 页码++) {
-    const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=100&page=${页码}`, { headers: 请求头, signal: 查询信号 });
-    if (!响应.ok) throw new Error(`Release order lookup failed: ${响应.status}`);
-    const 发布列表 = await 响应.json();
-    if (!Array.isArray(发布列表) || 发布列表.length > 100) throw new Error("Invalid GitHub release list");
-    for (const 发布 of 发布列表) {
-      if (发布.draft || typeof 发布.tag_name !== "string") continue;
-      try {
-        const 发行版本 = 发布.tag_name.startsWith("v") ? 发布.tag_name.slice(1) : 发布.tag_name;
-        if (releaseKind(发行版本) === 渠道 && (!最高版本 || compareVersions(发行版本, 最高版本) > 0)) {
-          最高版本 = 发行版本;
-        }
-      } catch {
-        // 旧版标签不属于当前发行渠道时不参与版本顺序判断。
-      }
+  const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases/tags/${encodeURIComponent(最高记录.tag)}`, { headers: 请求头, signal: 查询信号 });
+  if (响应.status !== 404) {
+    if (!响应.ok) throw new Error(`Release tag verification failed: ${响应.status}`);
+    const 发布 = await 响应.json();
+    const 发布版本 = typeof 发布?.tag_name === "string" && 发布.tag_name.startsWith("v") ? 发布.tag_name.slice(1) : 发布?.tag_name;
+    if (发布版本 !== 最高记录.version || Boolean(发布.prerelease) !== (渠道 !== "stable")) {
+      throw new Error("Release record does not match its SemVer tag channel");
     }
-    if (最高版本 && compareVersions(候选版本, 最高版本) < 0) {
-      throw new Error(`Refusing stale ${渠道} release ${候选版本}; newer ${渠道} release ${最高版本} already exists`);
-    }
-    const 存在下一页 = /<[^>]+>;\s*rel="next"/.test(响应.headers.get("link") ?? "");
-    if (!存在下一页) return 最高版本 ?? null;
-    if (页码 === 20 && !最高版本) return null;
   }
-  throw new Error("GitHub release ordering lookup exceeded its page limit");
+  if (compareVersions(候选版本, 最高记录.version) < 0) {
+    throw new Error(`Refusing stale ${渠道} release ${候选版本}; newer ${渠道} release ${最高记录.version} already exists`);
+  }
+  return 最高记录.version;
 }
 
 export function checkRelease(release, version, files) {
@@ -148,12 +160,12 @@ export function checkRelease(release, version, files) {
   return missing;
 }
 
-export async function 确保发行标签(版本, 提交哈希, 令牌, 接口基址 = "https://api.github.com", 请求函数 = fetch) {
+export async function 确保发行标签(版本, 提交哈希, 令牌, 接口基址 = "https://api.github.com", 请求函数 = fetch, 读取标签 = 读取发行标签) {
   releaseKind(版本);
   if (!/^[0-9a-f]{40}$/i.test(提交哈希)) throw new Error("Release commit SHA must be a full Git SHA");
   if (!令牌) throw new Error("GitHub token is required to create a release tag");
   const 请求头 = { Authorization: `Bearer ${令牌}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await 校验发行候选顺序(版本, 令牌, 接口基址, 请求函数);
+  await 校验发行候选顺序(版本, 令牌, 接口基址, 请求函数, 读取标签);
   const legacy = await 请求函数(`${接口基址}/repos/${repo}/git/ref/tags/${encodeURIComponent(`v${版本}`)}`, { headers: 请求头 });
   if (legacy.status === 200) throw new Error(`Historical v-prefixed tag v${版本} exists; refusing to create an alias`);
   if (legacy.status !== 404) throw new Error(`Historical tag lookup failed: ${legacy.status}`);

@@ -3,7 +3,7 @@ import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, re
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
-import { compareVersions, releaseKind } from "./发行渠道.mjs";
+import { compareVersions, releaseKind, 读取发行标签 } from "./发行渠道.mjs";
 
 const 仓库名 = "OrekiDawson/codex-twinny-bridge";
 const 接口基址 = "https://api.github.com";
@@ -46,27 +46,31 @@ async function 读取有大小限制的正文(响应, 最大字节, 说明) {
   return Buffer.concat(块列表, 已读字节);
 }
 
-export async function 读取最新稳定版(请求函数 = fetch) {
+export async function 读取最新稳定版(请求函数 = fetch, 读取标签 = 读取发行标签) {
   const 查询信号 = AbortSignal.timeout(请求超时毫秒);
-  // GitHub latest 是稳定版渠道索引；稳定发行门禁保证新稳定版 SemVer 只能递增，避免遍历大量 Alpha 记录。
-  const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/latest`, {
+  const 稳定版标签 = (await 读取标签())
+    .filter((entry) => entry?.kind === "stable" && typeof entry.tag === "string")
+    .reduce((最高, 当前) => !最高 || compareVersions(当前.version, 最高.version) > 0 ? 当前 : 最高, null);
+  if (!稳定版标签) return null;
+  // SemVer tag refs are the complete, immutable channel index; verify the selected tag's Release record directly.
+  const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/tags/${encodeURIComponent(稳定版标签.tag)}`, {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" },
     signal: 查询信号
   });
-  if (响应.status === 404) return null;
-  if (!响应.ok) throw new Error(`读取 GitHub 最新稳定版失败：${响应.status}`);
-  const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 最新稳定版");
+  if (响应.status === 404) throw new Error(`最高稳定版标签 ${稳定版标签.tag} 尚无对应 GitHub Release`);
+  if (!响应.ok) throw new Error(`读取 GitHub 稳定版发行记录失败：${响应.status}`);
+  const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 稳定版发行记录");
   let 发布;
   try {
     发布 = JSON.parse(正文.toString("utf8"));
   } catch {
     throw new Error("GitHub 最新稳定版不是有效 JSON");
   }
-  if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || 发布.draft || 发布.prerelease) {
+  if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || 发布.draft || 发布.prerelease || 发布.tag_name !== 稳定版标签.tag) {
     throw new Error("GitHub 最新稳定版格式异常");
   }
   const 版本 = 解析稳定版版本(发布.tag_name);
-  if (!版本) throw new Error("GitHub latest endpoint did not return a stable SemVer release");
+  if (版本 !== 稳定版标签.version) throw new Error("GitHub stable release does not match the highest SemVer tag");
   return { 发布, 版本 };
 }
 

@@ -23,7 +23,7 @@ const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.
 test("GitHub Releases 不依赖 npm 发布", () => {
   assert.match(releaseWorkflow, /^\s+github:\s*$/m);
   assert.match(releaseWorkflow, /^\s+needs:\s*\[build, tag\]\s*$/m);
-  assert.match(releasePublisher, /校验发行候选顺序\(版本, 令牌, 接口基址, 请求函数\)/);
+  assert.match(releasePublisher, /校验发行候选顺序\(版本, 令牌, 接口基址, 请求函数, 读取标签\)/);
   assert.match(releaseWorkflow, /queue: max/);
   assert.match(releaseWorkflow, /options:\s*\[alpha, rc, stable\]/);
   assert.match(releaseWorkflow, /scripts\/上一稳定版发行基线\.test\.mjs/);
@@ -56,65 +56,58 @@ test("新发行标签不带 v 且历史标签保持不可变", async () => {
   const 请求记录 = [];
   const 标签创建结果 = await 确保发行标签(version, sha, "fake-token", "https://api.example.test", async (请求地址, 请求选项) => {
     请求记录.push({ 请求地址, 请求选项 });
-    if (请求地址.endsWith("/releases?per_page=100&page=1")) return new Response("[]");
     if (请求地址.endsWith(`/git/ref/tags/v${version}`)) return new Response(null, { status: 404 });
     assert.equal(请求地址, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/git/refs");
     assert.deepEqual(JSON.parse(请求选项.body), { ref: `refs/tags/${version}`, sha });
     return new Response(null, { status: 201 });
-  });
+  }, async () => []);
   assert.equal(标签创建结果, "created");
   await assert.rejects(确保发行标签(version, sha, "fake-token", "https://api.example.test", async (请求地址) => {
-    if (请求地址.endsWith("/releases?per_page=100&page=1")) return new Response("[]");
     return new Response("{}", { status: 200 });
-  }), /Historical v-prefixed tag/);
-  assert.equal(请求记录.length, 3);
+  }, async () => []), /Historical v-prefixed tag/);
+  assert.equal(请求记录.length, 2);
 });
 
 test("release ordering rejects an older run after a newer same-channel release", async () => {
   let 请求次数 = 0;
-  const 最新版本 = "v0.1.3-alpha.1230002";
+  const 最新版本 = "0.1.3-alpha.1230002";
   const 结果 = await 校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (_网址) => {
     请求次数++;
-    return new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }]));
-  });
-  assert.equal(结果, 最新版本.slice(1));
+    return new Response(JSON.stringify({ tag_name: 最新版本, draft: false, prerelease: true }));
+  }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
+  assert.equal(结果, 最新版本);
   assert.equal(请求次数, 1);
   await assert.rejects(
     校验发行候选顺序("0.1.3-alpha.1230001", "fake-token", "https://api.example.test", async () =>
-      new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }]))),
+      new Response(JSON.stringify({ tag_name: 最新版本, draft: false, prerelease: true })),
+    async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]),
     /Refusing stale alpha release/
   );
 });
 
-test("release ordering checks later pages for a higher same-channel SemVer", async () => {
-  const 已检查地址 = [];
+test("release ordering uses the highest SemVer tag regardless of release API order", async () => {
+  const 高版本 = "0.1.3-alpha.1230004";
   await assert.rejects(
-    校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (url) => {
-      已检查地址.push(url);
-      const 页码 = Number(new URL(url).searchParams.get("page"));
-      return new Response(JSON.stringify([{
-        tag_name: 页码 === 1 ? "0.1.3-alpha.1230002" : "0.1.3-alpha.1230004",
-        draft: false,
-        prerelease: true
-      }]), { headers: 页码 === 1 ? { link: '<https://api.example.test/page=2>; rel="next"' } : {} });
-    }),
+    校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async () =>
+      new Response(JSON.stringify({ tag_name: 高版本, draft: false, prerelease: true })),
+    async () => [
+      { tag: "0.1.3-alpha.1230002", version: "0.1.3-alpha.1230002", kind: "alpha" },
+      { tag: 高版本, version: 高版本, kind: "alpha" }
+    ]),
     /Refusing stale alpha release/
   );
-  assert.equal(已检查地址.length, 2);
 });
 
 test("a first RC release is not blocked by a long Alpha-only history", async () => {
-  let 已检查页数 = 0;
+  const alphaHistory = Array.from({ length: 2500 }, (_, index) => ({
+    tag: `0.1.3-alpha.${index + 1}`,
+    version: `0.1.3-alpha.${index + 1}`,
+    kind: "alpha"
+  }));
   const result = await 校验发行候选顺序("0.1.3-rc.1230001", "fake-token", "https://api.example.test", async () => {
-    已检查页数++;
-    return new Response(JSON.stringify(Array.from({ length: 100 }, (_, index) => ({
-      tag_name: `0.1.3-alpha.${已检查页数 * 100 + index + 1}`,
-      draft: false,
-      prerelease: true
-    }))), { headers: { link: '<https://api.example.test/next>; rel="next"' } });
-  });
+    throw new Error("A first RC should not query an RC release record");
+  }, async () => alphaHistory);
   assert.equal(result, null);
-  assert.equal(已检查页数, 20);
 });
 
 test("stable, alpha and RC releases use distinct channels", () => {

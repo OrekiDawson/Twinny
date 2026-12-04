@@ -23,15 +23,18 @@ function 创建目录() {
   return mkdtempSync(path.join(os.tmpdir(), "twinny-release-baseline-test-"));
 }
 
-test("通过 GitHub latest 稳定版索引读取基线且兼容历史 v 标签", async () => {
+test("从 SemVer 标签索引选择最高稳定版并核验对应 Release", async () => {
   let 请求选项;
   let 请求次数 = 0;
   const 基线 = await 读取最新稳定版(async (网址, 选项) => {
     请求次数++;
-    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases/latest");
+    assert.equal(网址, `https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases/tags/v${版本}`);
     请求选项 = 选项;
     return new Response(JSON.stringify(发布));
-  });
+  }, async () => [
+    { tag: "v1.0.0", version: "1.0.0", kind: "stable" },
+    { tag: `v${版本}`, version: 版本, kind: "stable" }
+  ]);
   assert.equal(基线.版本, 版本);
   assert.ok(请求选项.signal instanceof AbortSignal);
   assert.equal(请求次数, 1);
@@ -39,13 +42,15 @@ test("通过 GitHub latest 稳定版索引读取基线且兼容历史 v 标签",
   assert.equal(比较稳定版版本(版本, 基线.版本), 0);
 });
 
-test("GitHub latest 尚无稳定版时返回空基线", async () => {
-  assert.equal(await 读取最新稳定版(async () => new Response("Not Found", { status: 404 })), null);
+test("没有稳定版 SemVer 标签时返回空基线", async () => {
+  assert.equal(await 读取最新稳定版(async () => { throw new Error("should not query without a stable tag"); }, async () => []), null);
 });
 
-test("GitHub latest 若返回预发行或无效版本则拒绝", async () => {
-  await assert.rejects(读取最新稳定版(async () => new Response(JSON.stringify({ ...发布, prerelease: true }))), /格式异常/);
-  await assert.rejects(读取最新稳定版(async () => new Response(JSON.stringify({ ...发布, tag_name: "v1.2.3-rc.1" }))), /stable SemVer/);
+test("最高稳定标签没有有效的已发布 Release 时拒绝", async () => {
+  const 读取标签 = async () => [{ tag: `v${版本}`, version: 版本, kind: "stable" }];
+  await assert.rejects(读取最新稳定版(async () => new Response(JSON.stringify({ ...发布, prerelease: true })), 读取标签), /格式异常/);
+  await assert.rejects(读取最新稳定版(async () => new Response(JSON.stringify({ ...发布, tag_name: "v1.2.3-rc.1" })), 读取标签), /格式异常/);
+  await assert.rejects(读取最新稳定版(async () => new Response("Not Found", { status: 404 }), 读取标签), /尚无对应 GitHub Release/);
 });
 
 test("稳定版归档与校验文件下载共用同一超时信号", async () => {
