@@ -14,6 +14,7 @@ import {
   resolveLarkAppSecret,
   resolveTwinnyHome,
   serializeTwinnyConfig,
+  TwinnyHomeConflictError,
   writeLarkCliProfileConfig
 } from "./index.js";
 
@@ -45,6 +46,14 @@ describe("Twinny config loading and bootstrap", () => {
     expect(resolveTwinnyHome({ env: {}, homeDir: "/Users/tester", platform: "darwin" })).toBe("/Users/tester/.codex-twinny-bridge");
   });
 
+  it("ignores USERPROFILE on POSIX when resolving the default home", () => {
+    const osHome = path.posix.resolve(os.homedir());
+    expect(resolveTwinnyHome({
+      env: { USERPROFILE: "C:\\Users\\inherited" },
+      platform: "darwin"
+    })).toBe(path.posix.join(osHome, ".codex-twinny-bridge"));
+  });
+
   it("defaults Windows installation data to the current user's Twinny directory", () => {
     expect(resolveTwinnyHome({
       env: { USERPROFILE: "D:\\用户\\Twinny Home" },
@@ -60,6 +69,41 @@ describe("Twinny config loading and bootstrap", () => {
     await fs.writeFile(path.join(legacy, "config.toml"), "[general]\n", "utf8");
 
     expect(resolveTwinnyHome({ env: { USERPROFILE: userProfile }, platform: "win32" })).toBe(legacy);
+  });
+
+  it("uses configured legacy data when the new Windows directory exists but has no config", () => {
+    const home = "C:\\Users\\用户 名";
+    const legacy = path.win32.join(home, ".codex-twinny-bridge");
+    const existingFiles = new Set([path.win32.join(legacy, "config.toml")]);
+
+    expect(resolveTwinnyHome({
+      env: { USERPROFILE: home },
+      platform: "win32",
+      exists: (filePath) => existingFiles.has(filePath)
+    })).toBe(legacy);
+  });
+
+  it.skipIf(process.platform !== "win32")("keeps legacy configuration when an empty default Windows directory already exists", async () => {
+    const userProfile = await tempHome();
+    const defaultHome = path.join(userProfile, "Twinny");
+    const legacyHome = path.join(userProfile, ".codex-twinny-bridge");
+    await fs.mkdir(defaultHome, { recursive: true });
+    await fs.mkdir(legacyHome, { recursive: true });
+    await fs.writeFile(path.join(legacyHome, "config.toml"), "[profiles.host]\n", "utf8");
+
+    expect(resolveTwinnyHome({ env: { USERPROFILE: userProfile }, platform: "win32" })).toBe(legacyHome);
+  });
+
+  it("requires explicit selection when both Windows homes contain user configuration", () => {
+    const home = "C:\\Users\\user";
+    const defaultConfig = path.win32.join(home, "Twinny", "config.toml");
+    const legacyConfig = path.win32.join(home, ".codex-twinny-bridge", "config.toml");
+
+    expect(() => resolveTwinnyHome({
+      env: { USERPROFILE: home },
+      platform: "win32",
+      exists: (filePath) => filePath === defaultConfig || filePath === legacyConfig
+    })).toThrow(TwinnyHomeConflictError);
   });
 
   it("writes and reloads config.toml, auth.json, and runtime/home-random", async () => {

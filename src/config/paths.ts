@@ -11,6 +11,16 @@ export interface ResolveHomeOptions {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   platform?: NodeJS.Platform;
+  exists?: (filePath: string) => boolean;
+}
+
+export class TwinnyHomeConflictError extends Error {
+  constructor(defaultHome: string, legacyHome: string) {
+    super(
+      `Twinny data exists in both "${defaultHome}" and "${legacyHome}". Set TWINNY_HOME to the directory to use; Twinny will not merge or overwrite either directory automatically.`
+    );
+    this.name = "TwinnyHomeConflictError";
+  }
 }
 
 export function expandHomePath(input: string, homeDir = os.homedir()): string {
@@ -30,7 +40,7 @@ export function resolveTwinnyHome(options: ResolveHomeOptions = {}): string {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const pathApi = platform === "win32" ? path.win32 : path.posix;
-  const homeDir = options.homeDir ?? (env.USERPROFILE?.trim() || os.homedir());
+  const homeDir = options.homeDir ?? (platform === "win32" ? env.USERPROFILE?.trim() || os.homedir() : os.homedir());
   const configuredHome = env.TWINNY_HOME?.trim();
   if (configuredHome) {
     if (configuredHome === "~") {
@@ -45,12 +55,13 @@ export function resolveTwinnyHome(options: ResolveHomeOptions = {}): string {
   if (platform === "win32") {
     const defaultHome = pathApi.join(homeDir, "Twinny");
     const legacyHome = pathApi.join(homeDir, ".codex-twinny-bridge");
-    const legacyHasUserData = [
-      pathApi.join(legacyHome, "config.toml"),
-      pathApi.join(legacyHome, "auth.json"),
-      pathApi.join(legacyHome, "runtime", "home-random")
-    ].some((file) => existsSync(file));
-    return pathApi.resolve(!existsSync(defaultHome) && legacyHasUserData ? legacyHome : defaultHome);
+    const hasFile = options.exists ?? existsSync;
+    const defaultHasConfig = hasFile(pathApi.join(defaultHome, "config.toml"));
+    const legacyHasConfig = hasFile(pathApi.join(legacyHome, "config.toml"));
+    if (defaultHasConfig && legacyHasConfig) {
+      throw new TwinnyHomeConflictError(defaultHome, legacyHome);
+    }
+    return pathApi.resolve(legacyHasConfig ? legacyHome : defaultHome);
   }
 
   return pathApi.resolve(homeDir, DEFAULT_TWINNY_HOME.slice(2));
