@@ -329,12 +329,16 @@ impl ResponseDeliveryGuard {
     }
 
     fn for_child(unusable: Arc<AtomicBool>, child: &ManagedChild) -> Self {
-        let mut guard = Self::new(unusable, child_id(child));
         #[cfg(windows)]
         {
+            let mut guard = Self::new(unusable, child_id(child));
             guard.job_handle = job_object_handle(child);
+            guard
         }
-        guard
+        #[cfg(not(windows))]
+        {
+            Self::new(unusable, child_id(child))
+        }
     }
 
     fn complete(&mut self) {
