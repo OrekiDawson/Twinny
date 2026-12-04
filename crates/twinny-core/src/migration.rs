@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,6 +24,16 @@ pub enum MigrationError {
     Conflict(String),
     #[error("migration source and target must be different")]
     SameEnvironment,
+    #[error("migration source changed after inspection; inspect it again before applying")]
+    StalePlan,
+    #[error(
+        "migration failed: {cause}; rollback also failed: {rollback_errors:?}; backups remain at {backup_directory}"
+    )]
+    RollbackFailed {
+        cause: String,
+        rollback_errors: Vec<String>,
+        backup_directory: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +67,7 @@ pub struct MigrationItem {
 #[serde(rename_all = "camelCase")]
 pub struct MigrationPlan {
     pub items: Vec<MigrationItem>,
+    source_config_fingerprint: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -135,11 +147,17 @@ impl MigrationPlan {
         }
         let source_config = source_codex_home.join("config.toml");
         let target_config = target_codex_home.join("config.toml");
+        let mut source_config_fingerprint = None;
         if source_config.is_file() {
             let source_text = fs::read_to_string(&source_config)?;
             let source: Value = toml::from_str(&source_text)?;
             let source_servers = source.get("mcp_servers").and_then(Value::as_table);
             if let Some(servers) = source_servers {
+                if !servers.is_empty() {
+                    source_config_fingerprint = Some(crate::codex_config::content_revision(
+                        source_text.as_bytes(),
+                    ));
+                }
                 let target_servers = if target_config.is_file() {
                     let target_text = fs::read_to_string(&target_config)?;
                     let target: Value = toml::from_str(&target_text)?;
@@ -153,7 +171,12 @@ impl MigrationPlan {
                 };
                 for (name, server) in servers {
                     let mut warnings = Vec::new();
-                    if server_contains_secret(server) {
+                    if server_contains_url_credentials(server) {
+                        warnings.push(
+                            "MCP URL 中包含疑似凭据；为避免迁移凭据，该服务器不会自动导入。请在目标环境重新配置。"
+                                .to_owned(),
+                        );
+                    } else if server_contains_secret(server) {
                         warnings.push(
                             "MCP 中包含疑似凭据字段；导入时会剔除，需在目标环境重新配置。"
                                 .to_owned(),
@@ -171,7 +194,10 @@ impl MigrationPlan {
                 }
             }
         }
-        Ok(Self { items })
+        Ok(Self {
+            items,
+            source_config_fingerprint,
+        })
     }
 
     pub fn warning_count(&self) -> usize {
@@ -210,8 +236,16 @@ pub fn merge_mcp_config(
     let mut skipped = Vec::new();
     for (mut name, mut server) in source_servers {
         let original_name = name.clone();
+        let key = format!("mcp:{name}");
+        if choices.get(&key) == Some(&ConflictResolution::Skip) {
+            skipped.push(key);
+            continue;
+        }
+        if server_contains_url_credentials(&server) {
+            skipped.push(key);
+            continue;
+        }
         if target_servers.contains_key(&name) {
-            let key = format!("mcp:{name}");
             match choices
                 .get(&key)
                 .copied()
@@ -239,6 +273,24 @@ pub fn apply_migration(
     plan: &MigrationPlan,
     choices: &MigrationChoices,
 ) -> Result<MigrationReport, MigrationError> {
+    let config_item = plan
+        .items
+        .iter()
+        .find(|item| item.kind == MigrationItemKind::McpServer);
+    let _config_lock = config_item
+        .map(|item| crate::codex_config::acquire_config_file_lock(&item.destination))
+        .transpose()?;
+    let source_config_text = if let Some(source) = config_item {
+        let current = fs::read_to_string(&source.source)?;
+        if plan.source_config_fingerprint.is_some_and(|expected| {
+            crate::codex_config::content_revision(current.as_bytes()) != expected
+        }) {
+            return Err(MigrationError::StalePlan);
+        }
+        Some(current)
+    } else {
+        None
+    };
     let mut report = MigrationReport::default();
     let mut operations = Vec::new();
     let mut reserved_keep_both = std::collections::HashSet::new();
@@ -277,14 +329,22 @@ pub fn apply_migration(
         .filter(|item| item.kind == MigrationItemKind::McpServer)
         .collect();
     if let Some(first) = config_items.first() {
-        let source = fs::read_to_string(&first.source)?;
+        let source = source_config_text
+            .as_deref()
+            .ok_or(MigrationError::StalePlan)?;
         let destination = &first.destination;
         let target = if destination.exists() {
             fs::read_to_string(destination)?
         } else {
             String::new()
         };
-        let (merged, imported, skipped) = merge_mcp_config(&source, &target, &choices.conflicts)?;
+        let approved_names: std::collections::HashSet<&str> = config_items
+            .iter()
+            .filter_map(|item| item.key.strip_prefix("mcp:"))
+            .collect();
+        let approved_source = filter_mcp_config(source, &approved_names)?;
+        let (merged, imported, skipped) =
+            merge_mcp_config(&approved_source, &target, &choices.conflicts)?;
         report.skipped.extend(skipped);
         if !imported.is_empty() {
             operations.push(WriteOperation::Bytes {
@@ -348,28 +408,93 @@ fn run_transaction(
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
+            // Register before copying so a partially-created directory is removed on failure.
+            created.push(destination.clone());
             match operation {
                 WriteOperation::Copy { source, .. } => copy_path(&source, &destination)?,
-                WriteOperation::Bytes { bytes, .. } => fs::write(&destination, bytes)?,
+                WriteOperation::Bytes { bytes, .. } => atomic_write(&destination, &bytes)?,
             }
-            created.push(destination);
             report.copied.push(key);
         }
         Ok(())
     })();
     if let Err(error) = outcome {
+        let mut rollback_errors = Vec::new();
         for destination in created.iter().rev() {
-            let _ = remove_path(destination);
+            if let Err(rollback_error) = remove_path(destination) {
+                rollback_errors.push(format!(
+                    "remove {}: {rollback_error}",
+                    destination.display()
+                ));
+            }
         }
         for (destination, backup) in backups.iter().rev() {
-            let _ = remove_path(destination);
-            let _ = copy_path(backup, destination);
+            if let Err(rollback_error) = remove_path(destination) {
+                rollback_errors.push(format!(
+                    "remove {}: {rollback_error}",
+                    destination.display()
+                ));
+                continue;
+            }
+            if let Err(rollback_error) = copy_path(backup, destination) {
+                rollback_errors.push(format!(
+                    "restore {} from {}: {rollback_error}",
+                    destination.display(),
+                    backup.display()
+                ));
+            }
         }
-        let _ = fs::remove_dir_all(&staging);
+        if rollback_errors.is_empty() {
+            let _ = fs::remove_dir_all(&staging);
+        } else {
+            return Err(MigrationError::RollbackFailed {
+                cause: error.to_string(),
+                rollback_errors,
+                backup_directory: staging,
+            });
+        }
         return Err(error);
     }
     fs::remove_dir_all(staging)?;
     Ok(())
+}
+
+fn atomic_write(destination: &Path, bytes: &[u8]) -> Result<(), MigrationError> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| MigrationError::UnsafePath(destination.to_path_buf()))?;
+    fs::create_dir_all(parent)?;
+    let permissions = fs::metadata(destination)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    if let Some(permissions) = permissions {
+        temporary.as_file().set_permissions(permissions)?;
+    }
+    temporary
+        .persist(destination)
+        .map_err(|error| MigrationError::Io(error.error))?;
+    Ok(())
+}
+
+fn filter_mcp_config(
+    source_toml: &str,
+    approved_names: &std::collections::HashSet<&str>,
+) -> Result<String, MigrationError> {
+    let mut source: Value = toml::from_str(source_toml)?;
+    let root = source
+        .as_table_mut()
+        .ok_or_else(|| MigrationError::Conflict("根配置必须是 TOML 表".to_owned()))?;
+    let servers = root
+        .entry("mcp_servers")
+        .or_insert_with(|| Value::Table(Table::new()));
+    let servers = servers
+        .as_table_mut()
+        .ok_or_else(|| MigrationError::Conflict("源 mcp_servers 必须是 TOML 表".to_owned()))?;
+    servers.retain(|name, _| approved_names.contains(name));
+    Ok(toml::to_string_pretty(&source)?)
 }
 
 fn copy_path(source: &Path, destination: &Path) -> Result<(), MigrationError> {
@@ -498,6 +623,42 @@ fn server_contains_secret(value: &Value) -> bool {
     }
 }
 
+fn server_contains_url_credentials(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let lower = text.to_ascii_lowercase();
+            let authority_has_userinfo = lower
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+                .is_some_and(|authority| authority.contains('@'));
+            let query_has_secret = [
+                "?token=",
+                "&token=",
+                "?api_key=",
+                "&api_key=",
+                "?apikey=",
+                "&apikey=",
+                "?key=",
+                "&key=",
+                "?secret=",
+                "&secret=",
+                "?password=",
+                "&password=",
+                "?authorization=",
+                "&authorization=",
+                "?access_token=",
+                "&access_token=",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker));
+            authority_has_userinfo || query_has_secret
+        }
+        Value::Array(items) => items.iter().any(server_contains_url_credentials),
+        Value::Table(table) => table.values().any(server_contains_url_credentials),
+        _ => false,
+    }
+}
+
 fn scrub_secrets(value: &mut Value) {
     match value {
         Value::Table(table) => {
@@ -607,11 +768,33 @@ mod tests {
             Some("new")
         );
     }
+
+    #[test]
+    fn explicit_skip_is_respected_even_when_the_target_entry_disappeared() {
+        let source = "[mcp_servers.docs]\ncommand = 'docs'\n";
+        let choices = HashMap::from([("mcp:docs".to_owned(), ConflictResolution::Skip)]);
+        let (merged, imported, skipped) = merge_mcp_config(source, "", &choices).unwrap();
+        let value: toml::Value = toml::from_str(&merged).unwrap();
+        assert!(value["mcp_servers"].get("docs").is_none());
+        assert!(imported.is_empty());
+        assert_eq!(skipped, vec!["mcp:docs"]);
+    }
+
+    #[test]
+    fn refuses_to_import_mcp_urls_that_embed_credentials() {
+        let source = "[mcp_servers.docs]\nurl = 'https://user:secret@example.test/mcp'\n";
+        let (merged, imported, skipped) = merge_mcp_config(source, "", &HashMap::new()).unwrap();
+        let value: toml::Value = toml::from_str(&merged).unwrap();
+        assert!(value["mcp_servers"].get("docs").is_none());
+        assert!(imported.is_empty());
+        assert_eq!(skipped, vec!["mcp:docs"]);
+        assert!(!merged.contains("secret"));
+    }
 }
 
 #[cfg(test)]
 mod apply_tests {
-    use super::{MigrationChoices, MigrationPlan, apply_migration};
+    use super::{MigrationChoices, MigrationError, MigrationPlan, apply_migration};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -642,6 +825,15 @@ mod apply_tests {
             "model='keep-this'\n[mcp_servers.local]\ncommand='local'\n",
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                target.join("config.toml"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
 
         let plan = MigrationPlan::inspect(&user, &source, &target).unwrap();
         let report = apply_migration(&plan, &MigrationChoices::default()).unwrap();
@@ -661,11 +853,56 @@ mod apply_tests {
             config["mcp_servers"]["docs"]["command"].as_str(),
             Some("docs")
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(target.join("config.toml"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
         assert_eq!(report.copied.len(), 3);
         assert_eq!(
             std::fs::read_to_string(source.join("AGENTS.md")).unwrap(),
             "user global rules"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_mcp_changes_after_the_user_reviews_the_migration_plan() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-migration-stale-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let user = root.join("user");
+        let source = root.join("source");
+        let target = root.join("target");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(
+            source.join("config.toml"),
+            "[mcp_servers.reviewed]\ncommand='old'\n",
+        )
+        .unwrap();
+
+        let plan = MigrationPlan::inspect(&user, &source, &target).unwrap();
+        std::fs::write(
+            source.join("config.toml"),
+            "[mcp_servers.unreviewed]\ncommand='new'\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            apply_migration(&plan, &MigrationChoices::default()),
+            Err(MigrationError::StalePlan)
+        ));
+        assert!(!target.join("config.toml").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }

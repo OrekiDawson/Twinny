@@ -275,6 +275,7 @@ impl CodexConfigManager {
 
     fn commit(&self, expected: &[u8], updated: &str) -> Result<u64, CodexConfigError> {
         let path = self.config_path();
+        let _file_lock = acquire_config_file_lock(&path)?;
         let current = read_optional(&path)?;
         if current != expected {
             return Err(CodexConfigError::ExternalModification);
@@ -283,10 +284,27 @@ impl CodexConfigManager {
         write_config_with_backup(
             &path,
             updated.as_bytes(),
+            expected,
             (!expected.is_empty()).then_some(expected),
         )?;
         Ok(content_revision(updated.as_bytes()))
     }
+}
+
+pub(crate) fn acquire_config_file_lock(path: &Path) -> Result<fs::File, std::io::Error> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let lock_path = path.with_file_name("config.toml.twinny.lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(lock_path)?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 fn read_optional(path: &Path) -> Result<Vec<u8>, std::io::Error> {
@@ -391,7 +409,7 @@ fn inspect_login_status(auth_path: &Path) -> Result<CodexLoginStatus, CodexConfi
     Ok(CodexLoginStatus::Unknown)
 }
 
-fn content_revision(bytes: &[u8]) -> u64 {
+pub(crate) fn content_revision(bytes: &[u8]) -> u64 {
     // Stable non-cryptographic revision token for stale-view detection, not a credential hash API.
     bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
@@ -426,8 +444,9 @@ fn read_codex_cli_version(binary: &Path) -> Option<String> {
 fn write_config_with_backup(
     path: &Path,
     contents: &[u8],
+    expected_current: &[u8],
     backup_existing: Option<&[u8]>,
-) -> Result<(), std::io::Error> {
+) -> Result<(), CodexConfigError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
@@ -442,6 +461,9 @@ fn write_config_with_backup(
     set_private_permissions(temp.path())?;
     temp.write_all(contents)?;
     temp.as_file().sync_all()?;
+    if read_optional(path)? != expected_current {
+        return Err(CodexConfigError::ExternalModification);
+    }
     temp.persist(path).map_err(|error| error.error)?;
     sync_directory(parent)?;
     Ok(())
@@ -602,6 +624,27 @@ mod tests {
             manager.upsert_provider(snapshot.revision, &provider("other")),
             Err(CodexConfigError::ExternalModification)
         ));
+    }
+
+    #[test]
+    fn config_file_lock_and_revision_protect_writes_from_other_manager_instances() {
+        let temp = TempDir::new();
+        let first = CodexConfigManager::new(&temp.0);
+        let second = CodexConfigManager::new(&temp.0);
+        let first_snapshot = first.inspect(None).unwrap();
+        let second_snapshot = second.inspect(None).unwrap();
+        assert_eq!(first_snapshot.revision, second_snapshot.revision);
+
+        first
+            .upsert_provider(first_snapshot.revision, &provider("first"))
+            .unwrap();
+        assert!(matches!(
+            second.upsert_provider(second_snapshot.revision, &provider("second")),
+            Err(CodexConfigError::ExternalModification)
+        ));
+        let contents = std::fs::read_to_string(temp.0.join("config.toml")).unwrap();
+        assert!(contents.contains("[model_providers.first]"));
+        assert!(!contents.contains("[model_providers.second]"));
     }
 
     #[test]
