@@ -79,12 +79,12 @@ enum LimitedLineError {
 
 async fn read_limited_line<R>(
     reader: &mut R,
+    line: &mut Vec<u8>,
     max_bytes: usize,
 ) -> Result<Option<String>, LimitedLineError>
 where
     R: AsyncBufRead + Unpin,
 {
-    let mut line = Vec::new();
     loop {
         let available = reader.fill_buf().await.map_err(LimitedLineError::Io)?;
         if available.is_empty() {
@@ -116,9 +116,11 @@ where
         }
     }
 
-    String::from_utf8(line).map(Some).map_err(|error| {
-        LimitedLineError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-    })
+    String::from_utf8(std::mem::take(line))
+        .map(Some)
+        .map_err(|error| {
+            LimitedLineError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })
 }
 
 /// Owns one official `codex app-server --listen stdio://` child and its JSONL streams.
@@ -128,6 +130,8 @@ pub struct AppServerProcess {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr: BufReader<ChildStderr>,
+    stdout_line_buffer: Vec<u8>,
+    stderr_line_buffer: Vec<u8>,
     stdout_open: bool,
     stderr_open: bool,
     queued_events: VecDeque<StreamEvent>,
@@ -191,6 +195,8 @@ impl AppServerProcess {
             stdin,
             stdout: BufReader::new(stdout),
             stderr: BufReader::new(stderr),
+            stdout_line_buffer: Vec::new(),
+            stderr_line_buffer: Vec::new(),
             stdout_open: true,
             stderr_open: true,
             queued_events: VecDeque::new(),
@@ -456,8 +462,8 @@ impl AppServerProcess {
         }
 
         let read = tokio::select! {
-            line = read_limited_line(&mut self.stdout, MAX_STREAM_LINE_BYTES), if self.stdout_open => ReadResult::Stdout(line),
-            line = read_limited_line(&mut self.stderr, MAX_STREAM_LINE_BYTES), if self.stderr_open => ReadResult::Stderr(line),
+            line = read_limited_line(&mut self.stdout, &mut self.stdout_line_buffer, MAX_STREAM_LINE_BYTES), if self.stdout_open => ReadResult::Stdout(line),
+            line = read_limited_line(&mut self.stderr, &mut self.stderr_line_buffer, MAX_STREAM_LINE_BYTES), if self.stderr_open => ReadResult::Stderr(line),
         };
         match read {
             ReadResult::Stdout(Ok(Some(line))) => {
@@ -644,7 +650,7 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use tokio::io::BufReader;
+    use tokio::io::{AsyncWriteExt, BufReader};
 
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
@@ -744,13 +750,35 @@ mod tests {
     async fn bounded_line_reader_accepts_a_line_at_limit_and_rejects_longer_frames() {
         let input = b"abc\r\n12345\n";
         let mut reader = BufReader::new(&input[..]);
+        let mut line = Vec::new();
         assert_eq!(
-            read_limited_line(&mut reader, 5).await.unwrap(),
+            read_limited_line(&mut reader, &mut line, 5).await.unwrap(),
             Some("abc".into())
         );
         assert!(matches!(
-            read_limited_line(&mut reader, 5).await,
+            read_limited_line(&mut reader, &mut line, 5).await,
             Err(LimitedLineError::TooLarge)
         ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_line_reads_preserve_bytes_consumed_before_the_next_stream_wakes() {
+        let (mut writer, stream) = tokio::io::duplex(16);
+        writer.write_all(b"abc").await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        {
+            let mut read = Box::pin(read_limited_line(&mut reader, &mut line, 16));
+            tokio::select! {
+                result = &mut read => panic!("incomplete line unexpectedly completed: {result:?}"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        assert_eq!(line, b"abc");
+        writer.write_all(b"def\n").await.unwrap();
+        assert_eq!(
+            read_limited_line(&mut reader, &mut line, 16).await.unwrap(),
+            Some("abcdef".into())
+        );
     }
 }
