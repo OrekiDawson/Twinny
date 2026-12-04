@@ -30,6 +30,14 @@ export function releasePolicy(version) {
   return { kind, npmTag: kind === "stable" ? "latest" : kind === "beta" ? "beta" : "next", prerelease: kind !== "stable" };
 }
 
+export function assertPublishableVersion(version) {
+  const kind = releaseKind(version);
+  if (/^alpha\.[1-9]\d*\.[1-9]\d*$/.test(parseSemVer(version).prerelease?.join(".") ?? "")) {
+    throw new Error("Legacy multi-part Alpha versions are read-only and cannot be published");
+  }
+  return kind;
+}
+
 export function compareVersions(a, b) {
   const left = parseSemVer(a), right = parseSemVer(b);
   for (let i = 0; i < 3; i++) if (left.core[i] !== right.core[i]) return left.core[i] > right.core[i] ? 1 : -1;
@@ -173,6 +181,7 @@ export async function uploadAsset(id, name, bytes, token, base = `https://upload
 }
 
 export async function reconcileRelease({ version, files, directory, getRelease, command, upload }) {
+  assertPublishableVersion(version);
   const { kind } = releasePolicy(version);
   let release = await getRelease();
   if (!release) {
@@ -229,6 +238,7 @@ async function main() {
   if (!["npm", "github"].includes(channel) || !directory) {
     throw new Error("Usage: 发行渠道.mjs <npm|github> <version> <artifact-directory>");
   }
+  assertPublishableVersion(version);
   const { npmTag } = releasePolicy(version);
   const { filename, archive, sums } = readArtifact(version, directory);
   if (channel === "npm") {

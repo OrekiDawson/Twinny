@@ -3,13 +3,13 @@ import { spawnSync } from "node:child_process";
 import { constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { releaseKind } from "./发行渠道.mjs";
+import { assertPublishableVersion } from "./发行渠道.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(process.argv[2] ?? path.join(root, "artifacts"));
 const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
 const releaseVersion = process.argv[3] ?? manifest.version;
-releaseKind(releaseVersion);
+assertPublishableVersion(releaseVersion);
 const builtVersion = JSON.parse(readFileSync(path.join(root, "dist", "version.json"), "utf8")).version;
 if (builtVersion !== releaseVersion) throw new Error(`Built version ${builtVersion} does not match ${releaseVersion}`);
 manifest.version = releaseVersion;

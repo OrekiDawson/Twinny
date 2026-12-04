@@ -1,6 +1,10 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -65,7 +69,34 @@ pub struct AppServerProcess {
     stderr_open: bool,
     queued_events: VecDeque<StreamEvent>,
     queued_event_bytes: usize,
-    unusable: bool,
+    unusable: Arc<AtomicBool>,
+    terminated: bool,
+}
+
+struct ResponseDeliveryGuard {
+    unusable: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl ResponseDeliveryGuard {
+    fn new(unusable: Arc<AtomicBool>) -> Self {
+        Self {
+            unusable,
+            armed: true,
+        }
+    }
+
+    fn complete(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ResponseDeliveryGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.unusable.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl AppServerProcess {
@@ -101,7 +132,8 @@ impl AppServerProcess {
             stderr_open: true,
             queued_events: VecDeque::new(),
             queued_event_bytes: 0,
-            unusable: false,
+            unusable: Arc::new(AtomicBool::new(false)),
+            terminated: false,
         })
     }
 
@@ -120,7 +152,9 @@ impl AppServerProcess {
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
-        self.ensure_usable()?;
+        if self.unusable.load(Ordering::Acquire) {
+            return Err(AppServerError::SessionUnusable);
+        }
         if let Some(event) = pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
         {
             return Ok(event);
@@ -160,7 +194,7 @@ impl AppServerProcess {
                     if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(event) {
                         self.queued_events.clear();
                         self.queued_event_bytes = 0;
-                        self.unusable = true;
+                        self.unusable.store(true, Ordering::Release);
                         let termination_error = self
                             .terminate_and_wait()
                             .await
@@ -236,16 +270,18 @@ impl AppServerProcess {
             Err(error) => return Err(self.fail_event_handling(error).await),
         };
 
-        if let Some(response) = response
-            && let Err(error) = self.send(&response).await
-        {
-            return Err(self.fail_event_handling(error).await);
+        if let Some(response) = response {
+            let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
+            if let Err(error) = self.send(&response).await {
+                return Err(self.fail_event_handling(error).await);
+            }
+            guard.complete();
         }
         Ok(())
     }
 
     async fn fail_event_handling(&mut self, source: AppServerError) -> AppServerError {
-        self.unusable = true;
+        self.unusable.store(true, Ordering::Release);
         let termination_error = self
             .terminate_and_wait()
             .await
@@ -258,7 +294,7 @@ impl AppServerProcess {
     }
 
     fn ensure_usable(&self) -> Result<(), AppServerError> {
-        if self.unusable {
+        if self.unusable.load(Ordering::Acquire) || self.terminated {
             Err(AppServerError::SessionUnusable)
         } else {
             Ok(())
@@ -333,7 +369,7 @@ impl AppServerProcess {
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
-        self.unusable = true;
+        self.terminated = true;
         #[cfg(windows)]
         let mut tree_termination_error = None;
         #[cfg(not(windows))]
@@ -419,7 +455,9 @@ impl Drop for AppServerProcess {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-            let _ = command.status();
+            if command.spawn().is_err() {
+                let _ = self.child.start_kill();
+            }
         }
         let _ = self.child.start_kill();
     }
@@ -454,11 +492,15 @@ pub fn model_list_request(request_id: u64, provider_id: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppServerEvent, StreamEvent, app_server_args, event_queue_over_limit, is_response_to,
-        model_list_request, pop_queued_event,
+        AppServerEvent, ResponseDeliveryGuard, StreamEvent, app_server_args,
+        event_queue_over_limit, is_response_to, model_list_request, pop_queued_event,
     };
     use serde_json::json;
     use std::collections::VecDeque;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
@@ -523,5 +565,21 @@ mod tests {
         );
         assert_eq!(queued_bytes, 0);
         assert!(queued.is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_server_response_marks_the_session_unusable() {
+        let unusable = Arc::new(AtomicBool::new(false));
+        drop(ResponseDeliveryGuard::new(Arc::clone(&unusable)));
+        assert!(unusable.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_fully_written_server_response_keeps_the_session_usable() {
+        let unusable = Arc::new(AtomicBool::new(false));
+        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&unusable));
+        guard.complete();
+        drop(guard);
+        assert!(!unusable.load(Ordering::Acquire));
     }
 }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
+import { assertPublishableVersion, assertStableUpgrade, checkNpm, checkRelease, compareVersions, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.1230001";
 const bytes = Buffer.from("release archive");
@@ -40,6 +40,13 @@ test("SemVer release channels accept stable, alpha, beta and RC project prerelea
     assert.throws(() => releasePolicy(invalid), /Invalid/);
   }
   assert.equal(parseSemVer("1.2.3+build.001").build.join("."), "build.001");
+});
+
+test("legacy multi-part Alpha versions remain readable but cannot be packaged or published", () => {
+  const legacy = "0.1.3-alpha.46622803584.1";
+  assert.equal(releasePolicy(legacy).kind, "alpha");
+  assert.throws(() => assertPublishableVersion(legacy), /read-only/);
+  assert.equal(assertPublishableVersion("1.0.0-alpha.123"), "alpha");
 });
 
 test("stable upgrade requires a strictly newer stable version", () => {
