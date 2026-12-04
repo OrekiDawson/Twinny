@@ -309,9 +309,6 @@ mod tests {
 
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
-    #[cfg(unix)]
-    use nix::{sys::signal::kill, unistd::Pid};
-
     use super::{ProcessSpec, ShellCommand, ShellFlavor};
 
     fn test_directory() -> PathBuf {
