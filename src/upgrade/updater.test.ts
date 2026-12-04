@@ -63,6 +63,26 @@ describe("Twinny updater", () => {
     });
   });
 
+  it("keeps prereleases off the stable channel and ignores build metadata for precedence", async () => {
+    const prerelease = await checkForTwinnyUpgrade({
+      currentVersion: "1.2.2",
+      channel: "stable",
+      runCommand: npmMetadataCommand({ latest: "1.2.3-rc.1", time: { "1.2.3-rc.1": "2026-12-04T00:00:00.000Z" } })
+    });
+    expect(prerelease).toMatchObject({
+      candidateVersionValid: true,
+      disabledReason: "prerelease-on-stable-channel",
+      updateAvailable: false
+    });
+
+    const metadataOnly = await checkForTwinnyUpgrade({
+      currentVersion: "1.2.3+windows.1",
+      channel: "stable",
+      runCommand: npmMetadataCommand({ latest: "1.2.3+windows.2", time: { "1.2.3+windows.2": "2026-12-04T00:00:00.000Z" } })
+    });
+    expect(metadataOnly).toMatchObject({ candidateVersionValid: true, updateAvailable: false, comparison: 0 });
+  });
+
   it("downloads the target version and writes a detached apply helper without spawning in tests", async () => {
     const home = await tempHome();
     const runCommand = vi.fn(async (command: string, args: string[]) => {

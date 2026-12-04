@@ -5,7 +5,7 @@
 | 指标 | TypeScript 基线 | Rust 迁移当前值 | 采集方法 |
 | --- | --- | --- | --- |
 | 有效后端业务代码行数 | 待统计 | 待统计 | 排除生成代码、注释、空行和前端 UI |
-| 直接/间接依赖数量 | npm 14 个生产 + 6 个开发直接依赖 | Cargo 6 个生产直接依赖（含 Windows 专属 `windows-sys`）、1 个测试专属 `reqwest`；锁文件扫描 169 个 crate | `package.json` / `Cargo.lock`，依赖类型分开统计 |
+| 直接/间接依赖数量 | npm 14 个生产 + 6 个开发直接依赖 | Cargo 8 个生产直接依赖（含 Windows 专属 `windows-sys`），1 个测试专属 `reqwest`；锁文件扫描 174 个 crate | `package.json` / `Cargo.lock`，依赖类型分开统计 |
 | 生产运行时依赖数量 | 仍由 Node.js 后端运行 | 迁移中，生产入口尚未切换 | 全新用户级安装后检查进程模块和随包组件 |
 | 安装包与安装后磁盘占用 | 当前 npm 包待测 | 仅完成 Rust 核心库构建，桌面发行包未实现 | Windows EXE/MSI、Linux/macOS 原生发行包 |
 | 空闲/双会话内存占用 | 待测 | 待测 | 普通用户权限桌面实测，记录峰值与稳态 |

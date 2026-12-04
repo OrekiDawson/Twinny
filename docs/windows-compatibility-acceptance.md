@@ -28,10 +28,11 @@
 | 冷启动与退出 | Twinny 启动、后台服务及退出无控制台窗口；退出码和日志正确 |
 | 安装与升级 | 当前用户权限可安装、升级、恢复配置与凭据；升级助手和重启无窗口闪现 |
 | 正式安装包 | GUI EXE 安装、静默部署、覆盖升级、失败回滚、卸载/重装可用；验证应用列表入口、开始菜单项、可选桌面项及 SHA-256 |
-| Codex 执行 | 保留用户的 `CODEX_HOME`、`codex-3rdparty`、IKunCode 与 `gpt-6.1-terra high` 配置；真实 Codex 请求可启动 App Server 并返回结果 |
+| Codex 执行 | 默认发现官方 `%USERPROFILE%\.codex` / `~/.codex`，保留用户显式 `CODEX_HOME`（包括既有 `codex-3rdparty`）、IKunCode 与 `gpt-6.1-terra high` 配置；真实 Codex 请求可启动 App Server 并返回结果 |
 | Shell 与 Git | Git Bash、PowerShell、CMD、Git 和 GitHub CLI 的文件、网络及仓库操作可用；不产生可见黑框 |
 | Codex 认证 | ChatGPT 原生登录默认推荐；浏览器/官方设备授权只调用 Codex CLI 支持的流程；检查已有登录状态、账号切换、退出、重新授权及凭据保留；分别验证官方 API Key 与 Responses 兼容 Provider，不混用认证状态、不自动回退 |
 | 环境与迁移 | 自动检测/手动选择 CLI 和 `CODEX_HOME`；新建独立环境；复制 Skills/MCP/AGENTS；逐项冲突处理、失败回滚；不复制认证密钥；现有会话不中断；验证 Skills 可发现和 MCP 加载 |
+| 配置与供应商管理 | 无 CC Switch 安装/进程也可读取官方配置；识别已有账号登录状态、模型、推理强度、供应商、profiles、MCP、Skills、AGENTS 与兼容会话；增删改/切换只修改供应商字段，保留未知键和 MCP；CLI/其他管理器外部编辑时拒绝旧版本写入；配置备份、原子更新和失败恢复可用；只用 Responses API，不接收/回传明文凭据 |
 | 飞书 OAuth | 保留既有飞书授权；它与 Codex 账号相互独立。授权时仅显示用户请求的浏览器 GUI，后台回调监听不弹控制台 |
 | 并发与长跑 | 双会话并行、Steer、`/goal` 长跑、异常退出恢复、子进程回收、断线重连和会话恢复正常 |
 | 后台计划任务 | 普通用户权限注册、启动、停止、日志读取与重启恢复正常，且无控制台窗口 |

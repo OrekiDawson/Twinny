@@ -183,10 +183,40 @@ fn validate_store(data: &EnvironmentStoreData) -> Result<(), EnvironmentError> {
 /// Resolves the user's home from the host environment without hard-coded drive letters.
 pub fn resolve_home_dir(env: &std::collections::HashMap<String, String>) -> Option<PathBuf> {
     if cfg!(windows) {
-        env.get("USERPROFILE").map(PathBuf::from)
+        env.get("USERPROFILE")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
     } else {
-        env.get("HOME").map(PathBuf::from)
+        env.get("HOME")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
     }
+}
+
+/// Uses the official Codex home by default and preserves an explicit CODEX_HOME.
+pub fn resolve_codex_home(env: &std::collections::HashMap<String, String>) -> Option<PathBuf> {
+    if let Some(configured) = env
+        .get("CODEX_HOME")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|home| !home.is_empty())
+    {
+        if configured == "~" {
+            return resolve_home_dir(env);
+        }
+        if let Some(relative) = configured
+            .strip_prefix("~/")
+            .or_else(|| configured.strip_prefix("~\\"))
+        {
+            return resolve_home_dir(env).map(|home| home.join(relative));
+        }
+        return Some(PathBuf::from(configured));
+    }
+    resolve_home_dir(env).map(|home| home.join(".codex"))
 }
 
 /// Finds an installed Codex CLI from PATH. The UI can combine this with an explicit picker.
@@ -272,7 +302,8 @@ fn replace_file_recoverably(temp: &Path, destination: &Path) -> Result<(), std::
 #[cfg(test)]
 mod tests {
     use super::{
-        CodexEnvironment, EnvironmentError, EnvironmentStore, detect_codex_cli, resolve_home_dir,
+        CodexEnvironment, EnvironmentError, EnvironmentStore, detect_codex_cli, resolve_codex_home,
+        resolve_home_dir,
     };
     use crate::providers::CodexAuthenticationMethod;
     use std::collections::HashMap;
@@ -371,6 +402,54 @@ mod tests {
             assert_eq!(
                 resolve_home_dir(&vars).unwrap(),
                 PathBuf::from("/home/user name")
+            );
+        }
+    }
+
+    #[test]
+    fn defaults_codex_home_to_the_official_directory() {
+        let mut vars = HashMap::new();
+        if cfg!(windows) {
+            vars.insert("USERPROFILE".to_owned(), "C:/Users/用户 名".to_owned());
+            assert_eq!(
+                resolve_codex_home(&vars).unwrap(),
+                PathBuf::from("C:/Users/用户 名/.codex")
+            );
+        } else {
+            vars.insert("HOME".to_owned(), "/home/user name".to_owned());
+            assert_eq!(
+                resolve_codex_home(&vars).unwrap(),
+                PathBuf::from("/home/user name/.codex")
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_an_explicit_codex_home_and_expands_only_home_prefixes() {
+        let mut vars = HashMap::new();
+        if cfg!(windows) {
+            vars.insert("USERPROFILE".to_owned(), "C:/Users/用户 名".to_owned());
+            vars.insert("CODEX_HOME".to_owned(), "D:/Codex Existing".to_owned());
+            assert_eq!(
+                resolve_codex_home(&vars).unwrap(),
+                PathBuf::from("D:/Codex Existing")
+            );
+            vars.insert("CODEX_HOME".to_owned(), "~\\.codex-3rdparty".to_owned());
+            assert_eq!(
+                resolve_codex_home(&vars).unwrap(),
+                PathBuf::from("C:/Users/用户 名/.codex-3rdparty")
+            );
+        } else {
+            vars.insert("HOME".to_owned(), "/home/user name".to_owned());
+            vars.insert("CODEX_HOME".to_owned(), "/mnt/codex old".to_owned());
+            assert_eq!(
+                resolve_codex_home(&vars).unwrap(),
+                PathBuf::from("/mnt/codex old")
+            );
+            vars.insert("CODEX_HOME".to_owned(), "~/codex old".to_owned());
+            assert_eq!(
+                resolve_codex_home(&vars).unwrap(),
+                PathBuf::from("/home/user name/codex old")
             );
         }
     }

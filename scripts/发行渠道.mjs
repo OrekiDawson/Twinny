@@ -13,28 +13,24 @@ function digest(buffer, algorithm, encoding = "hex") {
 }
 
 export function releaseKind(version) {
-  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? "")) return "stable";
-  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.[1-9]\d*(?:\.[1-9]\d*)?$/.test(version ?? "")) return "alpha";
-  if (/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc\.[1-9]\d*$/.test(version ?? "")) return "rc";
+  const parsed = parseSemVer(version);
+  if (!parsed.prerelease) return "stable";
+  const projectPrerelease = /^(alpha|beta|rc)\.([1-9]\d*)$/.exec(parsed.prerelease.join("."));
+  if (projectPrerelease) return projectPrerelease[1];
   throw new Error("Invalid release version");
 }
 
 export function releasePolicy(version) {
   const kind = releaseKind(version);
-  return { kind, npmTag: kind === "stable" ? "latest" : "next", prerelease: kind !== "stable" };
+  return { kind, npmTag: kind === "stable" ? "latest" : kind === "beta" ? "beta" : "next", prerelease: kind !== "stable" };
 }
 
 export function compareVersions(a, b) {
-  const parse = (value) => {
-    const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
-    if (!match || match[4]?.split(".").some(x => /^\d+$/.test(x) && x.length > 1 && x[0] === "0")) throw new Error("Invalid remote version");
-    return { core: match.slice(1, 4).map(BigInt), pre: match[4]?.split(".") };
-  };
-  const left = parse(a), right = parse(b);
+  const left = parseSemVer(a), right = parseSemVer(b);
   for (let i = 0; i < 3; i++) if (left.core[i] !== right.core[i]) return left.core[i] > right.core[i] ? 1 : -1;
-  if (!left.pre || !right.pre) return left.pre === right.pre ? 0 : left.pre ? -1 : 1;
-  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i++) {
-    const x = left.pre[i], y = right.pre[i];
+  if (!left.prerelease || !right.prerelease) return left.prerelease === right.prerelease ? 0 : left.prerelease ? -1 : 1;
+  for (let i = 0; i < Math.max(left.prerelease.length, right.prerelease.length); i++) {
+    const x = left.prerelease[i], y = right.prerelease[i];
     if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? -1 : 1;
     if (x === y) continue;
     const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
@@ -43,6 +39,16 @@ export function compareVersions(a, b) {
     return x > y ? 1 : -1;
   }
   return 0;
+}
+
+export function parseSemVer(version) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(version ?? "");
+  if (!match) throw new Error("Invalid SemVer version");
+  return {
+    core: match.slice(1, 4).map(BigInt),
+    prerelease: match[4]?.split("."),
+    build: match[5]?.split(".")
+  };
 }
 
 export async function publishTag(version, tag, base = registry, fetchImpl = fetch) {
@@ -57,17 +63,14 @@ export async function publishTag(version, tag, base = registry, fetchImpl = fetc
   const current = tags[tag];
   if (current !== undefined && (typeof current !== "string" || compareVersions(version, current) <= 0)) {
     if (typeof current !== "string") throw new Error("Invalid npm dist-tag version");
-    return `recovery-${version.replaceAll(".", "-")}`;
+    return `recovery-${version.replace(/[^0-9A-Za-z-]/g, "-")}`;
   }
   return tag;
 }
 
 export function assertStableUpgrade(previous, candidate) {
   if (releaseKind(previous) !== "stable" || releaseKind(candidate) !== "stable") throw new Error("Upgrade requires stable versions");
-  const before = previous.split(".").map(BigInt);
-  const after = candidate.split(".").map(BigInt);
-  const firstDifference = after.findIndex((value, index) => value !== before[index]);
-  if (firstDifference < 0 || after[firstDifference] < before[firstDifference]) throw new Error("Candidate must be newer than the previous stable version");
+  if (compareVersions(candidate, previous) <= 0) throw new Error("Candidate must be newer than the previous stable version");
 }
 
 export function readArtifact(version, directory) {
@@ -97,7 +100,7 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
         if (!response) throw new Error("GitHub release list unavailable");
         const releases = await response.json();
         if (!Array.isArray(releases)) throw new Error("Invalid GitHub release list");
-        matches.push(...releases.filter((release) => release.tag_name === `v${version}`));
+        matches.push(...releases.filter((release) => release.tag_name === version || release.tag_name === `v${version}`));
         if (releases.length < 100) break;
       }
       if (matches.length > 1) throw new Error("Duplicate GitHub release tag");
@@ -131,7 +134,7 @@ export async function checkNpm(version, bytes, base = registry, fetchImpl = fetc
 }
 
 export function checkRelease(release, version, files) {
-  if (!Number.isSafeInteger(release.id) || release.id <= 0 || release.tag_name !== `v${version}` || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
+  if (!Number.isSafeInteger(release.id) || release.id <= 0 || ![version, `v${version}`].includes(release.tag_name) || release.prerelease !== releasePolicy(version).prerelease || typeof release.draft !== "boolean") {
     throw new Error("GitHub release identity mismatch");
   }
   const missing = [];
@@ -168,14 +171,15 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   const { kind } = releasePolicy(version);
   let release = await getRelease();
   if (!release) {
-    const label = kind === "rc" ? "RC" : "Alpha";
-    const args = ["release", "create", `v${version}`, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
+    const label = kind === "rc" ? "RC" : kind === "beta" ? "Beta" : "Alpha";
+    const args = ["release", "create", version, "--repo", repo, "--title", kind === "stable" ? `稳定版 ${version}` : `${label} ${version}`, "--notes", kind === "stable" ? "稳定版发行。" : `自动构建的 ${label} 预发行版本。`, "--verify-tag", "--draft"];
     if (kind !== "stable") args.push("--prerelease");
     command("gh", args);
     release = await getRelease();
     if (!release || !release.draft) throw new Error("GitHub draft missing after creation");
   }
   const releaseId = release.id;
+  const legacyTag = release.tag_name === `v${version}`;
   function validateStarters(current) {
     if (!current || current.id !== releaseId) throw new Error("GitHub release ID mismatch");
     checkRelease({ ...current, assets: current.assets.filter((asset) => asset.state !== "starter") }, version, files);
@@ -198,6 +202,10 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   release = await getRelease();
   if (!release || release.id !== releaseId) throw new Error("GitHub release ID mismatch");
   const missing = checkRelease(release, version, files);
+  if (legacyTag) {
+    if (release.draft || missing.length) throw new Error("Legacy v-prefixed releases are immutable; refusing to change them");
+    return;
+  }
   if (!release.draft && missing.length) throw new Error("Published GitHub release is missing assets");
   for (const name of missing) {
     await upload(release.id, name, files.get(name));

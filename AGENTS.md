@@ -29,6 +29,17 @@
 - Linux 使用 GNU ABI；可采用 Clang 驱动与 LLVM LLD 链接。必须验证目标 Runner 的 GNU 系统库、动态链接和发行兼容性。
 - 不为统一链接器而牺牲任一平台 ABI 或原生兼容性。
 - Release 构建启用 Thin LTO，并评估体积优化；生产二进制必须保留可独立归档/上传的调试符号或平台等效符号文件，确保崩溃可追踪。禁止在未生成并验证独立符号产物时直接剥离符号。
+
+## 应用版本管理
+
+- Twinny 对外应用版本严格采用 [SemVer 2.0.0](https://semver.org/)；新应用版本号和新 Git tag 均不得带 `v` 前缀。旧 `v` 前缀 tags/releases 是不可变历史，只可识别和校验，不改名、不覆盖、不复用其资产。
+- 公共兼容性边界是文档化 CLI 命令/参数/退出行为、用户配置与迁移格式、文档化飞书指令/回调及公开集成协议。应用版本增量据此决定；0.x 仍是开发阶段，Rust 重写本身不触发 MAJOR。1.0.0 只有实际发行后才建立稳定公共 API。
+- `package.json.version` 是当前应用发行版本唯一来源。构建应将所选完整 SemVer 同步到 runtime、CLI、GUI、Tauri/平台发行元数据，并由 CI 检查；独立 Cargo crate 和第三方依赖保留自己的版本。当前 package 基线为 1.0.0，仍须通过实际发行门禁；最近已发布稳定版为 0.1.2。不得重置 tag 或把历史发布伪装成新版本。
+- 可选 prerelease 仅使用 `alpha.N`、`beta.N`、`rc.N` 项目约定。完整 SemVer 可有 prerelease/build metadata；比较版本时 build metadata 不参与优先级。stable 更新通道不得提供预发行版本，不能因仅构建元数据不同就触发升级。
+- 版本排序、回退保护及升级选择遵循 SemVer 2.0.0。发布内容不可变；相同 SemVer 只能验证/复用完全相同的发布产物，修复必须使用新版本。
+- Windows EXE/MSI 与其他平台安装器优先使用 Tauri/平台原生版本字段映射；如果字段不能表达完整 SemVer，映射必须验证 prerelease→stable 与防降级，禁止截断后缀。CI 检查版本同步，并验证真实覆盖升级行为。
+- Twinny 版本与 Codex CLI/App Server 版本分别检测、展示和记录，不共享版本号。
+
 ## 供应商注册表与动态模型
 
 - 第三方供应商预设的唯一来源是 OpenHub 最新源码中已实现的 Provider Registry；不得从聊天记录、任务书、models.dev、官网名单或猜测重建预设。OpenHub 的任务书可提供背景，但不能替代已实现的注册表。当前检查到的 OpenHub `main` 尚无已实现的 AI Provider Registry，因此在其源码出现前只保留官方 OpenAI 与自定义入口，不新建第三方预设。
@@ -68,10 +79,16 @@
 - 飞书消息测试只使用明确指定的隔离测试会话；不得向普通用户会话发送测试消息。ChatGPT 账号原生登录另行在桌面真实授权验收，不以 API Key 测试代替。
 - 线上测试不得自动把官方 API 设置为生产默认 Provider；不得把测试密钥写入配置样例、源码、日志、测试报告、缓存或产物。DeepSeek 等密钥仅供用户显式选中的对应 Provider，禁止自动回退或切换供应商。
 - 线上集成失败如实报告，禁止用 Mock、跳过步骤或静态检查结果冒充真实通过。普通 PR CI 继续无 Secrets 地运行。
-## Codex 配置目录
+## Codex 配置与环境管理
 
-- Codex 默认使用 CC Switch 管理的 `~/.codex-3rdparty`；显式设置的 `CODEX_HOME` 和 profile 配置必须传递给子进程。
-- `~/.codex` 属于 ChatGPT Desktop，不得复制、覆盖或合并其配置。Codex 工作目录与配置目录独立，使用项目目录或 `-C` 指定。
+- Codex 默认配置目录为 Windows `%USERPROFILE%\.codex`、Linux/macOS `~/.codex`。通过平台 API/系统用户目录动态解析，不硬编码盘符和用户名。现有显式 `CODEX_HOME`、用户选择的目录及各 profile 配置必须保留并准确传给对应官方 Codex 子进程；不再把 `~/.codex-3rdparty` 当默认值。该目录只有在用户现有配置显式指向它时才继续使用。
+- 首次启动读取已有官方 Codex CLI、版本、`config.toml`、认证状态、活动供应商/模型/推理强度、profiles、MCP、Skills、全局 `AGENTS.md` 与官方兼容会话目录。只报告认证类型/是否已登录，不把 Token/API Key 读入 Twinny 状态、日志或界面返回值；已有可用设置优先沿用，不强制再次授权或重配 MCP。
+- Twinny 以 Rust 独立管理 Codex 配置，不依赖 CC Switch 安装、进程或运行时服务，也不调用它作为生产后端。参考 CC Switch 官方源码的配置读取、供应商字段所有权/合并、切换、备份和原子写入设计，不复制整项目或引入跨项目依赖。参考时记录上游 commit、遵守 MIT 许可证；当前对照版本 `cdca3115327608e2c0cf77f790f1c13638d0f15d`，主要路径为 `src-tauri/src/codex_config.rs`、`src-tauri/src/config.rs` 和 `src-tauri/src/services/provider/`。
+- 使用官方 Codex `config.toml` 结构及保留格式/注释的 TOML 编辑器；更新活动 provider 时只改 Twinny 所有的字段，保留未知键、用户设置、profiles、MCP 与其他工具配置。供应商新增/编辑/删除/切换采用 Rust 同一服务；不自行转换协议、不默认回退或切换供应商，不覆盖用户配置。
+- 修改前读取配置版本，写入前再次核对文件内容/版本；发现 Codex CLI、CC Switch、其他编辑器或用户手动修改冲突时停止并提示重新载入，不静默覆盖。写入在同目录创建临时文件、同步落盘、保留带时间标记的备份，再使用平台支持的原子替换；失败恢复原文件。不得通过整文件重写丢失未识别字段。
+- 只把敏感值交给 Codex 官方支持的认证和凭据存储流程。供应商配置只保存官方支持的环境变量键名等非敏感引用，不在 Twinny 注册表、环境元数据、备份导出、日志或 GUI 状态中保存/回传明文 API Key 或 OAuth Token。未经用户明确要求不复制 `auth.json`；新环境迁移默认排除全部凭据。
+- 创建新 `CODEX_HOME` 默认以复制方式迁移 Skills、MCP 配置和用户级 `AGENTS.md`；保留目标 provider、模型、推理强度、认证配置及未知 TOML 项。历史会话仅在 Codex 官方机制兼容时支持；不删除/移动源目录，不影响已绑定其他环境的运行会话。
+- 安装向导和设置中心必须复用同一 Rust 配置管理 API。创建/切换环境默认只影响新会话，配置覆盖升级不得要求重登或覆盖用户值。
 
 ## 普通用户权限与无控制台窗口
 

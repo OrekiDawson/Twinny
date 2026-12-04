@@ -38,6 +38,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
+    "version:check": "node scripts/check-version-consistency.mjs",
     "pack:release": "node scripts/pack-release.mjs",
     "dev": "tsx src/main.ts",
     "prepack": "node scripts/build.mjs --version $npm_package_version",
@@ -45,6 +46,7 @@
     "release:dry-run": "npm pack --dry-run --registry https://registry.npmjs.org",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:release": "node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs",
     "test:watch": "vitest"
   },
   "publishConfig": {
