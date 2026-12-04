@@ -41,8 +41,25 @@ describe("Twinny config loading and bootstrap", () => {
     expect(config.profiles.host.codexHome).toBe(host);
     expect(config.profiles.guest.codexHome).toBe(guest);
   });
-  it("defaults TWINNY_HOME to ~/.codex-twinny-bridge", () => {
-    expect(resolveTwinnyHome({ env: {}, homeDir: "/Users/tester" })).toBe("/Users/tester/.codex-twinny-bridge");
+  it("defaults TWINNY_HOME to ~/.codex-twinny-bridge on POSIX systems", () => {
+    expect(resolveTwinnyHome({ env: {}, homeDir: "/Users/tester", platform: "darwin" })).toBe("/Users/tester/.codex-twinny-bridge");
+  });
+
+  it("defaults Windows installation data to the current user's Twinny directory", () => {
+    expect(resolveTwinnyHome({
+      env: { USERPROFILE: "D:\\用户\\Twinny Home" },
+      platform: "win32"
+    })).toBe("D:\\用户\\Twinny Home\\Twinny");
+  });
+
+  it.skipIf(process.platform !== "win32")("keeps an existing legacy Windows home so upgrades retain user data", async () => {
+    const root = await tempHome();
+    const userProfile = path.join(root, "用户 名");
+    const legacy = path.join(userProfile, ".codex-twinny-bridge");
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, "config.toml"), "[general]\n", "utf8");
+
+    expect(resolveTwinnyHome({ env: { USERPROFILE: userProfile }, platform: "win32" })).toBe(legacy);
   });
 
   it("writes and reloads config.toml, auth.json, and runtime/home-random", async () => {
@@ -494,7 +511,7 @@ describe("secrets", () => {
     await expect(resolveLarkAppSecret(account, store, { TWINNY_LARK_APP_SECRET: "from-env" }, "from-auth")).resolves.toBe("from-auth");
   });
 
-  it("stores file-backed secrets in a 0600 JSON file", async () => {
+  it("stores file-backed secrets with user-only permissions", async () => {
     const home = await tempHome();
     const paths = {
       secretsFile: path.join(home, "runtime", "secrets.json")
@@ -506,8 +523,14 @@ describe("secrets", () => {
 
     await expect(resolveLarkAppSecret(account, store, {})).resolves.toBe("from-file");
     await expect(fs.readFile(paths.secretsFile, "utf8")).resolves.toContain("from-file");
-    const mode = (await fs.stat(paths.secretsFile)).mode & 0o777;
-    expect(mode).toBe(0o600);
+    if (process.platform === "win32") {
+      const { stdout } = await import("execa").then(({ execa }) => execa("icacls.exe", [paths.secretsFile], { windowsHide: true }));
+      expect(stdout).toContain("(F)");
+      expect(stdout).not.toMatch(/BUILTIN\\Users|Everyone|Authenticated Users/i);
+    } else {
+      const mode = (await fs.stat(paths.secretsFile)).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
   });
 
   it("can delete file-backed secrets", async () => {

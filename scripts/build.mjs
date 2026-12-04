@@ -66,6 +66,7 @@ function run(command, args) {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
     env: process.env,
+    windowsHide: process.platform === "win32",
     stdio: "inherit"
   });
   if (result.error) {

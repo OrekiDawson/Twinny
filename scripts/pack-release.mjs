@@ -47,7 +47,7 @@ function run(command, args, cwd) {
       args = [cli, ...args];
     }
   }
-  const result = spawnSync(executable, args, { cwd, stdio: "inherit" });
+  const result = spawnSync(executable, args, { cwd, stdio: "inherit", windowsHide: process.platform === "win32" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status}`);
 }

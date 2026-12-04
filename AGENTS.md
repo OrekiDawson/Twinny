@@ -1,9 +1,46 @@
 # 仓库开发规则
 
+## 产品定位与 Rust 迁移
+
+- Twinny 是面向 Codex 官方版的跨平台适配和远程交互桥接工具，不是 Codex 核心功能的二次实现。
+- 官方 Codex CLI、App Server、协议和原生行为是唯一核心语义基准；优先调用官方接口，不自行模拟 Goal、Steer、会话恢复、上下文压缩、审批或任务完成。
+- 新增和重写的后端业务逻辑使用 Rust、Tokio 与 Serde；Cargo Workspace 是原生后端的基础。逐模块替换旧 TypeScript/Node.js 后端，不做一次性重写，不长期维护两套生产后端。
+- Tauri 2 负责跨平台桌面外壳，TypeScript、Vite 和 Material Design 3 负责 GUI。Node.js 仅用于前端构建；最终生产运行不得依赖 Node.js、npm、pnpm 或 Node.js Sidecar。
+- 官方 Codex CLI / App Server 是唯一 Codex 执行引擎。Rust 只负责进程生命周期、官方协议传输、飞书桥接、配置/安全存储、桌面和平台适配，不复制 Codex 核心行为。
+- 先以 #28 原生会话收口和 #29 必要 Windows 基础修复建立兼容基线；迁移模块小步验证、提交、推送和评审。Rust 版本完成真实验收后才切换生产环境并退役旧后端。
+- 迁移必须保留配置、OAuth 凭据、会话及任务状态的读取和兼容迁移；不擅自切换模型供应商，也不回退到 OpenAI 付费 API。
+- 记录迁移前后有效业务代码行数、依赖数、包体积、内存和后台行为作为观察数据，不把减少行数当作目标。
+
+## 凭据
+
+- 源码、提交、日志和发行产物不得包含凭据。可由仓库维护者手动设置确有需要的 GitHub Actions Secrets；优先采用 OIDC 和最小权限，并只传给实际需要该凭据的步骤。
+- 不在 PR、评论、终端输出或诊断信息中读取、复制或回显 Secret 值。测试和发行流程应使用虚构值或 GitHub 提供的短期 `GITHUB_TOKEN`。
+- DeepSeek 等第三方密钥只能供显式选定的对应 Provider 使用；不得因变量名或缺失配置而切换到 OpenAI 官方 API。
+
 ## Codex 配置目录
 
 - Codex 默认使用 CC Switch 管理的 `~/.codex-3rdparty`；显式设置的 `CODEX_HOME` 和 profile 配置必须传递给子进程。
 - `~/.codex` 属于 ChatGPT Desktop，不得复制、覆盖或合并其配置。Codex 工作目录与配置目录独立，使用项目目录或 `-C` 指定。
+
+## 普通用户权限与无控制台窗口
+
+- Windows 默认程序安装目录为 `%USERPROFILE%\Twinny`，须通过 `USERPROFILE`/系统主目录动态解析，支持中文用户名、Unicode、空格及特殊字符；允许用户选择安装路径。不得硬编码盘符或用户名，也不得默认安装到 `Program Files`、`Program Files (x86)` 或 `WindowsApps`。
+- Twinny 默认必须以当前普通用户权限运行；安装、升级、配置、日志、缓存、凭据、计划任务和 Codex 进程优先使用用户级目录与权限。
+- 开始菜单、可选桌面快捷方式、PATH、自启动、应用列表与卸载入口优先使用当前用户范围。卸载默认保留用户配置、OAuth 凭据、会话、日志和开发工作树；升级须保留这些数据及任务状态。
+- Windows 正式版本须提供标准 EXE 图形安装包，条件允许时同时提供 MSI；ZIP 仅可作为补充。支持静默部署、依赖检测、进度与错误提示、覆盖升级、失败回滚和卸载入口，优先复用仓库现有打包工具链。
+- GitHub Actions 应构建 Windows 安装包；正式 GitHub Release 须附带安装包和 SHA-256。产品名称、版本、图标与发行信息保持一致；只有在真实证书可用时才做 Authenticode 签名，不得声称未完成的签名。
+- 禁止把管理员权限、UAC、`sudo`、`runas`、`Start-Process -Verb RunAs` 或系统级安装作为正常启动条件。确需系统级操作时，说明操作及原因，只为该操作单独申请权限；不得提升整个 Twinny 进程。
+- Windows 下，Twinny 创建的后台 Node.js 子进程必须在创建时使用 `windowsHide: true`。原生进程创建须按场景使用等效的无控制台创建标志；严禁先显示窗口再隐藏。
+- 逐层检查间接子进程和孙进程，包括 Codex CLI/App Server、Shell、Git、GitHub CLI、Node/npm、安装升级助手、OAuth 辅助命令及计划任务。隐藏窗口时必须保留需要的 stdin/stdout/stderr、退出码、流式输出、Steer、取消和进程树回收。
+- 后台计划任务以当前用户和受限运行级别运行，不创建可见控制台。用户主动打开的终端、浏览器授权窗口和其他正常 GUI 可以显示。
+- Codex 的审批/沙箱策略是应用执行策略，与 Windows 管理员权限分开处理；不得通过关闭 UAC、修改全局安全策略或扩大系统目录权限绕开问题。
+
+## Windows 兼容验收
+
+- Windows 适配须按 `docs/windows-compatibility-acceptance.md` 执行全仓审计和普通用户桌面验收。静态检查和单元测试不能替代实际桌面观察。
+- 安装、打包、依赖、升级、回滚与卸载的产品要求和发行门禁见 `docs/windows-installation.md`；不得只交付 ZIP 便携包作为 Windows 正式发行。
+- 任何非用户主动请求的控制台窗口（包括瞬时闪现）均为验收失败。记录实际 Windows 版本、普通用户令牌、提交 SHA、场景、进程链及结果；受管执行层拒绝权限时，记录原始错误并与 Twinny 缺陷区分，不得提升权限绕过。
+- 保留 Linux 与 macOS 的运行方式及合并门禁；不要为了让 Windows 测试变绿而跳过真实可适用的测试。
 
 ## Git 提交与发布语言
 

@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { RuntimePaths } from "../types.js";
 
@@ -9,6 +10,7 @@ export const DEFAULT_CODEX_HOME = "~/.codex-3rdparty";
 export interface ResolveHomeOptions {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
+  platform?: NodeJS.Platform;
 }
 
 export function expandHomePath(input: string, homeDir = os.homedir()): string {
@@ -26,8 +28,32 @@ export function expandHomePath(input: string, homeDir = os.homedir()): string {
 
 export function resolveTwinnyHome(options: ResolveHomeOptions = {}): string {
   const env = options.env ?? process.env;
-  const rawHome = env.TWINNY_HOME?.trim() || DEFAULT_TWINNY_HOME;
-  return path.resolve(expandHomePath(rawHome, options.homeDir));
+  const platform = options.platform ?? process.platform;
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const homeDir = options.homeDir ?? (env.USERPROFILE?.trim() || os.homedir());
+  const configuredHome = env.TWINNY_HOME?.trim();
+  if (configuredHome) {
+    if (configuredHome === "~") {
+      return pathApi.resolve(homeDir);
+    }
+    if (configuredHome.startsWith("~/") || configuredHome.startsWith("~\\")) {
+      return pathApi.resolve(homeDir, configuredHome.slice(2));
+    }
+    return pathApi.resolve(configuredHome);
+  }
+
+  if (platform === "win32") {
+    const defaultHome = pathApi.join(homeDir, "Twinny");
+    const legacyHome = pathApi.join(homeDir, ".codex-twinny-bridge");
+    const legacyHasUserData = [
+      pathApi.join(legacyHome, "config.toml"),
+      pathApi.join(legacyHome, "auth.json"),
+      pathApi.join(legacyHome, "runtime", "home-random")
+    ].some((file) => existsSync(file));
+    return pathApi.resolve(!existsSync(defaultHome) && legacyHasUserData ? legacyHome : defaultHome);
+  }
+
+  return pathApi.resolve(homeDir, DEFAULT_TWINNY_HOME.slice(2));
 }
 
 export function createRuntimePaths(home = resolveTwinnyHome()): RuntimePaths {

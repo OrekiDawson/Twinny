@@ -24,8 +24,10 @@ afterEach(() => {
 
 describe("buildCodexAppServerEnv", () => {
   it("inherits daemon environment and always sets profile-specific CODEX_HOME", () => {
-    const env = buildCodexAppServerEnv("/tmp/twinny/profiles/guest/codex", {
-      PATH: "/usr/bin",
+    const daemonBin = path.join(os.tmpdir(), "twinny-daemon-bin");
+    const codexHome = path.resolve("/tmp/twinny/profiles/guest/codex");
+    const env = buildCodexAppServerEnv(codexHome, {
+      PATH: daemonBin,
       HOME: "/Users/example",
       LANG: "en_US.UTF-8",
       TWINNY_LARK_APP_SECRET: "secret",
@@ -39,19 +41,20 @@ describe("buildCodexAppServerEnv", () => {
       LANG: "en_US.UTF-8",
       TWINNY_LARK_APP_SECRET: "secret",
       OPENAI_API_KEY: "also-secret",
-      CODEX_HOME: "/tmp/twinny/profiles/guest/codex",
+      CODEX_HOME: codexHome,
       NO_COLOR: "0"
     });
     expect(env.PATH?.split(path.delimiter)).toContain(path.dirname(process.execPath));
-    expect(env.PATH?.split(path.delimiter)).toContain("/usr/bin");
+    expect(env.PATH?.split(path.delimiter)).toContain(daemonBin);
   });
 
   it("keeps the current Node executable available for npm-style Codex shims", () => {
-    const env = buildCodexAppServerEnv("/tmp/twinny/profiles/guest/codex", {});
+    const daemonBin = path.join(os.tmpdir(), "twinny-daemon-bin");
+    const env = buildCodexAppServerEnv("/tmp/twinny/profiles/guest/codex", { PATH: daemonBin });
 
     const pathEntries = env.PATH?.split(path.delimiter) ?? [];
     expect(pathEntries[0]).toBe(path.dirname(process.execPath));
-    expect(pathEntries).toContain("/usr/bin");
+    expect(pathEntries).toContain(daemonBin);
   });
 });
 
@@ -61,10 +64,11 @@ describe("Codex app-server process tree", () => {
 
     expect(buildCodexAppServerSpawnOptions(base, "darwin")).toMatchObject({
       detached: true,
+      windowsHide: false,
       stdio: ["pipe", "pipe", "pipe"]
     });
-    expect(buildCodexAppServerSpawnOptions(base, "linux")).toMatchObject({ detached: true });
-    expect(buildCodexAppServerSpawnOptions(base, "win32")).toMatchObject({ detached: false });
+    expect(buildCodexAppServerSpawnOptions(base, "linux")).toMatchObject({ detached: true, windowsHide: false });
+    expect(buildCodexAppServerSpawnOptions(base, "win32")).toMatchObject({ detached: false, windowsHide: true });
   });
 
   it("signals a POSIX process group by negative PGID and deduplicates repeated cleanup", async () => {
@@ -1391,7 +1395,7 @@ rl.on("line", (line) => {
 `,
     { mode: 0o755 }
   );
-  return binary;
+  return createNodeTestLauncher(binary);
 }
 
 function createOneShotExitCodexBinary(tempDir: string, captureFile: string): string {
@@ -1450,7 +1454,7 @@ rl.on("line", (line) => {
 `,
     { mode: 0o755 }
   );
-  return binary;
+  return createNodeTestLauncher(binary);
 }
 
 function createDisconnectedCodexBinary(tempDir: string, captureFile: string): string {
@@ -1484,14 +1488,16 @@ rl.on("line", (line) => {
       platformFamily: "unix",
       platformOs: "macos"
     }
-  }) + "\\n", () => fs.closeSync(1));
+  }) + "\\n", () => {
+    process.stdout.end(() => setTimeout(() => process.exit(0), 10));
+  });
 });
 
 rl.on("close", () => clearInterval(keepAlive));
 `,
     { mode: 0o755 }
   );
-  return binary;
+  return createNodeTestLauncher(binary);
 }
 
 function createProcessTreeCodexBinary(
@@ -1544,7 +1550,21 @@ rl.on("line", (line) => {
 `,
     { mode: 0o755 }
   );
-  return { binary, descendantPidFile };
+  return { binary: createNodeTestLauncher(binary), descendantPidFile };
+}
+
+function createNodeTestLauncher(scriptFile: string): string {
+  if (process.platform !== "win32") {
+    return scriptFile;
+  }
+  const launcher = scriptFile.replace(/\.mjs$/i, ".cmd");
+  const nodePath = process.execPath.replaceAll("%", "%%");
+  fs.writeFileSync(
+    launcher,
+    `@echo off\r\n"${nodePath}" "%~dp0${path.basename(scriptFile)}" %*\r\n`,
+    "utf8"
+  );
+  return launcher;
 }
 
 async function readPidFile(file: string, timeoutMs = 1_000): Promise<number> {

@@ -88,13 +88,13 @@ export async function installWindowsTask(options: InstallWindowsTaskOptions = {}
     "/RL",
     "LIMITED",
     "/F"
-  ]);
+  ], { windowsHide: true });
   console.log(`Installed ${runtime.taskName} at ${runtime.launcherPath}`);
 }
 
 export async function uninstallWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
-  await runtime.runCommand("schtasks", ["/Delete", "/TN", runtime.taskName, "/F"], { reject: false });
+  await runtime.runCommand("schtasks", ["/Delete", "/TN", runtime.taskName, "/F"], { reject: false, windowsHide: true });
   if (fs.existsSync(runtime.launcherPath)) {
     fs.rmSync(runtime.launcherPath);
   }
@@ -103,13 +103,13 @@ export async function uninstallWindowsTask(options: WindowsTaskCommandOptions = 
 
 export async function startWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
-  await runtime.runCommand("schtasks", ["/Run", "/TN", runtime.taskName]);
+  await runtime.runCommand("schtasks", ["/Run", "/TN", runtime.taskName], { windowsHide: true });
   console.log(`Started ${runtime.taskName}`);
 }
 
 export async function stopWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
-  await runtime.runCommand("schtasks", ["/End", "/TN", runtime.taskName], { reject: false });
+  await runtime.runCommand("schtasks", ["/End", "/TN", runtime.taskName], { reject: false, windowsHide: true });
   await waitForRuntimeLockRelease({ home: runtime.home });
   console.log(`Stopped ${runtime.taskName}`);
 }
@@ -122,7 +122,8 @@ export async function restartWindowsTask(options: WindowsTaskCommandOptions = {}
 export async function statusWindowsTask(options: WindowsTaskCommandOptions = {}): Promise<void> {
   const runtime = await resolveWindowsTaskRuntime(options);
   const result = await runtime.runCommand("schtasks", ["/Query", "/TN", runtime.taskName, "/V", "/FO", "LIST"], {
-    reject: false
+    reject: false,
+    windowsHide: true
   });
   console.log(result.stdout || result.stderr || `${runtime.taskName} is not registered`);
 }
@@ -139,7 +140,7 @@ export async function tailWindowsTaskLogs(options: WindowsTaskCommandOptions = {
     "Bypass",
     "-Command",
     `Get-Content -LiteralPath ${quotePowerShellString(runtime.logPath)} -Tail 80 -Wait`
-  ], { stdio: "inherit" });
+  ], { stdio: "inherit", windowsHide: true });
 }
 
 export async function windowsTaskUsesEntrypoint(input: {
@@ -158,7 +159,11 @@ export async function windowsTaskUsesEntrypoint(input: {
     throw error;
   }
   const command = windowsEntrypointCommand(normalizeWindowsPath(input.entrypoint));
-  return launcher.split(/\r?\n/).some((line) => line.startsWith(`${command} >> `));
+  return launcher.split(/\r?\n/).some((line) => {
+    const invocation = line.trimStart();
+    return invocation.startsWith(command)
+      && /^(?:$|[ \t]|[0-9]?[<>])/.test(invocation.slice(command.length));
+  });
 }
 
 async function resolveWindowsTaskRuntime(options: InstallWindowsTaskOptions = {}): Promise<WindowsTaskRuntime> {
