@@ -259,6 +259,7 @@ impl AppServerProcess {
         params: Value,
     ) -> Result<Value, AppServerError> {
         self.send(&request_envelope(id, method, params)).await?;
+        let mut rpc_response_guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
 
         loop {
             match self.read_stream_event().await? {
@@ -269,6 +270,7 @@ impl AppServerProcess {
                     if !响应信封有效(&message) {
                         return Err(self.fail_invalid_response(id).await);
                     }
+                    rpc_response_guard.complete();
                     return if message.get("error").is_some() {
                         Err(AppServerError::Remote)
                     } else {
@@ -326,6 +328,7 @@ impl AppServerProcess {
         }
 
         self.send(&request_envelope(id, method, params)).await?;
+        let mut rpc_response_guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable));
         loop {
             match self.read_stream_event().await? {
                 StreamEvent {
@@ -335,6 +338,7 @@ impl AppServerProcess {
                     if !响应信封有效(&message) {
                         return Err(self.fail_invalid_response(id).await);
                     }
+                    rpc_response_guard.complete();
                     return if message.get("error").is_some() {
                         Err(AppServerError::Remote)
                     } else {
@@ -694,6 +698,7 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+    use std::time::Duration;
     use tokio::io::{AsyncWriteExt, BufReader};
     use tokio::process::Command;
 
@@ -709,22 +714,14 @@ mod tests {
         command.spawn()
     }
 
-    async fn malformed_response_server() -> AppServerProcess {
+    async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("powershell.exe");
-            command.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17}'); Start-Sleep -Seconds 60"#,
-            ]);
+            command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
             command
         } else {
             let mut command = Command::new("sh");
-            command.args([
-                "-c",
-                r#"IFS= read -r request; printf '%s\n' '{"id":17}'; exec sleep 60"#,
-            ]);
+            command.args(["-c", unix_script]);
             command
         };
         command
@@ -750,6 +747,14 @@ mod tests {
             标准错误可排空: false,
             terminated: false,
         }
+    }
+
+    async fn malformed_response_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":17}'; exec sleep 60"#,
+        )
+        .await
     }
 
     #[test]
@@ -920,5 +925,52 @@ mod tests {
             })
         ));
         assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_in_flight_rpc_makes_the_session_unusable() {
+        let mut process = test_app_server(
+            "$null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60",
+            "IFS= read -r request; exec sleep 60",
+        )
+        .await;
+        let cancelled = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request(17, "test/request", json!({})),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "RPC unexpectedly completed: {cancelled:?}"
+        );
+        let next = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request(18, "test/request", json!({})),
+        )
+        .await;
+        assert!(matches!(next, Ok(Err(AppServerError::SessionUnusable))));
+        process.terminate_and_wait().await.unwrap();
+
+        let mut process = test_app_server(
+            "$null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60",
+            "IFS= read -r request; exec sleep 60",
+        )
+        .await;
+        let cancelled = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request_with_event_handler(17, "test/request", json!({}), |_| Ok(None)),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "RPC unexpectedly completed: {cancelled:?}"
+        );
+        let next = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request_with_event_handler(18, "test/request", json!({}), |_| Ok(None)),
+        )
+        .await;
+        assert!(matches!(next, Ok(Err(AppServerError::SessionUnusable))));
+        process.terminate_and_wait().await.unwrap();
     }
 }
