@@ -625,19 +625,11 @@ fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
         )
     })?;
     // App Server children are placed in a dedicated process group before exec.
-    let status = std::process::Command::new("kill")
-        .args(["-KILL", &format!("-{process_group}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(
-            "kill failed to terminate the process group",
-        ))
-    }
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(-process_group),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .map_err(std::io::Error::from)
 }
 
 #[cfg(windows)]
