@@ -16,7 +16,10 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::process::Child;
 
 #[cfg(windows)]
-use process_wrap::tokio::{ChildWrapper, CommandWrap, CreationFlags, JobObject, KillOnDrop};
+use process_wrap::tokio::{
+    ChildWrapper, CommandWrap, CreationFlags, JobObject, JobObjectChild, JobObjectHandle,
+    KillOnDrop,
+};
 
 #[cfg(windows)]
 type ManagedChild = Box<dyn ChildWrapper>;
@@ -306,17 +309,32 @@ async fn read_stream_event_parts(
 
 struct ResponseDeliveryGuard {
     unusable: Arc<AtomicBool>,
+    #[cfg(unix)]
     process_id: Option<u32>,
+    #[cfg(windows)]
+    job_handle: Option<JobObjectHandle>,
     armed: bool,
 }
 
 impl ResponseDeliveryGuard {
-    fn new(unusable: Arc<AtomicBool>, process_id: Option<u32>) -> Self {
+    fn new(unusable: Arc<AtomicBool>, _process_id: Option<u32>) -> Self {
         Self {
             unusable,
-            process_id,
+            #[cfg(unix)]
+            process_id: _process_id,
+            #[cfg(windows)]
+            job_handle: None,
             armed: true,
         }
+    }
+
+    fn for_child(unusable: Arc<AtomicBool>, child: &ManagedChild) -> Self {
+        let mut guard = Self::new(unusable, child_id(child));
+        #[cfg(windows)]
+        {
+            guard.job_handle = job_object_handle(child);
+        }
+        guard
     }
 
     fn complete(&mut self) {
@@ -328,11 +346,25 @@ impl Drop for ResponseDeliveryGuard {
     fn drop(&mut self) {
         if self.armed {
             self.unusable.store(true, Ordering::Release);
+            #[cfg(unix)]
             if let Some(process_id) = self.process_id {
                 terminate_process_tree_in_background(process_id);
             }
+            #[cfg(windows)]
+            if let Some(job_handle) = &self.job_handle {
+                let _ = job_handle.terminate(1);
+            }
         }
     }
+}
+
+#[cfg(windows)]
+fn job_object_handle(child: &ManagedChild) -> Option<JobObjectHandle> {
+    use std::any::Any;
+
+    (child.as_ref() as &dyn Any)
+        .downcast_ref::<JobObjectChild>()
+        .map(|child| child.job_handle().clone())
 }
 
 impl AppServerProcess {
@@ -395,69 +427,88 @@ impl AppServerProcess {
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
-        let mut guard =
-            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
-        let result = loop {
+        let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+        let result = {
             enum SendResult {
                 Written(std::io::Result<()>),
-                Stream(Result<StreamEvent, AppServerError>),
+                StreamError(AppServerError),
+                Exited(ExitStatus),
+                StdoutClosed,
+                EventBufferLimit,
             }
-            let step = {
-                let stdin = &mut self.stdin;
-                let child = &mut self.child;
-                let write = async {
-                    stdin.write_all(&encoded).await?;
-                    stdin.write_all(b"\n").await?;
-                    stdin.flush().await
-                };
-                tokio::pin!(write);
-                tokio::select! {
-                    biased;
-                    result = &mut write => SendResult::Written(result),
-                    event = read_stream_event_parts(
-                        child,
-                        &mut self.stdout,
-                        &mut self.stderr,
-                        &mut self.stdout_line_buffer,
-                        &mut self.stderr_line_buffer,
-                        &mut self.stdout_open,
-                        &mut self.stderr_open,
-                    ) => SendResult::Stream(event),
-                }
+            let stdin = &mut self.stdin;
+            let write = async {
+                stdin.write_all(&encoded).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.flush().await
             };
-            match step {
-                SendResult::Written(result) => break result.map_err(AppServerError::Io),
-                SendResult::Stream(Err(AppServerError::StreamLineTooLarge { .. })) => {
-                    break Err(self.fail_stream_line_too_large().await);
-                }
-                SendResult::Stream(Err(error)) => break Err(error),
-                SendResult::Stream(Ok(StreamEvent {
-                    event: AppServerEvent::Exited(status),
-                    ..
-                })) => {
-                    self.unusable.store(true, Ordering::Release);
-                    let cleanup = self.terminate_and_wait().await;
-                    cleanup?;
-                    break Err(AppServerError::ProcessExited(status.code()));
-                }
-                SendResult::Stream(Ok(StreamEvent {
-                    event: AppServerEvent::StdoutClosed,
-                    ..
-                })) => {
-                    self.unusable.store(true, Ordering::Release);
-                    let termination_error = self
-                        .terminate_and_wait()
-                        .await
-                        .err()
-                        .map(|error| error.to_string());
-                    break Err(AppServerError::StdoutClosed { termination_error });
-                }
-                SendResult::Stream(Ok(event)) => {
-                    if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(event) {
-                        break Err(self.fail_event_buffer_limit().await);
+            tokio::pin!(write);
+            loop {
+                let step = {
+                    let child = &mut self.child;
+                    tokio::select! {
+                        biased;
+                        result = &mut write => SendResult::Written(result),
+                        event = read_stream_event_parts(
+                            child,
+                            &mut self.stdout,
+                            &mut self.stderr,
+                            &mut self.stdout_line_buffer,
+                            &mut self.stderr_line_buffer,
+                            &mut self.stdout_open,
+                            &mut self.stderr_open,
+                        ) => match event {
+                            Err(error) => SendResult::StreamError(error),
+                            Ok(StreamEvent { event: AppServerEvent::Exited(status), .. }) => SendResult::Exited(status),
+                            Ok(StreamEvent { event: AppServerEvent::StdoutClosed, .. }) => SendResult::StdoutClosed,
+                            Ok(event) => {
+                                if queue_event_parts(
+                                    &mut self.queued_events,
+                                    &mut self.queued_event_bytes,
+                                    event,
+                                ).is_err() {
+                                    SendResult::EventBufferLimit
+                                } else {
+                                    continue;
+                                }
+                            }
+                        },
+                    }
+                };
+                match step {
+                    SendResult::Written(result) => break result.map_err(AppServerError::Io),
+                    SendResult::StreamError(error) => break Err(error),
+                    SendResult::Exited(status) => {
+                        break Err(AppServerError::ProcessExited(status.code()));
+                    }
+                    SendResult::StdoutClosed => {
+                        break Err(AppServerError::StdoutClosed {
+                            termination_error: None,
+                        });
+                    }
+                    SendResult::EventBufferLimit => {
+                        break Err(AppServerError::EventBufferLimit {
+                            termination_error: None,
+                        });
                     }
                 }
             }
+        };
+        let result = match result {
+            Ok(()) => Ok(()),
+            Err(AppServerError::StreamLineTooLarge { .. }) => {
+                Err(self.fail_stream_line_too_large().await)
+            }
+            Err(AppServerError::ProcessExited(code)) => {
+                self.unusable.store(true, Ordering::Release);
+                self.terminate_and_wait().await?;
+                Err(AppServerError::ProcessExited(code))
+            }
+            Err(AppServerError::StdoutClosed { .. }) => Err(self.fail_stdout_closed().await),
+            Err(AppServerError::EventBufferLimit { .. }) => {
+                Err(self.fail_event_buffer_limit().await)
+            }
+            Err(error) => Err(error),
         };
         if result.is_ok() || self.unusable.load(Ordering::Acquire) {
             guard.complete();
@@ -493,9 +544,12 @@ impl AppServerProcess {
     ) -> Result<Value, AppServerError> {
         self.send(&request_envelope(id, method, params)).await?;
         let mut rpc_response_guard =
-            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
+            ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
 
         loop {
+            if self.take_queued_server_request() {
+                return Err(self.fail_server_request_requires_handler().await);
+            }
             let stream_event = match self.take_queued_rpc_response(id) {
                 Some(response) => StreamEvent {
                     event: AppServerEvent::Response(response),
@@ -573,7 +627,32 @@ impl AppServerProcess {
 
         self.send(&request_envelope(id, method, params)).await?;
         let mut rpc_response_guard =
-            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
+            ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+        while let Some(流事件) =
+            pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+        {
+            match 流事件 {
+                AppServerEvent::Response(message) if 是否为指定请求消息(&message, id) => {
+                    if !响应信封有效(&message) {
+                        return Err(self.fail_invalid_response(id).await);
+                    }
+                    rpc_response_guard.complete();
+                    let mut message = message;
+                    return match message
+                        .as_object_mut()
+                        .and_then(|object| object.remove("error"))
+                    {
+                        Some(错误) => Err(AppServerError::Remote { 错误 }),
+                        None => Ok(message),
+                    };
+                }
+                AppServerEvent::Exited(status) => {
+                    return Err(AppServerError::ProcessExited(status.code()));
+                }
+                AppServerEvent::StdoutClosed => return Err(self.fail_stdout_closed().await),
+                event => self.deliver_event(event, &mut on_event).await?,
+            }
+        }
         loop {
             let stream_event = match self.take_queued_rpc_response(id) {
                 Some(response) => StreamEvent {
@@ -649,8 +728,7 @@ impl AppServerProcess {
                 .fail_event_handling(AppServerError::InvalidEventResponse)
                 .await);
         };
-        let mut guard =
-            ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
+        let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
         if let Err(error) = self
             .send(&json!({ "id": request_id, "result": response }))
             .await
@@ -743,15 +821,21 @@ impl AppServerProcess {
     }
 
     fn queue_event(&mut self, event: StreamEvent) -> Result<(), AppServerError> {
-        let size = event.encoded_bytes;
-        if event_queue_over_limit(self.queued_events.len(), self.queued_event_bytes, size) {
-            return Err(AppServerError::EventBufferLimit {
-                termination_error: None,
-            });
+        queue_event_parts(&mut self.queued_events, &mut self.queued_event_bytes, event)
+    }
+
+    fn take_queued_server_request(&mut self) -> bool {
+        let Some(index) = self
+            .queued_events
+            .iter()
+            .position(|event| matches!(&event.event, AppServerEvent::ServerRequest(_)))
+        else {
+            return false;
+        };
+        if let Some(event) = self.queued_events.remove(index) {
+            self.queued_event_bytes = self.queued_event_bytes.saturating_sub(event.encoded_bytes);
         }
-        self.queued_event_bytes += size;
-        self.queued_events.push_back(event);
-        Ok(())
+        true
     }
 
     fn take_queued_rpc_response(&mut self, id: u64) -> Option<Value> {
@@ -864,6 +948,25 @@ fn event_queue_over_limit(queue_len: usize, queued_bytes: usize, event_bytes: us
         || queued_bytes.saturating_add(event_bytes) > MAX_QUEUED_EVENT_BYTES
 }
 
+fn queue_event_parts(
+    queued_events: &mut VecDeque<StreamEvent>,
+    queued_event_bytes: &mut usize,
+    event: StreamEvent,
+) -> Result<(), AppServerError> {
+    if event_queue_over_limit(
+        queued_events.len(),
+        *queued_event_bytes,
+        event.encoded_bytes,
+    ) {
+        return Err(AppServerError::EventBufferLimit {
+            termination_error: None,
+        });
+    }
+    *queued_event_bytes += event.encoded_bytes;
+    queued_events.push_back(event);
+    Ok(())
+}
+
 #[cfg(unix)]
 fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
     let process_group = i32::try_from(process_id).map_err(|_| {
@@ -882,40 +985,9 @@ fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
     }
 }
 
-#[cfg(windows)]
-fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new("taskkill.exe")
-        .args(["/PID", &process_id.to_string(), "/T", "/F"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-        .status()?;
-    if output.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(
-            "taskkill failed to terminate the process tree",
-        ))
-    }
-}
-
+#[cfg(unix)]
 fn terminate_process_tree_in_background(process_id: u32) {
-    #[cfg(unix)]
     let _ = terminate_process_tree(process_id);
-
-    #[cfg(windows)]
-    if std::thread::Builder::new()
-        .name("twinny-process-tree-cleanup".into())
-        .spawn(move || {
-            let _ = terminate_process_tree(process_id);
-        })
-        .is_err()
-    {
-        // Thread creation failure is exceptionally rare. The caller's Child is
-        // still killed during AppServerProcess::drop as a best-effort fallback.
-    }
 }
 
 fn pop_queued_event(
@@ -1393,6 +1465,63 @@ mod tests {
                 .is_ok(),
             "root process was not reaped after the blocked write"
         );
+    }
+
+    #[tokio::test]
+    async fn events_during_a_partial_request_write_do_not_restart_the_jsonl_frame() {
+        let mut process = test_app_server(
+            r#"$stream = [Console]::OpenStandardInput(); $buffer = New-Object byte[] 4096; $read = 0; while ($read -lt $buffer.Length) { $count = $stream.Read($buffer, $read, $buffer.Length - $read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"method":"test/notice","params":{"ok":true}}'); [Console]::Out.Flush(); $first = $true; while (($byte = $stream.ReadByte()) -ge 0 -and $byte -ne 10) { if ($first -and $byte -ne 120) { exit 3 }; $first = $false }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}')"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '{\"method\":\"test/notice\",\"params\":{\"ok\":true}}\n'; IFS= read -r rest; case "$rest" in x*) printf '{\"id\":17,\"result\":{\"ok\":true}}\n' ;; *) exit 3 ;; esac"#,
+        )
+        .await;
+        let mut observed = 0;
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            process.request_with_event_handler(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+                |event| {
+                    if matches!(event, AppServerEvent::Notification(_)) {
+                        observed += 1;
+                    }
+                    Ok(None)
+                },
+            ),
+        )
+        .await
+        .expect("partial request write should complete")
+        .expect("queued App Server response should be returned");
+        assert_eq!(
+            observed, 1,
+            "the notification read during send must reach the callback"
+        );
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plain_rpc_rejects_a_server_request_received_during_its_write() {
+        let mut process = test_app_server(
+            r#"$stream = [Console]::OpenStandardInput(); $buffer = New-Object byte[] 4096; $read = 0; while ($read -lt $buffer.Length) { $count = $stream.Read($buffer, $read, $buffer.Length - $read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"id":"approval","method":"test/approval"}'); [Console]::Out.Flush(); while (($byte = $stream.ReadByte()) -ge 0 -and $byte -ne 10) {}"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '{\"id\":\"approval\",\"method\":\"test/approval\"}\n'; IFS= read -r rest"#,
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            process.request(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+            ),
+        )
+        .await
+        .expect("plain RPC should finish when its write completes");
+        assert!(matches!(
+            result,
+            Err(AppServerError::服务端请求缺少处理器 { .. })
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
     }
 
     #[cfg(unix)]
