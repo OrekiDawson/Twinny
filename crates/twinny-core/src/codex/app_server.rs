@@ -44,6 +44,8 @@ pub enum AppServerError {
     ProcessTreeTermination(String),
     #[error("Codex App Server session is unusable after an earlier failure")]
     SessionUnusable,
+    #[error("event handler returned a response for a non-request App Server event")]
+    InvalidEventResponse,
     #[error("Codex App Server exited before replying (code: {0:?})")]
     ProcessExited(Option<i32>),
     #[error(
@@ -66,6 +68,9 @@ pub enum AppServerError {
 
 #[derive(Debug, PartialEq)]
 pub enum AppServerEvent {
+    Notification(Value),
+    ServerRequest(Value),
+    Response(Value),
     Message(Value),
     Stderr(String),
     StdoutClosed,
@@ -273,7 +278,7 @@ impl AppServerProcess {
         loop {
             match self.read_stream_event().await? {
                 StreamEvent {
-                    event: AppServerEvent::Message(message),
+                    event: AppServerEvent::Response(message),
                     ..
                 } if 是否为指定请求消息(&message, id) => {
                     if !响应信封有效(&message) {
@@ -300,8 +305,7 @@ impl AppServerProcess {
                     ..
                 } => return Err(self.fail_stdout_closed().await),
                 流事件 => {
-                    if matches!(&流事件.event, AppServerEvent::Message(message) if 是否为服务端请求(message))
-                    {
+                    if matches!(&流事件.event, AppServerEvent::ServerRequest(_)) {
                         return Err(self.fail_server_request_requires_handler().await);
                     }
                     if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(流事件)
@@ -314,8 +318,9 @@ impl AppServerProcess {
     }
 
     /// Sends one RPC while delivering unrelated notifications and server requests
-    /// directly to the caller instead of buffering them. A returned JSON value is
-    /// sent back to Codex as the response to that server request.
+    /// directly to the caller instead of buffering them. For a server request, a
+    /// returned JSON value is wrapped as the JSON-RPC `result`; responses returned
+    /// for notifications or other events are rejected and terminate the session.
     pub async fn request_with_event_handler<F>(
         &mut self,
         id: u64,
@@ -345,7 +350,7 @@ impl AppServerProcess {
         loop {
             match self.read_stream_event().await? {
                 StreamEvent {
-                    event: AppServerEvent::Message(message),
+                    event: AppServerEvent::Response(message),
                     ..
                 } if 是否为指定请求消息(&message, id) => {
                     if !响应信封有效(&message) {
@@ -384,14 +389,26 @@ impl AppServerProcess {
     where
         F: FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError>,
     {
+        let request_id = match &event {
+            AppServerEvent::ServerRequest(message) => message.get("id").and_then(Value::as_u64),
+            _ => None,
+        };
         let response = match on_event(event) {
             Ok(response) => response,
             Err(error) => return Err(self.fail_event_handling(error).await),
         };
 
         if let Some(response) = response {
+            let Some(request_id) = request_id else {
+                return Err(self
+                    .fail_event_handling(AppServerError::InvalidEventResponse)
+                    .await);
+            };
             let mut guard = ResponseDeliveryGuard::new(Arc::clone(&self.unusable), self.child.id());
-            if let Err(error) = self.send(&response).await {
+            if let Err(error) = self
+                .send(&json!({ "id": request_id, "result": response }))
+                .await
+            {
                 return Err(self.fail_event_handling(error).await);
             }
             guard.complete();
@@ -520,7 +537,7 @@ impl AppServerProcess {
             ReadResult::Stdout(Ok(Some(line))) => {
                 let encoded_bytes = line.len();
                 Ok(StreamEvent {
-                    event: AppServerEvent::Message(serde_json::from_str(&line)?),
+                    event: classify_message(serde_json::from_str(&line)?),
                     encoded_bytes,
                 })
             }
@@ -609,6 +626,20 @@ fn 响应信封有效(message: &Value) -> bool {
 
 fn 是否为服务端请求(message: &Value) -> bool {
     message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null())
+}
+
+fn classify_message(message: Value) -> AppServerEvent {
+    if message.get("method").is_some() {
+        if 是否为服务端请求(&message) {
+            AppServerEvent::ServerRequest(message)
+        } else {
+            AppServerEvent::Notification(message)
+        }
+    } else if message.get("id").is_some() {
+        AppServerEvent::Response(message)
+    } else {
+        AppServerEvent::Message(message)
+    }
 }
 
 fn event_queue_over_limit(queue_len: usize, queued_bytes: usize, event_bytes: usize) -> bool {
@@ -735,8 +766,8 @@ fn request_envelope(id: u64, method: &str, params: Value) -> Value {
 mod tests {
     use super::{
         AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ResponseDeliveryGuard,
-        StreamEvent, app_server_args, event_queue_over_limit, pop_queued_event, read_limited_line,
-        响应信封有效, 是否为指定请求消息, 是否为服务端请求,
+        StreamEvent, app_server_args, classify_message, event_queue_over_limit, pop_queued_event,
+        read_limited_line, 响应信封有效, 是否为指定请求消息, 是否为服务端请求,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -815,6 +846,22 @@ mod tests {
         .await
     }
 
+    async fn same_id_server_request_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":17,"result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":17,"method":"item/tool/call","params":{}}'; IFS= read -r reply; [ "$reply" = '{"id":17,"result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn notification_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"turn/started"}'); [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"method":"turn/started"}'; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
         assert_eq!(app_server_args(), ["app-server", "--listen", "stdio://"]);
@@ -853,6 +900,18 @@ mod tests {
         assert!(!是否为服务端请求(
             &json!({ "method": "turn/started", "params": {} })
         ));
+        assert!(matches!(
+            classify_message(json!({ "id": 22, "method": "item/tool/call" })),
+            AppServerEvent::ServerRequest(_)
+        ));
+        assert!(matches!(
+            classify_message(json!({ "method": "turn/started" })),
+            AppServerEvent::Notification(_)
+        ));
+        assert!(matches!(
+            classify_message(json!({ "id": 22, "result": {} })),
+            AppServerEvent::Response(_)
+        ));
     }
 
     #[test]
@@ -867,11 +926,11 @@ mod tests {
     fn queued_events_are_drained_in_fifo_order_and_release_their_byte_budget() {
         let mut queued = VecDeque::from([
             StreamEvent {
-                event: AppServerEvent::Message(json!({"method":"first"})),
+                event: AppServerEvent::Notification(json!({"method":"first"})),
                 encoded_bytes: 5,
             },
             StreamEvent {
-                event: AppServerEvent::Message(json!({"method":"second"})),
+                event: AppServerEvent::Notification(json!({"method":"second"})),
                 encoded_bytes: 7,
             },
         ]);
@@ -879,12 +938,12 @@ mod tests {
 
         assert_eq!(
             pop_queued_event(&mut queued, &mut queued_bytes),
-            Some(AppServerEvent::Message(json!({"method":"first"})))
+            Some(AppServerEvent::Notification(json!({"method":"first"})))
         );
         assert_eq!(queued_bytes, 7);
         assert_eq!(
             pop_queued_event(&mut queued, &mut queued_bytes),
-            Some(AppServerEvent::Message(json!({"method":"second"})))
+            Some(AppServerEvent::Notification(json!({"method":"second"})))
         );
         assert_eq!(queued_bytes, 0);
         assert!(queued.is_empty());
@@ -996,6 +1055,46 @@ mod tests {
         ));
         assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn same_id_server_request_is_answered_before_its_rpc_response() {
+        let mut process = same_id_server_request_server().await;
+        let mut observed_requests = 0;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |event| match event {
+                AppServerEvent::ServerRequest(request) => {
+                    observed_requests += 1;
+                    assert_eq!(request["id"], 17);
+                    Ok(Some(json!({ "accepted": true })))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed_requests, 1);
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn notification_handler_cannot_write_a_json_rpc_response() {
+        let mut process = notification_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |event| match event {
+                AppServerEvent::Notification(message) => {
+                    assert_eq!(message["method"], "turn/started");
+                    Ok(Some(json!({ "should_not_be_sent": true })))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .await;
+        assert!(matches!(
+            response,
+            Err(AppServerError::EventHandler { source, .. })
+                if matches!(*source, AppServerError::InvalidEventResponse)
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
     }
 
     #[tokio::test]
