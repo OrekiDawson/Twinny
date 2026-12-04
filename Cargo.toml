@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/twinny-core"]
+members = ["crates/twinny-core", "crates/twinny-i18n"]
 
 [profile.release]
 lto = "thin"

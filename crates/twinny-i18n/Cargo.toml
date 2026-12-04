@@ -1,0 +1,11 @@
+[package]
+name = "twinny-i18n"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+icu_locale_core = { version = "2.4", features = ["alloc"] }
+serde = "1"
+serde_json = "1"

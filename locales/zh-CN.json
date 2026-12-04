@@ -1,0 +1,14 @@
+{
+  "common": {
+    "followSystem": "跟随系统",
+    "retry": "重试"
+  },
+  "errors": {
+    "networkUnavailable": "网络不可用。请检查连接后重试。",
+    "configurationInvalid": "无法读取配置。"
+  },
+  "sessions": {
+    "count_one": "{{count}} 个会话",
+    "count_other": "{{count}} 个会话"
+  }
+}

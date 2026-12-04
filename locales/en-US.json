@@ -1,0 +1,14 @@
+{
+  "common": {
+    "followSystem": "Follow system",
+    "retry": "Retry"
+  },
+  "errors": {
+    "networkUnavailable": "The network is unavailable. Check your connection and try again.",
+    "configurationInvalid": "The configuration could not be read."
+  },
+  "sessions": {
+    "count_one": "{{count}} session",
+    "count_other": "{{count}} sessions"
+  }
+}
