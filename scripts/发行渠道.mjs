@@ -83,7 +83,7 @@ export async function 扫描已发布发行记录(初始值, 累积发布, 请�
   while (true) {
     let 累积值 = 初始值;
     let 需要缩小页面 = false;
-    for (let 页码 = 1; 页码 <= 100; 页码++) {
+    for (let 页码 = 1; ; 页码++) {
       if (已请求页数 >= 发行分页请求预算) throw new Error("GitHub 发行历史超过安全查询预算");
       已请求页数++;
       const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=${每页数量}&page=${页码}`, {
@@ -108,7 +108,7 @@ export async function 扫描已发布发行记录(初始值, 累积发布, 请�
       }
       if (页面记录.length < 每页数量) return 累积值;
     }
-    if (!需要缩小页面) throw new Error("GitHub 发行历史超过安全分页上限");
+    if (!需要缩小页面) throw new Error("GitHub 发行历史超过安全分页预算");
     if (每页数量 === 1) throw new GitHubReleasePageTooLargeError("GitHub 发行列表页面超过大小限制");
     每页数量 = Math.max(1, Math.floor(每页数量 / 2));
   }
