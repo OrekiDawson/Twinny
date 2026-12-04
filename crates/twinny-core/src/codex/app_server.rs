@@ -1,0 +1,1662 @@
+use std::collections::VecDeque;
+use std::future::Future;
+use std::path::Path;
+use std::process::{ExitStatus, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use serde_json::{Value, json};
+use thiserror::Error;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+
+#[cfg(not(windows))]
+use tokio::process::Child;
+
+#[cfg(windows)]
+use process_wrap::tokio::{
+    ChildWrapper, CommandWrap, CreationFlags, JobObject, JobObjectChild, JobObjectHandle,
+    KillOnDrop,
+};
+
+#[cfg(windows)]
+type ManagedChild = Box<dyn ChildWrapper>;
+#[cfg(not(windows))]
+type ManagedChild = Child;
+
+const MAX_QUEUED_EVENTS: usize = 1024;
+const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_STREAM_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum AppServerError {
+    #[error("failed to start Codex App Server: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("Codex App Server I/O failed: {0}")]
+    Io(#[source] std::io::Error),
+    #[error("Codex App Server sent invalid JSONL: {0}")]
+    Protocol(#[from] serde_json::Error),
+    #[error("Codex App Server rejected a request")]
+    Remote { 错误: Value },
+    #[error(
+        "Codex App Server returned an invalid response envelope for request {请求编号} (termination error: {终止错误:?})"
+    )]
+    响应信封无效 {
+        请求编号: u64,
+        终止错误: Option<String>,
+    },
+    #[error(
+        "Codex App Server event handling failed; the session is unusable and termination was attempted: {source} (termination error: {termination_error:?})"
+    )]
+    EventHandler {
+        #[source]
+        source: Box<AppServerError>,
+        termination_error: Option<String>,
+    },
+    #[error("failed to terminate Codex App Server process tree: {0}")]
+    ProcessTreeTermination(String),
+    #[error("Codex App Server session is unusable after an earlier failure")]
+    SessionUnusable,
+    #[error("event handler returned a response for a non-request App Server event")]
+    InvalidEventResponse,
+    #[error("App Server event handler did not answer a server request")]
+    UnansweredServerRequest,
+    #[error("Codex App Server exited before replying (code: {0:?})")]
+    ProcessExited(Option<i32>),
+    #[error(
+        "Codex App Server stdout closed before an RPC response; termination error: {termination_error:?}"
+    )]
+    StdoutClosed { termination_error: Option<String> },
+    #[error(
+        "Codex App Server initiated a request during a plain RPC; the session was terminated (termination error: {终止错误:?})"
+    )]
+    服务端请求缺少处理器 { 终止错误: Option<String> },
+    #[error(
+        "Codex App Server stream line exceeded the 8 MiB limit; termination error: {termination_error:?}"
+    )]
+    StreamLineTooLarge { termination_error: Option<String> },
+    #[error(
+        "Codex App Server event buffer exceeded its safe limit; this RPC was cancelled, process termination was attempted, and it must not be retried (termination error: {termination_error:?})"
+    )]
+    EventBufferLimit { termination_error: Option<String> },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum AppServerEvent {
+    Notification(Value),
+    ServerRequest(Value),
+    Response(Value),
+    Message(Value),
+    Stderr(String),
+    StdoutClosed,
+    StderrClosed,
+    Exited(ExitStatus),
+}
+
+struct StreamEvent {
+    event: AppServerEvent,
+    encoded_bytes: usize,
+}
+
+#[derive(Debug)]
+enum LimitedLineError {
+    Io(std::io::Error),
+    TooLarge,
+}
+
+async fn read_limited_line<R>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<Option<String>, LimitedLineError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    loop {
+        let available = reader.fill_buf().await.map_err(LimitedLineError::Io)?;
+        if available.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+
+        let consumed = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(consumed) > max_bytes {
+            return Err(LimitedLineError::TooLarge);
+        }
+        let has_newline = available[consumed - 1] == b'\n';
+        line.extend_from_slice(&available[..consumed]);
+        reader.consume(consumed);
+        if has_newline {
+            break;
+        }
+    }
+
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+
+    String::from_utf8(std::mem::take(line))
+        .map(Some)
+        .map_err(|error| {
+            LimitedLineError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })
+}
+
+/// Owns one official `codex app-server --listen stdio://` child and its JSONL streams.
+/// Each Twinny session owns a separate instance; Codex protocol semantics remain upstream.
+pub struct AppServerProcess {
+    child: ManagedChild,
+    process_id: Option<u32>,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    stderr: BufReader<ChildStderr>,
+    stdout_line_buffer: Vec<u8>,
+    stderr_line_buffer: Vec<u8>,
+    stdout_open: bool,
+    stderr_open: bool,
+    queued_events: VecDeque<StreamEvent>,
+    queued_event_bytes: usize,
+    unusable: Arc<AtomicBool>,
+    标准错误可排空: bool,
+    terminated: bool,
+}
+
+#[cfg(windows)]
+fn child_id(child: &ManagedChild) -> Option<u32> {
+    child.id()
+}
+
+#[cfg(not(windows))]
+fn child_id(child: &ManagedChild) -> Option<u32> {
+    child.id()
+}
+
+#[cfg(windows)]
+fn take_child_stdin(child: &mut ManagedChild) -> Option<ChildStdin> {
+    child.stdin().take()
+}
+
+#[cfg(not(windows))]
+fn take_child_stdin(child: &mut ManagedChild) -> Option<ChildStdin> {
+    child.stdin.take()
+}
+
+#[cfg(windows)]
+fn take_child_stdout(child: &mut ManagedChild) -> Option<ChildStdout> {
+    child.stdout().take()
+}
+
+#[cfg(not(windows))]
+fn take_child_stdout(child: &mut ManagedChild) -> Option<ChildStdout> {
+    child.stdout.take()
+}
+
+#[cfg(windows)]
+fn take_child_stderr(child: &mut ManagedChild) -> Option<ChildStderr> {
+    child.stderr().take()
+}
+
+#[cfg(not(windows))]
+fn take_child_stderr(child: &mut ManagedChild) -> Option<ChildStderr> {
+    child.stderr.take()
+}
+
+#[cfg(windows)]
+fn wait_for_root(
+    child: &mut ManagedChild,
+) -> impl Future<Output = std::io::Result<ExitStatus>> + '_ {
+    child.inner_mut().wait()
+}
+
+#[cfg(not(windows))]
+fn wait_for_root(
+    child: &mut ManagedChild,
+) -> impl Future<Output = std::io::Result<ExitStatus>> + '_ {
+    child.wait()
+}
+
+async fn read_stream_event_parts(
+    child: &mut ManagedChild,
+    stdout: &mut BufReader<ChildStdout>,
+    stderr: &mut BufReader<ChildStderr>,
+    stdout_line_buffer: &mut Vec<u8>,
+    stderr_line_buffer: &mut Vec<u8>,
+    stdout_open: &mut bool,
+    stderr_open: &mut bool,
+) -> Result<StreamEvent, AppServerError> {
+    if !*stdout_open && !*stderr_open {
+        return match child.try_wait().map_err(AppServerError::Io)? {
+            Some(status) => Ok(StreamEvent {
+                event: AppServerEvent::Exited(status),
+                encoded_bytes: 0,
+            }),
+            None => Ok(StreamEvent {
+                event: AppServerEvent::StdoutClosed,
+                encoded_bytes: 0,
+            }),
+        };
+    }
+
+    enum ReadResult {
+        Stdout(Result<Option<String>, LimitedLineError>),
+        Stderr(Result<Option<String>, LimitedLineError>),
+        Exited(std::io::Result<ExitStatus>),
+    }
+
+    let read = tokio::select! {
+        biased;
+        line = read_limited_line(stdout, stdout_line_buffer, MAX_STREAM_LINE_BYTES), if *stdout_open => ReadResult::Stdout(line),
+        line = read_limited_line(stderr, stderr_line_buffer, MAX_STREAM_LINE_BYTES), if *stderr_open => ReadResult::Stderr(line),
+        status = wait_for_root(child) => ReadResult::Exited(status),
+    };
+    match read {
+        ReadResult::Exited(status) => Ok(StreamEvent {
+            event: AppServerEvent::Exited(status.map_err(AppServerError::Io)?),
+            encoded_bytes: 0,
+        }),
+        ReadResult::Stdout(Ok(Some(line))) => {
+            let encoded_bytes = line.len();
+            Ok(StreamEvent {
+                event: classify_message(serde_json::from_str(&line)?),
+                encoded_bytes,
+            })
+        }
+        ReadResult::Stdout(Ok(None)) => {
+            *stdout_open = false;
+            Ok(StreamEvent {
+                event: AppServerEvent::StdoutClosed,
+                encoded_bytes: 0,
+            })
+        }
+        ReadResult::Stdout(Err(LimitedLineError::TooLarge)) => {
+            Err(AppServerError::StreamLineTooLarge {
+                termination_error: None,
+            })
+        }
+        ReadResult::Stdout(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+        ReadResult::Stderr(Ok(Some(line))) => {
+            let encoded_bytes = line.len();
+            Ok(StreamEvent {
+                event: AppServerEvent::Stderr(line),
+                encoded_bytes,
+            })
+        }
+        ReadResult::Stderr(Ok(None)) => {
+            *stderr_open = false;
+            Ok(StreamEvent {
+                event: AppServerEvent::StderrClosed,
+                encoded_bytes: 0,
+            })
+        }
+        ReadResult::Stderr(Err(LimitedLineError::TooLarge)) => {
+            Err(AppServerError::StreamLineTooLarge {
+                termination_error: None,
+            })
+        }
+        ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+    }
+}
+
+struct ResponseDeliveryGuard {
+    unusable: Arc<AtomicBool>,
+    #[cfg(unix)]
+    process_id: Option<u32>,
+    #[cfg(windows)]
+    job_handle: Option<JobObjectHandle>,
+    armed: bool,
+}
+
+impl ResponseDeliveryGuard {
+    fn new(unusable: Arc<AtomicBool>, _process_id: Option<u32>) -> Self {
+        Self {
+            unusable,
+            #[cfg(unix)]
+            process_id: _process_id,
+            #[cfg(windows)]
+            job_handle: None,
+            armed: true,
+        }
+    }
+
+    fn for_child(unusable: Arc<AtomicBool>, child: &ManagedChild) -> Self {
+        #[cfg(windows)]
+        {
+            let mut guard = Self::new(unusable, child_id(child));
+            guard.job_handle = job_object_handle(child);
+            guard
+        }
+        #[cfg(not(windows))]
+        {
+            Self::new(unusable, child_id(child))
+        }
+    }
+
+    fn complete(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ResponseDeliveryGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.unusable.store(true, Ordering::Release);
+            #[cfg(unix)]
+            if let Some(process_id) = self.process_id {
+                terminate_process_tree_in_background(process_id);
+            }
+            #[cfg(windows)]
+            if let Some(job_handle) = &self.job_handle {
+                let _ = job_handle.terminate(1);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn job_object_handle(child: &ManagedChild) -> Option<JobObjectHandle> {
+    use std::any::Any;
+
+    (child.as_ref() as &dyn Any)
+        .downcast_ref::<JobObjectChild>()
+        .map(|child| child.job_handle().clone())
+}
+
+impl AppServerProcess {
+    pub async fn spawn(
+        binary: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        codex_home: Option<&Path>,
+    ) -> Result<Self, AppServerError> {
+        let mut command = Command::new(binary.as_ref());
+        command
+            .args(app_server_args())
+            .current_dir(working_directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(unix)]
+        command.process_group(0);
+
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
+        }
+
+        #[cfg(windows)]
+        let mut child = {
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+            let mut command = CommandWrap::from(command);
+            command
+                .wrap(CreationFlags(CREATE_NO_WINDOW))
+                .wrap(KillOnDrop)
+                .wrap(JobObject);
+            command.spawn().map_err(AppServerError::Spawn)?
+        };
+        #[cfg(not(windows))]
+        let mut child = command.spawn().map_err(AppServerError::Spawn)?;
+        let stdin = take_child_stdin(&mut child).expect("piped stdin must be present");
+        let stdout = take_child_stdout(&mut child).expect("piped stdout must be present");
+        let stderr = take_child_stderr(&mut child).expect("piped stderr must be present");
+        let process_id = child_id(&child);
+
+        Ok(Self {
+            child,
+            process_id,
+            stdin,
+            stdout: BufReader::new(stdout),
+            stderr: BufReader::new(stderr),
+            stdout_line_buffer: Vec::new(),
+            stderr_line_buffer: Vec::new(),
+            stdout_open: true,
+            stderr_open: true,
+            queued_events: VecDeque::new(),
+            queued_event_bytes: 0,
+            unusable: Arc::new(AtomicBool::new(false)),
+            标准错误可排空: false,
+            terminated: false,
+        })
+    }
+
+    pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
+        self.ensure_usable()?;
+        let encoded = serde_json::to_vec(message)?;
+        let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+        let result = {
+            enum SendResult {
+                Written(std::io::Result<()>),
+                StreamError(AppServerError),
+                Exited(ExitStatus),
+                StdoutClosed,
+                EventBufferLimit,
+            }
+            let stdin = &mut self.stdin;
+            let write = async {
+                stdin.write_all(&encoded).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.flush().await
+            };
+            tokio::pin!(write);
+            loop {
+                let step = {
+                    let child = &mut self.child;
+                    tokio::select! {
+                        biased;
+                        result = &mut write => SendResult::Written(result),
+                        event = read_stream_event_parts(
+                            child,
+                            &mut self.stdout,
+                            &mut self.stderr,
+                            &mut self.stdout_line_buffer,
+                            &mut self.stderr_line_buffer,
+                            &mut self.stdout_open,
+                            &mut self.stderr_open,
+                        ) => match event {
+                            Err(error) => SendResult::StreamError(error),
+                            Ok(StreamEvent { event: AppServerEvent::Exited(status), .. }) => SendResult::Exited(status),
+                            Ok(StreamEvent { event: AppServerEvent::StdoutClosed, .. }) => SendResult::StdoutClosed,
+                            Ok(event) => {
+                                if queue_event_parts(
+                                    &mut self.queued_events,
+                                    &mut self.queued_event_bytes,
+                                    event,
+                                ).is_err() {
+                                    SendResult::EventBufferLimit
+                                } else {
+                                    continue;
+                                }
+                            }
+                        },
+                    }
+                };
+                match step {
+                    SendResult::Written(result) => break result.map_err(AppServerError::Io),
+                    SendResult::StreamError(error) => break Err(error),
+                    SendResult::Exited(status) => {
+                        break Err(AppServerError::ProcessExited(status.code()));
+                    }
+                    SendResult::StdoutClosed => {
+                        break Err(AppServerError::StdoutClosed {
+                            termination_error: None,
+                        });
+                    }
+                    SendResult::EventBufferLimit => {
+                        break Err(AppServerError::EventBufferLimit {
+                            termination_error: None,
+                        });
+                    }
+                }
+            }
+        };
+        let result = match result {
+            Ok(()) => Ok(()),
+            Err(AppServerError::StreamLineTooLarge { .. }) => {
+                Err(self.fail_stream_line_too_large().await)
+            }
+            Err(AppServerError::ProcessExited(code)) => {
+                self.unusable.store(true, Ordering::Release);
+                self.terminate_and_wait().await?;
+                Err(AppServerError::ProcessExited(code))
+            }
+            Err(AppServerError::StdoutClosed { .. }) => Err(self.fail_stdout_closed().await),
+            Err(AppServerError::EventBufferLimit { .. }) => {
+                Err(self.fail_event_buffer_limit().await)
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_ok() || self.unusable.load(Ordering::Acquire) {
+            guard.complete();
+        }
+        result
+    }
+
+    pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
+        if let Some(event) = pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+        {
+            return Ok(event);
+        }
+        if self.unusable.load(Ordering::Acquire) && !self.标准错误可排空 {
+            return Err(AppServerError::SessionUnusable);
+        }
+        let event = self.read_stream_event().await?;
+        if matches!(
+            &event.event,
+            AppServerEvent::StderrClosed | AppServerEvent::Exited(_)
+        ) {
+            self.标准错误可排空 = false;
+        }
+        Ok(event.event)
+    }
+
+    /// Sends one JSON-RPC request and retains unrelated notifications for the caller.
+    /// Callers serialize access to a process; independent sessions use independent processes.
+    pub async fn request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, AppServerError> {
+        self.send(&request_envelope(id, method, params)).await?;
+        let mut rpc_response_guard =
+            ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+
+        loop {
+            if self.take_queued_server_request() {
+                return Err(self.fail_server_request_requires_handler().await);
+            }
+            let stream_event = match self.take_queued_rpc_response(id) {
+                Some(response) => StreamEvent {
+                    event: AppServerEvent::Response(response),
+                    encoded_bytes: 0,
+                },
+                None => self.read_stream_event().await?,
+            };
+            match stream_event {
+                StreamEvent {
+                    event: AppServerEvent::Response(message),
+                    ..
+                } if 是否为指定请求消息(&message, id) => {
+                    if !响应信封有效(&message) {
+                        return Err(self.fail_invalid_response(id).await);
+                    }
+                    rpc_response_guard.complete();
+                    let mut message = message;
+                    return match message
+                        .as_object_mut()
+                        .and_then(|object| object.remove("error"))
+                    {
+                        Some(错误) => Err(AppServerError::Remote { 错误 }),
+                        None => Ok(message),
+                    };
+                }
+                StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    ..
+                } => {
+                    return Err(AppServerError::ProcessExited(status.code()));
+                }
+                StreamEvent {
+                    event: AppServerEvent::StdoutClosed,
+                    ..
+                } => return Err(self.fail_stdout_closed().await),
+                流事件 => {
+                    if matches!(&流事件.event, AppServerEvent::ServerRequest(_)) {
+                        return Err(self.fail_server_request_requires_handler().await);
+                    }
+                    if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(流事件)
+                    {
+                        return Err(self.fail_event_buffer_limit().await);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends one RPC while delivering unrelated notifications and server requests
+    /// directly to the caller instead of buffering them. For a server request, a
+    /// returned JSON value is wrapped as the JSON-RPC `result`; responses returned
+    /// for notifications or other events are rejected and terminate the session.
+    pub async fn request_with_event_handler<F>(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        mut on_event: F,
+    ) -> Result<Value, AppServerError>
+    where
+        F: FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError>,
+    {
+        self.ensure_usable()?;
+        // A previous RPC may have buffered notifications or server requests while
+        // waiting for its own response. Deliver them before issuing another RPC so a
+        // request which Codex is waiting on cannot be stranded in the queue.
+        while let Some(流事件) =
+            pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+        {
+            if let AppServerEvent::Exited(status) = 流事件 {
+                return Err(AppServerError::ProcessExited(status.code()));
+            }
+            self.deliver_event(流事件, &mut on_event).await?;
+        }
+
+        self.send(&request_envelope(id, method, params)).await?;
+        let mut rpc_response_guard =
+            ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+        while let Some(流事件) =
+            pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+        {
+            match 流事件 {
+                AppServerEvent::Response(message) if 是否为指定请求消息(&message, id) => {
+                    if !响应信封有效(&message) {
+                        return Err(self.fail_invalid_response(id).await);
+                    }
+                    rpc_response_guard.complete();
+                    let mut message = message;
+                    return match message
+                        .as_object_mut()
+                        .and_then(|object| object.remove("error"))
+                    {
+                        Some(错误) => Err(AppServerError::Remote { 错误 }),
+                        None => Ok(message),
+                    };
+                }
+                AppServerEvent::Exited(status) => {
+                    return Err(AppServerError::ProcessExited(status.code()));
+                }
+                AppServerEvent::StdoutClosed => return Err(self.fail_stdout_closed().await),
+                event => self.deliver_event(event, &mut on_event).await?,
+            }
+        }
+        loop {
+            let stream_event = match self.take_queued_rpc_response(id) {
+                Some(response) => StreamEvent {
+                    event: AppServerEvent::Response(response),
+                    encoded_bytes: 0,
+                },
+                None => self.read_stream_event().await?,
+            };
+            match stream_event {
+                StreamEvent {
+                    event: AppServerEvent::Response(message),
+                    ..
+                } if 是否为指定请求消息(&message, id) => {
+                    if !响应信封有效(&message) {
+                        return Err(self.fail_invalid_response(id).await);
+                    }
+                    rpc_response_guard.complete();
+                    let mut message = message;
+                    return match message
+                        .as_object_mut()
+                        .and_then(|object| object.remove("error"))
+                    {
+                        Some(错误) => Err(AppServerError::Remote { 错误 }),
+                        None => Ok(message),
+                    };
+                }
+                StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    ..
+                } => return Err(AppServerError::ProcessExited(status.code())),
+                StreamEvent {
+                    event: AppServerEvent::StdoutClosed,
+                    ..
+                } => return Err(self.fail_stdout_closed().await),
+                event => {
+                    self.deliver_event(event.event, &mut on_event).await?;
+                }
+            }
+        }
+    }
+
+    async fn deliver_event<F>(
+        &mut self,
+        event: AppServerEvent,
+        on_event: &mut F,
+    ) -> Result<(), AppServerError>
+    where
+        F: FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError>,
+    {
+        let is_server_request = matches!(&event, AppServerEvent::ServerRequest(_));
+        let request_id = match &event {
+            AppServerEvent::ServerRequest(message) => message
+                .get("id")
+                .filter(|id| 是否为有效请求编号(id))
+                .cloned(),
+            _ => None,
+        };
+        let response = match on_event(event) {
+            Ok(response) => response,
+            Err(error) => return Err(self.fail_event_handling(error).await),
+        };
+
+        let Some(response) = response else {
+            if is_server_request {
+                return Err(self
+                    .fail_event_handling(AppServerError::UnansweredServerRequest)
+                    .await);
+            }
+            return Ok(());
+        };
+        let Some(request_id) = request_id else {
+            return Err(self
+                .fail_event_handling(AppServerError::InvalidEventResponse)
+                .await);
+        };
+        let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+        if let Err(error) = self
+            .send(&json!({ "id": request_id, "result": response }))
+            .await
+        {
+            return Err(self.fail_event_handling(error).await);
+        }
+        guard.complete();
+        Ok(())
+    }
+
+    async fn fail_event_handling(&mut self, source: AppServerError) -> AppServerError {
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::EventHandler {
+            source: Box::new(source),
+            termination_error,
+        }
+    }
+
+    async fn fail_invalid_response(&mut self, id: u64) -> AppServerError {
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::响应信封无效 {
+            请求编号: id,
+            终止错误: termination_error,
+        }
+    }
+
+    async fn fail_stdout_closed(&mut self) -> AppServerError {
+        self.标准错误可排空 = true;
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::StdoutClosed { termination_error }
+    }
+
+    async fn fail_server_request_requires_handler(&mut self) -> AppServerError {
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::服务端请求缺少处理器 {
+            终止错误: termination_error,
+        }
+    }
+
+    async fn fail_event_buffer_limit(&mut self) -> AppServerError {
+        self.queued_events.clear();
+        self.queued_event_bytes = 0;
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::EventBufferLimit { termination_error }
+    }
+
+    async fn fail_stream_line_too_large(&mut self) -> AppServerError {
+        self.stdout_line_buffer = Vec::new();
+        self.stderr_line_buffer = Vec::new();
+        self.unusable.store(true, Ordering::Release);
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::StreamLineTooLarge { termination_error }
+    }
+
+    fn ensure_usable(&self) -> Result<(), AppServerError> {
+        if self.unusable.load(Ordering::Acquire) || self.terminated {
+            Err(AppServerError::SessionUnusable)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn queue_event(&mut self, event: StreamEvent) -> Result<(), AppServerError> {
+        queue_event_parts(&mut self.queued_events, &mut self.queued_event_bytes, event)
+    }
+
+    fn take_queued_server_request(&mut self) -> bool {
+        let Some(index) = self
+            .queued_events
+            .iter()
+            .position(|event| matches!(&event.event, AppServerEvent::ServerRequest(_)))
+        else {
+            return false;
+        };
+        if let Some(event) = self.queued_events.remove(index) {
+            self.queued_event_bytes = self.queued_event_bytes.saturating_sub(event.encoded_bytes);
+        }
+        true
+    }
+
+    fn take_queued_rpc_response(&mut self, id: u64) -> Option<Value> {
+        let index = self.queued_events.iter().position(|event| {
+            matches!(
+                &event.event,
+                AppServerEvent::Response(message) if 是否为指定请求消息(message, id)
+            )
+        })?;
+        self.queued_events.remove(index).and_then(|event| {
+            self.queued_event_bytes = self.queued_event_bytes.saturating_sub(event.encoded_bytes);
+            match event.event {
+                AppServerEvent::Response(message) => Some(message),
+                _ => None,
+            }
+        })
+    }
+
+    /// Reads the model catalog exposed by the official Codex App Server.
+    /// Codex selects and refreshes the catalog for its active provider.
+    async fn read_stream_event(&mut self) -> Result<StreamEvent, AppServerError> {
+        let event = match read_stream_event_parts(
+            &mut self.child,
+            &mut self.stdout,
+            &mut self.stderr,
+            &mut self.stdout_line_buffer,
+            &mut self.stderr_line_buffer,
+            &mut self.stdout_open,
+            &mut self.stderr_open,
+        )
+        .await
+        {
+            Ok(event) => event,
+            Err(AppServerError::StreamLineTooLarge { .. }) => {
+                return Err(self.fail_stream_line_too_large().await);
+            }
+            Err(error) => return Err(error),
+        };
+        if matches!(&event.event, AppServerEvent::Exited(_)) {
+            self.unusable.store(true, Ordering::Release);
+            self.terminate_and_wait().await?;
+        }
+        Ok(event)
+    }
+
+    pub async fn try_wait(&mut self) -> Result<Option<ExitStatus>, AppServerError> {
+        self.child.try_wait().map_err(AppServerError::Io)
+    }
+
+    pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
+        self.terminated = true;
+        #[cfg(unix)]
+        let mut tree_termination_error: Option<String> = None;
+        #[cfg(windows)]
+        self.child.start_kill().map_err(AppServerError::Io)?;
+        #[cfg(unix)]
+        if let Some(process_group_id) = self.process_id
+            && let Err(error) = terminate_process_tree(process_group_id)
+        {
+            tree_termination_error = Some(error.to_string());
+            if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
+                self.child.start_kill().map_err(AppServerError::Io)?;
+            }
+        }
+        let status = self.child.wait().await.map_err(AppServerError::Io)?;
+        #[cfg(unix)]
+        if let Some(error) = tree_termination_error {
+            return Err(AppServerError::ProcessTreeTermination(error));
+        }
+        Ok(status)
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.process_id
+    }
+}
+
+fn 是否为指定请求消息(message: &Value, id: u64) -> bool {
+    message.get("id") == Some(&Value::from(id)) && message.get("method").is_none()
+}
+
+fn 响应信封有效(message: &Value) -> bool {
+    message.get("result").is_some() ^ message.get("error").is_some()
+}
+
+fn 是否为有效请求编号(id: &Value) -> bool {
+    matches!(id, Value::String(_) | Value::Number(_))
+}
+
+fn 是否为服务端请求(message: &Value) -> bool {
+    message.get("method").is_some() && message.get("id").is_some_and(是否为有效请求编号)
+}
+
+fn classify_message(message: Value) -> AppServerEvent {
+    if message.get("method").is_some() {
+        if 是否为服务端请求(&message) {
+            AppServerEvent::ServerRequest(message)
+        } else {
+            AppServerEvent::Notification(message)
+        }
+    } else if message.get("id").is_some() {
+        AppServerEvent::Response(message)
+    } else {
+        AppServerEvent::Message(message)
+    }
+}
+
+fn event_queue_over_limit(queue_len: usize, queued_bytes: usize, event_bytes: usize) -> bool {
+    queue_len >= MAX_QUEUED_EVENTS
+        || queued_bytes.saturating_add(event_bytes) > MAX_QUEUED_EVENT_BYTES
+}
+
+fn queue_event_parts(
+    queued_events: &mut VecDeque<StreamEvent>,
+    queued_event_bytes: &mut usize,
+    event: StreamEvent,
+) -> Result<(), AppServerError> {
+    if event_queue_over_limit(
+        queued_events.len(),
+        *queued_event_bytes,
+        event.encoded_bytes,
+    ) {
+        return Err(AppServerError::EventBufferLimit {
+            termination_error: None,
+        });
+    }
+    *queued_event_bytes += event.encoded_bytes;
+    queued_events.push_back(event);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn terminate_process_tree(process_id: u32) -> std::io::Result<()> {
+    let process_group = i32::try_from(process_id).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "process ID is out of range",
+        )
+    })?;
+    // App Server children are placed in a dedicated process group before exec.
+    match nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(-process_group),
+        nix::sys::signal::Signal::SIGKILL,
+    ) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(std::io::Error::from(error)),
+    }
+}
+
+#[cfg(unix)]
+fn terminate_process_tree_in_background(process_id: u32) {
+    let _ = terminate_process_tree(process_id);
+}
+
+fn pop_queued_event(
+    queued_events: &mut VecDeque<StreamEvent>,
+    queued_event_bytes: &mut usize,
+) -> Option<AppServerEvent> {
+    queued_events.pop_front().map(|event| {
+        *queued_event_bytes = queued_event_bytes.saturating_sub(event.encoded_bytes);
+        event.event
+    })
+}
+
+impl Drop for AppServerProcess {
+    fn drop(&mut self) {
+        // Async callers should use terminate_and_wait so the exit status is reaped.
+        // Synchronous fallback prevents a dropped App Server and its descendants from
+        // continuing work when cancellation prevents an async cleanup path.
+        #[cfg(windows)]
+        {
+            let _ = self.child.start_kill();
+        }
+        #[cfg(unix)]
+        if let Some(process_group_id) = self.process_id
+            && terminate_process_tree(process_group_id).is_err()
+        {
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+pub fn app_server_args() -> [&'static str; 3] {
+    ["app-server", "--listen", "stdio://"]
+}
+
+fn request_envelope(id: u64, method: &str, params: Value) -> Value {
+    json!({ "id": id, "method": method, "params": params })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ResponseDeliveryGuard,
+        StreamEvent, app_server_args, classify_message, event_queue_over_limit, pop_queued_event,
+        read_limited_line, 响应信封有效, 是否为指定请求消息, 是否为服务端请求,
+    };
+    use serde_json::json;
+    use std::collections::VecDeque;
+    use std::process::Stdio;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+
+    fn spawn_test_child(command: Command) -> std::io::Result<super::ManagedChild> {
+        #[cfg(windows)]
+        {
+            use super::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+            use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+            let mut command = CommandWrap::from(command);
+            command
+                .wrap(CreationFlags(CREATE_NO_WINDOW))
+                .wrap(KillOnDrop)
+                .wrap(JobObject);
+            command.spawn()
+        }
+
+        #[cfg(unix)]
+        {
+            let mut command = command;
+            command.process_group(0);
+            command.spawn()
+        }
+    }
+
+    async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("pwsh.exe");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", unix_script]);
+            command
+        };
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = spawn_test_child(command).expect("test App Server should start");
+        let process_id = super::child_id(&child);
+        let stdin = super::take_child_stdin(&mut child).expect("test stdin should be piped");
+        let stdout = super::take_child_stdout(&mut child).expect("test stdout should be piped");
+        let stderr = super::take_child_stderr(&mut child).expect("test stderr should be piped");
+        AppServerProcess {
+            child,
+            process_id,
+            stdin,
+            stdout: BufReader::new(stdout),
+            stderr: BufReader::new(stderr),
+            stdout_line_buffer: Vec::new(),
+            stderr_line_buffer: Vec::new(),
+            stdout_open: true,
+            stderr_open: true,
+            queued_events: VecDeque::new(),
+            queued_event_bytes: 0,
+            unusable: Arc::new(AtomicBool::new(false)),
+            标准错误可排空: false,
+            terminated: false,
+        }
+    }
+
+    async fn malformed_response_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":17}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn remote_error_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn same_id_server_request_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":17,"result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":17,"method":"item/tool/call","params":{}}'; IFS= read -r reply; [ "$reply" = '{"id":17,"result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn string_id_server_request_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval-7","method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":"approval-7","result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":"approval-7","method":"item/tool/call","params":{}}'; IFS= read -r reply; [ "$reply" = '{"id":"approval-7","result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn unanswered_server_request_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval-8","method":"item/tool/call","params":{}}'); $null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":"approval-8","method":"item/tool/call","params":{}}'; IFS= read -r reply; exec sleep 60"#,
+        )
+        .await
+    }
+
+    async fn notification_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"turn/started"}'); [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"method":"turn/started"}'; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
+        )
+        .await
+    }
+
+    #[test]
+    fn launches_the_official_stdio_app_server_entrypoint() {
+        assert_eq!(app_server_args(), ["app-server", "--listen", "stdio://"]);
+    }
+
+    #[test]
+    fn does_not_consume_a_server_request_as_an_rpc_response_with_the_same_id() {
+        assert!(!是否为指定请求消息(
+            &json!({ "id": 17, "method": "item/tool/call", "params": {} }),
+            17
+        ));
+        assert!(是否为指定请求消息(
+            &json!({ "id": 17, "result": {} }),
+            17
+        ));
+        assert!(响应信封有效(&json!({ "id": 17, "result": {} })));
+        assert!(是否为指定请求消息(
+            &json!({ "id": 17, "error": { "code": -1 } }),
+            17
+        ));
+        assert!(响应信封有效(
+            &json!({ "id": 17, "error": { "code": -1 } })
+        ));
+        assert!(是否为指定请求消息(&json!({ "id": 17 }), 17));
+        assert!(!响应信封有效(&json!({ "id": 17 })));
+        assert!(!响应信封有效(
+            &json!({ "id": 17, "result": {}, "error": { "code": -1 } })
+        ));
+    }
+
+    #[test]
+    fn distinguishes_server_requests_from_notifications() {
+        assert!(是否为服务端请求(
+            &json!({ "id": 22, "method": "item/tool/call", "params": {} })
+        ));
+        assert!(!是否为服务端请求(
+            &json!({ "method": "turn/started", "params": {} })
+        ));
+        assert!(matches!(
+            classify_message(json!({ "id": 22, "method": "item/tool/call" })),
+            AppServerEvent::ServerRequest(_)
+        ));
+        assert!(matches!(
+            classify_message(json!({ "method": "turn/started" })),
+            AppServerEvent::Notification(_)
+        ));
+        assert!(matches!(
+            classify_message(json!({ "id": 22, "result": {} })),
+            AppServerEvent::Response(_)
+        ));
+    }
+
+    #[test]
+    fn bounds_events_retained_while_waiting_for_an_rpc_response() {
+        assert!(!event_queue_over_limit(0, 0, 1024));
+        assert!(event_queue_over_limit(1024, 0, 1));
+        assert!(event_queue_over_limit(0, 8 * 1024 * 1024, 1));
+        assert!(event_queue_over_limit(0, usize::MAX, 1));
+    }
+
+    #[test]
+    fn queued_events_are_drained_in_fifo_order_and_release_their_byte_budget() {
+        let mut queued = VecDeque::from([
+            StreamEvent {
+                event: AppServerEvent::Notification(json!({"method":"first"})),
+                encoded_bytes: 5,
+            },
+            StreamEvent {
+                event: AppServerEvent::Notification(json!({"method":"second"})),
+                encoded_bytes: 7,
+            },
+        ]);
+        let mut queued_bytes = 12;
+
+        assert_eq!(
+            pop_queued_event(&mut queued, &mut queued_bytes),
+            Some(AppServerEvent::Notification(json!({"method":"first"})))
+        );
+        assert_eq!(queued_bytes, 7);
+        assert_eq!(
+            pop_queued_event(&mut queued, &mut queued_bytes),
+            Some(AppServerEvent::Notification(json!({"method":"second"})))
+        );
+        assert_eq!(queued_bytes, 0);
+        assert!(queued.is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_server_response_marks_the_session_unusable() {
+        let unusable = Arc::new(AtomicBool::new(false));
+        drop(ResponseDeliveryGuard::new(Arc::clone(&unusable), None));
+        assert!(unusable.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_fully_written_server_response_keeps_the_session_usable() {
+        let unusable = Arc::new(AtomicBool::new(false));
+        let mut guard = ResponseDeliveryGuard::new(Arc::clone(&unusable), None);
+        guard.complete();
+        drop(guard);
+        assert!(!unusable.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn bounded_line_reader_accepts_a_line_at_limit_and_rejects_longer_frames() {
+        let input = b"abc\r\n12345\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut line = Vec::new();
+        assert_eq!(
+            read_limited_line(&mut reader, &mut line, 5).await.unwrap(),
+            Some("abc".into())
+        );
+        assert!(matches!(
+            read_limited_line(&mut reader, &mut line, 5).await,
+            Err(LimitedLineError::TooLarge)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_line_reads_preserve_bytes_consumed_before_the_next_stream_wakes() {
+        let (mut 写入端, 读取端) = tokio::io::duplex(16);
+        写入端.write_all(b"abc").await.unwrap();
+        let mut 缓冲读取器 = BufReader::new(读取端);
+        let mut line = Vec::new();
+        {
+            let mut read = Box::pin(read_limited_line(&mut 缓冲读取器, &mut line, 16));
+            tokio::select! {
+                result = &mut read => panic!("incomplete line unexpectedly completed: {result:?}"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        assert_eq!(line, b"abc");
+        写入端.write_all(b"def\n").await.unwrap();
+        assert_eq!(
+            read_limited_line(&mut 缓冲读取器, &mut line, 16)
+                .await
+                .unwrap(),
+            Some("abcdef".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_rpc_responses_terminate_the_app_server_process() {
+        let mut process = malformed_response_server().await;
+        let response = process.request(17, "test/request", json!({})).await;
+        assert!(
+            matches!(
+                &response,
+                Err(AppServerError::响应信封无效 {
+                    请求编号: 17,
+                    终止错误: None
+                })
+            ),
+            "unexpected RPC result: {response:?}"
+        );
+        assert!(process.try_wait().await.unwrap().is_some());
+
+        let mut process = malformed_response_server().await;
+        assert!(matches!(
+            process
+                .request_with_event_handler(17, "test/request", json!({}), |_| Ok(None))
+                .await,
+            Err(AppServerError::响应信封无效 {
+                请求编号: 17,
+                终止错误: None
+            })
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn remote_rpc_errors_preserve_the_codex_error_object() {
+        let expected = json!({ "code": -32000, "message": "denied" });
+
+        let mut process = remote_error_server().await;
+        let response = process.request(17, "test/request", json!({})).await;
+        assert!(matches!(
+            &response,
+            Err(AppServerError::Remote { 错误 }) if 错误 == &expected
+        ));
+        assert!(!response.unwrap_err().to_string().contains("denied"));
+        process.terminate_and_wait().await.unwrap();
+
+        let mut process = remote_error_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |_| Ok(None))
+            .await;
+        assert!(matches!(
+            &response,
+            Err(AppServerError::Remote { 错误 }) if 错误 == &expected
+        ));
+        assert!(!response.unwrap_err().to_string().contains("denied"));
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn same_id_server_request_is_answered_before_its_rpc_response() {
+        let mut process = same_id_server_request_server().await;
+        let mut observed_requests = 0;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |event| match event {
+                AppServerEvent::ServerRequest(request) => {
+                    observed_requests += 1;
+                    assert_eq!(request["id"], 17);
+                    Ok(Some(json!({ "accepted": true })))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed_requests, 1);
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn string_id_server_request_is_replied_with_the_original_identifier() {
+        let mut process = string_id_server_request_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |event| match event {
+                AppServerEvent::ServerRequest(request) => {
+                    assert_eq!(request["id"], "approval-7");
+                    Ok(Some(json!({ "accepted": true })))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unanswered_server_request_fails_and_terminates_the_session() {
+        let mut process = unanswered_server_request_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |_| Ok(None))
+            .await;
+        assert!(matches!(
+            response,
+            Err(AppServerError::EventHandler { source, .. })
+                if matches!(*source, AppServerError::UnansweredServerRequest)
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn app_server_exit_terminates_descendants_and_unblocks_rpc() {
+        let mut process = test_app_server(
+            r#"$child = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; $null = [Console]::In.ReadLine(); exit 0"#,
+            r#"sleep 60 & IFS= read -r request; exit 0"#,
+        )
+        .await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(17, "test/request", json!({})),
+        )
+        .await
+        .expect("RPC should end when the App Server exits");
+        assert!(matches!(
+            response,
+            Err(AppServerError::ProcessExited(Some(0)))
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn delivers_a_complete_response_that_was_written_before_root_exit() {
+        let mut process = test_app_server(
+            r#"$hold = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; $null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); exit 0"#,
+            r#"sleep 60 & IFS= read -r request; printf '{"id":17,"result":{"ok":true}}\n'; exit 0"#,
+        )
+        .await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(17, "test/request", json!({})),
+        )
+        .await
+        .expect("complete response should be delivered even when the root exits")
+        .expect("the already-written response should remain valid");
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn root_exit_during_a_blocked_rpc_write_terminates_descendants() {
+        let mut process = test_app_server(
+            r#"$hold = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; exit 0"#,
+            "sleep 60 & exit 0",
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+            ),
+        )
+        .await
+        .expect("RPC write should stop when the root process exits");
+        assert!(
+            matches!(
+                result,
+                Err(AppServerError::ProcessExited(_)) | Err(AppServerError::Io(_))
+            ),
+            "unexpected RPC result after root exit: {result:?}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), process.child.wait())
+                .await
+                .is_ok(),
+            "root process was not reaped after the blocked write"
+        );
+    }
+
+    #[tokio::test]
+    async fn events_during_a_partial_request_write_do_not_restart_the_jsonl_frame() {
+        let mut process = test_app_server(
+            r#"$stream = [Console]::OpenStandardInput(); $buffer = New-Object byte[] 4096; $read = 0; while ($read -lt $buffer.Length) { $count = $stream.Read($buffer, $read, $buffer.Length - $read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"method":"test/notice","params":{"ok":true}}'); [Console]::Out.Flush(); $first = $true; while (($byte = $stream.ReadByte()) -ge 0 -and $byte -ne 10) { if ($first -and $byte -ne 120) { exit 3 }; $first = $false }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); while ($stream.ReadByte() -ge 0) {}"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '{"method":"test/notice","params":{"ok":true}}\n'; IFS= read -r rest; case "$rest" in x*) printf '{"id":17,"result":{"ok":true}}\n'; while IFS= read -r rest; do :; done ;; *) exit 3 ;; esac"#,
+        )
+        .await;
+        let mut observed = 0;
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            process.request_with_event_handler(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+                |event| {
+                    if matches!(event, AppServerEvent::Notification(_)) {
+                        observed += 1;
+                    }
+                    Ok(None)
+                },
+            ),
+        )
+        .await
+        .expect("partial request write should complete")
+        .expect("queued App Server response should be returned");
+        assert_eq!(
+            observed, 1,
+            "the notification read during send must reach the callback"
+        );
+        assert_eq!(response["result"]["ok"], true);
+        process.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plain_rpc_rejects_a_server_request_received_during_its_write() {
+        let mut process = test_app_server(
+            r#"$stream = [Console]::OpenStandardInput(); $buffer = New-Object byte[] 4096; $read = 0; while ($read -lt $buffer.Length) { $count = $stream.Read($buffer, $read, $buffer.Length - $read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"id":"approval","method":"test/approval"}'); [Console]::Out.Flush(); while (($byte = $stream.ReadByte()) -ge 0 -and $byte -ne 10) {}; Start-Sleep -Milliseconds 1000"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '{"id":"approval","method":"test/approval"}\n'; IFS= read -r rest; sleep 1"#,
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            process.request(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+            ),
+        )
+        .await
+        .expect("plain RPC should finish when its write completes");
+        assert!(matches!(
+            result,
+            Err(AppServerError::服务端请求缺少处理器 { .. })
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdout_eof_during_a_blocked_rpc_write_terminates_the_session() {
+        let mut process = test_app_server(
+            "[Console]::Out.Close(); Start-Sleep -Seconds 60",
+            "exec 1>&-; sleep 60",
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+            ),
+        )
+        .await
+        .expect("RPC write should stop when stdout closes");
+        assert!(matches!(result, Err(AppServerError::StdoutClosed { .. })));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_streams_do_not_wait_forever_for_a_descendant() {
+        let mut process = test_app_server("", "sleep 60 >/dev/null 2>&1 </dev/null & exit 0").await;
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(process.next_event().await?, AppServerEvent::Exited(_)) {
+                    return Ok::<_, AppServerError>(());
+                }
+            }
+        })
+        .await
+        .expect("root exit should be detected after both streams close");
+        result.unwrap();
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn notification_handler_cannot_write_a_json_rpc_response() {
+        let mut process = notification_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |event| match event {
+                AppServerEvent::Notification(message) => {
+                    assert_eq!(message["method"], "turn/started");
+                    Ok(Some(json!({ "should_not_be_sent": true })))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .await;
+        assert!(matches!(
+            response,
+            Err(AppServerError::EventHandler { source, .. })
+                if matches!(*source, AppServerError::InvalidEventResponse)
+        ));
+        assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_in_flight_rpc_makes_the_session_unusable() {
+        let mut process = test_app_server(
+            "$null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60",
+            "IFS= read -r request; exec sleep 60",
+        )
+        .await;
+        let cancelled = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request(17, "test/request", json!({})),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "RPC unexpectedly completed: {cancelled:?}"
+        );
+        let next = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request(18, "test/request", json!({})),
+        )
+        .await;
+        assert!(matches!(next, Ok(Err(AppServerError::SessionUnusable))));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if process.try_wait().await.unwrap().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "cancelled RPC left its process tree running"
+        );
+        process.terminate_and_wait().await.unwrap();
+
+        let mut process = test_app_server(
+            "$null = [Console]::In.ReadLine(); Start-Sleep -Seconds 60",
+            "IFS= read -r request; exec sleep 60",
+        )
+        .await;
+        let cancelled = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request_with_event_handler(17, "test/request", json!({}), |_| Ok(None)),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "RPC unexpectedly completed: {cancelled:?}"
+        );
+        let next = tokio::time::timeout(
+            Duration::from_secs(2),
+            process.request_with_event_handler(18, "test/request", json!({}), |_| Ok(None)),
+        )
+        .await;
+        assert!(matches!(next, Ok(Err(AppServerError::SessionUnusable))));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if process.try_wait().await.unwrap().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok(),
+            "cancelled RPC left its process tree running"
+        );
+        process.terminate_and_wait().await.unwrap();
+    }
+}
