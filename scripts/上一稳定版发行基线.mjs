@@ -48,30 +48,34 @@ async function 读取有大小限制的正文(响应, 最大字节, 说明) {
 
 export async function 读取最新稳定版(请求函数 = fetch, 读取标签 = 读取发行标签) {
   const 查询信号 = AbortSignal.timeout(请求超时毫秒);
-  const 稳定版标签 = (await 读取标签())
-    .filter((entry) => entry?.kind === "stable" && typeof entry.tag === "string")
-    .reduce((最高, 当前) => !最高 || compareVersions(当前.version, 最高.version) > 0 ? 当前 : 最高, null);
-  if (!稳定版标签) return null;
-  // SemVer tag refs are the complete, immutable channel index; verify the selected tag's Release record directly.
-  const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/tags/${encodeURIComponent(稳定版标签.tag)}`, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" },
-    signal: 查询信号
-  });
-  if (响应.status === 404) throw new Error(`最高稳定版标签 ${稳定版标签.tag} 尚无对应 GitHub Release`);
-  if (!响应.ok) throw new Error(`读取 GitHub 稳定版发行记录失败：${响应.status}`);
-  const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 稳定版发行记录");
-  let 发布;
-  try {
-    发布 = JSON.parse(正文.toString("utf8"));
-  } catch {
-    throw new Error("GitHub 最新稳定版不是有效 JSON");
+  const 稳定版标签列表 = (await 读取标签())
+    .filter((entry) => entry?.kind === "stable" && typeof entry.tag === "string" && typeof entry.version === "string")
+    .sort((left, right) => compareVersions(right.version, left.version));
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "twinny-release-acceptance" };
+  for (const 标签 of 稳定版标签列表) {
+    // SemVer tag refs form the immutable candidate index; skip tags with no published Release.
+    const 响应 = await 请求函数(`${接口基址}/repos/${仓库名}/releases/tags/${encodeURIComponent(标签.tag)}`, {
+      headers,
+      signal: 查询信号
+    });
+    if (响应.status === 404) continue;
+    if (!响应.ok) throw new Error(`读取 GitHub 稳定版发行记录失败：${响应.status}`);
+    const 正文 = await 读取有大小限制的正文(响应, 元数据最大字节, "GitHub 稳定版发行记录");
+    let 发布;
+    try {
+      发布 = JSON.parse(正文.toString("utf8"));
+    } catch {
+      throw new Error("GitHub 稳定版发行记录不是有效 JSON");
+    }
+    if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || 发布.tag_name !== 标签.tag || 发布.prerelease) {
+      throw new Error("GitHub 稳定版发行记录与 SemVer 标签不一致");
+    }
+    if (发布.draft) continue;
+    const 版本 = 解析稳定版版本(发布.tag_name);
+    if (版本 !== 标签.version) throw new Error("GitHub stable release does not match its SemVer tag");
+    return { 发布, 版本 };
   }
-  if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || 发布.draft || 发布.prerelease || 发布.tag_name !== 稳定版标签.tag) {
-    throw new Error("GitHub 最新稳定版格式异常");
-  }
-  const 版本 = 解析稳定版版本(发布.tag_name);
-  if (版本 !== 稳定版标签.version) throw new Error("GitHub stable release does not match the highest SemVer tag");
-  return { 发布, 版本 };
+  return null;
 }
 
 function 验证GitHub下载地址(网址) {
