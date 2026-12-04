@@ -222,6 +222,88 @@ fn wait_for_root(
     child.wait()
 }
 
+async fn read_stream_event_parts(
+    child: &mut ManagedChild,
+    stdout: &mut BufReader<ChildStdout>,
+    stderr: &mut BufReader<ChildStderr>,
+    stdout_line_buffer: &mut Vec<u8>,
+    stderr_line_buffer: &mut Vec<u8>,
+    stdout_open: &mut bool,
+    stderr_open: &mut bool,
+) -> Result<StreamEvent, AppServerError> {
+    if !*stdout_open && !*stderr_open {
+        return match child.try_wait().map_err(AppServerError::Io)? {
+            Some(status) => Ok(StreamEvent {
+                event: AppServerEvent::Exited(status),
+                encoded_bytes: 0,
+            }),
+            None => Ok(StreamEvent {
+                event: AppServerEvent::StdoutClosed,
+                encoded_bytes: 0,
+            }),
+        };
+    }
+
+    enum ReadResult {
+        Stdout(Result<Option<String>, LimitedLineError>),
+        Stderr(Result<Option<String>, LimitedLineError>),
+        Exited(std::io::Result<ExitStatus>),
+    }
+
+    let read = tokio::select! {
+        biased;
+        line = read_limited_line(stdout, stdout_line_buffer, MAX_STREAM_LINE_BYTES), if *stdout_open => ReadResult::Stdout(line),
+        line = read_limited_line(stderr, stderr_line_buffer, MAX_STREAM_LINE_BYTES), if *stderr_open => ReadResult::Stderr(line),
+        status = wait_for_root(child) => ReadResult::Exited(status),
+    };
+    match read {
+        ReadResult::Exited(status) => Ok(StreamEvent {
+            event: AppServerEvent::Exited(status.map_err(AppServerError::Io)?),
+            encoded_bytes: 0,
+        }),
+        ReadResult::Stdout(Ok(Some(line))) => {
+            let encoded_bytes = line.len();
+            Ok(StreamEvent {
+                event: classify_message(serde_json::from_str(&line)?),
+                encoded_bytes,
+            })
+        }
+        ReadResult::Stdout(Ok(None)) => {
+            *stdout_open = false;
+            Ok(StreamEvent {
+                event: AppServerEvent::StdoutClosed,
+                encoded_bytes: 0,
+            })
+        }
+        ReadResult::Stdout(Err(LimitedLineError::TooLarge)) => {
+            Err(AppServerError::StreamLineTooLarge {
+                termination_error: None,
+            })
+        }
+        ReadResult::Stdout(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+        ReadResult::Stderr(Ok(Some(line))) => {
+            let encoded_bytes = line.len();
+            Ok(StreamEvent {
+                event: AppServerEvent::Stderr(line),
+                encoded_bytes,
+            })
+        }
+        ReadResult::Stderr(Ok(None)) => {
+            *stderr_open = false;
+            Ok(StreamEvent {
+                event: AppServerEvent::StderrClosed,
+                encoded_bytes: 0,
+            })
+        }
+        ReadResult::Stderr(Err(LimitedLineError::TooLarge)) => {
+            Err(AppServerError::StreamLineTooLarge {
+                termination_error: None,
+            })
+        }
+        ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+    }
+}
+
 struct ResponseDeliveryGuard {
     unusable: Arc<AtomicBool>,
     process_id: Option<u32>,
@@ -315,47 +397,72 @@ impl AppServerProcess {
         let encoded = serde_json::to_vec(message)?;
         let mut guard =
             ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
-        enum WriteResult {
-            Written(std::io::Result<()>),
-            Exited(std::io::Result<ExitStatus>),
-        }
-        let result = {
-            let stdin = &mut self.stdin;
-            let child = &mut self.child;
-            let write = async {
-                stdin.write_all(&encoded).await?;
-                stdin.write_all(b"\n").await?;
-                stdin.flush().await
+        let result = loop {
+            enum SendResult {
+                Written(std::io::Result<()>),
+                Stream(Result<StreamEvent, AppServerError>),
+            }
+            let step = {
+                let stdin = &mut self.stdin;
+                let child = &mut self.child;
+                let write = async {
+                    stdin.write_all(&encoded).await?;
+                    stdin.write_all(b"\n").await?;
+                    stdin.flush().await
+                };
+                tokio::pin!(write);
+                tokio::select! {
+                    biased;
+                    result = &mut write => SendResult::Written(result),
+                    event = read_stream_event_parts(
+                        child,
+                        &mut self.stdout,
+                        &mut self.stderr,
+                        &mut self.stdout_line_buffer,
+                        &mut self.stderr_line_buffer,
+                        &mut self.stdout_open,
+                        &mut self.stderr_open,
+                    ) => SendResult::Stream(event),
+                }
             };
-            tokio::pin!(write);
-            tokio::select! {
-                biased;
-                result = &mut write => WriteResult::Written(result),
-                status = wait_for_root(child) => WriteResult::Exited(status),
-            }
-        };
-        match result {
-            WriteResult::Written(result) => {
-                result.map_err(AppServerError::Io)?;
-                guard.complete();
-                Ok(())
-            }
-            WriteResult::Exited(status) => {
-                self.unusable.store(true, Ordering::Release);
-                guard.complete();
-                let cleanup = self.terminate_and_wait().await;
-                match status {
-                    Ok(status) => {
-                        cleanup?;
-                        Err(AppServerError::ProcessExited(status.code()))
-                    }
-                    Err(error) => {
-                        cleanup?;
-                        Err(AppServerError::Io(error))
+            match step {
+                SendResult::Written(result) => break result.map_err(AppServerError::Io),
+                SendResult::Stream(Err(AppServerError::StreamLineTooLarge { .. })) => {
+                    break Err(self.fail_stream_line_too_large().await);
+                }
+                SendResult::Stream(Err(error)) => break Err(error),
+                SendResult::Stream(Ok(StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    ..
+                })) => {
+                    self.unusable.store(true, Ordering::Release);
+                    let cleanup = self.terminate_and_wait().await;
+                    cleanup?;
+                    break Err(AppServerError::ProcessExited(status.code()));
+                }
+                SendResult::Stream(Ok(StreamEvent {
+                    event: AppServerEvent::StdoutClosed,
+                    ..
+                })) => {
+                    self.unusable.store(true, Ordering::Release);
+                    let termination_error = self
+                        .terminate_and_wait()
+                        .await
+                        .err()
+                        .map(|error| error.to_string());
+                    break Err(AppServerError::StdoutClosed { termination_error });
+                }
+                SendResult::Stream(Ok(event)) => {
+                    if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(event) {
+                        break Err(self.fail_event_buffer_limit().await);
                     }
                 }
             }
+        };
+        if result.is_ok() || self.unusable.load(Ordering::Acquire) {
+            guard.complete();
         }
+        result
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
@@ -389,7 +496,14 @@ impl AppServerProcess {
             ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
 
         loop {
-            match self.read_stream_event().await? {
+            let stream_event = match self.take_queued_rpc_response(id) {
+                Some(response) => StreamEvent {
+                    event: AppServerEvent::Response(response),
+                    encoded_bytes: 0,
+                },
+                None => self.read_stream_event().await?,
+            };
+            match stream_event {
                 StreamEvent {
                     event: AppServerEvent::Response(message),
                     ..
@@ -461,7 +575,14 @@ impl AppServerProcess {
         let mut rpc_response_guard =
             ResponseDeliveryGuard::new(Arc::clone(&self.unusable), child_id(&self.child));
         loop {
-            match self.read_stream_event().await? {
+            let stream_event = match self.take_queued_rpc_response(id) {
+                Some(response) => StreamEvent {
+                    event: AppServerEvent::Response(response),
+                    encoded_bytes: 0,
+                },
+                None => self.read_stream_event().await?,
+            };
+            match stream_event {
                 StreamEvent {
                     event: AppServerEvent::Response(message),
                     ..
@@ -633,80 +754,47 @@ impl AppServerProcess {
         Ok(())
     }
 
+    fn take_queued_rpc_response(&mut self, id: u64) -> Option<Value> {
+        let index = self.queued_events.iter().position(|event| {
+            matches!(
+                &event.event,
+                AppServerEvent::Response(message) if 是否为指定请求消息(message, id)
+            )
+        })?;
+        self.queued_events.remove(index).and_then(|event| {
+            self.queued_event_bytes = self.queued_event_bytes.saturating_sub(event.encoded_bytes);
+            match event.event {
+                AppServerEvent::Response(message) => Some(message),
+                _ => None,
+            }
+        })
+    }
+
     /// Reads the model catalog exposed by the official Codex App Server.
     /// Codex selects and refreshes the catalog for its active provider.
     async fn read_stream_event(&mut self) -> Result<StreamEvent, AppServerError> {
-        if !self.stdout_open && !self.stderr_open {
-            let status = wait_for_root(&mut self.child)
-                .await
-                .map_err(AppServerError::Io)?;
+        let event = match read_stream_event_parts(
+            &mut self.child,
+            &mut self.stdout,
+            &mut self.stderr,
+            &mut self.stdout_line_buffer,
+            &mut self.stderr_line_buffer,
+            &mut self.stdout_open,
+            &mut self.stderr_open,
+        )
+        .await
+        {
+            Ok(event) => event,
+            Err(AppServerError::StreamLineTooLarge { .. }) => {
+                return Err(self.fail_stream_line_too_large().await);
+            }
+            Err(error) => return Err(error),
+        };
+        if matches!(&event.event, AppServerEvent::Exited(_)) {
             self.unusable.store(true, Ordering::Release);
             self.terminate_and_wait().await?;
-            return Ok(StreamEvent {
-                event: AppServerEvent::Exited(status),
-                encoded_bytes: 0,
-            });
         }
-
-        enum ReadResult {
-            Stdout(Result<Option<String>, LimitedLineError>),
-            Stderr(Result<Option<String>, LimitedLineError>),
-            Exited(std::io::Result<ExitStatus>),
-        }
-
-        let read = tokio::select! {
-            biased;
-            line = read_limited_line(&mut self.stdout, &mut self.stdout_line_buffer, MAX_STREAM_LINE_BYTES), if self.stdout_open => ReadResult::Stdout(line),
-            line = read_limited_line(&mut self.stderr, &mut self.stderr_line_buffer, MAX_STREAM_LINE_BYTES), if self.stderr_open => ReadResult::Stderr(line),
-            status = wait_for_root(&mut self.child) => ReadResult::Exited(status),
-        };
-        match read {
-            ReadResult::Exited(Ok(status)) => {
-                self.unusable.store(true, Ordering::Release);
-                self.terminate_and_wait().await?;
-                Ok(StreamEvent {
-                    event: AppServerEvent::Exited(status),
-                    encoded_bytes: 0,
-                })
-            }
-            ReadResult::Exited(Err(error)) => Err(AppServerError::Io(error)),
-            ReadResult::Stdout(Ok(Some(line))) => {
-                let encoded_bytes = line.len();
-                Ok(StreamEvent {
-                    event: classify_message(serde_json::from_str(&line)?),
-                    encoded_bytes,
-                })
-            }
-            ReadResult::Stdout(Ok(None)) => {
-                self.stdout_open = false;
-                Ok(StreamEvent {
-                    event: AppServerEvent::StdoutClosed,
-                    encoded_bytes: 0,
-                })
-            }
-            ReadResult::Stdout(Err(LimitedLineError::TooLarge)) => {
-                Err(self.fail_stream_line_too_large().await)
-            }
-            ReadResult::Stdout(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
-            ReadResult::Stderr(Ok(Some(line))) => {
-                let encoded_bytes = line.len();
-                Ok(StreamEvent {
-                    event: AppServerEvent::Stderr(line),
-                    encoded_bytes,
-                })
-            }
-            ReadResult::Stderr(Ok(None)) => {
-                self.stderr_open = false;
-                Ok(StreamEvent {
-                    event: AppServerEvent::StderrClosed,
-                    encoded_bytes: 0,
-                })
-            }
-            ReadResult::Stderr(Err(LimitedLineError::TooLarge)) => {
-                Err(self.fail_stream_line_too_large().await)
-            }
-            ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
-        }
+        Ok(event)
     }
 
     pub async fn try_wait(&mut self) -> Result<Option<ExitStatus>, AppServerError> {
@@ -1305,6 +1393,28 @@ mod tests {
                 .is_ok(),
             "root process was not reaped after the blocked write"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdout_eof_during_a_blocked_rpc_write_terminates_the_session() {
+        let mut process = test_app_server(
+            "[Console]::Out.Close(); Start-Sleep -Seconds 60",
+            "exec 1>&-; sleep 60",
+        )
+        .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            process.request(
+                17,
+                "test/request",
+                json!({ "payload": "x".repeat(1024 * 1024) }),
+            ),
+        )
+        .await
+        .expect("RPC write should stop when stdout closes");
+        assert!(matches!(result, Err(AppServerError::StdoutClosed { .. })));
+        assert!(process.try_wait().await.unwrap().is_some());
     }
 
     #[cfg(unix)]
