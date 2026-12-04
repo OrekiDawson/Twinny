@@ -23,8 +23,8 @@ pub enum AppServerError {
     Io(#[source] std::io::Error),
     #[error("Codex App Server sent invalid JSONL: {0}")]
     Protocol(#[from] serde_json::Error),
-    #[error("Codex App Server rejected a request")]
-    Remote,
+    #[error("Codex App Server rejected a request: {错误}")]
+    Remote { 错误: Value },
     #[error(
         "Codex App Server returned an invalid response envelope for request {请求编号} (termination error: {终止错误:?})"
     )]
@@ -272,7 +272,9 @@ impl AppServerProcess {
                     }
                     rpc_response_guard.complete();
                     return if message.get("error").is_some() {
-                        Err(AppServerError::Remote)
+                        Err(AppServerError::Remote {
+                            错误: message["error"].clone(),
+                        })
                     } else {
                         Ok(message)
                     };
@@ -340,7 +342,9 @@ impl AppServerProcess {
                     }
                     rpc_response_guard.complete();
                     return if message.get("error").is_some() {
-                        Err(AppServerError::Remote)
+                        Err(AppServerError::Remote {
+                            错误: message["error"].clone(),
+                        })
                     } else {
                         Ok(message)
                     };
@@ -478,16 +482,6 @@ impl AppServerProcess {
 
     /// Reads the model catalog exposed by the official Codex App Server.
     /// Codex selects and refreshes the catalog for its active provider.
-    pub async fn list_models(
-        &mut self,
-        request_id: u64,
-        provider_id: Option<&str>,
-    ) -> Result<Value, AppServerError> {
-        let request = model_list_request(request_id, provider_id);
-        self.request(request_id, "model/list", request["params"].clone())
-            .await
-    }
-
     async fn read_stream_event(&mut self) -> Result<StreamEvent, AppServerError> {
         if !self.stdout_open && !self.stderr_open {
             return self
@@ -677,19 +671,12 @@ fn request_envelope(id: u64, method: &str, params: Value) -> Value {
     json!({ "id": id, "method": method, "params": params })
 }
 
-pub fn model_list_request(request_id: u64, provider_id: Option<&str>) -> Value {
-    let params = provider_id
-        .map(|provider_id| json!({ "modelProvider": provider_id }))
-        .unwrap_or_else(|| json!({}));
-    request_envelope(request_id, "model/list", params)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ResponseDeliveryGuard,
-        StreamEvent, app_server_args, event_queue_over_limit, model_list_request, pop_queued_event,
-        read_limited_line, 响应信封有效, 是否为指定请求消息, 是否为服务端请求,
+        StreamEvent, app_server_args, event_queue_over_limit, pop_queued_event, read_limited_line,
+        响应信封有效, 是否为指定请求消息, 是否为服务端请求,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -757,21 +744,17 @@ mod tests {
         .await
     }
 
-    #[test]
-    fn launches_the_official_stdio_app_server_entrypoint() {
-        assert_eq!(app_server_args(), ["app-server", "--listen", "stdio://"]);
+    async fn remote_error_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; exec sleep 60"#,
+        )
+        .await
     }
 
     #[test]
-    fn delegates_dynamic_model_discovery_to_the_official_app_server() {
-        assert_eq!(
-            model_list_request(17, Some("deepseek")),
-            json!({ "id": 17, "method": "model/list", "params": { "modelProvider": "deepseek" } })
-        );
-        assert_eq!(
-            model_list_request(18, None),
-            json!({ "id": 18, "method": "model/list", "params": {} })
-        );
+    fn launches_the_official_stdio_app_server_entrypoint() {
+        assert_eq!(app_server_args(), ["app-server", "--listen", "stdio://"]);
     }
 
     #[test]
@@ -925,6 +908,29 @@ mod tests {
             })
         ));
         assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn remote_rpc_errors_preserve_the_codex_error_object() {
+        let expected = json!({ "code": -32000, "message": "denied" });
+
+        let mut process = remote_error_server().await;
+        let response = process.request(17, "test/request", json!({})).await;
+        assert!(matches!(
+            &response,
+            Err(AppServerError::Remote { 错误 }) if 错误 == &expected
+        ));
+        process.terminate_and_wait().await.unwrap();
+
+        let mut process = remote_error_server().await;
+        let response = process
+            .request_with_event_handler(17, "test/request", json!({}), |_| Ok(None))
+            .await;
+        assert!(matches!(
+            &response,
+            Err(AppServerError::Remote { 错误 }) if 错误 == &expected
+        ));
+        process.terminate_and_wait().await.unwrap();
     }
 
     #[tokio::test]
