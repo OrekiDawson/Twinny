@@ -205,6 +205,10 @@ impl ManagedProcess {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        #[cfg(unix)]
+        if process_group_is_running(self.process_id)? {
+            return Ok(None);
+        }
         self.child.try_wait()
     }
 
@@ -302,6 +306,20 @@ pub(crate) fn terminate_process_tree(process_id: Option<u32>) -> io::Result<()> 
     }
 }
 
+#[cfg(unix)]
+fn process_group_is_running(process_id: Option<u32>) -> io::Result<bool> {
+    let Some(process_id) = process_id else {
+        return Ok(false);
+    };
+    let process_group = i32::try_from(process_id)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "process ID is out of range"))?;
+    match kill(Pid::from_raw(-process_group), None) {
+        Ok(()) | Err(nix::errno::Errno::EPERM) => Ok(true),
+        Err(nix::errno::Errno::ESRCH) => Ok(false),
+        Err(error) => Err(io::Error::from(error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -392,11 +410,18 @@ mod tests {
         stdout.read_to_end(&mut output).await.unwrap();
         let status = process.wait().await.unwrap();
         let output = String::from_utf8(output).unwrap();
+        #[cfg(windows)]
+        let expected_directory = directory.clone();
+        #[cfg(not(windows))]
+        let expected_directory = std::fs::canonicalize(&directory).unwrap();
 
         assert!(status.success());
         assert_eq!(
             output,
-            format!("参数 含空格|环境 含 Unicode λ|{}", directory.display())
+            format!(
+                "参数 含空格|环境 含 Unicode λ|{}",
+                expected_directory.display()
+            )
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
