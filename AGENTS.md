@@ -33,6 +33,14 @@
 - 迁移必须保留配置、OAuth 凭据、会话及任务状态的读取和兼容迁移；不擅自切换模型供应商，也不回退到 OpenAI 付费 API。
 - 记录迁移前后有效业务代码行数、依赖数、包体积、内存和后台行为作为观察数据，不把减少行数当作目标。
 
+## Rust 编译工具链
+
+- 使用官方 stable Rust。Windows 生产构建使用 MSVC ABI 和 Visual Studio 提供的 `link.exe`；通过 `scripts/cargo-msvc.cmd` 初始化 VsDevCmd 环境，避免 Coreutils 等同名 `link.exe` 抢先。不得为了本仓库删除 Coreutils 或全局改写 PATH。
+- Linux 使用 GNU ABI 和原生 GNU 系统库；macOS 使用原生 Apple 工具链。CI 必须在 Windows、Linux、macOS 原生 Runner 上验证。
+- Windows 不以 MinGW 作为默认工具链。`lld-link` 只能作为独立验证的开发加速选项，不强制替换生产链接器。
+- Release 使用 Thin LTO，保留并归档独立调试符号；不得在未验证符号产物时剥离符号。
+- 本地缺少 Rust、MSVC、Windows SDK 或 WebView2 等构建依赖时，先检查并通过官方渠道安装或修复必要组件，避免以可解决的工具链缺失长期阻塞开发；安装优先普通用户权限，只对确需系统级组件的操作做最小提权。
+
 ## 凭据
 
 - 源码、提交、日志和发行产物不得包含凭据。可由仓库维护者手动设置确有需要的 GitHub Actions Secrets；优先采用 OIDC 和最小权限，并只传给实际需要该凭据的步骤。
