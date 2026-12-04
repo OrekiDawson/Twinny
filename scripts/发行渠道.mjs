@@ -9,7 +9,7 @@ const repo = "OrekiDawson/codex-twinny-bridge";
 const 发行页面最大字节 = 16 * 1024 * 1024;
 const 发行分页请求预算 = 150;
 
-class GitHubReleasePageTooLargeError extends Error {}
+class 发行页面超限错误 extends Error {}
 
 function digest(buffer, algorithm, encoding = "hex") {
   return createHash(algorithm).update(buffer).digest(encoding);
@@ -50,7 +50,7 @@ async function 读取有大小限制的发行页面(响应) {
   const 声明长度 = 长度头 === null ? Number.NaN : Number(长度头);
   if (Number.isFinite(声明长度) && 声明长度 > 发行页面最大字节) {
     await 响应.body?.cancel();
-    throw new GitHubReleasePageTooLargeError("GitHub 发行列表页面超过大小限制");
+    throw new 发行页面超限错误("GitHub 发行列表页面超过大小限制");
   }
   if (!响应.body) throw new Error("GitHub 发行列表响应为空");
   const 读取器 = 响应.body.getReader();
@@ -63,7 +63,7 @@ async function 读取有大小限制的发行页面(响应) {
       已读字节 += 数据块.byteLength;
       if (已读字节 > 发行页面最大字节) {
         await 读取器.cancel();
-        throw new GitHubReleasePageTooLargeError("GitHub 发行列表页面超过大小限制");
+        throw new 发行页面超限错误("GitHub 发行列表页面超过大小限制");
       }
       数据块列表.push(Buffer.from(数据块));
     }
@@ -95,7 +95,7 @@ export async function 扫描已发布发行记录(初始值, 累积发布, 请�
       try {
         页面记录 = await 读取有大小限制的发行页面(响应);
       } catch (错误) {
-        if (!(错误 instanceof GitHubReleasePageTooLargeError)) throw 错误;
+        if (!(错误 instanceof 发行页面超限错误)) throw 错误;
         需要缩小页面 = true;
         break;
       }
@@ -106,10 +106,13 @@ export async function 扫描已发布发行记录(初始值, 累积发布, 请�
         }
         if (!发布.draft) 累积值 = await 累积发布(累积值, 发布);
       }
-      if (页面记录.length < 每页数量) return 累积值;
+      const 分页链接 = 响应.headers.get("link");
+      const 有下一页 = 分页链接 !== null
+        && 分页链接.split(/,\s*</).some((链接) => /;\s*rel="?next"?(?:\s*;|\s*$)/i.test(链接));
+      if (!有下一页) return 累积值;
     }
     if (!需要缩小页面) throw new Error("GitHub 发行历史超过安全分页预算");
-    if (每页数量 === 1) throw new GitHubReleasePageTooLargeError("GitHub 发行列表页面超过大小限制");
+    if (每页数量 === 1) throw new 发行页面超限错误("GitHub 发行列表页面超过大小限制");
     每页数量 = Math.max(1, Math.floor(每页数量 / 2));
   }
 }

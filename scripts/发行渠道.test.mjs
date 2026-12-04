@@ -141,12 +141,15 @@ test("发行列表缩页后能完整扫描到第 101 页", async () => {
       return new Response("[]", { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
     }
     const 起点 = (页码 - 1) * 每页数量;
-    const 页面记录 = Array.from({ length: Math.min(每页数量, 记录总数 - 起点) }, (_, index) => ({
-      tag_name: 起点 + index === 5000 ? 最新版本 : "unrelated",
-      draft: 起点 + index !== 5000,
+    const 页面记录 = Array.from({ length: Math.min(每页数量, 记录总数 - 起点) }, (_, 页内索引) => ({
+      tag_name: 起点 + 页内索引 === 5000 ? 最新版本 : "unrelated",
+      draft: 起点 + 页内索引 !== 5000,
       prerelease: true
     }));
-    return new Response(JSON.stringify(页面记录));
+    const headers = 页码 < 103
+      ? { link: `<https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=50&page=${页码 + 1}>; rel="next"` }
+      : {};
+    return new Response(JSON.stringify(页面记录), { headers });
   }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
   assert.equal(最高版本, 最新版本);
   assert.equal(请求次数, 104);
@@ -164,10 +167,42 @@ test("发行历史扫描严格遵守分页请求预算", async () => {
       if (每页数量 === 100 && 页码 === 100) {
         return new Response("[]", { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
       }
-      return new Response(JSON.stringify(页面记录.slice(0, 每页数量)));
+      const 下一页链接 = `https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=${每页数量}&page=${页码 + 1}`;
+      return new Response(JSON.stringify(页面记录.slice(0, 每页数量)), {
+        headers: { link: `<${下一页链接}>; rel="next"` }
+      });
     }, async () => [{ tag: version, version, kind: "alpha" }]),
     /查询预算/
   );
+  assert.equal(请求次数, 150);
+});
+
+test("分页元数据允许恰好耗尽预算的完整末页正常结束", async () => {
+  const 最新版本 = "0.1.3-alpha.127";
+  let 请求次数 = 0;
+  const 最高版本 = await 校验发行候选顺序("0.1.3-alpha.128", "fake-token", "https://api.example.test", async (网址) => {
+    请求次数++;
+    const 请求网址 = new URL(网址);
+    const 每页数量 = Number(请求网址.searchParams.get("per_page"));
+    const 页码 = Number(请求网址.searchParams.get("page"));
+    if (每页数量 === 100) {
+      return new Response("[]", { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
+    }
+    const 最后一页 = 页码 === 149;
+    const 页面记录 = Array.from({ length: 每页数量 }, (_, 页内索引) => {
+      const 是最高记录 = 最后一页 && 页内索引 === 每页数量 - 1;
+      return {
+        tag_name: 是最高记录 ? 最新版本 : "unrelated",
+        draft: !是最高记录,
+        prerelease: true
+      };
+    });
+    const headers = 最后一页
+      ? {}
+      : { link: `<https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=50&page=${页码 + 1}>; rel="next"` };
+    return new Response(JSON.stringify(页面记录), { headers });
+  }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
+  assert.equal(最高版本, 最新版本);
   assert.equal(请求次数, 150);
 });
 
