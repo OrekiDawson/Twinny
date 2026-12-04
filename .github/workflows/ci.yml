@@ -125,6 +125,7 @@ jobs:
           run_install: false
       - name: 验证 Windows 登录提示
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           pnpm install --frozen-lockfile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
