@@ -61,7 +61,6 @@ export function resolveTwinnyHome(options: ResolveHomeOptions = {}): string {
       "auth.json",
       "runtime/home-random",
       "runtime/secrets.json",
-      "runtime/status.json",
       "sqlite/twinny.db"
     ].some((relativePath) => hasFile(pathApi.join(home, relativePath)));
     const defaultHasData = hasPersistentData(defaultHome);

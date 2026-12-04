@@ -106,6 +106,18 @@ describe("Twinny config loading and bootstrap", () => {
     })).toThrow(TwinnyHomeConflictError);
   });
 
+  it("does not treat a stale legacy status file as user data", () => {
+    const home = "C:\\Users\\user";
+    const defaultConfig = path.win32.join(home, "Twinny", "config.toml");
+    const staleLegacyStatus = path.win32.join(home, ".codex-twinny-bridge", "runtime", "status.json");
+
+    expect(resolveTwinnyHome({
+      env: { USERPROFILE: home },
+      platform: "win32",
+      exists: (filePath) => filePath === defaultConfig || filePath === staleLegacyStatus
+    })).toBe(path.win32.join(home, "Twinny"));
+  });
+
   it("writes and reloads config.toml, auth.json, and runtime/home-random", async () => {
     const home = await tempHome();
     const config = createTwinnyConfig({
