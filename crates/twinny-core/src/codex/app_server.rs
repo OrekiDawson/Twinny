@@ -20,6 +20,18 @@ pub enum AppServerError {
     Protocol(#[from] serde_json::Error),
     #[error("Codex App Server rejected a request")]
     Remote,
+    #[error(
+        "Codex App Server event handling failed; the session is unusable and termination was attempted: {source} (termination error: {termination_error:?})"
+    )]
+    EventHandler {
+        #[source]
+        source: Box<AppServerError>,
+        termination_error: Option<String>,
+    },
+    #[error("failed to terminate Codex App Server process tree: {0}")]
+    ProcessTreeTermination(String),
+    #[error("Codex App Server session is unusable after an earlier failure")]
+    SessionUnusable,
     #[error("Codex App Server exited before replying (code: {0:?})")]
     ProcessExited(Option<i32>),
     #[error(
@@ -53,6 +65,7 @@ pub struct AppServerProcess {
     stderr_open: bool,
     queued_events: VecDeque<StreamEvent>,
     queued_event_bytes: usize,
+    unusable: bool,
 }
 
 impl AppServerProcess {
@@ -88,10 +101,12 @@ impl AppServerProcess {
             stderr_open: true,
             queued_events: VecDeque::new(),
             queued_event_bytes: 0,
+            unusable: false,
         })
     }
 
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
+        self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
         self.stdin
             .write_all(&encoded)
@@ -105,9 +120,10 @@ impl AppServerProcess {
     }
 
     pub async fn next_event(&mut self) -> Result<AppServerEvent, AppServerError> {
-        if let Some(event) = self.queued_events.pop_front() {
-            self.queued_event_bytes = self.queued_event_bytes.saturating_sub(event.encoded_bytes);
-            return Ok(event.event);
+        self.ensure_usable()?;
+        if let Some(event) = pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+        {
+            return Ok(event);
         }
         self.read_stream_event().await.map(|event| event.event)
     }
@@ -144,6 +160,7 @@ impl AppServerProcess {
                     if let Err(AppServerError::EventBufferLimit { .. }) = self.queue_event(event) {
                         self.queued_events.clear();
                         self.queued_event_bytes = 0;
+                        self.unusable = true;
                         let termination_error = self
                             .terminate_and_wait()
                             .await
@@ -169,6 +186,19 @@ impl AppServerProcess {
     where
         F: FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError>,
     {
+        self.ensure_usable()?;
+        // A previous RPC may have buffered notifications or server requests while
+        // waiting for its own response. Deliver them before issuing another RPC so a
+        // request which Codex is waiting on cannot be stranded in the queue.
+        while let Some(event) =
+            pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+        {
+            if let AppServerEvent::Exited(status) = event {
+                return Err(AppServerError::ProcessExited(status.code()));
+            }
+            self.deliver_event(event, &mut on_event).await?;
+        }
+
         self.send(&request_envelope(id, method, params)).await?;
         loop {
             match self.read_stream_event().await? {
@@ -187,11 +217,51 @@ impl AppServerProcess {
                     ..
                 } => return Err(AppServerError::ProcessExited(status.code())),
                 event => {
-                    if let Some(response) = on_event(event.event)? {
-                        self.send(&response).await?;
-                    }
+                    self.deliver_event(event.event, &mut on_event).await?;
                 }
             }
+        }
+    }
+
+    async fn deliver_event<F>(
+        &mut self,
+        event: AppServerEvent,
+        on_event: &mut F,
+    ) -> Result<(), AppServerError>
+    where
+        F: FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError>,
+    {
+        let response = match on_event(event) {
+            Ok(response) => response,
+            Err(error) => return Err(self.fail_event_handling(error).await),
+        };
+
+        if let Some(response) = response {
+            if let Err(error) = self.send(&response).await {
+                return Err(self.fail_event_handling(error).await);
+            }
+        }
+        Ok(())
+    }
+
+    async fn fail_event_handling(&mut self, source: AppServerError) -> AppServerError {
+        self.unusable = true;
+        let termination_error = self
+            .terminate_and_wait()
+            .await
+            .err()
+            .map(|error| error.to_string());
+        AppServerError::EventHandler {
+            source: Box::new(source),
+            termination_error,
+        }
+    }
+
+    fn ensure_usable(&self) -> Result<(), AppServerError> {
+        if self.unusable {
+            Err(AppServerError::SessionUnusable)
+        } else {
+            Ok(())
         }
     }
 
@@ -263,10 +333,27 @@ impl AppServerProcess {
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
+        self.unusable = true;
+        let mut tree_termination_error = None;
         if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
+            #[cfg(windows)]
+            if let Some(pid) = self.child.id() {
+                if let Err(error) = terminate_windows_process_tree(pid).await {
+                    tree_termination_error = Some(error.to_string());
+                    if self.child.try_wait().map_err(AppServerError::Io)?.is_none() {
+                        self.child.start_kill().map_err(AppServerError::Io)?;
+                    }
+                }
+            }
+
+            #[cfg(not(windows))]
             self.child.start_kill().map_err(AppServerError::Io)?;
         }
-        self.child.wait().await.map_err(AppServerError::Io)
+        let status = self.child.wait().await.map_err(AppServerError::Io)?;
+        if let Some(error) = tree_termination_error {
+            return Err(AppServerError::ProcessTreeTermination(error));
+        }
+        Ok(status)
     }
 
     pub fn id(&self) -> Option<u32> {
@@ -285,10 +372,52 @@ fn event_queue_over_limit(queue_len: usize, queued_bytes: usize, event_bytes: us
         || queued_bytes.saturating_add(event_bytes) > MAX_QUEUED_EVENT_BYTES
 }
 
+fn pop_queued_event(
+    queued_events: &mut VecDeque<StreamEvent>,
+    queued_event_bytes: &mut usize,
+) -> Option<AppServerEvent> {
+    queued_events.pop_front().map(|event| {
+        *queued_event_bytes = queued_event_bytes.saturating_sub(event.encoded_bytes);
+        event.event
+    })
+}
+
+#[cfg(windows)]
+async fn terminate_windows_process_tree(pid: u32) -> Result<(), AppServerError> {
+    let mut command = Command::new("taskkill.exe");
+    command
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    hide_console_window(&mut command);
+    let output = command.output().await.map_err(AppServerError::Io)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(AppServerError::ProcessTreeTermination(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ))
+    }
+}
+
 impl Drop for AppServerProcess {
     fn drop(&mut self) {
         // Async callers should use terminate_and_wait so the exit status is reaped.
-        // This synchronous fallback prevents an abandoned direct child from continuing work.
+        // Synchronous fallback prevents a dropped App Server and its descendants from
+        // continuing work when cancellation prevents an async cleanup path.
+        #[cfg(windows)]
+        if let Some(pid) = self.child.id() {
+            use std::os::windows::process::CommandExt;
+            let mut command = std::process::Command::new("taskkill.exe");
+            command
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+            let _ = command.status();
+        }
         let _ = self.child.start_kill();
     }
 }
@@ -321,8 +450,12 @@ pub fn model_list_request(request_id: u64, provider_id: Option<&str>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_server_args, event_queue_over_limit, is_response_to, model_list_request};
+    use super::{
+        AppServerEvent, StreamEvent, app_server_args, event_queue_over_limit, is_response_to,
+        model_list_request, pop_queued_event,
+    };
     use serde_json::json;
+    use std::collections::VecDeque;
 
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
@@ -360,5 +493,32 @@ mod tests {
         assert!(event_queue_over_limit(1024, 0, 1));
         assert!(event_queue_over_limit(0, 8 * 1024 * 1024, 1));
         assert!(event_queue_over_limit(0, usize::MAX, 1));
+    }
+
+    #[test]
+    fn queued_events_are_drained_in_fifo_order_and_release_their_byte_budget() {
+        let mut queued = VecDeque::from([
+            StreamEvent {
+                event: AppServerEvent::Message(json!({"method":"first"})),
+                encoded_bytes: 5,
+            },
+            StreamEvent {
+                event: AppServerEvent::Message(json!({"method":"second"})),
+                encoded_bytes: 7,
+            },
+        ]);
+        let mut queued_bytes = 12;
+
+        assert_eq!(
+            pop_queued_event(&mut queued, &mut queued_bytes),
+            Some(AppServerEvent::Message(json!({"method":"first"})))
+        );
+        assert_eq!(queued_bytes, 7);
+        assert_eq!(
+            pop_queued_event(&mut queued, &mut queued_bytes),
+            Some(AppServerEvent::Message(json!({"method":"second"})))
+        );
+        assert_eq!(queued_bytes, 0);
+        assert!(queued.is_empty());
     }
 }
