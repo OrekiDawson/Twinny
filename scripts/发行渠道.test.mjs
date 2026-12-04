@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.1230001";
@@ -27,6 +27,10 @@ function tarball(files) {
     const header = Buffer.alloc(512);
     header.write(name, 0, 100, "utf8");
     header.write(`${content.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+    header.fill(0x20, 148, 156);
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
     blocks.push(header, content, Buffer.alloc((512 - content.length % 512) % 512));
   }
   blocks.push(Buffer.alloc(1024));
@@ -40,6 +44,9 @@ test("npm publish receives a filesystem path for a relative artifact directory",
   assert.equal(invocation.command, "npm");
   assert.equal(invocation.args[1], path.resolve("artifacts", filename));
   assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
+  assert.throws(() => publishNpmArtifact("artifacts", "codex-twinny-bridge-1.0.0+build.1.tgz", "next", () => {
+    throw new Error("must not publish a build-metadata version");
+  }), /normalizes SemVer build metadata/);
 });
 
 test("uses the npm-reported normalized tarball name and rejects unsafe paths", () => {
@@ -59,6 +66,9 @@ test("checks the package and runtime versions inside the release archive", () =>
     "package/dist/version.js": `export const TWINNY_VERSION = ${JSON.stringify(releaseVersion)};\n`
   });
   assert.deepEqual(verifyReleaseArchive(archive, releaseVersion), { packageVersion: releaseVersion, runtimeVersion: releaseVersion });
+  const damagedTar = gunzipSync(archive);
+  damagedTar[0] ^= 1;
+  assert.throws(() => verifyReleaseArchive(gzipSync(damagedTar), releaseVersion), /checksum/);
   assert.throws(() => verifyReleaseArchive(archive, "1.0.0-beta.11"), /does not match/);
   const mismatchedRuntime = tarball({
     "package/package.json": JSON.stringify({ version: releaseVersion }),
@@ -76,6 +86,9 @@ test("refuses a new tag when an immutable historical v-prefixed tag exists", asy
   }), /Historical v-prefixed tag v0.1.2 exists/);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].options.method, undefined);
+  await assert.rejects(ensureReleaseTag("1.0.0-beta.1+build.1", "a".repeat(40), "fake-token", "https://api.example.test", async () => {
+    throw new Error("must not contact GitHub before rejecting npm-incompatible version metadata");
+  }), /normalizes SemVer build metadata/);
 });
 
 test("SemVer release channels accept stable, alpha, beta and RC project prereleases", () => {

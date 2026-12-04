@@ -161,6 +161,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: 为可信提交创建唯一标签
         env:
           GH_TOKEN: ${{ github.token }}

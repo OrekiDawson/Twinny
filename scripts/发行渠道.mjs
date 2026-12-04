@@ -45,6 +45,15 @@ export function verifyReleaseArchive(archive, version) {
     const name = header.toString("utf8", 0, 100).replace(/\0.*$/, "");
     const prefix = header.toString("utf8", 345, 500).replace(/\0.*$/, "");
     const fileName = prefix ? `${prefix}/${name}` : name;
+    const checksumText = header.toString("ascii", 148, 156).replace(/\0.*$/, "").trim();
+    const storedChecksum = /^[0-7]+$/.test(checksumText) ? Number.parseInt(checksumText, 8) : Number.NaN;
+    let calculatedChecksum = 0;
+    for (let index = 0; index < header.length; index++) {
+      calculatedChecksum += index >= 148 && index < 156 ? 0x20 : header[index];
+    }
+    if (!Number.isSafeInteger(storedChecksum) || storedChecksum !== calculatedChecksum) {
+      throw new Error(`Release archive has an invalid tar header checksum: ${fileName}`);
+    }
     const sizeText = header.toString("ascii", 124, 136).replace(/\0.*$/, "").trim();
     const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
     const contentStart = offset + 512;
@@ -80,6 +89,7 @@ export function verifyReleaseArchive(archive, version) {
 
 export async function ensureReleaseTag(version, commitSha, token, apiBase = "https://api.github.com", fetchImpl = fetch) {
   releaseKind(version);
+  if (parseSemVer(version).build) throw new Error("npm normalizes SemVer build metadata; public release versions must omit build metadata");
   if (!/^[0-9a-f]{40}$/i.test(commitSha)) throw new Error("Release commit SHA must be a full Git SHA");
   if (!token) throw new Error("GitHub token is required to create a release tag");
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
@@ -252,6 +262,7 @@ function run(command, args) {
 }
 
 export function publishNpmArtifact(directory, filename, tag, command = run) {
+  if (filename.includes("+")) throw new Error("npm normalizes SemVer build metadata; public release versions must omit build metadata");
   command("npm", ["publish", path.resolve(directory, filename), "--provenance", "--access", "public", "--tag", tag]);
 }
 
