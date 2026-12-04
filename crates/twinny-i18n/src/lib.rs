@@ -257,11 +257,19 @@ fn flatten_value(
     match value {
         serde_json::Value::Object(object) => {
             for (key, value) in object {
+                if key.is_empty() || key.contains('.') {
+                    return Err(format!(
+                        "translation resource key {key:?} must be a non-empty path segment without dots"
+                    ));
+                }
                 let path = if prefix.is_empty() {
                     key.clone()
                 } else {
                     format!("{prefix}.{key}")
                 };
+                if entries.contains_key(&path) {
+                    return Err(format!("duplicate flattened translation key {path:?}"));
+                }
                 flatten_value(value, &path, entries)?;
             }
             Ok(())
@@ -416,6 +424,9 @@ mod tests {
     fn rejects_non_object_resource_roots_and_unmatched_placeholders() {
         assert!(flatten_resource(r#""#).is_err());
         assert!(flatten_resource(r#""plain text""#).is_err());
+        assert!(
+            flatten_resource(r#"{"common":{"retry":"nested"},"common.retry":"flat"}"#).is_err()
+        );
         assert!(placeholders("}} {{name}}").is_err());
         assert!(placeholders("{{name").is_err());
         assert!(placeholders("{{{{count}}").is_err());
