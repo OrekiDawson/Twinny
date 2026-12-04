@@ -821,10 +821,10 @@ impl Drop for AppServerProcess {
             let _ = self.child.start_kill();
         }
         #[cfg(unix)]
-        if let Some(process_group_id) = self.process_id {
-            if terminate_process_tree(process_group_id).is_err() {
-                let _ = self.child.start_kill();
-            }
+        if let Some(process_group_id) = self.process_id
+            && terminate_process_tree(process_group_id).is_err()
+        {
+            let _ = self.child.start_kill();
         }
     }
 }
