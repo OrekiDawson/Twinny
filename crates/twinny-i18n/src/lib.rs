@@ -285,6 +285,13 @@ fn placeholders(message: &str) -> Result<BTreeSet<String>, String> {
         let next_open = rest.find("{{");
         let next_close = rest.find("}}");
 
+        if next_open.is_none() && next_close.is_none() {
+            if rest.contains(['{', '}']) {
+                return Err(format!("invalid interpolation delimiter in {message:?}"));
+            }
+            break;
+        }
+
         if matches!((next_open, next_close), (None, Some(_)))
             || matches!((next_open, next_close), (Some(open), Some(close)) if close < open)
         {
@@ -292,16 +299,19 @@ fn placeholders(message: &str) -> Result<BTreeSet<String>, String> {
         }
 
         let Some(start) = next_open else {
-            break;
+            return Err(format!("unopened interpolation placeholder in {message:?}"));
         };
+        if rest[..start].contains(['{', '}']) {
+            return Err(format!("invalid interpolation delimiter in {message:?}"));
+        }
         let after_open_offset = offset + start + 2;
         let after_open = &message[after_open_offset..];
         let Some(end) = after_open.find("}}") else {
             return Err(format!("unclosed interpolation placeholder in {message:?}"));
         };
         let name = after_open[..end].trim();
-        if name.is_empty() {
-            return Err(format!("empty interpolation placeholder in {message:?}"));
+        if name.is_empty() || name.contains(['{', '}']) {
+            return Err(format!("invalid interpolation placeholder in {message:?}"));
         }
         found.insert(name.to_owned());
         offset = after_open_offset + end + 2;
@@ -408,5 +418,8 @@ mod tests {
         assert!(flatten_resource(r#""plain text""#).is_err());
         assert!(placeholders("}} {{name}}").is_err());
         assert!(placeholders("{{name").is_err());
+        assert!(placeholders("{{{{count}}").is_err());
+        assert!(placeholders("{{count}}}").is_err());
+        assert!(placeholders("{literal}").is_err());
     }
 }
