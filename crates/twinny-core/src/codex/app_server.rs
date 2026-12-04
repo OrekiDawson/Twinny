@@ -684,9 +684,8 @@ pub fn model_list_request(request_id: u64, provider_id: Option<&str>) -> Value {
 mod tests {
     use super::{
         AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ResponseDeliveryGuard,
-        StreamEvent, app_server_args, event_queue_over_limit, hide_console_window,
-        model_list_request, pop_queued_event, read_limited_line, 响应信封有效, 是否为指定请求消息,
-        是否为服务端请求,
+        StreamEvent, app_server_args, event_queue_over_limit, model_list_request, pop_queued_event,
+        read_limited_line, 响应信封有效, 是否为指定请求消息, 是否为服务端请求,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -697,6 +696,18 @@ mod tests {
     };
     use tokio::io::{AsyncWriteExt, BufReader};
     use tokio::process::Command;
+
+    fn spawn_test_child(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command
+                .as_std_mut()
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+
+        command.spawn()
+    }
 
     async fn malformed_response_server() -> AppServerProcess {
         let mut command = if cfg!(windows) {
@@ -720,8 +731,7 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        hide_console_window(&mut command);
-        let mut child = command.spawn().expect("test App Server should start");
+        let mut child = spawn_test_child(&mut command).expect("test App Server should start");
         let stdin = child.stdin.take().expect("test stdin should be piped");
         let stdout = child.stdout.take().expect("test stdout should be piped");
         let stderr = child.stderr.take().expect("test stderr should be piped");
