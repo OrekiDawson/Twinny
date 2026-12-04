@@ -205,10 +205,6 @@ impl ManagedProcess {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        #[cfg(unix)]
-        if process_group_is_running(self.process_id)? {
-            return Ok(None);
-        }
         self.child.try_wait()
     }
 
@@ -306,20 +302,6 @@ pub(crate) fn terminate_process_tree(process_id: Option<u32>) -> io::Result<()> 
     }
 }
 
-#[cfg(unix)]
-fn process_group_is_running(process_id: Option<u32>) -> io::Result<bool> {
-    let Some(process_id) = process_id else {
-        return Ok(false);
-    };
-    let process_group = i32::try_from(process_id)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "process ID is out of range"))?;
-    match kill(Pid::from_raw(-process_group), None) {
-        Ok(()) | Err(nix::errno::Errno::EPERM) => Ok(true),
-        Err(nix::errno::Errno::ESRCH) => Ok(false),
-        Err(error) => Err(io::Error::from(error)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -410,18 +392,15 @@ mod tests {
         stdout.read_to_end(&mut output).await.unwrap();
         let status = process.wait().await.unwrap();
         let output = String::from_utf8(output).unwrap();
-        #[cfg(windows)]
-        let expected_directory = directory.clone();
-        #[cfg(not(windows))]
-        let expected_directory = std::fs::canonicalize(&directory).unwrap();
+        let mut output_fields = output.splitn(3, '|');
 
         assert!(status.success());
+        assert_eq!(output_fields.next(), Some("参数 含空格"));
+        assert_eq!(output_fields.next(), Some("环境 含 Unicode λ"));
+        let actual_directory = Path::new(output_fields.next().unwrap());
         assert_eq!(
-            output,
-            format!(
-                "参数 含空格|环境 含 Unicode λ|{}",
-                expected_directory.display()
-            )
+            std::fs::canonicalize(actual_directory).unwrap(),
+            std::fs::canonicalize(&directory).unwrap()
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -473,8 +452,6 @@ mod tests {
             .spawn()
             .unwrap();
 
-        #[cfg(unix)]
-        let process_id = process.id().unwrap();
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
         let mut descendant_id = String::new();
@@ -492,9 +469,6 @@ mod tests {
         .await
         .expect("root process did not exit while its descendant remained active");
 
-        #[cfg(unix)]
-        assert!(process.try_wait().unwrap().is_none());
-
         let status = tokio::time::timeout(Duration::from_secs(10), process.terminate_and_wait())
             .await
             .expect("process tree termination timed out")
@@ -502,13 +476,12 @@ mod tests {
         assert_eq!(status.code(), Some(0));
 
         #[cfg(unix)]
-        {
-            let group_id = i32::try_from(process_id).unwrap();
-            assert!(matches!(
-                kill(Pid::from_raw(-group_id), None),
-                Err(nix::errno::Errno::ESRCH)
-            ));
-        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut remaining = Vec::new();
+            reader.read_to_end(&mut remaining).await.unwrap();
+        })
+        .await
+        .expect("descendant kept the process output pipe open after tree termination");
     }
 
     #[tokio::test]
