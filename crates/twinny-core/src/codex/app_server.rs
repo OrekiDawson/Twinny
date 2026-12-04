@@ -637,15 +637,15 @@ impl AppServerProcess {
     /// Codex selects and refreshes the catalog for its active provider.
     async fn read_stream_event(&mut self) -> Result<StreamEvent, AppServerError> {
         if !self.stdout_open && !self.stderr_open {
-            return self
-                .child
-                .wait()
+            let status = wait_for_root(&mut self.child)
                 .await
-                .map(|status| StreamEvent {
-                    event: AppServerEvent::Exited(status),
-                    encoded_bytes: 0,
-                })
-                .map_err(AppServerError::Io);
+                .map_err(AppServerError::Io)?;
+            self.unusable.store(true, Ordering::Release);
+            self.terminate_and_wait().await?;
+            return Ok(StreamEvent {
+                event: AppServerEvent::Exited(status),
+                encoded_bytes: 0,
+            });
         }
 
         enum ReadResult {
@@ -1305,6 +1305,23 @@ mod tests {
                 .is_ok(),
             "root process was not reaped after the blocked write"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_streams_do_not_wait_forever_for_a_descendant() {
+        let mut process = test_app_server("", "sleep 60 >/dev/null 2>&1 </dev/null & exit 0").await;
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(process.next_event().await?, AppServerEvent::Exited(_)) {
+                    return Ok::<_, AppServerError>(());
+                }
+            }
+        })
+        .await
+        .expect("root exit should be detected after both streams close");
+        result.unwrap();
+        assert!(process.try_wait().await.unwrap().is_some());
     }
 
     #[tokio::test]
