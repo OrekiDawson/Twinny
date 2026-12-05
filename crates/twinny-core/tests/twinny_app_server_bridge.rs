@@ -91,6 +91,11 @@ fn main() {
   } else if line.contains("recover-approval") && line.contains("accept") {
    let id = pending_recovery.take().unwrap();
    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"paused\"}}}}}}").unwrap();
+  } else if line.contains("test/after-lease-loss") {
+   writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"recover-thread\",\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"complete\"}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":\"late-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"recover-thread\"}}}}").unwrap();
+  } else if line.contains("late-approval") && line.contains("accept") {
+   writeln!(out, "{{\"method\":\"test/late-approval-received\"}}").unwrap();
   } else if line.contains("test/release-recovery") {
    let id = pending_recovery.take().unwrap();
    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"lease-thread\",\"status\":\"paused\"}}}}}}").unwrap();
@@ -699,11 +704,12 @@ fn 恢复请求期间透传审批并先输出水位内事件() {
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.send(json!({"type":"goal/start","operationId":"recover-op","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
-    loop {
-        if 桥.next()["type"] == "goal/started" {
-            break;
+    let generation = loop {
+        let frame = 桥.next();
+        if frame["type"] == "goal/started" {
+            break frame["generation"].as_str().unwrap().to_owned();
         }
-    }
+    };
     桥.send(json!({"type":"goal/recoveryHandoff","requestId":"early","operationId":"recover-op","threadId":"recover-thread"}));
     let early = loop {
         let frame = 桥.next();
@@ -791,7 +797,69 @@ fn 恢复请求期间透传审批并先输出水位内事件() {
     assert!(目标租约::获取(&dir, 锁范围::运行, "recover-thread").is_err());
     let pause = 目标租约::获取(&dir, 锁范围::恢复, "recover-thread").unwrap();
     drop(pause);
+    let running_lock = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("twinny-goal-running-")
+        })
+        .unwrap();
+    std::fs::remove_dir(running_lock).unwrap();
+    let lost = loop {
+        let frame = 桥.next();
+        if frame["type"] == "goal/runLeaseLost" {
+            break frame;
+        }
+        assert_ne!(frame["type"], "goal/event", "unexpected terminal: {frame}");
+    };
+    assert_eq!(lost["operationId"], "recover-op");
+    assert_eq!(lost["threadId"], "recover-thread");
+    assert_eq!(lost["generation"], generation);
+    assert_eq!(lost["code"], "GOAL_RUN_LEASE_LOST");
+    桥.send(json!({"type":"send","message":{"method":"test/after-lease-loss"}}));
+    let mut notice_seen = false;
+    loop {
+        let frame = 桥.next();
+        assert_ne!(
+            frame["type"], "goal/event",
+            "lost lease must not yield a terminal: {frame}"
+        );
+        if frame["message"]["method"] == "thread/goal/updated" {
+            notice_seen = true;
+        }
+        if frame["message"]["id"] == "late-approval" {
+            assert!(notice_seen);
+            桥.send(json!({"type":"send","message":{"id":"late-approval","result":{"decision":"accept"}}}));
+            break;
+        }
+    }
+    loop {
+        let frame = 桥.next();
+        assert_ne!(frame["type"], "goal/runLeaseLost", "duplicate notification");
+        if frame["message"]["method"] == "test/late-approval-received" {
+            break;
+        }
+    }
     桥.send(json!({"type":"close"}));
+    loop {
+        let frame = 桥.next();
+        assert_ne!(
+            frame["type"], "goal/runLeaseLost",
+            "duplicate notification during close"
+        );
+        assert_ne!(
+            frame["type"], "goal/event",
+            "loss must not fabricate a terminal"
+        );
+        if frame["type"] == "cleanup" {
+            assert_eq!(frame["status"], "unknown");
+            assert_eq!(frame["code"], "PROCESS_CLEANUP_UNKNOWN");
+            break;
+        }
+    }
     assert!(!桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();

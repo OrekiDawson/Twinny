@@ -23,7 +23,7 @@ use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
     恢复本地结果未知, 恢复请求错误, 本地结果未知, 目标启动参数, 目标控制事件, 目标控制器, 目标操作,
-    目标更新来源,
+    目标更新来源, 运行租约失权通知,
 };
 use twinny_core::codex::goal_resume::{恢复资源, 恢复错误 as 资源错误};
 use twinny_core::codex::goal_resume_lock::目标租约;
@@ -366,6 +366,7 @@ struct 跟踪 {
     开始: Instant,
     代次: u64,
     本地已报告: bool,
+    运行失权已报告: bool,
 }
 
 fn 转发本地通知(
@@ -386,6 +387,28 @@ fn 转发本地通知(
             "threadId":通知.线程, "generation":通知.代次.to_string(), "code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}),
         )?;
         项.本地已报告 = true;
+    }
+    Ok(())
+}
+
+fn 转发运行失权(
+    通知: 运行租约失权通知,
+    活动: &mut HashMap<String, 跟踪>,
+    输出队列: &mpsc::Sender<Vec<u8>>,
+    字节: &AtomicUsize,
+) -> Result<(), &'static str> {
+    if let Some(项) = 活动.get_mut(&通知.线程)
+        && 项.操作 == 通知.操作
+        && 项.代次 == 通知.代次
+        && !项.运行失权已报告
+    {
+        输出(
+            输出队列,
+            字节,
+            json!({"type":"goal/runLeaseLost", "operationId":通知.操作,
+            "threadId":通知.线程, "generation":通知.代次.to_string(), "code":"GOAL_RUN_LEASE_LOST"}),
+        )?;
+        项.运行失权已报告 = true;
     }
     Ok(())
 }
@@ -479,10 +502,11 @@ async fn 运行(
     .map_err(|e| e.to_string())?;
     // 从初始化起由控制器消费全部有序项；空位只推进水位，不转发。
     let (连接, 上游) = Codex连接::启动带空位(进程);
-    let (控制, mut 事件流, mut 本地通知, mut 恢复本地通知) =
-        目标控制器::启动带恢复本地通知(连接.clone(), 上游, 0);
+    let (控制, mut 事件流, mut 本地通知, mut 恢复本地通知, mut 运行失权通知) =
+        目标控制器::启动带运行租约通知(连接.clone(), 上游, 0);
     let mut 本地已关闭 = false;
     let mut 恢复本地已关闭 = false;
+    let mut 运行失权已关闭 = false;
     let mut 初始化请求: Option<Value> = None;
     let mut 初始化成功 = false;
     let mut 已初始化 = false;
@@ -505,7 +529,13 @@ async fn 运行(
     let mut 取消待交付 = HashSet::<u64>::new();
     let mut 待处理输入 = None;
     let 结果 = '运行: loop {
+        while let Ok(通知) = 运行失权通知.try_recv() {
+            if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) {
+                break '运行 Err(e.into());
+            }
+        }
         if 事件已结束
+            && 运行失权已关闭
             && 本地已关闭
             && 恢复本地已关闭
             && 待输出恢复响应.is_empty()
@@ -544,6 +574,11 @@ async fn 运行(
                     (值["threadId"].as_str(), 值["operationId"].as_str())
                 && 活动.get(线程).is_some_and(|项| 项.操作 == 操作)
             {
+                while let Ok(通知) = 运行失权通知.try_recv() {
+                    if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) {
+                        break '运行 Err(e.into());
+                    }
+                }
                 活动.remove(线程);
             }
             if let Err(e) = 输出(输出队列, 字节, 值) {
@@ -554,6 +589,10 @@ async fn 运行(
         tokio::select! {
             _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
+            失权 = 运行失权通知.recv(), if !运行失权已关闭 => match 失权 {
+                Some(通知) => if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) { break Err(e.into()); },
+                None => 运行失权已关闭 = true,
+            },
             本地 = 本地通知.recv(), if !本地已关闭 => match 本地 {
                 Some(通知) => if let Err(e) = 转发本地通知(通知, &mut 活动, 输出队列, 字节) { break Err(e.into()); },
                 None => 本地已关闭 = true,
@@ -604,7 +643,12 @@ async fn 运行(
                         _ => None,
                     };
                     let (线程, 操作, 已结束, 内容) = 转换目标事件(事件, 用时);
-                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
+                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) {
+                        while let Ok(通知) = 运行失权通知.try_recv() {
+                            if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) { break '运行 Err(e.into()); }
+                        }
+                        活动.remove(&线程);
+                    }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"event":内容})) { break Err(e.into()); }
                 },
                 None => {
@@ -645,6 +689,10 @@ async fn 运行(
                             tokio::select! {
                                 _ = &mut *输出结束 => { 输出状态.已结束 = true; break '运行 Err("output closed".into()); },
                                 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
+                                失权 = 运行失权通知.recv(), if !运行失权已关闭 => match 失权 {
+                                    Some(通知) => if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) { break '运行 Err(e.into()); },
+                                    None => 运行失权已关闭 = true,
+                                },
                                 本地 = 本地通知.recv(), if !本地已关闭 => match 本地 {
                                     Some(通知) => if let Err(e) = 转发本地通知(通知, &mut 活动, 输出队列, 字节) { break '运行 Err(e.into()); },
                                     None => 本地已关闭 = true,
@@ -738,7 +786,7 @@ async fn 运行(
                             Ok(参数) => tokio::select! { 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)), 值 = 控制.开始带代次(参数) => 值 },
                         };
                         let 输出值 = match 回应 {
-                            Ok(代次) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 开始, 代次, 本地已报告: false }); json!({"type":"goal/started","operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
+                            Ok(代次) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 开始, 代次, 本地已报告: false, 运行失权已报告: false }); json!({"type":"goal/started","operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
                             Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
@@ -759,10 +807,11 @@ async fn 运行(
                                     let mut 失权 = 运行锁.订阅失权();
                                     let 控制 = 控制.clone();
                                     let 监控线程 = 线程.clone();
+                                    let 监控代次 = 活动.get(&线程).expect("validated tracking").代次;
                                     let 监控锁 = 运行锁.clone();
                                     tokio::spawn(async move {
                                         if !*失权.borrow() { let _ = 失权.changed().await; }
-                                        let _ = 控制.恢复租约失权(监控线程).await;
+                                        let _ = 控制.运行租约失权(监控线程, 监控代次).await;
                                         drop(监控锁);
                                     });
                                     运行租约表.insert(线程.clone(), 运行锁);
@@ -837,6 +886,9 @@ async fn 运行(
                                 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
                                 值 = 控制.结束跟踪(线程.clone()) => 值,
                             } { Ok(v) => v, Err(e) => break Err(e) } } else { false };
+                            while let Ok(通知) = 运行失权通知.try_recv() {
+                                if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) { break '运行 Err(e.into()); }
+                            }
                             活动.remove(&线程);
                             json!({"type":"goal/stopped","operationId":操作,"threadId":线程,"tracked":已跟踪})
                         };
@@ -1094,6 +1146,7 @@ mod tests {
                 开始: Instant::now(),
                 代次: u64::MAX,
                 本地已报告: false,
+                运行失权已报告: false,
             },
         );
         let 通知 = |操作: &str, 线程: &str, 代次| 本地结果未知 {
@@ -1109,6 +1162,38 @@ mod tests {
         let 值: Value = serde_json::from_slice(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(值["generation"], u64::MAX.to_string());
         assert_eq!(值["type"], "goal/localOutcomeUnknown");
+        assert!(rx.try_recv().is_err());
+        assert!(活动.contains_key("t"));
+    }
+
+    #[test]
+    fn 运行租约失权按操作和代次隔离且保留跟踪() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let 字节 = AtomicUsize::new(0);
+        let mut 活动 = HashMap::new();
+        活动.insert(
+            "t".into(),
+            跟踪 {
+                操作: "op".into(),
+                开始: Instant::now(),
+                代次: u64::MAX,
+                本地已报告: false,
+                运行失权已报告: false,
+            },
+        );
+        let 通知 = |操作: &str, 线程: &str, 代次| 运行租约失权通知 {
+            操作: 操作.into(),
+            线程: 线程.into(),
+            代次,
+        };
+        转发运行失权(通知("op", "t", 2), &mut 活动, &tx, &字节).unwrap();
+        转发运行失权(通知("other", "t", u64::MAX), &mut 活动, &tx, &字节).unwrap();
+        assert!(rx.try_recv().is_err());
+        转发运行失权(通知("op", "t", u64::MAX), &mut 活动, &tx, &字节).unwrap();
+        转发运行失权(通知("op", "t", u64::MAX), &mut 活动, &tx, &字节).unwrap();
+        let 值: Value = serde_json::from_slice(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(值["type"], "goal/runLeaseLost");
+        assert_eq!(值["generation"], u64::MAX.to_string());
         assert!(rx.try_recv().is_err());
         assert!(活动.contains_key("t"));
     }
