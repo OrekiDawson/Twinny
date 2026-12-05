@@ -87,7 +87,7 @@ codex-twinny-bridge uninstall
 
 Use `TWINNY_HOME=/path/to/home` with any command when you are not using the default home.
 
-When migrating an existing installation, stop the service and back up the Twinny data directory first, keeping the same `TWINNY_HOME`. Install the desired package from GitHub Releases, then run `codex-twinny-bridge update` to update the runner in that directory. The command automatically restarts only a managed service configured to use the runner; if it reports that the service does not use the runner, check the service configuration and verify the running version and existing data.
+When migrating an existing installation, stop the service and back up the Twinny data directory first, keeping the same `TWINNY_HOME`. Install the desired package from GitHub Releases, then run `codex-twinny-bridge update` to update the runner in that directory. The command automatically restarts only a managed service configured to use the runner. If the service does not use the runner, change its startup entrypoint to the updated runner, start the service manually, and verify the running version and existing data.
 
 Secrets are stored outside `config.toml`. Non-macOS installs, including Windows, store the Lark `app_secret` in the `lark_app_secret` field in `TWINNY_HOME/auth.json`. macOS installs use the system Keychain by default; with `--disable-keychain`, or if the Keychain write fails, the installer stores the secret in `auth.json` instead. On startup, Twinny reads `auth.json` first, then falls back to `TWINNY_LARK_APP_SECRET` and the legacy secret store (macOS Keychain, `runtime/secrets.json` on other platforms).
 

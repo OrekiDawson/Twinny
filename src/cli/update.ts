@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -79,7 +80,11 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
       )) {
         throw new Error("Twinny package is missing dist/main.js; build the package before updating");
       }
-      await installRunnerPackage(runnerDir, path.join(stage, filename), runCommand, registry);
+      const 归档目录 = path.join(runnerDir, ".twinny-archives");
+      await fs.mkdir(归档目录, { recursive: true });
+      const 持久归档 = path.join(归档目录, `${randomUUID()}.tgz`);
+      await fs.copyFile(path.join(stage, filename), 持久归档);
+      await installRunnerPackage(runnerDir, 持久归档, runCommand, registry);
     } finally {
       await fs.rm(stage, { recursive: true, force: true });
     }

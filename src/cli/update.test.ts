@@ -22,7 +22,10 @@ afterEach(async () => {
 describe("update command", () => {
   it("installs a temporary archive of the currently executing package", async () => {
     const home = await configuredHome();
-    const runCommand = vi.fn(async (_command: string, args: string[]) => ({ stdout: args[0] === "pack" ? '[{"filename":"twinny.tgz","files":[{"path":"dist/main.js"}]}]' : "", stderr: "", exitCode: 0 }));
+    const runCommand = vi.fn(async (_command: string, args: string[]) => {
+      if (args[0] === "pack") await fs.writeFile(path.join(args[args.indexOf("--pack-destination") + 1]!, "twinny.tgz"), "archive");
+      return { stdout: args[0] === "pack" ? '[{"filename":"twinny.tgz","files":[{"path":"dist/main.js"}]}]' : "", stderr: "", exitCode: 0 };
+    });
     const output = createOutput();
 
     await expect(runUpdateCommand({
@@ -36,11 +39,29 @@ describe("update command", () => {
 
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
-      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", expect.stringMatching(/twinny\.tgz$/)],
+      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", expect.stringMatching(/\.twinny-archives[/\\].+\.tgz$/)],
       expect.objectContaining({ stdio: "pipe" })
     );
     expect(runCommand.mock.calls[0][1]).toContain("--ignore-scripts");
   });
+
+  it("reinstalls from the lockfile after the temporary pack directory is removed", async () => {
+    const home = await configuredHome();
+    const fixture = path.join(home, "built-package");
+    await fs.mkdir(path.join(fixture, "dist"), { recursive: true });
+    await fs.writeFile(path.join(fixture, "package.json"), JSON.stringify({ name: "twinny-runner-fixture", version: "1.0.0", bin: { "twinny-fixture": "dist/main.js" } }));
+    await fs.writeFile(path.join(fixture, "dist", "main.js"), "console.log('fixture');\n");
+    const runCommand = vi.fn(async (command: string, args: string[]) => {
+      const actual = args[0] === "pack" ? [...args.slice(0, -1), fixture] : [...args, "--offline", "--ignore-scripts"];
+      return execa(command, actual, { stdio: "pipe" });
+    });
+    await runUpdateCommand({ home, restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: createOutput().writer });
+    const runner = twinnyRunnerDir(home);
+    const lock = JSON.parse(await fs.readFile(path.join(runner, "package-lock.json"), "utf8"));
+    expect(lock.packages[""].dependencies["twinny-runner-fixture"]).toContain(".twinny-archives");
+    await execa("npm", ["ci", "--prefix", runner, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], { stdio: "pipe" });
+    expect(await fs.readFile(path.join(runner, "node_modules", "twinny-runner-fixture", "dist", "main.js"), "utf8")).toContain("fixture");
+  }, 30_000);
 
   it("rejects a package missing its CLI entry before changing the runner", async () => {
     const home = await configuredHome();
