@@ -2,7 +2,7 @@
 
 本文件记录官方 Kodus CLI 当前可读取的 active 规则原文及相关审查配置；规则仍由 Kodus 管理。按其原有仓库、路径、状态和语境适用，不将其他项目专属要求扩展到 Twinny。用户明确指令及项目规范的适用范围不得擅自扩大。
 
-内容 SHA-256：`8e5636135285a7a8e3c6e65467bcd5dbeca86925c6cc8b1554cc07a48da8cb6d`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
+内容 SHA-256：`d8d6cef851d4ecc87df34a82bc7ecf55afec5f108350d5ed9d6467e149772fdf`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
 
 数据来源：`kodus rules view --repo-id global --json`、`kodus rules view --repo-id 1475715305 --json`、`kodus config remote show 1475715305 --json`。CLI 返回目录设置为 none；集中配置状态因当前认证不支持该查询，未验证。规则优先级未由本次 CLI 输出明确说明，不能据此推定。空路径按返回值保留，不自行推测 Glob。
 
