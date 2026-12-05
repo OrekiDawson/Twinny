@@ -98,7 +98,8 @@ async fn 等待失权(通知: &mut tokio::sync::watch::Receiver<bool>) {
 }
 
 /// 状态写入不能因等待方取消或检测到失权而释放租约：阻塞写入可能仍在执行。
-/// 任务持有两把租约直到写入结束，失权时先等待写入结束再封存；已发生的写入不可撤销。
+/// 一经发现失权或等待方取消便立即封存，同时持有两把租约直到写入结束。
+/// 已发生的写入不可撤销；回读须重新取得并确认有效租约。
 /// `写入` 必须在自身完成时确保所有实际文件写入已结束，不能先另行分离写入任务。
 /// 运行时关闭仍会中断此任务。调用方须处理旧锁协议的竞态，不能据此启用生产恢复。
 pub fn 持租约执行状态写入<L, T, F, C, H, HF>(
@@ -137,18 +138,24 @@ where
             return;
         }
         tokio::pin!(写入);
-        let (结果, 已失权) = tokio::select! {
+        let 结果 = tokio::select! {
             biased;
-            _ = 等待失权(&mut 运行通知) => (写入.await, true),
-            _ = 等待失权(&mut 恢复通知) => (写入.await, true),
-            _ = 发送.closed() => (写入.await, true),
-            结果 = &mut 写入 => (结果, false),
+            _ = 等待失权(&mut 运行通知) => None,
+            _ = 等待失权(&mut 恢复通知) => None,
+            _ = 发送.closed() => None,
+            结果 = &mut 写入 => Some(结果),
         };
-        let 结果 = if 已失权 || 发送.is_closed() || !有效(&运行通知, &恢复通知) {
-            失权处理().await;
-            Err(恢复错误::租约失权)
-        } else {
-            结果
+        let 结果 = match 结果 {
+            Some(结果) if !发送.is_closed() && 有效(&运行通知, &恢复通知) => 结果,
+            Some(_) => {
+                失权处理().await;
+                Err(恢复错误::租约失权)
+            }
+            None => {
+                失权处理().await;
+                let _ = 写入.await;
+                Err(恢复错误::租约失权)
+            }
         };
         let _ = 发送.send(结果);
     });
@@ -425,17 +432,21 @@ mod tests {
             等开始.await.unwrap();
             if 取消等待 {
                 drop(结果);
-                tokio::task::yield_now().await;
+                tokio::time::timeout(std::time::Duration::from_secs(1), 等封存)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(释放数.load(Ordering::SeqCst), 0);
                 放行.send(()).unwrap();
-                等封存.await.unwrap();
             } else {
                 恢复.send_replace(true);
-                tokio::task::yield_now().await;
+                tokio::time::timeout(std::time::Duration::from_secs(1), 等封存)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(释放数.load(Ordering::SeqCst), 0);
                 放行.send(()).unwrap();
                 assert!(matches!(结果.await.unwrap(), Err(恢复错误::租约失权)));
-                等封存.await.unwrap();
             }
             tokio::time::timeout(std::time::Duration::from_secs(1), async {
                 while 释放数.load(Ordering::SeqCst) != 2 {
