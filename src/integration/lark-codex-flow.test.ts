@@ -1471,6 +1471,9 @@ describe("Lark to Codex integration flow", () => {
       (trace) => trace.some((entry) => entry.kind === "codex.in" && traceText(entry).includes("compact_1") && traceText(entry).includes("turn/started")),
       "compact started notification"
     );
+    await harness.waitForExpect(() => {
+      expect(harness.repository.getLarkMessageById("m_compact")).toMatchObject({ codexTurnId: "compact_1" });
+    });
 
     await harness.dispatchLarkJsonl(jsonl({
       event: "im.message.receive_v1",
