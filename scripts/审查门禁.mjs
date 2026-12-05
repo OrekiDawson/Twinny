@@ -48,6 +48,11 @@ export function 判定审查门禁({ 检查, 文件, 文件数量, 线程 }) {
   return { 初核通过: 原因.length === 0, 文档候选, 文档豁免: "未核实", 业务验收: "未核实", 原因 };
 }
 
+// 初核不覆盖业务验收及跳过审查的历史覆盖，不能作为合并许可。
+export function 初核退出码(结果) {
+  return 结果.初核通过 ? 2 : 1;
+}
+
 function 请求(参数) {
   try {
     return JSON.parse(execFileSync("gh", ["api", ...参数], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
@@ -130,7 +135,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const 结果 = 核验现有PR(process.argv[2], process.argv[3]);
     console.log(JSON.stringify(结果, null, 2));
-    if (!结果.初核通过) process.exitCode = 1;
+    process.exitCode = 初核退出码(结果);
   } catch (错误) {
     console.error(错误.message);
     process.exitCode = 2;

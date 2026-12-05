@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { 判定审查门禁, 纯文档变更 } from "./审查门禁.mjs";
+import { 判定审查门禁, 纯文档变更, 初核退出码 } from "./审查门禁.mjs";
 
 const 项 = (id, name, app, conclusion = "success", status = "completed") => ({ id, name, app: { id: app }, conclusion, status });
 const 基础 = () => [
@@ -10,6 +10,11 @@ const 基础 = () => [
 ];
 const 源码 = [{ filename: "crates/core.rs", status: "modified" }];
 const 通过 = (检查, 文件 = 源码, 线程 = []) => 判定审查门禁({ 检查, 文件, 文件数量: 文件.length, 线程 }).初核通过;
+
+test("初核不能作为完整合并门禁的成功结果", () => {
+  assert.equal(初核退出码({ 初核通过: true }), 2);
+  assert.equal(初核退出码({ 初核通过: false }), 1);
+});
 
 test("仅接受可信来源完成的审查和 Socket 检查", () => {
   assert.equal(通过(基础()), true);
