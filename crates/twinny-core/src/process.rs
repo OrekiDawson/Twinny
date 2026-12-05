@@ -647,6 +647,28 @@ impl ManagedProcess {
         }
     }
 
+    #[cfg(windows)]
+    async fn 清理直接子进程回退(&mut self) -> io::Result<bool> {
+        if let Some(process) = &self.direct_process_handle {
+            return process
+                .terminate_and_wait(Duration::from_secs(10))
+                .map(|()| false);
+        }
+
+        if self.child.try_wait()?.is_none() {
+            self.child.start_kill()?;
+        }
+        tokio::time::timeout(Duration::from_secs(10), self.child.wait())
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "direct child did not exit before the cleanup deadline",
+                )
+            })??;
+        Ok(true)
+    }
+
     /// Returns a process-tree cleanup failure observed while waiting, without losing the root exit status.
     pub fn cleanup_error(&self) -> Option<String> {
         self.cleanup_error
@@ -749,36 +771,32 @@ impl ManagedProcess {
                     ))
                 })?;
                 if let Err(作业对象清理错误) = job_cleanup {
-                    let 根进程清理结果 = self
-                        .direct_process_handle
-                        .as_ref()
-                        .ok_or_else(|| {
+                    let 根进程已回收 = self
+                        .清理直接子进程回退()
+                        .await
+                        .map_err(|根进程清理错误| {
                             ProcessError::ProcessTreeTermination(format!(
-                                "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; verified direct process handle is unavailable"
+                                "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; direct child cleanup failed: {根进程清理错误}"
                             ))
-                        })?
-                        .terminate_and_wait(Duration::from_secs(10));
-                    if let Err(根进程终止错误) = 根进程清理结果 {
-                        return Err(ProcessError::ProcessTreeTermination(format!(
-                            "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; terminating the verified root process also failed: {根进程终止错误}"
-                        )));
-                    }
-                    match tokio::time::timeout(
-                        Duration::from_secs(10),
-                        self.child.inner_mut().wait(),
-                    )
-                    .await
-                    {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(根进程回收错误)) => {
-                            return Err(ProcessError::ProcessTreeTermination(format!(
-                                "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; waiting for the root process also failed: {根进程回收错误}"
-                            )));
-                        }
-                        Err(_) => {
-                            return Err(ProcessError::ProcessTreeTermination(format!(
-                                "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; waiting for the root process timed out"
-                            )));
+                        })?;
+                    if !根进程已回收 {
+                        match tokio::time::timeout(
+                            Duration::from_secs(10),
+                            self.child.inner_mut().wait(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(根进程回收错误)) => {
+                                return Err(ProcessError::ProcessTreeTermination(format!(
+                                    "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; waiting for the root process also failed: {根进程回收错误}"
+                                )));
+                            }
+                            Err(_) => {
+                                return Err(ProcessError::ProcessTreeTermination(format!(
+                                    "{作业对象错误}; {taskkill_summary}; Job Object descendant cleanup failed: {作业对象清理错误}; waiting for the root process timed out"
+                                )));
+                            }
                         }
                     }
                     return Err(ProcessError::ProcessTreeTermination(format!(
@@ -1388,6 +1406,19 @@ mod tests {
         标准输出.read_to_end(&mut 输出).await.unwrap();
         assert!(子进程.wait().await.unwrap().success());
         assert_eq!(输出, b"stdin input");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn explicit_cleanup_uses_original_child_when_auxiliary_handle_is_unavailable() {
+        let mut process = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn("Start-Sleep -Seconds 60", Path::new("."))
+            .await
+            .unwrap();
+        process.direct_process_handle = None;
+
+        assert!(process.清理直接子进程回退().await.unwrap());
+        assert!(process.child.try_wait().unwrap().is_some());
     }
 
     #[cfg(windows)]
