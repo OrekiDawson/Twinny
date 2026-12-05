@@ -369,7 +369,9 @@ async fn 运行(
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 最大票据 = 0_u64;
-    let 结果 = loop {
+    let mut 取消待交付 = HashSet::<u64>::new();
+    let mut 待处理输入 = None;
+    let 结果 = '运行: loop {
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
         // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
         if 事件流.is_empty()
@@ -403,6 +405,13 @@ async fn 运行(
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
                     let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
+                    if 票据.is_some_and(|ticket| 取消待交付.remove(&ticket)) {
+                        if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
+                            初始化请求 = None;
+                            初始化成功 = false;
+                        }
+                        continue;
+                    }
                     if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
                         初始化成功 = v.get("result").is_some() && v.get("error").is_none();
                         初始化请求 = None;
@@ -448,7 +457,7 @@ async fn 运行(
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
             },
-            消息 = 输入.recv(), if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
+            消息 = async { match 待处理输入.take() { Some(消息) => 消息, None => 输入.recv().await } }, if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                 Some(Err(错误)) => break Err(错误.into()),
                 Some(Ok(消息)) => match 消息.get("type").and_then(Value::as_str) {
@@ -466,17 +475,40 @@ async fn 运行(
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 初始化编号 = if 方法 == Some("initialize") { 原始.get("id").cloned() } else { None };
                         let 完成初始化 = 方法 == Some("initialized") && 初始化成功;
-                        let 写入 = tokio::select! {
-                            _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".into()); },
-                            结果 = tokio::time::timeout(写入超时, async {
-                                if 票据.is_some() { 连接.发送原始可取消(原始.clone()).await.map(Some) }
-                                else { 连接.发送原始(原始.clone()).await.map(|()| None) }
-                            }) => 结果,
+                        let 写入任务 = tokio::time::timeout(写入超时, async {
+                            if 票据.is_some() { 连接.发送原始可取消(原始.clone()).await.map(Some) }
+                            else { 连接.发送原始(原始.clone()).await.map(|()| None) }
+                        });
+                        tokio::pin!(写入任务);
+                        let mut 写入中已取消 = false;
+                        let 写入 = loop {
+                            tokio::select! {
+                                _ = &mut *输出结束 => { *输出已结束 = true; break '运行 Err("output closed".into()); },
+                                结果 = &mut 写入任务 => break 结果,
+                                后续 = 输入.recv(), if 票据.is_some() && 待处理输入.is_none() => {
+                                    match 后续 {
+                                        Some(Ok(值)) if 值.as_object().is_some_and(|对象| 对象.len() == 2)
+                                            && 值.get("type").and_then(Value::as_str) == Some("cancelRequest")
+                                            && 值.get("ticket").and_then(|值| 新票据(值, 0)) == 票据 => {
+                                                写入中已取消 = true;
+                                            },
+                                        其他 => 待处理输入 = Some(其他),
+                                    }
+                                },
+                            }
                         };
                         match 写入 {
                             Ok(Ok(令牌)) => {
                                 if let (Some(票据), Some(令牌), Some(编号)) = (票据, 令牌, 原始.get("id")) {
                                     原始请求.insert(票据, (编号.clone(), 令牌));
+                                    if 写入中已取消 {
+                                        match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
+                                            Ok(Ok(true)) => { 原始请求.remove(&票据); },
+                                            Ok(Ok(false)) => { 取消待交付.insert(票据); },
+                                            Ok(Err(e)) => break '运行 Err(e.to_string()),
+                                            Err(_) => break '运行 Err("request cancellation timed out; outcome unknown".into()),
+                                        }
+                                    }
                                 }
                                 if 初始化编号.is_some() { 初始化请求 = 初始化编号; 初始化成功 = false; 已初始化 = false; }
                                 if 完成初始化 { 已初始化 = true; }

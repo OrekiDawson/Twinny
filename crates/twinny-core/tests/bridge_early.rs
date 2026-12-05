@@ -201,6 +201,63 @@ fn 写入确认超时丢弃提前响应并回收上游() {
 }
 
 #[test]
+fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
+    let (dir, mut child, mut input, rx, reader) = start();
+    send(&mut input, request());
+    wait_early(&dir);
+
+    // Fill more than the eight-frame bridge input channel. Completion proves
+    // the bridge consumed cancellation while the upstream write was blocked.
+    let (done, completed) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let cancel = format!(
+            "{{\"type\":\"cancelRequest\",\"ticket\":1{}}}\n",
+            " ".repeat(256 * 1024)
+        );
+        for _ in 0..12 {
+            input.write_all(cancel.as_bytes()).unwrap();
+        }
+        input.flush().unwrap();
+        done.send(input).unwrap();
+    });
+    let input = completed.recv_timeout(Duration::from_secs(5));
+    if input.is_err() {
+        std::fs::write(dir.join("gate"), "open").unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = writer.join();
+        panic!("bridge did not consume cancellation during blocked write");
+    }
+    let mut input = input.unwrap();
+    writer.join().unwrap();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    std::fs::write(dir.join("gate"), "open").unwrap();
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("bridge output timeout")
+    };
+    assert_eq!(next()["message"]["method"], "test/after");
+    let approval = next();
+    assert_eq!(approval["message"]["id"], "approval-id");
+    assert_eq!(approval["message"]["method"], "test/approval");
+    send(
+        &mut input,
+        json!({"type":"send","message":{"id":"approval-id","result":{"decision":"accept"}}}),
+    );
+    assert_eq!(next()["message"]["method"], "test/approvalReceived");
+    send(&mut input, json!({"type":"close"}));
+    assert!(child.wait().unwrap().success());
+    let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
+    reader.join().unwrap();
+    assert!(
+        !tail
+            .iter()
+            .any(|event| event["message"]["id"] == "external")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 提前响应和取消交错时保留后续通知审批顺序() {
     let (dir, mut child, mut input, rx, _reader) = start();
     send(&mut input, request());
