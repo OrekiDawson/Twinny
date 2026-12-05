@@ -272,12 +272,24 @@ mod tests {
     #[tokio::test]
     async fn 并发更新不丢失其他线程且清除持久生效() {
         let 目录 = 临时目录::新建();
-        let (一, 二) = tokio::join!(
-            更新标记(&目录.0, "a", Some(12.0)),
-            更新标记(&目录.0, "b", Some(34.0))
-        );
-        一.unwrap();
-        二.unwrap();
+        let 锁 = 目标租约::获取(&目录.0, 锁范围::状态, "").unwrap();
+        let 同步 = std::sync::Arc::new(tokio::sync::Barrier::new(3));
+        let 更新 = |线程: &'static str, 标记| {
+            let 路径 = 目录.0.clone();
+            let 同步 = 同步.clone();
+            tokio::spawn(async move {
+                同步.wait().await;
+                更新标记(&路径, 线程, Some(标记)).await
+            })
+        };
+        let 一 = 更新("a", 12.0);
+        let 二 = 更新("b", 34.0);
+        同步.wait().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!一.is_finished() && !二.is_finished());
+        drop(锁);
+        一.await.unwrap().unwrap();
+        二.await.unwrap().unwrap();
         let 状态 = 读取状态(&目录.0).unwrap();
         assert_eq!(状态.标记("a").unwrap(), Some(12.0));
         assert_eq!(状态.标记("b").unwrap(), Some(34.0));
