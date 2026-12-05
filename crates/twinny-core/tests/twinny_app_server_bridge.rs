@@ -775,6 +775,10 @@ fn 恢复中断并隔离迟到响应(停止: bool) {
     loop {
         let 事件 = 桥.next();
         assert_ne!(事件["type"], "goal/recoveryResponse");
+        assert!(
+            !(事件["type"] == "goal/event" && 事件["operationId"] == "lease-op"),
+            "已停止或失权的操作收到迟到的派生事件: {事件}"
+        );
         if 事件["message"]["method"] == "test/recovery-released" {
             break;
         }
