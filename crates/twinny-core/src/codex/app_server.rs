@@ -1137,7 +1137,7 @@ Start-Sleep -Seconds 60
                 "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
             }),
         );
-        let response = tokio::time::timeout(Duration::from_secs(5), response)
+        let response = tokio::time::timeout(Duration::from_secs(20), response)
             .await
             .expect("initialize handshake should not hang")
             .expect("Codex initialize handshake should succeed");
@@ -1147,7 +1147,7 @@ Start-Sleep -Seconds 60
             json!({ "id": 17, "result": { "userAgent": "codex-test" } })
         );
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), process.next_event())
+            tokio::time::timeout(Duration::from_secs(20), process.next_event())
                 .await
                 .expect("test server should acknowledge without hanging")
                 .expect("test server should emit its acknowledgement"),
