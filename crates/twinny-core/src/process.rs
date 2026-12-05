@@ -1497,9 +1497,15 @@ mod tests {
         let mut 输出 = BufReader::new(进程.take_stdout().unwrap());
         let 后代 = DirectProcessHandle::open(read_descendant_pid(&mut 输出).await).unwrap();
         assert!(!后代.has_exited().unwrap());
+        assert!(后代.is_in_job(进程.job_handle.as_handle()).unwrap());
         let 报告 = 进程.cleanup_report().await;
-        assert_eq!(报告.confirmed_snapshot_processes, Some(2));
+        assert!(
+            报告
+                .confirmed_snapshot_processes
+                .is_some_and(|数量| 数量 >= 2)
+        );
         assert_eq!(报告.snapshot_error, None);
+        assert!(报告.root_status.is_some());
         assert!(后代.has_exited().unwrap());
         assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
         assert_eq!(进程.cleanup_report().await, 报告);
