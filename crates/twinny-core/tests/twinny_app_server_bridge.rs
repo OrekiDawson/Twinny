@@ -42,6 +42,14 @@ fn main() {
   } else if line.contains("test/flood") {
    let payload = "x".repeat(4096);
    for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
+  } else if line.contains("test/retry-errors") {
+   for turn in ["old", "current"] {
+    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
+   }
+   for (thread, turn, marker) in [("other", "current", "other-thread"), ("t", "old", "old-turn"), ("t", "current", "accepted")] {
+    writeln!(out, "{{\"method\":\"error\",\"params\":{{\"threadId\":\"{thread}\",\"turnId\":\"{turn}\",\"willRetry\":true,\"error\":{{\"message\":\"{marker}\",\"codexErrorInfo\":{{\"kind\":\"network\"}}}},\"extra\":{{\"attempt\":2}}}}}}").unwrap();
+   }
+   writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
   } else if line.contains("test/scenario") {
    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"scenario-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
    if line.contains("cleared") {
@@ -56,8 +64,14 @@ fn main() {
    }
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
-   writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
-   writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+   if line.contains("missing-thread") {
+    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
+   } else if line.contains("rejected-thread") {
+    writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32000,\"message\":\"test-secret-token\"}}}}").unwrap();
+   } else {
+    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
+    writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+   }
   } else if line.contains("thread/goal/set") {
    if !line.contains("my objective") || !line.contains("\"status\":\"active\"") { std::process::exit(8); }
    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
@@ -510,6 +524,106 @@ fn 原始通知先于目标终态且结果符合旧语义() {
 }
 
 #[test]
+fn 可重试错误保留参数且仅转发当前线程当前轮次() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected");
+        if 事件["type"] == "goal/event" && 事件["event"]["type"] == "changed" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"method":"test/retry-errors"}}));
+    let mut 原始错误 = Vec::new();
+    let mut 回调参数 = Vec::new();
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "upstream" && 事件["message"]["method"] == "error" {
+            原始错误.push(事件["message"]["params"].clone());
+        }
+        if 事件["type"] != "goal/event" {
+            continue;
+        }
+        match 事件["event"]["type"].as_str() {
+            Some("retryableError") => {
+                assert_eq!(事件["operationId"], "op");
+                assert_eq!(事件["threadId"], "t");
+                let 参数 = 事件["event"]["params"].clone();
+                assert_eq!(原始错误.last(), Some(&参数));
+                回调参数.push(参数);
+            }
+            Some("result") => break,
+            Some("failure" | "upstreamError") => panic!("意外终止: {事件}"),
+            _ => {}
+        }
+    }
+    assert_eq!(原始错误.len(), 3);
+    assert_eq!(回调参数.len(), 1);
+    assert_eq!(
+        回调参数[0],
+        json!({"threadId":"t","turnId":"current","willRetry":true,"error":{"message":"accepted","codexErrorInfo":{"kind":"network"}},"extra":{"attempt":2}})
+    );
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 目标完成超时通过桥接保留稳定错误码() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"timeout-op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":300}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected");
+        if 事件["type"] == "goal/event" && 事件["event"]["type"] == "failure" {
+            assert_eq!(事件["operationId"], "timeout-op");
+            assert_eq!(事件["event"]["code"], "CODEX_THREAD_GOAL_TIMEOUT");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    for (线程, 代码) in [
+        ("missing-thread", "CODEX_THREAD_GOAL_MISSING"),
+        ("rejected-thread", "CODEX_THREAD_GOAL_FAILED"),
+    ] {
+        桥.send(json!({"type":"goal/start","operationId":线程,"threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        loop {
+            let 事件 = 桥.next();
+            assert_ne!(事件["type"], "goal/rejected");
+            assert!(!事件.to_string().contains("test-secret-token"));
+            if 事件["type"] == "goal/event" && 事件["event"]["type"] == "failure" {
+                assert_eq!(事件["operationId"], 线程);
+                assert_eq!(事件["event"]["code"], 代码);
+                break;
+            }
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 输出持续阻塞时关闭连接且不无限积压() {
     let (mut 桥, dir) = 启动配置(false, Duration::from_secs(20));
     桥.send(json!({"type":"send","message":{"method":"test/flood"}}));
@@ -572,6 +686,7 @@ fn 活动目标在进程退出或主动关闭时收到失败() {
         while let Ok(事件) = 桥.lines.recv_timeout(Duration::from_secs(15)) {
             if 事件["type"] == "goal/event" && 事件["event"]["type"] == "failure" {
                 assert_eq!(事件["operationId"], "op");
+                assert_eq!(事件["event"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
                 失败 = true;
             }
             if 事件["type"] == "exit" {
