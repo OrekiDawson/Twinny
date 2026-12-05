@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Guard(Child);
@@ -23,9 +26,11 @@ fn 恢复响应在受控慢读取时保留审批和通知顺序() {
 }
 
 fn 检查恢复响应(慢读取: bool) {
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "twinny-recovery-stream-{}-{}",
+        "twinny-recovery-stream-{}-{}-{}",
         std::process::id(),
+        NEXT_DIR.fetch_add(1, Ordering::Relaxed),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
