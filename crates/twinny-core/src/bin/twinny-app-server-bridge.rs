@@ -31,12 +31,32 @@ const 队列上限: usize = 8;
 const 输出条数上限: usize = 128;
 const 输出字节上限: usize = 16 * 1024 * 1024;
 const 写入超时: Duration = Duration::from_secs(10);
+// 仅在运行循环观察到 stdout 停滞时使用；其他失败保留通用非零退出码。
+const 输出停滞退出码: i32 = 2;
 const 清理等待上限: Duration = Duration::from_secs(25);
 const 原始请求上限: usize = 32;
 const 最大安全票据: u64 = 9_007_199_254_740_991;
 
 fn 新票据(值: &Value, 最大已用: u64) -> Option<u64> {
     值.as_u64().filter(|n| *n > 最大已用 && *n <= 最大安全票据)
+}
+
+fn 输出停滞原因(
+    通知: Result<(), oneshot::error::RecvError>, 已确认: &mut bool
+) -> String {
+    match 通知 {
+        Ok(()) => {
+            *已确认 = true;
+            "output write stalled".to_owned()
+        }
+        Err(_) => "output watchdog unavailable".to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct 输出状态 {
+    已结束: bool,
+    已确认停滞: bool,
 }
 
 struct 配置 {
@@ -375,7 +395,7 @@ async fn 运行(
     字节: &AtomicUsize,
     输出结束: &mut oneshot::Receiver<Result<(), ()>>,
     输出停滞: &mut oneshot::Receiver<()>,
-    输出已结束: &mut bool,
+    输出状态: &mut 输出状态,
 ) -> Result<bool, String> {
     let 进程 = AppServerProcess::启动并配置_bash_钩子(
         &配置.codex,
@@ -433,8 +453,8 @@ async fn 运行(
             continue;
         }
         tokio::select! {
-            _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".to_owned()); },
-            _ = &mut *输出停滞 => break Err("output write stalled".to_owned()),
+            _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
+            通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
                     let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
@@ -514,8 +534,8 @@ async fn 运行(
                         let mut 写入中已取消 = false;
                         let 写入 = loop {
                             tokio::select! {
-                                _ = &mut *输出结束 => { *输出已结束 = true; break '运行 Err("output closed".into()); },
-                                _ = &mut *输出停滞 => break '运行 Err("output write stalled".into()),
+                                _ = &mut *输出结束 => { 输出状态.已结束 = true; break '运行 Err("output closed".into()); },
+                                通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
                                 结果 = &mut 写入任务 => break 结果,
                                 后续 = 输入.recv(), if 票据.is_some() && 待处理输入.is_none() => {
                                     match 后续 {
@@ -581,7 +601,7 @@ async fn 运行(
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
                             Ok(参数) => tokio::select! {
-                                _ = &mut *输出停滞 => break '运行 Err("output write stalled".into()),
+                                通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
                                 值 = 控制.开始(参数) => 值,
                             },
                         };
@@ -633,7 +653,7 @@ async fn 运行(
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"operation does not match thread"})
                         } else {
                             let 已跟踪 = if 活动.contains_key(&线程) { match tokio::select! {
-                                _ = &mut *输出停滞 => break '运行 Err("output write stalled".into()),
+                                通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
                                 值 = 控制.结束跟踪(线程.clone()) => 值,
                             } { Ok(v) => v, Err(e) => break Err(e) } } else { false };
                             活动.remove(&线程);
@@ -691,7 +711,7 @@ async fn main() {
             }
         }
     });
-    let mut 输出已结束 = false;
+    let mut 输出状态 = 输出状态::default();
     let 结果 = match 解析参数() {
         Ok(配置) => {
             运行(
@@ -701,7 +721,7 @@ async fn main() {
                 &字节,
                 &mut 完成,
                 &mut 停滞接收,
-                &mut 输出已结束,
+                &mut 输出状态,
             )
             .await
         }
@@ -714,7 +734,10 @@ async fn main() {
     drop(输出发送);
     // 若客户端不再读取，不能无限等待输出线程。
     let 输出成功 =
-        !输出已结束 && matches!(tokio::time::timeout(写入超时, 完成).await, Ok(Ok(Ok(()))));
+        !输出状态.已结束 && matches!(tokio::time::timeout(写入超时, 完成).await, Ok(Ok(Ok(()))));
+    if 输出状态.已确认停滞 {
+        std::process::exit(输出停滞退出码);
+    }
     if 失败 || !输出成功 {
         std::process::exit(1);
     }
@@ -723,6 +746,20 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 监控器失效不能冒充输出停滞() {
+        let (发送, 接收) = oneshot::channel::<()>();
+        drop(发送);
+        let mut 已确认 = false;
+        assert_eq!(
+            输出停滞原因(接收.blocking_recv(), &mut 已确认),
+            "output watchdog unavailable"
+        );
+        assert!(!已确认);
+        assert_eq!(输出停滞原因(Ok(()), &mut 已确认), "output write stalled");
+        assert!(已确认);
+    }
 
     #[test]
     fn 清理报告只输出固定分类不泄露原因() {
