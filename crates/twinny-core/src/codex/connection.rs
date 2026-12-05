@@ -10,7 +10,7 @@ const 命令容量: usize = 64;
 const 事件容量: usize = 16;
 const 待回复上限: usize = 64;
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum 连接错误 {
     #[error("Codex connection stopped; the request outcome may be unknown")]
     已断开,
@@ -22,8 +22,21 @@ pub enum 连接错误 {
     请求过多,
     #[error("The server request is no longer pending")]
     服务端请求不存在,
-    #[error("Failed to clean up Codex process: {0}")]
+    #[error("Failed to clean up Codex process")]
     回收失败(String),
+}
+
+impl std::fmt::Debug for 连接错误 {
+    fn fmt(&self, 格式: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::已断开 => 格式.write_str("已断开"),
+            Self::远端(_) => 格式.write_str("远端([REDACTED])"),
+            Self::响应无效 => 格式.write_str("响应无效"),
+            Self::请求过多 => 格式.write_str("请求过多"),
+            Self::服务端请求不存在 => 格式.write_str("服务端请求不存在"),
+            Self::回收失败(_) => 格式.write_str("回收失败([REDACTED])"),
+        }
+    }
 }
 
 enum 命令 {
@@ -325,7 +338,11 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(!错误.to_string().contains("sensitive-token"));
+        assert!(!format!("{错误:?}").contains("sensitive-token"));
         assert!(matches!(错误, 连接错误::远端(value) if value["message"] == "sensitive-token"));
+        let 清理错误 = 连接错误::回收失败("sensitive-token".into());
+        assert!(!清理错误.to_string().contains("sensitive-token"));
+        assert!(!format!("{清理错误:?}").contains("sensitive-token"));
         连接.关闭().await.unwrap();
     }
 }
