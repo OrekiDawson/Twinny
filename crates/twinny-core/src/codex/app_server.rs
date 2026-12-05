@@ -155,6 +155,7 @@ pub struct AppServerProcess {
     unusable: Arc<AtomicBool>,
     标准错误可排空: bool,
     terminated: bool,
+    cleanup_error: Option<String>,
 }
 
 async fn read_stream_event_parts(
@@ -314,6 +315,7 @@ impl AppServerProcess {
             unusable: Arc::new(AtomicBool::new(false)),
             标准错误可排空: false,
             terminated: false,
+            cleanup_error: None,
         })
     }
 
@@ -779,8 +781,10 @@ impl AppServerProcess {
             return Ok(None);
         };
         self.unusable.store(true, Ordering::Release);
-        if !self.terminated {
-            self.terminate_and_wait().await?;
+        if !self.terminated
+            && let Err(error) = self.terminate_and_wait().await
+        {
+            self.cleanup_error = Some(error.to_string());
         }
         Ok(Some(status))
     }
@@ -800,6 +804,11 @@ impl AppServerProcess {
 
     pub fn id(&self) -> Option<u32> {
         self.child.id()
+    }
+
+    /// Returns a process-tree cleanup failure observed after the root exited.
+    pub fn cleanup_error(&self) -> Option<&str> {
+        self.cleanup_error.as_deref()
     }
 }
 
@@ -930,6 +939,7 @@ mod tests {
             unusable: Arc::new(AtomicBool::new(false)),
             标准错误可排空: false,
             terminated: false,
+            cleanup_error: None,
         }
     }
 
@@ -1271,6 +1281,7 @@ mod tests {
         .expect("observing the exited root should terminate its descendants")
         .unwrap();
         assert_eq!(status.code(), Some(23));
+        assert_eq!(process.cleanup_error(), None);
         let mut remaining = Vec::new();
         tokio::time::timeout(
             Duration::from_secs(5),
