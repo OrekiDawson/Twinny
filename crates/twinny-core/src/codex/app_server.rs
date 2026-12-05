@@ -1896,6 +1896,19 @@ fn main() {
             )
             .unwrap();
             assert_eq!(包装响应["result"]["args"], 直接响应["result"]["args"]);
+            let 预期配置目录 = 目录
+                .to_str()
+                .unwrap()
+                .as_bytes()
+                .iter()
+                .map(|字节| format!("{字节:02x}"))
+                .collect::<String>();
+            for 响应 in [&直接响应, &包装响应] {
+                assert_eq!(
+                    响应["result"]["args"].as_str().unwrap().rsplit('-').next(),
+                    Some(预期配置目录.as_str())
+                );
+            }
             shim.terminate_and_wait().await.unwrap();
             等待探针退出(&包装探针).await;
         }
