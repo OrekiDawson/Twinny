@@ -397,7 +397,15 @@ impl AppServerProcess {
     }
 
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
-        self.send_inner(message, None).await
+        self.send_inner(message, None, None, false).await
+    }
+
+    /// 已读取的事件入队前暂停后续标准输出读取，保持事件顺序。
+    pub(crate) async fn send_without_reading(
+        &mut self,
+        message: &Value,
+    ) -> Result<(), AppServerError> {
+        self.send_inner(message, None, None, true).await
     }
 
     /// 等待写入端已派发的操作结束；不证明被取消的 JSON 帧已经完整送达。
@@ -413,30 +421,68 @@ impl AppServerProcess {
 
     /// 写入受阻时按读取顺序交付事件；接收方必须立即返回并自行限制积压。
     /// stdout 关闭与进程退出作为发送错误返回，不通过回调交付。
+    #[cfg(test)]
     pub(crate) async fn send_with_event_sink(
         &mut self,
         message: &Value,
         sink: &mut (dyn FnMut(AppServerEvent) -> Result<(), AppServerError> + Send),
     ) -> Result<(), AppServerError> {
-        self.send_inner(message, Some(sink)).await
+        let mut wrapped = |event| sink(event).map(|()| None);
+        self.send_inner(message, Some(&mut wrapped), None, false)
+            .await
+    }
+
+    pub(crate) async fn send_with_backpressured_sink(
+        &mut self,
+        message: &Value,
+        sink: &mut (
+                 dyn FnMut(AppServerEvent) -> Result<Option<AppServerEvent>, AppServerError> + Send
+             ),
+        ready: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), AppServerError> {
+        self.send_inner(message, Some(sink), Some(ready), false)
+            .await
     }
 
     async fn send_inner(
         &mut self,
         message: &Value,
-        mut sink: Option<&mut (dyn FnMut(AppServerEvent) -> Result<(), AppServerError> + Send)>,
+        mut sink: Option<
+            &mut (
+                     dyn FnMut(AppServerEvent) -> Result<Option<AppServerEvent>, AppServerError>
+                         + Send
+                 ),
+        >,
+        mut ready: Option<&mut tokio::sync::watch::Receiver<bool>>,
+        pause_reads: bool,
     ) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
         let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
         if let Some(sink) = sink.as_mut() {
-            while let Some(event) =
-                pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
-            {
-                if let Err(error) = sink(event) {
-                    let error = self.fail_event_handling(error).await;
-                    guard.complete();
-                    return Err(error);
+            while !self.queued_events.is_empty() {
+                let mut event =
+                    pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+                        .expect("queued event");
+                loop {
+                    match sink(event) {
+                        Ok(None) => break,
+                        Ok(Some(pending)) => {
+                            event = pending;
+                            let ready = ready.as_mut().ok_or(AppServerError::SessionUnusable)?;
+                            if !*ready.borrow_and_update() {
+                                ready
+                                    .changed()
+                                    .await
+                                    .map_err(|_| AppServerError::SessionUnusable)?;
+                            }
+                        }
+                        Err(error) => {
+                            let error = self.fail_event_handling(error).await;
+                            guard.complete();
+                            return Err(error);
+                        }
+                    }
                 }
             }
         }
@@ -456,12 +502,17 @@ impl AppServerProcess {
                 stdin.flush().await
             };
             tokio::pin!(write);
+            let mut pending = None;
+            let mut written = false;
             loop {
+                if written && pending.is_none() {
+                    break Ok(());
+                }
                 let step = {
                     let child = &mut self.child;
                     tokio::select! {
                         biased;
-                        result = &mut write => SendResult::Written(result),
+                        result = &mut write, if !written => SendResult::Written(result),
                         event = read_stream_event_parts(
                             child,
                             &mut self.stdout,
@@ -470,14 +521,15 @@ impl AppServerProcess {
                             &mut self.stderr_line_buffer,
                             &mut self.stdout_open,
                             &mut self.stderr_open,
-                        ) => match event {
+                        ), if pending.is_none() && !written && !pause_reads => match event {
                             Err(error) => SendResult::StreamError(error),
                             Ok(StreamEvent { event: AppServerEvent::Exited(status), .. }) => SendResult::Exited(status),
                             Ok(StreamEvent { event: AppServerEvent::StdoutClosed, .. }) => SendResult::StdoutClosed,
                             Ok(event) => {
                                 if let Some(sink) = sink.as_mut() {
                                     match sink(event.event) {
-                                        Ok(()) => continue,
+                                        Ok(None) => continue,
+                                        Ok(Some(event)) => { pending = Some(event); if let Some(ready) = ready.as_mut() { ready.borrow_and_update(); } continue; },
                                         Err(error) => SendResult::SinkError(error),
                                     }
                                 } else if queue_event_parts(
@@ -491,10 +543,24 @@ impl AppServerProcess {
                                 }
                             }
                         },
+                        changed = async { ready.as_mut().expect("pending sink needs readiness").changed().await }, if pending.is_some() => {
+                            if changed.is_err() { SendResult::SinkError(AppServerError::SessionUnusable) }
+                            else {
+                                let event = pending.take().expect("pending event");
+                                match sink.as_mut().expect("pending sink")(event) {
+                                    Ok(next) => { pending = next; if pending.is_some() { ready.as_mut().expect("ready").borrow_and_update(); } continue; },
+                                    Err(error) => SendResult::SinkError(error),
+                                }
+                            }
+                        },
                     }
                 };
                 match step {
-                    SendResult::Written(result) => break result.map_err(AppServerError::Io),
+                    SendResult::Written(Ok(())) => {
+                        written = true;
+                        continue;
+                    }
+                    SendResult::Written(Err(error)) => break Err(AppServerError::Io(error)),
                     SendResult::StreamError(error) => {
                         self.record_cleanup_failure(&error);
                         break Err(error);
