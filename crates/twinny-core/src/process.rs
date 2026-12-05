@@ -211,9 +211,17 @@ impl ProcessTreeTerminationHandle {
                 },
                 None => "managed process has no Windows Job Object handle".to_owned(),
             };
-            同步清理_windows_子进程树(self.process_id).map_err(|taskkill_error| {
-                io::Error::other(format!("{job_error}; taskkill failed: {taskkill_error}"))
-            })
+            match 同步清理_windows_子进程树(self.process_id) {
+                Ok(()) => Ok(()),
+                Err(taskkill_error) => match 同步清理_windows_根进程(self.process_id) {
+                    Ok(()) => Err(io::Error::other(format!(
+                        "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child was terminated but descendants were not confirmed"
+                    ))),
+                    Err(root_error) => Err(io::Error::other(format!(
+                        "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child cleanup failed: {root_error}"
+                    ))),
+                },
+            }
         }
 
         #[cfg(unix)]
@@ -470,12 +478,29 @@ async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()
 
 #[cfg(windows)]
 pub(crate) fn 同步清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()> {
+    同步运行_windows_taskkill(进程编号, true)
+}
+
+#[cfg(windows)]
+fn 同步清理_windows_根进程(进程编号: Option<u32>) -> io::Result<()> {
+    同步运行_windows_taskkill(进程编号, false)
+}
+
+#[cfg(windows)]
+fn 同步运行_windows_taskkill(
+    进程编号: Option<u32>, 包含子进程: bool
+) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     let 进程编号 = 获取_windows_进程编号(进程编号)?;
+    let mut args = vec!["/PID".to_owned(), 进程编号.to_string()];
+    if 包含子进程 {
+        args.push("/T".to_owned());
+    }
+    args.push("/F".to_owned());
     let mut child = std::process::Command::new(windows_taskkill_exe()?)
-        .args(["/PID", &进程编号.to_string(), "/T", "/F"])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -591,6 +616,8 @@ mod tests {
     use tokio::io::AsyncWriteExt;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
+    #[cfg(windows)]
+    use super::同步清理_windows_根进程;
     use super::{ProcessSpec, ShellCommand, ShellFlavor};
 
     fn test_directory() -> PathBuf {
@@ -873,6 +900,22 @@ mod tests {
         标准输出.read_to_end(&mut 输出).await.unwrap();
         assert!(子进程.wait().await.unwrap().success());
         assert_eq!(输出, b"stdin input");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn taskkill_fallback_terminates_and_waits_for_the_direct_process() {
+        let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn("Start-Sleep -Seconds 60", Path::new("."))
+            .await
+            .unwrap();
+        同步清理_windows_根进程(子进程.id()).unwrap();
+        let 状态 = tokio::time::timeout(Duration::from_secs(5), 子进程.wait())
+            .await
+            .expect("direct child did not exit after taskkill")
+            .unwrap();
+
+        assert!(!状态.success());
     }
 
     #[tokio::test]

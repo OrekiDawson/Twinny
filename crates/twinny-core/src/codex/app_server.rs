@@ -775,7 +775,14 @@ impl AppServerProcess {
     }
 
     pub async fn try_wait(&mut self) -> Result<Option<ExitStatus>, AppServerError> {
-        self.child.try_wait_root().map_err(AppServerError::Io)
+        let Some(status) = self.child.try_wait_root().map_err(AppServerError::Io)? else {
+            return Ok(None);
+        };
+        self.unusable.store(true, Ordering::Release);
+        if !self.terminated {
+            self.terminate_and_wait().await?;
+        }
+        Ok(Some(status))
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
@@ -884,7 +891,7 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
-    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::process::Command;
 
     fn spawn_test_child(command: Command) -> std::io::Result<ManagedProcess> {
@@ -1238,6 +1245,41 @@ mod tests {
             Err(AppServerError::ProcessExited(Some(0)))
         ));
         assert!(process.try_wait().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn try_wait_after_abnormal_root_exit_terminates_descendants() {
+        let mut process = test_app_server(
+            r#"$child = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; [Console]::Out.WriteLine('{"method":"test/descendant"}'); exit 23"#,
+            r#"sleep 60 & printf '{"method":"test/descendant"}\n'; exit 23"#,
+        )
+        .await;
+        assert!(matches!(
+            process.next_event().await.unwrap(),
+            AppServerEvent::Notification(message) if message["method"] == "test/descendant"
+        ));
+
+        let status = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(status) = process.try_wait().await? {
+                    break Ok::<_, AppServerError>(status);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("observing the exited root should terminate its descendants")
+        .unwrap();
+        assert_eq!(status.code(), Some(23));
+        let mut remaining = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            process.stdout.read_to_end(&mut remaining),
+        )
+        .await
+        .expect("descendant kept App Server stdout open after root exit")
+        .unwrap();
+        assert!(remaining.is_empty());
     }
 
     #[tokio::test]
