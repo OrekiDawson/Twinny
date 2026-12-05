@@ -211,6 +211,8 @@ pub async fn 恢复目标<E: 恢复环境>(
         {
             return Err(恢复错误::用户暂停);
         }
+        // 在上游写入前隔离历史轮次；写入失败时调用方必须重新核对，不得重复激活。
+        环境.确认新激活周期(&参数.线程).await?;
         let 激活 = 环境
             .请求(
                 "thread/goal/set",
@@ -221,7 +223,6 @@ pub async fn 恢复目标<E: 恢复环境>(
         if 目标["status"] != "active" {
             return Err(恢复错误::目标无效);
         }
-        环境.确认新激活周期(&参数.线程).await?;
         环境.清除标记(&参数.线程).await?;
         目标
     } else {
@@ -405,8 +406,8 @@ mod tests {
                 "thread/settings/update:",
                 "读取标记",
                 "thread/goal/get:",
-                "thread/goal/set:active",
                 "新周期",
+                "thread/goal/set:active",
                 "清除标记",
                 "释放:恢复锁"
             ]
