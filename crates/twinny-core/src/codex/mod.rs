@@ -5,4 +5,5 @@ pub mod goal_projection;
 pub mod goal_resume;
 pub mod goal_resume_lock;
 pub mod goal_resume_store;
+pub mod goal_send_guard;
 pub mod thread;
