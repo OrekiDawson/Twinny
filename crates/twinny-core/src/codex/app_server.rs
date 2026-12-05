@@ -19,7 +19,7 @@ const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STREAM_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum AppServerError {
     #[error("failed to start Codex App Server: {0}")]
     Spawn(#[source] std::io::Error),
@@ -79,7 +79,19 @@ pub enum AppServerError {
     EventBufferLimit { termination_error: Option<String> },
 }
 
-#[derive(Debug, PartialEq)]
+impl std::fmt::Debug for AppServerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Remote { .. } => formatter.write_str("Remote { 错误: [REDACTED] }"),
+            _ => formatter
+                .debug_tuple("AppServerError")
+                .field(&self.to_string())
+                .finish(),
+        }
+    }
+}
+
+#[derive(PartialEq)]
 pub enum AppServerEvent {
     Notification(Value),
     ServerRequest(Value),
@@ -89,6 +101,22 @@ pub enum AppServerEvent {
     StdoutClosed,
     StderrClosed,
     Exited(ExitStatus),
+}
+
+// 事件仍保留上游原文，默认调试输出不泄露会话、审批或标准错误内容。
+impl std::fmt::Debug for AppServerEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Notification(_) => formatter.write_str("Notification([REDACTED])"),
+            Self::ServerRequest(_) => formatter.write_str("ServerRequest([REDACTED])"),
+            Self::Response(_) => formatter.write_str("Response([REDACTED])"),
+            Self::Message(_) => formatter.write_str("Message([REDACTED])"),
+            Self::Stderr(_) => formatter.write_str("Stderr([REDACTED])"),
+            Self::StdoutClosed => formatter.write_str("StdoutClosed"),
+            Self::StderrClosed => formatter.write_str("StderrClosed"),
+            Self::Exited(status) => formatter.debug_tuple("Exited").field(status).finish(),
+        }
+    }
 }
 
 struct StreamEvent {
@@ -359,6 +387,15 @@ impl AppServerProcess {
             terminated: false,
             cleanup_error: None,
         })
+    }
+
+    /// Performs the official App Server initialization handshake.
+    /// The caller supplies the protocol's client information and capabilities;
+    /// `initialized` is sent only after Codex accepts the `initialize` request.
+    pub async fn initialize(&mut self, id: u64, params: Value) -> Result<Value, AppServerError> {
+        let 初始化响应 = self.request(id, "initialize", params).await?;
+        self.send(&json!({ "method": "initialized" })).await?;
+        Ok(初始化响应)
     }
 
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
@@ -975,14 +1012,14 @@ fn request_envelope(id: u64, method: &str, params: Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ManagedProcess,
         ResponseDeliveryGuard, StreamEvent, app_server_args, classify_message,
         event_queue_over_limit, pop_queued_event, read_limited_line, 响应信封有效,
         是否为指定请求消息, 是否为服务端请求,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::collections::VecDeque;
     use std::process::Stdio;
     use std::sync::{
@@ -993,17 +1030,51 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::process::Command;
 
+    #[test]
+    fn 调试输出不泄露事件内容且调用方保留原文() {
+        let 原文 = "sensitive-token";
+        let 事件 = [
+            AppServerEvent::Notification(json!({"message": 原文})),
+            AppServerEvent::ServerRequest(json!({"message": 原文})),
+            AppServerEvent::Response(json!({"message": 原文})),
+            AppServerEvent::Message(json!({"message": 原文})),
+            AppServerEvent::Stderr(原文.into()),
+        ];
+        for 项 in 事件 {
+            assert!(!format!("{项:?}").contains(原文));
+            match 项 {
+                AppServerEvent::Notification(值)
+                | AppServerEvent::ServerRequest(值)
+                | AppServerEvent::Response(值)
+                | AppServerEvent::Message(值) => assert_eq!(值["message"], 原文),
+                AppServerEvent::Stderr(值) => assert_eq!(值, 原文),
+                _ => unreachable!(),
+            }
+        }
+    }
+
     fn spawn_test_child(command: Command) -> std::io::Result<ManagedProcess> {
         ManagedProcess::spawn(command)
     }
 
-    async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
+    pub(in crate::codex) async fn test_app_server(
+        windows_script: &str,
+        unix_script: &str,
+    ) -> AppServerProcess {
+        test_app_server_with_unix_shell("sh", windows_script, unix_script).await
+    }
+
+    async fn test_app_server_with_unix_shell(
+        unix_shell: &str,
+        windows脚本: &str,
+        unix_script: &str,
+    ) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("pwsh.exe");
-            command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
+            command.args(["-NoProfile", "-NonInteractive", "-Command", windows脚本]);
             command
         } else {
-            let mut command = Command::new("sh");
+            let mut command = Command::new(unix_shell);
             command.args(["-c", unix_script]);
             command
         };
@@ -1049,6 +1120,14 @@ mod tests {
         .await
     }
 
+    async fn initialize_error_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); $通知 = [Console]::In.ReadLine(); if ($通知 -ne '{"method":"test/probe"}') { exit 3 }; [Console]::Out.WriteLine('{"method":"test/no-initialized"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r initialize || exit 2; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; IFS= read -r notification || exit 3; [ "$notification" = '{"method":"test/probe"}' ] || exit 3; printf '%s\n' '{"method":"test/no-initialized"}'; exec sleep 60"#,
+        )
+        .await
+    }
+
     async fn same_id_server_request_server() -> AppServerProcess {
         test_app_server(
             r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":17,"result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
@@ -1079,6 +1158,297 @@ mod tests {
             r#"IFS= read -r request; printf '%s\n' '{"method":"turn/started"}'; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn 连接并发请求并处理服务端审批() {
+        use crate::codex::connection::Codex连接;
+        let process = test_app_server(
+            r#"$null=[Console]::In.ReadLine(); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval","method":"item/tool/call","params":{}}'); [Console]::Out.WriteLine('{"id":2,"result":{"value":2}}'); $reply=[Console]::In.ReadLine(); if ($reply -ne '{"id":"approval","result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"value":1}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"id":"approval","method":"item/tool/call","params":{}}' '{"id":2,"result":{"value":2}}'; IFS= read -r reply; [ "$reply" = '{"id":"approval","result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":1,"result":{"value":1}}'; exec sleep 60"#,
+        ).await;
+        let (connection, mut events) = Codex连接::启动(process);
+        let a = connection.请求("first", json!({}));
+        let b = connection.请求("second", json!({}));
+        let approve = async {
+            let event = events.recv().await.unwrap();
+            assert!(matches!(event, AppServerEvent::ServerRequest(_)));
+            connection
+                .回复服务端(json!("approval"), json!({"accepted": true}))
+                .await
+                .unwrap();
+        };
+        let (a, b, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(a, b, approve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(a.unwrap(), json!({"value": 1}));
+        assert_eq!(b.unwrap(), json!({"value": 2}));
+        connection.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TWINNY_TEST_CODEX and an isolated TWINNY_TEST_CODEX_HOME"]
+    async fn 官方进程并发读取会话() {
+        use crate::codex::connection::Codex连接;
+        let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let home = std::env::var_os("TWINNY_TEST_CODEX_HOME").expect("isolated test home");
+        let mut process = AppServerProcess::spawn(binary, &home, Some(std::path::Path::new(&home)))
+            .await
+            .unwrap();
+        process
+            .initialize(
+                99,
+                json!({"clientInfo":{"name":"twinny-smoke","version":"0.1.0"},"capabilities":null}),
+            )
+            .await
+            .unwrap();
+        let (connection, mut events) = Codex连接::启动(process);
+        let consumer = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let (first, second) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                connection.请求("thread/list", json!({"limit":1})),
+                connection.请求("thread/list", json!({"limit":1}))
+            )
+        })
+        .await
+        .unwrap();
+        assert!(first.unwrap().get("data").is_some());
+        assert!(second.unwrap().get("data").is_some());
+        let started = tokio::time::timeout(
+            Duration::from_secs(30),
+            connection.请求(
+                "thread/start",
+                json!({"cwd": std::path::Path::new(&home).to_str().expect("UTF-8 test home"), "approvalPolicy": "never"}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let thread_id = started
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .expect("official thread id");
+        let read = tokio::time::timeout(
+            Duration::from_secs(30),
+            connection.请求(
+                "thread/read",
+                json!({"threadId": thread_id, "includeTurns": false}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            read.pointer("/thread/id").and_then(Value::as_str),
+            Some(thread_id)
+        );
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            connection.请求("thread/archive", json!({"threadId": thread_id})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        connection.关闭().await.unwrap();
+        consumer.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicitly configured IKunCode test home and a real model request"]
+    async fn 官方会话真实模型轮次及重启恢复() {
+        use crate::codex::connection::Codex连接;
+        use crate::codex::thread::Codex会话;
+        let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let home = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let cwd = std::env::temp_dir();
+        let mut process = AppServerProcess::spawn(&binary, &cwd, Some(std::path::Path::new(&home)))
+            .await
+            .unwrap();
+        process.initialize(99, json!({"clientInfo":{"name":"twinny-live-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (connection, mut events) = Codex连接::启动(process);
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let consumer = tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if send.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let (会话, started) = Codex会话::新建(connection.clone(), json!({"cwd": cwd.to_str().unwrap(), "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"}).as_object().unwrap().clone()).await.unwrap();
+        assert_eq!(started["model"], "gpt-6.1-terra");
+        assert_eq!(started["modelProvider"], "custom");
+        assert_eq!(started["reasoningEffort"], "high");
+        let thread_id = 会话.标识().to_owned();
+        let turn = 会话.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
+        let turn_id = turn.pointer("/turn/id").and_then(Value::as_str).unwrap();
+        let mut output = String::new();
+        let status = tokio::time::timeout(Duration::from_secs(90), async {
+            while let Some(event) = receive.recv().await {
+                if let AppServerEvent::Notification(message) = event {
+                    if message["params"]["threadId"] != thread_id.as_str() {
+                        continue;
+                    }
+                    if message["method"] == "item/agentMessage/delta"
+                        && let Some(delta) = message["params"]["delta"].as_str()
+                    {
+                        output.push_str(delta);
+                    }
+                    if message["method"] == "turn/completed"
+                        && message["params"]["turn"]["id"] == turn_id
+                    {
+                        return message["params"]["turn"]["status"].clone();
+                    }
+                }
+            }
+            panic!("event stream ended before turn completion");
+        })
+        .await
+        .expect("live turn timed out");
+        assert_eq!(status, "completed");
+        assert!(
+            output.contains("TWINNY_OK"),
+            "expected streamed model response"
+        );
+        connection.关闭().await.unwrap();
+        consumer.await.unwrap();
+
+        let mut process = AppServerProcess::spawn(&binary, &cwd, Some(std::path::Path::new(&home)))
+            .await
+            .unwrap();
+        process.initialize(99, json!({"clientInfo":{"name":"twinny-live-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (connection, mut events) = Codex连接::启动(process);
+        let consumer = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let (恢复会话, _) = Codex会话::恢复(connection.clone(), &thread_id, Default::default())
+            .await
+            .unwrap();
+        let 恢复记录 = 恢复会话
+            .读取(json!({"includeTurns":true}).as_object().unwrap().clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            恢复记录.pointer("/thread/id").and_then(Value::as_str),
+            Some(thread_id.as_str())
+        );
+        assert!(
+            恢复记录
+                .pointer("/thread/turns")
+                .and_then(Value::as_array)
+                .is_some_and(|轮次| 轮次.iter().any(|轮次| 轮次["id"] == turn_id))
+        );
+        connection
+            .请求("thread/archive", json!({"threadId":thread_id}))
+            .await
+            .unwrap();
+        connection.关闭().await.unwrap();
+        consumer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn initialize_sends_initialized_only_after_successful_response() {
+        let mut process = test_app_server_with_unix_shell(
+            "sh",
+            r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Threading.Tasks;
+public static class TwinnyStdinReader { public static Task<string> ReadLineAsync() => Task.Run(() => Console.In.ReadLine()); }
+"@
+$初始化请求 = [Console]::In.ReadLine() | ConvertFrom-Json
+if ($初始化请求.method -ne 'initialize') { exit 2 }
+if ($初始化请求.params.clientInfo.name -ne 'twinny-test' -or $初始化请求.params.clientInfo.title -ne 'Twinny Test' -or $初始化请求.params.clientInfo.version -ne '0.1.0' -or $初始化请求.params.capabilities.experimentalApi -ne $true -or $null -ne $初始化请求.params.capabilities.optOutNotificationMethods) { exit 6 }
+$pending = [TwinnyStdinReader]::ReadLineAsync()
+if ($pending.Wait(100)) { exit 4 }
+[Console]::Out.WriteLine('{"id":17,"result":{"userAgent":"codex-test"}}')
+$通知 = $pending.GetAwaiter().GetResult() | ConvertFrom-Json
+if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }
+[Console]::Out.WriteLine('{"method":"test/initialized"}')
+Start-Sleep -Seconds 60
+"#,
+            r#"early_file=$(mktemp) || exit 5
+reader=
+trap 'if [ -n "$reader" ]; then kill "$reader" 2>/dev/null || :; fi; rm -f "$early_file"' 0
+IFS= read -r initialize || exit 2
+case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+case "$initialize" in *'"name":"twinny-test"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"title":"Twinny Test"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"version":"0.1.0"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"experimentalApi":true'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"optOutNotificationMethods":null'*) ;; *) exit 6 ;; esac
+exec 3<&0
+(
+  if IFS= read -r early <&3; then printf '%s\n' "$early" > "$early_file"; fi
+) &
+reader=$!
+sleep 1
+if [ -s "$early_file" ]; then exit 4; fi
+printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'
+wait "$reader" || exit 3
+reader=
+IFS= read -r notification < "$early_file" || exit 3
+[ "$notification" = '{"method":"initialized"}' ] || exit 3
+printf '%s\n' '{"method":"test/initialized"}'
+rm -f "$early_file"
+exec sleep 60"#,
+        )
+        .await;
+
+        let 初始化调用 = process.initialize(
+            17,
+            json!({
+                "clientInfo": {"name": "twinny-test", "title": "Twinny Test", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
+            }),
+        );
+        let 初始化响应 = tokio::time::timeout(Duration::from_secs(20), 初始化调用)
+            .await
+            .expect("initialize handshake should not hang")
+            .expect("Codex initialize handshake should succeed");
+
+        assert_eq!(
+            初始化响应,
+            json!({ "id": 17, "result": { "userAgent": "codex-test" } })
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(20), process.next_event())
+                .await
+                .expect("test server should acknowledge without hanging")
+                .expect("test server should emit its acknowledgement"),
+            AppServerEvent::Notification(json!({ "method": "test/initialized" }))
+        );
+        process
+            .terminate_and_wait()
+            .await
+            .expect("test server should be cleaned up");
+    }
+
+    #[tokio::test]
+    async fn initialize_error_does_not_send_initialized() {
+        let mut process = initialize_error_server().await;
+        let 初始化结果 = tokio::time::timeout(
+            Duration::from_secs(20),
+            process.initialize(17, json!({ "clientInfo": {}, "capabilities": null })),
+        )
+        .await
+        .expect("initialize error response should not hang");
+
+        assert!(matches!(初始化结果, Err(AppServerError::Remote { .. })));
+        process
+            .send(&json!({ "method": "test/probe" }))
+            .await
+            .expect("test probe should be sent after initialize returns");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(20), process.next_event())
+                .await
+                .expect("server should acknowledge absence of an extra notification")
+                .expect("server should emit an acknowledgement after stdin EOF"),
+            AppServerEvent::Notification(json!({ "method": "test/no-initialized" }))
+        );
+        process
+            .terminate_and_wait()
+            .await
+            .expect("test server should be cleaned up");
     }
 
     #[test]
@@ -1261,6 +1631,7 @@ mod tests {
             &response,
             Err(AppServerError::Remote { 错误 }) if 错误 == &expected
         ));
+        assert!(!format!("{:?}", response.as_ref().unwrap_err()).contains("denied"));
         assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
 
@@ -1272,6 +1643,7 @@ mod tests {
             &response,
             Err(AppServerError::Remote { 错误 }) if 错误 == &expected
         ));
+        assert!(!format!("{:?}", response.as_ref().unwrap_err()).contains("denied"));
         assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
     }
