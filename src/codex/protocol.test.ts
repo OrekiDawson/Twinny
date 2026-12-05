@@ -9,6 +9,15 @@ describe("CodexProtocolClient", () => {
     await expect(protocol.waitForDrain()).rejects.toMatchObject({ code: "CODEX_PROTOCOL_NOT_STARTED" });
   });
 
+  it("本地关闭后读取失败不能被当作已排空", async () => {
+    const readable = new PassThrough();
+    const protocol = new CodexProtocolClient(readable, new PassThrough());
+    protocol.start();
+    protocol.close();
+    readable.destroy(new Error("read failed"));
+    await expect(protocol.waitForDrain()).rejects.toMatchObject({ code: "CODEX_PROTOCOL_READ_ERROR" });
+  });
+
   it("本地关闭后仅继续分发桥接清理状态直到流排空", async () => {
     const readable = new PassThrough();
     const 控制事件 = vi.fn();

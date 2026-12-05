@@ -106,6 +106,7 @@ export class CodexProtocolClient extends EventEmitter {
   private readonly responseTicketKey: string | undefined;
   private nextRequestId = 1;
   private readLoopDone: Promise<void> | undefined;
+  private readLoopError: TwinnyError | undefined;
   private closed = false;
   private resolveClosed!: () => void;
   private readonly closedSignal = new Promise<void>((resolve) => { this.resolveClosed = resolve; });
@@ -131,12 +132,13 @@ export class CodexProtocolClient extends EventEmitter {
       return;
     }
     this.readLoopDone = this.readLoop().catch((error: unknown) => {
-      if (this.closed) return;
-      this.closed = true;
-      this.resolveClosed();
       const parsedError = error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_CALLBACK_ERROR"
         ? error
         : new TwinnyError("Codex protocol read failed", "CODEX_PROTOCOL_READ_ERROR", error);
+      this.readLoopError = parsedError;
+      if (this.closed) return;
+      this.closed = true;
+      this.resolveClosed();
       this.failAllPending(parsedError);
       if (this.listenerCount("error") > 0) this.emit("error", parsedError);
       this.emit("close");
@@ -155,6 +157,7 @@ export class CodexProtocolClient extends EventEmitter {
       throw new TwinnyError("Codex protocol read loop was not started", "CODEX_PROTOCOL_NOT_STARTED");
     }
     await this.readLoopDone;
+    if (this.readLoopError) throw this.readLoopError;
   }
 
   async initialize(params: InitializeParams): Promise<InitializeResponse> {
