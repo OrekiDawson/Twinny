@@ -991,7 +991,7 @@ pub(super) mod tests {
         event_queue_over_limit, pop_queued_event, read_limited_line, 响应信封有效,
         是否为指定请求消息, 是否为服务端请求,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::collections::VecDeque;
     use std::process::Stdio;
     use std::sync::{
@@ -1165,6 +1165,41 @@ pub(super) mod tests {
         .unwrap();
         assert!(first.unwrap().get("data").is_some());
         assert!(second.unwrap().get("data").is_some());
+        let started = tokio::time::timeout(
+            Duration::from_secs(30),
+            connection.请求(
+                "thread/start",
+                json!({"cwd": std::path::Path::new(&home).to_str().expect("UTF-8 test home"), "approvalPolicy": "never"}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let thread_id = started
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .expect("official thread id");
+        let read = tokio::time::timeout(
+            Duration::from_secs(30),
+            connection.请求(
+                "thread/read",
+                json!({"threadId": thread_id, "includeTurns": false}),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            read.pointer("/thread/id").and_then(Value::as_str),
+            Some(thread_id)
+        );
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            connection.请求("thread/archive", json!({"threadId": thread_id})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         connection.关闭().await.unwrap();
         consumer.await.unwrap();
     }
