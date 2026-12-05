@@ -111,6 +111,9 @@ async fn 运行连接(
         tokio::select! {
             命令 = 命令接收.recv() => match 命令 {
                 Some(命令::请求 { 方法, 参数, 回复 }) => {
+                    if 回复.is_closed() {
+                        continue;
+                    }
                     if 待回复.len() >= 待回复上限 {
                         let _ = 回复.send(Err(连接错误::请求过多));
                         continue;
@@ -167,5 +170,42 @@ async fn 运行连接(
         .map_err(|error| 连接错误::回收失败(error.to_string()));
     if let Some(回复) = 关闭回复 {
         let _ = 回复.send(清理结果);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex::app_server::tests::test_app_server;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn 已取消且尚未发送的请求不会执行() {
+        let 进程 = test_app_server(
+            r#"$request = [Console]::In.ReadLine() | ConvertFrom-Json; if ($request.method -ne 'safe' -or $request.id -ne 1) { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; case "$request" in *'"method":"safe"'*'"id":1'*|*'"id":1'*'"method":"safe"'*) printf '%s\n' '{"id":1,"result":{"ok":true}}'; exec sleep 60 ;; *) exit 2 ;; esac"#,
+        ).await;
+        let (命令发送, 命令接收) = mpsc::channel(命令容量);
+        let (事件发送, _事件接收) = mpsc::channel(事件容量);
+        let (回复, 接收) = oneshot::channel();
+        drop(接收);
+        命令发送
+            .send(命令::请求 {
+                方法: "cancelled".into(),
+                参数: json!({}),
+                回复,
+            })
+            .await
+            .unwrap();
+        tokio::spawn(运行连接(进程, 命令接收, 事件发送));
+        let 连接 = Codex连接 {
+            命令: 命令发送
+        };
+        let 结果 = tokio::time::timeout(Duration::from_secs(10), 连接.请求("safe", json!({})))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(结果, json!({"ok": true}));
+        连接.关闭().await.unwrap();
     }
 }

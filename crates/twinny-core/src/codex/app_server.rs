@@ -984,7 +984,7 @@ fn request_envelope(id: u64, method: &str, params: Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         AppServerError, AppServerEvent, AppServerProcess, LimitedLineError, ManagedProcess,
         ResponseDeliveryGuard, StreamEvent, app_server_args, classify_message,
@@ -1006,7 +1006,10 @@ mod tests {
         ManagedProcess::spawn(command)
     }
 
-    async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
+    pub(in crate::codex) async fn test_app_server(
+        windows_script: &str,
+        unix_script: &str,
+    ) -> AppServerProcess {
         test_app_server_with_unix_shell("sh", windows_script, unix_script).await
     }
 
@@ -1140,13 +1143,26 @@ mod tests {
         use crate::codex::connection::Codex连接;
         let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let home = std::env::var_os("TWINNY_TEST_CODEX_HOME").expect("isolated test home");
-        let mut process = AppServerProcess::spawn(binary, &home, Some(std::path::Path::new(&home))).await.unwrap();
-        process.initialize(99, json!({"clientInfo":{"name":"twinny-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let mut process = AppServerProcess::spawn(binary, &home, Some(std::path::Path::new(&home)))
+            .await
+            .unwrap();
+        process
+            .initialize(
+                99,
+                json!({"clientInfo":{"name":"twinny-smoke","version":"0.1.0"},"capabilities":null}),
+            )
+            .await
+            .unwrap();
         let (connection, mut events) = Codex连接::启动(process);
         let consumer = tokio::spawn(async move { while events.recv().await.is_some() {} });
         let (first, second) = tokio::time::timeout(Duration::from_secs(30), async {
-            tokio::join!(connection.请求("thread/list", json!({"limit":1})), connection.请求("thread/list", json!({"limit":1})))
-        }).await.unwrap();
+            tokio::join!(
+                connection.请求("thread/list", json!({"limit":1})),
+                connection.请求("thread/list", json!({"limit":1}))
+            )
+        })
+        .await
+        .unwrap();
         assert!(first.unwrap().get("data").is_some());
         assert!(second.unwrap().get("data").is_some());
         connection.关闭().await.unwrap();
