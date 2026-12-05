@@ -56,8 +56,14 @@ async fn 读取触发用户(目录: &Path, 线程: &str, 轮次: &str) -> Result
 
 /// 返回官方 hook 响应；非 Bash 事件不产生输出，身份无法确认时明确拒绝。
 pub async fn 处理钩子(目录: &Path, 事件: &Value, windows: bool) -> Option<Value> {
-    if 事件["tool_name"] != "Bash" {
-        return None;
+    match 事件.get("tool_name").and_then(Value::as_str) {
+        Some("Bash") => {}
+        Some(名称) if !名称.is_empty() => return None,
+        _ => {
+            return Some(
+                json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Twinny Bash context unavailable"}}),
+            );
+        }
     }
     let 结果 = async {
         let 线程 = 非空字符串(
