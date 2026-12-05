@@ -4,4 +4,4 @@
 mod windows_process;
 
 #[cfg(windows)]
-pub use windows_process::DirectProcessHandle;
+pub use windows_process::{DirectProcessHandle, terminate_job_processes};

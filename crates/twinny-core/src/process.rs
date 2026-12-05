@@ -1,5 +1,7 @@
 use std::ffi::OsString;
 use std::io;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{
@@ -25,7 +27,7 @@ use process_wrap::tokio::{
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 #[cfg(windows)]
-use twinny_win_process::DirectProcessHandle;
+use twinny_win_process::{DirectProcessHandle, terminate_job_processes};
 #[cfg(windows)]
 type WrappedChild = Box<dyn ChildWrapper>;
 #[cfg(not(windows))]
@@ -301,14 +303,33 @@ impl ProcessTreeTerminationHandle {
                             .store(true, Ordering::Release);
                         process_tree.clear_cleanup_error();
                     }
-                    Err(taskkill_error) => match process_tree.terminate_direct_child() {
-                        Ok(()) => process_tree.record_cleanup_error(format!(
-                            "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child was terminated and reaped but descendants were not confirmed"
-                        )),
-                        Err(root_error) => process_tree.record_cleanup_error(format!(
-                            "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child cleanup failed: {root_error}"
-                        )),
-                    },
+                    Err(taskkill_error) => {
+                        let job_cleanup = process_tree
+                            .job_handle
+                            .as_ref()
+                            .ok_or_else(|| {
+                                io::Error::other("managed process has no Windows Job Object handle")
+                            })
+                            .and_then(|job| {
+                                terminate_job_processes(job.as_handle(), Duration::from_secs(10))
+                            });
+                        match job_cleanup {
+                            Ok(()) => {
+                                process_tree
+                                    .进程树终止已确认
+                                    .store(true, Ordering::Release);
+                                process_tree.clear_cleanup_error();
+                            }
+                            Err(job_cleanup_error) => match process_tree.terminate_direct_child() {
+                                Ok(()) => process_tree.record_cleanup_error(format!(
+                                    "{job_error}; taskkill tree cleanup failed: {taskkill_error}; Job Object descendant cleanup failed: {job_cleanup_error}; direct child was terminated and reaped but descendants were not confirmed"
+                                )),
+                                Err(root_error) => process_tree.record_cleanup_error(format!(
+                                    "{job_error}; taskkill tree cleanup failed: {taskkill_error}; Job Object descendant cleanup failed: {job_cleanup_error}; direct child cleanup failed: {root_error}"
+                                )),
+                            },
+                        }
+                    }
                 }
             })
             .map(|_| ());
@@ -337,6 +358,7 @@ impl ProcessTreeTerminationHandle {
         }
     }
 
+    #[cfg(windows)]
     fn clear_cleanup_error(&self) {
         if let Ok(mut cleanup_error) = self.cleanup_error.lock() {
             *cleanup_error = None;
@@ -575,38 +597,56 @@ impl ManagedProcess {
         {
             let 根进程退出状态 = self.try_wait_root()?;
             if let Err(作业对象错误) = self.start_kill() {
-                if 根进程退出状态.is_some() {
-                    return Err(ProcessError::ProcessTreeTermination(
-                        作业对象错误.to_string(),
-                    ));
-                }
-                if let Err(taskkill错误) = 清理_windows_子进程树(self.process_id).await {
-                    if let Err(根进程终止错误) = self.child.inner_mut().start_kill() {
+                let taskkill_error = 清理_windows_子进程树(self.process_id).await.err();
+                if let Some(taskkill_error) = taskkill_error {
+                    let job_handle = self.job_handle.clone();
+                    let job_cleanup = tokio::task::spawn_blocking(move || {
+                        terminate_job_processes(
+                            job_handle.as_handle(),
+                            Duration::from_secs(10),
+                        )
+                    })
+                    .await
+                    .map_err(|error| {
+                        ProcessError::ProcessTreeTermination(format!(
+                            "{作业对象错误}; waiting for Job Object descendant cleanup failed: {error}"
+                        ))
+                    })?;
+                    if job_cleanup.is_ok() {
+                        self.进程树终止已确认.store(true, Ordering::Release);
+                        self.clear_cleanup_error();
+                    } else {
+                        let job_cleanup错误 = job_cleanup.expect_err("checked above");
+                        if let Err(根进程终止错误) = self.child.inner_mut().start_kill() {
+                            return Err(ProcessError::ProcessTreeTermination(format!(
+                                "{作业对象错误}; taskkill failed: {taskkill_error}; Job Object descendant cleanup failed: {job_cleanup错误}; terminating the root process also failed: {根进程终止错误}"
+                            )));
+                        }
+                        match tokio::time::timeout(
+                            Duration::from_secs(10),
+                            self.child.inner_mut().wait(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(根进程回收错误)) => {
+                                return Err(ProcessError::ProcessTreeTermination(format!(
+                                    "{作业对象错误}; taskkill failed: {taskkill_error}; Job Object descendant cleanup failed: {job_cleanup错误}; waiting for the root process also failed: {根进程回收错误}"
+                                )));
+                            }
+                            Err(_) => {
+                                return Err(ProcessError::ProcessTreeTermination(format!(
+                                    "{作业对象错误}; taskkill failed: {taskkill_error}; Job Object descendant cleanup failed: {job_cleanup错误}; waiting for the root process timed out"
+                                )));
+                            }
+                        }
                         return Err(ProcessError::ProcessTreeTermination(format!(
-                            "{作业对象错误}; taskkill failed: {taskkill错误}; terminating the root process also failed: {根进程终止错误}"
+                            "{作业对象错误}; taskkill failed: {taskkill_error}; Job Object descendant cleanup failed: {job_cleanup错误}"
                         )));
                     }
-                    match tokio::time::timeout(
-                        Duration::from_secs(10),
-                        self.child.inner_mut().wait(),
-                    )
-                    .await
-                    {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(根进程回收错误)) => {
-                            return Err(ProcessError::ProcessTreeTermination(format!(
-                                "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process also failed: {根进程回收错误}"
-                            )));
-                        }
-                        Err(_) => {
-                            return Err(ProcessError::ProcessTreeTermination(format!(
-                                "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process timed out"
-                            )));
-                        }
-                    }
-                    return Err(ProcessError::ProcessTreeTermination(format!(
-                        "{作业对象错误}; taskkill failed: {taskkill错误}"
-                    )));
+                } else {
+                    self.进程树终止已确认.store(true, Ordering::Release);
+                    self.clear_cleanup_error();
                 }
             }
             match 根进程退出状态 {
@@ -796,8 +836,13 @@ impl Drop for ManagedProcess {
         if self.进程树终止已确认.load(Ordering::Acquire) {
             return;
         }
-        self.process_tree_termination_handle()
-            .terminate_or_schedule_fallback();
+        let termination = self.process_tree_termination_handle();
+        termination.terminate_or_schedule_fallback();
+        #[cfg(unix)]
+        if self.cleanup_error().is_some() {
+            // Preserve the direct-child fallback if process-group termination fails during Drop.
+            let _ = self.child.start_kill();
+        }
     }
 }
 
@@ -835,6 +880,10 @@ mod tests {
     #[cfg(windows)]
     use super::同步清理_windows_根进程;
     use super::{ProcessSpec, ShellCommand, ShellFlavor};
+    #[cfg(windows)]
+    use std::os::windows::io::AsHandle;
+    #[cfg(windows)]
+    use twinny_win_process::terminate_job_processes;
 
     fn test_directory() -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -1207,6 +1256,36 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(windows)]
+    async fn 根进程退出后仍可从作业对象枚举并回收后代() {
+        let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 23",
+            ])
+            .spawn()
+            .unwrap();
+        let job_handle = process.job_handle.clone();
+        let stdout = process.take_stdout().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut descendant_id = String::new();
+        reader.read_line(&mut descendant_id).await.unwrap();
+        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+
+        assert_eq!(process.wait_root().await.unwrap().code(), Some(23));
+        let cleanup = tokio::task::spawn_blocking(move || {
+            terminate_job_processes(job_handle.as_handle(), Duration::from_secs(5))
+        })
+        .await
+        .unwrap();
+        cleanup.expect("Job Object fallback should terminate descendants after root exit");
+        assert_windows_process_exits(descendant_id).await;
+    }
+
+    #[tokio::test]
     async fn termination_kills_descendants_after_the_root_exits() {
         #[cfg(windows)]
         let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
@@ -1255,7 +1334,11 @@ mod tests {
 
         #[cfg(unix)]
         {
-            assert!(process.进程树终止已确认.load(Ordering::Acquire));
+            assert!(
+                process
+                    .进程树终止已确认
+                    .load(std::sync::atomic::Ordering::Acquire)
+            );
             process.start_kill().unwrap();
         }
 

@@ -178,10 +178,13 @@ async fn read_stream_event_parts(
 ) -> Result<StreamEvent, AppServerError> {
     if !*stdout_open && !*stderr_open {
         return match child.try_wait_root().map_err(AppServerError::Io)? {
-            Some(status) => Ok(StreamEvent {
-                event: AppServerEvent::Exited(status),
-                encoded_bytes: 0,
-            }),
+            Some(status) => {
+                let status = clean_exited_child(child, status).await?;
+                Ok(StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    encoded_bytes: 0,
+                })
+            }
             None => Ok(StreamEvent {
                 event: AppServerEvent::StdoutClosed,
                 encoded_bytes: 0,
@@ -202,10 +205,14 @@ async fn read_stream_event_parts(
         status = child.wait_root() => ReadResult::Exited(status),
     };
     match read {
-        ReadResult::Exited(status) => Ok(StreamEvent {
-            event: AppServerEvent::Exited(status.map_err(AppServerError::Io)?),
-            encoded_bytes: 0,
-        }),
+        ReadResult::Exited(status) => {
+            let status = status.map_err(AppServerError::Io)?;
+            let status = clean_exited_child(child, status).await?;
+            Ok(StreamEvent {
+                event: AppServerEvent::Exited(status),
+                encoded_bytes: 0,
+            })
+        }
         ReadResult::Stdout(Ok(Some(line))) => {
             let encoded_bytes = line.len();
             Ok(StreamEvent {
@@ -247,6 +254,32 @@ async fn read_stream_event_parts(
         }
         ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
     }
+}
+
+async fn clean_exited_child(
+    child: &mut ManagedProcess,
+    status: ExitStatus,
+) -> Result<ExitStatus, AppServerError> {
+    child
+        .terminate_and_wait()
+        .await
+        .map_err(|error| match error {
+            ProcessError::Io(error) => AppServerError::Io(error),
+            ProcessError::ProcessTreeTermination(error) => {
+                AppServerError::ProcessCleanupAfterExit {
+                    status,
+                    cleanup_error: error,
+                }
+            }
+            ProcessError::Poll(ProcessWaitError::Io(error)) => AppServerError::Io(error),
+            ProcessError::Poll(ProcessWaitError::Cleanup { cleanup_error, .. }) => {
+                AppServerError::ProcessCleanupAfterExit {
+                    status,
+                    cleanup_error,
+                }
+            }
+        })?;
+    Ok(status)
 }
 
 struct ResponseDeliveryGuard {
@@ -1282,7 +1315,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn try_wait_after_abnormal_root_exit_terminates_descendants() {
+    async fn exit_event_alone_terminates_descendants_without_polling() {
         let mut process = test_app_server(
             r#"$child = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList @('-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60') -PassThru -NoNewWindow; [Console]::Out.WriteLine('{"method":"test/descendant"}'); exit 23"#,
             r#"sleep 60 & printf '{"method":"test/descendant"}\n'; exit 23"#,
@@ -1295,14 +1328,13 @@ mod tests {
 
         let status = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Some(status) = process.try_wait().await? {
+                if let AppServerEvent::Exited(status) = process.next_event().await? {
                     break Ok::<_, AppServerError>(status);
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("observing the exited root should terminate its descendants")
+        .expect("consuming the exit event should terminate descendants")
         .unwrap();
         assert_eq!(status.code(), Some(23));
         assert_eq!(process.cleanup_error(), None);

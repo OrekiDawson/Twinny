@@ -1,9 +1,13 @@
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::JobObjects::{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
@@ -53,4 +57,138 @@ impl DirectProcessHandle {
             ))),
         }
     }
+}
+
+/// Terminates and confirms every live process currently assigned to a Windows Job Object.
+///
+/// This is the fallback for when the direct Job Object termination call fails after the root
+/// process has already exited, making `taskkill /T` unable to find the descendants.
+pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    'job: loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Job Object processes did not exit before the cleanup deadline",
+            ));
+        }
+        let raw_job = job.as_raw_handle().cast();
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: `accounting` is writable for its full declared size and `job` remains borrowed.
+        if unsafe {
+            QueryInformationJobObject(
+                raw_job,
+                JobObjectBasicAccountingInformation,
+                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "querying Job Object process accounting failed: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        if accounting.ActiveProcesses == 0 {
+            return Ok(());
+        }
+
+        let capacity = accounting.ActiveProcesses as usize;
+        let bytes = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+            .saturating_add(capacity.saturating_mul(std::mem::size_of::<usize>()));
+        let mut buffer = vec![0_u64; bytes.div_ceil(std::mem::size_of::<u64>())];
+        // SAFETY: the aligned buffer covers the header and all PIDs from the accounting snapshot.
+        if unsafe {
+            QueryInformationJobObject(
+                raw_job,
+                JobObjectBasicProcessIdList,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * std::mem::size_of::<u64>()) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(122) {
+                continue;
+            }
+            return Err(io::Error::other(format!(
+                "querying Job Object process IDs failed: {error}"
+            )));
+        }
+
+        // SAFETY: a successful query initialized the flexible-array header in the supplied buffer.
+        let list = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+        let count = list.NumberOfProcessIdsInList as usize;
+        if count == 0 {
+            continue;
+        }
+        // SAFETY: Windows bounds this count by the capacity of the successful query buffer.
+        let process_ids = unsafe { std::slice::from_raw_parts(list.ProcessIdList.as_ptr(), count) };
+        for process_id in process_ids {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Job Object processes did not exit before the cleanup deadline",
+                ));
+            }
+            let process_id = u32::try_from(*process_id).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Job Object process ID is out of range",
+                )
+            })?;
+            match DirectProcessHandle::open(process_id) {
+                Ok(process) => match process.terminate_and_wait(remaining) {
+                    Ok(()) => {}
+                    Err(error) if error.raw_os_error() == Some(5) => {
+                        if job_process_count(raw_job)? == 0 {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue 'job;
+                    }
+                    Err(error) => {
+                        return Err(io::Error::other(format!(
+                            "terminating Job Object process {process_id} failed: {error}"
+                        )));
+                    }
+                },
+                // ERROR_INVALID_PARAMETER means this snapshot PID exited before it could be opened.
+                Err(error) if error.raw_os_error() == Some(87) => {}
+                Err(error) if error.raw_os_error() == Some(5) => {
+                    if job_process_count(raw_job)? == 0 {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue 'job;
+                }
+                Err(error) => {
+                    return Err(io::Error::other(format!(
+                        "opening Job Object process {process_id} failed: {error}"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+fn job_process_count(job: windows_sys::Win32::Foundation::HANDLE) -> io::Result<u32> {
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: `accounting` is writable for its full size and `job` is held by the caller.
+    if unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&accounting) as u32,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(accounting.ActiveProcesses)
 }
