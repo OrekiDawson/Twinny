@@ -107,6 +107,7 @@ async fn 运行连接(
     let mut 待回复: HashMap<u64, oneshot::Sender<Result<Value, 连接错误>>> = HashMap::new();
     let mut 待处理服务端请求 = HashSet::new();
     let mut 关闭回复 = None;
+    let mut 待发送事件: Option<AppServerEvent> = None;
     loop {
         tokio::select! {
             命令 = 命令接收.recv() => match 命令 {
@@ -135,7 +136,14 @@ async fn 运行连接(
                 Some(命令::关闭 { 回复 }) => { 关闭回复 = Some(回复); break; },
                 None => break,
             },
-            事件 = 进程.next_event() => match 事件 {
+            许可 = 事件发送.reserve(), if 待发送事件.is_some() => {
+                let Ok(许可) = 许可 else { break };
+                let 事件 = 待发送事件.take().expect("pending event");
+                let 终止 = matches!(事件, AppServerEvent::StdoutClosed | AppServerEvent::Exited(_));
+                许可.send(事件);
+                if 终止 { break; }
+            },
+            事件 = 进程.next_event(), if 待发送事件.is_none() => match 事件 {
                 Ok(AppServerEvent::Response(mut 消息)) => {
                     let Some(编号) = 消息.get("id").and_then(Value::as_u64) else { break };
                     let Some(回复) = 待回复.remove(&编号) else { break };
@@ -150,13 +158,9 @@ async fn 运行连接(
                 Ok(AppServerEvent::ServerRequest(消息)) => {
                     let Some(编号) = 消息.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64()) else { break };
                     if !待处理服务端请求.insert(编号.to_string()) || 待处理服务端请求.len() > 待回复上限 { break; }
-                    if 事件发送.try_send(AppServerEvent::ServerRequest(消息)).is_err() { break; }
+                    待发送事件 = Some(AppServerEvent::ServerRequest(消息));
                 }
-                Ok(事件 @ (AppServerEvent::StdoutClosed | AppServerEvent::Exited(_))) => {
-                    let _ = 事件发送.try_send(事件);
-                    break;
-                }
-                Ok(事件) => if 事件发送.try_send(事件).is_err() { break; },
+                Ok(事件) => 待发送事件 = Some(事件),
                 Err(_) => break,
             },
             _ = 事件发送.closed() => break,
@@ -206,6 +210,36 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(结果, json!({"ok": true}));
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 慢消费者不会丢失事件或中断连接() {
+        let 进程 = test_app_server(
+            r#"$null = [Console]::In.ReadLine(); for ($i=0; $i -lt 32; $i++) { [Console]::Out.WriteLine('{"method":"notice","params":{"index":' + $i + '}}') }; [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; i=0; while [ "$i" -lt 32 ]; do printf '{"method":"notice","params":{"index":%s}}\n' "$i"; i=$((i+1)); done; printf '%s\n' '{"id":1,"result":{"ok":true}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 请求连接 = 连接.clone();
+        let 请求 = tokio::spawn(async move { 请求连接.请求("test", json!({})).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for 索引 in 0..32 {
+            let 消息 = tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(消息, AppServerEvent::Notification(value) if value["params"]["index"] == 索引)
+            );
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), 请求)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            json!({"ok":true})
+        );
         连接.关闭().await.unwrap();
     }
 }
