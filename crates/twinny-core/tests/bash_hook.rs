@@ -21,12 +21,17 @@ fn 独立进程处理输入并在异常时拒绝() {
     let 目录 = tempfile::tempdir().unwrap();
     let 事件 = json!({"tool_name":"Bash","session_id":"thread","turn_id":"turn","tool_input":{"command":"echo ok"}});
     let 响应 = 运行钩子(目录.path(), 事件.to_string().as_bytes());
-    assert_eq!(响应["hookSpecificOutput"]["permissionDecision"], "allow");
-    let 命令 = 响应["hookSpecificOutput"]["updatedInput"]["command"]
-        .as_str()
-        .unwrap();
-    assert!(命令.contains("TWINNY_THREAD_ID"));
-    assert!(命令.ends_with("echo ok"));
+    #[cfg(not(windows))]
+    {
+        assert_eq!(响应["hookSpecificOutput"]["permissionDecision"], "allow");
+        let 命令 = 响应["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap();
+        assert!(命令.contains("TWINNY_THREAD_ID"));
+        assert!(命令.ends_with("echo ok"));
+    }
+    #[cfg(windows)]
+    assert_eq!(响应["hookSpecificOutput"]["permissionDecision"], "deny");
     let 响应 = 运行钩子(目录.path(), b"{");
     assert_eq!(响应["hookSpecificOutput"]["permissionDecision"], "deny");
     let 响应 = 运行钩子(目录.path(), b"{}");

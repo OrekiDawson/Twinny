@@ -323,6 +323,12 @@ pub async fn 处理钩子(目录: &Path, 事件: &Value, windows: bool) -> Optio
             );
         }
     }
+    // 上游事件没有提供执行 Shell；Windows 不能安全地假定 PowerShell 或 Bash。
+    if windows {
+        return Some(
+            json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Twinny cannot verify the Windows execution shell"}}),
+        );
+    }
     let 结果 = async {
         let 线程 = 非空字符串(
             事件
@@ -344,13 +350,7 @@ pub async fn 处理钩子(目录: &Path, 事件: &Value, windows: bool) -> Optio
         ];
         let 前缀 = 设置
             .into_iter()
-            .map(|(名称, 值)| {
-                if windows {
-                    format!("$env:{名称} = {};", 引号(值, true))
-                } else {
-                    format!("export {名称}={};", 引号(值, false))
-                }
-            })
+            .map(|(名称, 值)| format!("export {名称}={};", 引号(值, false)))
             .collect::<Vec<_>>()
             .join("\n");
         Ok::<_, ()>(format!("{前缀}\n{命令}"))
@@ -531,7 +531,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 无效身份拒绝执行并正确引用_windows_值() {
+    async fn 无法确认_windows_shell_时拒绝执行() {
         let 目录 = tempfile::tempdir().unwrap();
         let 无效 =
             json!({"tool_name":"Bash","session_id":"parent","tool_input":{"command":"echo ok"}});
@@ -539,14 +539,8 @@ mod tests {
         assert_eq!(响应["hookSpecificOutput"]["permissionDecision"], "deny");
         let 事件 = json!({"tool_name":"Bash","session_id":"a'b","turn_id":"turn","tool_input":{"command":"echo ok"}});
         let 响应 = 处理钩子(目录.path(), &事件, true).await.unwrap();
-        assert!(
-            响应
-                .pointer("/hookSpecificOutput/updatedInput/command")
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .contains("$env:TWINNY_THREAD_ID = 'a''b';")
-        );
+        assert_eq!(响应["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(响应.pointer("/hookSpecificOutput/updatedInput").is_none());
     }
 
     #[tokio::test]
