@@ -442,26 +442,46 @@ mod tests {
         let 标记 = 投影.捕获回读标记();
         assert!(投影.应用回读(标记, 响应["goal"].clone()).unwrap());
         let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
+            let mut 文本 = String::new();
+            let mut 完成轮次 = None;
             while let Some(事件) = 事件.recv().await {
                 if let AppServerEvent::Notification(消息) = 事件 {
                     投影.处理通知(&消息).unwrap();
+                    if 消息["params"]["threadId"] == 线程.as_str() {
+                        if 消息["method"] == "item/agentMessage/delta" {
+                            if let Some(片段) = 消息["params"]["delta"].as_str() {
+                                文本.push_str(片段);
+                            }
+                        } else if 消息["method"] == "turn/completed" {
+                            完成轮次 = 消息
+                                .pointer("/params/turn/id")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                        }
+                    }
                     if matches!(
                         投影.目标状态(),
-                        Some("complete" | "blocked" | "usageLimited" | "budgetLimited")
+                        Some("blocked" | "usageLimited" | "budgetLimited")
                     ) {
-                        return 投影.目标状态().map(str::to_owned);
+                        return (投影.目标状态().map(str::to_owned), 文本, 完成轮次);
+                    }
+                    if 投影.目标状态() == Some("complete")
+                        && 完成轮次.as_deref() == 投影.当前轮次()
+                        && 完成轮次.is_some()
+                    {
+                        return (Some("complete".to_owned()), 文本, 完成轮次);
                     }
                 }
             }
-            None
+            (None, 文本, 完成轮次)
         })
         .await;
         let _ = 会话.清除目标(Default::default()).await;
         let _ = 连接.请求("thread/archive", json!({"threadId":线程})).await;
         连接.关闭().await.unwrap();
-        assert_eq!(
-            结果.expect("Goal event stream timed out").as_deref(),
-            Some("complete")
-        );
+        let (状态, 文本, 轮次) = 结果.expect("Goal event stream timed out");
+        assert_eq!(状态.as_deref(), Some("complete"));
+        assert!(轮次.is_some());
+        assert!(文本.contains("TWINNY_GOAL_OK"));
     }
 }
