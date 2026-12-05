@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  UV_MANAGED_PYTHON: "1"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -27,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.12.19"
+          version: "0.13.13"
           enable-cache: true
           cache-python: true
       - name: 同步 Python 工具链
@@ -112,7 +115,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "0.12.19"
+          version: "0.13.13"
           enable-cache: true
           cache-python: true
       - name: 同步 Python 工具链
