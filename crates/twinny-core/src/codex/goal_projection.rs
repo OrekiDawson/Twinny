@@ -353,7 +353,7 @@ impl 目标投影 {
                     self.暂停前已完成 = self.已完成.keys().cloned().collect();
                     self.暂停轮次 = 参数["turnId"]
                         .as_str()
-                        .filter(|值| !值.is_empty())
+                        .filter(|值| !值.is_empty() && !self.暂停前已完成.contains(*值))
                         .map(str::to_owned)
                         .or_else(|| {
                             self.当前轮次
@@ -525,6 +525,27 @@ mod tests {
         投影.处理通知(&暂停事件("a")).unwrap();
         投影
             .处理通知(&轮次事件("turn/started", "a", "old", "inProgress"))
+            .unwrap();
+        assert_eq!(投影.暂停结果(), None);
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "new", "interrupted"))
+            .unwrap();
+        assert_eq!(投影.暂停结果(), Some(("new", "interrupted")));
+    }
+
+    #[test]
+    fn 暂停事件携带已完成的旧轮次时不能绑定它() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "old", "completed"))
+            .unwrap();
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated", "params": {
+                "threadId":"a", "turnId":"old", "goal":{"threadId":"a", "status":"paused"}
+            }}))
             .unwrap();
         assert_eq!(投影.暂停结果(), None);
         投影
