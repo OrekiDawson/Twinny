@@ -181,6 +181,36 @@ describe("Twinny updater", () => {
     expect(await fs.readdir(home, { recursive: true })).not.toContainEqual(expect.stringMatching(/twinny-release\.tgz$/));
   });
 
+  it("cancels the download when the archive cannot be created", async () => {
+    const home = await tempHome();
+    const cancel = vi.fn(async () => { throw new Error("cancellation failed"); });
+    let existingArchive = "";
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).startsWith("https://api.github.com/")) {
+        return new Response(JSON.stringify([release("1.2.0", false)]));
+      }
+      const downloadRoot = path.join(home, "runtime", "upgrade");
+      const [downloadDir] = await fs.readdir(downloadRoot);
+      existingArchive = path.join(downloadRoot, downloadDir, "twinny-release.tgz");
+      await fs.writeFile(existingArchive, "existing file");
+      return new Response(new ReadableStream({ cancel }));
+    }) as unknown as typeof fetch;
+    const runCommand = vi.fn();
+    await expect(prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(home),
+      currentVersion: "1.1.0",
+      channel: "stable",
+      fetchImpl,
+      runCommand: runCommand as unknown as RunCommand,
+      platform: "darwin",
+      spawnHelper: false,
+      verifyManagedServiceUsesRunner: false
+    })).rejects.toMatchObject({ code: "EEXIST" });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await fs.readFile(existingArchive, "utf8")).toBe("existing file");
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
   it("does not install when the selected release is not newer", async () => {
     const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     const result = await prepareAndScheduleTwinnyUpgrade({
