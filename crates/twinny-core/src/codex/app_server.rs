@@ -1007,12 +1007,20 @@ mod tests {
     }
 
     async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
+        test_app_server_with_unix_shell("sh", windows_script, unix_script).await
+    }
+
+    async fn test_app_server_with_unix_shell(
+        unix_shell: &str,
+        windows_script: &str,
+        unix_script: &str,
+    ) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("pwsh.exe");
             command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
             command
         } else {
-            let mut command = Command::new("sh");
+            let mut command = Command::new(unix_shell);
             command.args(["-c", unix_script]);
             command
         };
@@ -1058,6 +1066,14 @@ mod tests {
         .await
     }
 
+    async fn initialize_error_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); $通知 = [Console]::In.ReadLine(); if ($null -ne $通知) { [Console]::Out.WriteLine('{"method":"test/unexpected-initialized"}') }; Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r initialize; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; if IFS= read -r notification; then printf '%s\n' '{"method":"test/unexpected-initialized"}'; fi; exec sleep 60"#,
+        )
+        .await
+    }
+
     async fn same_id_server_request_server() -> AppServerProcess {
         test_app_server(
             r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":17,"result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
@@ -1092,30 +1108,69 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_sends_initialized_only_after_successful_response() {
-        let mut process = test_app_server(
-            r#"$initialize = [Console]::In.ReadLine() | ConvertFrom-Json; if ($initialize.method -ne 'initialize') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"userAgent":"codex-test"}}'); $通知 = [Console]::In.ReadLine() | ConvertFrom-Json; if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }; [Console]::Out.WriteLine('{"method":"test/initialized"}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r initialize; case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'; IFS= read -r notification; [ "$notification" = '{"method":"initialized"}' ] || exit 3; printf '%s\n' '{"method":"test/initialized"}'; exec sleep 60"#,
+        let mut process = test_app_server_with_unix_shell(
+            "bash",
+            r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Threading.Tasks;
+public static class TwinnyStdinReader { public static Task<string> ReadLineAsync() => Task.Run(() => Console.In.ReadLine()); }
+"@
+$initialize = [Console]::In.ReadLine() | ConvertFrom-Json
+if ($initialize.method -ne 'initialize') { exit 2 }
+$pending = [TwinnyStdinReader]::ReadLineAsync()
+if ($pending.Wait(100)) { exit 4 }
+[Console]::Out.WriteLine('{"id":17,"result":{"userAgent":"codex-test"}}')
+$通知 = $pending.GetAwaiter().GetResult() | ConvertFrom-Json
+if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }
+[Console]::Out.WriteLine('{"method":"test/initialized"}')
+Start-Sleep -Seconds 60
+"#,
+            r#"IFS= read -r initialize; case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac; if IFS= read -r -t 0.1 early; then exit 4; fi; printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'; IFS= read -r notification; [ "$notification" = '{"method":"initialized"}' ] || exit 3; printf '%s\n' '{"method":"test/initialized"}'; exec sleep 60"#,
         )
         .await;
 
-        let response = process
-            .initialize(
-                17,
-                json!({
-                    "clientInfo": {"name": "twinny-test", "title": "Twinny Test", "version": "0.1.0"},
-                    "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
-                }),
-            )
+        let response = process.initialize(
+            17,
+            json!({
+                "clientInfo": {"name": "twinny-test", "title": "Twinny Test", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
+            }),
+        );
+        let response = tokio::time::timeout(Duration::from_secs(5), response)
             .await
+            .expect("initialize handshake should not hang")
             .expect("Codex initialize handshake should succeed");
 
-        assert_eq!(response["result"]["userAgent"], "codex-test");
         assert_eq!(
-            process
-                .next_event()
+            response,
+            json!({ "id": 17, "result": { "userAgent": "codex-test" } })
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), process.next_event())
                 .await
-                .expect("test server should acknowledge the notification"),
+                .expect("test server should acknowledge without hanging")
+                .expect("test server should emit its acknowledgement"),
             AppServerEvent::Notification(json!({ "method": "test/initialized" }))
+        );
+        process
+            .terminate_and_wait()
+            .await
+            .expect("test server should be cleaned up");
+    }
+
+    #[tokio::test]
+    async fn initialize_error_does_not_send_initialized() {
+        let mut process = initialize_error_server().await;
+        let result = process
+            .initialize(17, json!({ "clientInfo": {}, "capabilities": null }))
+            .await;
+
+        assert!(matches!(result, Err(AppServerError::Remote { .. })));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), process.next_event())
+                .await
+                .is_err()
         );
         process
             .terminate_and_wait()
