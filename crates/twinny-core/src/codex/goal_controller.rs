@@ -1,12 +1,12 @@
 use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use serde_json::{Value, json};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::Instant,
 };
 
@@ -99,6 +99,222 @@ pub enum 目标控制事件 {
         线程: String,
         参数: Value,
     },
+}
+
+// 未消费事件（包括接收通道中的事件）共享额度。保守计量 JSON 的节点和容器，
+// 而不是仅计量序列化文本；超限时失败关闭，不丢弃旧事件后继续运行。
+const 目标事件字节上限: usize = 64 * 1024 * 1024;
+const 目标事件数量上限: usize = 8192;
+const 目标事件消费时限: Duration = Duration::from_secs(5);
+
+fn 值占用(值: &Value) -> usize {
+    let 基础 = std::mem::size_of::<Value>() + 64;
+    match 值 {
+        Value::String(内容) => 基础.saturating_add(内容.capacity()),
+        Value::Array(项) => 项.iter().fold(
+            基础.saturating_add(
+                项.capacity()
+                    .saturating_sub(项.len())
+                    .saturating_mul(std::mem::size_of::<Value>()),
+            ),
+            |总, 值| 总.saturating_add(值占用(值)),
+        ),
+        Value::Object(项) => 项.iter().fold(基础, |总, (键, 值)| {
+            总.saturating_add(键.capacity())
+                .saturating_add(64)
+                .saturating_add(值占用(值))
+        }),
+        _ => 基础,
+    }
+}
+
+fn 事件占用(事件: &目标控制事件) -> usize {
+    let s = |值: &String| 值.capacity();
+    let o = |值: &Option<String>| 值.as_ref().map_or(0, s);
+    let (字符串, 值) = match 事件 {
+        目标控制事件::上游 {
+            操作, 线程, 事件,
+        ..
+        } => {
+            let (字符串, 值) = match 事件 {
+                AppServerEvent::Notification(v)
+                | AppServerEvent::ServerRequest(v)
+                | AppServerEvent::Response(v)
+                | AppServerEvent::Message(v) => (0, Some(v)),
+                AppServerEvent::Stderr(v) => (v.capacity(), None),
+                _ => (0, None),
+            };
+            (o(操作).saturating_add(o(线程)).saturating_add(字符串), 值)
+        }
+        目标控制事件::服务端请求 {
+            操作, 线程, 请求,
+        ..
+        } => (o(操作).saturating_add(o(线程)), Some(请求)),
+        目标控制事件::恢复本地事件屏障 { 操作, 线程, .. }
+        | 目标控制事件::恢复响应屏障 { 操作, 线程, .. }
+        | 目标控制事件::响应水位已应用 { 操作, 线程, .. } => {
+            (s(操作).saturating_add(s(线程)), None)
+        }
+        目标控制事件::轮次开始 {
+            操作, 线程, 轮次
+        } => (
+            s(操作).saturating_add(s(线程)).saturating_add(s(轮次)),
+            None,
+        ),
+        目标控制事件::目标变化 {
+            操作,
+            线程,
+            目标,
+            轮次,
+            ..
+        } => (
+            s(操作).saturating_add(s(线程)).saturating_add(o(轮次)),
+            目标.as_ref(),
+        ),
+        目标控制事件::消息 {
+            操作,
+            线程,
+            标识,
+            内容,
+            阶段,
+        } => (
+            s(操作)
+                .saturating_add(s(线程))
+                .saturating_add(s(标识))
+                .saturating_add(s(内容))
+                .saturating_add(o(阶段)),
+            None,
+        ),
+        目标控制事件::结果 {
+            操作,
+            线程,
+            状态,
+            轮次,
+            轮次状态,
+            目标,
+            文本,
+        } => (
+            s(操作)
+                .saturating_add(s(线程))
+                .saturating_add(s(状态))
+                .saturating_add(o(轮次))
+                .saturating_add(o(轮次状态))
+                .saturating_add(s(文本)),
+            目标.as_ref(),
+        ),
+        目标控制事件::失败 {
+            操作, 线程, 原因,
+        ..
+        } => (
+            s(操作).saturating_add(s(线程)).saturating_add(s(原因)),
+            None,
+        ),
+        目标控制事件::可重试错误 {
+            操作, 线程, 参数
+        }
+        | 目标控制事件::上游错误 {
+            操作, 线程, 参数
+        } => (s(操作).saturating_add(s(线程)), Some(参数)),
+    };
+    256_usize
+        .saturating_add(字符串)
+        .saturating_add(值.map_or(0, 值占用))
+}
+
+struct 受限目标事件 {
+    事件: 目标控制事件,
+    _字节: OwnedSemaphorePermit,
+    _数量: OwnedSemaphorePermit,
+}
+
+/// 唯一消费者；读取后释放事件额度。is_empty 同时检查待发送批次。
+pub struct 目标事件接收器 {
+    接收: mpsc::Receiver<受限目标事件>,
+    数量: Arc<Semaphore>,
+}
+
+impl 目标事件接收器 {
+    pub async fn recv(&mut self) -> Option<目标控制事件> {
+        self.接收.recv().await.map(|项| 项.事件)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.数量.available_permits() == 目标事件数量上限
+    }
+    pub fn len(&self) -> usize {
+        目标事件数量上限 - self.数量.available_permits()
+    }
+}
+
+struct 目标事件队列 {
+    发送: mpsc::Sender<受限目标事件>,
+    待发送: Mutex<VecDeque<受限目标事件>>,
+    字节: Arc<Semaphore>,
+    数量: Arc<Semaphore>,
+    批次起点: Mutex<Option<usize>>,
+}
+
+struct 目标事件批次<'a>(&'a 目标事件队列);
+
+impl Drop for 目标事件批次<'_> {
+    fn drop(&mut self) {
+        self.0.提交批次();
+    }
+}
+
+impl 目标事件队列 {
+    fn try_send(&self, 事件: 目标控制事件) -> Result<(), ()> {
+        let 结果 = (|| {
+            if self.发送.is_closed() {
+                return Err(());
+            }
+            let 字节 = 事件占用(&事件);
+            if 字节 > 目标事件字节上限 {
+                return Err(());
+            }
+            let 字节 = self
+                .字节
+                .clone()
+                .try_acquire_many_owned(字节 as u32)
+                .map_err(|_| ())?;
+            let 数量 = self.数量.clone().try_acquire_owned().map_err(|_| ())?;
+            self.待发送
+                .lock()
+                .expect("事件队列锁")
+                .push_back(受限目标事件 {
+                    事件,
+                    _字节: 字节,
+                    _数量: 数量,
+                });
+            Ok(())
+        })();
+        if 结果.is_err() {
+            self.撤销批次();
+        }
+        结果
+    }
+    fn 开始批次(&self) {
+        let mut 起点 = self.批次起点.lock().expect("批次锁");
+        assert!(起点.is_none(), "事件批次不能嵌套");
+        *起点 = Some(self.待发送.lock().expect("事件队列锁").len());
+    }
+    fn 批次(&self) -> 目标事件批次<'_> {
+        self.开始批次();
+        目标事件批次(self)
+    }
+    fn 提交批次(&self) {
+        *self.批次起点.lock().expect("批次锁") = None;
+    }
+    fn 撤销批次(&self) {
+        if let Some(起点) = self.批次起点.lock().expect("批次锁").take() {
+            self.待发送.lock().expect("事件队列锁").truncate(起点);
+        }
+    }
+    fn 待发送(&self) -> bool {
+        !self.待发送.lock().expect("事件队列锁").is_empty()
+    }
+    fn 取出(&self) -> Option<受限目标事件> {
+        self.待发送.lock().expect("事件队列锁").pop_front()
+    }
 }
 
 /// 稳定错误码由结构化失败原因决定；远端错误内容不进入通用失败事件。
@@ -314,7 +530,7 @@ pub struct 目标控制器 {
 
 type 启动结果 = (
     目标控制器,
-    mpsc::Receiver<目标控制事件>,
+    目标事件接收器,
     Option<mpsc::Receiver<本地结果未知>>,
     Option<mpsc::Receiver<恢复本地结果未知>>,
     Option<mpsc::Receiver<运行租约失权通知>>,
@@ -323,9 +539,8 @@ type 启动结果 = (
 impl 目标控制器 {
     /// 接收已初始化连接的唯一事件接收器；不得再由其他任务读取该接收器。
     pub fn 启动(
-        连接: Codex连接,
-        上游: Codex事件接收器,
-    ) -> (Self, mpsc::Receiver<目标控制事件>) {
+        连接: Codex连接, 上游: Codex事件接收器
+    ) -> (Self, 目标事件接收器) {
         Self::启动于水位(连接, 上游, 0)
     }
 
@@ -335,7 +550,7 @@ impl 目标控制器 {
         连接: Codex连接,
         上游: Codex事件接收器,
         已应用水位: u64,
-    ) -> (Self, mpsc::Receiver<目标控制事件>) {
+    ) -> (Self, 目标事件接收器) {
         let (控制器, 事件, _, _, _) =
             Self::启动内部(连接, 上游, 已应用水位, false, false, false);
         (控制器, 事件)
@@ -346,11 +561,7 @@ impl 目标控制器 {
         连接: Codex连接,
         上游: Codex事件接收器,
         已应用水位: u64,
-    ) -> (
-        Self,
-        mpsc::Receiver<目标控制事件>,
-        mpsc::Receiver<本地结果未知>,
-    ) {
+    ) -> (Self, 目标事件接收器, mpsc::Receiver<本地结果未知>) {
         let (控制器, 事件, 本地, _, _) =
             Self::启动内部(连接, 上游, 已应用水位, true, false, false);
         (控制器, 事件, 本地.expect("启用时必须有接收器"))
@@ -363,7 +574,7 @@ impl 目标控制器 {
         已应用水位: u64,
     ) -> (
         Self,
-        mpsc::Receiver<目标控制事件>,
+        目标事件接收器,
         mpsc::Receiver<本地结果未知>,
         mpsc::Receiver<恢复本地结果未知>,
     ) {
@@ -379,7 +590,7 @@ impl 目标控制器 {
         已应用水位: u64,
     ) -> (
         Self,
-        mpsc::Receiver<目标控制事件>,
+        目标事件接收器,
         mpsc::Receiver<本地结果未知>,
         mpsc::Receiver<恢复本地结果未知>,
         mpsc::Receiver<运行租约失权通知>,
@@ -405,6 +616,18 @@ impl 目标控制器 {
     ) -> 启动结果 {
         let (命令发送, 命令接收) = mpsc::channel(64);
         let (事件发送, 事件接收) = mpsc::channel(128);
+        let 数量 = Arc::new(Semaphore::new(目标事件数量上限));
+        let 事件队列 = 目标事件队列 {
+            发送: 事件发送,
+            待发送: Mutex::new(VecDeque::new()),
+            字节: Arc::new(Semaphore::new(目标事件字节上限)),
+            数量: 数量.clone(),
+            批次起点: Mutex::new(None),
+        };
+        let 事件接收 = 目标事件接收器 {
+            接收: 事件接收,
+            数量,
+        };
         let (本地发送, 本地接收) = if 启用本地 {
             let (发送, 接收) = mpsc::channel(128);
             (Some(发送), Some(接收))
@@ -427,7 +650,7 @@ impl 目标控制器 {
             连接.clone(),
             上游,
             命令接收,
-            事件发送,
+            事件队列,
             本地发送,
             (恢复本地发送, 失权发送),
             已应用水位,
@@ -771,7 +994,7 @@ async fn 运行(
     连接: Codex连接,
     mut 上游: Codex事件接收器,
     mut 命令: mpsc::Receiver<命令>,
-    事件: mpsc::Sender<目标控制事件>,
+    事件: 目标事件队列,
     本地: Option<mpsc::Sender<本地结果未知>>,
     (恢复本地, 运行失权): (
         Option<mpsc::Sender<恢复本地结果未知>>,
@@ -795,7 +1018,13 @@ async fn 运行(
     let mut 待应用响应 = Vec::<请求结果>::new();
     let mut 时钟 = tokio::time::interval(Duration::from_millis(50));
     let mut 关闭回复 = None;
+    let mut 消费截止 = None;
     '控制循环: loop {
+        if 事件.待发送() {
+            消费截止.get_or_insert_with(|| Instant::now() + 目标事件消费时限);
+        } else {
+            消费截止 = None;
+        }
         let 当前 = Instant::now();
         for 响应 in &待恢复响应 {
             if 当前 >= 响应.截止 && 活动.get(&响应.线程).is_some_and(|项| 项.代次 == 响应.代次)
@@ -857,11 +1086,14 @@ async fn 运行(
                 }
             }
         }
-        while let Some(位置) = 待暂停响应.iter().position(|响应| {
-            (响应.事件水位 != u64::MAX && 响应.事件水位 <= 已应用水位)
-                || !暂停等待项.contains_key(&响应.代次)
-        }) {
+        while !事件.待发送()
+            && let Some(位置) = 待暂停响应.iter().position(|响应| {
+                (响应.事件水位 != u64::MAX && 响应.事件水位 <= 已应用水位)
+                    || !暂停等待项.contains_key(&响应.代次)
+            })
+        {
             let 响应 = 待暂停响应.swap_remove(位置);
+            let _批次 = 事件.批次();
             未完成请求 -= 1;
             let Some(等待) = 暂停等待项.remove(&响应.代次) else {
                 continue;
@@ -920,13 +1152,16 @@ async fn 运行(
                 }
             }
         }
-        while let Some(位置) = 待恢复响应.iter().position(|响应| {
-            (响应.事件水位 != u64::MAX && 响应.事件水位 <= 已应用水位)
-                || 活动
-                    .get(&响应.线程)
-                    .is_none_or(|项| 项.代次 != 响应.代次 || 项.运行锁已失权)
-        }) {
+        while !事件.待发送()
+            && let Some(位置) = 待恢复响应.iter().position(|响应| {
+                (响应.事件水位 != u64::MAX && 响应.事件水位 <= 已应用水位)
+                    || 活动
+                        .get(&响应.线程)
+                        .is_none_or(|项| 项.代次 != 响应.代次 || 项.运行锁已失权)
+            })
+        {
             let 响应 = 待恢复响应.swap_remove(位置);
+            let _批次 = 事件.批次();
             未完成请求 -= 1;
             let Some(项) = 活动
                 .get_mut(&响应.线程)
@@ -1034,13 +1269,16 @@ async fn 运行(
                 路由.结束跟踪(&响应.线程);
             }
         }
-        while let Some(位置) = 待应用响应.iter().position(|响应| {
-            (响应.事件水位 != u64::MAX && 响应.事件水位 <= 已应用水位)
-                || 活动
-                    .get(&响应.线程)
-                    .is_none_or(|项| 项.代次 != 响应.代次 || 项.运行锁已失权)
-        }) {
+        while !事件.待发送()
+            && let Some(位置) = 待应用响应.iter().position(|响应| {
+                (响应.事件水位 != u64::MAX && 响应.事件水位 <= 已应用水位)
+                    || 活动
+                        .get(&响应.线程)
+                        .is_none_or(|项| 项.代次 != 响应.代次 || 项.运行锁已失权)
+            })
+        {
             let 响应 = 待应用响应.swap_remove(位置);
+            let _批次 = 事件.批次();
             未完成请求 -= 1;
             if 活动
                 .get(&响应.线程)
@@ -1159,7 +1397,13 @@ async fn 运行(
             }
         }
         tokio::select! {
-            _ = 事件.closed() => break,
+            _ = 事件.发送.closed() => break,
+            _ = async { tokio::time::sleep_until(消费截止.expect("仅在有截止时启用")).await }, if 消费截止.is_some() => break,
+            许可 = 事件.发送.reserve(), if 事件.待发送() => {
+                let Ok(许可) = 许可 else { break; };
+                if let Some(项) = 事件.取出() { 许可.send(项); }
+                消费截止 = None;
+            },
             命令值 = 命令.recv() => match 命令值 {
                 Some(命令::启动(参数, 回复)) => {
                     if 回复.is_closed() { continue; }
@@ -1251,6 +1495,7 @@ async fn 运行(
                     派发恢复请求(连接.clone(), 暂停发送.clone(), 线程, 序号, (方法, 参数), 超时, (Some(租约检查), 取消通知));
                 }
                 Some(命令::恢复本地操作 { 操作, 线程, 代次, 请求令牌, 动作, 检查, 回复 }) => {
+                    let _批次 = 事件.批次();
                     if 回复.is_closed() { continue; }
                     if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
                         let _ = 回复.send(Err("目标代次不可用".into()));
@@ -1308,6 +1553,7 @@ async fn 运行(
                     let _ = 回复.send(结果);
                 }
                 Some(命令::恢复就绪(线程, 检查, 回复)) => {
+                    let _批次 = 事件.批次();
                     if 检查.as_ref().is_some_and(|检查| !检查()) {
                         不确定线程.insert(线程.clone());
                         if let Some(mut 项) = 活动.remove(&线程) && let Some(等待) = 项.恢复回复.take() { let _ = 等待.send(Err(恢复请求错误::租约失权)); }
@@ -1394,11 +1640,12 @@ async fn 运行(
                 if 本地.is_none() && 响应.事件水位 == u64::MAX { 响应.事件水位 = 0; }
                 待暂停响应.push(响应);
             },
-            事件值 = 上游.recv有序项() => match 事件值 {
+            事件值 = 上游.recv有序项(), if !事件.待发送() => match 事件值 {
                 Some((序号, 流项)) => {
                     if 已应用水位.checked_add(1) != Some(序号) { break; }
                     已应用水位 = 序号;
                     let 连接流项::事件(上游事件) = 流项 else { continue; };
+                    let _批次 = 事件.批次();
                     if let AppServerEvent::ServerRequest(请求) = 上游事件 {
                         let 线程 = 请求.pointer("/params/threadId").and_then(Value::as_str).map(str::to_owned);
                         let 操作 = 线程.as_ref().and_then(|线程| 活动.get(线程)).map(|项| 项.操作.clone());
@@ -1472,8 +1719,23 @@ async fn 运行(
         }
     }
     let 清理 = 连接.关闭().await;
+    // 关闭前有界排空已接受事件；消费者停读时明确返回积压错误。
+    let 排空 = tokio::time::timeout(Duration::from_secs(2), async {
+        while 事件.待发送() {
+            let 许可 = 事件.发送.reserve().await.map_err(|_| ())?;
+            if let Some(项) = 事件.取出() {
+                许可.send(项);
+            }
+        }
+        Ok::<(), ()>(())
+    })
+    .await;
     if let Some(回复) = 关闭回复 {
-        let _ = 回复.send(清理);
+        let _ = 回复.send(if matches!(排空, Ok(Ok(()))) {
+            清理
+        } else {
+            Err(连接错误::事件积压)
+        });
     }
 }
 
@@ -1663,7 +1925,7 @@ fn 应用有序快照(
 fn 失败(
     活动: &mut HashMap<String, 运行中>,
     路由: &mut 目标事件路由,
-    事件: &mpsc::Sender<目标控制事件>,
+    事件: &目标事件队列,
     线程: &str,
     代码: 目标失败代码,
     原因: String,
@@ -1688,7 +1950,7 @@ fn 输出(
     活动: &mut HashMap<String, 运行中>,
     不确定线程: &mut HashSet<String>,
     路由: &mut 目标事件路由,
-    事件: &mpsc::Sender<目标控制事件>,
+    事件: &目标事件队列,
     线程: &str,
 ) -> bool {
     let Some(项) = 活动.get(线程) else {
@@ -3693,6 +3955,231 @@ mod tests {
             );
         }
         assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test]
+    async fn 事件预算覆盖通道并在批次超限时撤销整批() {
+        for (字节额度, 数量额度) in [(700, 8), (4096, 2)] {
+            let (发送, mut 接收) = mpsc::channel(1);
+            let 字节 = Arc::new(Semaphore::new(字节额度));
+            let 数量 = Arc::new(Semaphore::new(数量额度));
+            let 队列 = 目标事件队列 {
+                发送,
+                待发送: Mutex::new(VecDeque::new()),
+                字节: 字节.clone(),
+                数量: 数量.clone(),
+                批次起点: Mutex::new(None),
+            };
+            let 轮次 = || 目标控制事件::轮次开始 {
+                操作: "op".into(),
+                线程: "a".into(),
+                轮次: "t".into(),
+            };
+            队列.try_send(轮次()).unwrap();
+            let 首项 = 队列.取出().unwrap();
+            队列.发送.try_send(首项).ok().unwrap();
+            let 原字节 = 字节.available_permits();
+            队列.开始批次();
+            队列.try_send(轮次()).unwrap();
+            assert!(
+                队列
+                    .try_send(目标控制事件::消息 {
+                        操作: "op".into(),
+                        线程: "a".into(),
+                        标识: "id".into(),
+                        内容: "x".repeat(1000),
+                        阶段: None,
+                    })
+                    .is_err()
+            );
+            assert!(!队列.待发送(), "不可交付部分批次");
+            assert_eq!(字节.available_permits(), 原字节);
+            assert_eq!(数量.available_permits(), 数量额度 - 1);
+            drop(接收.recv().await.unwrap());
+            assert_eq!(字节.available_permits(), 字节额度);
+            assert_eq!(数量.available_permits(), 数量额度);
+        }
+    }
+
+    #[tokio::test]
+    async fn 接收器空判断包含尚未送入通道的事件() {
+        let (发送, 接收) = mpsc::channel(1);
+        let 数量 = Arc::new(Semaphore::new(目标事件数量上限));
+        let 队列 = 目标事件队列 {
+            发送,
+            待发送: Mutex::new(VecDeque::new()),
+            字节: Arc::new(Semaphore::new(目标事件字节上限)),
+            数量: 数量.clone(),
+            批次起点: Mutex::new(None),
+        };
+        let mut 接收 = 目标事件接收器 { 接收, 数量 };
+        for 轮次 in ["1", "2"] {
+            队列
+                .try_send(目标控制事件::轮次开始 {
+                    操作: "op".into(),
+                    线程: "a".into(),
+                    轮次: 轮次.into(),
+                })
+                .unwrap();
+        }
+        队列.发送.try_send(队列.取出().unwrap()).ok().unwrap();
+        assert!(接收.recv().await.is_some());
+        assert!(!接收.is_empty());
+        队列.发送.try_send(队列.取出().unwrap()).ok().unwrap();
+        assert!(接收.recv().await.is_some());
+        assert!(接收.is_empty());
+    }
+
+    #[tokio::test]
+    async fn 上游事件超出字节预算时关闭控制器() {
+        let 进程 = test_app_server(
+            r#"$p='x'*4096; [Console]::Out.WriteLine(('{"method":"fixture/large","params":{"payload":"'+$p+'"}}')); Start-Sleep -Seconds 60"#,
+            r#"p=$(printf '%04096d' 0); printf '{"method":"fixture/large","params":{"payload":"%s"}}\n' "$p"; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (_命令发送, 命令接收) = mpsc::channel(4);
+        let (发送, mut 接收) = mpsc::channel(1);
+        let 队列 = 目标事件队列 {
+            发送,
+            待发送: Mutex::new(VecDeque::new()),
+            字节: Arc::new(Semaphore::new(1024)),
+            数量: Arc::new(Semaphore::new(目标事件数量上限)),
+            批次起点: Mutex::new(None),
+        };
+        let 任务 = tokio::spawn(运行(连接, 上游, 命令接收, 队列, None, (None, None), 0));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), 接收.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        tokio::time::timeout(Duration::from_secs(10), 任务)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn 持续停读有界关闭且仍可处理取消() {
+        let 进程 = test_app_server(r#"Start-Sleep -Seconds 60"#, r#"exec sleep 60"#).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (命令发送, 命令接收) = mpsc::channel(4);
+        let (发送, mut 接收) = mpsc::channel(1);
+        let 队列 = 目标事件队列 {
+            发送,
+            待发送: Mutex::new(VecDeque::new()),
+            字节: Arc::new(Semaphore::new(目标事件字节上限)),
+            数量: Arc::new(Semaphore::new(目标事件数量上限)),
+            批次起点: Mutex::new(None),
+        };
+        let 事件 = || 目标控制事件::轮次开始 {
+            操作: "op".into(),
+            线程: "a".into(),
+            轮次: "t".into(),
+        };
+        队列.try_send(事件()).unwrap();
+        队列.发送.try_send(队列.取出().unwrap()).ok().unwrap();
+        队列.try_send(事件()).unwrap();
+        let 任务 = tokio::spawn(运行(连接, 上游, 命令接收, 队列, None, (None, None), 0));
+        let (回复, 等待) = oneshot::channel();
+        命令发送.send(命令::停止("b".into(), 回复)).await.unwrap();
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(2), 等待)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        tokio::time::timeout(Duration::from_secs(12), 任务)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(接收.recv().await.is_some());
+        assert!(接收.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn 短满时原始与派生事件有序且另一线程可取消() {
+        let 进程 = test_app_server(
+            r#"$null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval","method":"approve","params":{"threadId":"a"}}'); for($i=0;$i -lt 127;$i++){[Console]::Out.WriteLine('{"method":"fixture/fill"}')}; $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}'); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if($r.id -ne 'approval' -or $r.result.ok -ne $true){exit 2}; [Console]::Out.WriteLine('{"method":"fixture/approved"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r start; printf '%s\n' '{"id":"approval","method":"approve","params":{"threadId":"a"}}'; i=0; while [ "$i" -lt 127 ]; do printf '%s\n' '{"method":"fixture/fill"}'; i=$((i+1)); done; IFS= read -r release; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}'; IFS= read -r reply; case "$reply" in *approval*true*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"fixture/approved"}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
+        for 线程 in ["a", "b"] {
+            let mut 参数 = 参数(线程, 线程, Duration::ZERO);
+            参数.动作 = 目标操作::恢复跟踪;
+            控制.开始(参数).await.unwrap();
+        }
+        连接
+            .发送原始(json!({"method":"fixture/fill"}))
+            .await
+            .unwrap();
+        let 审批 = tokio::time::timeout(Duration::from_secs(5), 事件.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(审批, 目标控制事件::服务端请求 { 请求, .. } if 请求["id"] == "approval"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while 事件.接收.len() != 127 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("没有达到受控队列容量");
+        连接
+            .发送原始(json!({"method":"fixture/release"}))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while 事件.接收.len() != 128 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("未收到原始轮次通知");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            控制.回复服务端(json!("approval"), json!({"ok":true})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), 控制.结束跟踪("b".into()))
+                .await
+                .unwrap()
+                .expect("控制器短满时退出")
+        );
+        let mut 原始 = false;
+        let mut 派生 = false;
+        let mut 已审批 = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !派生 || !已审批 {
+                match 事件.recv().await.expect("事件流短满时中断") {
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "turn/started" => 原始 = true,
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "fixture/approved" => {
+                        assert!(派生);
+                        已审批 = true;
+                    }
+                    目标控制事件::轮次开始 { 线程, 轮次, .. } => {
+                        assert!(原始);
+                        assert_eq!((线程.as_str(), 轮次.as_str()), ("a", "turn-a"));
+                        派生 = true;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
