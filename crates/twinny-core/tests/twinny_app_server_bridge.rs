@@ -17,6 +17,7 @@ fn request_id(line: &str) -> &str {
 fn main() {
  let input = io::stdin();
  let mut out = io::stdout().lock();
+ let mut pending_recovery: Option<String> = None;
  for line in input.lock().lines() {
   let line = line.unwrap();
   if line.contains("initialize\"") {
@@ -64,7 +65,14 @@ fn main() {
    }
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
-   if line.contains("missing-thread") {
+   if line.contains("recover-thread") {
+    pending_recovery = Some(id.to_owned());
+    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"recover-thread\",\"turn\":{{\"id\":\"recovery-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
+    writeln!(out, "{{\"id\":\"recover-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"recover-thread\"}}}}").unwrap();
+   } else if line.contains("lease-thread") {
+    pending_recovery = Some(id.to_owned());
+    writeln!(out, "{{\"method\":\"test/recovery-pending\"}}").unwrap();
+   } else if line.contains("missing-thread") {
     writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
    } else if line.contains("rejected-thread") {
     writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32000,\"message\":\"test-secret-token\"}}}}").unwrap();
@@ -73,8 +81,20 @@ fn main() {
     writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
    }
   } else if line.contains("thread/goal/set") {
-   if !line.contains("my objective") || !line.contains("\"status\":\"active\"") { std::process::exit(8); }
-   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
+   if line.contains("recover-thread") {
+    let status = if line.contains("paused") { "paused" } else { "active" };
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
+   } else {
+    if !line.contains("my objective") || !line.contains("\"status\":\"active\"") { std::process::exit(8); }
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
+   }
+  } else if line.contains("recover-approval") && line.contains("accept") {
+   let id = pending_recovery.take().unwrap();
+   writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"paused\"}}}}}}").unwrap();
+  } else if line.contains("test/release-recovery") {
+   let id = pending_recovery.take().unwrap();
+   writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"lease-thread\",\"status\":\"paused\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"test/recovery-released\"}}").unwrap();
   } else if line.contains("goal-approval") && line.contains("accept") {
    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
    writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"goal-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"complete\"}}}}}}").unwrap();
@@ -624,6 +644,165 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
 }
 
 #[test]
+fn 恢复请求期间透传审批并先输出水位内事件() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"recover-op","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        if 桥.next()["type"] == "goal/started" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"get","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/get","params":{"threadId":"recover-thread"},"requestTimeoutMs":10000}));
+    let (mut 原始开始, mut 派生开始, mut 审批, mut 暂停快照) = (false, false, false, false);
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "upstream"
+            && 事件["message"]["method"] == "turn/started"
+            && 事件["message"]["params"]["threadId"] == "recover-thread"
+        {
+            原始开始 = true;
+        }
+        if 事件["type"] == "goal/event" && 事件["event"]["type"] == "turnStarted" {
+            assert!(原始开始);
+            派生开始 = true;
+        }
+        if 事件["type"] == "upstream" && 事件["message"]["id"] == "recover-approval" {
+            审批 = true;
+            桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+        }
+        if 事件["type"] == "goal/event"
+            && 事件["event"]["type"] == "changed"
+            && 事件["event"]["goal"]["status"] == "paused"
+        {
+            暂停快照 = true;
+        }
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "get" {
+            assert!(原始开始 && 派生开始 && 审批 && 暂停快照);
+            assert_eq!(事件["result"]["goal"]["status"], "paused");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryBegin","requestId":"begin","operationId":"recover-op","threadId":"recover-thread"}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "begin" {
+            assert!(事件.get("error").is_none());
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"activate","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/set","params":{"threadId":"recover-thread","status":"active"},"requestTimeoutMs":10000}));
+    let mut 活动快照 = false;
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/event"
+            && 事件["event"]["type"] == "changed"
+            && 事件["event"]["goal"]["status"] == "active"
+        {
+            活动快照 = true;
+        }
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "activate" {
+            assert!(活动快照);
+            assert_eq!(事件["result"]["goal"]["status"], "active");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryReady","requestId":"ready","operationId":"recover-op","threadId":"recover-thread"}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "ready" {
+            assert!(事件.get("error").is_none());
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 恢复租约失权中断等待并隔离迟到响应() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"lease-op","threadId":"lease-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        if 桥.next()["type"] == "goal/started" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"pending","operationId":"lease-op","threadId":"lease-thread","method":"thread/goal/get","params":{"threadId":"lease-thread"},"requestTimeoutMs":10000}));
+    loop {
+        if 桥.next()["message"]["method"] == "test/recovery-pending" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"lease-op","threadId":"lease-thread"}));
+    let (mut 失权, mut 等待失败) = (false, false);
+    while !失权 || !等待失败 {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "lost" {
+            assert_eq!(事件["result"]["tracked"], true);
+            失权 = true;
+        }
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "pending" {
+            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_LEASE_LOST");
+            等待失败 = true;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"method":"test/release-recovery"}}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/recoveryResponse");
+        if 事件["message"]["method"] == "test/recovery-released" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 恢复命令拒绝错误操作并返回稳定缺失码() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"missing-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        if 桥.next()["type"] == "goal/started" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"invalid","operationId":"other","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "invalid" {
+            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"missing","operationId":"op","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "missing" {
+            assert_eq!(事件["error"]["code"], "CODEX_THREAD_GOAL_MISSING");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 输出持续阻塞时关闭连接且不无限积压() {
     let (mut 桥, dir) = 启动配置(false, Duration::from_secs(20));
     桥.send(json!({"type":"send","message":{"method":"test/flood"}}));
@@ -833,6 +1012,23 @@ fn 官方服务隔离握手() {
                 .to_owned();
         }
     };
+    桥.send(json!({"type":"send","message":{"id":4,"method":"thread/goal/get","params":{"threadId":线程}}}));
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["type"] == "upstream" && event["message"]["id"] == 4 {
+            assert!(
+                event["message"].get("error").is_none(),
+                "Goal 查询失败: {event}"
+            );
+            assert_eq!(
+                event["message"].pointer("/result/goal"),
+                Some(&Value::Null),
+                "新线程应无 Goal: {event}"
+            );
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/start","operationId":"live-get","threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
     let mut 已启动 = false;
     loop {
@@ -845,6 +1041,10 @@ fn 官方服务隔离握手() {
         if event["type"] == "goal/event" && event["event"]["type"] == "failure" {
             assert!(已启动);
             assert_eq!(event["operationId"], "live-get");
+            assert_eq!(
+                event["event"]["code"], "CODEX_THREAD_GOAL_MISSING",
+                "Goal 查询未返回预期的缺失结果: {event}"
+            );
             break;
         }
     }

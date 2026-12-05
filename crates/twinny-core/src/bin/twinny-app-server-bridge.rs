@@ -7,7 +7,7 @@
 //! 初始化由客户端负责；恢复流程、真实审批和生产调用链尚未验收。
 //! 客户端须持续消费输出，超限或断开时会话失败并回收，不丢弃消息后继续运行。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::{
@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
-    目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
+    恢复请求错误, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -150,6 +150,7 @@ fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
         .ok_or("invalid action")?;
     let 动作 = match 动作.get("type").and_then(Value::as_str) {
         Some("get") if 动作.len() == 1 => 目标操作::获取,
+        Some("recover") if 动作.len() == 1 => 目标操作::恢复跟踪,
         Some("set") if 动作.len() == 2 => 目标操作::设置 {
             objective: 动作
                 .get("objective")
@@ -316,6 +317,20 @@ struct 跟踪 {
     开始: Instant,
 }
 
+fn 恢复错误(错误: 恢复请求错误) -> Value {
+    let 代码 = match 错误 {
+        恢复请求错误::租约失权 => "GOAL_RECOVERY_LEASE_LOST",
+        恢复请求错误::目标缺失 => "CODEX_THREAD_GOAL_MISSING",
+        恢复请求错误::不支持 => "GOAL_RECOVERY_UNSUPPORTED",
+        恢复请求错误::拒绝 => "CODEX_THREAD_GOAL_FAILED",
+        恢复请求错误::结果未知 => "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN",
+        恢复请求错误::快照无效 => "GOAL_RECOVERY_INVALID_SNAPSHOT",
+        恢复请求错误::不可用 => "GOAL_RECOVERY_UNAVAILABLE",
+        恢复请求错误::已关闭 => "GOAL_RECOVERY_CLOSED",
+    };
+    json!({"code":代码,"message":错误.to_string()})
+}
+
 async fn 运行(
     配置: 配置,
     mut 输入: mpsc::Receiver<Result<Value, &'static str>>,
@@ -341,9 +356,85 @@ async fn 运行(
     let mut 上游已结束 = false;
     let mut 关闭任务 = None;
     let mut 退出成功 = None;
+    let mut 事件已结束 = false;
+    let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
+    let mut 恢复请求编号 = HashSet::<String>::new();
+    let mut 待输出恢复响应 = VecDeque::<(String, Value)>::new();
     let 结果 = loop {
+        // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
+        // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
+        if 事件流.is_empty()
+            && let Some((编号, 值)) = 待输出恢复响应.pop_front()
+        {
+            恢复请求编号.remove(&编号);
+            if 值["command"] == "goal/recoveryLeaseLost"
+                && 值["result"]["tracked"] == true
+                && let (Some(线程), Some(操作)) =
+                    (值["threadId"].as_str(), 值["operationId"].as_str())
+                && 活动.get(线程).is_some_and(|项| 项.操作 == 操作)
+            {
+                活动.remove(线程);
+            }
+            if let Err(e) = 输出(输出队列, 字节, 值) {
+                break Err(e.into());
+            }
+            if 事件已结束 && 恢复请求编号.is_empty() {
+                break match 退出成功 {
+                    Some(true) => Ok(()),
+                    Some(false) => Err("upstream exited unsuccessfully".into()),
+                    None if 关闭任务.is_some() => Ok(()),
+                    None => Err("controller stopped; outcome unknown".into()),
+                };
+            }
+            continue;
+        }
         tokio::select! {
             _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".to_owned()); },
+            事件 = 事件流.recv(), if !事件已结束 => match 事件 {
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
+                    if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
+                        初始化成功 = v.get("result").is_some() && v.get("error").is_none();
+                        初始化请求 = None;
+                    }
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
+                },
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v) | AppServerEvent::ServerRequest(v), .. })
+                | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
+                },
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
+                },
+                Some(目标控制事件::上游 { 事件: AppServerEvent::StderrClosed, .. }) => {},
+                Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {},
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
+                    退出成功 = Some(status.success());
+                },
+                Some(事件) => {
+                    let 用时 = match &事件 {
+                        目标控制事件::结果 { 线程, 操作, .. } => 活动.get(线程).filter(|项| &项.操作 == 操作).map(|项| 项.开始.elapsed()),
+                        _ => None,
+                    };
+                    let (线程, 操作, 已结束, 内容) = 转换目标事件(事件, 用时);
+                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"event":内容})) { break Err(e.into()); }
+                },
+                None => {
+                    上游已结束 = true;
+                    事件已结束 = true;
+                    if !恢复请求编号.is_empty() { continue; }
+                    break match 退出成功 {
+                        Some(true) => Ok(()),
+                        Some(false) => Err("upstream exited unsuccessfully".into()),
+                        None if 关闭任务.is_some() => Ok(()),
+                        None => Err("controller stopped; outcome unknown".into()),
+                    };
+                },
+            },
+            Some((编号, 值)) = 恢复接收.recv() => {
+                待输出恢复响应.push_back((编号, 值));
+            },
             消息 = 输入.recv(), if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                 Some(Err(错误)) => break Err(错误.into()),
@@ -384,6 +475,39 @@ async fn 运行(
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
                     },
+                    Some(种类 @ ("goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady" | "goal/recoveryLeaseLost")) => {
+                        let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        if 编号.is_empty() || 编号.len() > 1024 { break Err("invalid recovery requestId".into()); }
+                        if 恢复请求编号.contains(&编号) { break Err("duplicate recovery requestId".into()); }
+                        let 长度正确 = 消息.as_object().is_some_and(|对象| 对象.len() == if 种类 == "goal/recoveryRequest" { 7 } else { 4 });
+                        let 请求有效 = 种类 != "goal/recoveryRequest" || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
+                        let 错误 = if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
+                            else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
+                            else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") } else { None };
+                        if let Some(错误) = 错误 {
+                            let 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":错误}});
+                            if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
+                        } else {
+                            恢复请求编号.insert(编号.clone());
+                            let 控制 = 控制.clone();
+                            let 发送 = 恢复发送.clone();
+                            let 种类 = 种类.to_owned();
+                            tokio::spawn(async move {
+                                let 结果: Result<Value, Value> = match 种类.as_str() {
+                                    "goal/recoveryRequest" => 控制.恢复请求(线程.clone(), 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap())).await.map_err(恢复错误),
+                                    "goal/recoveryBegin" => 控制.开始恢复激活周期(线程.clone()).await.map(|()| json!({})).map_err(|_| json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery activation is unavailable"})),
+                                    "goal/recoveryReady" => 控制.恢复就绪(线程.clone()).await.map(|()| json!({})).map_err(|_| json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery is not ready"})),
+                                    "goal/recoveryLeaseLost" => 控制.恢复租约失权(线程.clone()).await.map(|已跟踪| json!({"tracked":已跟踪})).map_err(|_| json!({"code":"GOAL_RECOVERY_CLOSED","message":"Recovery controller is closed"})),
+                                    _ => unreachable!(),
+                                };
+                                let mut 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类});
+                                match 结果 { Ok(结果) => 值["result"] = 结果, Err(错误) => 值["error"] = 错误 }
+                                let _ = 发送.send((编号, 值)).await;
+                            });
+                        }
+                    },
                     Some("goal/stop") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -401,46 +525,7 @@ async fn 运行(
                     _ => break Err("invalid bridge command".into()),
                 },
             },
-            事件 = 事件流.recv() => match 事件 {
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
-                    if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
-                        初始化成功 = v.get("result").is_some() && v.get("error").is_none();
-                        初始化请求 = None;
-                    }
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
-                },
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v) | AppServerEvent::ServerRequest(v), .. })
-                | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
-                },
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
-                },
-                Some(目标控制事件::上游 { 事件: AppServerEvent::StderrClosed, .. }) => {},
-                Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {},
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
-                    退出成功 = Some(status.success());
-                },
-                Some(事件) => {
-                    let 用时 = match &事件 {
-                        目标控制事件::结果 { 线程, 操作, .. } => 活动.get(线程).filter(|项| &项.操作 == 操作).map(|项| 项.开始.elapsed()),
-                        _ => None,
-                    };
-                    let (线程, 操作, 已结束, 内容) = 转换目标事件(事件, 用时);
-                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"event":内容})) { break Err(e.into()); }
-                },
-                None => {
-                    上游已结束 = true;
-                    break match 退出成功 {
-                        Some(true) => Ok(()),
-                        Some(false) => Err("upstream exited unsuccessfully".into()),
-                        None if 关闭任务.is_some() => Ok(()),
-                        None => Err("controller stopped; outcome unknown".into()),
-                    };
-                },
-            }
+
         }
     };
     let 回收 = if let Some(任务) = 关闭任务 {
