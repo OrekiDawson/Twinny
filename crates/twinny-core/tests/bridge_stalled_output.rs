@@ -90,14 +90,27 @@ fn single_frame_with_unread_stdout_has_bounded_shutdown() {
 
 #[test]
 fn 其他桥接错误不使用输出停滞退出码() {
-    let 状态 = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
-        .arg("--invalid")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert_eq!(状态.code(), Some(1));
+    let mut 桥 = Guard(
+        Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+            .arg("--invalid")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let 截止 = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(状态) = 桥.0.try_wait().unwrap() {
+            assert_eq!(状态.code(), Some(1));
+            break;
+        }
+        assert!(
+            Instant::now() < 截止,
+            "invalid arguments did not terminate bridge"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
