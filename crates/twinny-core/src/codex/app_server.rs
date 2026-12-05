@@ -11,12 +11,7 @@ use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
-use crate::process::{ManagedProcess, ProcessError};
-
-#[cfg(unix)]
-use crate::process::terminate_process_tree;
-#[cfg(windows)]
-use process_wrap::tokio::JobObjectHandle;
+use crate::process::{ManagedProcess, ProcessError, ProcessTreeTerminationHandle};
 
 const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
@@ -246,35 +241,25 @@ async fn read_stream_event_parts(
 
 struct ResponseDeliveryGuard {
     unusable: Arc<AtomicBool>,
-    #[cfg(unix)]
-    process_id: Option<u32>,
-    #[cfg(windows)]
-    job_handle: Option<JobObjectHandle>,
+    process_tree: ProcessTreeTerminationHandle,
     armed: bool,
 }
 
 impl ResponseDeliveryGuard {
-    fn new(unusable: Arc<AtomicBool>, _process_id: Option<u32>) -> Self {
+    #[cfg(test)]
+    fn new(unusable: Arc<AtomicBool>, process_id: Option<u32>) -> Self {
         Self {
             unusable,
-            #[cfg(unix)]
-            process_id: _process_id,
-            #[cfg(windows)]
-            job_handle: None,
+            process_tree: ProcessTreeTerminationHandle::from_process_id(process_id),
             armed: true,
         }
     }
 
     fn for_child(unusable: Arc<AtomicBool>, child: &ManagedProcess) -> Self {
-        #[cfg(windows)]
-        {
-            let mut guard = Self::new(unusable, child.id());
-            guard.job_handle = Some(child.job_handle().clone());
-            guard
-        }
-        #[cfg(not(windows))]
-        {
-            Self::new(unusable, child.id())
+        Self {
+            unusable,
+            process_tree: child.process_tree_termination_handle(),
+            armed: true,
         }
     }
 
@@ -287,14 +272,7 @@ impl Drop for ResponseDeliveryGuard {
     fn drop(&mut self) {
         if self.armed {
             self.unusable.store(true, Ordering::Release);
-            #[cfg(unix)]
-            if let Some(process_id) = self.process_id {
-                let _ = terminate_process_tree(Some(process_id));
-            }
-            #[cfg(windows)]
-            if let Some(job_handle) = &self.job_handle {
-                let _ = job_handle.terminate(1);
-            }
+            let _ = self.process_tree.terminate();
         }
     }
 }

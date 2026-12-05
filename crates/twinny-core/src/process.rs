@@ -20,7 +20,7 @@ use process_wrap::tokio::{
     KillOnDrop,
 };
 #[cfg(windows)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 type WrappedChild = Box<dyn ChildWrapper>;
@@ -90,7 +90,7 @@ impl ShellCommand {
             use std::os::windows::process::CommandExt;
 
             command.args(["/D", "/S"]);
-            command.as_std_mut().raw_arg(format!("/C {script}"));
+            command.as_std_mut().raw_arg(format!("/C \"{script}\""));
         } else {
             command.args(self.arguments(script));
         }
@@ -182,6 +182,50 @@ pub struct ManagedProcess {
     进程组终止已确认: bool,
     #[cfg(windows)]
     job_handle: JobObjectHandle,
+}
+
+#[derive(Clone)]
+pub(crate) struct ProcessTreeTerminationHandle {
+    process_id: Option<u32>,
+    #[cfg(windows)]
+    job_handle: Option<JobObjectHandle>,
+}
+
+impl ProcessTreeTerminationHandle {
+    #[cfg(test)]
+    pub(crate) fn from_process_id(process_id: Option<u32>) -> Self {
+        Self {
+            process_id,
+            #[cfg(windows)]
+            job_handle: None,
+        }
+    }
+
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            let job_error = match &self.job_handle {
+                Some(job_handle) => match job_handle.terminate(1) {
+                    Ok(()) => return Ok(()),
+                    Err(error) => error.to_string(),
+                },
+                None => "managed process has no Windows Job Object handle".to_owned(),
+            };
+            同步清理_windows_子进程树(self.process_id).map_err(|taskkill_error| {
+                io::Error::other(format!("{job_error}; taskkill failed: {taskkill_error}"))
+            })
+        }
+
+        #[cfg(unix)]
+        {
+            terminate_process_tree(self.process_id)
+        }
+
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    }
 }
 
 impl ManagedProcess {
@@ -276,9 +320,12 @@ impl ManagedProcess {
         self.child.wait().await
     }
 
-    #[cfg(windows)]
-    pub fn job_handle(&self) -> &JobObjectHandle {
-        &self.job_handle
+    pub(crate) fn process_tree_termination_handle(&self) -> ProcessTreeTerminationHandle {
+        ProcessTreeTerminationHandle {
+            process_id: self.process_id,
+            #[cfg(windows)]
+            job_handle: Some(self.job_handle.clone()),
+        }
     }
 
     pub fn start_kill(&mut self) -> io::Result<()> {
@@ -381,18 +428,8 @@ impl ManagedProcess {
 async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()> {
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-    let 进程编号 = 进程编号.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "managed process has no Windows process ID",
-        )
-    })?;
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is not configured"))?;
-    let taskkill = PathBuf::from(system_root)
-        .join("System32")
-        .join("taskkill.exe");
-    let mut command = Command::new(taskkill);
+    let 进程编号 = 获取_windows_进程编号(进程编号)?;
+    let mut command = Command::new(windows_taskkill_exe()?);
     command
         .args(["/PID", &进程编号.to_string(), "/T", "/F"])
         .stdin(Stdio::null())
@@ -431,10 +468,90 @@ async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn 同步清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let 进程编号 = 获取_windows_进程编号(进程编号)?;
+    let mut child = std::process::Command::new(windows_taskkill_exe()?)
+        .args(["/PID", &进程编号.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => {
+                return Err(io::Error::other(format!(
+                    "taskkill exited with status {status}"
+                )));
+            }
+            None if Instant::now() >= deadline => {
+                child.kill().map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("taskkill exceeded its deadline and could not be stopped: {error}"),
+                    )
+                })?;
+                let reap_deadline = Instant::now() + Duration::from_secs(1);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "taskkill exceeded its deadline",
+                            ));
+                        }
+                        Ok(None) if Instant::now() < reap_deadline => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Ok(None) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "taskkill did not exit after termination",
+                            ));
+                        }
+                        Err(error) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                format!("taskkill termination check failed: {error}"),
+                            ));
+                        }
+                    }
+                }
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn 获取_windows_进程编号(进程编号: Option<u32>) -> io::Result<u32> {
+    进程编号.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "managed process has no Windows process ID",
+        )
+    })
+}
+
+#[cfg(windows)]
+fn windows_taskkill_exe() -> io::Result<PathBuf> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is not configured"))?;
+    Ok(PathBuf::from(system_root)
+        .join("System32")
+        .join("taskkill.exe"))
+}
+
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
         // The OS Job Object/process group remains available after the root exits.
-        if self.start_kill().is_err() {
+        if self.process_tree_termination_handle().terminate().is_err() {
             #[cfg(windows)]
             let _ = self.child.inner_mut().start_kill();
             #[cfg(not(windows))]
@@ -484,6 +601,25 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[cfg(windows)]
+    async fn assert_windows_process_exits(process_id: u32) {
+        let script = format!(
+            "$deadline = [Diagnostics.Stopwatch]::StartNew(); while ($deadline.Elapsed.TotalSeconds -lt 5) {{ if (-not (Get-Process -Id {process_id} -ErrorAction SilentlyContinue)) {{ exit 0 }}; Start-Sleep -Milliseconds 50 }}; exit 1"
+        );
+        let mut 后代进程检查 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn(&script, Path::new("."))
+            .await
+            .unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(7), 后代进程检查.wait())
+            .await
+            .expect("descendant process exit probe timed out")
+            .unwrap();
+        assert!(
+            status.success(),
+            "descendant process {process_id} is still running"
+        );
     }
 
     #[test]
@@ -621,6 +757,35 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn cmd_runs_a_direct_quoted_script_path_and_quoted_argument() {
+        let directory = test_directory();
+        std::fs::create_dir_all(&directory).unwrap();
+        let script_path = directory.join("direct command with spaces.cmd");
+        std::fs::write(
+            &script_path,
+            "@echo off\r\n@chcp 65001 >NUL\r\necho(%~1\r\n",
+        )
+        .unwrap();
+        let command = format!(
+            "\"{}\" \"中文 quoted argument with spaces\"",
+            script_path.display()
+        );
+        let mut process = ShellCommand::new("cmd.exe", ShellFlavor::Cmd)
+            .spawn(&command, &directory)
+            .await
+            .unwrap();
+        let mut stdout = process.take_stdout().unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).await.unwrap();
+        let status = process.wait().await.unwrap();
+
+        assert!(status.success());
+        assert_eq!(output, "中文 quoted argument with spaces\r\n".as_bytes());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn git_bash保留环境变量和带空格参数() {
         let git_bash路径 = std::env::var_os("TWINNY_TEST_GIT_BASH")
             .map(PathBuf::from)
@@ -719,14 +884,14 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id)",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 23",
             ])
             .spawn()
             .unwrap();
 
         #[cfg(unix)]
         let mut process = ProcessSpec::new("sh", Path::new("."))
-            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\""])
+            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\"; exit 23"])
             .spawn()
             .unwrap();
 
@@ -736,10 +901,10 @@ mod tests {
         reader.read_line(&mut descendant_id).await.unwrap();
         assert!(!descendant_id.trim().is_empty());
 
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let root_status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if process.try_wait_root().unwrap().is_some() {
-                    break;
+                if let Some(status) = process.try_wait_root().unwrap() {
+                    break status;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -751,22 +916,11 @@ mod tests {
             .await
             .expect("process tree termination timed out")
             .unwrap();
-        assert_eq!(status.code(), Some(0));
+        assert_eq!(root_status.code(), Some(23));
+        assert_eq!(status.code(), Some(23));
 
         #[cfg(windows)]
-        {
-            let mut probe = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
-                .spawn(
-                    &format!(
-                        "if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }}",
-                        descendant_id.trim()
-                    ),
-                    Path::new("."),
-                )
-                .await
-                .unwrap();
-            assert!(probe.wait().await.unwrap().success());
-        }
+        assert_windows_process_exits(descendant_id.trim().parse().unwrap()).await;
 
         #[cfg(unix)]
         {
@@ -792,14 +946,14 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id)",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 23",
             ])
             .spawn()
             .unwrap();
 
         #[cfg(unix)]
         let mut process = ProcessSpec::new("sh", Path::new("."))
-            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\""])
+            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\"; exit 23"])
             .spawn()
             .unwrap();
 
@@ -809,16 +963,17 @@ mod tests {
         reader.read_line(&mut descendant_id).await.unwrap();
         assert!(!descendant_id.trim().is_empty());
 
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let root_status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if process.try_wait_root().unwrap().is_some() {
-                    break;
+                if let Some(status) = process.try_wait_root().unwrap() {
+                    break status;
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
         .expect("root process did not exit while its descendant remained active");
+        assert_eq!(root_status.code(), Some(23));
 
         drop(process);
 
@@ -831,19 +986,7 @@ mod tests {
         .expect("descendant kept the process output pipe open after process drop");
 
         #[cfg(windows)]
-        {
-            let mut probe = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
-                .spawn(
-                    &format!(
-                        "if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }}",
-                        descendant_id.trim()
-                    ),
-                    Path::new("."),
-                )
-                .await
-                .unwrap();
-            assert!(probe.wait().await.unwrap().success());
-        }
+        assert_windows_process_exits(descendant_id.trim().parse().unwrap()).await;
     }
 
     #[tokio::test]
