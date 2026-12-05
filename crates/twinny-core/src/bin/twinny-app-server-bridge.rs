@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -32,6 +32,7 @@ const 输出条数上限: usize = 128;
 const 输出字节上限: usize = 16 * 1024 * 1024;
 const 写入超时: Duration = Duration::from_secs(10);
 const 清理等待上限: Duration = Duration::from_secs(25);
+const 原始请求上限: usize = 32;
 const 最大安全票据: u64 = 9_007_199_254_740_991;
 
 fn 新票据(值: &Value, 最大已用: u64) -> Option<u64> {
@@ -96,14 +97,30 @@ fn 输出线程(
     mut 接收: mpsc::Receiver<Vec<u8>>,
     完成: oneshot::Sender<Result<(), ()>>,
     字节: Arc<AtomicUsize>,
+    进度: Arc<Mutex<Option<Instant>>>,
 ) {
     std::thread::spawn(move || {
         let mut 输出 = io::stdout().lock();
         let 结果 = (|| -> io::Result<()> {
             while let Some(行) = 接收.blocking_recv() {
-                输出.write_all(&行)?;
-                输出.write_all(b"\n")?;
+                *进度.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                for 数据 in [&行[..], &b"\n"[..]] {
+                    let mut 剩余 = 数据;
+                    while !剩余.is_empty() {
+                        match 输出.write(剩余) {
+                            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                            Ok(n) => {
+                                剩余 = &剩余[n..];
+                                *进度.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(Instant::now());
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
                 输出.flush()?;
+                *进度.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 字节.fetch_sub(行.len(), Ordering::AcqRel);
             }
             Ok(())
@@ -357,6 +374,7 @@ async fn 运行(
     输出队列: &mpsc::Sender<Vec<u8>>,
     字节: &AtomicUsize,
     输出结束: &mut oneshot::Receiver<Result<(), ()>>,
+    输出停滞: &mut oneshot::Receiver<()>,
     输出已结束: &mut bool,
 ) -> Result<bool, String> {
     let 进程 = AppServerProcess::启动并配置_bash_钩子(
@@ -416,6 +434,7 @@ async fn 运行(
         }
         tokio::select! {
             _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".to_owned()); },
+            _ = &mut *输出停滞 => break Err("output write stalled".to_owned()),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
                     let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
@@ -479,6 +498,7 @@ async fn 运行(
                             break Err("client request id still pending delivery".into());
                         }
                         let 票据 = if 种类 == "sendCancelable" {
+                            if 原始请求.len() >= 原始请求上限 { break Err("too many pending bridge requests".into()); }
                             let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 最大票据)) else { break Err("invalid or reused request ticket".into()); };
                             最大票据 = 票据;
                             Some(票据)
@@ -495,6 +515,7 @@ async fn 运行(
                         let 写入 = loop {
                             tokio::select! {
                                 _ = &mut *输出结束 => { *输出已结束 = true; break '运行 Err("output closed".into()); },
+                                _ = &mut *输出停滞 => break '运行 Err("output write stalled".into()),
                                 结果 = &mut 写入任务 => break 结果,
                                 后续 = 输入.recv(), if 票据.is_some() && 待处理输入.is_none() => {
                                     match 后续 {
@@ -559,7 +580,10 @@ async fn 运行(
                             Err(e) => Err(e),
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
-                            Ok(参数) => 控制.开始(参数).await,
+                            Ok(参数) => tokio::select! {
+                                _ = &mut *输出停滞 => break '运行 Err("output write stalled".into()),
+                                值 = 控制.开始(参数) => 值,
+                            },
                         };
                         let 输出值 = match 回应 {
                             Ok(()) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 开始 }); json!({"type":"goal/started","operationId":操作,"threadId":线程}) },
@@ -608,7 +632,10 @@ async fn 运行(
                         } else if 活动.get(&线程).is_some_and(|当前| 当前.操作 != 操作) {
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"operation does not match thread"})
                         } else {
-                            let 已跟踪 = if 活动.contains_key(&线程) { match 控制.结束跟踪(线程.clone()).await { Ok(v) => v, Err(e) => break Err(e) } } else { false };
+                            let 已跟踪 = if 活动.contains_key(&线程) { match tokio::select! {
+                                _ = &mut *输出停滞 => break '运行 Err("output write stalled".into()),
+                                值 = 控制.结束跟踪(线程.clone()) => 值,
+                            } { Ok(v) => v, Err(e) => break Err(e) } } else { false };
                             活动.remove(&线程);
                             json!({"type":"goal/stopped","operationId":操作,"threadId":线程,"tracked":已跟踪})
                         };
@@ -648,10 +675,36 @@ async fn main() {
     let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
     let 字节 = Arc::new(AtomicUsize::new(0));
     let (完成发送, mut 完成) = oneshot::channel();
-    输出线程(输出接收, 完成发送, Arc::clone(&字节));
+    let 进度 = Arc::new(Mutex::new(None::<Instant>));
+    输出线程(输出接收, 完成发送, Arc::clone(&字节), Arc::clone(&进度));
+    let (停滞发送, mut 停滞接收) = oneshot::channel();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let 停滞 = 进度
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|开始| 开始.elapsed() >= 写入超时);
+            if 停滞 {
+                let _ = 停滞发送.send(());
+                break;
+            }
+        }
+    });
     let mut 输出已结束 = false;
     let 结果 = match 解析参数() {
-        Ok(配置) => 运行(配置, 输入, &输出发送, &字节, &mut 完成, &mut 输出已结束).await,
+        Ok(配置) => {
+            运行(
+                配置,
+                输入,
+                &输出发送,
+                &字节,
+                &mut 完成,
+                &mut 停滞接收,
+                &mut 输出已结束,
+            )
+            .await
+        }
         Err(e) => Err(e),
     };
     let 失败 = !matches!(结果, Ok(true));
