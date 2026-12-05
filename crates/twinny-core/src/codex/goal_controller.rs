@@ -421,7 +421,6 @@ async fn 运行(
                 Ok(值)
                     if 响应.方法 == "thread/goal/get" && 值.get("goal") == Some(&Value::Null) =>
                 {
-                    不确定线程.insert(响应.线程.clone());
                     Err(恢复请求错误::目标缺失)
                 }
                 Ok(_) if matches!(响应.方法.as_str(), "thread/goal/get" | "thread/goal/set") => {
@@ -430,8 +429,13 @@ async fn 运行(
                 }
                 结果 => 结果,
             };
+            let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
             if 回复.send(结果).is_err() {
-                不确定线程.insert(响应.线程);
+                不确定线程.insert(响应.线程.clone());
+            }
+            if 目标明确缺失 {
+                活动.remove(&响应.线程);
+                路由.结束跟踪(&响应.线程);
             }
         }
         while let Some(位置) = 待应用响应
@@ -1579,14 +1583,14 @@ mod tests {
     #[tokio::test]
     async fn 获取缺失目标返回稳定代码() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":null}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/set'){exit 2}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":null}}'; IFS= read -r b; case "$b" in *thread/goal/set*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
-        let mut 参数 = 参数("a", "op", Duration::from_secs(5));
-        参数.动作 = 目标操作::获取;
-        控制.开始(参数).await.unwrap();
+        let mut 获取参数 = 参数("a", "op", Duration::from_secs(5));
+        获取参数.动作 = 目标操作::获取;
+        控制.开始(获取参数).await.unwrap();
         let 代码 = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(目标控制事件::失败 { 代码, .. }) = 事件.recv().await {
@@ -1597,6 +1601,69 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(代码.as_str(), "CODEX_THREAD_GOAL_MISSING");
+        控制
+            .开始(参数("a", "set-after-null", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::结果 { 操作, 状态, .. } => {
+                        assert_eq!(操作, "set-after-null");
+                        assert_eq!(状态, "blocked");
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 恢复查询明确缺失后允许同线程显式设置() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/set'){exit 2}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":null}}'; IFS= read -r b; case "$b" in *thread/goal/set*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 恢复 = 参数("a", "resume", Duration::from_secs(5));
+        恢复.动作 = 目标操作::恢复跟踪;
+        控制.开始(恢复).await.unwrap();
+        assert!(matches!(
+            控制
+                .恢复请求(
+                    "a".into(),
+                    "thread/goal/get".into(),
+                    json!({"threadId":"a"}),
+                    Duration::from_secs(5)
+                )
+                .await,
+            Err(恢复请求错误::目标缺失)
+        ));
+        控制
+            .开始(参数("a", "set-after-resume-null", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::结果 { 操作, 状态, .. } => {
+                        assert_eq!(操作, "set-after-resume-null");
+                        assert_eq!(状态, "blocked");
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
         控制.关闭().await.unwrap();
     }
 
