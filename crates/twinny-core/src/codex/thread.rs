@@ -193,4 +193,46 @@ mod tests {
         assert!(matches!(结果, Err(会话错误::会话标识无效)));
         连接.关闭().await.unwrap();
     }
+
+    #[tokio::test]
+    #[ignore = "requires official Codex binary and an isolated CODEX_HOME"]
+    async fn 官方进程拒绝恢复未持久化的会话() {
+        use crate::codex::app_server::AppServerProcess;
+        use std::path::Path;
+
+        let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_CODEX_HOME").expect("isolated test home");
+        let 主目录 = Path::new(&主目录);
+        let 初始化参数 = json!({"clientInfo":{"name":"twinny-recovery-smoke","version":"0.1.0"},"capabilities":null});
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, 主目录, Some(主目录))
+            .await
+            .unwrap();
+        进程.initialize(99, 初始化参数.clone()).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let (会话, _) = Codex会话::新建(
+            连接.clone(),
+            json!({"cwd": 主目录.to_str().unwrap(), "approvalPolicy":"never"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+        let 标识 = 会话.标识().to_owned();
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, 主目录, Some(主目录))
+            .await
+            .unwrap();
+        进程.initialize(99, 初始化参数).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let 结果 = Codex会话::恢复(连接.clone(), &标识, Map::new()).await;
+        assert!(matches!(结果, Err(会话错误::连接(连接错误::远端(错误)))
+            if 错误["code"] == -32600 && 错误["message"].as_str().is_some_and(|内容| 内容.contains("no rollout found"))));
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+    }
 }

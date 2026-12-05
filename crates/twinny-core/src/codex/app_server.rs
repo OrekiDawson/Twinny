@@ -1206,13 +1206,13 @@ pub(super) mod tests {
 
     #[tokio::test]
     #[ignore = "requires explicitly configured IKunCode test home and a real model request"]
-    async fn 官方临时会话真实模型轮次() {
+    async fn 官方会话真实模型轮次及重启恢复() {
         use crate::codex::connection::Codex连接;
         use crate::codex::thread::Codex会话;
         let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let home = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
         let cwd = std::env::temp_dir();
-        let mut process = AppServerProcess::spawn(binary, &cwd, Some(std::path::Path::new(&home)))
+        let mut process = AppServerProcess::spawn(&binary, &cwd, Some(std::path::Path::new(&home)))
             .await
             .unwrap();
         process.initialize(99, json!({"clientInfo":{"name":"twinny-live-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
@@ -1225,18 +1225,18 @@ pub(super) mod tests {
                 }
             }
         });
-        let (会话, started) = Codex会话::新建(connection.clone(), json!({"cwd": cwd.to_str().unwrap(), "ephemeral": true, "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"}).as_object().unwrap().clone()).await.unwrap();
+        let (会话, started) = Codex会话::新建(connection.clone(), json!({"cwd": cwd.to_str().unwrap(), "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"}).as_object().unwrap().clone()).await.unwrap();
         assert_eq!(started["model"], "gpt-6.1-terra");
         assert_eq!(started["modelProvider"], "custom");
         assert_eq!(started["reasoningEffort"], "high");
-        let thread_id = 会话.标识();
+        let thread_id = 会话.标识().to_owned();
         let turn = 会话.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let turn_id = turn.pointer("/turn/id").and_then(Value::as_str).unwrap();
         let mut output = String::new();
         let status = tokio::time::timeout(Duration::from_secs(90), async {
             while let Some(event) = receive.recv().await {
                 if let AppServerEvent::Notification(message) = event {
-                    if message["params"]["threadId"] != thread_id {
+                    if message["params"]["threadId"] != thread_id.as_str() {
                         continue;
                     }
                     if message["method"] == "item/agentMessage/delta" {
@@ -1260,6 +1260,36 @@ pub(super) mod tests {
             output.contains("TWINNY_OK"),
             "expected streamed model response"
         );
+        connection.关闭().await.unwrap();
+        consumer.await.unwrap();
+
+        let mut process = AppServerProcess::spawn(&binary, &cwd, Some(std::path::Path::new(&home)))
+            .await
+            .unwrap();
+        process.initialize(99, json!({"clientInfo":{"name":"twinny-live-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (connection, mut events) = Codex连接::启动(process);
+        let consumer = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let (恢复会话, _) = Codex会话::恢复(connection.clone(), &thread_id, Default::default())
+            .await
+            .unwrap();
+        let 恢复记录 = 恢复会话
+            .读取(json!({"includeTurns":true}).as_object().unwrap().clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            恢复记录.pointer("/thread/id").and_then(Value::as_str),
+            Some(thread_id.as_str())
+        );
+        assert!(
+            恢复记录
+                .pointer("/thread/turns")
+                .and_then(Value::as_array)
+                .is_some_and(|轮次| 轮次.iter().any(|轮次| 轮次["id"] == turn_id))
+        );
+        connection
+            .请求("thread/archive", json!({"threadId":thread_id}))
+            .await
+            .unwrap();
         connection.关闭().await.unwrap();
         consumer.await.unwrap();
     }
