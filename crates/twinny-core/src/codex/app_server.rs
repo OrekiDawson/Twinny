@@ -1130,13 +1130,13 @@ Start-Sleep -Seconds 60
             r#"early_file=$(mktemp) || exit 5
 reader=
 trap 'if [ -n "$reader" ]; then kill "$reader" 2>/dev/null || :; fi; rm -f "$early_file"' 0
-IFS= read -r 初始化请求 || exit 2
-case "$初始化请求" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
-case "$初始化请求" in *'"name":"twinny-test"'*) ;; *) exit 6 ;; esac
-case "$初始化请求" in *'"title":"Twinny Test"'*) ;; *) exit 6 ;; esac
-case "$初始化请求" in *'"version":"0.1.0"'*) ;; *) exit 6 ;; esac
-case "$初始化请求" in *'"experimentalApi":true'*) ;; *) exit 6 ;; esac
-case "$初始化请求" in *'"optOutNotificationMethods":null'*) ;; *) exit 6 ;; esac
+IFS= read -r initialize || exit 2
+case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+case "$initialize" in *'"name":"twinny-test"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"title":"Twinny Test"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"version":"0.1.0"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"experimentalApi":true'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"optOutNotificationMethods":null'*) ;; *) exit 6 ;; esac
 exec 3<&0
 (
   if IFS= read -r early <&3; then printf '%s\n' "$early" > "$early_file"; fi
