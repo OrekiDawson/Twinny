@@ -1876,7 +1876,7 @@ fn main() {
             .unwrap();
             直接.terminate_and_wait().await.unwrap();
             等待探针退出(&直接探针).await;
-            let mut shim = AppServerProcess::启动并配置_bash_钩子(
+            let mut 包装进程 = AppServerProcess::启动并配置_bash_钩子(
                 &包装,
                 &目录,
                 Some(&目录),
@@ -1886,7 +1886,7 @@ fn main() {
             .unwrap();
             let 包装响应 = tokio::time::timeout(
                 Duration::from_secs(10),
-                shim.request(1, "initialize", json!({})),
+                包装进程.request(1, "initialize", json!({})),
             )
             .await
             .unwrap()
@@ -1909,7 +1909,7 @@ fn main() {
                     Some(预期配置目录.as_str())
                 );
             }
-            shim.terminate_and_wait().await.unwrap();
+            包装进程.terminate_and_wait().await.unwrap();
             等待探针退出(&包装探针).await;
         }
         std::fs::remove_file(包装).unwrap();
