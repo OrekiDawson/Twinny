@@ -28,18 +28,26 @@ pub struct 语言决策 {
 fn 是图形会话(属性: &str) -> Option<bool> {
     let mut 类型 = None;
     let mut 状态 = None;
+    let mut 类别 = None;
     for 行 in 属性.lines() {
         match 行.split_once('=') {
             Some(("Type", 值)) => 类型 = Some(值.trim()),
             Some(("State", 值)) => 状态 = Some(值.trim()),
+            Some(("Class", 值)) => 类别 = Some(值.trim()),
             _ => {}
         }
     }
-    match (类型?, 状态?) {
-        ("wayland" | "x11", "active" | "online") => Some(true),
+    match (类型?, 状态?, 类别?) {
+        (
+            "wayland" | "x11",
+            "active" | "online",
+            "user" | "user-early" | "user-light" | "user-early-light",
+        ) => Some(true),
         (
             "wayland" | "x11" | "tty" | "web" | "unspecified" | "mir",
             "active" | "online" | "closing",
+            "user" | "user-early" | "user-light" | "user-early-light" | "user-incomplete"
+            | "greeter" | "lock-screen" | "background" | "manager" | "manager-early",
         ) => Some(false),
         _ => None,
     }
@@ -237,6 +245,7 @@ fn 检查图形会话() -> 图形会话状态 {
             id,
             "--property=Type",
             "--property=State",
+            "--property=Class",
             "--no-pager",
         ])
     })
@@ -290,17 +299,29 @@ mod tests {
         for 状态 in ["active", "online"] {
             for 类型 in ["x11", "wayland"] {
                 assert_eq!(
-                    是图形会话(&format!("Type={类型}\nState={状态}\n")),
+                    是图形会话(&format!("Type={类型}\nState={状态}\nClass=user\n")),
                     Some(true)
                 );
             }
         }
         for 属性 in [
-            "Type=x11\nState=closing",
-            "Type=tty\nState=active",
-            "Type=mir\nState=online",
+            "Type=x11\nState=closing\nClass=user",
+            "Type=tty\nState=active\nClass=user",
+            "Type=mir\nState=online\nClass=user",
         ] {
             assert_eq!(是图形会话(属性), Some(false));
+        }
+        for 类别 in ["greeter", "lock-screen", "background", "user-incomplete"] {
+            assert_eq!(
+                是图形会话(&format!("Type=wayland\nState=active\nClass={类别}")),
+                Some(false)
+            );
+        }
+        for 类别 in ["user-early", "user-light", "user-early-light"] {
+            assert_eq!(
+                是图形会话(&format!("Type=wayland\nState=online\nClass={类别}")),
+                Some(true)
+            );
         }
         for 属性 in [
             "",
@@ -321,13 +342,13 @@ mod tests {
         );
         assert_eq!(
             检查会话列表(Some("1 1000 user\n"), |_| Some(
-                "Type=x11\nState=closing".into()
+                "Type=x11\nState=closing\nClass=user".into()
             )),
             图形会话状态::未确认
         );
         assert_eq!(
             检查会话列表(Some("1 1000 user\n2 1001 user\n"), |id| if id == "2" {
-                Some("Type=wayland\nState=online".into())
+                Some("Type=wayland\nState=online\nClass=user".into())
             } else {
                 None
             }),
