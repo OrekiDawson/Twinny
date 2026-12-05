@@ -41,6 +41,7 @@ export class 原生目标调用 {
       });
     });
     协议.on("close", () => this.关闭());
+    协议.on("localClose", () => this.关闭());
   }
 
   async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000): Promise<CodexTurnResult> {
