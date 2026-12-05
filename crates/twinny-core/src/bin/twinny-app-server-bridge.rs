@@ -308,7 +308,7 @@ async fn 运行(
     输出结束: &mut oneshot::Receiver<Result<(), ()>>,
     输出已结束: &mut bool,
 ) -> Result<(), String> {
-    let 进程 = AppServerProcess::spawn_with_bash_hook(
+    let 进程 = AppServerProcess::启动并配置_bash_钩子(
         &配置.codex,
         &配置.cwd,
         配置.home.as_deref(),

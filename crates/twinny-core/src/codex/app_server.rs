@@ -354,11 +354,11 @@ impl AppServerProcess {
         working_directory: impl AsRef<Path>,
         codex_home: Option<&Path>,
     ) -> Result<Self, AppServerError> {
-        Self::spawn_with_bash_hook(binary, working_directory, codex_home, None).await
+        Self::启动并配置_bash_钩子(binary, working_directory, codex_home, None).await
     }
 
     /// 接收由调用方管理生命周期和信任状态的 Bash 上下文 hook 命令。
-    pub async fn spawn_with_bash_hook(
+    pub async fn 启动并配置_bash_钩子(
         binary: impl AsRef<Path>,
         working_directory: impl AsRef<Path>,
         codex_home: Option<&Path>,
@@ -367,7 +367,7 @@ impl AppServerProcess {
         let 工作目录 =
             std::path::absolute(working_directory.as_ref()).map_err(AppServerError::Spawn)?;
         // 相对可执行路径交给底层进程 API，保持既有平台解析语义。
-        let mut 配置 = ProcessSpec::new(binary.as_ref(), 工作目录).args(app_server_args());
+        let mut 配置 = ProcessSpec::new(binary.as_ref(), &工作目录).args(app_server_args());
         if let Some(命令) = hook_command {
             配置 = 配置.args(["-c", "features.hooks=true"])
                 .arg("-c")
@@ -377,7 +377,7 @@ impl AppServerProcess {
                 ));
         }
         if let Some(home) = codex_home {
-            let 主目录 = std::path::absolute(home).map_err(AppServerError::Spawn)?;
+            let 主目录 = std::path::absolute(工作目录.join(home)).map_err(AppServerError::Spawn)?;
             配置 = 配置.env("CODEX_HOME", 主目录.as_os_str());
         }
         if std::env::var_os("NO_COLOR").is_none() {
@@ -1222,7 +1222,7 @@ pub(super) mod tests {
             format!("'{}'", 路径.replace('\'', "'\\''"))
         };
         let mut 进程 =
-            AppServerProcess::spawn_with_bash_hook(程序, 主目录, Some(主目录), Some(&命令))
+            AppServerProcess::启动并配置_bash_钩子(程序, 主目录, Some(主目录), Some(&命令))
                 .await
                 .unwrap();
         tokio::time::timeout(Duration::from_secs(30), 进程.initialize(
@@ -1545,7 +1545,9 @@ fn main() {
     assert!(args[6].contains(r#"matcher="^Bash$""#));
     assert!(args[6].contains(r#"command="'path with spaces/it's' \"quoted\" & %SystemRoot%"#));
     assert!(args[6].contains("timeout=10"));
-    assert!(std::env::var_os("CODEX_HOME").unwrap().to_string_lossy().contains("home 空格"));
+    let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    assert_eq!(std::fs::read_to_string(home.join("identity")).unwrap(), "child");
+    assert_eq!(home, std::env::current_dir().unwrap().join("home 空格"));
     assert!(std::env::current_dir().unwrap().to_string_lossy().contains("twinny app server 测试"));
     assert!(std::env::var_os("NO_COLOR").is_some());
     eprintln!("fake stderr");
@@ -1564,10 +1566,12 @@ fn main() {
             .unwrap();
         assert!(编译.success());
         let 主目录 = 目录.join("home 空格");
-        let mut 进程 = AppServerProcess::spawn_with_bash_hook(
+        std::fs::create_dir(&主目录).unwrap();
+        std::fs::write(主目录.join("identity"), "child").unwrap();
+        let mut 进程 = AppServerProcess::启动并配置_bash_钩子(
             &程序,
             &目录,
-            Some(&主目录),
+            Some(std::path::Path::new("home 空格")),
             Some("'path with spaces/it's' \"quoted\" & %SystemRoot%"),
         )
         .await
@@ -1590,7 +1594,7 @@ fn main() {
         {
             let 脚本 = 目录.join("fake 'codex' with spaces.cmd");
             std::fs::write(&脚本, "@echo off\r\n\"%~dp0fake codex.exe\" %*\r\n").unwrap();
-            let mut 进程 = AppServerProcess::spawn_with_bash_hook(
+            let mut 进程 = AppServerProcess::启动并配置_bash_钩子(
                 &脚本,
                 &目录,
                 Some(&主目录),
