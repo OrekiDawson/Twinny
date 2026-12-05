@@ -605,15 +605,24 @@ mod tests {
     #[tokio::test]
     async fn 服务端已解决通知释放审批容量并拒绝迟到回复() {
         let 进程 = test_app_server(
-            r#"for ($i=0; $i -lt 65; $i++) { [Console]::Out.WriteLine('{"id":' + $i + ',"method":"item/commandExecution/requestApproval","params":{}}'); [Console]::Out.WriteLine('{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":' + $i + '}}') }; $request=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $request.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
-            r#"i=0; while [ "$i" -lt 65 ]; do printf '{"id":%s,"method":"item/commandExecution/requestApproval","params":{}}\n' "$i"; printf '{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":%s}}\n' "$i"; i=$((i+1)); done; IFS= read -r request; printf '%s\n' '{"id":1,"result":{"ok":true}}'; exec sleep 60"#,
+            r#"for ($i=0; $i -lt 65; $i++) { [Console]::Out.WriteLine('{"id":' + $i + ',"method":"item/commandExecution/requestApproval","params":{}}'); [Console]::Out.WriteLine('{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":' + $i + '}}'); $request=[Console]::In.ReadLine() | ConvertFrom-Json; if ($request.method -ne 'ack') { exit 2 }; [Console]::Out.WriteLine('{"id":' + $request.id + ',"result":{}}') }; $request=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $request.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"i=0; while [ "$i" -lt 65 ]; do printf '{"id":%s,"method":"item/commandExecution/requestApproval","params":{}}\n' "$i"; printf '{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":%s}}\n' "$i"; IFS= read -r request; case "$request" in *'"method":"ack"'*) ;; *) exit 2;; esac; printf '{"id":%s,"result":{}}\n' "$((i+1))"; i=$((i+1)); done; IFS= read -r request; printf '%s\n' '{"id":66,"result":{"ok":true}}'; exec sleep 60"#,
         ).await;
         let (连接, mut 事件) = Codex连接::启动(进程);
-        for _ in 0..130 {
-            tokio::time::timeout(Duration::from_secs(10), 事件.recv())
-                .await
-                .unwrap()
-                .expect("审批事件丢失");
+        for 索引 in 0..65 {
+            for _ in 0..2 {
+                tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+                    .await
+                    .unwrap()
+                    .expect("审批事件丢失");
+            }
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                连接.请求("ack", json!({"index":索引})),
+            )
+            .await
+            .unwrap()
+            .unwrap();
         }
         assert!(matches!(
             连接.回复服务端(json!(0), json!({})).await,
