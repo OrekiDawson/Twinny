@@ -352,7 +352,8 @@ async fn 运行(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let (连接, 上游) = Codex连接::启动(进程);
+    // 从初始化起由控制器消费全部有序项；空位只推进水位，不转发。
+    let (连接, 上游) = Codex连接::启动带空位(进程);
     let (控制, mut 事件流) = 目标控制器::启动(连接.clone(), 上游);
     let mut 初始化请求: Option<Value> = None;
     let mut 初始化成功 = false;
