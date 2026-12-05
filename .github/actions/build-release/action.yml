@@ -22,4 +22,4 @@ runs:
         pnpm pack:release "$ARTIFACT_DIRECTORY" "$RELEASE_VERSION"
         filename="codex-twinny-bridge-${RELEASE_VERSION}.tgz"
         (cd "$ARTIFACT_DIRECTORY" && sha256sum "$filename" > SHA256SUMS)
-        node scripts/release-artifact-check.mjs "$ARTIFACT_DIRECTORY" "$RELEASE_VERSION"
+        uv run --locked python scripts/发行渠道.py artifact "$RELEASE_VERSION" "$ARTIFACT_DIRECTORY"
