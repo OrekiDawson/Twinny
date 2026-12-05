@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
-use twinny_core::codex::connection::Codex连接;
+use twinny_core::codex::connection::{Codex连接, 连接错误};
 use twinny_core::codex::goal_controller::{
     恢复本地操作, 恢复本地结果未知, 恢复请求错误, 本地结果未知, 目标启动参数, 目标控制事件,
     目标控制器, 目标操作, 目标更新来源, 运行租约失权通知,
@@ -548,6 +548,8 @@ async fn 运行(
     let mut 上游已结束 = false;
     let mut 关闭任务 = None;
     let mut 退出成功 = None;
+    let mut 延后断连错误: Option<String> = None;
+    let mut 断连等待截止: Option<Instant> = None;
     let mut 事件已结束 = false;
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Option<u64>, Value, Option<bool>)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
@@ -575,6 +577,9 @@ async fn 运行(
                 .iter()
                 .all(|编号| 恢复跟踪表.values().any(|项| &项.编号 == 编号 && 项.已报告))
         {
+            if let Some(错误) = 延后断连错误.take() {
+                break Err(错误);
+            }
             break match 退出成功 {
                 Some(true) => Ok(()),
                 Some(false) => Err("upstream exited unsuccessfully".into()),
@@ -629,6 +634,7 @@ async fn 运行(
             continue;
         }
         tokio::select! {
+            _ = async { match 断连等待截止 { Some(截止) => tokio::time::sleep_until(截止.into()).await, None => std::future::pending::<()>().await } }, if 断连等待截止.is_some() => break Err(延后断连错误.take().unwrap_or_else(|| "connection drain timed out".into())),
             _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             失权 = 运行失权通知.recv(), if !运行失权已关闭 => match 失权 {
@@ -709,7 +715,7 @@ async fn 运行(
                 let Some(有屏障) = 有屏障 else { break Err("invalid recovery response barrier".into()); };
                 待输出恢复响应.push_back((编号, 令牌, 值, 有屏障));
             },
-            消息 = async { match 待处理输入.take() { Some(消息) => 消息, None => 输入.recv().await } }, if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
+            消息 = async { match 待处理输入.take() { Some(消息) => 消息, None => 输入.recv().await } }, if 关闭任务.is_none() && 退出成功.is_none() && 延后断连错误.is_none() => match 消息 {
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                 Some(Err(错误)) => break Err(错误.into()),
                 Some(Ok(消息)) => match 消息.get("type").and_then(Value::as_str) {
@@ -782,6 +788,10 @@ async fn 运行(
                                     已初始化 = false;
                                 }
                                 if 完成初始化 { 已初始化 = true; }
+                            },
+                            Ok(Err(错误 @ (连接错误::已断开 | 连接错误::事件积压))) => {
+                                延后断连错误 = Some(错误.to_string());
+                                断连等待截止 = Some(Instant::now() + 清理等待上限);
                             },
                             Ok(Err(错误)) => break Err(错误.to_string()),
                             Err(_) => break Err("upstream write timed out; outcome unknown".into()),
