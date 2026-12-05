@@ -989,6 +989,7 @@ impl AppServerProcess {
             return Ok(None);
         };
         self.unusable.store(true, Ordering::Release);
+        self.清理报告().await;
         Ok(Some(status))
     }
 
@@ -1307,6 +1308,45 @@ pub(super) mod tests {
             Err(AppServerError::SessionUnusable)
         ));
         assert!(进程.try_wait().await.unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 轮询根退出时请求回收已知后代并保留真实状态() {
+        let mut 进程 = test_app_server(
+            r#"$info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $child=[Diagnostics.Process]::Start($info); [Console]::Out.WriteLine('{"method":"child","params":{"pid":'+$child.Id+'}}'); exit 7"#,
+            "",
+        )
+        .await;
+        let 通知 = tokio::time::timeout(Duration::from_secs(10), 进程.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        let AppServerEvent::Notification(值) = 通知 else {
+            panic!("expected child notification");
+        };
+        let 后代 = twinny_win_process::DirectProcessHandle::open(
+            值["params"]["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap();
+        let 状态 = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(status) = 进程.try_wait().await.unwrap() {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(状态.code(), Some(7));
+        assert!(后代.has_exited().unwrap());
+        let 报告 = 进程.清理报告().await;
+        assert_eq!(报告.root_status, Some(状态));
+        assert!(matches!(
+            报告.tree,
+            crate::process::TreeCleanup::Unknown { .. }
+        ));
     }
 
     pub(in crate::codex) async fn test_app_server(
