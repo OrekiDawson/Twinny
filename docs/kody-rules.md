@@ -6,7 +6,7 @@
 
 数据来源：`kodus rules view --repo-id global --json`、`kodus rules view --repo-id 1475715305 --json`、`kodus config remote show 1475715305 --json`。CLI 返回目录设置为 none；集中配置状态因当前认证不支持该查询，未验证。规则优先级未由本次 CLI 输出明确说明，不能据此推定。空路径按返回值保留，不自行推测 Glob。
 
-仓库还有七条 `pending` 规则，未作为 active 规范；其状态变更后重新读取。全局审查基线要求在必要时复审，但用户禁止主动触发收费或费用不明的审查：采用现有自动审查，不能确认免费时不主动触发。以下规则中继承字段 `inheritable` 均为 true，include/exclude 均为空；目录 ID 均为空，集中配置字段均为空。
+仓库还有七条 `pending` 规则，未作为 active 规范；其状态变更后重新读取。用户授权正常使用已配置的 Kody 服务、现有订阅额度及已授权 BYOK，必要补审无需事先确认免费；不得擅自购买额度、充值、升级订阅、切换收费供应商或无意义重复审查。以下规则保留远端原文；继承字段 `inheritable` 均为 true，include/exclude 均为空；目录 ID 均为空，集中配置字段均为空。
 
 ## Oreki 全局审查基线
 
