@@ -318,6 +318,7 @@ class GoalOutputAccumulator {
   private readonly emittedAgentMessageIds = new Set<string>();
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
   private readonly completedTurnStatuses = new Map<string, string | undefined>();
+  private readonly startedTurnIds = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
   private activationGeneration = 0;
   private goalStateRevision = 0;
@@ -469,9 +470,10 @@ class GoalOutputAccumulator {
       return;
     }
     const turnId = stringValue(params.turn.id);
-    if (!turnId || this.retiredTurnIds.has(turnId)) {
+    if (!turnId || this.retiredTurnIds.has(turnId) || this.startedTurnIds.has(turnId) || this.completedTurnStatuses.has(turnId)) {
       return;
     }
+    this.startedTurnIds.add(turnId);
     this.turnId = turnId;
     if (this.terminalGoal?.status === "paused" && !this.terminalTurnId) {
       this.terminalTurnId = turnId;
@@ -491,7 +493,7 @@ class GoalOutputAccumulator {
     }
     if (params.turnId) {
       if (this.retiredTurnIds.has(params.turnId)) return;
-      this.turnId = params.turnId;
+      if (!this.completedTurnStatuses.has(params.turnId)) this.turnId = params.turnId;
     }
     const item = extractAgentMessage(params.item);
     if (!item) {
