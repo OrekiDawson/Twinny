@@ -366,13 +366,8 @@ impl AppServerProcess {
     ) -> Result<Self, AppServerError> {
         let 工作目录 =
             std::path::absolute(working_directory.as_ref()).map_err(AppServerError::Spawn)?;
-        let 程序 = binary.as_ref();
-        let 程序 = if 程序.components().count() > 1 || 程序.is_absolute() {
-            std::path::absolute(程序).map_err(AppServerError::Spawn)?
-        } else {
-            程序.to_path_buf()
-        };
-        let mut 配置 = ProcessSpec::new(程序, 工作目录).args(app_server_args());
+        // 相对可执行路径交给底层进程 API，保持既有平台解析语义。
+        let mut 配置 = ProcessSpec::new(binary.as_ref(), 工作目录).args(app_server_args());
         if let Some(命令) = hook_command {
             配置 = 配置.args(["-c", "features.hooks=true"])
                 .arg("-c")
@@ -1499,7 +1494,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     assert_eq!(&args[..6], ["app-server", "--listen", "stdio://", "-c", "features.hooks=true", "-c"]);
     assert!(args[6].contains(r#"matcher="^Bash$""#));
-    assert!(args[6].contains(r#"command="'path with spaces/it's' \"quoted\""#));
+    assert!(args[6].contains(r#"command="'path with spaces/it's' \"quoted\" & %SystemRoot%"#));
     assert!(args[6].contains("timeout=10"));
     assert!(std::env::var_os("CODEX_HOME").unwrap().to_string_lossy().contains("home 空格"));
     assert!(std::env::current_dir().unwrap().to_string_lossy().contains("twinny app server 测试"));
@@ -1508,7 +1503,7 @@ fn main() {
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line).unwrap();
     assert!(line.contains("initialize"));
-    println!(r#"{{"id":1,"result":{{}}}}"#);
+    println!(r#"{{"id":1,"result":{{"pid":{}}}}}"#, std::process::id());
     std::thread::sleep(std::time::Duration::from_secs(60));
 }
 "####).unwrap();
@@ -1524,7 +1519,7 @@ fn main() {
             &程序,
             &目录,
             Some(&主目录),
-            Some("'path with spaces/it's' \"quoted\""),
+            Some("'path with spaces/it's' \"quoted\" & %SystemRoot%"),
         )
         .await
         .unwrap();
@@ -1535,12 +1530,106 @@ fn main() {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(结果, json!({"id": 1, "result": {}}));
+        assert_eq!(结果["id"], 1);
+        assert!(结果["result"]["pid"].as_u64().is_some());
         assert!(
             matches!(进程.next_event().await.unwrap(), AppServerEvent::Stderr(行) if 行 == "fake stderr")
         );
         进程.terminate_and_wait().await.unwrap();
+
+        #[cfg(windows)]
+        {
+            let 脚本 = 目录.join("fake 'codex' with spaces.cmd");
+            std::fs::write(&脚本, "@echo off\r\n\"%~dp0fake codex.exe\" %*\r\n").unwrap();
+            let mut 进程 = AppServerProcess::spawn_with_bash_hook(
+                &脚本,
+                &目录,
+                Some(&主目录),
+                Some("'path with spaces/it's' \"quoted\" & %SystemRoot%"),
+            )
+            .await
+            .unwrap();
+            let 根句柄 =
+                twinny_win_process::DirectProcessHandle::open(进程.child.id().unwrap()).unwrap();
+            let 响应 = tokio::time::timeout(
+                Duration::from_secs(10),
+                进程.request(1, "initialize", json!({})),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let 后代编号 = 响应["result"]["pid"].as_u64().unwrap() as u32;
+            assert_ne!(进程.child.id().unwrap(), 后代编号);
+            let 后代句柄 = twinny_win_process::DirectProcessHandle::open(后代编号).unwrap();
+            assert!(
+                matches!(进程.next_event().await.unwrap(), AppServerEvent::Stderr(行) if 行 == "fake stderr")
+            );
+            进程.terminate_and_wait().await.unwrap();
+            assert!(根句柄.has_exited().unwrap());
+            assert!(后代句柄.has_exited().unwrap());
+        }
         std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 相对命令入口沿用_process_spec_的解析方式() {
+        use crate::process::ProcessSpec;
+        use tokio::io::AsyncBufReadExt;
+
+        let 名称 = format!(
+            "twinny relative cmd {} {}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let 根目录 = std::env::current_dir().unwrap().join(&名称);
+        let 工作目录 = 根目录.join("工作目录 含空格");
+        let 子目录 = 工作目录.join(&名称);
+        std::fs::create_dir_all(&子目录).unwrap();
+        for (位置, 来源) in [(&根目录, "parent"), (&子目录, "child")] {
+            std::fs::write(
+                位置.join("codex entry.cmd"),
+                format!(
+                    "@echo off\r\nset /p request=\r\necho {{\"id\":1,\"result\":{{\"source\":\"{来源}\"}}}}\r\nset /p hold=\r\n"
+                ),
+            )
+            .unwrap();
+        }
+        let 相对程序 = std::path::Path::new(".")
+            .join(&名称)
+            .join("codex entry.cmd");
+        let mut 基准 = ProcessSpec::new(&相对程序, &工作目录)
+            .args(app_server_args())
+            .spawn()
+            .unwrap();
+        let mut 基准输入 = 基准.take_stdin().unwrap();
+        let mut 基准输出 = BufReader::new(基准.take_stdout().unwrap());
+        基准输入.write_all(b"request\n").await.unwrap();
+        let mut 基准行 = String::new();
+        tokio::time::timeout(Duration::from_secs(10), 基准输出.read_line(&mut 基准行))
+            .await
+            .unwrap()
+            .unwrap();
+        let 基准结果: Value = serde_json::from_str(&基准行).unwrap();
+        assert_eq!(基准结果["result"]["source"], "parent");
+        基准.terminate_and_wait().await.unwrap();
+
+        let mut 应用服务 = AppServerProcess::spawn(&相对程序, &工作目录, None)
+            .await
+            .unwrap();
+        let 响应 = tokio::time::timeout(
+            Duration::from_secs(10),
+            应用服务.request(1, "initialize", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(响应, 基准结果);
+        应用服务.terminate_and_wait().await.unwrap();
+        std::fs::remove_dir_all(根目录).unwrap();
     }
 
     #[test]
