@@ -1,0 +1,511 @@
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+// 独立可执行夹具使用真实管道，不依赖模型、认证或网络。
+const 夹具: &str = r##"
+use std::io::{self, BufRead, Write};
+fn request_id(line: &str) -> &str {
+ line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap()
+}
+fn main() {
+ let input = io::stdin();
+ let mut out = io::stdout().lock();
+ for line in input.lock().lines() {
+  let line = line.unwrap();
+  if line.contains("initialize\"") {
+   writeln!(out, "{{\"id\":1,\"result\":{{\"ready\":true}}}}").unwrap();
+  } else if line.contains("initialized\"") {
+   writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"u\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"test/pid\",\"params\":{{\"pid\":{}}}}}", std::process::id()).unwrap();
+  } else if line.contains("test/first") {
+   for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
+   writeln!(out, "{{\"id\":{},\"result\":{{\"first\":true}}}}", request_id(&line)).unwrap();
+  } else if line.contains("test/environment") {
+   let home = std::env::var("CODEX_HOME").unwrap_or_default();
+   let args: Vec<_> = std::env::args().collect();
+   let hook = args.iter().any(|arg| arg.contains("test-hook-command"));
+   writeln!(out, "{{\"method\":\"test/environment\",\"params\":{{\"inherited\":{},\"explicit\":{},\"hook\":{}}}}}", home == "inherited-home", std::path::Path::new(&home).ends_with("explicit-home"), hook).unwrap();
+  } else if line.contains("test/flood") {
+   let payload = "x".repeat(4096);
+   for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
+  } else if line.contains("thread/goal/get") {
+   let id = request_id(&line);
+   writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+  } else if line.contains("thread/goal/set") {
+   if !line.contains("my objective") || !line.contains("\"status\":\"active\"") { std::process::exit(8); }
+   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
+  } else if line.contains("goal-approval") && line.contains("accept") {
+   writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"goal-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"complete\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"completed\",\"items\":[]}}}}}}").unwrap();
+  } else if line.contains("test/second") {
+   writeln!(out, "{{\"id\":3,\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":\"approval-7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\"}}}}").unwrap();
+  } else if line.contains("approval-7") && line.contains("accept") {
+   writeln!(out, "{{\"method\":\"test/approval-received\"}}").unwrap();
+  } else if line.contains("test/exit") {
+   writeln!(out, "{{\"id\":{},\"result\":\"before-exit\"}}", request_id(&line)).unwrap();
+   out.flush().unwrap();
+   std::process::exit(7);
+  }
+  out.flush().unwrap();
+ }
+}
+"##;
+
+struct 桥接 {
+    child: Child,
+    input: ChildStdin,
+    lines: mpsc::Receiver<Value>,
+}
+impl Drop for 桥接 {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl 桥接 {
+    fn send(&mut self, v: Value) {
+        writeln!(self.input, "{v}").unwrap();
+        self.input.flush().unwrap();
+    }
+    fn next(&self) -> Value {
+        self.lines
+            .recv_timeout(Duration::from_secs(15))
+            .expect("bridge output timed out")
+    }
+}
+
+fn 启动() -> (桥接, std::path::PathBuf) {
+    启动配置(false, Duration::ZERO)
+}
+
+fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-bridge-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("fixture.rs");
+    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&source, 夹具).unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"));
+    command
+        .args([
+            "--codex",
+            exe.to_str().unwrap(),
+            "--cwd",
+            dir.to_str().unwrap(),
+        ])
+        .env("CODEX_HOME", "inherited-home");
+    if 显式配置 {
+        command.args([
+            "--codex-home",
+            "explicit-home",
+            "--bash-hook",
+            "test-hook-command",
+        ]);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(读取延迟);
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(value) = serde_json::from_str(&line)
+                && tx.send(value).is_err()
+            {
+                break;
+            }
+        }
+    });
+    (
+        桥接 {
+            child,
+            input,
+            lines,
+        },
+        dir,
+    )
+}
+
+#[test]
+fn 子进程继承或显式覆盖环境并接收_hook() {
+    for 显式配置 in [false, true] {
+        let (mut 桥, dir) = 启动配置(显式配置, Duration::ZERO);
+        桥.send(json!({"type":"send","message":{"id":10,"method":"test/environment"}}));
+        let params = 桥.next()["message"]["params"].clone();
+        assert_eq!(params["inherited"], !显式配置);
+        assert_eq!(params["explicit"], 显式配置);
+        assert_eq!(params["hook"], 显式配置);
+        桥.send(json!({"type":"close"}));
+        assert!(桥.child.wait().unwrap().success());
+        drop(桥);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn 握手多路请求审批与顺序() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(
+        桥.next()["message"],
+        json!({"id":1,"result":{"ready":true}})
+    );
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    assert_eq!(桥.next()["message"]["params"]["turn"]["id"], "u");
+    let pid = 桥.next()["message"]["params"]["pid"].as_u64().unwrap();
+    桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+    桥.send(json!({"type":"send","message":{"id":3,"method":"test/second"}}));
+    for n in 0..32 {
+        let 消息 = 桥.next();
+        assert_eq!(消息["message"]["params"]["n"], n);
+    }
+    assert_eq!(
+        桥.next()["message"],
+        json!({"id":2,"result":{"first":true}})
+    );
+    assert_eq!(
+        桥.next()["message"]["error"],
+        json!({"code":-32000,"message":"original","data":{"x":1}})
+    );
+    let 审批 = 桥.next();
+    assert_eq!(审批["message"]["id"], "approval-7");
+    assert_eq!(审批["message"]["params"]["turnId"], "u");
+    桥.send(json!({"type":"send","message":{"id":"approval-7","result":{"decision":"accept"}}}));
+    assert_eq!(桥.next()["message"]["method"], "test/approval-received");
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    #[cfg(windows)]
+    {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture.exe"));
+    }
+    #[cfg(unix)]
+    assert!(
+        !Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 单连接握手后追踪目标并透传审批() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"goal/start","operationId":"early","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(
+        json!({"type":"send","message":{"id":"init-client","method":"initialize","params":{}}}),
+    );
+    assert_eq!(
+        桥.next()["message"],
+        json!({"id":"init-client","result":{"ready":true}})
+    );
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    assert_eq!(桥.next()["message"]["method"], "turn/started");
+    let pid = 桥.next()["message"]["params"]["pid"].as_u64().unwrap();
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    let mut 开始 = false;
+    let mut 审批 = false;
+    let mut 完成 = false;
+    let mut 普通响应 = false;
+    let mut 通知数 = 0;
+    let mut 停止拒绝 = false;
+    let mut 已见轮次开始 = false;
+    while !开始 || !审批 || !完成 || !普通响应 || !停止拒绝 {
+        let 事件 = 桥.next();
+        match 事件["type"].as_str() {
+            Some("goal/started") => {
+                assert_eq!(事件["operationId"], "op");
+                assert_eq!(事件["threadId"], "t");
+                开始 = true;
+                桥.send(json!({"type":"goal/stop","operationId":"wrong","threadId":"t"}));
+                桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+            }
+            Some("goal/rejected") if 事件["operationId"] == "wrong" => {
+                停止拒绝 = true;
+            }
+            Some("upstream") if 事件["message"]["method"] == "thread/tokenUsage/updated" => {
+                assert_eq!(事件["message"]["params"]["n"], 通知数);
+                通知数 += 1;
+            }
+            Some("upstream")
+                if 事件["message"]["method"] == "turn/started"
+                    && 事件["message"]["params"]["turn"]["id"] == "goal-turn" =>
+            {
+                已见轮次开始 = true;
+            }
+            Some("upstream") if 事件["message"]["id"] == 2 => {
+                assert_eq!(通知数, 32);
+                assert_eq!(事件["message"]["result"], json!({"first":true}));
+                普通响应 = true;
+            }
+            Some("upstream") if 事件["message"]["id"] == "goal-approval" => {
+                assert!(!审批, "审批请求不得重复交付");
+                桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"accept"}}}));
+                审批 = true;
+            }
+            Some("goal/event") if 事件["event"]["type"] == "result" => {
+                assert!(已见轮次开始, "轮次开始必须在 Goal 结果之前交付");
+                assert_eq!(事件["operationId"], "op");
+                assert_eq!(事件["threadId"], "t");
+                assert_eq!(事件["event"]["status"], "complete");
+                完成 = true;
+            }
+            Some("error" | "goal/rejected") => panic!("{事件}"),
+            _ => {}
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    #[cfg(windows)]
+    assert!(
+        !String::from_utf8_lossy(
+            &Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+                .output()
+                .unwrap()
+                .stdout
+        )
+        .contains("fixture.exe")
+    );
+    #[cfg(unix)]
+    assert!(
+        !Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 目标设置和停止本地跟踪() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/start","operationId":"set-op","threadId":"s","action":{"type":"set","objective":"my objective"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    let mut 启动 = false;
+    let mut 结果 = false;
+    while !启动 || !结果 {
+        let event = 桥.next();
+        match event["type"].as_str() {
+            Some("goal/started") => {
+                assert_eq!(event["operationId"], "set-op");
+                启动 = true;
+            }
+            Some("goal/event") if event["event"]["type"] == "result" => {
+                assert_eq!(event["operationId"], "set-op");
+                assert_eq!(event["event"]["status"], "blocked");
+                结果 = true;
+            }
+            Some("error" | "goal/rejected") => panic!("{event}"),
+            _ => {}
+        }
+    }
+    桥.send(json!({"type":"goal/start","operationId":"stop-op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    loop {
+        let event = 桥.next();
+        if event["type"] == "goal/started" {
+            assert_eq!(event["operationId"], "stop-op");
+            break;
+        }
+        assert_ne!(event["type"], "goal/rejected");
+    }
+    桥.send(json!({"type":"goal/stop","operationId":"stop-op","threadId":"t"}));
+    loop {
+        let event = 桥.next();
+        if event["type"] == "goal/stopped" {
+            assert_eq!(event["tracked"], true);
+            break;
+        }
+        assert_ne!(event["type"], "goal/rejected");
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 输出持续阻塞时关闭连接且不无限积压() {
+    let (mut 桥, dir) = 启动配置(false, Duration::from_secs(20));
+    桥.send(json!({"type":"send","message":{"method":"test/flood"}}));
+    let 截止 = std::time::Instant::now() + Duration::from_secs(18);
+    let 状态 = loop {
+        if let Some(status) = 桥.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(std::time::Instant::now() < 截止, "桥接未在超时内结束");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!状态.success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 非法输入关闭桥接() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":null}));
+    assert_eq!(桥.next()["type"], "error");
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 上游退出前结果和状态可见() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":9,"method":"test/exit"}}));
+    assert_eq!(桥.next()["message"]["result"], "before-exit");
+    let 退出 = 桥.next();
+    assert_eq!(退出["type"], "exit");
+    assert_eq!(退出["code"], 7);
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 超大输入关闭桥接() {
+    let (mut 桥, dir) = 启动();
+    let _ = 桥.input.write_all(&vec![b'x'; 8 * 1024 * 1024 + 1]);
+    assert_eq!(桥.next()["message"], "input line too large");
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "需要通过 TWINNY_TEST_CODEX 指定官方 Codex 可执行文件"]
+fn 官方服务隔离握手() {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-bridge-live-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let home = dir.join("codex-home");
+    std::fs::create_dir(&home).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .arg("--codex")
+        .arg(std::env::var_os("TWINNY_TEST_CODEX").expect("TWINNY_TEST_CODEX"))
+        .arg("--cwd")
+        .arg(&dir)
+        .arg("--codex-home")
+        .arg(&home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(value) = serde_json::from_str(&line)
+                && tx.send(value).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut 桥 = 桥接 {
+        child,
+        input,
+        lines,
+    };
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"twinny-bridge-test","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}}));
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["message"]["id"] == 1 {
+            assert!(event["message"].get("result").is_some());
+            break;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"send","message":{"id":2,"method":"model/list","params":{}}}));
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["message"]["id"] == 2 {
+            assert!(event["message"].get("result").is_some());
+            break;
+        }
+    }
+    桥.send(
+        json!({"type":"send","message":{"id":3,"method":"thread/start","params":{"cwd":dir}}}),
+    );
+    let 线程 = loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["message"]["id"] == 3 {
+            break event["message"]["result"]["thread"]["id"]
+                .as_str()
+                .expect("thread ID")
+                .to_owned();
+        }
+    };
+    桥.send(json!({"type":"goal/start","operationId":"live-get","threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    let mut 已启动 = false;
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        assert_ne!(event["type"], "goal/rejected");
+        if event["type"] == "goal/started" {
+            已启动 = true;
+        }
+        if event["type"] == "goal/event" && event["event"]["type"] == "failure" {
+            assert!(已启动);
+            assert_eq!(event["operationId"], "live-get");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
