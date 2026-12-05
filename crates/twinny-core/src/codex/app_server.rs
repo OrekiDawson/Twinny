@@ -195,6 +195,7 @@ pub struct AppServerProcess {
     terminated: bool,
     cleanup_error: Option<String>,
     写入时退出状态: Option<ExitStatus>,
+    写入时标准输出已关闭: bool,
     #[cfg(test)]
     pub(super) 写入等待测试钩子: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -384,6 +385,7 @@ impl AppServerProcess {
             terminated: false,
             cleanup_error: None,
             写入时退出状态: None,
+            写入时标准输出已关闭: false,
             #[cfg(test)]
             写入等待测试钩子: None,
         })
@@ -562,6 +564,8 @@ impl AppServerProcess {
                         break Err(AppServerError::ProcessExited(status.code()));
                     }
                     SendResult::StdoutClosed => {
+                        // 清理等待可被取消，必须先记录已经消费的流事件。
+                        self.写入时标准输出已关闭 = true;
                         break Err(AppServerError::StdoutClosed {
                             termination_error: None,
                         });
@@ -626,6 +630,10 @@ impl AppServerProcess {
 
     pub(crate) fn 写入时已观察退出(&self) -> bool {
         self.写入时退出状态.is_some()
+    }
+
+    pub(crate) fn 写入时已观察标准输出关闭(&self) -> bool {
+        self.写入时标准输出已关闭
     }
 
     /// Sends one JSON-RPC request and retains unrelated notifications for the caller.
@@ -1520,6 +1528,7 @@ pub(super) mod tests {
             terminated: false,
             cleanup_error: None,
             写入时退出状态: None,
+            写入时标准输出已关闭: false,
             写入等待测试钩子: None,
         }
     }

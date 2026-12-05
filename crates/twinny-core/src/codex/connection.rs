@@ -857,11 +857,26 @@ async fn 运行连接(
                 (写入期限, 消费期限, &mut 消费截止),
             )
             .await;
-            if 进程.写入时已观察退出()
+            let 标准输出已关闭 = 进程.写入时已观察标准输出关闭();
+            if 标准输出已关闭 {
+                等待清理后的退出状态 = true;
+            }
+            if (进程.写入时已观察退出() || 标准输出已关闭)
                 && 处理
                     .提交暂存(&mut 待发送事件, &mut 暂存事件, 待确认编号, true)
                     .is_err()
             {
+                break $循环;
+            }
+            if 标准输出已关闭
+                && !加入事件(
+                    &mut 待发送事件,
+                    &事件额度,
+                    &mut 事件序号,
+                    AppServerEvent::StdoutClosed,
+                )
+            {
+                事件溢出 = true;
                 break $循环;
             }
             match 写入结果 {
@@ -1335,6 +1350,125 @@ mod tests {
         }
         let 报告 = 连接.清理报告().await.unwrap();
         assert_eq!(报告.root_status.and_then(|状态| 状态.code()), Some(7));
+        assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 写入阻塞期间标准输出关闭后交付清理取得的根状态() {
+        验证写入中关闭标准输出(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn 写入阻塞时标准输出关闭保留提前响应之后的顺序() {
+        验证写入中关闭标准输出(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn 写入阻塞时标准输出关闭保留空位之后的顺序() {
+        验证写入中关闭标准输出(true, true).await;
+    }
+
+    async fn 验证写入中关闭标准输出(提前响应: bool, 空位模式: bool) {
+        static 目录序号: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-write-stdout-close-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            目录序号.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        if 提前响应 {
+            std::fs::write(目录.join("early-response"), b"1").unwrap();
+        }
+        let 程序 = 目录.join(format!("upstream{}", std::env::consts::EXE_SUFFIX));
+        let 源码 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/write_stdout_close_upstream.rs");
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(&源码)
+                .arg("-o")
+                .arg(&程序)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let 进程 = AppServerProcess::spawn(&程序, &目录, None).await.unwrap();
+        let (连接, mut 事件) = if 空位模式 {
+            Codex连接::启动带空位(进程)
+        } else {
+            Codex连接::启动(进程)
+        };
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项()).await.unwrap(), Some((1, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "ready")
+        );
+        let (mut 响应, 屏障, 外部) = if 提前响应 {
+            let 发送连接 = 连接.clone();
+            let 任务 = tokio::spawn(async move {
+                发送连接.发送原始(json!({"id":"client", "method":"big", "params":{"data": "x".repeat(2 * 1024 * 1024)}})).await
+            });
+            (None, None, Some(任务))
+        } else {
+            let (响应, 屏障) =
+                连接.发起内部请求("big", json!({"data": "x".repeat(2 * 1024 * 1024)}));
+            (Some(响应), Some(屏障), None)
+        };
+        let mut 收到通知 = false;
+        let mut 退出次数 = 0;
+        let mut stdout关闭次数 = 0;
+        let mut 退出状态 = None;
+        let mut 水位 = 1;
+        let mut 空位数 = 0;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some((序号, 项)) = 事件.recv有序项().await {
+                assert_eq!(序号, 水位 + 1);
+                水位 = 序号;
+                let 事件 = match 项 {
+                    连接流项::空位 => {
+                        空位数 += 1;
+                        continue;
+                    }
+                    连接流项::事件(事件) => 事件,
+                };
+                match 事件 {
+                    AppServerEvent::Notification(v) if v["method"] == "before-close" => {
+                        收到通知 = true
+                    }
+                    AppServerEvent::StdoutClosed => {
+                        assert!(收到通知);
+                        stdout关闭次数 += 1;
+                    }
+                    AppServerEvent::Exited(状态) => {
+                        assert_eq!(stdout关闭次数, 1);
+                        退出状态 = Some(状态);
+                        assert!(收到通知, "退出事件越过前序通知");
+                        退出次数 += 1;
+                    }
+                    AppServerEvent::Response(_) => panic!("未确认的提前响应不能交付"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("事件流未结束");
+        let 报告 = 连接.清理报告().await.unwrap();
+        assert!(收到通知);
+        assert_eq!(空位数, usize::from(空位模式));
+        assert_eq!(stdout关闭次数, 1, "必须交付一次标准输出关闭事件");
+        assert_eq!(退出次数, 1, "必须恰好交付一次真实退出状态");
+        if let Some(响应) = 响应.as_mut() {
+            assert!(响应.等待().await.is_err());
+        }
+        if let Some(屏障) = 屏障 {
+            assert!(!matches!(屏障.等待().await, Ok(写入终结::已写完整帧)));
+        }
+        if let Some(外部) = 外部 {
+            assert!(外部.await.unwrap().is_err());
+        }
+        assert_eq!(报告.root_status, 退出状态);
         assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
         std::fs::remove_dir_all(目录).unwrap();
     }
