@@ -406,10 +406,6 @@ async fn 运行(
                     let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 票据.is_some_and(|ticket| 取消待交付.remove(&ticket)) {
-                        if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
-                            初始化请求 = None;
-                            初始化成功 = false;
-                        }
                         continue;
                     }
                     if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
@@ -510,7 +506,11 @@ async fn 运行(
                                         }
                                     }
                                 }
-                                if 初始化编号.is_some() { 初始化请求 = 初始化编号; 初始化成功 = false; 已初始化 = false; }
+                                if 初始化编号.is_some() {
+                                    初始化请求 = if 写入中已取消 { None } else { 初始化编号 };
+                                    初始化成功 = false;
+                                    已初始化 = false;
+                                }
                                 if 完成初始化 { 已初始化 = true; }
                             },
                             Ok(Err(错误)) => break Err(错误.to_string()),
@@ -519,10 +519,17 @@ async fn 运行(
                     },
                     Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
                         let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 0)) else { break Err("invalid request ticket".into()); };
-                        if let Some((_, 令牌)) = 原始请求.get(&票据) {
-                            match tokio::time::timeout(写入超时, 连接.取消外部请求(*令牌)).await {
-                                Ok(Ok(true)) => { 原始请求.remove(&票据); },
-                                Ok(Ok(false)) => {},
+                        if let Some((编号, 令牌)) = 原始请求.get(&票据).cloned() {
+                            match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
+                                Ok(Ok(已取消)) => {
+                                    if 初始化请求.as_ref() == Some(&编号) {
+                                        初始化请求 = None;
+                                        初始化成功 = false;
+                                        已初始化 = false;
+                                    }
+                                    if 已取消 { 原始请求.remove(&票据); }
+                                    else { 取消待交付.insert(票据); }
+                                },
                                 Ok(Err(e)) => break Err(e.to_string()),
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
                             }

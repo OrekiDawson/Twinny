@@ -257,6 +257,172 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: bool) {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-init-cancel-{}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        夹具编号.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    if 提前响应 {
+        std::fs::write(dir.join("early-mode"), "yes").unwrap();
+    }
+    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        Command::new("rustc")
+            .args(["tests/fixtures/bridge_init_cancel_upstream.rs", "-o"])
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .args([
+            "--codex",
+            exe.to_str().unwrap(),
+            "--cwd",
+            dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            tx.send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .unwrap();
+        }
+    });
+    let init = json!({"type":"sendCancelable","ticket":1,"message":{"id":"init-old","method":"initialize","params":{"padding":"x".repeat(2 * 1024 * 1024)}}});
+    writeln!(input, "{init}").unwrap();
+    input.flush().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !dir.join("early").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fixture did not receive initialize"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("bridge output timeout")
+    };
+    if 写入后取消 {
+        std::fs::write(dir.join("gate"), "open").unwrap();
+        loop {
+            let event = next();
+            assert_ne!(event["message"]["id"], "init-old");
+            if event["message"]["method"] == "fixture/written" {
+                break;
+            }
+        }
+        send(&mut input, json!({"type":"cancelRequest","ticket":1}));
+    } else {
+        let (done, completed) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let cancel = format!(
+                "{{\"type\":\"cancelRequest\",\"ticket\":1{}}}\n",
+                " ".repeat(256 * 1024)
+            );
+            for _ in 0..12 {
+                input.write_all(cancel.as_bytes()).unwrap();
+            }
+            input.flush().unwrap();
+            done.send(input).unwrap();
+        });
+        let returned = completed.recv_timeout(Duration::from_secs(5));
+        if returned.is_err() {
+            std::fs::write(dir.join("gate"), "open").unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = writer.join();
+            panic!("bridge did not consume cancellation during initialize write");
+        }
+        input = returned.unwrap();
+        writer.join().unwrap();
+        std::fs::write(dir.join("gate"), "open").unwrap();
+        let mut written = false;
+        while !written {
+            let event = next();
+            assert_ne!(
+                event["message"]["id"], "init-old",
+                "cancelled initialize response leaked"
+            );
+            written = event["message"]["method"] == "fixture/written";
+        }
+    }
+    send(
+        &mut input,
+        json!({"type":"send","message":{"method":"initialized"}}),
+    );
+    send(
+        &mut input,
+        json!({"type":"goal/start","operationId":"before","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
+    );
+    let rejected = next();
+    assert_eq!(rejected["type"], "goal/rejected");
+    assert_eq!(rejected["operationId"], "before");
+    writeln!(
+        input,
+        "{}",
+        json!({"type":"send","message":{"id":"init-old","method":"initialize","params":{}}})
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let response = loop {
+        let event = next();
+        if event["message"]["id"] == "init-old" {
+            assert_eq!(
+                event["message"]["result"]["ready"], "new",
+                "cancelled initialize response leaked into reused ID"
+            );
+            break event;
+        }
+    };
+    assert_eq!(response["message"]["result"]["ready"], "new");
+    assert_eq!(response["ticket"], Value::Null);
+    send(
+        &mut input,
+        json!({"type":"send","message":{"method":"initialized"}}),
+    );
+    send(
+        &mut input,
+        json!({"type":"goal/start","operationId":"after","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
+    );
+    let started = next();
+    assert_eq!(started["type"], "goal/started");
+    assert_eq!(started["operationId"], "after");
+    writeln!(input, "{}", json!({"type":"close"})).unwrap();
+    input.flush().unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(input);
+    reader.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 初始化写入中取消成功后清除待初始化编号() {
+    初始化取消后可安全重新握手(false, false);
+}
+
+#[test]
+fn 初始化响应提前入队时取消失败仍隔离旧响应并可重新握手() {
+    初始化取消后可安全重新握手(true, false);
+}
+
+#[test]
+fn 初始化写入确认后取消也清除待初始化状态() {
+    初始化取消后可安全重新握手(false, true);
+}
+
 #[test]
 fn 提前响应和取消交错时保留后续通知审批顺序() {
     let (dir, mut child, mut input, rx, _reader) = start();
