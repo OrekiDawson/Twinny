@@ -470,6 +470,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 连接响应可以先于已在上游发送的通知被消费() {
+        let 进程 = test_app_server(
+            r#"$请求=[Console]::In.ReadLine()|ConvertFrom-Json; for($i=0;$i -lt 32;$i++){ [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"active"}}}') }; [Console]::Out.WriteLine((@{id=$请求.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; i=0; while [ "$i" -lt 32 ]; do printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"active"}}}'; i=$((i+1)); done; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 响应 = tokio::time::timeout(
+            Duration::from_secs(10),
+            连接.请求("thread/goal/get", json!({"threadId":"a"})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(响应["goal"]["status"], "blocked");
+        for _ in 0..32 {
+            assert!(
+                matches!(事件.recv().await, Some(AppServerEvent::Notification(消息)) if 消息["params"]["goal"]["status"] == "active")
+            );
+        }
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn 单连接隔离两个线程并透传审批及真实协议形状的交错事件() {
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; $b=[Console]::In.ReadLine()|ConvertFrom-Json; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{id=$x.id;result=@{goal=@{threadId=$t;status='active'}}}|ConvertTo-Json -Compress -Depth 10)) }; foreach($x in @($a,$b)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='turn/started';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='inProgress'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='item/completed';params=@{threadId=$t;turnId=('turn-'+$t);item=@{type='agentMessage';id=('item-'+$t);text=('answer-'+$t);phase='final_answer'}}}|ConvertTo-Json -Compress -Depth 10)) }; $t=$a.params.threadId; [Console]::Out.WriteLine((@{id='approve-1';method='item/commandExecution/requestApproval';params=@{threadId=$t}}|ConvertTo-Json -Compress -Depth 10)); $reply=[Console]::In.ReadLine()|ConvertFrom-Json; if($reply.id -ne 'approve-1' -or $reply.result.decision -ne 'accept') {exit 2}; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='thread/goal/updated';params=@{threadId=$t;turnId=('turn-'+$t);goal=@{threadId=$t;status='complete'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='turn/completed';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='completed';items=@()}}}|ConvertTo-Json -Compress -Depth 10)) }; Start-Sleep -Seconds 60"#,
