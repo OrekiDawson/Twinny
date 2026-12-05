@@ -297,6 +297,12 @@ impl 目标投影 {
                 if self.退役轮次.contains(轮次) {
                     return Ok(());
                 }
+                // 已完成的历史轮次可能重放此前未见的条目，不能把它当作新输出。
+                if self.已完成.contains_key(轮次)
+                    && self.当前轮次.as_deref().is_some_and(|当前| 当前 != 轮次)
+                {
+                    return Ok(());
+                }
                 self.检查容量(轮次)?;
                 if self.当前轮次.is_none()
                     || (self.目标状态.as_deref() == Some("paused")
@@ -321,10 +327,11 @@ impl 目标投影 {
                 }
             }
             Some("item/completed") => {
-                if 参数["turnId"]
-                    .as_str()
-                    .is_some_and(|轮次| self.退役轮次.contains(轮次))
-                {
+                if 参数["turnId"].as_str().is_some_and(|轮次| {
+                    self.退役轮次.contains(轮次)
+                        || (self.已完成.contains_key(轮次)
+                            && self.当前轮次.as_deref().is_some_and(|当前| 当前 != 轮次))
+                }) {
                     return Ok(());
                 }
                 self.记录助手消息(&参数["item"])?;
@@ -500,6 +507,23 @@ mod tests {
             投影.处理通知(&事件).unwrap();
         }
         assert_eq!(投影.当前轮次(), Some("new"));
+    }
+
+    #[test]
+    fn 已完成历史轮次重放未见过的消息不会覆盖当前答案() {
+        let mut 投影 = 目标投影::新建("a".into());
+        for 事件 in [
+            轮次事件("turn/started", "a", "old", "inProgress"),
+            轮次事件("turn/completed", "a", "old", "completed"),
+            轮次事件("turn/started", "a", "new", "inProgress"),
+            json!({"method":"item/completed", "params":{"threadId":"a", "turnId":"new", "item":{"id":"new-answer", "type":"agentMessage", "text":"new", "phase":"final_answer"}}}),
+            json!({"method":"turn/completed", "params":{"threadId":"a", "turn":{"id":"old", "status":"completed", "items":[{"id":"old-answer", "type":"agentMessage", "text":"stale", "phase":"final_answer"}]}}}),
+            json!({"method":"item/completed", "params":{"threadId":"a", "turnId":"old", "item":{"id":"another-old", "type":"agentMessage", "text":"stale too", "phase":"final_answer"}}}),
+        ] {
+            投影.处理通知(&事件).unwrap();
+        }
+        assert_eq!(投影.输出文本(), "new");
+        assert_eq!(投影.取出待发送消息().len(), 1);
     }
 
     #[test]
