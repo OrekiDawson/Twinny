@@ -1,0 +1,21 @@
+name: Linux i18n headless verification
+on:
+  push:
+    branches: [ci/linux-i18n-headless]
+permissions:
+  contents: read
+jobs:
+  headless:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux unit tests
+        run: cargo test -p twinny-core linux_language --locked
+      - name: Real hosted headless and explicit preference
+        env:
+          LANG: zh_CN.UTF-8
+          LANGUAGE: zh_CN
+        run: cargo test -p twinny-core --test linux_headless --locked -- --nocapture
