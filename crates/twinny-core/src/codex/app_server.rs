@@ -419,9 +419,38 @@ impl AppServerProcess {
     }
 
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
+        self.send_inner(message, None).await
+    }
+
+    /// 写入受阻时按读取顺序交付事件；接收方必须立即返回并自行限制积压。
+    /// stdout 关闭与进程退出作为发送错误返回，不通过回调交付。
+    pub async fn send_with_event_sink(
+        &mut self,
+        message: &Value,
+        sink: &mut (dyn FnMut(AppServerEvent) -> Result<(), AppServerError> + Send),
+    ) -> Result<(), AppServerError> {
+        self.send_inner(message, Some(sink)).await
+    }
+
+    async fn send_inner(
+        &mut self,
+        message: &Value,
+        mut sink: Option<&mut (dyn FnMut(AppServerEvent) -> Result<(), AppServerError> + Send)>,
+    ) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
         let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
+        if let Some(sink) = sink.as_mut() {
+            while let Some(event) =
+                pop_queued_event(&mut self.queued_events, &mut self.queued_event_bytes)
+            {
+                if let Err(error) = sink(event) {
+                    let error = self.fail_event_handling(error).await;
+                    guard.complete();
+                    return Err(error);
+                }
+            }
+        }
         let result = {
             enum SendResult {
                 Written(std::io::Result<()>),
@@ -429,6 +458,7 @@ impl AppServerProcess {
                 Exited(ExitStatus),
                 StdoutClosed,
                 EventBufferLimit,
+                SinkError(AppServerError),
             }
             let stdin = &mut self.stdin;
             let write = async {
@@ -456,7 +486,12 @@ impl AppServerProcess {
                             Ok(StreamEvent { event: AppServerEvent::Exited(status), .. }) => SendResult::Exited(status),
                             Ok(StreamEvent { event: AppServerEvent::StdoutClosed, .. }) => SendResult::StdoutClosed,
                             Ok(event) => {
-                                if queue_event_parts(
+                                if let Some(sink) = sink.as_mut() {
+                                    match sink(event.event) {
+                                        Ok(()) => continue,
+                                        Err(error) => SendResult::SinkError(error),
+                                    }
+                                } else if queue_event_parts(
                                     &mut self.queued_events,
                                     &mut self.queued_event_bytes,
                                     event,
@@ -487,6 +522,9 @@ impl AppServerProcess {
                         break Err(AppServerError::EventBufferLimit {
                             termination_error: None,
                         });
+                    }
+                    SendResult::SinkError(error) => {
+                        break Err(self.fail_event_handling(error).await);
                     }
                 }
             }
@@ -1075,6 +1113,55 @@ pub(super) mod tests {
 
     fn spawn_test_child(command: Command) -> std::io::Result<ManagedProcess> {
         ManagedProcess::spawn(command)
+    }
+
+    #[tokio::test]
+    async fn 写入阻塞时回调先交付事件再等待上游继续读取() {
+        let 放行 = std::env::temp_dir().join(format!(
+            "twinny-send-sink-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let 路径 = 放行.to_string_lossy();
+        let windows = format!(
+            r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while($n -lt $b.Length){{$r=$s.Read($b,$n,$b.Length-$n); if($r -eq 0){{exit 2}}; $n+=$r}}; [Console]::Out.WriteLine('{{"method":"first"}}'); [Console]::Out.WriteLine('{{"method":"second"}}'); [Console]::Out.Flush(); while(-not (Test-Path -LiteralPath '{}')){{Start-Sleep -Milliseconds 10}}; $b=New-Object byte[] 8192; do{{$r=$s.Read($b,0,$b.Length); if($r -eq 0){{exit 3}}}}while($b[$r-1] -ne 10); Start-Sleep -Seconds 60"#,
+            路径.replace('\'', "''")
+        );
+        let unix = format!(
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{{"method":"first"}}' '{{"method":"second"}}'; while [ ! -f '{}' ]; do sleep 0.01; done; IFS= read -r rest; exec sleep 60"#,
+            路径.replace('\'', "'\\''")
+        );
+        let mut 进程 = test_app_server(&windows, &unix).await;
+        let (发送, mut 接收) = tokio::sync::mpsc::unbounded_channel();
+        let 任务 = tokio::spawn(async move {
+            let mut 回调 = |事件| {
+                let _ = 发送.send(事件);
+                Ok(())
+            };
+            let 结果 = 进程
+                .send_with_event_sink(&json!({"payload":"x".repeat(2 * 1024 * 1024)}), &mut 回调)
+                .await;
+            进程.terminate_and_wait().await.unwrap();
+            结果
+        });
+        for 方法 in ["first", "second"] {
+            let 事件 = tokio::time::timeout(Duration::from_secs(15), 接收.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(事件, AppServerEvent::Notification(值) if 值["method"] == 方法));
+        }
+        assert!(!任务.is_finished());
+        std::fs::write(&放行, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(15), 任务)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        std::fs::remove_file(放行).unwrap();
     }
 
     pub(in crate::codex) async fn test_app_server(
