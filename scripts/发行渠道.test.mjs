@@ -735,3 +735,29 @@ test("已有公开发行只校验不修改", async () => {
   await assert.rejects(reconcileRelease({ ...参数, files: new Map([["missing", sums]]) }), /missing assets/);
   assert.equal(写入, 0);
 });
+
+
+test("上传后草稿身份或状态变化时不得公开发行", async () => {
+  const 草稿 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  for (const 变更 of [{ body: "<!-- twinny-release-run:124 -->" }, { draft: false }, { tag_name: "1.0.0" }]) {
+    let 读取 = 0, 公开 = 0;
+    const 状态 = structuredClone(草稿);
+    await assert.rejects(reconcileRelease({
+      version,
+      files: new Map([["one", bytes]]),
+      getRelease: async () => ++读取 < 3 ? structuredClone(状态) : { ...structuredClone(状态), ...变更 },
+      upload: async (_id, 名称, 内容) => 状态.assets.push({ name: 名称, state: "uploaded", digest: `sha256:${hash(内容, "sha256")}` }),
+      command: () => { 公开++; }
+    }));
+    assert.equal(状态.assets.length, 1);
+    assert.equal(公开, 0);
+  }
+});
+
+test("发行运行标识缺失或无效时拒绝远端操作", async () => {
+  for (const 标识 of ["", "0", "-1", "1.2", "123\n"]) {
+    let 读取 = 0;
+    await assert.rejects(reconcileRelease({ version, files: new Map(), runId: 标识, getRelease: async () => { 读取++; } }), /run ID/);
+    assert.equal(读取, 0);
+  }
+});
