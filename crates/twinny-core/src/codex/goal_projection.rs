@@ -1110,7 +1110,7 @@ mod tests {
         消费者.abort();
         assert!(
             matches!(清除, Ok(Ok(_))) && matches!(归档, Ok(Ok(_))) && matches!(关闭, Ok(Ok(_))),
-            "Goal test cleanup failed"
+            "Goal 验收测试清理失败"
         );
         let (状态, 文本, 轮次) = 结果.expect("Goal event stream timed out");
         assert_eq!(状态.as_deref(), Some("complete"));
