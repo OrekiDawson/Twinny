@@ -283,7 +283,15 @@ impl 目标投影 {
                     return Ok(());
                 }
                 self.检查容量(轮次)?;
-                if self.当前轮次.is_none() {
+                if self.当前轮次.is_none()
+                    || (self.目标状态.as_deref() == Some("paused")
+                        && self.暂停轮次.is_none()
+                        && self
+                            .当前轮次
+                            .as_ref()
+                            .is_some_and(|编号| self.暂停前已完成.contains(编号))
+                        && !self.暂停前已完成.contains(轮次))
+                {
                     self.当前轮次 = Some(轮次.to_owned());
                 }
                 if let Some(状态) = 参数.pointer("/turn/status").and_then(Value::as_str) {
@@ -487,6 +495,23 @@ mod tests {
             .unwrap();
         投影
             .处理通知(&轮次事件("turn/completed", "a", "new", "interrupted"))
+            .unwrap();
+        assert_eq!(投影.暂停结果(), Some(("new", "interrupted")));
+    }
+
+    #[test]
+    fn 旧轮次已完成时暂停后的新轮次可以先完成再开始() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "old", "completed"))
+            .unwrap();
+        投影.处理通知(&暂停事件("a")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "new", "interrupted"))
+            .unwrap();
+        assert_eq!(投影.暂停结果(), None);
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
             .unwrap();
         assert_eq!(投影.暂停结果(), Some(("new", "interrupted")));
     }

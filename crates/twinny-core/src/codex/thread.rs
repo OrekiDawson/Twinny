@@ -215,8 +215,99 @@ fn 绑定参数(标识: &str, mut 参数: Map<String, Value>) -> Result<Value, �
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codex::app_server::tests::test_app_server;
+    use crate::codex::app_server::{AppServerEvent, tests::test_app_server};
     use std::time::Duration;
+
+    async fn 等待并消费<F: std::future::Future>(
+        事件: &mut tokio::sync::mpsc::Receiver<AppServerEvent>,
+        操作: F,
+    ) -> Option<F::Output> {
+        tokio::pin!(操作);
+        loop {
+            tokio::select! {
+                结果 = &mut 操作 => return Some(结果),
+                事件 = 事件.recv() => match 事件 {
+                    Some(AppServerEvent::ServerRequest(_)) | None => return None,
+                    _ => {},
+                },
+            }
+        }
+    }
+
+    type 双会话结果 = (String, String, String, bool);
+
+    fn 观察双会话(
+        mut 事件: tokio::sync::mpsc::Receiver<AppServerEvent>,
+        甲: String,
+        乙: String,
+    ) -> (
+        tokio::sync::oneshot::Receiver<String>,
+        tokio::sync::oneshot::Receiver<双会话结果>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (开始发送, 开始接收) = tokio::sync::oneshot::channel();
+        let (完成发送, 完成接收) = tokio::sync::oneshot::channel();
+        let 消费者 = tokio::spawn(async move {
+            let mut 开始发送 = Some(开始发送);
+            let mut 完成发送 = Some(完成发送);
+            let mut 甲轮次 = None::<String>;
+            let mut 甲状态 = None::<String>;
+            let mut 乙状态 = None::<String>;
+            let mut 乙轮次 = None::<String>;
+            let mut 乙输出匹配 = false;
+            let mut 尾部 = std::collections::VecDeque::new();
+            const 标记: &[u8] = b"TWINNY_SECOND_OK";
+            while let Some(事件) = 事件.recv().await {
+                if matches!(事件, AppServerEvent::ServerRequest(_)) {
+                    break;
+                }
+                let AppServerEvent::Notification(消息) = 事件 else {
+                    continue;
+                };
+                let 参数 = &消息["params"];
+                if 参数["threadId"] == 甲
+                    && 消息["method"] == "turn/started"
+                    && 甲轮次.is_none()
+                    && let Some(编号) = 参数["turn"]["id"].as_str()
+                {
+                    甲轮次 = Some(编号.to_owned());
+                    if let Some(发送) = 开始发送.take() {
+                        let _ = 发送.send(编号.to_owned());
+                    }
+                }
+                if 参数["threadId"] == 乙
+                    && 消息["method"] == "item/agentMessage/delta"
+                    && let Some(片段) = 参数["delta"].as_str()
+                {
+                    for 字节 in 片段.bytes() {
+                        尾部.push_back(字节);
+                        if 尾部.len() > 标记.len() {
+                            尾部.pop_front();
+                        }
+                        if 尾部.len() == 标记.len() && 尾部.iter().copied().eq(标记.iter().copied())
+                        {
+                            乙输出匹配 = true;
+                        }
+                    }
+                }
+                if 消息["method"] == "turn/completed" {
+                    if 参数["threadId"] == 甲 && 参数["turn"]["id"].as_str() == 甲轮次.as_deref()
+                    {
+                        甲状态 = 参数["turn"]["status"].as_str().map(str::to_owned);
+                    } else if 参数["threadId"] == 乙 {
+                        乙状态 = 参数["turn"]["status"].as_str().map(str::to_owned);
+                        乙轮次 = 参数["turn"]["id"].as_str().map(str::to_owned);
+                    }
+                }
+                if let (Some(甲状态), Some(乙状态), Some(乙轮次)) = (&甲状态, &乙状态, &乙轮次)
+                    && let Some(发送) = 完成发送.take()
+                {
+                    let _ = 发送.send((甲状态.clone(), 乙状态.clone(), 乙轮次.clone(), 乙输出匹配));
+                }
+            }
+        });
+        (开始接收, 完成接收, 消费者)
+    }
 
     #[tokio::test]
     async fn 多会话命令绑定对应的官方标识() {
@@ -419,9 +510,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 双会话验收在等待启动和取消响应时持续消费事件() {
+        let 进程 = test_app_server(
+            r#"$b=[Console]::In.ReadLine() | ConvertFrom-Json; for ($i=0; $i -lt 40; $i++) { [Console]::Out.WriteLine('{"method":"notice"}') }; [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"turn":{"id":"tb"}}}'); $a=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"ta"}}}'); [Console]::Out.WriteLine('{"id":' + $a.id + ',"result":{"turn":{"id":"ta"}}}'); $cancel=[Console]::In.ReadLine() | ConvertFrom-Json; if ($cancel.method -ne 'turn/interrupt' -or $cancel.params.threadId -ne 'a' -or $cancel.params.turnId -ne 'ta') { exit 2 }; for ($i=0; $i -lt 40; $i++) { [Console]::Out.WriteLine('{"method":"notice"}') }; [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"b","delta":"TWINNY_SECOND_"}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"b","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"ta","status":"interrupted"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"tb","status":"completed"}}}'); [Console]::Out.WriteLine('{"id":' + $cancel.id + ',"result":{}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r b; i=0; while [ "$i" -lt 40 ]; do printf '%s\n' '{"method":"notice"}'; i=$((i+1)); done; printf '%s\n' '{"id":1,"result":{"turn":{"id":"tb"}}}'; IFS= read -r a; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"ta"}}}' '{"id":2,"result":{"turn":{"id":"ta"}}}'; IFS= read -r cancel; case "$cancel" in *'"method":"turn/interrupt"'*'"threadId":"a"'*'"turnId":"ta"'*|*'"threadId":"a"'*'"turnId":"ta"'*'"method":"turn/interrupt"'*) ;; *) exit 2;; esac; i=0; while [ "$i" -lt 40 ]; do printf '%s\n' '{"method":"notice"}'; i=$((i+1)); done; printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"b","delta":"TWINNY_SECOND_"}}' '{"method":"item/agentMessage/delta","params":{"threadId":"b","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"ta","status":"interrupted"}}}' '{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"tb","status":"completed"}}}' '{"id":3,"result":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 事件) = Codex连接::启动(进程);
+        let 甲 = Codex会话 {
+            连接: 连接.clone(),
+            标识: "a".into(),
+        };
+        let 乙 = Codex会话 {
+            连接: 连接.clone(),
+            标识: "b".into(),
+        };
+        let (开始, 完成, 消费者) = 观察双会话(事件, "a".into(), "b".into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(乙.开始轮次(Map::new()).await.unwrap()["turn"]["id"], "tb");
+            assert_eq!(甲.开始轮次(Map::new()).await.unwrap()["turn"]["id"], "ta");
+            let 轮次 = 开始.await.unwrap();
+            甲.取消轮次(&轮次).await.unwrap();
+            assert_eq!(
+                完成.await.unwrap(),
+                ("interrupted".into(), "completed".into(), "tb".into(), true)
+            );
+        })
+        .await
+        .expect("事件未与 RPC 并发消费");
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires configured IKunCode and two real model requests"]
     async fn 官方双会话轮次及取消竞态() {
-        use crate::codex::app_server::{AppServerEvent, AppServerProcess};
+        use crate::codex::app_server::AppServerProcess;
         use std::path::Path;
 
         let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
@@ -431,23 +554,23 @@ mod tests {
             .await
             .unwrap();
         进程.initialize(99, json!({"clientInfo":{"name":"twinny-isolation-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
-        let (连接, mut 原始事件) = Codex连接::启动(进程);
-        let (发送, mut 事件) = tokio::sync::mpsc::unbounded_channel();
-        let 消费者 = tokio::spawn(async move {
-            while let Some(事件) = 原始事件.recv().await {
-                if 发送.send(事件).is_err() {
-                    break;
-                }
-            }
-        });
+        let (连接, mut 事件) = Codex连接::启动(进程);
         let 参数 = json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone();
-        let (甲, 甲响应) = Codex会话::新建(连接.clone(), 参数.clone()).await.unwrap();
-        let (乙, 乙响应) = Codex会话::新建(连接.clone(), 参数).await.unwrap();
+        let (甲, 甲响应) = 等待并消费(&mut 事件, Codex会话::新建(连接.clone(), 参数.clone()))
+            .await
+            .expect("事件流提前关闭")
+            .unwrap();
+        let (乙, 乙响应) = 等待并消费(&mut 事件, Codex会话::新建(连接.clone(), 参数))
+            .await
+            .expect("事件流提前关闭")
+            .unwrap();
         for 响应 in [甲响应, 乙响应] {
             assert_eq!(响应["modelProvider"], "custom");
             assert_eq!(响应["model"], "gpt-6.1-terra");
             assert_eq!(响应["reasoningEffort"], "high");
         }
+        let (开始事件, 完成事件, 消费者) =
+            观察双会话(事件, 甲.标识().to_owned(), 乙.标识().to_owned());
         let 乙轮次 = 乙.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_SECOND_OK; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let 乙轮次 = 乙轮次["turn"]["id"].as_str().unwrap();
         let 甲连接 = 甲.clone();
@@ -455,51 +578,10 @@ mod tests {
             甲连接.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Do not use tools. Consider the implications of safe cancellation for an asynchronous process, then reply ALPHA.","text_elements":[]}]}).as_object().unwrap().clone()).await
         });
         let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
-            let mut 甲状态 = None;
-            let mut 乙状态 = None;
-            let mut 乙输出 = String::new();
-            let mut 取消结果 = None;
-            let mut 甲轮次 = None;
-            let mut 甲事件类型 = Vec::new();
-            while let Some(事件) = 事件.recv().await {
-                if let AppServerEvent::Notification(消息) = 事件 {
-                    let 参数 = &消息["params"];
-                    if 参数["threadId"] == 甲.标识()
-                        && let Some(方法) = 消息["method"].as_str()
-                    {
-                        let 类型 = 参数["item"]["type"].as_str().unwrap_or("");
-                        甲事件类型.push(format!("{方法}:{类型}"));
-                    }
-                    if 参数["threadId"] == 甲.标识()
-                        && 消息["method"] == "turn/started"
-                        && 取消结果.is_none()
-                        && let Some(编号) = 参数["turn"]["id"].as_str()
-                    {
-                        甲轮次 = Some(编号.to_owned());
-                        取消结果 = Some(甲.取消轮次(编号).await);
-                    }
-                    if 参数["threadId"] == 乙.标识()
-                        && 消息["method"] == "item/agentMessage/delta"
-                        && let Some(内容) = 参数["delta"].as_str()
-                    {
-                        乙输出.push_str(内容);
-                    }
-                    if 消息["method"] == "turn/completed" {
-                        if 参数["threadId"] == 甲.标识()
-                            && 参数["turn"]["id"].as_str() == 甲轮次.as_deref()
-                        {
-                            甲状态 = Some(参数["turn"]["status"].clone());
-                        } else if 参数["threadId"] == 乙.标识() && 参数["turn"]["id"] == 乙轮次
-                        {
-                            乙状态 = Some(参数["turn"]["status"].clone());
-                        }
-                    }
-                    if 甲状态.is_some() && 乙状态.is_some() {
-                        return Some((甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型, 甲轮次));
-                    }
-                }
-            }
-            None
+            let 甲轮次 = 开始事件.await.ok()?;
+            let 取消结果 = 甲.取消轮次(&甲轮次).await;
+            let (甲状态, 乙状态, 乙完成轮次, 乙输出匹配) = 完成事件.await.ok()?;
+            Some((甲轮次, 取消结果, 甲状态, 乙状态, 乙完成轮次, 乙输出匹配))
         })
         .await;
         let 启动结果 = tokio::time::timeout(Duration::from_secs(10), &mut 甲开始).await;
@@ -520,33 +602,18 @@ mod tests {
         连接.关闭().await.unwrap();
         消费者.await.unwrap();
         assert!(已归档, "测试会话归档失败");
-        let (甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型, 甲轮次) =
+        let (甲轮次, 取消结果, 甲状态, 乙状态, 乙完成轮次, 乙输出匹配) =
             结果.expect("双会话轮次超时").expect("事件流提前关闭");
         let 启动响应 = 启动结果
             .expect("启动请求超时")
             .expect("启动任务失败")
             .expect("启动轮次失败");
-        assert_eq!(启动响应["turn"]["id"].as_str(), 甲轮次.as_deref());
-        eprintln!("目标轮次状态={甲状态:?}，事件类型={甲事件类型:?}");
-        let 取消结果 = 取消结果.expect("未收到轮次开始事件，无法验证活动轮次取消");
-        if let Err(会话错误::连接(连接错误::远端(错误))) = &取消结果 {
-            let 消息 = 错误["message"].as_str().unwrap_or("");
-            eprintln!(
-                "取消错误代码={}，无活动轮次={}，轮次不匹配={}",
-                错误["code"],
-                消息.contains("no active turn"),
-                消息.contains("expected active turn")
-            );
-        }
-        eprintln!(
-            "轮次结果：甲={甲状态:?}，乙={乙状态:?}，乙输出匹配={}",
-            乙输出.contains("TWINNY_SECOND_OK")
-        );
-        let 甲状态 = 甲状态.unwrap();
+        assert_eq!(启动响应["turn"]["id"].as_str(), Some(甲轮次.as_str()));
         取消结果.expect("活动轮次取消失败");
         assert_eq!(甲状态, "interrupted", "目标轮次未被取消");
-        assert_eq!(乙状态.unwrap(), "completed");
-        assert!(乙输出.contains("TWINNY_SECOND_OK"));
+        assert_eq!(乙状态, "completed");
+        assert_eq!(乙完成轮次, 乙轮次);
+        assert!(乙输出匹配);
     }
 
     #[tokio::test]
