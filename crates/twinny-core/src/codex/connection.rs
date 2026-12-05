@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 use super::app_server::{AppServerEvent, AppServerProcess};
 
@@ -58,6 +58,7 @@ enum 命令 {
         方法: String,
         参数: Value,
         回复: oneshot::Sender<Result<带事件水位的响应, 连接错误>>,
+        写入跟踪: Option<写入跟踪>,
     },
     回复服务端 {
         编号: Value,
@@ -73,6 +74,49 @@ enum 命令 {
         令牌: u64,
         回复: oneshot::Sender<Result<bool, 连接错误>>,
     },
+}
+
+struct 写入跟踪 {
+    取消: watch::Receiver<bool>,
+    终结: oneshot::Sender<写入终结>,
+}
+
+/// 本地写入的终结状态；写入完成不证明远端已经执行或未执行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 写入终结 {
+    未发送,
+    已写完整帧,
+    已派发写入结束且写端关闭,
+}
+
+/// 响应与写入屏障分别持有；取消或丢弃响应不取消已开始的帧写入。
+pub struct 内部请求响应 {
+    接收: oneshot::Receiver<Result<带事件水位的响应, 连接错误>>,
+    取消: watch::Sender<bool>,
+}
+
+impl 内部请求响应 {
+    pub fn 取消(&mut self) {
+        self.接收.close();
+        let _ = self.取消.send(true);
+    }
+    pub async fn 等待(&mut self) -> Result<带事件水位的响应, 连接错误> {
+        (&mut self.接收).await.map_err(|_| 连接错误::已断开)?
+    }
+}
+
+impl Drop for 内部请求响应 {
+    fn drop(&mut self) {
+        self.取消();
+    }
+}
+
+pub struct 写入终结屏障(oneshot::Receiver<写入终结>);
+impl 写入终结屏障 {
+    /// Err 表示观察中断，不能推断写端关闭或帧未发送。
+    pub async fn 等待(self) -> Result<写入终结, 连接错误> {
+        self.0.await.map_err(|_| 连接错误::已断开)
+    }
 }
 
 enum 待处理回复 {
@@ -177,10 +221,48 @@ impl Codex连接 {
                 方法: 方法.into(),
                 参数,
                 回复: 发送,
+                写入跟踪: None,
             })
             .await
             .map_err(|_| 连接错误::已断开)?;
         接收.await.map_err(|_| 连接错误::已断开)?
+    }
+
+    /// 同步创建请求和独立屏障，入队在后台进行；取消可以发生在入队之前。
+    pub fn 发起内部请求(
+        &self,
+        方法: &str,
+        参数: Value,
+    ) -> (内部请求响应, 写入终结屏障) {
+        let (回复, 接收) = oneshot::channel();
+        let (终结, 屏障) = oneshot::channel();
+        let (取消, mut 取消接收) = watch::channel(false);
+        let 命令发送 = self.命令.clone();
+        let 方法 = 方法.to_owned();
+        tokio::spawn(async move {
+            let 许可 = tokio::select! {
+                biased;
+                _ = 取消接收.changed() => None,
+                许可 = 命令发送.reserve_owned() => 许可.ok(),
+            };
+            match 许可 {
+                Some(许可) if !*取消接收.borrow() => {
+                    许可.send(命令::请求 {
+                        方法,
+                        参数,
+                        回复,
+                        写入跟踪: Some(写入跟踪 {
+                            取消: 取消接收,
+                            终结,
+                        }),
+                    });
+                }
+                _ => {
+                    let _ = 终结.send(写入终结::未发送);
+                }
+            }
+        });
+        (内部请求响应 { 接收, 取消 }, 写入终结屏障(屏障))
     }
 
     pub async fn 回复服务端(&self, 编号: Value, 结果: Value) -> Result<(), 连接错误> {
@@ -512,6 +594,7 @@ async fn 运行连接(
     let 事件额度 = Arc::new(Semaphore::new(事件积压字节上限));
     let mut 事件溢出 = false;
     let mut 流已结束 = false;
+    let mut 活动写入屏障: Option<oneshot::Sender<写入终结>> = None;
     macro_rules! 写入并处理 {
         ($消息:expr, $循环:lifetime, $确认:expr) => {{
             let mut 处理 = 事件处理 {
@@ -549,18 +632,19 @@ async fn 运行连接(
         tokio::select! {
             关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break; },
             命令 = 命令接收.recv() => match 命令 {
-                Some(命令::请求 { 方法, 参数, 回复 }) => {
-                    if 流已结束 {
+                Some(命令::请求 { 方法, 参数, 回复, 写入跟踪 }) => {
+                    let 取消 = 写入跟踪.as_ref().is_some_and(|跟踪| *跟踪.取消.borrow());
+                    if 流已结束 || 回复.is_closed() || 取消 {
+                        if let Some(跟踪) = 写入跟踪 { let _ = 跟踪.终结.send(写入终结::未发送); }
                         let _ = 回复.send(Err(连接错误::已断开));
                         continue;
                     }
-                    if 回复.is_closed() {
-                        continue;
-                    }
                     if !回收已取消内部请求(&mut 待回复, &mut 已取消请求) {
+                        if let Some(跟踪) = 写入跟踪 { let _ = 跟踪.终结.send(写入终结::未发送); }
                         let _ = 回复.send(Err(连接错误::请求过多)); break;
                     }
                     if 待回复.len() >= 待回复上限 {
+                        if let Some(跟踪) = 写入跟踪 { let _ = 跟踪.终结.send(写入终结::未发送); }
                         let _ = 回复.send(Err(连接错误::请求过多));
                         continue;
                     }
@@ -569,8 +653,10 @@ async fn 运行连接(
                     下一编号 = 后续编号;
                     let 消息 = json!({ "id": 编号, "method": 方法, "params": 参数 });
                     待回复.insert(编号, 待处理回复::内部(回复));
+                    活动写入屏障 = 写入跟踪.map(|跟踪| 跟踪.终结);
                     let 结果 = 写入并处理!(&消息, '连接循环, None);
                     if 结果.is_err() { break; }
+                    if let Some(屏障) = 活动写入屏障.take() { let _ = 屏障.send(写入终结::已写完整帧); }
                 }
                 Some(命令::原始发送 { mut 消息, 需要令牌, 回复 }) => {
                     if 流已结束 { let _ = 回复.send(Err(连接错误::已断开)); continue; }
@@ -718,6 +804,16 @@ async fn 运行连接(
         }
     }
     drop(待回复);
+    命令接收.close();
+    while let Ok(命令) = 命令接收.try_recv() {
+        if let 命令::请求 {
+            写入跟踪: Some(跟踪),
+            ..
+        } = 命令
+        {
+            let _ = 跟踪.终结.send(写入终结::未发送);
+        }
+    }
     drop(命令接收);
     drop(关闭接收);
     let 清理结果 = 进程
@@ -725,6 +821,22 @@ async fn 运行连接(
         .await
         .map(|_| ())
         .map_err(|error| 连接错误::回收失败(error.to_string()));
+    // Windows 的 stdin 写入可能仍由 Tokio 后台阻塞任务持有；必须在 drop 前等待。
+    let 写入已终结 = if 活动写入屏障.is_some() {
+        matches!(
+            tokio::time::timeout(Duration::from_secs(10), 进程.等待已派发写入()).await,
+            Ok(Ok(()))
+        )
+    } else {
+        false
+    };
+    drop(进程);
+    // 未确认时 sender 被丢弃，接收方必须将其视为未知。
+    if let Some(屏障) = 活动写入屏障.take()
+        && 写入已终结
+    {
+        let _ = 屏障.send(写入终结::已派发写入结束且写端关闭);
+    }
     if let Some(回复) = 关闭回复 {
         let _ = 回复.send(清理结果);
     }
@@ -1660,6 +1772,219 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn 内部屏障取消排队前确认未发送() {
+        let (命令, mut 接收) = mpsc::channel(1);
+        let (关闭请求, _) = mpsc::channel(1);
+        let (占位回复, _占位接收) = oneshot::channel();
+        命令
+            .try_send(命令::请求 {
+                方法: "placeholder".into(),
+                参数: json!({}),
+                回复: 占位回复,
+                写入跟踪: None,
+            })
+            .unwrap_or_else(|_| panic!("queue"));
+        let 连接 = Codex连接 {
+            命令, 关闭请求
+        };
+        let (mut 响应, 屏障) = 连接.发起内部请求("cancelled", json!({}));
+        响应.取消();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), 屏障.等待())
+                .await
+                .unwrap()
+                .unwrap(),
+            写入终结::未发送
+        );
+        assert!(matches!(接收.try_recv(), Ok(命令::请求 { .. })));
+        assert!(matches!(
+            接收.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn 内部屏障取消已入队请求后不写帧() {
+        let 进程 = test_app_server(
+            r#"$r = [Console]::In.ReadLine() | ConvertFrom-Json; if ($r.method -ne 'safe' -or $r.id -ne 1) { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r r; case "$r" in *'"method":"safe"'*) printf '%s\n' '{"id":1,"result":{"ok":true}}'; exec sleep 60 ;; *) exit 2 ;; esac"#,
+        ).await;
+        let (命令发送, 命令接收) = mpsc::channel(命令容量);
+        let (关闭发送, 关闭接收) = mpsc::channel(1);
+        let (事件发送, _事件接收) = mpsc::channel(事件容量);
+        let (回复, 接收) = oneshot::channel();
+        let (取消, 取消接收) = watch::channel(false);
+        let (终结, 屏障) = oneshot::channel();
+        命令发送
+            .try_send(命令::请求 {
+                方法: "cancelled".into(),
+                参数: json!({}),
+                回复,
+                写入跟踪: Some(写入跟踪 {
+                    取消: 取消接收,
+                    终结,
+                }),
+            })
+            .unwrap_or_else(|_| panic!("queue"));
+        let mut 响应 = 内部请求响应 { 接收, 取消 };
+        响应.取消();
+        let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
+        tokio::spawn(运行连接(
+            进程,
+            命令接收,
+            关闭接收,
+            事件发送,
+            客户端编号,
+            整帧写入期限,
+        ));
+        let 连接 = Codex连接 {
+            命令: 命令发送,
+            关闭请求: 关闭发送,
+        };
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), 写入终结屏障(屏障).等待())
+                .await
+                .unwrap()
+                .unwrap(),
+            写入终结::未发送
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), 连接.请求("safe", json!({})))
+                .await
+                .unwrap()
+                .unwrap(),
+            json!({"ok":true})
+        );
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 写屏障发送端丢失不能当作关闭() {
+        let (发送, 接收) = oneshot::channel();
+        drop(发送);
+        assert!(matches!(
+            写入终结屏障(接收).等待().await,
+            Err(连接错误::已断开)
+        ));
+    }
+
+    async fn 测试内部写屏障(提前响应: bool, 关闭连接: bool, 自动超时: bool) {
+        static 计数: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-barrier-{}-{}",
+            std::process::id(),
+            计数.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 已读 = 目录.join("ready");
+        let 放行 = 目录.join("release");
+        let 先回复 = if 提前响应 {
+            r#"[Console]::Out.WriteLine('{"id":1,"result":{"early":true}}');"#
+        } else {
+            ""
+        };
+        let 脚本 = r#"$stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; EARLY [IO.File]::WriteAllText('READY','ready'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER LATE $next=$reader.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$next.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#
+            .replace("EARLY", 先回复).replace("LATE", if 提前响应 { "" } else { r#"[Console]::Out.WriteLine('{"id":1,"result":{"stale":true}}');"# })
+            .replace("READ_REMAINDER", windows_read_remainder())
+            .replace("READY", &已读.to_string_lossy().replace("'", "''"))
+            .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
+        let 脚本_unix = r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; EARLY : > 'READY'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; LATE IFS= read -r next; printf '%s\n' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#
+            .replace("EARLY", if 提前响应 { r#"printf '%s\n' '{"id":1,"result":{"early":true}}';"# } else { "" })
+            .replace("LATE", if 提前响应 { "" } else { r#"printf '%s\n' '{"id":1,"result":{"stale":true}}';"# })
+            .replace("READY", &已读.to_string_lossy().replace("'", "'\\''"))
+            .replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
+        let 进程 = test_app_server(&脚本, &脚本_unix).await;
+        let (连接, mut 事件) = Codex连接::启动含写入期限(
+            进程,
+            Duration::from_secs(if 自动超时 { 4 } else { 10 }),
+        );
+        let (mut 响应, 屏障) =
+            连接.发起内部请求("first", json!({"payload":"x".repeat(2 * 1024 * 1024)}));
+        let mut 屏障等待 = Box::pin(屏障.等待());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !已读.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if 提前响应 {
+            let 结果 = tokio::time::timeout(Duration::from_secs(5), 响应.等待())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(结果.结果.unwrap(), json!({"early":true}));
+            assert_eq!(结果.事件水位, 0);
+        } else {
+            响应.取消();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut 屏障等待)
+                .await
+                .is_err()
+        );
+        if 自动超时 {
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(15), &mut 屏障等待)
+                    .await
+                    .unwrap(),
+                Err(连接错误::已断开)
+            ));
+        } else if 关闭连接 {
+            let 关闭 = tokio::spawn({
+                let 连接 = 连接.clone();
+                async move { 连接.关闭().await }
+            });
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(15), &mut 屏障等待)
+                    .await
+                    .unwrap(),
+                Err(连接错误::已断开)
+            ));
+            关闭.await.unwrap().unwrap();
+        } else {
+            std::fs::write(&放行, "release").unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(10), &mut 屏障等待)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                写入终结::已写完整帧
+            );
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(10), 连接.请求("next", json!({})))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                json!({"ok":true})
+            );
+            assert!(matches!(
+                事件.0.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+            连接.关闭().await.unwrap();
+        }
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 内部写屏障阻塞期间取消并隔离迟到响应() {
+        测试内部写屏障(false, false, false).await;
+    }
+    #[tokio::test]
+    async fn 内部写屏障独立于提前响应() {
+        测试内部写屏障(true, false, false).await;
+    }
+    #[tokio::test]
+    async fn 内部写屏障超时后未确认返回未知() {
+        测试内部写屏障(false, false, true).await;
+    }
+    #[tokio::test]
+    async fn 内部写屏障关闭时未确认返回未知() {
+        测试内部写屏障(false, true, false).await;
+    }
+
     async fn 验证写入中取消后连接可继续(审批: bool, 原始: bool) {
         static 计数: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let 标识 = format!(
@@ -1797,6 +2122,7 @@ mod tests {
                 方法: "cancelled".into(),
                 参数: json!({}),
                 回复,
+                写入跟踪: None,
             })
             .await
             .unwrap();
