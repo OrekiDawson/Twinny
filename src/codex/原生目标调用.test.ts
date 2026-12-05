@@ -51,6 +51,7 @@ describe("原生目标调用", () => {
     调用 = new 原生目标调用(传输, 协议);
     协议.start();
     协议.close();
+    await expect(调用.等待清理状态(2_147_483_648)).rejects.toBeInstanceOf(RangeError);
     await expect(调用.等待清理状态(10)).rejects.toMatchObject({ code: "PROCESS_CLEANUP_UNKNOWN" });
     输出.end();
     await expect(调用.等待清理状态(1000)).rejects.toMatchObject({ code: "PROCESS_CLEANUP_UNKNOWN" });

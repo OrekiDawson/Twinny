@@ -139,8 +139,8 @@ export class 原生目标调用 {
 
   /** 读取循环结束不代表进程树已经回收；缺少报告或超时均保持未知。 */
   async 等待清理状态(超时毫秒数: number): Promise<桥接清理状态> {
-    if (!Number.isFinite(超时毫秒数) || 超时毫秒数 <= 0) {
-      throw new RangeError("cleanup timeout must be positive and finite");
+    if (!Number.isInteger(超时毫秒数) || 超时毫秒数 <= 0 || 超时毫秒数 > 2_147_483_647) {
+      throw new RangeError("cleanup timeout must be an integer between 1 and 2147483647 milliseconds");
     }
     let 定时器: ReturnType<typeof setTimeout> | undefined;
     try {
