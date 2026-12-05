@@ -1047,6 +1047,21 @@ mod tests {
         ))
     }
 
+    async fn read_descendant_pid<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> u32 {
+        let mut line = String::new();
+        let bytes = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+            .await
+            .expect("timed out waiting for the descendant process ID")
+            .expect("failed to read the descendant process ID");
+        assert!(
+            bytes > 0,
+            "the child closed stdout before writing its process ID"
+        );
+        line.trim()
+            .parse()
+            .expect("the child wrote an invalid process ID")
+    }
+
     #[cfg(windows)]
     async fn assert_windows_process_exits(process_id: u32) {
         let script = format!(
@@ -1396,9 +1411,7 @@ mod tests {
             .unwrap();
         let stdout = 子进程.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         let 开始时间 = std::time::Instant::now();
         子进程
@@ -1437,9 +1450,7 @@ mod tests {
         let job_handle = process.job_handle.clone();
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         assert_eq!(process.wait_root().await.unwrap().code(), Some(0));
         assert!(process.try_wait().unwrap().is_none());
@@ -1467,9 +1478,7 @@ mod tests {
             .unwrap();
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1535,9 +1544,7 @@ mod tests {
 
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        assert!(!descendant_id.trim().is_empty());
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         let root_status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1558,7 +1565,7 @@ mod tests {
         assert_eq!(status.code(), Some(23));
 
         #[cfg(windows)]
-        assert_windows_process_exits(descendant_id.trim().parse().unwrap()).await;
+        assert_windows_process_exits(descendant_id).await;
 
         #[cfg(unix)]
         {
@@ -1601,9 +1608,7 @@ mod tests {
 
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        assert!(!descendant_id.trim().is_empty());
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         let root_status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1628,7 +1633,7 @@ mod tests {
         .expect("descendant kept the process output pipe open after process drop");
 
         #[cfg(windows)]
-        assert_windows_process_exits(descendant_id.trim().parse().unwrap()).await;
+        assert_windows_process_exits(descendant_id).await;
     }
 
     #[tokio::test]
@@ -1670,9 +1675,7 @@ mod tests {
 
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         let status = tokio::time::timeout(Duration::from_secs(10), process.wait())
             .await
@@ -1710,9 +1713,7 @@ mod tests {
 
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
-        let mut descendant_id = String::new();
-        reader.read_line(&mut descendant_id).await.unwrap();
-        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+        let descendant_id = read_descendant_pid(&mut reader).await;
 
         let status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
