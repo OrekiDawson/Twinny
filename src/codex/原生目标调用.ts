@@ -34,6 +34,9 @@ export class 原生目标调用 {
   }
 
   async 运行目标(options: GoalRunOptions, requestTimeoutMs = 120_000): Promise<CodexTurnResult> {
+    if ([...this.运行中.values()].some((运行) => 运行.options.threadId === options.threadId)) {
+      throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
+    }
     const operationId = randomUUID();
     let 完成!: (result: CodexTurnResult) => void;
     let 拒绝!: (error: Error) => void;
@@ -61,6 +64,7 @@ export class 原生目标调用 {
     const 事件 = 值.event;
     const 操作 = 值.operationId;
     const 回调 = async (): Promise<void> => {
+      if (this.运行中.get(操作) !== 项) return;
       switch (事件.type) {
         case "turnStarted":
           if (typeof 事件.turnId !== "string") throw new Error("invalid turn event");
