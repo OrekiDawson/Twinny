@@ -1092,11 +1092,11 @@ mod tests {
 
     async fn 双线程交错(先启动b: bool) {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; $b=[Console]::In.ReadLine()|ConvertFrom-Json; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{id=$x.id;result=@{goal=@{threadId=$t;status='active'}}}|ConvertTo-Json -Compress -Depth 10)) }; foreach($x in @($a,$b)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='turn/started';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='inProgress'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='item/completed';params=@{threadId=$t;turnId=('turn-'+$t);item=@{type='agentMessage';id=('item-'+$t);text=('answer-'+$t);phase='final_answer'}}}|ConvertTo-Json -Compress -Depth 10)) }; $t=$a.params.threadId; [Console]::Out.WriteLine((@{id='approve-1';method='item/commandExecution/requestApproval';params=@{threadId=$t}}|ConvertTo-Json -Compress -Depth 10)); $reply=[Console]::In.ReadLine()|ConvertFrom-Json; if($reply.id -ne 'approve-1' -or $reply.result.decision -ne 'accept') {exit 2}; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='thread/goal/updated';params=@{threadId=$t;turnId=('turn-'+$t);goal=@{threadId=$t;status='complete'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='turn/completed';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='completed';items=@()}}}|ConvertTo-Json -Compress -Depth 10)) }; Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; IFS= read -r b; aid=$(printf '%s' "$a" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p'); bid=$(printf '%s' "$b" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p'); case "$a:$b" in *'"threadId":"a"'*':'*'"threadId":"b"'*) at=a; bt=b ;; *'"threadId":"b"'*':'*'"threadId":"a"'*) at=b; bt=a ;; *) exit 3 ;; esac; test -n "$aid" && test -n "$bid" && test "$aid" != "$bid" || exit 4; printf '{"id":%s,"result":{"goal":{"threadId":"%s","status":"active"}}}\n' "$bid" "$bt" "$aid" "$at"; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}' '{"method":"item/completed","params":{"threadId":"a","turnId":"turn-a","item":{"type":"agentMessage","id":"item-a","text":"answer-a","phase":"final_answer"}}}' '{"method":"turn/started","params":{"threadId":"b","turn":{"id":"turn-b","status":"inProgress"}}}' '{"method":"item/completed","params":{"threadId":"b","turnId":"turn-b","item":{"type":"agentMessage","id":"item-b","text":"answer-b","phase":"final_answer"}}}' '{"id":"approve-1","method":"item/commandExecution/requestApproval","params":{"threadId":"a"}}'; IFS= read -r reply; case "$reply" in *'"id":"approve-1"'*'"decision":"accept"'*|*'"decision":"accept"'*'"id":"approve-1"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"b","turnId":"turn-b","goal":{"threadId":"b","status":"complete"}}}' '{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"turn-b","status":"completed","items":[]}}}' '{"method":"thread/goal/updated","params":{"threadId":"a","turnId":"turn-a","goal":{"threadId":"a","status":"complete"}}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"turn-a","status":"completed","items":[]}}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; $b=[Console]::In.ReadLine()|ConvertFrom-Json; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{id=$x.id;result=@{goal=@{threadId=$t;status='active'}}}|ConvertTo-Json -Compress -Depth 10)) }; $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/ready'){exit 6}; foreach($x in @($a,$b)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='turn/started';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='inProgress'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='item/completed';params=@{threadId=$t;turnId=('turn-'+$t);item=@{type='agentMessage';id=('item-'+$t);text=('answer-'+$t);phase='final_answer'}}}|ConvertTo-Json -Compress -Depth 10)) }; $t=$a.params.threadId; [Console]::Out.WriteLine((@{id='approve-1';method='item/commandExecution/requestApproval';params=@{threadId=$t}}|ConvertTo-Json -Compress -Depth 10)); $reply=[Console]::In.ReadLine()|ConvertFrom-Json; if($reply.id -ne 'approve-1' -or $reply.result.decision -ne 'accept') {exit 2}; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='thread/goal/updated';params=@{threadId=$t;turnId=('turn-'+$t);goal=@{threadId=$t;status='complete'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='turn/completed';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='completed';items=@()}}}|ConvertTo-Json -Compress -Depth 10)) }; Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; IFS= read -r b; aid=$(printf '%s' "$a" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p'); bid=$(printf '%s' "$b" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p'); case "$a:$b" in *'"threadId":"a"'*':'*'"threadId":"b"'*) at=a; bt=b ;; *'"threadId":"b"'*':'*'"threadId":"a"'*) at=b; bt=a ;; *) exit 3 ;; esac; test -n "$aid" && test -n "$bid" && test "$aid" != "$bid" || exit 4; printf '{"id":%s,"result":{"goal":{"threadId":"%s","status":"active"}}}\n' "$bid" "$bt" "$aid" "$at"; IFS= read -r ready; case "$ready" in *'"method":"fixture/ready"'*) ;; *) exit 6 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}' '{"method":"item/completed","params":{"threadId":"a","turnId":"turn-a","item":{"type":"agentMessage","id":"item-a","text":"answer-a","phase":"final_answer"}}}' '{"method":"turn/started","params":{"threadId":"b","turn":{"id":"turn-b","status":"inProgress"}}}' '{"method":"item/completed","params":{"threadId":"b","turnId":"turn-b","item":{"type":"agentMessage","id":"item-b","text":"answer-b","phase":"final_answer"}}}' '{"id":"approve-1","method":"item/commandExecution/requestApproval","params":{"threadId":"a"}}'; IFS= read -r reply; case "$reply" in *'"id":"approve-1"'*'"decision":"accept"'*|*'"decision":"accept"'*'"id":"approve-1"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"b","turnId":"turn-b","goal":{"threadId":"b","status":"complete"}}}' '{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"turn-b","status":"completed","items":[]}}}' '{"method":"thread/goal/updated","params":{"threadId":"a","turnId":"turn-a","goal":{"threadId":"a","status":"complete"}}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"turn-a","status":"completed","items":[]}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
-        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
         for 线程 in if 先启动b { ["b", "a"] } else { ["a", "b"] } {
             控制
                 .开始(参数(线程, &format!("op-{线程}"), Duration::from_secs(10)))
@@ -1112,9 +1112,26 @@ mod tests {
         let mut 消息 = HashMap::new();
         let mut 结果 = HashMap::new();
         let mut 已审批 = false;
+        let mut 已确认快照 = HashSet::new();
         tokio::time::timeout(Duration::from_secs(10), async {
             while 结果.len() < 2 {
                 match 事件.recv().await.expect("事件流提前结束") {
+                    目标控制事件::目标变化 {
+                        线程,
+                        目标: Some(目标),
+                        来源: 目标更新来源::快照,
+                        ..
+                    } => {
+                        assert_eq!(目标["threadId"], 线程);
+                        assert_eq!(目标["status"], "active");
+                        assert!(已确认快照.insert(线程));
+                        if 已确认快照.len() == 2 {
+                            连接
+                                .发送原始(json!({"method":"fixture/ready","params":{}}))
+                                .await
+                                .unwrap();
+                        }
+                    }
                     目标控制事件::消息 {
                         操作, 线程, 内容,
                     ..
