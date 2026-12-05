@@ -19,6 +19,8 @@ use process_wrap::tokio::{
     ChildWrapper, CommandWrap, CreationFlags, JobObject, JobObjectChild, JobObjectHandle,
     KillOnDrop,
 };
+#[cfg(windows)]
+use std::time::Duration;
 
 #[cfg(windows)]
 type WrappedChild = Box<dyn ChildWrapper>;
@@ -299,12 +301,30 @@ impl ManagedProcess {
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, ProcessError> {
         #[cfg(windows)]
         {
-            if let Some(status) = self.try_wait()? {
-                return Ok(status);
+            let 根进程退出状态 = self.try_wait()?;
+            if let Err(作业对象错误) = self.start_kill()
+                && let Err(taskkill错误) = 清理_windows_子进程树(self.process_id).await
+            {
+                if 根进程退出状态.is_none() {
+                    if let Err(根进程终止错误) = self.child.start_kill() {
+                        return Err(ProcessError::ProcessTreeTermination(format!(
+                            "{作业对象错误}; taskkill failed: {taskkill错误}; terminating the root process also failed: {根进程终止错误}"
+                        )));
+                    }
+                    if let Err(根进程回收错误) = self.child.wait().await {
+                        return Err(ProcessError::ProcessTreeTermination(format!(
+                            "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process also failed: {根进程回收错误}"
+                        )));
+                    }
+                }
+                return Err(ProcessError::ProcessTreeTermination(format!(
+                    "{作业对象错误}; taskkill failed: {taskkill错误}"
+                )));
             }
-            self.start_kill()
-                .map_err(|error| ProcessError::ProcessTreeTermination(error.to_string()))?;
-            self.wait().await.map_err(ProcessError::Io)
+            match 根进程退出状态 {
+                Some(status) => Ok(status),
+                None => self.wait().await.map_err(ProcessError::Io),
+            }
         }
 
         #[cfg(unix)]
@@ -337,6 +357,48 @@ impl ManagedProcess {
                 self.start_kill()?;
             }
             self.wait().await.map_err(ProcessError::Io)
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let 进程编号 = 进程编号.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "managed process has no Windows process ID",
+        )
+    })?;
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is not configured"))?;
+    let taskkill = PathBuf::from(system_root)
+        .join("System32")
+        .join("taskkill.exe");
+    let mut command = Command::new(taskkill);
+    command
+        .args(["/PID", &进程编号.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = CommandWrap::from(command)
+        .wrap(CreationFlags(CREATE_NO_WINDOW))
+        .wrap(KillOnDrop)
+        .spawn()?;
+    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => Err(io::Error::other(format!(
+            "taskkill exited with status {status}"
+        ))),
+        Ok(Err(error)) => Err(error),
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "taskkill exceeded its 10-second deadline",
+            ))
         }
     }
 }
@@ -375,7 +437,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     use super::{ProcessSpec, ShellCommand, ShellFlavor};
 
@@ -590,6 +652,27 @@ mod tests {
 
         assert!(status.success());
         assert_eq!(输出, b"starteddone");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_shell_reads_stdin_and_returns_the_received_text() {
+        let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn(
+                "$line = [Console]::In.ReadLine(); [Console]::Out.Write($line)",
+                Path::new("."),
+            )
+            .await
+            .unwrap();
+        let mut 标准输入 = 子进程.take_stdin().unwrap();
+        标准输入.write_all(b"stdin input\n").await.unwrap();
+        标准输入.shutdown().await.unwrap();
+
+        let mut 标准输出 = 子进程.take_stdout().unwrap();
+        let mut 输出 = Vec::new();
+        标准输出.read_to_end(&mut 输出).await.unwrap();
+        assert!(子进程.wait().await.unwrap().success());
+        assert_eq!(输出, b"stdin input");
     }
 
     #[tokio::test]
