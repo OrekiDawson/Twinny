@@ -30,6 +30,8 @@ fn 本地未知先提示且水位检查点保留原始通知和审批顺序() {
             exe.to_str().unwrap(),
             "--cwd",
             dir.to_str().unwrap(),
+            "--codex-home",
+            dir.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -164,6 +166,8 @@ fn 没有响应水位时只发送本地提示且不伪造检查点() {
             exe.to_str().unwrap(),
             "--cwd",
             dir.to_str().unwrap(),
+            "--codex-home",
+            dir.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -247,6 +251,8 @@ fn 恢复请求未知带编号且审批可继续不伪造响应() {
             exe.to_str().unwrap(),
             "--cwd",
             dir.to_str().unwrap(),
+            "--codex-home",
+            dir.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -288,6 +294,16 @@ fn 恢复请求未知带编号且审批可继续不伪造响应() {
     );
     let started = next();
     assert_eq!(started["type"], "goal/started");
+    use twinny_core::codex::goal_resume_lock::{目标租约, 锁范围};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime_guard = runtime.enter();
+    assert!(目标租约::获取(&dir, 锁范围::运行, "t").is_err());
+    assert!(目标租约::获取(&dir, 锁范围::恢复, "t").is_err());
+    let other = 目标租约::获取(&dir, 锁范围::恢复, "other").unwrap();
+    drop(other);
     send(
         &mut input,
         json!({"type":"goal/recoveryRequest","requestId":"request-a","operationId":"op","threadId":"t","method":"thread/goal/get","params":{"threadId":"t"},"requestTimeoutMs":300}),
@@ -325,6 +341,8 @@ fn 恢复请求未知带编号且审批可继续不伪造响应() {
     assert_eq!(lost["type"], "goal/recoveryResponse");
     assert_eq!(lost["requestId"], "lost");
     assert_eq!(lost["result"]["tracked"], true);
+    assert!(目标租约::获取(&dir, 锁范围::运行, "t").is_err());
+    assert!(目标租约::获取(&dir, 锁范围::恢复, "t").is_err());
     send(
         &mut input,
         json!({"type":"send","message":{"method":"fixture/release"}}),
@@ -383,6 +401,8 @@ fn 恢复未知保留请求编号并在满额时拒绝新请求() {
             "--codex",
             exe.to_str().unwrap(),
             "--cwd",
+            dir.to_str().unwrap(),
+            "--codex-home",
             dir.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())

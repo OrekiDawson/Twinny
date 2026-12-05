@@ -142,6 +142,14 @@ fn 启动() -> (桥接, std::path::PathBuf) {
 }
 
 fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
+    启动配置含恢复(显式配置, 读取延迟, false)
+}
+
+fn 启动配置含恢复(
+    显式配置: bool,
+    读取延迟: Duration,
+    恢复: bool,
+) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}-{}",
         std::process::id(),
@@ -173,6 +181,9 @@ fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::pat
             dir.to_str().unwrap(),
         ])
         .env("CODEX_HOME", "inherited-home");
+    if 恢复 {
+        command.arg("--codex-home").arg(&dir);
+    }
     if 显式配置 {
         command.args([
             "--codex-home",
@@ -653,8 +664,37 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
 }
 
 #[test]
-fn 恢复请求期间透传审批并先输出水位内事件() {
+fn 恢复缺少绝对目录时拒绝而普通协议仍可用() {
     let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"recover"},"requestTimeoutMs":1000,"completionTimeoutMs":0}));
+    loop {
+        let frame = 桥.next();
+        if frame["type"] == "goal/rejected" {
+            assert_eq!(
+                frame["message"],
+                "recovery requires an absolute existing --codex-home"
+            );
+            break;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+    loop {
+        if 桥.next()["message"]["id"] == 2 {
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 恢复请求期间透传审批并先输出水位内事件() {
+    let (mut 桥, dir) = 启动配置含恢复(false, Duration::ZERO, true);
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
@@ -743,7 +783,7 @@ fn 停止恢复跟踪中断等待并隔离迟到响应() {
 }
 
 fn 恢复中断并隔离迟到响应(停止: bool) {
-    let (mut 桥, dir) = 启动();
+    let (mut 桥, dir) = 启动配置含恢复(false, Duration::ZERO, true);
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
@@ -800,7 +840,7 @@ fn 恢复中断并隔离迟到响应(停止: bool) {
 
 #[test]
 fn 恢复命令拒绝错误操作并返回稳定缺失码() {
-    let (mut 桥, dir) = 启动();
+    let (mut 桥, dir) = 启动配置含恢复(false, Duration::ZERO, true);
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));

@@ -25,6 +25,7 @@ use twinny_core::codex::goal_controller::{
     恢复本地结果未知, 恢复请求错误, 本地结果未知, 目标启动参数, 目标控制事件, 目标控制器, 目标操作,
     目标更新来源,
 };
+use twinny_core::codex::goal_resume::{恢复资源, 恢复错误 as 资源错误};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -388,6 +389,16 @@ fn 转发本地通知(
     Ok(())
 }
 
+fn 资源错误帧(错误: 资源错误) -> Value {
+    let 代码 = match 错误 {
+        资源错误::租约失权 => "GOAL_RECOVERY_LEASE_LOST",
+        资源错误::目标无效 => "GOAL_RECOVERY_INVALID_SNAPSHOT",
+        _ => "GOAL_RECOVERY_UNAVAILABLE",
+    };
+    json!({"code":代码,"message":错误.to_string()})
+}
+
+#[allow(dead_code)]
 fn 恢复错误(错误: 恢复请求错误) -> Value {
     let 代码 = match 错误 {
         恢复请求错误::租约失权 => "GOAL_RECOVERY_LEASE_LOST",
@@ -473,6 +484,8 @@ async fn 运行(
     let mut 初始化成功 = false;
     let mut 已初始化 = false;
     let mut 活动 = HashMap::<String, 跟踪>::new();
+    // 未获得可靠释放契约前保留资源，且阻止同线程重复接管。
+    let mut 恢复资源表 = HashMap::<String, (String, Arc<恢复资源>)>::new();
     let mut 上游已结束 = false;
     let mut 关闭任务 = None;
     let mut 退出成功 = None;
@@ -700,10 +713,25 @@ async fn 运行(
                             Err(e) => Err(e),
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
-                            Ok(参数) => tokio::select! {
-                                通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
-                                值 = 控制.开始带代次(参数) => 值,
+                            Ok(参数) if matches!(参数.动作, 目标操作::恢复跟踪) => {
+                                if 恢复资源表.len() >= 64 || 恢复资源表.contains_key(&线程) {
+                                    Err("recovery lease is unavailable".into())
+                                } else if let Some(home) = 配置.home.as_ref().filter(|路径| 路径.is_absolute() && 路径.is_dir()) {
+                                    match 恢复资源::获取(home.clone(), 线程.clone(), 控制.clone()) {
+                                        Ok(资源) => match tokio::select! { 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)), 值 = 控制.开始带代次(参数) => 值 } {
+                                            Ok(代次) => {
+                                                恢复资源表.insert(线程.clone(), (操作.clone(), Arc::new(资源)));
+                                                Ok(代次)
+                                            },
+                                            Err(e) => Err(e),
+                                        },
+                                        Err(_) => Err("recovery lease is unavailable".into()),
+                                    }
+                                } else {
+                                    Err("recovery requires an absolute existing --codex-home".into())
+                                }
                             },
+                            Ok(参数) => tokio::select! { 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)), 值 = 控制.开始带代次(参数) => 值 },
                         };
                         let 输出值 = match 回应 {
                             Ok(代次) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 开始, 代次, 本地已报告: false }); json!({"type":"goal/started","operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
@@ -721,6 +749,7 @@ async fn 运行(
                         let 请求有效 = 种类 != "goal/recoveryRequest" || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
                         let 错误 = if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
                             else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
+                            else if !恢复资源表.get(&线程).is_some_and(|(拥有者, _)| 拥有者 == &操作) { Some("recovery lease is unavailable") }
                             else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") } else { None };
                         if let Some(错误) = 错误 {
                             let 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":错误}});
@@ -732,20 +761,21 @@ async fn 运行(
                                 恢复令牌 = 令牌;
                                 let 代次 = 活动.get(&线程).expect("validated tracking").代次;
                                 恢复跟踪表.insert(令牌, 恢复跟踪 { 编号: 编号.clone(), 操作: 操作.clone(), 线程: 线程.clone(), 代次, 已报告: false });
-                                // WIP only: production must supply the dual-lease check.
-                                (Some(令牌), Some(控制.发起恢复请求带令牌(线程.clone(), 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 令牌, None)))
+                                let 资源 = &恢复资源表.get(&线程).expect("validated lease").1;
+                                (Some(令牌), Some(资源.发起请求带令牌(消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 令牌)))
                             } else { (None, None) };
                             let 控制 = 控制.clone();
+                            let 资源 = 恢复资源表.get(&线程).expect("validated lease").1.clone();
                             let 发送 = 恢复发送.clone();
                             let 种类 = 种类.to_owned();
                             tokio::spawn(async move {
                                 let 结果: Result<Value, Value> = match 种类.as_str() {
                                     "goal/recoveryRequest" => match 已提交.expect("recovery request submitted") {
-                                        Ok(回复) => 回复.await.unwrap_or(Err(恢复请求错误::已关闭)).map_err(恢复错误),
-                                        Err(错误) => Err(恢复错误(错误)),
+                                        Ok(回复) => 回复.await.unwrap_or(Err(资源错误::基础设施)).map_err(资源错误帧),
+                                        Err(错误) => Err(资源错误帧(错误)),
                                     },
-                                    "goal/recoveryBegin" => 控制.开始恢复激活周期(线程.clone()).await.map(|()| json!({})).map_err(|_| json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery activation is unavailable"})),
-                                    "goal/recoveryReady" => 控制.恢复就绪(线程.clone()).await.map(|()| json!({})).map_err(|_| json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery is not ready"})),
+                                    "goal/recoveryBegin" => 资源.开始新激活周期().await.map(|()| json!({})).map_err(资源错误帧),
+                                    "goal/recoveryReady" => 资源.恢复就绪().await.map(|()| json!({})).map_err(资源错误帧),
                                     "goal/recoveryLeaseLost" => 控制.恢复租约失权(线程.clone()).await.map(|已跟踪| json!({"tracked":已跟踪})).map_err(|_| json!({"code":"GOAL_RECOVERY_CLOSED","message":"Recovery controller is closed"})),
                                     _ => unreachable!(),
                                 };
