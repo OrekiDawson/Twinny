@@ -402,6 +402,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 写入阻塞期间事件进入水位并保持先进先出() {
+        let 进程 = test_app_server(
+            r#"$stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $count=$stream.Read($buffer,$read,$buffer.Length-$read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"method":"notice","params":{"index":1}}'); [Console]::Out.WriteLine('{"method":"notice","params":{"index":2}}'); [Console]::Out.Flush(); Start-Sleep -Seconds 1; $remaining=New-Object byte[] 8192; do { $count=$stream.Read($remaining,0,$remaining.Length); if ($count -eq 0) { exit 3 } } while ($remaining[$count-1] -ne 10); [Console]::Out.WriteLine('{"method":"notice","params":{"index":3}}'); [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"notice","params":{"index":1}}' '{"method":"notice","params":{"index":2}}'; sleep 1; IFS= read -r rest; case "$rest" in x*) ;; *) exit 3;; esac; printf '%s\n' '{"method":"notice","params":{"index":3}}' '{"id":1,"result":{"ok":true}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 请求连接 = 连接.clone();
+        let 请求 = tokio::spawn(async move {
+            请求连接
+                .请求带事件水位("blocked", json!({"payload":"x".repeat(2 * 1024 * 1024)}))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!请求.is_finished(), "夹具未阻塞请求写入");
+        let 响应 = tokio::time::timeout(Duration::from_secs(15), 请求)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(响应.事件水位, 3);
+        assert_eq!(响应.结果.unwrap(), json!({"ok":true}));
+        for 预期 in 1..=3 {
+            let (序号, 项) = tokio::time::timeout(Duration::from_secs(10), 事件.recv带序号())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(序号, 预期);
+            assert!(
+                matches!(项, AppServerEvent::Notification(value) if value["params"]["index"] == 预期)
+            );
+        }
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "需要指定官方 Codex 可执行文件及隔离目录"]
     async fn 官方进程握手后可通过连接查询账户状态() {
         let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("Codex 可执行文件");
