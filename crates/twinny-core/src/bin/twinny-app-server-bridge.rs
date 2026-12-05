@@ -14,7 +14,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -173,12 +173,26 @@ fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
         线程,
         动作,
         请求超时: 超时("requestTimeoutMs")?,
-        完成超时: 超时("completionTimeoutMs")?,
+        完成超时: 对象
+            .get("completionTimeoutMs")
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis)
+            .ok_or("invalid completionTimeoutMs")?,
     })
 }
 
-fn 转换目标事件(事件: 目标控制事件) -> (String, String, bool, Value) {
+fn 转换目标事件(
+    事件: 目标控制事件, 用时: Option<Duration>
+) -> (String, String, bool, Value) {
     match 事件 {
+        目标控制事件::轮次开始 {
+            操作, 线程, 轮次
+        } => (
+            线程,
+            操作,
+            false,
+            json!({"type":"turnStarted","turnId":轮次}),
+        ),
         目标控制事件::目标变化 {
             操作,
             线程,
@@ -212,27 +226,78 @@ fn 转换目标事件(事件: 目标控制事件) -> (String, String, bool, Valu
             轮次状态,
             目标,
             文本,
-        } => (
-            线程,
-            操作,
-            true,
-            json!({"type":"result","status":状态,"turnId":轮次,"turnStatus":轮次状态,"goal":目标,"text":文本}),
-        ),
+        } => {
+            let (结果状态, 错误) = match (状态.as_str(), 轮次状态.as_deref()) {
+                ("complete", _) => ("completed", None),
+                ("cleared", _) => ("interrupted", Some("Goal cleared".to_owned())),
+                ("paused", Some("interrupted")) => ("interrupted", Some("Goal paused".to_owned())),
+                ("paused", Some("completed")) => ("completed", None),
+                ("paused", Some("failed")) => (
+                    "failed",
+                    Some("Turn failed while Goal was paused".to_owned()),
+                ),
+                ("paused", _) => (
+                    "failed",
+                    Some("Paused Goal turn status is unknown".to_owned()),
+                ),
+                ("blocked" | "usageLimited" | "budgetLimited", _) => {
+                    ("failed", Some(format!("Goal ended with status {状态}")))
+                }
+                _ => {
+                    return (
+                        线程,
+                        操作,
+                        true,
+                        json!({"type":"failure","message":"Unknown Goal terminal status"}),
+                    );
+                }
+            };
+            let mut 结果 = json!({"threadId":线程,"text":文本,"status":结果状态});
+            if let Some(轮次) = &轮次 {
+                结果["turnId"] = json!(轮次);
+            }
+            if let Some(错误) = 错误 {
+                结果["error"] = json!(错误);
+            }
+            if let Some(用时) = 用时 {
+                结果["durationMs"] = json!(u64::try_from(用时.as_millis()).unwrap_or(u64::MAX));
+            }
+            (
+                线程,
+                操作,
+                true,
+                json!({"type":"result","result":结果,"goalStatus":状态,"turnStatus":轮次状态,"goal":目标}),
+            )
+        }
         目标控制事件::失败 {
             操作, 线程, 原因
         } => (线程, 操作, true, json!({"type":"failure","message":原因})),
         目标控制事件::上游错误 {
             操作, 线程, 参数
-        } => (
-            线程,
-            操作,
-            true,
-            json!({"type":"upstreamError","params":参数}),
-        ),
+        } => {
+            let 消息 = 参数
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| 参数.pointer("/error/message").and_then(Value::as_str))
+                .or_else(|| 参数.get("additionalDetails").and_then(Value::as_str))
+                .or_else(|| 参数.get("additional_details").and_then(Value::as_str))
+                .unwrap_or("Codex app-server reported an error");
+            (
+                线程,
+                操作,
+                true,
+                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数}),
+            )
+        }
         目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } => {
             unreachable!("上游事件单独转发")
         }
     }
+}
+
+struct 跟踪 {
+    操作: String,
+    开始: Instant,
 }
 
 async fn 运行(
@@ -256,7 +321,7 @@ async fn 运行(
     let mut 初始化请求: Option<Value> = None;
     let mut 初始化成功 = false;
     let mut 已初始化 = false;
-    let mut 活动 = HashMap::<String, String>::new();
+    let mut 活动 = HashMap::<String, 跟踪>::new();
     let mut 上游已结束 = false;
     let 结果 = loop {
         tokio::select! {
@@ -288,14 +353,15 @@ async fn 运行(
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 参数 = 解析目标参数(&消息);
+                        let 开始 = Instant::now();
                         let 回应 = match 参数 {
                             Err(e) => Err(e),
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
-                            Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项 == &操作) => Err("operation or thread is already tracked".into()),
+                            Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
                             Ok(参数) => 控制.开始(参数).await,
                         };
                         let 输出值 = match 回应 {
-                            Ok(()) => { 活动.insert(线程.clone(), 操作.clone()); json!({"type":"goal/started","operationId":操作,"threadId":线程}) },
+                            Ok(()) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 开始 }); json!({"type":"goal/started","operationId":操作,"threadId":线程}) },
                             Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
@@ -305,7 +371,7 @@ async fn 运行(
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 值 = if 操作.is_empty() || 线程.is_empty() || 消息.as_object().is_none_or(|o| o.len() != 3) {
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"invalid stop command"})
-                        } else if 活动.get(&线程).is_some_and(|当前| 当前 != &操作) {
+                        } else if 活动.get(&线程).is_some_and(|当前| 当前.操作 != 操作) {
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"operation does not match thread"})
                         } else {
                             let 已跟踪 = if 活动.contains_key(&线程) { match 控制.结束跟踪(线程.clone()).await { Ok(v) => v, Err(e) => break Err(e) } } else { false };
@@ -340,8 +406,12 @@ async fn 运行(
                     break if status.success() { Ok(()) } else { Err("upstream exited unsuccessfully".into()) };
                 },
                 Some(事件) => {
-                    let (线程, 操作, 已结束, 内容) = 转换目标事件(事件);
-                    if 已结束 && 活动.get(&线程) == Some(&操作) { 活动.remove(&线程); }
+                    let 用时 = match &事件 {
+                        目标控制事件::结果 { 线程, 操作, .. } => 活动.get(线程).filter(|项| &项.操作 == 操作).map(|项| 项.开始.elapsed()),
+                        _ => None,
+                    };
+                    let (线程, 操作, 已结束, 内容) = 转换目标事件(事件, 用时);
+                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"event":内容})) { break Err(e.into()); }
                 },
                 None => { 上游已结束 = true; break Err("controller stopped; outcome unknown".into()); },
@@ -384,5 +454,103 @@ async fn main() {
         !输出已结束 && matches!(tokio::time::timeout(写入超时, 完成).await, Ok(Ok(Ok(()))));
     if 失败 || !输出成功 {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 零完成超时表示无限且请求超时必须为正() {
+        let mut 命令 = json!({"type":"goal/start","operationId":"op","threadId":"thread","action":{"type":"get"},"requestTimeoutMs":1000,"completionTimeoutMs":0});
+        let 参数 = 解析目标参数(&命令).unwrap();
+        assert_eq!(参数.完成超时, Duration::ZERO);
+        命令["requestTimeoutMs"] = json!(0);
+        assert!(解析目标参数(&命令).is_err());
+        命令["requestTimeoutMs"] = json!(1000);
+        命令.as_object_mut().unwrap().remove("completionTimeoutMs");
+        assert!(解析目标参数(&命令).is_err());
+    }
+
+    #[test]
+    fn 目标终态映射为原有轮次结果() {
+        for (目标状态, 轮次状态, 预期状态, 预期错误) in [
+            ("complete", Some("failed"), "completed", None),
+            ("paused", Some("completed"), "completed", None),
+            (
+                "paused",
+                Some("interrupted"),
+                "interrupted",
+                Some("Goal paused"),
+            ),
+            (
+                "paused",
+                Some("failed"),
+                "failed",
+                Some("Turn failed while Goal was paused"),
+            ),
+            (
+                "paused",
+                None,
+                "failed",
+                Some("Paused Goal turn status is unknown"),
+            ),
+            ("cleared", None, "interrupted", Some("Goal cleared")),
+            (
+                "blocked",
+                None,
+                "failed",
+                Some("Goal ended with status blocked"),
+            ),
+            (
+                "usageLimited",
+                None,
+                "failed",
+                Some("Goal ended with status usageLimited"),
+            ),
+            (
+                "budgetLimited",
+                None,
+                "failed",
+                Some("Goal ended with status budgetLimited"),
+            ),
+        ] {
+            let 事件 = 目标控制事件::结果 {
+                操作: "op".into(),
+                线程: "thread".into(),
+                状态: 目标状态.into(),
+                轮次: Some("turn".into()),
+                轮次状态: 轮次状态.map(str::to_owned),
+                目标: None,
+                文本: "answer".into(),
+            };
+            let (线程, 操作, 结束, 值) = 转换目标事件(事件, Some(Duration::from_millis(42)));
+            assert_eq!((线程.as_str(), 操作.as_str(), 结束), ("thread", "op", true));
+            assert_eq!(值["result"]["threadId"], "thread");
+            assert_eq!(值["result"]["turnId"], "turn");
+            assert_eq!(值["result"]["text"], "answer");
+            assert_eq!(值["result"]["status"], 预期状态);
+            assert_eq!(值["result"]["durationMs"], 42);
+            assert_eq!(值["result"].get("error").and_then(Value::as_str), 预期错误);
+        }
+    }
+
+    #[test]
+    fn 不可重试上游错误保留为错误而非成功结果() {
+        let (_, _, 结束, 值) = 转换目标事件(
+            目标控制事件::上游错误 {
+                操作: "op".into(),
+                线程: "thread".into(),
+                参数: json!({"error":{"message":"failure"},"willRetry":false}),
+            },
+            None,
+        );
+        assert!(结束);
+        assert_eq!(值["type"], "upstreamError");
+        assert_eq!(值["code"], "CODEX_THREAD_GOAL_FAILED");
+        assert_eq!(值["message"], "failure");
+        assert_eq!(值["params"]["error"]["message"], "failure");
+        assert!(值.get("result").is_none());
     }
 }

@@ -32,6 +32,18 @@ fn main() {
   } else if line.contains("test/flood") {
    let payload = "x".repeat(4096);
    for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
+  } else if line.contains("test/scenario") {
+   writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"scenario-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
+   if line.contains("cleared") {
+    writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+   } else if line.contains("upstream-error") {
+    writeln!(out, "{{\"method\":\"error\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"scenario-turn\",\"willRetry\":false,\"error\":{{\"message\":\"boom\"}}}}}}").unwrap();
+   } else {
+    let status = if line.contains("blocked") { "blocked" } else { "paused" };
+    let turn_status = if line.contains("completed") { "completed" } else if line.contains("interrupted") { "interrupted" } else { "failed" };
+    writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"scenario-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"{status}\"}}}}}}").unwrap();
+    writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"scenario-turn\",\"status\":\"{turn_status}\",\"items\":[]}}}}}}").unwrap();
+   }
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
@@ -236,7 +248,7 @@ fn 单连接握手后追踪目标并透传审批() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     assert_eq!(桥.next()["message"]["method"], "turn/started");
     let pid = 桥.next()["message"]["params"]["pid"].as_u64().unwrap();
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
     let mut 开始 = false;
     let mut 审批 = false;
     let mut 完成 = false;
@@ -244,6 +256,9 @@ fn 单连接握手后追踪目标并透传审批() {
     let mut 通知数 = 0;
     let mut 停止拒绝 = false;
     let mut 已见轮次开始 = false;
+    let mut 已见目标通知 = false;
+    let mut 已见轮次完成 = false;
+    let mut 已见派生轮次 = false;
     while !开始 || !审批 || !完成 || !普通响应 || !停止拒绝 {
         let 事件 = 桥.next();
         match 事件["type"].as_str() {
@@ -251,6 +266,7 @@ fn 单连接握手后追踪目标并透传审批() {
                 assert_eq!(事件["operationId"], "op");
                 assert_eq!(事件["threadId"], "t");
                 开始 = true;
+                std::thread::sleep(Duration::from_millis(250));
                 桥.send(json!({"type":"goal/stop","operationId":"wrong","threadId":"t"}));
                 桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
             }
@@ -267,6 +283,23 @@ fn 单连接握手后追踪目标并透传审批() {
             {
                 已见轮次开始 = true;
             }
+            Some("upstream") if 事件["message"]["method"] == "thread/goal/updated" => {
+                已见目标通知 = true;
+            }
+            Some("upstream") if 事件["message"]["method"] == "turn/completed" => {
+                已见轮次完成 = true;
+            }
+            Some("goal/event") if 事件["event"]["type"] == "turnStarted" => {
+                assert!(已见轮次开始, "原始轮次开始必须先于派生事件");
+                assert_eq!(事件["event"]["turnId"], "goal-turn");
+                已见派生轮次 = true;
+            }
+            Some("goal/event")
+                if 事件["event"]["type"] == "changed"
+                    && 事件["event"]["goal"]["status"] == "complete" =>
+            {
+                assert!(已见目标通知, "原始目标通知必须先于派生事件");
+            }
             Some("upstream") if 事件["message"]["id"] == 2 => {
                 assert_eq!(通知数, 32);
                 assert_eq!(事件["message"]["result"], json!({"first":true}));
@@ -277,11 +310,17 @@ fn 单连接握手后追踪目标并透传审批() {
                 桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"accept"}}}));
                 审批 = true;
             }
+            Some("goal/event") if 事件["event"]["type"] == "failure" => panic!("{事件}"),
             Some("goal/event") if 事件["event"]["type"] == "result" => {
                 assert!(已见轮次开始, "轮次开始必须在 Goal 结果之前交付");
+                assert!(
+                    已见派生轮次 && 已见轮次完成,
+                    "原始完成通知及轮次开始事件必须先于结果"
+                );
                 assert_eq!(事件["operationId"], "op");
                 assert_eq!(事件["threadId"], "t");
-                assert_eq!(事件["event"]["status"], "complete");
+                assert_eq!(事件["event"]["result"]["status"], "completed");
+                assert_eq!(事件["event"]["result"]["turnId"], "goal-turn");
                 完成 = true;
             }
             Some("error" | "goal/rejected") => panic!("{事件}"),
@@ -333,7 +372,11 @@ fn 目标设置和停止本地跟踪() {
             }
             Some("goal/event") if event["event"]["type"] == "result" => {
                 assert_eq!(event["operationId"], "set-op");
-                assert_eq!(event["event"]["status"], "blocked");
+                assert_eq!(event["event"]["result"]["status"], "failed");
+                assert_eq!(
+                    event["event"]["result"]["error"],
+                    "Goal ended with status blocked"
+                );
                 结果 = true;
             }
             Some("error" | "goal/rejected") => panic!("{event}"),
@@ -362,6 +405,97 @@ fn 目标设置和停止本地跟踪() {
     assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原始通知先于目标终态且结果符合旧语义() {
+    for (场景, 状态, 错误) in [
+        ("paused-completed", "completed", None),
+        ("paused-interrupted", "interrupted", Some("Goal paused")),
+        (
+            "paused-failed",
+            "failed",
+            Some("Turn failed while Goal was paused"),
+        ),
+        ("cleared", "interrupted", Some("Goal cleared")),
+        ("blocked", "failed", Some("Goal ended with status blocked")),
+        ("upstream-error", "error", Some("boom")),
+    ] {
+        let (mut 桥, dir) = 启动();
+        桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+        assert_eq!(桥.next()["message"]["id"], 1);
+        桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+        桥.next();
+        桥.next();
+        桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        let (mut 启动, mut 审批) = (false, false);
+        while !启动 || !审批 {
+            let event = 桥.next();
+            if event["type"] == "goal/started" {
+                启动 = true;
+            }
+            if event["type"] == "upstream" && event["message"]["id"] == "goal-approval" {
+                审批 = true;
+            }
+            assert_ne!(event["type"], "goal/rejected");
+        }
+        桥.send(
+            json!({"type":"send","message":{"method":"test/scenario","params":{"scenario":场景}}}),
+        );
+        let (mut 原始开始, mut 派生开始, mut 原始目标, mut 原始完成) = (false, false, false, false);
+        loop {
+            let event = 桥.next();
+            if event["type"] == "upstream" {
+                match event["message"]["method"].as_str() {
+                    Some("turn/started") => 原始开始 = true,
+                    Some("thread/goal/updated" | "thread/goal/cleared" | "error") => {
+                        原始目标 = true
+                    }
+                    Some("turn/completed") => 原始完成 = true,
+                    _ => {}
+                }
+            }
+            if event["type"] != "goal/event" {
+                continue;
+            }
+            match event["event"]["type"].as_str() {
+                Some("turnStarted") => {
+                    assert!(原始开始, "{场景}");
+                    派生开始 = true;
+                }
+                Some("changed") if event["event"]["source"] == "notification" => {
+                    assert!(原始目标, "{场景}")
+                }
+                Some("result") => {
+                    assert!(原始开始 && 派生开始 && 原始目标, "{场景}");
+                    if 场景 != "cleared" {
+                        assert!(原始完成, "{场景}");
+                    }
+                    let result = &event["event"]["result"];
+                    assert_eq!(result["threadId"], "t");
+                    assert_eq!(result["turnId"], "scenario-turn");
+                    assert_eq!(result["status"], 状态);
+                    assert_eq!(result.get("error").and_then(Value::as_str), 错误);
+                    assert!(result["durationMs"].is_u64());
+                    break;
+                }
+                Some("upstreamError") => {
+                    assert_eq!(场景, "upstream-error");
+                    assert!(原始开始 && 派生开始 && 原始目标);
+                    assert_eq!(event["event"]["message"], "boom");
+                    assert_eq!(event["event"]["code"], "CODEX_THREAD_GOAL_FAILED");
+                    assert!(event["event"].get("result").is_none());
+                    break;
+                }
+                Some("failure") => panic!("{场景}: {event}"),
+                _ => {}
+            }
+        }
+        桥.send(json!({"type":"close"}));
+        assert!(桥.child.wait().unwrap().success());
+        drop(桥);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
