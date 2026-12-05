@@ -144,9 +144,6 @@ async fn 官方轮次实际执行身份钩子() {
                         执行["entries"].as_array().map_or(0, Vec::len)
                     );
                 }
-                if 消息["method"] == "turn/started" {
-                    assert!(守卫.处理通知(&消息).unwrap());
-                }
                 if 消息["method"] == "item/completed"
                     && let Some(内容) = 参数["item"]["aggregatedOutput"].as_str()
                 {
@@ -160,7 +157,6 @@ async fn 官方轮次实际执行身份钩子() {
                 }
                 if 消息["method"] == "turn/completed" {
                     let 状态 = 参数["turn"]["status"].clone();
-                    守卫.结束().unwrap();
                     return (状态, 输出, 模型答复, 事件类型, 事件);
                 }
             }
@@ -173,7 +169,7 @@ async fn 官方轮次实际执行身份钩子() {
         "printf '%s' \"$TWINNY_TRIGGER_OPEN_ID\""
     };
     let 提示 = format!("Run exactly this shell command once, then report its output: {shell命令}");
-    会话
+    let 启动响应 = 会话
         .开始轮次(
             json!({"effort":"high","input":[{"type":"text","text":提示,"text_elements":[]}]})
                 .as_object()
@@ -182,9 +178,15 @@ async fn 官方轮次实际执行身份钩子() {
         )
         .await
         .unwrap();
+    let 轮次 = 启动响应
+        .pointer("/turn/id")
+        .and_then(Value::as_str)
+        .expect("turn id");
+    守卫.登记轮次(轮次).unwrap();
     let 结果 = tokio::time::timeout(Duration::from_secs(90), 消费).await;
     连接.关闭().await.unwrap();
     let (状态, 输出, 模型答复, 事件类型, _事件) = 结果.expect("live hook turn timed out").unwrap();
+    守卫.结束().unwrap();
     assert_eq!(状态, "completed");
     assert!(
         输出.contains("twinny-hook-acceptance"),
