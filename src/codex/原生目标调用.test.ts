@@ -5,6 +5,36 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("关闭后等待桥接尾部的清理报告", async () => {
+    const 输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(输出, new PassThrough());
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    协议.close();
+    const 结果 = 调用.等待清理状态(1000);
+    输出.end(`${JSON.stringify({ type: "cleanup", status: "failed", code: "PROCESS_CLEANUP_FAILED" })}\n`);
+    await expect(结果).resolves.toEqual({ status: "failed", code: "PROCESS_CLEANUP_FAILED" });
+  });
+
+  it("缺少清理报告或读取未结束时保持未知", async () => {
+    const 输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(输出, new PassThrough());
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    协议.close();
+    await expect(调用.等待清理状态(10)).rejects.toMatchObject({ code: "PROCESS_CLEANUP_UNKNOWN" });
+    输出.end();
+    await expect(调用.等待清理状态(1000)).rejects.toMatchObject({ code: "PROCESS_CLEANUP_UNKNOWN" });
+  });
+
   it("独立记录清理未知且不将其当作目标终态", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

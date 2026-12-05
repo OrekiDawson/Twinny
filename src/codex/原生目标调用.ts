@@ -135,6 +135,29 @@ export class 原生目标调用 {
     return this.清理状态 && { ...this.清理状态 };
   }
 
+  /** 读取循环结束不代表进程树已经回收；缺少报告或超时均保持未知。 */
+  async 等待清理状态(超时毫秒数: number): Promise<桥接清理状态> {
+    if (!Number.isFinite(超时毫秒数) || 超时毫秒数 <= 0) {
+      throw new RangeError("cleanup timeout must be positive and finite");
+    }
+    let 定时器: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.协议.waitForDrain(),
+        new Promise<never>((_, 拒绝) => {
+          定时器 = setTimeout(() => 拒绝(new TwinnyError("Bridge cleanup timed out", "PROCESS_CLEANUP_UNKNOWN")), 超时毫秒数);
+        })
+      ]);
+    } catch (错误) {
+      throw new TwinnyError("Bridge cleanup could not be verified", "PROCESS_CLEANUP_UNKNOWN", 错误);
+    } finally {
+      if (定时器) clearTimeout(定时器);
+    }
+    const 状态 = this.读取清理状态();
+    if (!状态) throw new TwinnyError("Bridge cleanup report missing", "PROCESS_CLEANUP_UNKNOWN");
+    return 状态;
+  }
+
   private 排队(操作: string, 项: 运行, 数据: unknown, 回调: () => Promise<void>): void {
     let 字节: number;
     try { 字节 = Buffer.byteLength(JSON.stringify(数据)); } catch { return this.失败(操作, new Error("invalid goal event")); }
