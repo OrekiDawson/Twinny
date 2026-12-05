@@ -14,7 +14,7 @@ const 待回复上限: usize = 64;
 pub enum 连接错误 {
     #[error("Codex connection stopped; the request outcome may be unknown")]
     已断开,
-    #[error("Codex rejected the request: {0}")]
+    #[error("Codex rejected the request")]
     远端(Value),
     #[error("Codex returned an invalid response")]
     响应无效,
@@ -240,6 +240,22 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 远端错误保留结构但不向日志泄露内容() {
+        let 进程 = test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":1,"error":{"code":-32000,"message":"sensitive-token"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":1,"error":{"code":-32000,"message":"sensitive-token"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 错误 = tokio::time::timeout(Duration::from_secs(10), 连接.请求("test", json!({})))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(!错误.to_string().contains("sensitive-token"));
+        assert!(matches!(错误, 连接错误::远端(value) if value["message"] == "sensitive-token"));
         连接.关闭().await.unwrap();
     }
 }
