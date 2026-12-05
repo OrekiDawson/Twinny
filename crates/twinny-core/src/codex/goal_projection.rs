@@ -4,11 +4,72 @@ use serde_json::Value;
 use thiserror::Error;
 
 const 轮次记录上限: usize = 4096;
+const 消息记录上限: usize = 4096;
+const 消息字节上限: usize = 8 * 1024 * 1024;
+const 同时跟踪上限: usize = 128;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum 目标投影错误 {
     #[error("Goal event history exceeded its limit; reconcile with Codex before continuing")]
     轮次记录超限,
+    #[error("Goal output exceeded its limit; reconcile with Codex before continuing")]
+    消息记录超限,
+    #[error("Goal is already being tracked for this thread")]
+    重复跟踪,
+    #[error("Too many Goals are being tracked")]
+    跟踪数量超限,
+    #[error("A thread ID is required")]
+    线程标识无效,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct 助手消息 {
+    pub 标识: String,
+    pub 内容: String,
+    pub 阶段: Option<String>,
+}
+
+/// 由同一 App Server 事件接收任务持有，按官方 Thread ID 分发通知。
+#[derive(Default)]
+pub struct 目标事件路由 {
+    会话: HashMap<String, 目标投影>,
+}
+
+impl 目标事件路由 {
+    pub fn 开始跟踪(&mut self, 线程: &str) -> Result<&mut 目标投影, 目标投影错误> {
+        if 线程.is_empty() || 线程.len() > 1024 {
+            return Err(目标投影错误::线程标识无效);
+        }
+        if self.会话.contains_key(线程) {
+            return Err(目标投影错误::重复跟踪);
+        }
+        if self.会话.len() >= 同时跟踪上限 {
+            return Err(目标投影错误::跟踪数量超限);
+        }
+        Ok(self
+            .会话
+            .entry(线程.to_owned())
+            .or_insert_with(|| 目标投影::新建(线程.to_owned())))
+    }
+
+    pub fn 获取(&mut self, 线程: &str) -> Option<&mut 目标投影> {
+        self.会话.get_mut(线程)
+    }
+
+    pub fn 结束跟踪(&mut self, 线程: &str) -> Option<目标投影> {
+        self.会话.remove(线程)
+    }
+
+    pub fn 处理通知(&mut self, 消息: &Value) -> Result<bool, 目标投影错误> {
+        let Some(线程) = 消息.pointer("/params/threadId").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some(投影) = self.会话.get_mut(线程) else {
+            return Ok(false);
+        };
+        投影.处理通知(消息)?;
+        Ok(true)
+    }
 }
 
 /// 回读发起时的状态，用于丢弃已经过时的异步响应。
@@ -27,10 +88,18 @@ pub struct 目标投影 {
     已完成: HashMap<String, String>,
     暂停前已完成: HashSet<String>,
     暂停轮次: Option<String>,
+    终态轮次: Option<String>,
     目标状态: Option<String>,
+    当前目标: Option<Value>,
+    目标已清除: bool,
     代次: u64,
     版本: u64,
     退役轮次: HashSet<String>,
+    消息: Vec<助手消息>,
+    消息索引: HashMap<String, usize>,
+    待发送消息: Vec<助手消息>,
+    消息字节: usize,
+    最终消息: Option<String>,
 }
 
 impl 目标投影 {
@@ -43,10 +112,18 @@ impl 目标投影 {
             已完成: HashMap::new(),
             暂停前已完成: HashSet::new(),
             暂停轮次: None,
+            终态轮次: None,
             目标状态: None,
+            当前目标: None,
+            目标已清除: false,
             代次: 0,
             版本: 0,
             退役轮次: HashSet::new(),
+            消息: Vec::new(),
+            消息索引: HashMap::new(),
+            待发送消息: Vec::new(),
+            消息字节: 0,
+            最终消息: None,
         }
     }
 
@@ -58,13 +135,40 @@ impl 目标投影 {
         self.目标状态.as_deref()
     }
 
+    pub fn 当前目标(&self) -> Option<&Value> {
+        self.当前目标.as_ref()
+    }
+
+    pub fn 目标已清除(&self) -> bool {
+        self.目标已清除
+    }
+
+    /// 每个上游消息 ID 只发送一次；重放的完成事件不会重复触发回调。
+    pub fn 取出待发送消息(&mut self) -> Vec<助手消息> {
+        std::mem::take(&mut self.待发送消息)
+    }
+
+    pub fn 输出文本(&self) -> String {
+        self.最终消息.clone().unwrap_or_else(|| {
+            self.消息
+                .iter()
+                .map(|消息| 消息.内容.trim())
+                .filter(|文本| !文本.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
+    }
+
     /// 仅在调用方已确认重新激活 Goal 后，隔离此前激活周期的事件。
     pub fn 开始新激活周期(&mut self) {
         self.退役轮次.extend(self.已观察.iter().cloned());
         self.当前轮次 = None;
         self.暂停轮次 = None;
+        self.终态轮次 = None;
         self.暂停前已完成.clear();
         self.目标状态 = None;
+        self.当前目标 = None;
+        self.目标已清除 = false;
         self.代次 = self.代次.wrapping_add(1);
         self.版本 = self.版本.wrapping_add(1);
     }
@@ -109,6 +213,27 @@ impl 目标投影 {
         }
         let 轮次 = self.暂停轮次.as_deref()?;
         Some((轮次, self.已完成.get(轮次)?.as_str()))
+    }
+
+    /// Goal 终态与关联 Turn 都由 Codex 事件确认；Turn 完成不意味着 Goal 完成。
+    pub fn 已确认终态(&self) -> Option<(&str, Option<&str>, Option<&str>)> {
+        let 状态 = self.目标状态.as_deref()?;
+        if 状态 == "paused" {
+            let (轮次, 结果) = self.暂停结果()?;
+            return Some((状态, Some(轮次), Some(结果)));
+        }
+        if !matches!(
+            状态,
+            "complete" | "blocked" | "usageLimited" | "budgetLimited"
+        ) {
+            return None;
+        }
+        let 轮次 = self.终态轮次.as_deref();
+        let 结果 = match 轮次 {
+            Some(编号) => Some(self.已完成.get(编号)?.as_str()),
+            None => None,
+        };
+        Some((状态, 轮次, 结果))
     }
 
     pub fn 处理通知(&mut self, 消息: &Value) -> Result<(), 目标投影错误> {
@@ -169,6 +294,20 @@ impl 目标投影 {
                         .entry(轮次.to_owned())
                         .or_insert_with(|| 状态.to_owned());
                 }
+                if let Some(条目) = 参数.pointer("/turn/items").and_then(Value::as_array) {
+                    for 项 in 条目 {
+                        self.记录助手消息(项)?;
+                    }
+                }
+            }
+            Some("item/completed") => {
+                if 参数["turnId"]
+                    .as_str()
+                    .is_some_and(|轮次| self.退役轮次.contains(轮次))
+                {
+                    return Ok(());
+                }
+                self.记录助手消息(&参数["item"])?;
             }
             Some("thread/goal/updated") => {
                 if 参数.pointer("/goal/threadId").and_then(Value::as_str) != Some(&self.线程) {
@@ -177,6 +316,12 @@ impl 目标投影 {
                 let Some(状态) = 参数.pointer("/goal/status").and_then(Value::as_str) else {
                     return Ok(());
                 };
+                if serde_json::to_vec(&参数["goal"])
+                    .ok()
+                    .is_none_or(|目标| 目标.len() > 消息字节上限)
+                {
+                    return Err(目标投影错误::消息记录超限);
+                }
                 self.版本 = self.版本.wrapping_add(1);
                 if 状态 == "paused" && self.目标状态.as_deref() != Some("paused") {
                     self.暂停前已完成 = self.已完成.keys().cloned().collect();
@@ -194,12 +339,29 @@ impl 目标投影 {
                     self.暂停轮次 = None;
                     self.暂停前已完成.clear();
                 }
+                self.终态轮次 = if matches!(
+                    状态,
+                    "complete" | "blocked" | "usageLimited" | "budgetLimited"
+                ) {
+                    参数["turnId"]
+                        .as_str()
+                        .filter(|值| !值.is_empty() && !self.退役轮次.contains(*值))
+                        .map(str::to_owned)
+                        .or_else(|| self.当前轮次.clone())
+                } else {
+                    None
+                };
                 self.目标状态 = Some(状态.to_owned());
+                self.当前目标 = Some(参数["goal"].clone());
+                self.目标已清除 = false;
             }
             Some("thread/goal/cleared") => {
                 self.版本 = self.版本.wrapping_add(1);
                 self.目标状态 = None;
+                self.当前目标 = None;
+                self.目标已清除 = true;
                 self.暂停轮次 = None;
+                self.终态轮次 = None;
                 self.暂停前已完成.clear();
             }
             _ => {}
@@ -212,6 +374,54 @@ impl 目标投影 {
             return Err(目标投影错误::轮次记录超限);
         }
         self.已观察.insert(轮次.to_owned());
+        Ok(())
+    }
+
+    fn 记录助手消息(&mut self, 条目: &Value) -> Result<(), 目标投影错误> {
+        if 条目["type"] != "agentMessage" {
+            return Ok(());
+        }
+        let (Some(标识), Some(内容)) = (
+            条目["id"].as_str().filter(|值| !值.is_empty()),
+            条目["text"].as_str(),
+        ) else {
+            return Ok(());
+        };
+        let 阶段 = 条目["phase"]
+            .as_str()
+            .filter(|值| matches!(*值, "commentary" | "final_answer"));
+        let 消息 = 助手消息 {
+            标识: 标识.to_owned(),
+            内容: 内容.to_owned(),
+            阶段: 阶段.map(str::to_owned),
+        };
+        if let Some(&索引) = self.消息索引.get(标识) {
+            let 旧字节 = self.消息[索引].内容.len();
+            let 新字节 = self
+                .消息字节
+                .saturating_sub(旧字节)
+                .saturating_add(内容.len());
+            if 新字节 > 消息字节上限 {
+                return Err(目标投影错误::消息记录超限);
+            }
+            self.消息字节 = 新字节;
+            self.消息[索引] = 消息;
+        } else {
+            let 新字节 = self
+                .消息字节
+                .saturating_add(标识.len())
+                .saturating_add(内容.len());
+            if self.消息.len() >= 消息记录上限 || 新字节 > 消息字节上限 {
+                return Err(目标投影错误::消息记录超限);
+            }
+            self.消息字节 = 新字节;
+            self.消息索引.insert(标识.to_owned(), self.消息.len());
+            self.消息.push(消息.clone());
+            self.待发送消息.push(消息);
+        }
+        if 阶段 == Some("final_answer") {
+            self.最终消息 = Some(内容.to_owned());
+        }
         Ok(())
     }
 }
@@ -412,7 +622,121 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(投影.目标状态(), None);
+        assert!(投影.目标已清除());
         assert_eq!(投影.暂停结果(), None);
+    }
+
+    #[test]
+    fn 目标终态需要等待上游关联轮次完成() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "one", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated", "params":{
+                "threadId":"a", "turnId":"one", "goal":{"threadId":"a", "status":"complete"}
+            }}))
+            .unwrap();
+        assert_eq!(投影.已确认终态(), None);
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "one", "completed"))
+            .unwrap();
+        assert_eq!(
+            投影.已确认终态(),
+            Some(("complete", Some("one"), Some("completed")))
+        );
+    }
+
+    #[test]
+    fn 单轮完成不会让活动目标结束() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated", "params":{
+                "threadId":"a", "turnId":null, "goal":{"threadId":"a", "status":"active"}
+            }}))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "one", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "one", "completed"))
+            .unwrap();
+        assert_eq!(投影.已确认终态(), None);
+    }
+
+    #[test]
+    fn 消息及轮次完成重复投递只产生一次回调() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 消息 =
+            json!({"type":"agentMessage", "id":"msg", "text":"结果", "phase":"final_answer"});
+        let 条目 = json!({"method":"item/completed", "params":{"threadId":"a", "turnId":"one", "item":消息}});
+        投影.处理通知(&条目).unwrap();
+        投影.处理通知(&条目).unwrap();
+        投影.处理通知(&json!({"method":"turn/completed", "params":{"threadId":"a", "turn":{"id":"one", "status":"completed", "items":[消息]}}})).unwrap();
+        assert_eq!(投影.取出待发送消息().len(), 1);
+        assert!(投影.取出待发送消息().is_empty());
+        assert_eq!(投影.输出文本(), "结果");
+    }
+
+    #[test]
+    fn 别的线程或已退役轮次的消息不进入输出() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "old", "inProgress"))
+            .unwrap();
+        投影.开始新激活周期();
+        for (线程, 轮次) in [("b", "new"), ("a", "old")] {
+            投影
+                .处理通知(&json!({"method":"item/completed", "params":{
+                    "threadId":线程, "turnId":轮次,
+                    "item":{"type":"agentMessage", "id":"msg", "text":"不应出现"}
+                }}))
+                .unwrap();
+        }
+        assert!(投影.取出待发送消息().is_empty());
+        assert_eq!(投影.输出文本(), "");
+    }
+
+    #[test]
+    fn 超大输出被拒绝且不污染已有结果() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 消息 = |文本: String| {
+            json!({"method":"item/completed", "params":{
+                "threadId":"a", "turnId":"one", "item":{"type":"agentMessage", "id":"msg", "text":文本}
+            }})
+        };
+        投影.处理通知(&消息("保留".to_owned())).unwrap();
+        assert_eq!(
+            投影.处理通知(&消息("x".repeat(消息字节上限))),
+            Err(目标投影错误::消息记录超限)
+        );
+        assert_eq!(投影.输出文本(), "保留");
+        assert_eq!(投影.取出待发送消息().len(), 1);
+    }
+
+    #[test]
+    fn 路由隔离并回收多个目标() {
+        let mut 路由 = 目标事件路由::default();
+        路由.开始跟踪("a").unwrap();
+        路由.开始跟踪("b").unwrap();
+        assert!(matches!(路由.开始跟踪("a"), Err(目标投影错误::重复跟踪)));
+        路由
+            .处理通知(&轮次事件("turn/started", "a", "a1", "inProgress"))
+            .unwrap();
+        路由
+            .处理通知(&轮次事件("turn/started", "b", "b1", "inProgress"))
+            .unwrap();
+        assert_eq!(路由.获取("a").unwrap().当前轮次(), Some("a1"));
+        assert_eq!(路由.获取("b").unwrap().当前轮次(), Some("b1"));
+        drop(路由.结束跟踪("a"));
+        assert!(
+            !路由
+                .处理通知(&轮次事件("turn/started", "a", "a2", "inProgress"))
+                .unwrap()
+        );
+        assert_eq!(路由.获取("b").unwrap().当前轮次(), Some("b1"));
+        路由.开始跟踪("a").unwrap();
+        assert_eq!(路由.获取("a").unwrap().当前轮次(), None);
     }
 
     #[tokio::test]
@@ -465,7 +789,7 @@ mod tests {
                     ) {
                         return (投影.目标状态().map(str::to_owned), 文本, 完成轮次);
                     }
-                    if 投影.目标状态() == Some("complete")
+                    if matches!(投影.已确认终态(), Some(("complete", _, _)))
                         && 完成轮次.as_deref() == 投影.当前轮次()
                         && 完成轮次.is_some()
                     {
@@ -476,12 +800,27 @@ mod tests {
             (None, 文本, 完成轮次)
         })
         .await;
-        let _ = 会话.清除目标(Default::default()).await;
-        let _ = 连接.请求("thread/archive", json!({"threadId":线程})).await;
-        连接.关闭().await.unwrap();
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let 清理 = tokio::time::timeout(Duration::from_secs(20), async {
+            if let Some(轮次) = 投影.当前轮次()
+                && !投影.已完成.contains_key(轮次)
+            {
+                let _ = 会话.取消轮次(轮次).await;
+            }
+            会话.清除目标(Default::default()).await.unwrap();
+            连接
+                .请求("thread/archive", json!({"threadId":线程}))
+                .await
+                .unwrap();
+            连接.关闭().await.unwrap();
+        })
+        .await;
+        消费者.abort();
+        清理.expect("Goal test cleanup timed out");
         let (状态, 文本, 轮次) = 结果.expect("Goal event stream timed out");
         assert_eq!(状态.as_deref(), Some("complete"));
         assert!(轮次.is_some());
         assert!(文本.contains("TWINNY_GOAL_OK"));
+        assert!(投影.输出文本().contains("TWINNY_GOAL_OK"));
     }
 }
