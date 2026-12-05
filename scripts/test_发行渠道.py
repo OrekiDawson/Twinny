@@ -216,6 +216,8 @@ class 发行测试(unittest.TestCase):
                 self.回复(404)
 
             def do_PATCH(self):
+                if self.path != "/releases/42" or not 状态["release"] or 状态["release"]["id"] != 42:
+                    return self.回复(404)
                 变更 = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 状态["release"]["draft"] = 变更["draft"]
                 状态["latest"] = 变更["make_latest"]
@@ -244,6 +246,10 @@ class 发行测试(unittest.TestCase):
             # 执行工作流中的原始命令，子进程只能连接隔离的本地 API。
             状态.update(tags={}, release=None, latest=None)
             工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+            标签作业 = re.search(r"(?ms)^  tag:\s*\n(.*?)(?=^  github:)", 工作流)
+            self.assertIsNotNone(标签作业)
+            self.assertIn("RELEASE_VERSION: ${{ needs.build.outputs.version }}", 标签作业.group(1))
+            self.assertIn("RELEASE_SHA: ${{ github.sha }}", 标签作业.group(1))
             标签命令 = re.findall(r"(?m)^\s*run: (python scripts/发行渠道\.py tag .+)$", 工作流)
             发布命令 = re.findall(r"(?m)^\s*run: (python scripts/发行渠道\.py github .+)$", 工作流)
             self.assertEqual(len(标签命令), 1)
@@ -264,12 +270,12 @@ class 发行测试(unittest.TestCase):
                 (根 / "sitecustomize.py").write_text('''
 import inspect, json, os, socket, subprocess, sys, types, urllib.parse, urllib.request
 port = int(os.environ["TWINNY_TEST_PORT"])
-original_connect = socket.create_connection
-def connect(address, *args, **kwargs):
-    if address[0] != "127.0.0.1" or address[1] != port:
+原连接 = socket.create_connection
+def 连接模拟服务(地址, *参数, **选项):
+    if 地址[0] != "127.0.0.1" or 地址[1] != port:
         raise RuntimeError("隔离演练禁止外部网络")
-    return original_connect(address, *args, **kwargs)
-socket.create_connection = connect
+    return 原连接(地址, *参数, **选项)
+socket.create_connection = 连接模拟服务
 original_open = urllib.request.OpenerDirector.open
 def open_local(self, request, *args, **kwargs):
     url = urllib.parse.urlsplit(request.full_url)
@@ -285,21 +291,21 @@ def open_local(self, request, *args, **kwargs):
     local = urllib.request.Request(target, data=request.data, headers=dict(request.header_items()), method=request.get_method())
     return original_open(self, local, *args, **kwargs)
 urllib.request.OpenerDirector.open = open_local
-original_popen = subprocess.Popen
-signature = inspect.signature(original_popen)
-worker_path = os.path.realpath(os.path.join(os.path.dirname(__file__), "scripts", "发行网络.py"))
-def guarded_popen(*positional, **kwargs):
-    options = signature.bind(*positional, **kwargs).arguments
-    args = options["args"]
-    child_env = options.get("env") if options.get("env") is not None else os.environ
-    if (not isinstance(args, (list, tuple)) or len(args) != 4 or args[0] != sys.executable
-            or args[1] != "-B" or os.path.realpath(args[2]) != worker_path or args[3] != "--worker"
-            or options.get("shell", False) or options.get("executable") not in (None, sys.executable)
-            or child_env.get("PYTHONPATH") != os.path.dirname(__file__)
-            or child_env.get("TWINNY_TEST_PORT") != str(port)):
+原进程创建 = subprocess.Popen
+进程签名 = inspect.signature(原进程创建)
+工作进程路径 = os.path.realpath(os.path.join(os.path.dirname(__file__), "scripts", "发行网络.py"))
+def 校验并创建进程(*位置参数, **关键字参数):
+    选项 = 进程签名.bind(*位置参数, **关键字参数).arguments
+    参数 = 选项["args"]
+    子进程环境 = 选项.get("env") if 选项.get("env") is not None else os.environ
+    if (not isinstance(参数, (list, tuple)) or len(参数) != 4 or 参数[0] != sys.executable
+            or 参数[1] != "-B" or os.path.realpath(参数[2]) != 工作进程路径 or 参数[3] != "--worker"
+            or 选项.get("shell", False) or 选项.get("executable") not in (None, sys.executable)
+            or 子进程环境.get("PYTHONPATH") != os.path.dirname(__file__)
+            or 子进程环境.get("TWINNY_TEST_PORT") != str(port)):
         raise RuntimeError("隔离演练禁止其他子进程")
-    return original_popen(*positional, **kwargs)
-subprocess.Popen = guarded_popen
+    return 原进程创建(*位置参数, **关键字参数)
+subprocess.Popen = 校验并创建进程
 def fake_git(args, **kwargs):
     if args[:4] != ["git", "ls-remote", "--tags", "--refs"]:
         raise RuntimeError("隔离演练禁止其他子进程")
@@ -344,6 +350,14 @@ else:
         with self.assertRaises(ValueError):
             发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
         self.assertEqual(服务.公开次数, 0)
+
+    def test_草稿含额外资产时拒绝公开(self):
+        服务 = 模拟服务()
+        服务.发行["assets"] = [{"name": "unexpected", "state": "uploaded"}]
+        with self.assertRaisesRegex(ValueError, "未经验证"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+        self.assertEqual(服务.公开次数, 0)
+        self.assertEqual(服务.发行["assets"][0]["name"], "unexpected")
 
     def test_顺序检查后再次确认归属和并发资产(self):
         文件 = {"one": b"one"}

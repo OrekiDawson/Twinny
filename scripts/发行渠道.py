@@ -399,6 +399,8 @@ def 校验发行(发行, 编号, 版本, 文件, 运行标识):
     资产列表 = 发行.get("assets")
     if not isinstance(资产列表, list):
         raise ValueError("无效资产列表")
+    if 发行["draft"] and any(not isinstance(资产, dict) or 资产.get("name") not in 文件 for 资产 in 资产列表):
+        raise ValueError("草稿包含未经验证的资产，须人工检查")
     缺失 = []
     for 名称, 内容 in 文件.items():
         匹配 = [资产 for 资产 in 资产列表 if 资产.get("name") == 名称]
