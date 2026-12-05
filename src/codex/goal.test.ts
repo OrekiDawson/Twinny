@@ -35,7 +35,7 @@ describe("runCodexThreadGoal", () => {
     emit("thread/goal/updated", { threadId: "thread_1", goal: { ...protocol.currentGoal, status: "paused" } });
     emit("turn/started", { threadId: "thread_1", turn: { id: "old" } });
     let done = false;
-    void result.then(() => { done = true; });
+    void result.then(() => { done = true; }, () => { done = true; });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(done).toBe(false);
     emit("turn/started", { threadId: "thread_1", turn: { id: "new" } });
@@ -68,7 +68,7 @@ describe("runCodexThreadGoal", () => {
     emit("item/completed", { threadId: "thread_1", turnId: "old", item: {} });
     emit("thread/goal/updated", { threadId: "thread_1", goal: { ...protocol.currentGoal, status: "paused" } });
     let done = false;
-    void result.then(() => { done = true; });
+    void result.then(() => { done = true; }, () => { done = true; });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(done).toBe(false);
     expect(onTurnStarted.mock.calls).toEqual([["old"], ["current"]]);
