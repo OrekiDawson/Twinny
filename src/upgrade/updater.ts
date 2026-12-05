@@ -105,6 +105,7 @@ interface HelperPayload {
   lockFile: string;
   updateLockFile: string;
   lockModulePath: string;
+  versionModulePath?: string;
   statusFile: string;
   sentinelFile: string;
   backupDir: string;
@@ -406,6 +407,8 @@ async function scheduleHelper(options: {
   }
   const helperDir = path.join(paths.runtimeDir, "upgrade");
   const helperScriptFile = path.join(helperDir, `${options.action}-${options.runId}.mjs`);
+  const 版本模块扩展名 = new URL(import.meta.url).pathname.endsWith(".ts") ? ".ts" : ".mjs";
+  const 版本模块路径 = path.join(helperDir, `version-${options.runId}${版本模块扩展名}`);
   const helperLogFile = path.join(paths.logsDir, `twinny-${options.action}-${options.runId}.log`);
   const 助手状态文件路径 = path.join(helperDir, `${options.action}-${options.runId}.status.json`);
   const payload: HelperPayload = {
@@ -419,6 +422,7 @@ async function scheduleHelper(options: {
     lockFile: paths.lockFile,
     updateLockFile: path.join(paths.runtimeDir, "runner-update.lock"),
     lockModulePath: createRequire(import.meta.url).resolve("proper-lockfile"),
+    ...(options.action === "upgrade" ? { versionModulePath: 版本模块路径 } : {}),
     statusFile: paths.statusFile,
     sentinelFile: path.join(paths.runtimeDir, "upgrade-in-progress"),
     backupDir: path.join(helperDir, `backup-${options.runId}`),
@@ -431,6 +435,10 @@ async function scheduleHelper(options: {
     helperStatusFile: 助手状态文件路径
   };
   await fs.mkdir(helperDir, { recursive: true });
+  if (options.action === "upgrade") {
+    const 当前模块 = new URL(版本模块扩展名 === ".ts" ? "./version.ts" : "./version.js", import.meta.url);
+    await fs.copyFile(当前模块, 版本模块路径);
+  }
   await fs.mkdir(path.dirname(helperLogFile), { recursive: true });
   await fs.writeFile(helperScriptFile, createHelperScript(payload), { encoding: "utf8", mode: 0o700 });
   await fs.writeFile(助手状态文件路径, JSON.stringify({ status: "scheduled" }), "utf8");
@@ -447,11 +455,11 @@ async function scheduleHelper(options: {
   return { helperScriptFile, helperLogFile, helperStatusFile: 助手状态文件路径 };
 }
 
-async function 校验托管服务使用运行器(config: TwinnyConfig, platform: NodeJS.Platform): Promise<void> {
-  const paths = createRuntimePaths(config.home);
-  const service = await helperServicePayload(config, platform);
+async function 校验托管服务使用运行器(配置: TwinnyConfig, 目标平台: NodeJS.Platform): Promise<void> {
+  const paths = createRuntimePaths(配置.home);
+  const service = await helperServicePayload(配置, 目标平台);
   const usesRunner = await currentServiceUsesRunner({
-    config, home: paths.home, runnerBinary: twinnyRunnerBinaryPath(paths.home, platform), service
+    config: 配置, home: paths.home, runnerBinary: twinnyRunnerBinaryPath(paths.home, 目标平台), service
   });
   if (!usesRunner) {
     throw new Error("当前托管服务没有使用 Twinny runner，无法通过 /upgrade 安全替换。请先用 `twinny install` 以 runner 方式安装。");
@@ -536,7 +544,11 @@ const payload = ${JSON.stringify(payload, null, 2)};
 let 升级前运行时已停止 = false;
 let 数据备份完整 = false;
 
-main().catch(async (error) => {
+main().finally(() => {
+  if (payload.versionModulePath) {
+    try { fs.rmSync(payload.versionModulePath, { force: true }); } catch (错误) { log("version module cleanup failed: " + errorMessage(错误)); }
+  }
+}).catch(async (error) => {
   写入助手状态("failed");
   log("helper failed: " + errorMessage(error));
   process.exit(1);
@@ -578,8 +590,8 @@ async function main() {
       }
       let 版本比较;
       try {
-        const 版本模块路径 = path.join(payload.preparedRunnerDir, "node_modules", "codex-twinny-bridge", "dist", "upgrade", "version.js");
-        const 版本模块 = await import(pathToFileURL(版本模块路径).href);
+        if (!payload.versionModulePath) throw new Error("missing version comparison module");
+        const 版本模块 = await import(pathToFileURL(payload.versionModulePath).href);
         版本比较 = 版本模块.compareTwinnyVersions(payload.targetVersion, 当前版本);
         if (版本比较 === undefined) throw new Error("invalid installed runner version");
       } catch (错误) {
@@ -661,7 +673,12 @@ async function applyUpgrade() {
 async function rollbackUpgrade() {
   log("starting rollback");
   writeSentinel();
-  await stopRuntime({ sentinel: true });
+  try {
+    await stopRuntime({ sentinel: true });
+  } catch (错误) {
+    removeSentinel();
+    throw 错误;
+  }
   restoreRunner();
   restoreSqlite();
   await startRuntime();
