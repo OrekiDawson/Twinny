@@ -16,9 +16,9 @@ const bridge = process.env.TWINNY_TEST_BRIDGE;
 describe.skipIf(!bridge)("Rust bridge and native Goal adapter", () => {
   it("delivers only the current retryable error once, retaining params and continuing to result", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-goal-e2e-"));
-    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/goal_adapter_fixture.rs", import.meta.url));
+    const 夹具源码路径 = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/goal_adapter_fixture.rs", import.meta.url));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
-    execFileSync("rustc", [source, "-o", exe]);
+    execFileSync("rustc", [夹具源码路径, "-o", exe]);
     const child = spawn(bridge!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (part) => { stderr += String(part); });
