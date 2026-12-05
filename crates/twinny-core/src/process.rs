@@ -965,14 +965,14 @@ impl ManagedProcess {
             return Ok(status);
         }
         #[cfg(windows)]
-        let observed = self.child.inner_mut().try_wait();
+        let 已观察状态 = self.child.inner_mut().try_wait();
         #[cfg(not(windows))]
-        let observed = self.child.try_wait();
-        if let Ok(Some(status)) = observed {
+        let 已观察状态 = self.child.try_wait();
+        if let Ok(Some(status)) = 已观察状态 {
             return Ok(status);
         }
         Err(ProcessError::ProcessTreeTermination(
-            observed
+            已观察状态
                 .err()
                 .map(|error| error.to_string())
                 .unwrap_or_else(|| {
