@@ -425,10 +425,51 @@ mod tests {
         let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
         let 工作目录 = std::env::temp_dir();
-        let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
+        let mut 进程 = AppServerProcess::使用配置启动(
+            &可执行文件,
+            &工作目录,
+            Some(Path::new(&主目录)),
+            &[
+                "features.hooks=true".into(),
+                "developer_instructions=\"Twinny 参数 测试\"".into(),
+                "hooks.PreToolUse=[{matcher=\"^Bash$\",hooks=[{type=\"command\",command=\"twinny-test-hook\",timeout=10}]}]".into(),
+            ],
+        )
+        .await
+        .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        let 配置 = 进程
+            .request(100, "config/read", json!({"includeLayers":false}))
             .await
             .unwrap();
-        进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        assert_eq!(
+            配置.pointer("/result/config/developer_instructions"),
+            Some(&json!("Twinny 参数 测试"))
+        );
+        let 钩子 = 进程
+            .request(
+                101,
+                "hooks/list",
+                json!({"cwds":[工作目录.to_str().unwrap()]}),
+            )
+            .await
+            .unwrap();
+        assert!(
+            钩子
+                .pointer("/result/data")
+                .and_then(Value::as_array)
+                .is_some_and(
+                    |条目| 条目
+                        .iter()
+                        .any(
+                            |项| 项["hooks"].as_array().is_some_and(|列表| 列表.iter().any(
+                                |钩子| 钩子["command"] == "twinny-test-hook"
+                                    && 钩子["source"] == "sessionFlags"
+                                    && 钩子["enabled"] == true
+                            ))
+                        )
+                )
+        );
         let (连接, mut 事件) = Codex连接::启动(进程);
         let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();

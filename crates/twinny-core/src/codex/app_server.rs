@@ -354,6 +354,16 @@ impl AppServerProcess {
         working_directory: impl AsRef<Path>,
         codex_home: Option<&Path>,
     ) -> Result<Self, AppServerError> {
+        Self::使用配置启动(binary, working_directory, codex_home, &[]).await
+    }
+
+    /// 将调用方提供的官方 `-c` 配置覆盖作为独立参数传递给 App Server。
+    pub async fn 使用配置启动(
+        binary: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        codex_home: Option<&Path>,
+        配置覆盖: &[std::ffi::OsString],
+    ) -> Result<Self, AppServerError> {
         let mut command = Command::new(binary.as_ref());
         command
             .args(app_server_args())
@@ -361,6 +371,10 @@ impl AppServerProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        for 覆盖 in 配置覆盖 {
+            command.arg("-c").arg(覆盖);
+        }
 
         if let Some(home) = codex_home {
             command.env("CODEX_HOME", home);
