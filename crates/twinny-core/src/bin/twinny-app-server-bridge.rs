@@ -323,14 +323,16 @@ async fn 运行(
     let mut 已初始化 = false;
     let mut 活动 = HashMap::<String, 跟踪>::new();
     let mut 上游已结束 = false;
+    let mut 关闭任务 = None;
+    let mut 退出成功 = None;
     let 结果 = loop {
         tokio::select! {
             _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".to_owned()); },
-            消息 = 输入.recv() => match 消息 {
-                None => break Ok(()),
+            消息 = 输入.recv(), if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
+                None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                 Some(Err(错误)) => break Err(错误.into()),
                 Some(Ok(消息)) => match 消息.get("type").and_then(Value::as_str) {
-                    Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => break Ok(()),
+                    Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some("send") if 消息.as_object().is_some_and(|o| o.len() == 2) && 消息.get("message").is_some_and(Value::is_object) => {
                         let 原始 = 消息["message"].clone();
                         let 方法 = 原始.get("method").and_then(Value::as_str);
@@ -401,9 +403,8 @@ async fn 运行(
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StderrClosed, .. }) => {},
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {},
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
-                    上游已结束 = true;
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
-                    break if status.success() { Ok(()) } else { Err("upstream exited unsuccessfully".into()) };
+                    退出成功 = Some(status.success());
                 },
                 Some(事件) => {
                     let 用时 = match &事件 {
@@ -414,11 +415,24 @@ async fn 运行(
                     if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"event":内容})) { break Err(e.into()); }
                 },
-                None => { 上游已结束 = true; break Err("controller stopped; outcome unknown".into()); },
+                None => {
+                    上游已结束 = true;
+                    break match 退出成功 {
+                        Some(true) => Ok(()),
+                        Some(false) => Err("upstream exited unsuccessfully".into()),
+                        None if 关闭任务.is_some() => Ok(()),
+                        None => Err("controller stopped; outcome unknown".into()),
+                    };
+                },
             }
         }
     };
-    let 回收 = if 上游已结束 {
+    let 回收 = if let Some(任务) = 关闭任务 {
+        任务
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|结果| 结果.map_err(|e| e.to_string()))
+    } else if 上游已结束 {
         Ok(())
     } else {
         控制.关闭().await.map_err(|e| e.to_string())

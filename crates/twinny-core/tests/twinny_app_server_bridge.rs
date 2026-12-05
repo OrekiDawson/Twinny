@@ -17,13 +17,20 @@ fn main() {
  for line in input.lock().lines() {
   let line = line.unwrap();
   if line.contains("initialize\"") {
-   writeln!(out, "{{\"id\":1,\"result\":{{\"ready\":true}}}}").unwrap();
+   if line.contains("fail-init") {
+    writeln!(out, "{{\"id\":{},\"error\":{{\"code\":-32000,\"message\":\"init failed\"}}}}", request_id(&line)).unwrap();
+   } else {
+    writeln!(out, "{{\"id\":{},\"result\":{{\"ready\":true}}}}", request_id(&line)).unwrap();
+   }
   } else if line.contains("initialized\"") {
    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"u\"}}}}}}").unwrap();
    writeln!(out, "{{\"method\":\"test/pid\",\"params\":{{\"pid\":{}}}}}", std::process::id()).unwrap();
   } else if line.contains("test/first") {
    for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
    writeln!(out, "{{\"id\":{},\"result\":{{\"first\":true}}}}", request_id(&line)).unwrap();
+  } else if line.contains("test/stderr") {
+   eprintln!("fixture stderr");
+   writeln!(out, "{{\"id\":{},\"result\":\"stderr-written\"}}", request_id(&line)).unwrap();
   } else if line.contains("test/environment") {
    let home = std::env::var("CODEX_HOME").unwrap_or_default();
    let args: Vec<_> = std::env::args().collect();
@@ -511,6 +518,90 @@ fn 输出持续阻塞时关闭连接且不无限积压() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(!状态.success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 初始化失败保留原始错误并拒绝目标() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":"client-init","method":"initialize","params":{"mode":"fail-init"}}}));
+    let 回应 = 桥.next();
+    assert_eq!(回应["message"]["id"], "client-init");
+    assert_eq!(回应["message"]["error"]["message"], "init failed");
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":1000,"completionTimeoutMs":0}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/rejected" {
+            assert_eq!(事件["message"], "connection is not initialized");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 活动目标在进程退出或主动关闭时收到失败() {
+    for 主动关闭 in [false, true] {
+        let (mut 桥, dir) = 启动();
+        桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+        assert_eq!(桥.next()["message"]["id"], 1);
+        桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+        桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        loop {
+            let 事件 = 桥.next();
+            if 事件["type"] == "goal/event" && 事件["event"]["type"] == "changed" {
+                break;
+            }
+        }
+        if 主动关闭 {
+            桥.send(json!({"type":"close"}));
+        } else {
+            桥.send(json!({"type":"send","message":{"id":9,"method":"test/exit"}}));
+        }
+        let mut 失败 = false;
+        let mut 退出码 = None;
+        while let Ok(事件) = 桥.lines.recv_timeout(Duration::from_secs(15)) {
+            if 事件["type"] == "goal/event" && 事件["event"]["type"] == "failure" {
+                assert_eq!(事件["operationId"], "op");
+                失败 = true;
+            }
+            if 事件["type"] == "exit" {
+                退出码 = 事件["code"].as_i64();
+            }
+        }
+        let 状态 = 桥.child.wait().unwrap();
+        assert!(失败, "活动 Goal 的失败事件丢失");
+        if 主动关闭 {
+            assert!(状态.success());
+        } else {
+            assert_eq!(退出码, Some(7));
+            assert!(!状态.success());
+        }
+        drop(桥);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn 标准错误与协议响应均被转发() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
+    let (mut 标准错误, mut 响应) = (false, false);
+    while !标准错误 || !响应 {
+        let 事件 = 桥.next();
+        标准错误 |= 事件["type"] == "stderr"
+            && 事件["message"]
+                .as_str()
+                .is_some_and(|s| s.contains("fixture stderr"));
+        响应 |= 事件["type"] == "upstream" && 事件["message"]["result"] == "stderr-written";
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
