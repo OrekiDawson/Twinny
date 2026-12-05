@@ -266,7 +266,7 @@ async function readGitHubReleaseMetadata(options: {
   packageName: string;
   fetchImpl: typeof fetch;
 }): Promise<GitHubReleaseCandidate | undefined> {
-  const releases: unknown[] = [];
+  let newest: GitHubReleaseCandidate | undefined;
   const headers = { Accept: "application/vnd.github+json", "User-Agent": "twinny-updater" };
   for (let page = 1; page <= 1000; page += 1) {
     const response = await options.fetchImpl(
@@ -276,43 +276,45 @@ async function readGitHubReleaseMetadata(options: {
     if (!response.ok) throw new Error(`GitHub Release lookup failed: ${response.status}`);
     const pageReleases: unknown = await response.json();
     if (!Array.isArray(pageReleases)) throw new Error("GitHub Release response is not an array");
-    releases.push(...pageReleases);
+    for (const value of pageReleases) {
+      const candidate = parseGitHubRelease(value, options);
+      if (!candidate) continue;
+      const comparison = newest ? compareTwinnyVersions(candidate.version, newest.version) : 1;
+      if (comparison !== undefined && comparison > 0) newest = candidate;
+    }
     const hasNextPage = /<[^>]+>\s*;\s*rel="next"/i.test(response.headers.get("link") ?? "");
     if (!hasNextPage) break;
     if (page === 1000) throw new Error("GitHub Release lookup exceeded the supported page limit");
   }
 
-  const candidates: GitHubReleaseCandidate[] = [];
-  for (const value of releases) {
-    if (!value || typeof value !== "object") continue;
+  return newest;
+}
+
+function parseGitHubRelease(value: unknown, options: { channel: UpgradeChannel; packageName: string }): GitHubReleaseCandidate | undefined {
+    if (!value || typeof value !== "object") return undefined;
     const release = value as Record<string, unknown>;
-    if (release.draft !== false || release.prerelease !== (options.channel === "beta") || typeof release.tag_name !== "string") continue;
+    if (release.draft !== false || release.prerelease !== (options.channel === "beta") || typeof release.tag_name !== "string") return undefined;
     const version = release.tag_name.startsWith("v") ? release.tag_name.slice(1) : release.tag_name;
-    if (!isExpectedTwinnyVersion(version)) continue;
+    if (!isExpectedTwinnyVersion(version)) return undefined;
     const parsed = parseTwinnyVersion(version);
-    if (!parsed || Boolean(parsed.prerelease) !== (options.channel === "beta")) continue;
-    if (!Array.isArray(release.assets)) continue;
+    if (!parsed || Boolean(parsed.prerelease) !== (options.channel === "beta")) return undefined;
+    if (!Array.isArray(release.assets)) return undefined;
     const assetName = `${options.packageName}-${version}.tgz`;
     const assets = release.assets.filter((asset): asset is Record<string, unknown> =>
       Boolean(asset) && typeof asset === "object" && (asset as Record<string, unknown>).name === assetName
     );
-    if (assets.length !== 1) continue;
+    if (assets.length !== 1) return undefined;
     const asset = assets[0];
-    if (asset.state !== "uploaded" || typeof asset.digest !== "string" || !/^sha256:[0-9a-f]{64}$/i.test(asset.digest)) continue;
-    if (typeof asset.browser_download_url !== "string") continue;
+    if (asset.state !== "uploaded" || typeof asset.digest !== "string" || !/^sha256:[0-9a-f]{64}$/i.test(asset.digest)) return undefined;
+    if (typeof asset.browser_download_url !== "string") return undefined;
     const url = new URL(asset.browser_download_url);
-    if (url.protocol !== "https:" || url.hostname !== "github.com" || !url.pathname.startsWith("/OrekiDawson/codex-twinny-bridge/releases/download/")) continue;
-    candidates.push({
+    if (url.protocol !== "https:" || url.hostname !== "github.com" || !url.pathname.startsWith("/OrekiDawson/codex-twinny-bridge/releases/download/")) return undefined;
+    return {
       version,
       ...(typeof release.published_at === "string" ? { publishedAt: release.published_at } : {}),
       artifactUrl: url.href,
       artifactSha256: asset.digest.slice("sha256:".length).toLowerCase()
-    });
-  }
-  return candidates.reduce<GitHubReleaseCandidate | undefined>((newest, candidate) => {
-    const comparison = newest ? compareTwinnyVersions(candidate.version, newest.version) : 1;
-    return comparison !== undefined && comparison > 0 ? candidate : newest;
-  }, undefined);
+    };
 }
 
 async function installTwinnyRunner(options: {
