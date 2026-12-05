@@ -644,7 +644,7 @@ mod tests {
     async fn 意外审批通知失败后仍可归档会话() {
         let 进程 = test_app_server(
             r#"[Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{}}'); for ($i=0; $i -lt 2; $i++) { $请求=[Console]::In.ReadLine() | ConvertFrom-Json; if ($请求.method -ne 'thread/archive') { exit 2 }; [Console]::Out.WriteLine('{"id":' + $请求.id + ',"result":{}}') }; Start-Sleep -Seconds 60"#,
-            r#"printf '%s\n' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{}}'; IFS= read -r a; IFS= read -r b; case "$a$b" in *'"method":"thread/archive"'*'"method":"thread/archive"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{}}'; exec sleep 60"#,
+            r#"printf '%s\n' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{}}'; IFS= read -r first_archive_request; IFS= read -r second_archive_request; case "$first_archive_request$second_archive_request" in *'"method":"thread/archive"'*'"method":"thread/archive"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{}}'; exec sleep 60"#,
         ).await;
         let (连接, 事件) = Codex连接::启动(进程);
         let (_目标, _开始, _完成, 失败, 消费者) =
