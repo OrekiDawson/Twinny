@@ -1,6 +1,10 @@
 import copy
 import hashlib
 import json
+import os
+import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -117,6 +121,8 @@ class 发行测试(unittest.TestCase):
                 self.wfile.write(正文)
 
             def do_GET(self):
+                if self.path == "/tags":
+                    return self.回复(200, 状态["tags"])
                 if self.path.startswith("/releases?"):
                     return self.回复(200, [状态["release"]] if 状态["release"] else [])
                 if self.path == "/releases/42":
@@ -168,6 +174,71 @@ class 发行测试(unittest.TestCase):
             self.assertFalse(状态["release"]["draft"])
             self.assertEqual(状态["latest"], "false")
             self.assertEqual(len(状态["release"]["assets"]), 2)
+
+            # 执行工作流中的原始命令，子进程只能连接隔离的本地 API。
+            状态.update(tags={}, release=None, latest=None)
+            工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+            标签命令 = re.findall(r"(?m)^\s*run: (python scripts/发行渠道\.py tag .+)$", 工作流)
+            发布命令 = re.findall(r"(?m)^\s*run: (python scripts/发行渠道\.py github .+)$", 工作流)
+            self.assertEqual(len(标签命令), 1)
+            self.assertEqual(len(发布命令), 1)
+            bash = shutil.which("bash")
+            if not bash:
+                self.skipTest("工作流使用 bash，当前环境没有 bash")
+            with tempfile.TemporaryDirectory() as 目录:
+                根 = Path(目录)
+                (根 / "scripts").mkdir()
+                shutil.copy(Path(发行.__file__), 根 / "scripts/发行渠道.py")
+                (根 / "artifacts").mkdir()
+                名称 = f"codex-twinny-bridge-{版本}.tgz"
+                内容 = b"isolated candidate"
+                (根 / "artifacts" / 名称).write_bytes(内容)
+                (根 / "artifacts/SHA256SUMS").write_bytes(f"{hashlib.sha256(内容).hexdigest()}  {名称}\n".encode("ascii"))
+                (根 / "sitecustomize.py").write_text('''
+import json, os, socket, subprocess, types, urllib.parse, urllib.request
+port = int(os.environ["TWINNY_TEST_PORT"])
+original_connect = socket.create_connection
+def connect(address, *args, **kwargs):
+    if address[0] != "127.0.0.1" or address[1] != port:
+        raise RuntimeError("隔离演练禁止外部网络")
+    return original_connect(address, *args, **kwargs)
+socket.create_connection = connect
+original_open = urllib.request.OpenerDirector.open
+def open_local(self, request, *args, **kwargs):
+    url = urllib.parse.urlsplit(request.full_url)
+    if url.hostname not in ("api.github.com", "uploads.github.com"):
+        raise RuntimeError("隔离演练拒绝未知地址")
+    prefix = "/repos/OrekiDawson/Twinny"
+    if not url.path.startswith(prefix + "/"):
+        raise RuntimeError("隔离演练拒绝未知仓库")
+    path = url.path[len(prefix):]
+    if url.hostname == "uploads.github.com":
+        path = path.removeprefix("/releases")
+    target = "http://127.0.0.1:" + str(port) + path + ("?" + url.query if url.query else "")
+    local = urllib.request.Request(target, data=request.data, headers=dict(request.header_items()), method=request.get_method())
+    return original_open(self, local, *args, **kwargs)
+urllib.request.OpenerDirector.open = open_local
+def fake_git(args, **kwargs):
+    if args[:4] != ["git", "ls-remote", "--tags", "--refs"]:
+        raise RuntimeError("隔离演练禁止其他子进程")
+    import http.client
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    client.request("GET", "/tags")
+    tags = json.loads(client.getresponse().read())
+    client.close()
+    return types.SimpleNamespace(stdout="".join(sha + "\\trefs/tags/" + name + "\\n" for name, sha in tags.items()))
+subprocess.run = fake_git
+''', encoding="utf-8")
+                环境 = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP") if k in os.environ}
+                环境.update(PYTHONPATH=str(根), TWINNY_TEST_PORT=str(服务器.server_port), GH_TOKEN="isolated-test", GITHUB_RUN_ID="123", GITHUB_SHA=提交, RELEASE_SHA=提交, RELEASE_VERSION=版本)
+                命令 = [标签命令[0], 发布命令[0].replace("${{ needs.build.outputs.version }}", "$RELEASE_VERSION")]
+                for 条目 in 命令:
+                    结果 = subprocess.run([bash, "-c", 条目], cwd=根, env=环境, timeout=30, capture_output=True, text=True)
+                    self.assertEqual(结果.returncode, 0, 结果.stderr)
+                self.assertEqual(状态["tags"], {版本: 提交})
+                self.assertFalse(状态["release"]["draft"])
+                self.assertEqual(状态["latest"], "false")
+                self.assertEqual({项["name"] for 项 in 状态["release"]["assets"]}, {名称, "SHA256SUMS"})
         finally:
             服务器.shutdown()
             服务器.server_close()
