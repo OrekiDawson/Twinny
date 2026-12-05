@@ -37,8 +37,12 @@ jobs:
             echo 'rust=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if [[ "$(git rev-parse HEAD^1)" != "$BASE_SHA" || "$(git rev-parse HEAD^2)" != "$HEAD_SHA" ]]; then
+            echo '::error::检出的合并提交与 PR 基线或头提交不一致。'
+            exit 1
+          fi
           set +e
-          git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- Cargo.toml Cargo.lock crates locales scripts/cargo-msvc.cmd .github/workflows/rust-ci.yml
+          git diff --quiet HEAD^1 HEAD -- Cargo.toml Cargo.lock crates locales scripts/cargo-msvc.cmd .github/workflows/rust-ci.yml
           result=$?
           set -e
           case "$result" in
