@@ -20,6 +20,29 @@ afterEach(async () => {
 });
 
 describe("update command", () => {
+  it("rejects a concurrent runner update while installation is in progress", async () => {
+    const home = await configuredHome();
+    let 放行!: () => void;
+    let 已开始!: () => void;
+    const 等待安装 = new Promise<void>((resolve) => { 放行 = resolve; });
+    const 安装开始 = new Promise<void>((resolve) => { 已开始 = resolve; });
+    const runCommand = vi.fn(async () => {
+      已开始();
+      await 等待安装;
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+    const options = { home, restart: false, packageSpec: "fixture", runCommand: runCommand as unknown as UpdateCommandRunner, stdout: createOutput().writer };
+    const 首次更新 = runUpdateCommand(options);
+    await 安装开始;
+    try {
+      await expect(runUpdateCommand(options)).rejects.toThrow();
+      expect(runCommand).toHaveBeenCalledTimes(1);
+    } finally {
+      放行();
+      await 首次更新;
+    }
+  });
+
   it("installs a temporary archive of the currently executing package", async () => {
     const home = await configuredHome();
     const runCommand = vi.fn(async (_command: string, args: string[]) => {
@@ -43,6 +66,8 @@ describe("update command", () => {
       expect.objectContaining({ stdio: "pipe" })
     );
     expect(runCommand.mock.calls[0][1]).toContain("--ignore-scripts");
+    await runUpdateCommand({ home, platform: "darwin", restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: output.writer });
+    expect(await fs.readdir(path.join(twinnyRunnerDir(home), ".twinny-archives"))).toHaveLength(1);
   });
 
   it("reinstalls from the lockfile after the temporary pack directory is removed", async () => {
@@ -59,7 +84,12 @@ describe("update command", () => {
     const runner = twinnyRunnerDir(home);
     const lock = JSON.parse(await fs.readFile(path.join(runner, "package-lock.json"), "utf8"));
     expect(lock.packages[""].dependencies["twinny-runner-fixture"]).toContain(".twinny-archives");
-    await execa("npm", ["ci", "--prefix", runner, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], { stdio: "pipe" });
+    const resolved = lock.packages["node_modules/twinny-runner-fixture"].resolved;
+    expect(resolved).toMatch(/^file:/);
+    expect((await fs.stat(path.resolve(runner, resolved.slice("file:".length)))).isFile()).toBe(true);
+    const cache = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-reinstall-cache-"));
+    tempDirs.push(cache);
+    await execa("npm", ["ci", "--prefix", runner, "--cache", cache, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], { stdio: "pipe" });
     expect(await fs.readFile(path.join(runner, "node_modules", "twinny-runner-fixture", "dist", "main.js"), "utf8")).toContain("fixture");
   }, 30_000);
 

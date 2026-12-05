@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { readConfigStatus } from "../config/index.js";
+import { acquireTwinnyLock } from "../lock/index.js";
 import { restartLaunchAgent } from "../launchd/install.js";
 import {
   launchAgentLabelForHomeRandom,
@@ -63,9 +65,11 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
   const packageSpec = options.packageSpec ?? fileURLToPath(new URL("../../", import.meta.url));
   const registry = options.registry ?? status.config.upgrade.registry;
   const runCommand = options.runCommand ?? execa;
-  if (options.packageSpec) {
-    await installRunnerPackage(runnerDir, packageSpec, runCommand, registry);
-  } else {
+  const 更新锁 = await acquireTwinnyLock({ lockFile: path.join(runnerDir, ".twinny-update.lock") });
+  try {
+    if (options.packageSpec) {
+      await installRunnerPackage(runnerDir, packageSpec, runCommand, registry);
+    } else {
     const stage = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-runner-update-"));
     try {
       const packed = await runCommand("npm", ["pack", "--ignore-scripts", "--silent", "--json", "--pack-destination", stage, packageSpec], { stdio: "pipe" });
@@ -82,12 +86,28 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
       }
       const 归档目录 = path.join(runnerDir, ".twinny-archives");
       await fs.mkdir(归档目录, { recursive: true });
-      const 持久归档 = path.join(归档目录, `${randomUUID()}.tgz`);
-      await fs.copyFile(path.join(stage, filename), 持久归档);
+      const 来源归档 = path.join(stage, filename);
+      const 摘要 = await 计算归档摘要(来源归档);
+      const 持久归档 = path.join(归档目录, `${摘要}.tgz`);
+      try {
+        if (await 计算归档摘要(持久归档) !== 摘要) throw new Error("Cached runner archive has an invalid digest");
+      } catch (error) {
+        if (!isNodeError(error, "ENOENT")) throw error;
+        const 临时归档 = path.join(归档目录, `${randomUUID()}.tmp`);
+        try {
+          await fs.copyFile(来源归档, 临时归档);
+          await fs.rename(临时归档, 持久归档);
+        } finally {
+          await fs.rm(临时归档, { force: true });
+        }
+      }
       await installRunnerPackage(runnerDir, 持久归档, runCommand, registry);
     } finally {
       await fs.rm(stage, { recursive: true, force: true });
     }
+    }
+  } finally {
+    await 更新锁.release();
   }
   output.write(`Updated Twinny runner: ${runnerBinary}\n`);
 
@@ -126,6 +146,12 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
   }
   output.write("Twinny restarted.\n");
   return { home, runnerDir, runnerBinary, packageSpec, managedServiceUsesRunner, launchAgentUsesRunner, restarted: true };
+}
+
+async function 计算归档摘要(归档: string): Promise<string> {
+  const 摘要 = createHash("sha256");
+  for await (const 数据 of createReadStream(归档)) 摘要.update(数据);
+  return 摘要.digest("hex");
 }
 
 async function installRunnerPackage(
