@@ -123,9 +123,19 @@ impl 目标控制器 {
         连接: Codex连接,
         上游: Codex事件接收器,
     ) -> (Self, mpsc::Receiver<目标控制事件>) {
+        Self::启动于水位(连接, 上游, 0)
+    }
+
+    /// 握手阶段独占消费者须先按序处理并交付所有事件，再以最后处理序号移交接收器。
+    /// 水位不得跳过、重放或与另一个消费者共享；移交后不再读取该接收器。
+    pub fn 启动于水位(
+        连接: Codex连接,
+        上游: Codex事件接收器,
+        已应用水位: u64,
+    ) -> (Self, mpsc::Receiver<目标控制事件>) {
         let (命令发送, 命令接收) = mpsc::channel(64);
         let (事件发送, 事件接收) = mpsc::channel(128);
-        tokio::spawn(运行(连接.clone(), 上游, 命令接收, 事件发送));
+        tokio::spawn(运行(连接.clone(), 上游, 命令接收, 事件发送, 已应用水位));
         (
             Self {
                 命令: 命令发送,
@@ -185,6 +195,7 @@ async fn 运行(
     mut 上游: Codex事件接收器,
     mut 命令: mpsc::Receiver<命令>,
     事件: mpsc::Sender<目标控制事件>,
+    mut 已应用水位: u64,
 ) {
     let mut 路由 = 目标事件路由::default();
     let mut 活动 = HashMap::<String, 运行中>::new();
@@ -192,7 +203,6 @@ async fn 运行(
     let (请求发送, mut 请求接收) = mpsc::channel::<请求结果>(64);
     let mut 代次 = 0_u64;
     let mut 未完成请求 = 0_usize;
-    let mut 已应用水位 = 0_u64;
     let mut 待应用响应 = Vec::<请求结果>::new();
     let mut 时钟 = tokio::time::interval(Duration::from_millis(50));
     let mut 关闭回复 = None;
@@ -541,6 +551,62 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 握手事件消费后从原水位移交并继续处理积压() {
+        let 进程 = test_app_server(
+            r#"$p=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"handshake-notice","params":{}}'); [Console]::Out.WriteLine('{"id":"handshake-approval","method":"approval","params":{}}'); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if($r.id -ne 'handshake-approval' -or $r.result.ok -ne $true){exit 2}; [Console]::Out.WriteLine('{"method":"handoff-backlog","params":{}}'); [Console]::Out.WriteLine((@{id=$p.id;result=@{}}|ConvertTo-Json -Compress)); $a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r p; printf '%s\n' '{"method":"handshake-notice","params":{}}' '{"id":"handshake-approval","method":"approval","params":{}}'; IFS= read -r r; case "$r" in *'"handshake-approval"'*'"ok":true'*|*'"ok":true'*'"handshake-approval"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"handoff-backlog","params":{}}' '{"id":1,"result":{}}'; IFS= read -r a; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 上游) = Codex连接::启动(进程);
+        let 请求连接 = 连接.clone();
+        let 握手 = tokio::spawn(async move {
+            请求连接.请求带事件水位("handshake", json!({})).await
+        });
+        let (序号, 通知) = 上游.recv带序号().await.unwrap();
+        assert_eq!(序号, 1);
+        assert!(
+            matches!(通知, AppServerEvent::Notification(值) if 值["method"] == "handshake-notice")
+        );
+        let (序号, 审批) = 上游.recv带序号().await.unwrap();
+        assert_eq!(序号, 2);
+        assert!(
+            matches!(审批, AppServerEvent::ServerRequest(值) if 值["id"] == "handshake-approval")
+        );
+        连接
+            .回复服务端(json!("handshake-approval"), json!({"ok":true}))
+            .await
+            .unwrap();
+        let 响应 = 握手.await.unwrap().unwrap();
+        assert_eq!(响应.事件水位, 3);
+        let (控制, mut 事件) = 目标控制器::启动于水位(连接, 上游, 2);
+        控制
+            .开始(参数("a", "op", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        let mut 已见积压 = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::上游 {
+                        序号: 3,
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "handoff-backlog" => 已见积压 = true,
+                    目标控制事件::结果 { 状态, .. } => {
+                        assert!(已见积压);
+                        assert_eq!(状态, "blocked");
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
 
     #[test]
     fn 水位之后的通知不会被较旧快照覆盖() {
