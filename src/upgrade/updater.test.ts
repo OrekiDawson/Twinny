@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execa } from "execa";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTwinnyConfig } from "../config/index.js";
 import { acquireTwinnyLock } from "../lock/index.js";
@@ -122,6 +123,7 @@ describe("Twinny updater", () => {
     expect(result.kind).toBe("scheduled");
     if (result.kind !== "scheduled") throw new Error("expected scheduled result");
     tempFiles.push(result.helperLogFile);
+    await 准备版本模块(result.preparedRunnerDir);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
@@ -159,6 +161,7 @@ describe("Twinny updater", () => {
     });
     if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
     tempFiles.push(结果.helperLogFile);
+    await 准备版本模块(结果.preparedRunnerDir);
     const 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
     expect(助手源码).toContain("await applyUpgrade();");
     await fs.writeFile(结果.helperScriptFile, 助手源码.replace("await applyUpgrade();", "log(\"lock acquired after retry\");"));
@@ -190,12 +193,33 @@ describe("Twinny updater", () => {
     });
     if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
     tempFiles.push(结果.helperLogFile);
+    await 准备版本模块(结果.preparedRunnerDir);
     const 清单 = path.join(twinnyRunnerDir(主目录), "node_modules", "codex-twinny-bridge", "package.json");
     await fs.writeFile(清单, JSON.stringify({ version: "1.3.0" }));
     await expect(execa(process.execPath, [结果.helperScriptFile])).resolves.toMatchObject({ exitCode: 0 });
     expect(JSON.parse(await fs.readFile(结果.helperStatusFile, "utf8"))).toEqual({ status: "skipped_runner_changed" });
     expect(JSON.parse(await fs.readFile(清单, "utf8"))).toEqual({ version: "1.3.0" });
     await expect(fs.stat(path.dirname(结果.preparedRunnerDir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("continues when the runner changed but remains older than the candidate", async () => {
+    const 主目录 = await tempHome();
+    const 结果 = await prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(主目录), currentVersion: "1.1.0", channel: "stable",
+      fetchImpl: fetchForReleases([release("1.2.0", false)]),
+      runCommand: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })) as unknown as RunCommand,
+      platform: "darwin", spawnHelper: false, helperDelayMs: 0, verifyManagedServiceUsesRunner: false
+    });
+    if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
+    tempFiles.push(结果.helperLogFile);
+    await 准备版本模块(结果.preparedRunnerDir);
+    const 清单 = path.join(twinnyRunnerDir(主目录), "node_modules", "codex-twinny-bridge", "package.json");
+    await fs.writeFile(清单, JSON.stringify({ version: "1.1.5" }));
+    const 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
+    await fs.writeFile(结果.helperScriptFile, 助手源码.replace("await applyUpgrade();", "log(\"candidate remains newer\");"));
+    await expect(execa(process.execPath, [结果.helperScriptFile])).resolves.toMatchObject({ exitCode: 0 });
+    expect(JSON.parse(await fs.readFile(结果.helperStatusFile, "utf8"))).toEqual({ status: "completed" });
+    expect(await fs.readFile(结果.helperLogFile, "utf8")).toContain("candidate remains newer");
   });
 
   it("does not offer a downgrade when the installed runner is already newer", async () => {
@@ -206,7 +230,7 @@ describe("Twinny updater", () => {
     const 结果 = await prepareAndScheduleTwinnyUpgrade({
       config: createConfig(主目录), currentVersion: "1.1.0", channel: "stable",
       fetchImpl: fetchForReleases([release("1.2.0", false)]),
-      runCommand: 执行 as unknown as RunCommand, platform: "darwin", spawnHelper: false
+      runCommand: 执行 as unknown as RunCommand, platform: "darwin", spawnHelper: false, verifyManagedServiceUsesRunner: false
     });
     expect(结果.kind).toBe("no_update");
     expect(执行).not.toHaveBeenCalled();
@@ -240,6 +264,7 @@ describe("Twinny updater", () => {
     });
     if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
     tempFiles.push(结果.helperLogFile);
+    await 准备版本模块(结果.preparedRunnerDir);
     const 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
     const 等待函数 = "async function waitForLockReleased(timeoutMs) {";
     expect(助手源码).toContain(等待函数);
@@ -265,6 +290,7 @@ describe("Twinny updater", () => {
     });
     if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
     tempFiles.push(结果.helperLogFile);
+    await 准备版本模块(结果.preparedRunnerDir);
     let 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
     const 复制数据 = "fs.cpSync(payload.sqliteDir, backup, { recursive: true, preserveTimestamps: true });";
     expect(助手源码).toContain(复制数据);
@@ -374,6 +400,7 @@ describe("Twinny updater", () => {
 
   it("refuses to schedule when the managed service is not using the runner", async () => {
     const home = await tempHome();
+    await fs.rm(path.join(twinnyRunnerDir(home), "node_modules", "codex-twinny-bridge", "package.json"));
     const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     await expect(prepareAndScheduleTwinnyUpgrade({
       config: createConfig(home),
@@ -421,6 +448,15 @@ function fetchForReleases(releases: unknown[], archive = packageBytes) {
       }
     }), { status: 200 });
   }) as unknown as typeof fetch;
+}
+
+async function 准备版本模块(运行器: string): Promise<void> {
+  const 目录 = path.join(运行器, "node_modules", "codex-twinny-bridge");
+  const 文件 = path.join(目录, "dist", "upgrade", "version.js");
+  await fs.mkdir(path.dirname(文件), { recursive: true });
+  await fs.writeFile(path.join(目录, "package.json"), JSON.stringify({ type: "module" }));
+  const 源码 = await fs.readFile(new URL("./version.ts", import.meta.url), "utf8");
+  await fs.writeFile(文件, ts.transpileModule(源码, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
 }
 
 async function tempHome(): Promise<string> {

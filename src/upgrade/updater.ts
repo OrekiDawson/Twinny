@@ -100,7 +100,6 @@ interface HelperPayload {
   runnerDir: string;
   runnerBinary: string;
   preparedRunnerDir?: string;
-  expectedRunnerVersion?: string;
   sqliteDir: string;
   runtimeDir: string;
   lockFile: string;
@@ -185,6 +184,9 @@ export async function prepareAndScheduleTwinnyUpgrade(
     return { kind: "no_update", check };
   }
   const paths = createRuntimePaths(options.config.home);
+  if (options.verifyManagedServiceUsesRunner !== false) {
+    await 校验托管服务使用运行器(options.config, options.platform ?? process.platform);
+  }
   const 已安装清单 = path.join(twinnyRunnerDir(paths.home), "node_modules", DEFAULT_PACKAGE_NAME, "package.json");
   const 已安装版本: unknown = JSON.parse(await fs.readFile(已安装清单, "utf8")).version;
   if (typeof 已安装版本 !== "string") throw new Error("无法确认已安装的 Twinny runner 版本");
@@ -212,7 +214,6 @@ export async function prepareAndScheduleTwinnyUpgrade(
     config: options.config,
     platform: options.platform,
     preparedRunnerDir,
-    expectedRunnerVersion: 已安装版本,
     targetVersion: check.candidateVersion,
     expectedVersion: check.candidateVersion,
     runId,
@@ -389,7 +390,6 @@ async function scheduleHelper(options: {
   config: TwinnyConfig;
   platform?: NodeJS.Platform;
   preparedRunnerDir?: string;
-  expectedRunnerVersion?: string;
   targetVersion?: string;
   expectedVersion?: string;
   runId: string;
@@ -402,15 +402,7 @@ async function scheduleHelper(options: {
   const service = await helperServicePayload(options.config, options.platform ?? process.platform);
   const runnerBinary = twinnyRunnerBinaryPath(paths.home, options.platform ?? process.platform);
   if (options.action === "upgrade" && options.verifyManagedServiceUsesRunner !== false) {
-    const usesRunner = await currentServiceUsesRunner({
-      config: options.config,
-      home: paths.home,
-      runnerBinary,
-      service
-    });
-    if (!usesRunner) {
-      throw new Error("当前托管服务没有使用 Twinny runner，无法通过 /upgrade 安全替换。请先用 `twinny install` 以 runner 方式安装。");
-    }
+    await 校验托管服务使用运行器(options.config, options.platform ?? process.platform);
   }
   const helperDir = path.join(paths.runtimeDir, "upgrade");
   const helperScriptFile = path.join(helperDir, `${options.action}-${options.runId}.mjs`);
@@ -422,7 +414,6 @@ async function scheduleHelper(options: {
     runnerDir: twinnyRunnerDir(paths.home),
     runnerBinary,
     ...(options.preparedRunnerDir ? { preparedRunnerDir: options.preparedRunnerDir } : {}),
-    ...(options.expectedRunnerVersion ? { expectedRunnerVersion: options.expectedRunnerVersion } : {}),
     sqliteDir: paths.sqliteDir,
     runtimeDir: paths.runtimeDir,
     lockFile: paths.lockFile,
@@ -454,6 +445,17 @@ async function scheduleHelper(options: {
     child.unref();
   }
   return { helperScriptFile, helperLogFile, helperStatusFile: 助手状态文件路径 };
+}
+
+async function 校验托管服务使用运行器(config: TwinnyConfig, platform: NodeJS.Platform): Promise<void> {
+  const paths = createRuntimePaths(config.home);
+  const service = await helperServicePayload(config, platform);
+  const usesRunner = await currentServiceUsesRunner({
+    config, home: paths.home, runnerBinary: twinnyRunnerBinaryPath(paths.home, platform), service
+  });
+  if (!usesRunner) {
+    throw new Error("当前托管服务没有使用 Twinny runner，无法通过 /upgrade 安全替换。请先用 `twinny install` 以 runner 方式安装。");
+  }
 }
 
 async function currentServiceUsesRunner(input: {
@@ -528,6 +530,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
 const payload = ${JSON.stringify(payload, null, 2)};
 let 升级前运行时已停止 = false;
@@ -568,15 +571,25 @@ async function main() {
       let 当前版本;
       try {
         当前版本 = JSON.parse(fs.readFileSync(清单, "utf8")).version;
-        if (typeof 当前版本 !== "string" || !payload.expectedRunnerVersion) throw new Error("cannot verify installed runner version");
+        if (typeof 当前版本 !== "string" || typeof payload.targetVersion !== "string") throw new Error("cannot verify installed runner version");
       } catch (错误) {
         清理未启用的工作区();
         throw 错误;
       }
-      if (当前版本 !== payload.expectedRunnerVersion) {
+      let 版本比较;
+      try {
+        const 版本模块路径 = path.join(payload.preparedRunnerDir, "node_modules", "codex-twinny-bridge", "dist", "upgrade", "version.js");
+        const 版本模块 = await import(pathToFileURL(版本模块路径).href);
+        版本比较 = 版本模块.compareTwinnyVersions(payload.targetVersion, 当前版本);
+        if (版本比较 === undefined) throw new Error("invalid installed runner version");
+      } catch (错误) {
+        清理未启用的工作区();
+        throw 错误;
+      }
+      if (版本比较 <= 0) {
         清理未启用的工作区();
         写入助手状态("skipped_runner_changed");
-        log("runner version changed while waiting; upgrade skipped");
+        log("installed runner is not older than candidate; upgrade skipped");
         return;
       }
       写入助手状态("running");
