@@ -553,6 +553,94 @@ mod tests {
     use crate::codex::app_server::tests::test_app_server;
 
     #[tokio::test]
+    async fn 原始握手移交后外部响应和审批与目标请求同序() {
+        let 进程 = test_app_server(
+            r#"$i=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"hello"}'); [Console]::Out.WriteLine('{"id":"early","method":"approve"}'); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if($r.id -ne 'early' -or $r.result.ok -ne $true){exit 2}; [Console]::Out.WriteLine((@{id=$i.id;result=@{ready=$true}}|ConvertTo-Json -Compress)); $n=[Console]::In.ReadLine()|ConvertFrom-Json; if($n.method -ne 'initialized'){exit 3}; $o=[Console]::In.ReadLine()|ConvertFrom-Json; $g=[Console]::In.ReadLine()|ConvertFrom-Json; if($o.method -ne 'external' -or $g.method -ne 'thread/goal/get'){exit 4}; [Console]::Out.WriteLine('{"method":"before","params":{"threadId":"a"}}'); [Console]::Out.WriteLine((@{id=$o.id;result=@{external=$true}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine('{"id":"approval","method":"approve","params":{"threadId":"a"}}'); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if($r.id -ne 'approval' -or $r.result.ok -ne $true){exit 5}; [Console]::Out.WriteLine((@{id=$g.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r i; printf '%s\n' '{"method":"hello"}' '{"id":"early","method":"approve"}'; IFS= read -r r; case "$r" in *early*true*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"ready":true}}'; IFS= read -r n; case "$n" in *initialized*) ;; *) exit 3 ;; esac; IFS= read -r o; IFS= read -r g; case "$o:$g" in *external*thread/goal/get*) ;; *) exit 4 ;; esac; printf '%s\n' '{"method":"before","params":{"threadId":"a"}}' '{"id":2,"result":{"external":true}}' '{"id":"approval","method":"approve","params":{"threadId":"a"}}'; IFS= read -r r; case "$r" in *approval*true*) ;; *) exit 5 ;; esac; printf '%s\n' '{"id":3,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 接收) = Codex连接::启动(进程);
+        连接
+            .发送原始(json!({"id":"init-id","method":"initialize","params":{}}))
+            .await
+            .unwrap();
+        let (序号, 项) = 接收.recv带序号().await.unwrap();
+        assert_eq!(序号, 1);
+        assert!(matches!(项, AppServerEvent::Notification(v) if v["method"] == "hello"));
+        let (序号, 项) = 接收.recv带序号().await.unwrap();
+        assert_eq!(序号, 2);
+        assert!(matches!(项, AppServerEvent::ServerRequest(v) if v["id"] == "early"));
+        连接
+            .发送原始(json!({"id":"early","result":{"ok":true}}))
+            .await
+            .unwrap();
+        let (序号, 项) = 接收.recv带序号().await.unwrap();
+        assert_eq!(序号, 3);
+        assert!(
+            matches!(项, AppServerEvent::Response(v) if v == json!({"id":"init-id","result":{"ready":true}}))
+        );
+        连接
+            .发送原始(json!({"method":"initialized"}))
+            .await
+            .unwrap();
+        连接
+            .发送原始(json!({"id":1,"method":"external","params":{}}))
+            .await
+            .unwrap();
+        let (控制, mut 事件) = 目标控制器::启动于水位(连接.clone(), 接收, 序号);
+        let mut 启动参数 = 参数("a", "op", Duration::from_secs(10));
+        启动参数.动作 = 目标操作::获取;
+        控制.开始(启动参数).await.unwrap();
+        let mut 最近序号 = 3;
+        let mut 审批次数 = 0;
+        let mut 外部响应 = false;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::上游 { 序号, 事件, .. } => {
+                        assert_eq!(序号, 最近序号 + 1);
+                        最近序号 = 序号;
+                        if let AppServerEvent::Response(值) = 事件 {
+                            assert_eq!(值, json!({"id":1,"result":{"external":true}}));
+                            assert!(!外部响应);
+                            外部响应 = true;
+                        }
+                    }
+                    目标控制事件::服务端请求 {
+                        序号,
+                        操作,
+                        线程,
+                        请求,
+                    } => {
+                        assert_eq!(序号, 最近序号 + 1);
+                        最近序号 = 序号;
+                        assert_eq!(操作.as_deref(), Some("op"));
+                        assert_eq!(线程.as_deref(), Some("a"));
+                        assert_eq!(请求["id"], "approval");
+                        审批次数 += 1;
+                        连接
+                            .发送原始(json!({"id":"approval","result":{"ok":true}}))
+                            .await
+                            .unwrap();
+                    }
+                    目标控制事件::结果 { 操作, 状态, .. } => {
+                        assert_eq!(操作, "op");
+                        assert_eq!(状态, "blocked");
+                        assert!(外部响应);
+                        assert_eq!(审批次数, 1);
+                        assert_eq!(最近序号, 6);
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn 握手事件消费后从原水位移交并继续处理积压() {
         let 进程 = test_app_server(
             r#"$p=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"handshake-notice","params":{}}'); [Console]::Out.WriteLine('{"id":"handshake-approval","method":"approval","params":{}}'); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if($r.id -ne 'handshake-approval' -or $r.result.ok -ne $true){exit 2}; [Console]::Out.WriteLine('{"method":"handoff-backlog","params":{}}'); [Console]::Out.WriteLine((@{id=$p.id;result=@{}}|ConvertTo-Json -Compress)); $a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
