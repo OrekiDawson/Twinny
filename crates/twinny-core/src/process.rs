@@ -302,10 +302,13 @@ impl ManagedProcess {
         #[cfg(windows)]
         {
             let 根进程退出状态 = self.try_wait()?;
-            if let Err(作业对象错误) = self.start_kill()
-                && let Err(taskkill错误) = 清理_windows_子进程树(self.process_id).await
-            {
-                if 根进程退出状态.is_none() {
+            if let Err(作业对象错误) = self.start_kill() {
+                if 根进程退出状态.is_some() {
+                    return Err(ProcessError::ProcessTreeTermination(
+                        作业对象错误.to_string(),
+                    ));
+                }
+                if let Err(taskkill错误) = 清理_windows_子进程树(self.process_id).await {
                     if let Err(根进程终止错误) = self.child.start_kill() {
                         return Err(ProcessError::ProcessTreeTermination(format!(
                             "{作业对象错误}; taskkill failed: {taskkill错误}; terminating the root process also failed: {根进程终止错误}"
@@ -316,10 +319,10 @@ impl ManagedProcess {
                             "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process also failed: {根进程回收错误}"
                         )));
                     }
+                    return Err(ProcessError::ProcessTreeTermination(format!(
+                        "{作业对象错误}; taskkill failed: {taskkill错误}"
+                    )));
                 }
-                return Err(ProcessError::ProcessTreeTermination(format!(
-                    "{作业对象错误}; taskkill failed: {taskkill错误}"
-                )));
             }
             match 根进程退出状态 {
                 Some(status) => Ok(status),
@@ -392,14 +395,26 @@ async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()
             "taskkill exited with status {status}"
         ))),
         Ok(Err(error)) => Err(error),
-        Err(_) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            Err(io::Error::new(
+        Err(_) => match child.start_kill() {
+            Err(kill_error) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "taskkill exceeded its 10-second deadline",
-            ))
-        }
+                format!("taskkill exceeded its deadline and could not be stopped: {kill_error}"),
+            )),
+            Ok(()) => match tokio::time::timeout(Duration::from_secs(1), child.wait()).await {
+                Ok(Ok(_)) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "taskkill exceeded its 10-second deadline",
+                )),
+                Ok(Err(wait_error)) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("taskkill exceeded its deadline and reaping failed: {wait_error}"),
+                )),
+                Err(_) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "taskkill exceeded its deadline and did not exit after termination",
+                )),
+            },
+        },
     }
 }
 
@@ -658,7 +673,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn windows_shell_reads_stdin_and_returns_the_received_text() {
+    async fn windows_shell_读取标准输入并回显到标准输出() {
         let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
             .spawn(
                 "$line = [Console]::In.ReadLine(); [Console]::Out.Write($line)",
