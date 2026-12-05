@@ -132,32 +132,43 @@ where
                 && !*运行通知.borrow()
                 && !*恢复通知.borrow()
         };
+        let mut 失权处理 = Some(失权处理);
         if 发送.is_closed() || !有效(&运行通知, &恢复通知) {
-            失权处理().await;
+            失权处理.take().expect("失权处理只能调用一次")().await;
             let _ = 发送.send(Err(恢复错误::租约失权));
             return;
         }
         tokio::pin!(写入);
+        let mut 已轮询 = false;
         let 结果 = tokio::select! {
             biased;
             _ = 等待失权(&mut 运行通知) => None,
             _ = 等待失权(&mut 恢复通知) => None,
             _ = 发送.closed() => None,
-            结果 = &mut 写入 => Some(结果),
+            结果 = std::future::poll_fn(|cx| {
+                已轮询 = true;
+                写入.as_mut().poll(cx)
+            }) => Some(结果),
         };
         let 结果 = match 结果 {
             Some(结果) if !发送.is_closed() && 有效(&运行通知, &恢复通知) => 结果,
             Some(_) => {
-                失权处理().await;
+                失权处理.take().expect("失权处理只能调用一次")().await;
                 Err(恢复错误::租约失权)
             }
             None => {
-                失权处理().await;
-                let _ = 写入.await;
+                失权处理.take().expect("失权处理只能调用一次")().await;
+                if 已轮询 {
+                    let _ = 写入.await;
+                }
                 Err(恢复错误::租约失权)
             }
         };
-        let _ = 发送.send(结果);
+        if 发送.send(结果).is_err()
+            && let Some(失权处理) = 失权处理.take()
+        {
+            失权处理().await;
+        }
     });
     接收
 }
@@ -394,6 +405,95 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn 状态写入首次轮询前取消不会启动写入() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let 接收槽 = Arc::new(Mutex::new(None));
+        let 检查次数 = Arc::new(AtomicUsize::new(0));
+        let 已写入 = Arc::new(AtomicBool::new(false));
+        let (运行, 运行通知) = tokio::sync::watch::channel(false);
+        let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+        let (封存, 等封存) = tokio::sync::oneshot::channel();
+        let 接收 = 持租约执行状态写入(
+            Arc::new(()),
+            Arc::new(()),
+            {
+                let 接收槽 = 接收槽.clone();
+                let 检查次数 = 检查次数.clone();
+                move |_| {
+                    if 检查次数.fetch_add(1, Ordering::SeqCst) == 1 {
+                        drop(接收槽.lock().unwrap().take());
+                    }
+                    true
+                }
+            },
+            运行通知,
+            恢复通知,
+            {
+                let 已写入 = 已写入.clone();
+                async move {
+                    已写入.store(true, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+            || async move {
+                let _ = 封存.send(());
+            },
+        );
+        *接收槽.lock().unwrap() = Some(接收);
+        等封存.await.unwrap();
+        assert!(!已写入.load(Ordering::SeqCst));
+        assert_eq!(检查次数.load(Ordering::SeqCst), 2);
+        drop((运行, 恢复));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn 状态写入完成后发送失败仍先封存再释放租约() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct 租约(Arc<AtomicUsize>);
+        impl Drop for 租约 {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let 接收槽 = Arc::new(Mutex::new(None));
+        let 检查次数 = Arc::new(AtomicUsize::new(0));
+        let 释放数 = Arc::new(AtomicUsize::new(0));
+        let (运行, 运行通知) = tokio::sync::watch::channel(false);
+        let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+        let (封存, 等封存) = tokio::sync::oneshot::channel();
+        let 接收 = 持租约执行状态写入(
+            Arc::new(租约(释放数.clone())),
+            Arc::new(租约(释放数.clone())),
+            {
+                let 接收槽 = 接收槽.clone();
+                let 检查次数 = 检查次数.clone();
+                move |_| {
+                    if 检查次数.fetch_add(1, Ordering::SeqCst) == 2 {
+                        drop(接收槽.lock().unwrap().take());
+                    }
+                    true
+                }
+            },
+            运行通知,
+            恢复通知,
+            async { Ok(()) },
+            {
+                let 释放数 = 释放数.clone();
+                || async move {
+                    assert_eq!(释放数.load(Ordering::SeqCst), 0);
+                    let _ = 封存.send(());
+                }
+            },
+        );
+        *接收槽.lock().unwrap() = Some(接收);
+        等封存.await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(释放数.load(Ordering::SeqCst), 2);
+        assert_eq!(检查次数.load(Ordering::SeqCst), 4);
+        drop((运行, 恢复));
+    }
 
     #[tokio::test]
     async fn 状态写入期间失权或调用方取消仍持有两把租约直到写入完成() {
