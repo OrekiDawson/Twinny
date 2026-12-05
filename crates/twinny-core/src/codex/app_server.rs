@@ -91,7 +91,7 @@ impl std::fmt::Debug for AppServerError {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub enum AppServerEvent {
     Notification(Value),
     ServerRequest(Value),
@@ -101,6 +101,22 @@ pub enum AppServerEvent {
     StdoutClosed,
     StderrClosed,
     Exited(ExitStatus),
+}
+
+// 事件仍保留上游原文，默认调试输出不泄露会话、审批或标准错误内容。
+impl std::fmt::Debug for AppServerEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Notification(_) => formatter.write_str("Notification([REDACTED])"),
+            Self::ServerRequest(_) => formatter.write_str("ServerRequest([REDACTED])"),
+            Self::Response(_) => formatter.write_str("Response([REDACTED])"),
+            Self::Message(_) => formatter.write_str("Message([REDACTED])"),
+            Self::Stderr(_) => formatter.write_str("Stderr([REDACTED])"),
+            Self::StdoutClosed => formatter.write_str("StdoutClosed"),
+            Self::StderrClosed => formatter.write_str("StderrClosed"),
+            Self::Exited(status) => formatter.debug_tuple("Exited").field(status).finish(),
+        }
+    }
 }
 
 struct StreamEvent {
@@ -1013,6 +1029,29 @@ pub(super) mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::process::Command;
+
+    #[test]
+    fn 调试输出不泄露事件内容且调用方保留原文() {
+        let 原文 = "sensitive-token";
+        let 事件 = [
+            AppServerEvent::Notification(json!({"message": 原文})),
+            AppServerEvent::ServerRequest(json!({"message": 原文})),
+            AppServerEvent::Response(json!({"message": 原文})),
+            AppServerEvent::Message(json!({"message": 原文})),
+            AppServerEvent::Stderr(原文.into()),
+        ];
+        for 项 in 事件 {
+            assert!(!format!("{项:?}").contains(原文));
+            match 项 {
+                AppServerEvent::Notification(值)
+                | AppServerEvent::ServerRequest(值)
+                | AppServerEvent::Response(值)
+                | AppServerEvent::Message(值) => assert_eq!(值["message"], 原文),
+                AppServerEvent::Stderr(值) => assert_eq!(值, 原文),
+                _ => unreachable!(),
+            }
+        }
+    }
 
     fn spawn_test_child(command: Command) -> std::io::Result<ManagedProcess> {
         ManagedProcess::spawn(command)
