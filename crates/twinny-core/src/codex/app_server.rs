@@ -19,7 +19,7 @@ const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STREAM_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum AppServerError {
     #[error("failed to start Codex App Server: {0}")]
     Spawn(#[source] std::io::Error),
@@ -77,6 +77,18 @@ pub enum AppServerError {
         "Codex App Server event buffer exceeded its safe limit; this RPC was cancelled, process termination was attempted, and it must not be retried (termination error: {termination_error:?})"
     )]
     EventBufferLimit { termination_error: Option<String> },
+}
+
+impl std::fmt::Debug for AppServerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Remote { .. } => formatter.write_str("Remote { 错误: [REDACTED] }"),
+            _ => formatter
+                .debug_tuple("AppServerError")
+                .field(&self.to_string())
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1580,6 +1592,7 @@ exec sleep 60"#,
             &response,
             Err(AppServerError::Remote { 错误 }) if 错误 == &expected
         ));
+        assert!(!format!("{:?}", response.as_ref().unwrap_err()).contains("denied"));
         assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
 
@@ -1591,6 +1604,7 @@ exec sleep 60"#,
             &response,
             Err(AppServerError::Remote { 错误 }) if 错误 == &expected
         ));
+        assert!(!format!("{:?}", response.as_ref().unwrap_err()).contains("denied"));
         assert!(!response.unwrap_err().to_string().contains("denied"));
         process.terminate_and_wait().await.unwrap();
     }
