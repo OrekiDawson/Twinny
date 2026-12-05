@@ -114,6 +114,19 @@ pub async fn 更新标记(
             }
         }
     };
+    let 目录 = 目录.to_path_buf();
+    let 线程 = 线程.to_owned();
+    tokio::task::spawn_blocking(move || 持锁更新标记(&目录, &线程, 标记, 锁))
+        .await
+        .map_err(|错误| io::Error::other(format!("恢复状态任务失败: {错误}")))?
+}
+
+fn 持锁更新标记(
+    目录: &Path,
+    线程: &str,
+    标记: Option<f64>,
+    锁: 目标租约,
+) -> Result<(), 状态错误> {
     锁.检查()?;
     let mut 状态 = 读取状态(目录)?;
     状态.标记(线程)?;
