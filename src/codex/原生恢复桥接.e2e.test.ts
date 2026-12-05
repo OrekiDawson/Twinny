@@ -1,38 +1,16 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 // A fake app server, compiled as an executable so the bridge starts it normally.
-const fixture = String.raw`
-use std::io::{self, BufRead, Write};
-fn main() {
- let mut out = io::stdout().lock();
- let mut pending = String::new();
- for line in io::stdin().lock().lines() {
-  let line = line.unwrap();
-  let id = || line.split("\"id\":").nth(1).unwrap().split(|c:char| !c.is_ascii_digit()).next().unwrap();
-  if line.contains("\"method\":\"initialize\"") { writeln!(out,"{{\"id\":{},\"result\":{{}}}}",id()).unwrap(); }
-  else if line.contains("thread/goal/get") {
-   pending = id().to_owned();
-   writeln!(out,"{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
-   writeln!(out,"{{\"id\":\"approval-original\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
-   writeln!(out,"{{\"method\":\"test/pending\"}}").unwrap();
-  } else if line.contains("thread/goal/set") {
-   writeln!(out,"{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}",id()).unwrap();
-  } else if line.contains("approval-original") { writeln!(out,"{{\"method\":\"test/approval-received\"}}").unwrap(); }
-  else if line.contains("test/release") {
-   writeln!(out,"{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"paused\"}}}}}}",pending).unwrap();
-   writeln!(out,"{{\"method\":\"test/released\"}}").unwrap();
-  } else if line.contains("test/ping") { writeln!(out,"{{\"id\":{},\"result\":{{\"ok\":true}}}}",id()).unwrap(); }
-  out.flush().unwrap();
- }
-}`;
+
 
 type Frame = Record<string, unknown>;
 
@@ -40,9 +18,8 @@ describe.skipIf(!bridge)("recovery over the actual TS transport and Rust bridge"
   for (const action of ["complete", "cancel", "leaseLost"] as const) {
     it(`${action} preserves recovery ordering and ownership`, async () => {
       const dir = mkdtempSync(join(tmpdir(), "twinny-recovery-e2e-"));
-      const source = join(dir, "fixture.rs");
+      const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/goal_recovery_fixture.rs", import.meta.url));
       const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
-      writeFileSync(source, fixture);
       execFileSync("rustc", [source, "-o", exe]);
       const child = spawn(bridge!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
       let stderr = "";
