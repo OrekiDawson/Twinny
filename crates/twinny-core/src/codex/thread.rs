@@ -388,6 +388,36 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires official Codex and configured IKunCode home; no model request"]
+    async fn 官方设置更新需要实验协议() {
+        use crate::codex::app_server::AppServerProcess;
+        use std::path::Path;
+
+        let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let 工作目录 = std::env::temp_dir();
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
+            .await
+            .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-settings-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let (会话, _) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        let 结果 = 会话
+            .更新设置(
+                json!({"model":"gpt-6.1-terra","effort":"high"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .await;
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+        assert!(matches!(结果, Err(会话错误::连接(连接错误::远端(错误)))
+            if 错误["message"].as_str().is_some_and(|消息| 消息.to_lowercase().contains("experimental"))));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires official Codex and configured IKunCode home; no model request"]
     async fn 官方临时会话验证显式模型和供应商() {
         use crate::codex::app_server::AppServerProcess;
         use std::path::Path;
