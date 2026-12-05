@@ -19,6 +19,8 @@ pub enum 会话错误 {
     模型不匹配 { 会话: String },
     #[error("Codex selected a different provider for the thread")]
     供应商不匹配 { 会话: String },
+    #[error("Codex selected a different reasoning effort for the thread")]
+    推理强度不匹配 { 会话: String },
 }
 
 /// 绑定上游确认的 Thread；状态、事件和 Goal 语义仍以上游为准。
@@ -47,7 +49,7 @@ impl Codex会话 {
         Ok((Self { 连接, 标识 }, 响应))
     }
 
-    /// 重新绑定已有 Thread 时，以官方响应确认会话身份及显式选择的模型、供应商。
+    /// 重新绑定已有 Thread 时，以官方响应确认会话身份及显式选择的模型、供应商和推理强度。
     pub async fn 恢复(
         连接: Codex连接,
         标识: &str,
@@ -135,6 +137,7 @@ impl Codex会话 {
 struct 预期模型设置 {
     模型: Option<String>,
     供应商: Option<String>,
+    推理强度: Option<String>,
 }
 
 impl 预期模型设置 {
@@ -143,6 +146,12 @@ impl 预期模型设置 {
             模型: 参数.get("model").and_then(Value::as_str).map(str::to_owned),
             供应商: 参数
                 .get("modelProvider")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            推理强度: 参数
+                .get("config")
+                .and_then(Value::as_object)
+                .and_then(|配置| 配置.get("model_reasoning_effort"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         }
@@ -164,6 +173,15 @@ impl 预期模型设置 {
             .is_some_and(|值| 响应["model"].as_str() != Some(值))
         {
             return Err(会话错误::模型不匹配 {
+                会话: 标识.into()
+            });
+        }
+        if self
+            .推理强度
+            .as_deref()
+            .is_some_and(|值| 响应["reasoningEffort"].as_str() != Some(值))
+        {
+            return Err(会话错误::推理强度不匹配 {
                 会话: 标识.into()
             });
         }
@@ -267,6 +285,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 显式选择的推理强度必须与官方响应一致() {
+        let 进程 = test_app_server(
+            r#"$请求=[Console]::In.ReadLine() | ConvertFrom-Json; if ($请求.method -ne 'thread/start' -or $请求.params.config.model_reasoning_effort -ne 'high') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"effort-mismatch"},"reasoningEffort":"low"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; case "$request" in *'"model_reasoning_effort":"high"'*'"method":"thread/start"'*|*'"method":"thread/start"'*'"model_reasoning_effort":"high"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"effort-mismatch"},"reasoningEffort":"low"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 参数 = json!({"config":{"model_reasoning_effort":"high"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let 结果 = Codex会话::新建(连接.clone(), 参数).await;
+        assert!(
+            matches!(结果, Err(会话错误::推理强度不匹配 { 会话 }) if 会话 == "effort-mismatch")
+        );
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires official Codex and configured IKunCode home; no model request"]
     async fn 官方临时会话验证显式模型和供应商() {
         use crate::codex::app_server::AppServerProcess;
@@ -281,7 +317,7 @@ mod tests {
         进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
         let (连接, mut 事件) = Codex连接::启动(进程);
         let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
-        let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert!(!会话.标识().is_empty());
         assert_eq!(响应["reasoningEffort"], "high");
         连接.关闭().await.unwrap();
