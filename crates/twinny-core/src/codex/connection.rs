@@ -720,6 +720,36 @@ mod tests {
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
 
+    // Keep any bytes read past the first newline for the next JSON-RPC frame.
+    #[cfg(windows)]
+    const WINDOWS_READ_REMAINDER: &str =
+        "$reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine();";
+
+    fn windows_read_remainder() -> &'static str {
+        #[cfg(windows)]
+        {
+            WINDOWS_READ_REMAINDER
+        }
+        #[cfg(not(windows))]
+        {
+            ""
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows夹具保留同次读取中的下一帧() {
+        let 脚本 = r#"$bytes=[Text.Encoding]::UTF8.GetBytes("tail`n{""id"":7}`n"); $stream=[IO.MemoryStream]::new($bytes); READ_REMAINDER $next=$reader.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"next","params":{"id":'+$next.id+'}}'); Start-Sleep -Seconds 60"#
+            .replace("READ_REMAINDER", WINDOWS_READ_REMAINDER);
+        let 进程 = test_app_server(&脚本, "").await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 事件 = tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+            .await
+            .unwrap();
+        assert!(matches!(事件, Some(AppServerEvent::Notification(v)) if v["params"]["id"] == 7));
+        连接.关闭().await.unwrap();
+    }
+
     #[tokio::test]
     async fn 外部超时取消回收名额并隔离复用编号的迟到响应() {
         let 进程 = test_app_server(
@@ -1224,8 +1254,9 @@ mod tests {
         let 目录 = std::env::temp_dir().join(标识);
         std::fs::create_dir(&目录).unwrap();
         let 放行 = 目录.join("release");
-        let 脚本 = r#"$first=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"ready"}'); $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [Console]::Out.WriteLine('{"method":"notice","params":{"index":1}}'); [Console]::Out.WriteLine('{"id":'+$first.id+',"result":{"first":true}}'); [Console]::Out.WriteLine('{"id":"approval","method":"approval"}'); [Console]::Out.WriteLine('{"method":"notice","params":{"index":2}}'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; $remaining=New-Object byte[] 8192; do { $n=$stream.Read($remaining,0,$remaining.Length); if ($n -eq 0) { exit 3 } } while ($remaining[$n-1] -ne 10); [Console]::Out.WriteLine('{"method":"notice","params":{"index":3}}'); [Console]::Out.WriteLine('{"id":2,"result":{"ok":true}}'); $approval=[Console]::In.ReadLine() | ConvertFrom-Json; if ($approval.id -ne 'approval' -or $approval.result.decision -ne 'yes') { exit 4 }; [Console]::Out.WriteLine('{"method":"approved"}'); Start-Sleep -Seconds 60"#
-            .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
+        let 脚本 = r#"$first=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"ready"}'); $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [Console]::Out.WriteLine('{"method":"notice","params":{"index":1}}'); [Console]::Out.WriteLine('{"id":'+$first.id+',"result":{"first":true}}'); [Console]::Out.WriteLine('{"id":"approval","method":"approval"}'); [Console]::Out.WriteLine('{"method":"notice","params":{"index":2}}'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER [Console]::Out.WriteLine('{"method":"notice","params":{"index":3}}'); [Console]::Out.WriteLine('{"id":2,"result":{"ok":true}}'); $approval=$reader.ReadLine() | ConvertFrom-Json; if ($approval.id -ne 'approval' -or $approval.result.decision -ne 'yes') { exit 4 }; [Console]::Out.WriteLine('{"method":"approved"}'); Start-Sleep -Seconds 60"#
+            .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"))
+            .replace("READ_REMAINDER", windows_read_remainder());
         let 脚本_unix = r#"IFS= read -r first; printf '%s\n' '{"method":"ready"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"notice","params":{"index":1}}' '{"id":1,"result":{"first":true}}' '{"id":"approval","method":"approval"}' '{"method":"notice","params":{"index":2}}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; printf '%s\n' '{"method":"notice","params":{"index":3}}' '{"id":2,"result":{"ok":true}}'; IFS= read -r approval; case "$approval" in *'"id":"approval"'*'"decision":"yes"'*|*'"decision":"yes"'*'"id":"approval"'*) ;; *) exit 4;; esac; printf '%s\n' '{"method":"approved"}'; exec sleep 60"#
             .replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
         let 进程 = test_app_server(&脚本, &脚本_unix).await;
@@ -1462,8 +1493,9 @@ mod tests {
         } else {
             r#"[Console]::Out.WriteLine('{"id":1,"result":{"stale":true}}');"#
         };
-        let 脚本 = r#"PREFIX $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [IO.File]::WriteAllText('READY','ready'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; $remaining=New-Object byte[] 8192; do { $n=$stream.Read($remaining,0,$remaining.Length); if ($n -eq 0) { exit 3 } } while ($remaining[$n-1] -ne 10); LATE $next=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$next.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#
+        let 脚本 = r#"PREFIX $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [IO.File]::WriteAllText('READY','ready'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER LATE $next=$reader.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$next.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#
             .replace("PREFIX", 前置).replace("LATE", 上游回复)
+            .replace("READ_REMAINDER", windows_read_remainder())
             .replace("READY", &已读.to_string_lossy().replace("'", "''"))
             .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
         let 前置 = if 审批 {
