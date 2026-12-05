@@ -255,6 +255,11 @@ export function assertStableUpgrade(previous, candidate) {
   if (compareVersions(candidate, previous) <= 0) throw new Error("Candidate must be newer than the previous stable version");
 }
 
+export function 校验稳定版候选版本(候选版本) {
+  if (releaseKind(候选版本) !== "stable") throw new Error("GitHub stable-upgrade verification requires a stable candidate version");
+  return 候选版本;
+}
+
 export function readArtifact(version, directory) {
   releasePolicy(version, { allowLegacyAlpha: true });
   const filename = `${packageName}-${version}.tgz`;

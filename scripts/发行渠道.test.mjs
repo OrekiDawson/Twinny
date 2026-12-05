@@ -9,7 +9,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { assertStableUpgrade, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.1230001";
 const bytes = Buffer.from("release archive");
@@ -97,6 +97,8 @@ test("SemVer release channels accept stable, alpha, beta and RC project prerelea
 });
 
 test("stable upgrade requires a strictly newer stable version", () => {
+  assert.equal(校验稳定版候选版本("1.0.0"), "1.0.0");
+  assert.throws(() => 校验稳定版候选版本("1.0.0-rc.1"), /stable candidate version/);
   assert.doesNotThrow(() => assertStableUpgrade("1.9.99", "2.0.0"));
   assert.doesNotThrow(() => assertStableUpgrade("1.2.3", "1.2.4"));
   assert.throws(() => assertStableUpgrade("1.2.3", "1.2.3"), /newer/);
