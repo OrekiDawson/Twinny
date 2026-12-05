@@ -103,6 +103,8 @@ pub struct 目标投影 {
     最终消息索引: Option<usize>,
     最终消息轮次: usize,
     不可重试错误: Option<Value>,
+    待发送可重试错误: Vec<Value>,
+    待发送可重试错误字节: usize,
 }
 
 impl 目标投影 {
@@ -130,6 +132,8 @@ impl 目标投影 {
             最终消息索引: None,
             最终消息轮次: 0,
             不可重试错误: None,
+            待发送可重试错误: Vec::new(),
+            待发送可重试错误字节: 0,
         }
     }
 
@@ -152,6 +156,12 @@ impl 目标投影 {
     /// 错误来自官方通知；不会将它转换成伪造的 Goal 状态。
     pub fn 不可重试错误(&self) -> Option<&Value> {
         self.不可重试错误.as_ref()
+    }
+
+    /// 每条通过过滤的上游通知只取出一次；调用方应在处理每条通知后及时取出。
+    pub fn 取出待发送可重试错误(&mut self) -> Vec<Value> {
+        self.待发送可重试错误字节 = 0;
+        std::mem::take(&mut self.待发送可重试错误)
     }
 
     /// 每个上游消息 ID 只发送一次；重放的完成事件不会重复触发回调。
@@ -183,6 +193,8 @@ impl 目标投影 {
         self.当前目标 = None;
         self.目标已清除 = false;
         self.不可重试错误 = None;
+        self.待发送可重试错误.clear();
+        self.待发送可重试错误字节 = 0;
         self.消息.clear();
         self.消息索引.clear();
         self.待发送消息.clear();
@@ -411,15 +423,25 @@ impl 目标投影 {
                     || 轮次
                         .zip(self.当前轮次.as_deref())
                         .is_some_and(|(错误轮次, 当前)| 错误轮次 != 当前)
-                    || 参数["willRetry"] == true
                 {
                     return Ok(());
                 }
-                if serde_json::to_vec(参数)
-                    .ok()
-                    .is_none_or(|错误| 错误.len() > 消息字节上限)
-                {
+                let 大小 = serde_json::to_vec(参数).map_or(usize::MAX, |错误| 错误.len());
+                if 大小 > 消息字节上限 {
                     return Err(目标投影错误::消息记录超限);
+                }
+                if 参数["willRetry"] == true {
+                    let 字节 = self
+                        .待发送可重试错误字节
+                        .checked_add(大小)
+                        .filter(|字节| *字节 <= 消息字节上限)
+                        .ok_or(目标投影错误::消息记录超限)?;
+                    if self.待发送可重试错误.len() >= 消息记录上限 {
+                        return Err(目标投影错误::消息记录超限);
+                    }
+                    self.待发送可重试错误.push(参数.clone());
+                    self.待发送可重试错误字节 = 字节;
+                    return Ok(());
                 }
                 self.不可重试错误 = Some(参数.clone());
             }
@@ -940,6 +962,60 @@ mod tests {
         assert!(投影.不可重试错误().is_none());
         投影.处理通知(&错误("a", "one", false)).unwrap();
         assert!(投影.不可重试错误().is_none());
+    }
+
+    #[test]
+    fn 可重试错误按现有轮次规则过滤并逐次取出原参数() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "retired", "inProgress"))
+            .unwrap();
+        投影.开始新激活周期();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "current", "inProgress"))
+            .unwrap();
+        let 错误 = |线程: &str, 轮次: &str, 消息: &str| {
+            json!({"method":"error", "params":{
+                "threadId":线程, "turnId":轮次, "willRetry":true,
+                "error":{"message":消息,"details":{"attempt":2}}, "extra":[1,2]
+            }})
+        };
+        for 事件 in [
+            错误("b", "current", "other"),
+            错误("a", "retired", "retired"),
+            错误("a", "old", "old"),
+        ] {
+            投影.处理通知(&事件).unwrap();
+            assert!(投影.取出待发送可重试错误().is_empty());
+        }
+        let 一 = 错误("a", "current", "first");
+        let 二 = 错误("a", "current", "second");
+        投影.处理通知(&一).unwrap();
+        投影.处理通知(&二).unwrap();
+        assert_eq!(
+            投影.取出待发送可重试错误(),
+            vec![一["params"].clone(), 二["params"].clone()]
+        );
+        assert!(投影.取出待发送可重试错误().is_empty());
+        assert!(投影.不可重试错误().is_none());
+        投影.处理通知(&一).unwrap();
+        投影.开始新激活周期();
+        assert!(投影.取出待发送可重试错误().is_empty());
+        投影.处理通知(&一).unwrap();
+        assert!(投影.取出待发送可重试错误().is_empty());
+    }
+
+    #[test]
+    fn 可重试错误积压超限明确失败且可取出已接收内容() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 事件 = json!({"method":"error", "params":{"threadId":"a", "willRetry":true, "error":{"message":"retry"}}});
+        for _ in 0..消息记录上限 {
+            投影.处理通知(&事件).unwrap();
+        }
+        assert_eq!(投影.处理通知(&事件), Err(目标投影错误::消息记录超限));
+        assert_eq!(投影.取出待发送可重试错误().len(), 消息记录上限);
+        投影.处理通知(&事件).unwrap();
+        assert_eq!(投影.取出待发送可重试错误().len(), 1);
     }
 
     #[test]
