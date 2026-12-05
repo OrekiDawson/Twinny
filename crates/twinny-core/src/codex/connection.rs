@@ -425,16 +425,10 @@ impl 事件处理<'_> {
             || matches!(&事件, AppServerEvent::Response(v)
             if self.待确认.is_some_and(|(编号, _)| v.get("id").and_then(Value::as_u64) == Some(编号)));
         if !需暂存 {
-            return self.处理(队列, 事件);
+            return self.处理(队列, 事件, 0);
         }
         if self.空位模式 {
-            if 队列.len() + 暂存.len() >= 事件积压上限 {
-                *self.溢出 = true;
-                return Err(super::app_server::AppServerError::EventBufferLimit {
-                    termination_error: None,
-                });
-            }
-            return self.处理(暂存, 事件);
+            return self.处理(暂存, 事件, 队列.len());
         }
         if 队列.len() + 暂存.len() >= 事件积压上限 || !加入事件(暂存, self.额度, 暂存序号, 事件)
         {
@@ -455,27 +449,19 @@ impl 事件处理<'_> {
     ) -> Result<(), super::app_server::AppServerError> {
         use super::app_server::AppServerError;
         if self.空位模式 {
-            if 确认失败 {
-                if let Some((序号, AppServerEvent::Response(消息), _)) = 暂存.front() {
-                    if let Some(编号) = 消息.get("id") {
-                        self.客户端编号
-                            .lock()
-                            .expect("client IDs")
-                            .remove(&编号.to_string());
-                    }
-                    self.空位.lock().expect("event slots").insert(*序号);
-                } else if let Some(编号) = 令牌
-                    && let Some(待处理回复::客户端(原始编号)) = self.待回复.remove(&编号)
-                {
-                    self.客户端编号
-                        .lock()
-                        .expect("client IDs")
-                        .remove(&原始编号.to_string());
-                    if self.已取消.len() >= 已取消请求上限 {
-                        return Err(AppServerError::SessionUnusable);
-                    }
-                    self.已取消.insert(编号);
+            if 确认失败
+                && !标记首项空位(暂存, self.客户端编号, self.空位)
+                && let Some(编号) = 令牌
+                && let Some(待处理回复::客户端(原始编号)) = self.待回复.remove(&编号)
+            {
+                self.客户端编号
+                    .lock()
+                    .expect("client IDs")
+                    .remove(&原始编号.to_string());
+                if self.已取消.len() >= 已取消请求上限 {
+                    return Err(AppServerError::SessionUnusable);
                 }
+                self.已取消.insert(编号);
             }
             队列.append(暂存);
             return Ok(());
@@ -502,7 +488,7 @@ impl 事件处理<'_> {
         self.待确认 = None;
         while let Some((_, 事件, 许可)) = 暂存.pop_front() {
             drop(许可);
-            self.处理(队列, 事件)?;
+            self.处理(队列, 事件, 0)?;
         }
         Ok(())
     }
@@ -511,6 +497,7 @@ impl 事件处理<'_> {
         &mut self,
         队列: &mut 事件队列,
         事件: AppServerEvent,
+        其他积压: usize,
     ) -> Result<(), super::app_server::AppServerError> {
         use super::app_server::AppServerError;
         match 事件 {
@@ -545,7 +532,7 @@ impl 事件处理<'_> {
                         return Err(AppServerError::SessionUnusable);
                     }
                     对象.insert("id".into(), 原始编号);
-                    return self.加入(队列, AppServerEvent::Response(消息));
+                    return self.加入(队列, AppServerEvent::Response(消息), 其他积压);
                 }
                 let 待处理回复::内部(回复) = 回复 else {
                     unreachable!()
@@ -574,7 +561,7 @@ impl 事件处理<'_> {
                 {
                     return Err(AppServerError::SessionUnusable);
                 }
-                self.加入(队列, AppServerEvent::ServerRequest(消息))
+                self.加入(队列, AppServerEvent::ServerRequest(消息), 其他积压)
             }
             事件 => {
                 if let AppServerEvent::Notification(消息) = &事件
@@ -583,7 +570,7 @@ impl 事件处理<'_> {
                 {
                     self.待处理服务端.remove(&编号.to_string());
                 }
-                self.加入(队列, 事件)
+                self.加入(队列, 事件, 其他积压)
             }
         }
     }
@@ -592,8 +579,11 @@ impl 事件处理<'_> {
         &mut self,
         队列: &mut 事件队列,
         事件: AppServerEvent,
+        其他积压: usize,
     ) -> Result<(), super::app_server::AppServerError> {
-        if 加入事件(队列, self.额度, self.序号, 事件) {
+        if 队列.len().saturating_add(其他积压) < 事件积压上限
+            && 加入事件(队列, self.额度, self.序号, 事件)
+        {
             Ok(())
         } else {
             *self.溢出 = true;
@@ -602,6 +592,29 @@ impl 事件处理<'_> {
             })
         }
     }
+}
+
+// 空位以零字节占位，仍占一个事件槽；接收器依据序号识别，不会输出占位消息。
+fn 标记首项空位(
+    暂存: &mut 事件队列,
+    客户端编号: &Arc<Mutex<HashSet<String>>>,
+    空位: &Arc<Mutex<HashSet<u64>>>,
+) -> bool {
+    let Some((序号, 事件 @ AppServerEvent::Response(_), 许可)) = 暂存.front_mut() else {
+        return false;
+    };
+    if let AppServerEvent::Response(消息) = &*事件
+        && let Some(编号) = 消息.get("id")
+    {
+        客户端编号
+            .lock()
+            .expect("client IDs")
+            .remove(&编号.to_string());
+    }
+    空位.lock().expect("event slots").insert(*序号);
+    *事件 = AppServerEvent::Message(Value::Null);
+    drop(许可.split(许可.num_permits()));
+    true
 }
 
 enum 写入结果 {
@@ -849,7 +862,7 @@ async fn 运行连接(
             事件 = 进程.next_event(), if !流已结束 => match 事件 {
                 Ok(事件 @ (AppServerEvent::Response(_) | AppServerEvent::ServerRequest(_))) => {
                     let mut 处理 = 事件处理 { 待回复: &mut 待回复, 已取消: &mut 已取消请求, 待处理服务端: &mut 待处理服务端请求, 客户端编号: &客户端编号, 待确认: None, 序号: &mut 事件序号, 额度: &事件额度, 溢出: &mut 事件溢出, 空位模式, 空位: &空位 };
-                    if 处理.处理(&mut 待发送事件, 事件).is_err() { break; }
+                    if 处理.处理(&mut 待发送事件, 事件, 0).is_err() { break; }
                 }
                 Ok(事件) => {
                     if let AppServerEvent::Notification(消息) = &事件
@@ -889,15 +902,7 @@ async fn 运行连接(
     }
     // 关闭时不能丢弃已作为内部响应水位发布的暂存事件。
     if 空位模式 && !暂存事件.is_empty() {
-        if let Some((序号, AppServerEvent::Response(消息), _)) = 暂存事件.front() {
-            if let Some(编号) = 消息.get("id") {
-                客户端编号
-                    .lock()
-                    .expect("client IDs")
-                    .remove(&编号.to_string());
-            }
-            空位.lock().expect("event slots").insert(*序号);
-        }
+        标记首项空位(&mut 暂存事件, &客户端编号, &空位);
         待发送事件.append(&mut 暂存事件);
     }
     if 事件溢出 {
@@ -1411,12 +1416,14 @@ mod tests {
             .处理(
                 &mut 队列,
                 AppServerEvent::Response(json!({"id":1,"result":{}})),
+                0,
             )
             .unwrap();
         处理
             .处理(
                 &mut 队列,
                 AppServerEvent::Response(json!({"id":2,"result":{}})),
+                0,
             )
             .unwrap();
         assert!(!待回复.contains_key(&1));
@@ -1492,6 +1499,167 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 暂存满时内部响应不占事件槽而下一通知仍受限() {
+        let (确认, _确认接收) = oneshot::channel();
+        let (内部发送, 内部接收) = oneshot::channel();
+        let mut 待回复 = HashMap::from([
+            (1, 待处理回复::客户端(json!("client"))),
+            (2, 待处理回复::内部(内部发送)),
+        ]);
+        let mut 已取消 = HashSet::from([3]);
+        let mut 待处理服务端 = HashSet::new();
+        let 客户端编号 = Arc::new(Mutex::new(HashSet::from([json!("client").to_string()])));
+        let 空位 = Arc::new(Mutex::new(HashSet::new()));
+        let mut 序号 = 0;
+        let 额度 = Arc::new(Semaphore::new(事件积压字节上限));
+        let mut 溢出 = false;
+        let mut 队列 = 事件队列::new();
+        let mut 暂存 = 事件队列::new();
+        let mut 暂存序号 = 0;
+        for _ in 0..20 {
+            assert!(加入事件(
+                &mut 队列,
+                &额度,
+                &mut 序号,
+                AppServerEvent::Notification(json!({"method":"before"}))
+            ));
+        }
+        let mut 处理 = 事件处理 {
+            待回复: &mut 待回复,
+            已取消: &mut 已取消,
+            待处理服务端: &mut 待处理服务端,
+            客户端编号: &客户端编号,
+            待确认: Some((1, &确认)),
+            序号: &mut 序号,
+            额度: &额度,
+            溢出: &mut 溢出,
+            空位模式: true,
+            空位: &空位,
+        };
+        处理
+            .暂存或处理(
+                &mut 队列,
+                &mut 暂存,
+                &mut 暂存序号,
+                AppServerEvent::Response(json!({"id":1,"result":{}})),
+            )
+            .unwrap();
+        for _ in 21..事件积压上限 {
+            处理
+                .暂存或处理(
+                    &mut 队列,
+                    &mut 暂存,
+                    &mut 暂存序号,
+                    AppServerEvent::Notification(json!({"method":"staged"})),
+                )
+                .unwrap();
+        }
+        assert_eq!(队列.len() + 暂存.len(), 事件积压上限);
+        处理
+            .暂存或处理(
+                &mut 队列,
+                &mut 暂存,
+                &mut 暂存序号,
+                AppServerEvent::Response(json!({"id":2,"result":{"ok":true}})),
+            )
+            .unwrap();
+        let 响应 = 内部接收.await.unwrap().unwrap();
+        assert_eq!(响应.事件水位, 事件积压上限 as u64);
+        处理
+            .暂存或处理(
+                &mut 队列,
+                &mut 暂存,
+                &mut 暂存序号,
+                AppServerEvent::Response(json!({"id":3,"result":{}})),
+            )
+            .unwrap();
+        assert!(
+            处理
+                .暂存或处理(
+                    &mut 队列,
+                    &mut 暂存,
+                    &mut 暂存序号,
+                    AppServerEvent::Notification(json!({"method":"overflow"}))
+                )
+                .is_err()
+        );
+        assert!(溢出);
+    }
+
+    #[tokio::test]
+    async fn 空位立即释放大响应字节许可并保持顺序() {
+        let (确认, 确认接收) = oneshot::channel();
+        let mut 待回复 = HashMap::from([(1, 待处理回复::客户端(json!("client")))]);
+        let mut 已取消 = HashSet::new();
+        let mut 待处理服务端 = HashSet::new();
+        let 客户端编号 = Arc::new(Mutex::new(HashSet::from([json!("client").to_string()])));
+        let 空位 = Arc::new(Mutex::new(HashSet::new()));
+        let mut 序号 = 0;
+        let 额度 = Arc::new(Semaphore::new(1024));
+        let mut 溢出 = false;
+        let mut 队列 = 事件队列::new();
+        let mut 暂存 = 事件队列::new();
+        let mut 暂存序号 = 0;
+        {
+            let mut 处理 = 事件处理 {
+                待回复: &mut 待回复,
+                已取消: &mut 已取消,
+                待处理服务端: &mut 待处理服务端,
+                客户端编号: &客户端编号,
+                待确认: Some((1, &确认)),
+                序号: &mut 序号,
+                额度: &额度,
+                溢出: &mut 溢出,
+                空位模式: true,
+                空位: &空位,
+            };
+            处理
+                .暂存或处理(
+                    &mut 队列,
+                    &mut 暂存,
+                    &mut 暂存序号,
+                    AppServerEvent::Response(json!({"id":1,"result":"x".repeat(800)})),
+                )
+                .unwrap();
+        }
+        assert!(额度.available_permits() < 224);
+        drop(确认接收);
+        assert!(确认.send(Ok(Some(1))).is_err());
+        let mut 处理 = 事件处理 {
+            待回复: &mut 待回复,
+            已取消: &mut 已取消,
+            待处理服务端: &mut 待处理服务端,
+            客户端编号: &客户端编号,
+            待确认: None,
+            序号: &mut 序号,
+            额度: &额度,
+            溢出: &mut 溢出,
+            空位模式: true,
+            空位: &空位,
+        };
+        处理.提交暂存(&mut 队列, &mut 暂存, Some(1), true).unwrap();
+        assert_eq!(额度.available_permits(), 1024);
+        assert_eq!(队列.len(), 1);
+        assert!(matches!(队列[0].1, AppServerEvent::Message(Value::Null)));
+        处理
+            .处理(
+                &mut 队列,
+                AppServerEvent::Notification(json!({"method":"after","data":"y".repeat(800)})),
+                0,
+            )
+            .unwrap();
+        let (发送, 接收) = mpsc::channel(2);
+        let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位);
+        for 事件 in 队列 {
+            发送.send(事件).await.unwrap();
+        }
+        assert!(matches!(接收.recv有序项().await, Some((1, 连接流项::空位))));
+        assert!(
+            matches!(接收.recv有序项().await, Some((2, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "after")
+        );
+    }
+
+    #[tokio::test]
     async fn 暂存的内部响应及时结算且取消产生有序空位() {
         for 取消 in [false, true] {
             let (确认, mut 确认接收) = oneshot::channel();
@@ -1537,12 +1705,18 @@ mod tests {
             let 响应 = 内部接收.await.unwrap().unwrap();
             assert_eq!(响应.事件水位, 3);
             assert!(队列.is_empty());
-            if 取消 {
+            let 确认接收 = if 取消 {
                 drop(确认接收);
+                None
             } else {
-                assert!(确认接收.try_recv().is_err());
-                drop(确认接收);
-            }
+                assert!(matches!(
+                    确认接收.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                Some(确认接收)
+            };
+            let 确认失败 = 确认.send(Ok(Some(1))).is_err();
+            assert_eq!(确认失败, 取消);
             let mut 处理 = 事件处理 {
                 待回复: &mut 待回复,
                 已取消: &mut 已取消,
@@ -1555,7 +1729,12 @@ mod tests {
                 空位模式: true,
                 空位: &空位,
             };
-            处理.提交暂存(&mut 队列, &mut 暂存, Some(1), 取消).unwrap();
+            处理
+                .提交暂存(&mut 队列, &mut 暂存, Some(1), 确认失败)
+                .unwrap();
+            if let Some(接收) = 确认接收 {
+                assert!(matches!(接收.await, Ok(Ok(Some(1)))));
+            }
             let (发送, 接收) = mpsc::channel(4);
             let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位);
             for 事件 in 队列 {
