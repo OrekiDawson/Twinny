@@ -413,6 +413,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "twinny-i18n",
  "twinny-win-process",
  "windows-sys",
 ]

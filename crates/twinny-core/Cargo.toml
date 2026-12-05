@@ -17,3 +17,9 @@ nix = { version = "0.30", default-features = false, features = ["process", "sign
 process-wrap = { version = "11", default-features = false, features = ["creation-flags", "job-object", "kill-on-drop", "tokio1"] }
 twinny-win-process = { path = "../twinny-win-process" }
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+twinny-i18n = { path = "../twinny-i18n" }
+
+[dev-dependencies]
+twinny-i18n = { path = "../twinny-i18n" }
