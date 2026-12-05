@@ -50,9 +50,6 @@ enum 命令 {
         内容: 服务端回复,
         回复: oneshot::Sender<Result<(), 连接错误>>,
     },
-    关闭 {
-        回复: oneshot::Sender<Result<(), 连接错误>>,
-    },
 }
 
 enum 服务端回复 {
@@ -69,16 +66,19 @@ enum 服务端回复 {
 #[derive(Clone)]
 pub struct Codex连接 {
     命令: mpsc::Sender<命令>,
+    关闭请求: mpsc::Sender<oneshot::Sender<Result<(), 连接错误>>>,
 }
 
 impl Codex连接 {
     pub fn 启动(进程: AppServerProcess) -> (Self, mpsc::Receiver<AppServerEvent>) {
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
+        let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, 事件接收) = mpsc::channel(事件容量);
-        tokio::spawn(运行连接(进程, 命令接收, 事件发送));
+        tokio::spawn(运行连接(进程, 命令接收, 关闭接收, 事件发送));
         (
             Self {
-                命令: 命令发送
+                命令: 命令发送,
+                关闭请求: 关闭发送,
             },
             事件接收,
         )
@@ -134,8 +134,8 @@ impl Codex连接 {
 
     pub async fn 关闭(&self) -> Result<(), 连接错误> {
         let (发送, 接收) = oneshot::channel();
-        self.命令
-            .send(命令::关闭 { 回复: 发送 })
+        self.关闭请求
+            .send(发送)
             .await
             .map_err(|_| 连接错误::已断开)?;
         接收.await.map_err(|_| 连接错误::已断开)?
@@ -145,6 +145,7 @@ impl Codex连接 {
 async fn 运行连接(
     mut 进程: AppServerProcess,
     mut 命令接收: mpsc::Receiver<命令>,
+    mut 关闭接收: mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
     事件发送: mpsc::Sender<AppServerEvent>,
 ) {
     let mut 下一编号 = 1_u64;
@@ -152,8 +153,9 @@ async fn 运行连接(
     let mut 待处理服务端请求 = HashSet::new();
     let mut 关闭回复 = None;
     let mut 待发送事件: Option<AppServerEvent> = None;
-    loop {
+    '连接循环: loop {
         tokio::select! {
+            关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break; },
             命令 = 命令接收.recv() => match 命令 {
                 Some(命令::请求 { 方法, 参数, 回复 }) => {
                     if 回复.is_closed() {
@@ -166,7 +168,13 @@ async fn 运行连接(
                     let 编号 = 下一编号;
                     let Some(后续编号) = 下一编号.checked_add(1) else { break };
                     下一编号 = 后续编号;
-                    if 进程.send(&json!({ "id": 编号, "method": 方法, "params": 参数 })).await.is_err() { break; }
+                    let 消息 = json!({ "id": 编号, "method": 方法, "params": 参数 });
+                    let 结果 = tokio::select! {
+                        结果 = 进程.send(&消息) => 结果,
+                        关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break '连接循环; },
+                        _ = 事件发送.closed() => break '连接循环,
+                    };
+                    if 结果.is_err() { break; }
                     待回复.insert(编号, 回复);
                 }
                 Some(命令::回复服务端 { 编号, 内容, 回复 }) => {
@@ -185,10 +193,14 @@ async fn 运行连接(
                             json!({ "id": 编号, "error": 错误 })
                         }
                     };
-                    if 进程.send(&消息).await.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
+                    let 结果 = tokio::select! {
+                        结果 = 进程.send(&消息) => 结果,
+                        关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break '连接循环; },
+                        _ = 事件发送.closed() => break '连接循环,
+                    };
+                    if 结果.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
                     let _ = 回复.send(Ok(()));
                 }
-                Some(命令::关闭 { 回复 }) => { 关闭回复 = Some(回复); break; },
                 None => break,
             },
             许可 = 事件发送.reserve(), if 待发送事件.is_some() => {
@@ -239,12 +251,32 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn 关闭可中断阻塞的请求写入并回收进程() {
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 请求连接 = 连接.clone();
+        let 请求 = tokio::spawn(async move {
+            请求连接
+                .请求("test", json!({"payload":"x".repeat(2 * 1024 * 1024)}))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!请求.is_finished(), "夹具未阻塞写入");
+        tokio::time::timeout(Duration::from_secs(5), 连接.关闭())
+            .await
+            .expect("关闭被写入阻塞")
+            .unwrap();
+        assert!(matches!(请求.await.unwrap(), Err(连接错误::已断开)));
+    }
+
+    #[tokio::test]
     async fn 已取消且尚未发送的请求不会执行() {
         let 进程 = test_app_server(
             r#"$request = [Console]::In.ReadLine() | ConvertFrom-Json; if ($request.method -ne 'safe' -or $request.id -ne 1) { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
             r#"IFS= read -r request; case "$request" in *'"method":"safe"'*'"id":1'*|*'"id":1'*'"method":"safe"'*) printf '%s\n' '{"id":1,"result":{"ok":true}}'; exec sleep 60 ;; *) exit 2 ;; esac"#,
         ).await;
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
+        let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, _事件接收) = mpsc::channel(事件容量);
         let (回复, 接收) = oneshot::channel();
         drop(接收);
@@ -256,9 +288,10 @@ mod tests {
             })
             .await
             .unwrap();
-        tokio::spawn(运行连接(进程, 命令接收, 事件发送));
+        tokio::spawn(运行连接(进程, 命令接收, 关闭接收, 事件发送));
         let 连接 = Codex连接 {
-            命令: 命令发送
+            命令: 命令发送,
+            关闭请求: 关闭发送,
         };
         let 结果 = tokio::time::timeout(Duration::from_secs(10), 连接.请求("safe", json!({})))
             .await
