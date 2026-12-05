@@ -268,13 +268,16 @@ mod tests {
         }
         let 乙轮次 = 乙.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_SECOND_OK; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let 乙轮次 = 乙轮次["turn"]["id"].as_str().unwrap();
-        let 甲轮次 = 甲.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Run exactly this shell command and wait for it: python -c \"import time; time.sleep(20)\". Do not write files or run other commands. Then answer ALPHA.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
-        let 甲轮次 = 甲轮次["turn"]["id"].as_str().unwrap();
+        let 甲连接 = 甲.clone();
+        let mut 甲开始 = tokio::spawn(async move {
+            甲连接.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Do not use tools. Consider the implications of safe cancellation for an asynchronous process, then reply ALPHA.","text_elements":[]}]}).as_object().unwrap().clone()).await
+        });
         let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
             let mut 甲状态 = None;
             let mut 乙状态 = None;
             let mut 乙输出 = String::new();
             let mut 取消结果 = None;
+            let mut 甲轮次 = None;
             let mut 甲事件类型 = Vec::new();
             while let Some(事件) = 事件.recv().await {
                 if let AppServerEvent::Notification(消息) = 事件 {
@@ -286,12 +289,12 @@ mod tests {
                         甲事件类型.push(format!("{方法}:{类型}"));
                     }
                     if 参数["threadId"] == 甲.标识()
-                        && 参数["turnId"] == 甲轮次
-                        && 消息["method"] == "item/started"
-                        && 参数["item"]["type"] == "commandExecution"
+                        && 消息["method"] == "turn/started"
                         && 取消结果.is_none()
+                        && let Some(编号) = 参数["turn"]["id"].as_str()
                     {
-                        取消结果 = Some(甲.取消轮次(甲轮次).await);
+                        甲轮次 = Some(编号.to_owned());
+                        取消结果 = Some(甲.取消轮次(编号).await);
                     }
                     if 参数["threadId"] == 乙.标识()
                         && 消息["method"] == "item/agentMessage/delta"
@@ -300,7 +303,9 @@ mod tests {
                         乙输出.push_str(内容);
                     }
                     if 消息["method"] == "turn/completed" {
-                        if 参数["threadId"] == 甲.标识() && 参数["turn"]["id"] == 甲轮次 {
+                        if 参数["threadId"] == 甲.标识()
+                            && 参数["turn"]["id"].as_str() == 甲轮次.as_deref()
+                        {
                             甲状态 = Some(参数["turn"]["status"].clone());
                         } else if 参数["threadId"] == 乙.标识() && 参数["turn"]["id"] == 乙轮次
                         {
@@ -308,13 +313,17 @@ mod tests {
                         }
                     }
                     if 甲状态.is_some() && 乙状态.is_some() {
-                        return Some((甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型));
+                        return Some((甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型, 甲轮次));
                     }
                 }
             }
             None
         })
         .await;
+        let 启动结果 = tokio::time::timeout(Duration::from_secs(10), &mut 甲开始).await;
+        if 启动结果.is_err() {
+            甲开始.abort();
+        }
         let mut 已归档 = true;
         for 标识 in [甲.标识(), 乙.标识()] {
             已归档 &= matches!(
@@ -329,10 +338,15 @@ mod tests {
         连接.关闭().await.unwrap();
         消费者.await.unwrap();
         assert!(已归档, "测试会话归档失败");
-        let (甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型) =
+        let (甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型, 甲轮次) =
             结果.expect("双会话轮次超时").expect("事件流提前关闭");
+        let 启动响应 = 启动结果
+            .expect("启动请求超时")
+            .expect("启动任务失败")
+            .expect("启动轮次失败");
+        assert_eq!(启动响应["turn"]["id"].as_str(), 甲轮次.as_deref());
         eprintln!("目标轮次状态={甲状态:?}，事件类型={甲事件类型:?}");
-        let 取消结果 = 取消结果.expect("未收到命令执行开始事件，无法验证活动轮次取消");
+        let 取消结果 = 取消结果.expect("未收到轮次开始事件，无法验证活动轮次取消");
         if let Err(会话错误::连接(连接错误::远端(错误))) = &取消结果 {
             let 消息 = 错误["message"].as_str().unwrap_or("");
             eprintln!(
