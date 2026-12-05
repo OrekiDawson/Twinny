@@ -365,9 +365,9 @@ impl AppServerProcess {
     /// The caller supplies the protocol's client information and capabilities;
     /// `initialized` is sent only after Codex accepts the `initialize` request.
     pub async fn initialize(&mut self, id: u64, params: Value) -> Result<Value, AppServerError> {
-        let response = self.request(id, "initialize", params).await?;
+        let 初始化响应 = self.request(id, "initialize", params).await?;
         self.send(&json!({ "method": "initialized" })).await?;
-        Ok(response)
+        Ok(初始化响应)
     }
 
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
@@ -1116,8 +1116,9 @@ using System;
 using System.Threading.Tasks;
 public static class TwinnyStdinReader { public static Task<string> ReadLineAsync() => Task.Run(() => Console.In.ReadLine()); }
 "@
-$initialize = [Console]::In.ReadLine() | ConvertFrom-Json
-if ($initialize.method -ne 'initialize') { exit 2 }
+$初始化请求 = [Console]::In.ReadLine() | ConvertFrom-Json
+if ($初始化请求.method -ne 'initialize') { exit 2 }
+if ($初始化请求.params.clientInfo.name -ne 'twinny-test' -or $初始化请求.params.clientInfo.title -ne 'Twinny Test' -or $初始化请求.params.clientInfo.version -ne '0.1.0' -or $初始化请求.params.capabilities.experimentalApi -ne $true -or $null -ne $初始化请求.params.capabilities.optOutNotificationMethods) { exit 6 }
 $pending = [TwinnyStdinReader]::ReadLineAsync()
 if ($pending.Wait(100)) { exit 4 }
 [Console]::Out.WriteLine('{"id":17,"result":{"userAgent":"codex-test"}}')
@@ -1129,8 +1130,13 @@ Start-Sleep -Seconds 60
             r#"early_file=$(mktemp) || exit 5
 reader=
 trap 'if [ -n "$reader" ]; then kill "$reader" 2>/dev/null || :; fi; rm -f "$early_file"' 0
-IFS= read -r initialize || exit 2
-case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+IFS= read -r 初始化请求 || exit 2
+case "$初始化请求" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+case "$初始化请求" in *'"name":"twinny-test"'*) ;; *) exit 6 ;; esac
+case "$初始化请求" in *'"title":"Twinny Test"'*) ;; *) exit 6 ;; esac
+case "$初始化请求" in *'"version":"0.1.0"'*) ;; *) exit 6 ;; esac
+case "$初始化请求" in *'"experimentalApi":true'*) ;; *) exit 6 ;; esac
+case "$初始化请求" in *'"optOutNotificationMethods":null'*) ;; *) exit 6 ;; esac
 exec 3<&0
 (
   if IFS= read -r early <&3; then printf '%s\n' "$early" > "$early_file"; fi
@@ -1150,20 +1156,20 @@ exec sleep 60"#,
         )
         .await;
 
-        let response = process.initialize(
+        let 初始化调用 = process.initialize(
             17,
             json!({
                 "clientInfo": {"name": "twinny-test", "title": "Twinny Test", "version": "0.1.0"},
                 "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
             }),
         );
-        let response = tokio::time::timeout(Duration::from_secs(20), response)
+        let 初始化响应 = tokio::time::timeout(Duration::from_secs(20), 初始化调用)
             .await
             .expect("initialize handshake should not hang")
             .expect("Codex initialize handshake should succeed");
 
         assert_eq!(
-            response,
+            初始化响应,
             json!({ "id": 17, "result": { "userAgent": "codex-test" } })
         );
         assert_eq!(
@@ -1182,14 +1188,14 @@ exec sleep 60"#,
     #[tokio::test]
     async fn initialize_error_does_not_send_initialized() {
         let mut process = initialize_error_server().await;
-        let result = tokio::time::timeout(
+        let 初始化结果 = tokio::time::timeout(
             Duration::from_secs(20),
             process.initialize(17, json!({ "clientInfo": {}, "capabilities": null })),
         )
         .await
         .expect("initialize error response should not hang");
 
-        assert!(matches!(result, Err(AppServerError::Remote { .. })));
+        assert!(matches!(初始化结果, Err(AppServerError::Remote { .. })));
         process
             .send(&json!({ "method": "test/probe" }))
             .await
