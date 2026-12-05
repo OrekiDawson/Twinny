@@ -85,6 +85,12 @@ impl Codex会话 {
         self.会话请求("thread/read", 参数).await
     }
 
+    /// 更新上游 Thread 的后续轮次设置。Codex 0.174.0 需要启用 experimentalApi；
+    /// 由调用方处理上游不支持或拒绝的情况，不在失败时启动轮次。
+    pub async fn 更新设置(&self, 参数: Map<String, Value>) -> Result<Value, 会话错误> {
+        self.会话请求("thread/settings/update", 参数).await
+    }
+
     pub async fn 引导轮次(
         &self,
         轮次: &str,
@@ -217,6 +223,34 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn 设置更新绑定会话并保留官方错误() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; if ($a.method -ne 'thread/resume' -or $a.params.threadId -ne 'a') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"a"}}}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; if ($b.method -ne 'thread/settings/update' -or $b.params.threadId -ne 'a' -or $b.params.model -ne 'm' -or $b.params.effort -ne 'high') { exit 2 }; [Console]::Out.WriteLine('{"id":2,"error":{"code":-32601,"message":"unsupported"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *'"method":"thread/resume"'*'"threadId":"a"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"a"}}}'; IFS= read -r b; case "$b" in *'"method":"thread/settings/update"'*'"effort":"high"'*'"model":"m"'*'"threadId":"a"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":2,"error":{"code":-32601,"message":"unsupported"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (会话, _) = Codex会话::恢复(连接.clone(), "a", Map::new())
+                .await
+                .unwrap();
+            let 冲突 = json!({"threadId":"b"}).as_object().unwrap().clone();
+            assert!(matches!(
+                会话.更新设置(冲突).await,
+                Err(会话错误::会话参数冲突)
+            ));
+            let 参数 = json!({"model":"m", "effort":"high"})
+                .as_object()
+                .unwrap()
+                .clone();
+            assert!(matches!(会话.更新设置(参数).await,
+                Err(会话错误::连接(连接错误::远端(错误))) if 错误["code"] == -32601));
+            连接.关闭().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn 多会话命令绑定对应的官方标识() {
@@ -364,12 +398,21 @@ mod tests {
         let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
             .await
             .unwrap();
-        进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
         let (连接, mut 事件) = Codex连接::启动(进程);
         let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert!(!会话.标识().is_empty());
         assert_eq!(响应["reasoningEffort"], "high");
+        会话
+            .更新设置(
+                json!({"model":"gpt-6.1-terra","effort":"high"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .await
+            .unwrap();
         let (_, 配置响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"config":{"model":"gpt-6.1-terra","model_provider":"custom","model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert_eq!(配置响应["reasoningEffort"], "high");
         连接.关闭().await.unwrap();
