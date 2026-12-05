@@ -231,8 +231,8 @@ fn 握手多路请求审批与顺序() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(
-        桥.next()["message"],
-        json!({"id":1,"result":{"ready":true}})
+        桥.next(),
+        json!({"type":"upstream","message":{"id":1,"result":{"ready":true}}})
     );
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     assert_eq!(桥.next()["message"]["params"]["turn"]["id"], "u");

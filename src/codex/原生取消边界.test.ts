@@ -1,7 +1,7 @@
 import { PassThrough, Writable } from "node:stream";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -190,6 +190,42 @@ describe("原生桥接客户端请求取消", () => {
 });
 
 describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接进程", () => {
+  it("提前响应遇到取消后仍按序交付通知和原始审批", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-early-cancel-"));
+    const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/bridge_early_upstream.rs"), "-o", exe]);
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    const transport = new 原生桥接传输(child.stdout, child.stdin);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const seen: string[] = [];
+    client.on("response", () => seen.push("response"));
+    client.on("notification", (message) => seen.push(message.method));
+    client.on("serverRequest", (message) => { seen.push(`${message.method}:${message.id}`); client.respond(message.id, { decision: "accept" }); });
+    const received = new Promise<void>((resolve) => client.on("notification", (message) => { if (message.method === "test/approvalReceived") resolve(); }));
+    client.start();
+    try {
+      const abort = new AbortController();
+      const result = expect(client.request("test/early", { padding: "x".repeat(2 * 1024 * 1024) }, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(dir, "early"))) {
+        if (Date.now() >= deadline) throw new Error("fixture did not send early response");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      abort.abort();
+      await result;
+      writeFileSync(join(dir, "gate"), "open");
+      await received;
+      expect(seen).toEqual(["test/after", "test/approval:approval-id", "test/approvalReceived"]);
+      client.close();
+      const [code] = await once(child, "exit");
+      expect(code, stderr).toBe(0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
   it("超时后回收外部名额，迟到响应不影响后续请求", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-rpc-cancel-"));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
