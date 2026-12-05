@@ -21,6 +21,11 @@ fn main() {
   } else if line.contains("test/first") {
    for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
    writeln!(out, "{{\"id\":2,\"result\":{{\"first\":true}}}}").unwrap();
+  } else if line.contains("test/environment") {
+   let home = std::env::var("CODEX_HOME").unwrap_or_default();
+   let args: Vec<_> = std::env::args().collect();
+   let hook = args.iter().any(|arg| arg.contains("test-hook-command"));
+   writeln!(out, "{{\"method\":\"test/environment\",\"params\":{{\"inherited\":{},\"explicit\":{},\"hook\":{}}}}}", home == "inherited-home", std::path::Path::new(&home).ends_with("explicit-home"), hook).unwrap();
   } else if line.contains("test/second") {
    writeln!(out, "{{\"id\":3,\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}").unwrap();
    writeln!(out, "{{\"id\":\"approval-7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\"}}}}").unwrap();
@@ -60,6 +65,10 @@ impl 桥接 {
 }
 
 fn 启动() -> (桥接, std::path::PathBuf) {
+    启动配置(false)
+}
+
+fn 启动配置(显式配置: bool) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}",
         std::process::id(),
@@ -81,13 +90,24 @@ fn 启动() -> (桥接, std::path::PathBuf) {
             .unwrap()
             .success()
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"));
+    command
         .args([
             "--codex",
             exe.to_str().unwrap(),
             "--cwd",
             dir.to_str().unwrap(),
         ])
+        .env("CODEX_HOME", "inherited-home");
+    if 显式配置 {
+        command.args([
+            "--codex-home",
+            "explicit-home",
+            "--bash-hook",
+            "test-hook-command",
+        ]);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -113,6 +133,22 @@ fn 启动() -> (桥接, std::path::PathBuf) {
         },
         dir,
     )
+}
+
+#[test]
+fn 子进程继承或显式覆盖环境并接收_hook() {
+    for 显式配置 in [false, true] {
+        let (mut 桥, dir) = 启动配置(显式配置);
+        桥.send(json!({"type":"send","message":{"id":10,"method":"test/environment"}}));
+        let params = 桥.next()["message"]["params"].clone();
+        assert_eq!(params["inherited"], !显式配置);
+        assert_eq!(params["explicit"], 显式配置);
+        assert_eq!(params["hook"], 显式配置);
+        桥.send(json!({"type":"close"}));
+        assert!(桥.child.wait().unwrap().success());
+        drop(桥);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
