@@ -90,6 +90,20 @@ fn 读取至关闭(
     }
 }
 
+fn 断言清理尾帧(tail: &[Value]) {
+    assert_eq!(
+        tail.last(),
+        Some(&json!({"type":"cleanup","status":"unknown","code":"PROCESS_CLEANUP_UNKNOWN"})),
+        "{tail:?}"
+    );
+    assert_eq!(
+        tail.iter()
+            .filter(|event| event["type"] == "cleanup")
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn 等待通道关闭时接收迟到尾帧并限制等待时间() {
     let (tx, rx) = mpsc::channel();
@@ -131,7 +145,7 @@ fn wait_early(dir: &std::path::Path) {
 
 #[test]
 fn 提前响应及后续审批在写入确认后顺序交付() {
-    let (dir, mut child, mut input, rx, _reader) = start();
+    let (dir, mut child, mut input, rx, reader) = start();
     send(&mut input, request());
     wait_early(&dir);
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
@@ -156,7 +170,10 @@ fn 提前响应及后续审批在写入确认后顺序交付() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(child.wait().unwrap().success());
+    assert!(!child.wait().unwrap().success());
+    let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
+    reader.join().unwrap();
+    断言清理尾帧(&tail);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -185,6 +202,7 @@ fn 写入确认超时丢弃提前响应并回收上游() {
     };
     output.extend(读取至关闭(&rx, Duration::from_secs(5)).expect("bridge stdout did not close"));
     reader.join().expect("bridge stdout reader failed");
+    断言清理尾帧(&output);
     assert!(
         status.is_some_and(|status| !status.success()),
         "bridge did not terminate"
@@ -255,9 +273,10 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(child.wait().unwrap().success());
+    assert!(!child.wait().unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
+    断言清理尾帧(&tail);
     assert!(
         !tail
             .iter()
@@ -441,9 +460,11 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
     assert_eq!(started["operationId"], "after");
     writeln!(桥接输入, "{}", json!({"type":"close"})).unwrap();
     桥接输入.flush().unwrap();
-    assert!(桥接进程.0.wait().unwrap().success());
+    assert!(!桥接进程.0.wait().unwrap().success());
     drop(桥接输入);
+    let tail = 读取至关闭(&输出接收端, Duration::from_secs(5)).unwrap();
     输出读取线程.join().unwrap();
+    断言清理尾帧(&tail);
     std::fs::remove_dir_all(夹具目录).unwrap();
 }
 
@@ -464,7 +485,7 @@ fn 初始化写入确认后取消也清除待初始化状态() {
 
 #[test]
 fn 提前响应和取消交错时保留后续通知审批顺序() {
-    let (dir, mut child, mut input, rx, _reader) = start();
+    let (dir, mut child, mut input, rx, reader) = start();
     send(&mut input, request());
     wait_early(&dir);
     send(&mut input, json!({"type":"cancelRequest","ticket":1}));
@@ -491,6 +512,9 @@ fn 提前响应和取消交错时保留后续通知审批顺序() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(child.wait().unwrap().success());
+    assert!(!child.wait().unwrap().success());
+    let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
+    reader.join().unwrap();
+    断言清理尾帧(&tail);
     std::fs::remove_dir_all(dir).unwrap();
 }

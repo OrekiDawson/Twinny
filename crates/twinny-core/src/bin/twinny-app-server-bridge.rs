@@ -2,7 +2,8 @@
 
 //! 双向 JSONL：输入 `send` 包含原始 `message`，`close` 结束并回收进程；
 //! 输出 `upstream` 按上游读取顺序保留完整消息，`stderr`、`exit` 和 `error`
-//! 报告进程状态。写入 stdin 不表示请求已执行或已确认；客户端须处理未知结果。
+//! 报告进程状态，`cleanup` 独立报告进程树回收状态，不表示写屏障或租约安全。
+//! 写入 stdin 不表示请求已执行或已确认；客户端须处理未知结果。
 //! `goal/start` 和 `goal/stop` 只管理本地跟踪；`goal/event` 交付派生事件。
 //! 初始化由客户端负责；恢复流程、真实审批和生产调用链尚未验收。
 //! 客户端须持续消费输出，超限或断开时会话失败并回收，不丢弃消息后继续运行。
@@ -23,12 +24,14 @@ use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
+use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
 const 队列上限: usize = 8;
 const 输出条数上限: usize = 128;
 const 输出字节上限: usize = 16 * 1024 * 1024;
 const 写入超时: Duration = Duration::from_secs(10);
+const 清理等待上限: Duration = Duration::from_secs(25);
 const 最大安全票据: u64 = 9_007_199_254_740_991;
 
 fn 新票据(值: &Value, 最大已用: u64) -> Option<u64> {
@@ -336,6 +339,18 @@ fn 恢复错误(错误: 恢复请求错误) -> Value {
     json!({"code":代码,"message":错误.to_string()})
 }
 
+// 只导出稳定分类；操作系统错误可能包含敏感路径或凭据。
+fn 清理帧(报告: Option<&CleanupReport>) -> Value {
+    let 失败 = 报告.is_some_and(|报告| {
+        报告.root_wait_error.is_some() || matches!(报告.tree, TreeCleanup::Failed { .. })
+    });
+    if 失败 {
+        json!({"type":"cleanup","status":"failed","code":"PROCESS_CLEANUP_FAILED"})
+    } else {
+        json!({"type":"cleanup","status":"unknown","code":"PROCESS_CLEANUP_UNKNOWN"})
+    }
+}
+
 async fn 运行(
     配置: 配置,
     mut 输入: mpsc::Receiver<Result<Value, &'static str>>,
@@ -343,7 +358,7 @@ async fn 运行(
     字节: &AtomicUsize,
     输出结束: &mut oneshot::Receiver<Result<(), ()>>,
     输出已结束: &mut bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let 进程 = AppServerProcess::启动并配置_bash_钩子(
         &配置.codex,
         &配置.cwd,
@@ -605,22 +620,25 @@ async fn 运行(
 
         }
     };
-    let 回收 = if let Some(任务) = 关闭任务 {
-        任务
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|结果| 结果.map_err(|e| e.to_string()))
-    } else if 上游已结束 {
-        Ok(())
+    // 先保留原操作错误；清理报告是独立事实，不能改写 Goal 或 Exited。
+    let 原错误输出 = if let Err(错误) = &结果 {
+        输出(输出队列, 字节, json!({"type":"error","message":错误}))
     } else {
-        控制.关闭().await.map_err(|e| e.to_string())
+        Ok(())
     };
-    match (结果, 回收) {
-        (Err(e), Err(回收错误)) => Err(format!("{e}; cleanup failed: {回收错误}")),
-        (Err(e), _) => Err(e),
-        (Ok(()), Err(e)) => Err(format!("cleanup failed: {e}")),
-        (Ok(()), Ok(_)) => Ok(()),
+    if let Some(任务) = 关闭任务 {
+        let _ = tokio::time::timeout(清理等待上限, 任务).await;
+    } else if !上游已结束 {
+        let _ = tokio::time::timeout(清理等待上限, 控制.关闭()).await;
     }
+    let 报告 = tokio::time::timeout(清理等待上限, 控制.清理报告())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    原错误输出.map_err(str::to_owned)?;
+    输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
+    // 当前连接报告只有 Unknown/Failed；非零退出暴露未确认的清理。
+    Ok(false)
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -636,7 +654,7 @@ async fn main() {
         Ok(配置) => 运行(配置, 输入, &输出发送, &字节, &mut 完成, &mut 输出已结束).await,
         Err(e) => Err(e),
     };
-    let 失败 = 结果.is_err();
+    let 失败 = !matches!(结果, Ok(true));
     if let Err(e) = 结果 {
         let _ = 输出(&输出发送, &字节, json!({"type":"error","message":e}));
     }
@@ -652,6 +670,34 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 清理报告只输出固定分类不泄露原因() {
+        let mut 报告 = CleanupReport {
+            root_status: None,
+            root_wait_error: None,
+            tree: TreeCleanup::Unknown {
+                reason: "secret-path".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: Some("secret-snapshot".into()),
+        };
+        assert_eq!(
+            清理帧(None),
+            json!({"type":"cleanup","status":"unknown","code":"PROCESS_CLEANUP_UNKNOWN"})
+        );
+        assert_eq!(清理帧(Some(&报告)), 清理帧(None));
+        报告.tree = TreeCleanup::Failed {
+            reason: "secret-failure".into(),
+        };
+        let 失败 = json!({"type":"cleanup","status":"failed","code":"PROCESS_CLEANUP_FAILED"});
+        assert_eq!(清理帧(Some(&报告)), 失败);
+        报告.tree = TreeCleanup::Unknown {
+            reason: "secret".into(),
+        };
+        报告.root_wait_error = Some("secret-wait".into());
+        assert_eq!(清理帧(Some(&报告)), 失败);
+    }
 
     #[test]
     fn 票据严格递增且不超出安全整数() {
