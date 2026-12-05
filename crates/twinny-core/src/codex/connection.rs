@@ -378,8 +378,8 @@ mod tests {
     #[tokio::test]
     async fn 并发请求按编号匹配乱序响应() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; $b=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"method":"' + $b.method + '"}}'); [Console]::Out.WriteLine('{"id":' + $a.id + ',"result":{"method":"' + $a.method + '"}}'); $c=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $c.id + ',"result":{"method":"' + $c.method + '"}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"method":"second"}}' '{"id":1,"result":{"method":"first"}}'; IFS= read -r c; printf '%s\n' '{"id":3,"result":{"method":"third"}}'; exec sleep 60"#,
+            r#"$首个请求=[Console]::In.ReadLine() | ConvertFrom-Json; $第二个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $第二个请求.id + ',"result":{"method":"' + $第二个请求.method + '"}}'); [Console]::Out.WriteLine('{"id":' + $首个请求.id + ',"result":{"method":"' + $首个请求.method + '"}}'); $第三个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $第三个请求.id + ',"result":{"method":"' + $第三个请求.method + '"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first_request; IFS= read -r second_request; printf '%s\n' '{"id":2,"result":{"method":"second"}}' '{"id":1,"result":{"method":"first"}}'; IFS= read -r third_request; printf '%s\n' '{"id":3,"result":{"method":"third"}}'; exec sleep 60"#,
         ).await;
         let (连接, _事件) = Codex连接::启动(进程);
         let 第一连接 = 连接.clone();
@@ -406,8 +406,8 @@ mod tests {
     #[tokio::test]
     async fn 已发送请求的调用方取消后仍能处理后续响应() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"received"}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $a.id + ',"result":{}}'); [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"method":"received"}'; IFS= read -r b; printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
+            r#"$首个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"received"}'); $第二个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $首个请求.id + ',"result":{}}'); [Console]::Out.WriteLine('{"id":' + $第二个请求.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first_request; printf '%s\n' '{"method":"received"}'; IFS= read -r second_request; printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
         ).await;
         let (连接, mut 事件) = Codex连接::启动(进程);
         let 请求连接 = 连接.clone();
