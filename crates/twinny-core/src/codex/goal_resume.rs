@@ -1706,9 +1706,10 @@ mod tests {
             r#"IFS= read -r r; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
-        let (控制, _事件) = 目标控制器::启动(连接, 上游);
-        控制
-            .开始(目标启动参数 {
+        let (控制, _事件, _本地, _恢复, mut 失权事件) =
+            目标控制器::启动带运行租约通知(连接, 上游, 0);
+        let 代次 = 控制
+            .开始带代次(目标启动参数 {
                 操作: "op".into(),
                 线程: "t".into(),
                 动作: 目标操作::恢复跟踪,
@@ -1750,6 +1751,43 @@ mod tests {
             目标租约::获取(&目录.0, 锁范围::运行, "t"),
             Err(锁错误::忙碌)
         ));
+        assert!(matches!(
+            用户暂停资源::获取(目录.0.clone(), "t".into(), 控制.clone()),
+            Err(恢复错误::基础设施)
+        ));
+        let mut 失权监视 = 运行锁.订阅失权();
+        let 锁目录 = std::fs::read_dir(&目录.0)
+            .unwrap()
+            .map(|项| 项.unwrap().path())
+            .find(|路径| {
+                路径
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("twinny-goal-running-")
+            })
+            .unwrap();
+        let 原时间 = std::fs::metadata(&锁目录).unwrap().modified().unwrap();
+        std::fs::remove_dir(&锁目录).unwrap();
+        std::fs::create_dir(&锁目录).unwrap();
+        std::fs::set_times(
+            &锁目录,
+            std::fs::FileTimes::new().set_modified(原时间 + Duration::from_secs(2)),
+        )
+        .unwrap();
+        assert!(matches!(运行锁.检查(), Err(锁错误::失权)));
+        失权监视.changed().await.unwrap();
+        assert!(*失权监视.borrow());
+        assert!(控制.运行租约失权("t".into(), 代次).await.unwrap());
+        let 通知 = 失权事件.recv().await.unwrap();
+        assert_eq!(
+            (通知.操作.as_str(), 通知.线程.as_str(), 通知.代次),
+            ("op", "t", 代次)
+        );
+        assert!(
+            Arc::strong_count(&运行锁) >= 2,
+            "失权不得释放尚未终结的写守卫"
+        );
         assert!(matches!(
             用户暂停资源::获取(目录.0.clone(), "t".into(), 控制.clone()),
             Err(恢复错误::基础设施)
