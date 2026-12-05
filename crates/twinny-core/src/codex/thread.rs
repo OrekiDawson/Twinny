@@ -436,7 +436,7 @@ mod tests {
         })
         .await
         .unwrap();
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 
@@ -474,7 +474,7 @@ mod tests {
                 .await
                 .unwrap();
             甲.取消轮次("t1").await.unwrap();
-            连接.关闭().await.unwrap();
+            assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         })
         .await
         .unwrap();
@@ -494,7 +494,7 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(结果, Err(会话错误::会话标识无效)));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -518,7 +518,7 @@ mod tests {
         assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "resume"));
         let (会话, _) = Codex会话::新建(连接.clone(), 参数).await.unwrap();
         assert_eq!(会话.标识(), "valid");
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -537,7 +537,7 @@ mod tests {
         assert_eq!(响应["model"], "other");
         let 结果 = Codex会话::新建(连接.clone(), 参数).await;
         assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "wrong-provider"));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -555,7 +555,7 @@ mod tests {
         assert!(
             matches!(结果, Err(会话错误::推理强度不匹配 { 会话 }) if 会话 == "effort-mismatch")
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -571,7 +571,7 @@ mod tests {
             .clone();
         let 结果 = Codex会话::新建(连接.clone(), 参数).await;
         assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "config-mismatch"));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(响应["reasoningEffort"], "high");
         let (_, 配置响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"config":{"model":"gpt-6.1-terra","model_provider":"custom","model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert_eq!(配置响应["reasoningEffort"], "high");
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 
@@ -624,7 +624,7 @@ mod tests {
         .await
         .unwrap();
         let 标识 = 会话.标识().to_owned();
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
 
         let mut 进程 = AppServerProcess::spawn(&可执行文件, 主目录, Some(主目录))
@@ -636,7 +636,7 @@ mod tests {
         let 结果 = Codex会话::恢复(连接.clone(), &标识, Map::new()).await;
         assert!(matches!(结果, Err(会话错误::连接(连接错误::远端(错误)))
             if 错误["code"] == -32600 && 错误["message"].as_str().is_some_and(|内容| 内容.contains("no rollout found"))));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 
@@ -659,7 +659,7 @@ mod tests {
             连接.请求("thread/archive", json!({"threadId":"b"}))
         );
         assert!(甲.is_ok() && 乙.is_ok());
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 
@@ -681,7 +681,7 @@ mod tests {
                 .unwrap(),
             ("interrupted".into(), "completed".into(), "tb".into(), false)
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 
@@ -725,7 +725,7 @@ mod tests {
         })
         .await
         .expect("事件未与 RPC 并发消费");
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
         确认任务.await.unwrap();
     }
@@ -800,7 +800,7 @@ mod tests {
                 Ok(Ok(_))
             );
         }
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
         assert!(已归档, "测试会话归档失败");
         assert!(响应匹配, "官方会话设置与预期不符");
@@ -884,7 +884,7 @@ mod tests {
             .await,
             Ok(Ok(_))
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
         assert!(已归档, "测试会话归档失败");
         let 启动响应 = 启动结果
@@ -930,7 +930,7 @@ mod tests {
             "Twinny isolated protocol smoke test"
         );
         let 标识 = 会话.标识().to_owned();
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
 
         let mut 进程 = AppServerProcess::spawn(&可执行文件, 工作目录, Some(Path::new(&主目录)))
@@ -948,7 +948,7 @@ mod tests {
             .await
             .unwrap();
         assert!(会话.查询目标().await.unwrap()["goal"].is_null());
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 }
