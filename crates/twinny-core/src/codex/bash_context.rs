@@ -54,7 +54,7 @@ pub fn 钩子启动配置(
     );
     let 编码 = serde_json::to_string(&命令).map_err(|_| "invalid hook command")?;
     let 配置 = format!(
-        "hooks.PreToolUse=[{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={编码},timeout=10}}]}}]"
+        "hooks.PreToolUse=[{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={编码},timeout=10,onFailure=\"block\"}}]}}]"
     );
     Ok((命令, vec!["features.hooks=true".into(), 配置.into()]))
 }
@@ -94,8 +94,28 @@ pub async fn 查询钩子信任(
         .to_str()
         .filter(|值| !值.is_empty())
         .ok_or(钩子配置错误::无效("invalid working directory"))?;
+    let 有效配置 = 连接.请求("config/read", json!({"cwd": 目录})).await?;
+    校验失败策略(&有效配置, 命令).map_err(钩子配置错误::无效)?;
     let 响应 = 连接.请求("hooks/list", json!({"cwds": [目录]})).await?;
     钩子信任配置(&响应, 命令).map_err(钩子配置错误::无效)
+}
+
+fn 校验失败策略(配置: &Value, 命令: &str) -> Result<(), &'static str> {
+    let 组 = 配置
+        .pointer("/config/hooks/PreToolUse")
+        .and_then(Value::as_array)
+        .ok_or("missing effective PreToolUse configuration")?;
+    let 匹配: Vec<_> = 组
+        .iter()
+        .filter(|组| 组["matcher"] == "^Bash$")
+        .filter_map(|组| 组["hooks"].as_array())
+        .flatten()
+        .filter(|钩子| 钩子["type"] == "command" && 钩子["command"] == 命令)
+        .collect();
+    if 匹配.len() != 1 || 匹配[0]["onFailure"] != "block" || 匹配[0]["async"] == true {
+        return Err("Twinny hook must block on failure and run synchronously");
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -488,9 +508,32 @@ mod tests {
         let (命令, 配置) = 钩子启动配置(Path::new("a'b"), Path::new("空 格"), true).unwrap();
         assert_eq!(命令, "& 'a''b' '空 格'");
         assert!(配置[1].to_string_lossy().contains("a''b"));
+        assert!(配置[1].to_string_lossy().contains("onFailure=\"block\""));
         let (命令, _) = 钩子启动配置(Path::new("a'b"), Path::new("空 格"), false).unwrap();
         assert_eq!(命令, "'a'\\''b' '空 格'");
         assert!(钩子启动配置(Path::new(""), Path::new("x"), false).is_err());
+    }
+
+    #[test]
+    fn 只接受唯一同步且失败时阻断的有效配置() {
+        let 配置 = json!({"config":{"hooks":{"PreToolUse":[{"matcher":"^Bash$","hooks":[{"type":"command","command":"target","onFailure":"block"}]}]}}});
+        assert!(校验失败策略(&配置, "target").is_ok());
+        for 失败值 in [json!(null), json!("continue")] {
+            let mut 修改 = 配置.clone();
+            修改["config"]["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"] = 失败值;
+            assert!(校验失败策略(&修改, "target").is_err());
+        }
+        let mut 异步 = 配置.clone();
+        异步["config"]["hooks"]["PreToolUse"][0]["hooks"][0]["async"] = json!(true);
+        assert!(校验失败策略(&异步, "target").is_err());
+        let mut 重复 = 配置.clone();
+        let 钩子 = 重复["config"]["hooks"]["PreToolUse"][0]["hooks"][0].clone();
+        重复["config"]["hooks"]["PreToolUse"][0]["hooks"]
+            .as_array_mut()
+            .unwrap()
+            .push(钩子);
+        assert!(校验失败策略(&重复, "target").is_err());
+        assert!(校验失败策略(&json!({}), "target").is_err());
     }
 
     #[test]

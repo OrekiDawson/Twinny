@@ -63,6 +63,22 @@ async fn 官方进程识别原生钩子命令() {
     .unwrap();
     进程.initialize(1, json!({"clientInfo":{"name":"twinny-hook-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
     let (连接, _事件) = Codex连接::启动(进程);
+    let 有效配置 = 连接.请求("config/read", json!({"cwd":路径})).await.unwrap();
+    assert!(
+        有效配置
+            .pointer("/config/hooks/PreToolUse")
+            .and_then(Value::as_array)
+            .is_some_and(|组| {
+                组.iter().any(|项| {
+                    项["hooks"].as_array().is_some_and(|钩子| {
+                        钩子.iter().any(|处理器| {
+                            处理器["command"] == 命令 && 处理器["onFailure"] == "block"
+                        })
+                    })
+                })
+            }),
+        "official Codex did not expose the required hook failure policy"
+    );
     let 信任 = 查询钩子信任(&连接, 目录.path(), &命令).await.unwrap();
     assert_eq!(信任["hooks.state"].as_object().unwrap().len(), 1);
     let (_, 响应) = Codex会话::新建(
