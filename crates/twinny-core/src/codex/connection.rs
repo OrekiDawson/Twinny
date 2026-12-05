@@ -823,6 +823,7 @@ async fn 运行连接(
     let 事件额度 = Arc::new(Semaphore::new(事件积压字节上限));
     let mut 事件溢出 = false;
     let mut 流已结束 = false;
+    let mut 等待清理后的退出状态 = false;
     let mut 准备读取 = false;
     let mut 待入队事件: Option<(AppServerEvent, usize)> = None;
     let mut 消费截止: Option<tokio::time::Instant> = None;
@@ -1040,6 +1041,7 @@ async fn 运行连接(
                     }
                     if matches!(事件, AppServerEvent::StdoutClosed) {
                         流已结束 = true;
+                        等待清理后的退出状态 = true;
                         待回复.clear();
                         if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, 事件) { 事件溢出 = true; break; }
                         // stdout 关闭可能先于正常退出；短暂等待真实退出码，再回收仍存活的进程树。
@@ -1049,9 +1051,12 @@ async fn 运行连接(
                                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                             }
                         }).await;
-                        if let Ok(Ok(状态)) = 状态
-                            && !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, AppServerEvent::Exited(状态))
-                        { 事件溢出 = true; break; }
+                        if let Ok(Ok(状态)) = 状态 {
+                            等待清理后的退出状态 = false;
+                            if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, AppServerEvent::Exited(状态)) {
+                                事件溢出 = true; break;
+                            }
+                        }
                         continue;
                     }
                     if matches!(事件, AppServerEvent::Exited(_)) {
@@ -1083,6 +1088,7 @@ async fn 运行连接(
     drop(命令接收);
     drop(关闭接收);
     let 报告 = 进程.清理报告().await;
+    let 清理后的退出状态 = 等待清理后的退出状态.then_some(报告.root_status).flatten();
     let 清理结果 = 清理报告结果(&报告);
     // Windows 的 stdin 写入可能仍由 Tokio 后台阻塞任务持有；必须在 drop 前等待。
     let 写入已终结 = if 写入进行中 {
@@ -1107,7 +1113,19 @@ async fn 运行连接(
     // 已发布的响应水位可能覆盖内部队列；进程回收后仍按序交付这些事件。
     while let Some(事件) = 待发送事件.pop_front() {
         if 事件发送.send(事件).await.is_err() {
-            break;
+            return;
+        }
+    }
+    if let Some(状态) = 清理后的退出状态 {
+        // 清理取得的根进程状态可能来自终止操作；不推断进程树已退出。
+        if 加入事件(
+            &mut 待发送事件,
+            &事件额度,
+            &mut 事件序号,
+            AppServerEvent::Exited(状态),
+        ) && let Some(事件) = 待发送事件.pop_front()
+        {
+            let _ = 事件发送.send(事件).await;
         }
     }
 }
@@ -1551,6 +1569,37 @@ mod tests {
         assert_eq!(报告.root_status.and_then(|status| status.code()), Some(7));
         assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
         assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test]
+    async fn 标准输出先关闭时按序交付清理取得的根状态() {
+        let 进程 = test_app_server(
+            r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class TestStdout { [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h); }'; [Console]::Out.WriteLine('{"method":"before"}'); [Console]::Out.Flush(); [void][TestStdout]::CloseHandle([TestStdout]::GetStdHandle(-11)); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"before"}'; exec 1>&-; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let mut 顺序 = Vec::new();
+        let mut 退出状态 = None;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some((序号, 项)) = 事件.recv带序号().await {
+                顺序.push(序号);
+                match 项 {
+                    AppServerEvent::Notification(v) => assert_eq!(v["method"], "before"),
+                    AppServerEvent::StdoutClosed => {}
+                    AppServerEvent::Exited(状态) => {
+                        退出状态 = Some(状态);
+                    }
+                    _ => panic!("意外事件: {项:?}"),
+                }
+            }
+        })
+        .await
+        .expect("退出事件未排空");
+        let 报告 = 连接.清理报告().await.unwrap();
+        assert_eq!(顺序, vec![1, 2, 3]);
+        assert!(退出状态.is_some());
+        assert_eq!(退出状态, 报告.root_status);
+        assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
     }
 
     #[test]
