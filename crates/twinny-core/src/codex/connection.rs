@@ -34,11 +34,20 @@ enum 命令 {
     },
     回复服务端 {
         编号: Value,
-        结果: Value,
+        内容: 服务端回复,
         回复: oneshot::Sender<Result<(), 连接错误>>,
     },
     关闭 {
         回复: oneshot::Sender<Result<(), 连接错误>>,
+    },
+}
+
+enum 服务端回复 {
+    结果(Value),
+    错误 {
+        代码: i64,
+        消息: String,
+        数据: Option<Value>,
     },
 }
 
@@ -80,7 +89,29 @@ impl Codex连接 {
         self.命令
             .send(命令::回复服务端 {
                 编号,
-                结果,
+                内容: 服务端回复::结果(结果),
+                回复: 发送,
+            })
+            .await
+            .map_err(|_| 连接错误::已断开)?;
+        接收.await.map_err(|_| 连接错误::已断开)?
+    }
+
+    /// 使用上游 JSON-RPC 错误回复拒绝或无法完成的服务端请求。
+    pub async fn 回复服务端错误(
+        &self,
+        编号: Value,
+        代码: i64,
+        消息: String,
+        数据: Option<Value>,
+    ) -> Result<(), 连接错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::回复服务端 {
+                编号,
+                内容: 服务端回复::错误 {
+                    代码, 消息, 数据
+                },
                 回复: 发送,
             })
             .await
@@ -125,12 +156,20 @@ async fn 运行连接(
                     if 进程.send(&json!({ "id": 编号, "method": 方法, "params": 参数 })).await.is_err() { break; }
                     待回复.insert(编号, 回复);
                 }
-                Some(命令::回复服务端 { 编号, 结果, 回复 }) => {
+                Some(命令::回复服务端 { 编号, 内容, 回复 }) => {
                     if !待处理服务端请求.remove(&编号.to_string()) {
                         let _ = 回复.send(Err(连接错误::服务端请求不存在));
                         continue;
                     }
-                    if 进程.send(&json!({ "id": 编号, "result": 结果 })).await.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
+                    let 消息 = match 内容 {
+                        服务端回复::结果(结果) => json!({ "id": 编号, "result": 结果 }),
+                        服务端回复::错误 { 代码, 消息, 数据 } => {
+                            let mut 错误 = json!({ "code": 代码, "message": 消息 });
+                            if let Some(数据) = 数据 { 错误["data"] = 数据; }
+                            json!({ "id": 编号, "error": 错误 })
+                        }
+                    };
+                    if 进程.send(&消息).await.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
                     let _ = 回复.send(Ok(()));
                 }
                 Some(命令::关闭 { 回复 }) => { 关闭回复 = Some(回复); break; },
@@ -239,6 +278,37 @@ mod tests {
                 .unwrap()
                 .unwrap(),
             json!({"ok":true})
+        );
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 服务端请求可返回结构化错误且不可重复回复() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"id":"approval-1","method":"item/tool/call","params":{}}'); $回复 = [Console]::In.ReadLine() | ConvertFrom-Json; if ($回复.id -ne 'approval-1' -or $回复.error.code -ne -32603 -or $回复.error.data.reason -ne 'denied' -or $null -ne $回复.result) { exit 2 }; [Console]::Out.WriteLine('{"method":"verified"}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"id":"approval-1","method":"item/tool/call","params":{}}'; IFS= read -r reply; case "$reply" in *'"id":"approval-1"'*'"code":-32603'*'"reason":"denied"'*|*'"code":-32603'*'"reason":"denied"'*'"id":"approval-1"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"verified"}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 请求 = tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(请求, AppServerEvent::ServerRequest(_)));
+        连接
+            .回复服务端错误(
+                json!("approval-1"),
+                -32603,
+                "failed".into(),
+                Some(json!({"reason":"denied"})),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            连接.回复服务端(json!("approval-1"), json!({})).await,
+            Err(连接错误::服务端请求不存在)
+        ));
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap().unwrap(), AppServerEvent::Notification(value) if value["method"] == "verified")
         );
         连接.关闭().await.unwrap();
     }
