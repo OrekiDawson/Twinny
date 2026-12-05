@@ -99,6 +99,8 @@ struct 运行中 {
     截止: Instant,
     已响应: bool,
     最近快照相关通知序号: u64,
+    请求超时: Duration,
+    补充回读次数: u8,
 }
 
 struct 请求结果 {
@@ -237,6 +239,25 @@ async fn 运行(
                                 }
                                 None
                             }
+                            Ok(false) if 投影.当前目标().is_none() && !投影.目标已清除() => {
+                                if !允许补充回读(&mut 项.补充回读次数) {
+                                    结果未知 = true;
+                                    Some("Goal 状态被更新，回读后仍无法确认".into())
+                                } else {
+                                    项.已响应 = false;
+                                    未完成请求 += 1;
+                                    派发请求(
+                                        连接.clone(),
+                                        请求发送.clone(),
+                                        响应.线程.clone(),
+                                        响应.代次,
+                                        项.请求超时,
+                                        "thread/goal/get",
+                                        json!({"threadId":响应.线程}),
+                                    );
+                                    None
+                                }
+                            }
                             Ok(false) => None,
                             Err(错误) => {
                                 结果未知 = true;
@@ -287,24 +308,9 @@ async fn 运行(
                         目标操作::设置 { objective } => ("thread/goal/set", json!({"threadId":参数.线程,"objective":objective,"status":"active"})),
                         目标操作::获取 => ("thread/goal/get", json!({"threadId":参数.线程})),
                     };
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0 });
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0 });
                     未完成请求 += 1;
-                    let 请求连接 = 连接.clone();
-                    let 发送 = 请求发送.clone();
-                    let 线程 = 参数.线程;
-                    let 超时 = 参数.请求超时;
-                    tokio::spawn(async move {
-                        let (结果, 结果未知, 事件水位) = match tokio::time::timeout(超时, 请求连接.请求带事件水位(方法, 请求参数)).await {
-                            Ok(Ok(响应)) => match 响应.结果 {
-                                Ok(值) => (Ok(值), false, 响应.事件水位),
-                                Err(连接错误::远端(_)) => (Err("上游拒绝请求".into()), false, 响应.事件水位),
-                                Err(错误) => (Err(错误.to_string()), true, 响应.事件水位),
-                            },
-                            Ok(Err(错误)) => (Err(错误.to_string()), true, 0),
-                            Err(_) => (Err("上游请求超时，执行结果未知".into()), true, 0),
-                        };
-                        let _ = 发送.send(请求结果 { 线程, 代次: 下个代次, 结果, 结果未知, 事件水位 }).await;
-                    });
+                    派发请求(连接.clone(), 请求发送.clone(), 参数.线程, 下个代次, 参数.请求超时, 方法, 请求参数);
                     let _ = 回复.send(Ok(()));
                 }
                 Some(命令::停止(线程, 回复)) => { let 已存在 = 活动.remove(&线程).is_some(); if 已存在 { 不确定线程.insert(线程.clone()); } 路由.结束跟踪(&线程); let _ = 回复.send(已存在); }
@@ -371,6 +377,48 @@ async fn 运行(
     if let Some(回复) = 关闭回复 {
         let _ = 回复.send(清理);
     }
+}
+
+fn 允许补充回读(次数: &mut u8) -> bool {
+    if *次数 >= 1 {
+        return false;
+    }
+    *次数 += 1;
+    true
+}
+
+fn 派发请求(
+    连接: Codex连接,
+    发送: mpsc::Sender<请求结果>,
+    线程: String,
+    代次: u64,
+    超时: Duration,
+    方法: &'static str,
+    参数: Value,
+) {
+    tokio::spawn(async move {
+        let (结果, 结果未知, 事件水位) =
+            match tokio::time::timeout(超时, 连接.请求带事件水位(方法, 参数)).await {
+                Ok(Ok(响应)) => match 响应.结果 {
+                    Ok(值) => (Ok(值), false, 响应.事件水位),
+                    Err(连接错误::远端(_)) => {
+                        (Err("上游拒绝请求".into()), false, 响应.事件水位)
+                    }
+                    Err(错误) => (Err(错误.to_string()), true, 响应.事件水位),
+                },
+                Ok(Err(错误)) => (Err(错误.to_string()), true, 0),
+                Err(_) => (Err("上游请求超时，执行结果未知".into()), true, 0),
+            };
+        let _ = 发送
+            .send(请求结果 {
+                线程,
+                代次,
+                结果,
+                结果未知,
+                事件水位,
+            })
+            .await;
+    });
 }
 
 fn 影响快照(消息: &Value) -> bool {
@@ -537,6 +585,52 @@ mod tests {
         ] {
             assert!(影响快照(&json!({"method":方法})));
         }
+    }
+
+    #[tokio::test]
+    async fn 轮次更新丢弃旧快照后只允许一次官方只读回读() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 轮次 = json!({"method":"turn/started","params":{"threadId":"a","turn":{"id":"t","status":"inProgress"}}});
+        let mut 水位 = 0;
+        投影.处理通知(&轮次).unwrap();
+        更新快照水位(&mut 水位, &轮次, 2);
+        assert!(
+            !应用有序快照(
+                &mut 投影,
+                水位,
+                1,
+                json!({"threadId":"a","status":"blocked"})
+            )
+            .unwrap()
+        );
+        assert!(投影.当前目标().is_none());
+        let mut 次数 = 0;
+        assert!(允许补充回读(&mut 次数));
+        assert!(!允许补充回读(&mut 次数));
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/goal/get' -or $a.params.threadId -ne 'a'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *'thread/goal/get'*'"threadId":"a"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let (发送, mut 接收) = mpsc::channel(1);
+        派发请求(
+            连接.clone(),
+            发送,
+            "a".into(),
+            1,
+            Duration::from_secs(5),
+            "thread/goal/get",
+            json!({"threadId":"a"}),
+        );
+        let 响应 = tokio::time::timeout(Duration::from_secs(5), 接收.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let 目标 = 响应.结果.unwrap()["goal"].clone();
+        assert_eq!(目标["status"], "blocked");
+        assert!(应用有序快照(&mut 投影, 水位, 水位, 目标).unwrap());
+        assert_eq!(投影.目标状态(), Some("blocked"));
+        连接.关闭().await.unwrap();
     }
 
     #[tokio::test]
