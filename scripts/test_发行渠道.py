@@ -378,6 +378,8 @@ else:
             发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
         self.assertFalse(服务.发行["draft"])
         self.assertEqual(服务.发行["assets"][-1]["name"], "unexpected")
+        with self.assertRaisesRegex(ValueError, "未经验证"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
 
     def test_顺序检查后再次确认归属和并发资产(self):
         文件 = {"one": b"one"}
@@ -475,6 +477,7 @@ else:
         文件 = {"one": b"one"}
         服务.上传(42, "one", b"one")
         服务.发行["draft"] = False
+        服务.发行["body"] = "历史发行"
         发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
         服务.发行["assets"].append({"name": "notes.txt", "state": "uploaded"})
         发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")

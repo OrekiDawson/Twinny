@@ -440,7 +440,8 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
             raise ValueError("新草稿身份或状态改变")
     服务.校验标签()
     编号 = 发行.get("id")
-    缺失 = 校验发行(发行, 编号, 版本, 文件, 运行标识, 允许额外资产=not 发行.get("draft", True))
+    本次运行 = f"<!-- twinny-release-run:{运行标识} -->" in (发行.get("body") or "").splitlines()
+    缺失 = 校验发行(发行, 编号, 版本, 文件, 运行标识, 允许额外资产=not 发行.get("draft", True) and not 本次运行)
     if not 发行["draft"]:
         if 缺失:
             raise ValueError("已公开发行缺少资产")

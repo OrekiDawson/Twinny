@@ -147,6 +147,45 @@ urllib.request.OpenerDirector.open = 本地打开
                 基线.下载并校验稳定版(发行, "1.2.0", 目录)
             self.assertEqual((Path(目录) / 名称).read_bytes(), b"archive")
 
+    def test_清理归档失败仍清理摘要并保留原错误(self):
+        名称 = "codex-twinny-bridge-1.2.0.tgz"
+        地址 = f"https://github.com/OrekiDawson/Twinny/releases/download/1.2.0/{名称}"
+        发行 = {"tag_name": "1.2.0", "assets": [{"name": 名称, "browser_download_url": 地址, "digest": "sha256:" + hashlib.sha256(b"archive").hexdigest()}]}
+        原打开, 原删除 = Path.open, Path.unlink
+        class 摘要写入失败:
+            def __init__(self, 文件):
+                self.文件 = 文件
+            def __enter__(self):
+                return self
+            def __exit__(self, *参数):
+                self.文件.close()
+            def write(self, 内容):
+                raise OSError("摘要写入失败")
+        def 打开(路径, *参数, **选项):
+            文件 = 原打开(路径, *参数, **选项)
+            return 摘要写入失败(文件) if 路径.name == "SHA256SUMS" else 文件
+        def 删除(路径, *参数, **选项):
+            if 路径.name == 名称:
+                raise OSError("归档被占用")
+            return 原删除(路径, *参数, **选项)
+        def 下载至文件(地址, 上限, 截止, 路径):
+            路径.write_bytes(b"archive")
+        with tempfile.TemporaryDirectory() as 目录:
+            with patch.object(基线, "下载至文件", side_effect=下载至文件), patch.object(Path, "open", 打开), patch.object(Path, "unlink", 删除):
+                with self.assertRaisesRegex(OSError, "摘要写入失败") as 异常:
+                    基线.下载并校验稳定版(发行, "1.2.0", 目录)
+            self.assertIn("归档被占用", " ".join(异常.exception.__notes__))
+            self.assertFalse((Path(目录) / "SHA256SUMS").exists())
+
+    def test_硬链接权限错误时可安全复制(self):
+        名称 = "codex-twinny-bridge-1.2.0.tgz"
+        地址 = f"https://github.com/OrekiDawson/Twinny/releases/download/1.2.0/{名称}"
+        发行 = {"tag_name": "1.2.0", "assets": [{"name": 名称, "browser_download_url": 地址, "digest": "sha256:" + hashlib.sha256(b"archive").hexdigest()}]}
+        def 下载至文件(地址, 上限, 截止, 路径):
+            路径.write_bytes(b"archive")
+        with tempfile.TemporaryDirectory() as 目录, patch.object(基线, "下载至文件", side_effect=下载至文件), patch.object(基线.os, "link", side_effect=OSError(errno.EPERM, "unsupported")):
+            self.assertEqual(基线.下载并校验稳定版(发行, "1.2.0", 目录), 名称)
+
 
 if __name__ == "__main__":
     unittest.main()

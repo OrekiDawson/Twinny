@@ -136,7 +136,7 @@ def 下载并校验稳定版(发行, 版本, 目录):
                 os.link(暂存, 归档路径)
                 已创建 = True
             except OSError as 错误:
-                if 错误.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS) and getattr(错误, "winerror", None) not in (1, 50):
+                if 错误.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM) and getattr(错误, "winerror", None) not in (1, 50):
                     raise
                 with 归档路径.open("xb") as 文件:
                     已创建 = True
@@ -147,10 +147,21 @@ def 下载并校验稳定版(发行, 版本, 目录):
                 文件.write(校验内容)
             完成 = True
         finally:
-            if 已创建 and not 完成:
-                归档路径.unlink(missing_ok=True)
-            if 摘要已创建 and not 完成:
-                (目录 / "SHA256SUMS").unlink(missing_ok=True)
+            if not 完成:
+                原错误 = sys.exc_info()[1]
+                清理错误 = []
+                for 需要清理, 路径 in ((已创建, 归档路径), (摘要已创建, 目录 / "SHA256SUMS")):
+                    if 需要清理:
+                        try:
+                            路径.unlink(missing_ok=True)
+                        except OSError as 错误:
+                            清理错误.append(f"回滚删除 {路径} 失败：{错误!r}")
+                if 清理错误:
+                    if 原错误 is not None and hasattr(原错误, "add_note"):
+                        for 信息 in 清理错误:
+                            原错误.add_note(信息)
+                    else:
+                        raise RuntimeError("\n".join(清理错误)) from 原错误
     return 名称
 
 
