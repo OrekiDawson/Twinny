@@ -151,6 +151,9 @@ export class CodexProtocolClient extends EventEmitter {
 
   /** 等待读取循环排空；桥接清理状态可能晚于本地关闭请求。 */
   async waitForDrain(): Promise<void> {
+    if (!this.readLoopDone) {
+      throw new TwinnyError("Codex protocol read loop was not started", "CODEX_PROTOCOL_NOT_STARTED");
+    }
     await this.readLoopDone;
   }
 

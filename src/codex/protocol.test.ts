@@ -4,6 +4,11 @@ import { TWINNY_VERSION } from "../version.js";
 import { CodexProtocolClient, createInitializeParams } from "./protocol.js";
 
 describe("CodexProtocolClient", () => {
+  it("读取循环未启动时不声称已排空", async () => {
+    const protocol = new CodexProtocolClient(new PassThrough(), new PassThrough());
+    await expect(protocol.waitForDrain()).rejects.toMatchObject({ code: "CODEX_PROTOCOL_NOT_STARTED" });
+  });
+
   it("本地关闭后仅继续分发桥接清理状态直到流排空", async () => {
     const readable = new PassThrough();
     const 控制事件 = vi.fn();
