@@ -64,7 +64,7 @@ Twinny 保留了原版的聊天式开发流程，并围绕 Codex 增加环境选
 
 在线安装：
 
-npm 上的包为历史版本。当前版本和发行渠道以 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 为准。
+npm 上的包为历史版本，以下命令安装的是旧版。当前版本和发行渠道以 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 为准。
 
 ```sh
 npm install -g codex-twinny-bridge
