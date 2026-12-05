@@ -1239,10 +1239,10 @@ pub(super) mod tests {
                     if message["params"]["threadId"] != thread_id.as_str() {
                         continue;
                     }
-                    if message["method"] == "item/agentMessage/delta" {
-                        if let Some(delta) = message["params"]["delta"].as_str() {
-                            output.push_str(delta);
-                        }
+                    if message["method"] == "item/agentMessage/delta"
+                        && let Some(delta) = message["params"]["delta"].as_str()
+                    {
+                        output.push_str(delta);
                     }
                     if message["method"] == "turn/completed"
                         && message["params"]["turn"]["id"] == turn_id
