@@ -1068,8 +1068,8 @@ mod tests {
 
     async fn initialize_error_server() -> AppServerProcess {
         test_app_server(
-            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); $通知 = [Console]::In.ReadLine(); if ($null -ne $通知) { [Console]::Out.WriteLine('{"method":"test/unexpected-initialized"}') }; Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r initialize; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; if IFS= read -r notification; then printf '%s\n' '{"method":"test/unexpected-initialized"}'; fi; exec sleep 60"#,
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); $通知 = [Console]::In.ReadLine(); if ($通知 -ne '{"method":"test/probe"}') { exit 3 }; [Console]::Out.WriteLine('{"method":"test/no-initialized"}'); exit 0"#,
+            r#"IFS= read -r initialize || exit 2; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; IFS= read -r notification || exit 3; [ "$notification" = '{"method":"test/probe"}' ] || exit 3; printf '%s\n' '{"method":"test/no-initialized"}'; exit 0"#,
         )
         .await
     }
@@ -1145,6 +1145,7 @@ printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'
 IFS= read -r notification || exit 3
 [ "$notification" = '{"method":"initialized"}' ] || exit 3
 printf '%s\n' '{"method":"test/initialized"}'
+rm -f "$early_file"
 exec sleep 60"#,
         )
         .await;
@@ -1181,15 +1182,24 @@ exec sleep 60"#,
     #[tokio::test]
     async fn initialize_error_does_not_send_initialized() {
         let mut process = initialize_error_server().await;
-        let result = process
-            .initialize(17, json!({ "clientInfo": {}, "capabilities": null }))
-            .await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            process.initialize(17, json!({ "clientInfo": {}, "capabilities": null })),
+        )
+        .await
+        .expect("initialize error response should not hang");
 
         assert!(matches!(result, Err(AppServerError::Remote { .. })));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), process.next_event())
+        process
+            .send(&json!({ "method": "test/probe" }))
+            .await
+            .expect("test probe should be sent after initialize returns");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(20), process.next_event())
                 .await
-                .is_err()
+                .expect("server should acknowledge absence of an extra notification")
+                .expect("server should emit an acknowledgement after stdin EOF"),
+            AppServerEvent::Notification(json!({ "method": "test/no-initialized" }))
         );
         process
             .terminate_and_wait()
