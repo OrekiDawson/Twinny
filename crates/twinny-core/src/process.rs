@@ -282,10 +282,13 @@ pub(crate) struct ProcessTreeTerminationHandle {
 
 impl ProcessTreeTerminationHandle {
     #[cfg(windows)]
-    fn 发布回退完成(&self, 时间: tokio::time::Instant, 错误: Option<String>) {
-        if let Ok(mut 记录) = self.回退完成.lock() {
-            *记录 = Some(回退完成记录 { 时间, 错误 });
-        }
+    fn 发布回退完成(&self, 错误: Option<String>) -> Option<tokio::time::Instant> {
+        // Publication under this lock is the observable completion point.
+        // An OS operation may have finished earlier; that is not proof of publication.
+        let mut 记录 = self.回退完成.lock().ok()?;
+        let 时间 = tokio::time::Instant::now();
+        *记录 = Some(回退完成记录 { 时间, 错误 });
+        Some(时间)
     }
 
     #[cfg(test)]
@@ -389,18 +392,16 @@ impl ProcessTreeTerminationHandle {
                     .and_then(|job| {
                         terminate_job_processes(job.as_handle(), Duration::from_secs(10))
                     });
-                let (时间, 错误) = match job_cleanup {
+                let 错误 = match job_cleanup {
                     Ok(()) => {
-                        let 时间 = tokio::time::Instant::now();
                         process_tree
                             .清理流程已推进
                             .store(true, Ordering::Release);
                         process_tree.clear_cleanup_error();
-                        (时间, None)
+                        None
                     }
                     Err(job_cleanup_error) => {
                         let 根结果 = process_tree.terminate_direct_child();
-                        let 时间 = tokio::time::Instant::now();
                         let 错误 = match 根结果 {
                         Ok(()) => format!(
                             "{job_error}; {taskkill_summary}; Job Object descendant cleanup failed: {job_cleanup_error}; direct child was terminated and reaped but descendants were not confirmed"
@@ -410,10 +411,10 @@ impl ProcessTreeTerminationHandle {
                         ),
                         };
                         process_tree.record_cleanup_error(错误.clone());
-                        (时间, Some(错误))
+                        Some(错误)
                     }
                 };
-                process_tree.发布回退完成(时间, 错误);
+                process_tree.发布回退完成(错误);
             })
             .map(|_| ());
         if result.is_err() {
@@ -925,11 +926,8 @@ impl ManagedProcess {
     /// Request cleanup at most once through this API and cache the bounded report.
     /// Cancellation retains the request and its original root-wait deadline for
     /// the next caller. Dropping this process cannot deliver a report.
-    pub async fn cleanup_report(&mut self) -> CleanupReport {
-        if let Some(report) = &self.cleanup_report {
-            return report.clone();
-        }
-        if self.cleanup_report_in_progress.is_none() {
+    pub(crate) fn begin_cleanup(&mut self) {
+        if self.cleanup_report.is_none() && self.cleanup_report_in_progress.is_none() {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             #[cfg(windows)]
             let 生命周期 = 启动_windows_清理(
@@ -960,6 +958,37 @@ impl ManagedProcess {
                 生命周期: Some(生命周期),
             });
         }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn test_begin_cleanup_with_capture<F>(&mut self, capture: F)
+    where
+        F: FnOnce(JobObjectHandle) -> io::Result<Vec<DirectProcessHandle>> + Send + 'static,
+    {
+        assert!(self.cleanup_report_in_progress.is_none());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let task = 启动_windows_清理(
+            self.process_tree_termination_handle(),
+            deadline,
+            快照额度().clone(),
+            capture,
+        );
+        self.cleanup_report_in_progress = Some(CleanupReportInProgress {
+            deadline,
+            tree: TreeCleanup::Unknown {
+                reason: "cleanup in progress".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            生命周期: Some(task),
+        });
+    }
+
+    pub async fn cleanup_report(&mut self) -> CleanupReport {
+        if let Some(report) = &self.cleanup_report {
+            return report.clone();
+        }
+        self.begin_cleanup();
         let deadline = self.cleanup_report_in_progress.as_ref().unwrap().deadline;
         #[cfg(windows)]
         if let Some(任务) = self
@@ -992,15 +1021,15 @@ impl ManagedProcess {
             let _ = tokio::time::timeout_at(deadline, async {
                 while self
                     .回退完成
-                    .lock()
+                    .try_lock()
                     .map(|记录| 记录.is_none())
-                    .unwrap_or(false)
+                    .unwrap_or(true)
                 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await;
-            self.回退完成.lock().ok().and_then(|记录| 记录.clone())
+            self.回退完成.try_lock().ok().and_then(|记录| 记录.clone())
         } else {
             None
         };
@@ -1036,7 +1065,7 @@ impl ManagedProcess {
         }
         #[cfg(windows)]
         if 回退超时 {
-            let 超时 = "queued process-tree cleanup fallback timed out";
+            let 超时 = "queued process-tree cleanup fallback result unknown at deadline";
             tree = TreeCleanup::Failed {
                 reason: match tree {
                     TreeCleanup::Failed { reason } => format!("{reason}; {超时}"),
@@ -2156,10 +2185,8 @@ mod tests {
                         + Duration::from_millis(30),
                 );
             }
-            let 时间 = tokio::time::Instant::now();
             终止.清理流程已推进.store(true, Ordering::Release);
-            终止.发布回退完成(时间, None);
-            时间
+            终止.发布回退完成(None).unwrap()
         });
         let mut 等待 = Box::pin(进程.cleanup_report());
         tokio::select! {
@@ -2182,11 +2209,63 @@ mod tests {
             assert_eq!(进程.terminate_and_wait().await.unwrap(), 状态);
         } else {
             assert!(
-                matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("fallback timed out"))
+                matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("fallback result unknown at deadline"))
             );
             assert!(进程.terminate_and_wait().await.is_err());
         }
         assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 截止时发布锁被占用则结果未知且迟到发布不改变报告() {
+        use std::sync::atomic::Ordering;
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 7",
+            ])
+            .spawn()
+            .unwrap();
+        let 状态 = 限时等待回退测试根进程(&mut 进程).await;
+        进程.清理回退已排队.store(true, Ordering::Release);
+        let 截止 = tokio::time::Instant::now() + Duration::from_millis(200);
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: 截止,
+            tree: super::TreeCleanup::Unknown {
+                reason: "unconfirmed".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            生命周期: None,
+        });
+        let 共享 = 进程.回退完成.clone();
+        let (进入, 已进入) = tokio::sync::oneshot::channel();
+        let (放行, 等待) = std::sync::mpsc::channel();
+        let 线程 = std::thread::spawn(move || {
+            let mut 锁 = 共享.lock().unwrap();
+            let _ = 进入.send(());
+            等待.recv_timeout(Duration::from_secs(5)).unwrap();
+            *锁 = Some(super::回退完成记录 {
+                时间: tokio::time::Instant::now(),
+                错误: None,
+            });
+        });
+        已进入.await.unwrap();
+        let 报告 = tokio::time::timeout(Duration::from_secs(2), 进程.cleanup_report())
+            .await
+            .unwrap();
+        assert_eq!(报告.root_status, Some(状态));
+        assert!(
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("result unknown at deadline"))
+        );
+        放行.send(()).unwrap();
+        线程.join().unwrap();
+        assert_eq!(进程.cleanup_report().await, 报告);
+        assert!(进程.terminate_and_wait().await.is_err());
     }
 
     #[cfg(windows)]
@@ -2222,7 +2301,7 @@ mod tests {
         let 截止 = 时间 + Duration::from_secs(1);
         进程
             .process_tree_termination_handle()
-            .发布回退完成(时间, Some("injected fallback failure".into()));
+            .发布回退完成(Some("injected fallback failure".into()));
         进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
             deadline: 截止,
             tree: super::TreeCleanup::Unknown {
@@ -2282,7 +2361,7 @@ mod tests {
         assert_eq!(报告.root_status, Some(状态));
         assert_eq!(状态.code(), Some(7));
         assert!(
-            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("earlier failure") && reason.contains("fallback timed out"))
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("earlier failure") && reason.contains("fallback result unknown at deadline"))
         );
         assert!(
             进程
@@ -2290,7 +2369,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("fallback timed out")
+                .contains("fallback result unknown at deadline")
         );
         进程.清理流程已推进.store(true, Ordering::Release);
         assert_eq!(进程.cleanup_report().await, 报告);
@@ -2326,7 +2405,7 @@ mod tests {
         let 报告 = 进程.cleanup_report().await;
         assert_eq!(报告.root_status, Some(状态));
         assert!(
-            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("fallback timed out"))
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("fallback result unknown at deadline"))
         );
         assert!(进程.terminate_and_wait().await.is_err());
         进程.清理流程已推进.store(true, Ordering::Release);

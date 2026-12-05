@@ -978,7 +978,7 @@ impl AppServerProcess {
             return Ok(None);
         };
         self.unusable.store(true, Ordering::Release);
-        self.清理报告().await;
+        self.child.begin_cleanup();
         Ok(Some(status))
     }
 
@@ -1329,13 +1329,75 @@ pub(super) mod tests {
         .await
         .unwrap();
         assert_eq!(状态.code(), Some(7));
-        assert!(后代.has_exited().unwrap());
         let 报告 = 进程.清理报告().await;
+        assert!(后代.has_exited().unwrap());
         assert_eq!(报告.root_status, Some(状态));
         assert!(matches!(
             报告.tree,
             crate::process::TreeCleanup::Unknown { .. }
         ));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 根退出轮询不等待阻塞采集且后台继续清理() {
+        use std::os::windows::io::AsHandle;
+        let mut 进程 = test_app_server(
+            r#"$info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $child=[Diagnostics.Process]::Start($info); [Console]::Out.WriteLine('{"method":"child","params":{"pid":'+$child.Id+'}}'); exit 7"#, "",
+        ).await;
+        let 通知 = tokio::time::timeout(Duration::from_secs(10), 进程.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        let AppServerEvent::Notification(值) = 通知 else {
+            panic!("expected child notification")
+        };
+        let 后代 = twinny_win_process::DirectProcessHandle::open(
+            值["params"]["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap();
+        let (进入, 已进入) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        进程.child.test_begin_cleanup_with_capture(move |job| {
+            let _ = 进入.send(());
+            等待放行
+                .recv_timeout(Duration::from_secs(8))
+                .map_err(std::io::Error::other)?;
+            twinny_win_process::capture_known_job_processes(job.as_handle())
+        });
+        tokio::time::timeout(Duration::from_secs(5), 已进入)
+            .await
+            .unwrap()
+            .unwrap();
+        let 状态 = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(status) = 进程.try_wait().await.unwrap() {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("try_wait waited for blocked capture");
+        assert_eq!(状态.code(), Some(7));
+        assert!(!后代.has_exited().unwrap());
+        放行.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !后代.has_exited().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background cleanup did not terminate the descendant");
+        let 报告 = tokio::time::timeout(Duration::from_secs(10), 进程.清理报告())
+            .await
+            .unwrap();
+        assert_eq!(报告.root_status, Some(状态));
+        assert!(matches!(
+            报告.tree,
+            crate::process::TreeCleanup::Unknown { .. }
+        ));
+        assert!(后代.has_exited().unwrap());
     }
 
     pub(in crate::codex) async fn test_app_server(
