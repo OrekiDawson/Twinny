@@ -6475,6 +6475,7 @@ describe("ConversationManager", () => {
       preparedRunnerDir: "/tmp/twinny/runner",
       helperScriptFile: "/tmp/twinny/apply.mjs",
       helperLogFile: "/tmp/twinny/apply.log",
+      helperStatusFile: "/tmp/twinny/apply.status.json",
       check: {
         currentVersion: "1.1.0",
         currentVersionValid: true,

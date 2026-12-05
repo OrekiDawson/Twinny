@@ -58,6 +58,7 @@ export type TwinnyUpgradeScheduleResult =
       preparedRunnerDir: string;
       helperScriptFile: string;
       helperLogFile: string;
+      helperStatusFile: string;
     };
 
 export interface TwinnyServiceRestartScheduleResult {
@@ -113,6 +114,7 @@ interface HelperPayload {
   initialDelayMs: number;
   startupTimeoutMs: number;
   logFile: string;
+  helperStatusFile: string;
 }
 
 type HelperServicePayload =
@@ -217,7 +219,8 @@ export async function prepareAndScheduleTwinnyUpgrade(
     targetVersion: check.candidateVersion,
     preparedRunnerDir,
     helperScriptFile: scheduled.helperScriptFile,
-    helperLogFile: scheduled.helperLogFile
+    helperLogFile: scheduled.helperLogFile,
+    helperStatusFile: scheduled.helperStatusFile
   };
 }
 
@@ -385,7 +388,7 @@ async function scheduleHelper(options: {
   helperDelayMs?: number;
   spawnHelper?: boolean;
   verifyManagedServiceUsesRunner?: boolean;
-}): Promise<{ helperScriptFile: string; helperLogFile: string }> {
+}): Promise<{ helperScriptFile: string; helperLogFile: string; helperStatusFile: string }> {
   const paths = createRuntimePaths(options.config.home);
   const service = await helperServicePayload(options.config, options.platform ?? process.platform);
   const runnerBinary = twinnyRunnerBinaryPath(paths.home, options.platform ?? process.platform);
@@ -403,6 +406,7 @@ async function scheduleHelper(options: {
   const helperDir = path.join(paths.runtimeDir, "upgrade");
   const helperScriptFile = path.join(helperDir, `${options.action}-${options.runId}.mjs`);
   const helperLogFile = path.join(paths.logsDir, `twinny-${options.action}-${options.runId}.log`);
+  const helperStatusFile = path.join(helperDir, `${options.action}-${options.runId}.status.json`);
   const payload: HelperPayload = {
     action: options.action,
     home: paths.home,
@@ -422,11 +426,13 @@ async function scheduleHelper(options: {
     service,
     initialDelayMs: options.helperDelayMs ?? DEFAULT_HELPER_DELAY_MS,
     startupTimeoutMs: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
-    logFile: helperLogFile
+    logFile: helperLogFile,
+    helperStatusFile
   };
   await fs.mkdir(helperDir, { recursive: true });
   await fs.mkdir(path.dirname(helperLogFile), { recursive: true });
   await fs.writeFile(helperScriptFile, createHelperScript(payload), { encoding: "utf8", mode: 0o700 });
+  await fs.writeFile(helperStatusFile, JSON.stringify({ status: "scheduled" }), "utf8");
   await appendHelperLog(helperLogFile, `scheduled ${options.action} helper: ${helperScriptFile}`);
   if (options.spawnHelper !== false) {
     const child = spawn(process.execPath, [helperScriptFile], {
@@ -437,7 +443,7 @@ async function scheduleHelper(options: {
     });
     child.unref();
   }
-  return { helperScriptFile, helperLogFile };
+  return { helperScriptFile, helperLogFile, helperStatusFile };
 }
 
 async function currentServiceUsesRunner(input: {
@@ -517,6 +523,7 @@ const payload = ${JSON.stringify(payload, null, 2)};
 
 main().catch(async (error) => {
   log("helper failed: " + errorMessage(error));
+  写入助手状态("failed");
   process.exit(1);
 });
 
@@ -524,23 +531,60 @@ async function main() {
   await sleep(payload.initialDelayMs);
   log("helper started: " + payload.action);
   if (payload.action === "upgrade") {
-    const lock = createRequire(import.meta.url)(payload.lockModulePath);
-    fs.mkdirSync(path.dirname(payload.updateLockFile), { recursive: true });
-    fs.appendFileSync(payload.updateLockFile, "");
-    const release = await lock.lock(payload.updateLockFile, { realpath: false });
+    let 释放更新锁;
     try {
+      const 更新锁模块 = createRequire(import.meta.url)(payload.lockModulePath);
+      fs.mkdirSync(path.dirname(payload.updateLockFile), { recursive: true });
+      fs.appendFileSync(payload.updateLockFile, "");
+      写入助手状态("waiting_for_lock");
+      释放更新锁 = await 更新锁模块.lock(payload.updateLockFile, {
+        realpath: false,
+        retries: { retries: 5, minTimeout: 250, maxTimeout: 1000 }
+      });
+    } catch (错误) {
+      清理未启用的工作区();
+      throw 错误;
+    }
+    try {
+      写入助手状态("running");
       await applyUpgrade();
+      写入助手状态("completed");
     } catch (error) {
       await rollbackUpgrade().catch((rollbackError) => {
         log("rollback failed: " + errorMessage(rollbackError));
       });
       throw error;
     } finally {
-      await release();
+      await 释放更新锁();
     }
     return;
   }
+  写入助手状态("running");
   await restartRuntime();
+  写入助手状态("completed");
+}
+
+function 写入助手状态(状态) {
+  try {
+    const 临时文件 = payload.helperStatusFile + ".tmp";
+    fs.writeFileSync(临时文件, JSON.stringify({ status: 状态 }));
+    fs.renameSync(临时文件, payload.helperStatusFile);
+  } catch (错误) {
+    log("failed to write helper status: " + errorMessage(错误));
+  }
+}
+
+function 清理未启用的工作区() {
+  try {
+    if (!payload.preparedRunnerDir) return;
+    const 升级目录 = path.resolve(payload.runtimeDir, "upgrade");
+    const 相对路径 = path.relative(升级目录, path.resolve(payload.preparedRunnerDir));
+    const 路径段 = 相对路径.split(path.sep);
+    if (路径段.length !== 2 || !/^download-[^\\/]+$/.test(路径段[0]) || 路径段[1] !== "runner") return;
+    fs.rmSync(path.join(升级目录, 路径段[0]), { recursive: true, force: true });
+  } catch (错误) {
+    log("preinstalled workspace cleanup failed: " + errorMessage(错误));
+  }
 }
 
 async function applyUpgrade() {

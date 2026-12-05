@@ -16456,7 +16456,8 @@ function formatUpgradeScheduleMessage(result: TwinnyUpgradeScheduleResult): stri
   }
   return [
     `已下载 Twinny ${result.targetVersion}，升级 helper 已调度。`,
-    "服务会在当前回复发送后重启。",
+    "助手取得更新锁后将尝试重启服务；失败时可查看状态和日志。",
+    `状态：${result.helperStatusFile}`,
     `日志：${result.helperLogFile}`,
     result.check.changelogUrl ? `CHANGELOG: ${result.check.changelogUrl}` : undefined
   ].filter((line): line is string => Boolean(line)).join("\n");

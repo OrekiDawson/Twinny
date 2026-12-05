@@ -115,6 +115,7 @@ describe("Twinny updater", () => {
       runCommand: runCommand as unknown as RunCommand,
       platform: "darwin",
       spawnHelper: false,
+      helperDelayMs: 0,
       verifyManagedServiceUsesRunner: false
     });
 
@@ -141,10 +142,39 @@ describe("Twinny updater", () => {
       await expect(execa(process.execPath, [result.helperScriptFile])).rejects.toThrow();
       expect(await fs.readFile(path.join(runner, "marker"), "utf8")).toBe("keep");
       expect(await fs.readFile(result.helperLogFile, "utf8")).not.toContain("starting rollback");
+      expect(JSON.parse(await fs.readFile(result.helperStatusFile, "utf8"))).toEqual({ status: "failed" });
+      await expect(fs.stat(path.dirname(result.preparedRunnerDir))).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await 更新锁.release();
     }
-  });
+  }, 15000);
+
+  it("retries a busy update lock and proceeds after it is released", async () => {
+    const 主目录 = await tempHome();
+    const 结果 = await prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(主目录), currentVersion: "1.1.0", channel: "stable",
+      fetchImpl: fetchForReleases([release("1.2.0", false)]),
+      runCommand: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })) as unknown as RunCommand,
+      platform: "darwin", spawnHelper: false, helperDelayMs: 0, verifyManagedServiceUsesRunner: false
+    });
+    if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
+    tempFiles.push(结果.helperLogFile);
+    const 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
+    expect(助手源码).toContain("await applyUpgrade();");
+    await fs.writeFile(结果.helperScriptFile, 助手源码.replace("await applyUpgrade();", "log(\"lock acquired after retry\");"));
+    const 更新锁 = await acquireTwinnyLock({ lockFile: path.join(主目录, "runtime", "runner-update.lock") });
+    try {
+      const 助手进程 = execa(process.execPath, [结果.helperScriptFile]);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(JSON.parse(await fs.readFile(结果.helperStatusFile, "utf8"))).toEqual({ status: "waiting_for_lock" });
+      await 更新锁.release();
+      await expect(助手进程).resolves.toMatchObject({ exitCode: 0 });
+      expect(JSON.parse(await fs.readFile(结果.helperStatusFile, "utf8"))).toEqual({ status: "completed" });
+      expect(await fs.readFile(结果.helperLogFile, "utf8")).toContain("lock acquired after retry");
+    } finally {
+      await 更新锁.release().catch(() => {});
+    }
+  }, 15000);
 
   it("rejects a downloaded artifact whose hash differs from the release metadata", async () => {
     const home = await tempHome();
