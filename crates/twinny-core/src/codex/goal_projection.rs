@@ -189,10 +189,7 @@ impl 目标投影 {
     ) -> Result<bool, 目标投影错误> {
         if 标记.代次 != self.代次
             || 标记.版本 != self.版本
-            || 标记
-                .轮次
-                .as_ref()
-                .is_some_and(|轮次| self.当前轮次.as_ref() != Some(轮次))
+            || 标记.轮次 != self.当前轮次
             || 目标["threadId"].as_str() != Some(&self.线程)
             || 目标["status"].as_str().is_none_or(str::is_empty)
         {
@@ -310,6 +307,12 @@ impl 目标投影 {
                 self.记录助手消息(&参数["item"])?;
             }
             Some("thread/goal/updated") => {
+                if 参数["turnId"]
+                    .as_str()
+                    .is_some_and(|轮次| self.退役轮次.contains(轮次))
+                {
+                    return Ok(());
+                }
                 if 参数.pointer("/goal/threadId").and_then(Value::as_str) != Some(&self.线程) {
                     return Ok(());
                 }
@@ -553,6 +556,44 @@ mod tests {
     }
 
     #[test]
+    fn 退役轮次的暂停通知不能覆盖新激活周期() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "old", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "old", "interrupted"))
+            .unwrap();
+        投影.开始新激活周期();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated", "params":{
+                "threadId":"a", "turnId":"old", "goal":{"threadId":"a", "status":"paused"}
+            }}))
+            .unwrap();
+        assert_eq!(投影.当前轮次(), Some("new"));
+        assert_eq!(投影.目标状态(), None);
+        assert_eq!(投影.暂停结果(), None);
+    }
+
+    #[test]
+    fn 回读期间开始首个轮次后拒绝旧快照() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 标记 = 投影.捕获回读标记();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
+            .unwrap();
+        assert!(
+            !投影
+                .应用回读(标记, json!({"threadId":"a", "status":"paused"}))
+                .unwrap()
+        );
+        assert_eq!(投影.目标状态(), None);
+    }
+
+    #[test]
     fn 过期或其他线程的回读不会覆盖新的目标状态() {
         let mut 投影 = 目标投影::新建("a".into());
         let 过期 = 投影.捕获回读标记();
@@ -789,7 +830,7 @@ mod tests {
                     ) {
                         return (投影.目标状态().map(str::to_owned), 文本, 完成轮次);
                     }
-                    if matches!(投影.已确认终态(), Some(("complete", _, _)))
+                    if matches!(投影.已确认终态(), Some(("complete", _, Some("completed"))))
                         && 完成轮次.as_deref() == 投影.当前轮次()
                         && 完成轮次.is_some()
                     {
