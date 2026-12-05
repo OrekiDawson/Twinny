@@ -886,7 +886,7 @@ impl AppServerProcess {
         #[cfg(all(test, windows))]
         if let Some((进入, 放行)) = self.标准输出关闭清理测试钩子.take() {
             use std::os::windows::io::AsHandle;
-            self.child.test_begin_cleanup_with_capture(move |job| {
+            self.child.test_set_cleanup_capture(move |job| {
                 let _ = 进入.send(());
                 放行
                     .recv_timeout(std::time::Duration::from_secs(8))

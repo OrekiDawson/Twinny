@@ -247,6 +247,10 @@ impl ProcessWaitError {
     }
 }
 
+#[cfg(all(windows, test))]
+type 测试快照采集器 =
+    Box<dyn FnOnce(JobObjectHandle) -> io::Result<Vec<DirectProcessHandle>> + Send>;
+
 /// Owns a process and the platform-native boundary used to stop all of its descendants.
 pub struct ManagedProcess {
     child: WrappedChild,
@@ -259,6 +263,8 @@ pub struct ManagedProcess {
     回退完成: Arc<Mutex<Option<回退完成记录>>>,
     cleanup_report_in_progress: Option<CleanupReportInProgress>,
     cleanup_report: Option<CleanupReport>,
+    #[cfg(all(windows, test))]
+    测试快照采集: Option<测试快照采集器>,
     #[cfg(windows)]
     job_handle: JobObjectHandle,
     #[cfg(windows)]
@@ -671,6 +677,8 @@ impl ManagedProcess {
                 清理流程已推进: Arc::new(AtomicBool::new(false)),
                 cleanup_report_in_progress: None,
                 cleanup_report: None,
+                #[cfg(test)]
+                测试快照采集: None,
                 #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
                 回退完成: Arc::new(Mutex::new(None)),
@@ -929,12 +937,20 @@ impl ManagedProcess {
     pub(crate) fn begin_cleanup(&mut self) {
         if self.cleanup_report.is_none() && self.cleanup_report_in_progress.is_none() {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            #[cfg(all(windows, test))]
+            let 采集 = self.测试快照采集.take().unwrap_or_else(|| {
+                Box::new(|作业| twinny_win_process::capture_known_job_processes(作业.as_handle()))
+            });
+            #[cfg(all(windows, not(test)))]
+            let 采集 = |作业: JobObjectHandle| {
+                twinny_win_process::capture_known_job_processes(作业.as_handle())
+            };
             #[cfg(windows)]
             let 生命周期 = 启动_windows_清理(
                 self.process_tree_termination_handle(),
                 deadline,
                 快照额度().clone(),
-                |作业| twinny_win_process::capture_known_job_processes(作业.as_handle()),
+                采集,
             );
             #[cfg(not(windows))]
             let tree = match self.start_kill() {
@@ -958,6 +974,15 @@ impl ManagedProcess {
                 生命周期: Some(生命周期),
             });
         }
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn test_set_cleanup_capture<F>(&mut self, capture: F)
+    where
+        F: FnOnce(JobObjectHandle) -> io::Result<Vec<DirectProcessHandle>> + Send + 'static,
+    {
+        assert!(self.cleanup_report_in_progress.is_none());
+        self.测试快照采集 = Some(Box::new(capture));
     }
 
     #[cfg(all(windows, test))]
