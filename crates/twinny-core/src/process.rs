@@ -812,15 +812,18 @@ impl ManagedProcess {
             }
         }
         #[cfg(windows)]
-        if self.process_tree_cleanup_is_queued() {
-            let _ = tokio::time::timeout_at(deadline, async {
+        let 回退超时 = if self.process_tree_cleanup_is_queued() {
+            tokio::time::timeout_at(deadline, async {
                 while !self.清理流程已推进.load(Ordering::Acquire) && self.cleanup_error().is_none()
                 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
-            .await;
-        }
+            .await
+            .is_err()
+        } else {
+            false
+        };
         // Wait only for the root here; Unix `wait_root` also starts group cleanup.
         let root_wait = async {
             #[cfg(windows)]
@@ -838,6 +841,16 @@ impl ManagedProcess {
         let mut tree = state.tree;
         if let Some(reason) = self.cleanup_error() {
             tree = TreeCleanup::Failed { reason };
+        }
+        #[cfg(windows)]
+        if 回退超时 {
+            let 超时 = "queued process-tree cleanup fallback timed out";
+            tree = TreeCleanup::Failed {
+                reason: match tree {
+                    TreeCleanup::Failed { reason } => format!("{reason}; {超时}"),
+                    TreeCleanup::Unknown { .. } => 超时.to_owned(),
+                },
+            };
         }
         let report = CleanupReport {
             root_status,
@@ -1610,6 +1623,97 @@ mod tests {
         assert_eq!(进程.wait_root().await.unwrap().code(), Some(7));
         assert_eq!(进程.terminate_and_wait().await.unwrap().code(), Some(7));
         assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 排队回退超时保留根状态并拒绝兼容成功() {
+        use std::sync::atomic::Ordering;
+
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 7",
+            ])
+            .spawn()
+            .unwrap();
+        let 状态 = 进程.wait_root().await.unwrap();
+        进程.清理回退已排队.store(true, Ordering::Release);
+        进程.清理流程已推进.store(false, Ordering::Release);
+        let 截止 = tokio::time::Instant::now() + Duration::from_millis(300);
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: 截止,
+            tree: super::TreeCleanup::Failed {
+                reason: "earlier failure".to_owned(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            snapshot_wait: None,
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), 进程.cleanup_report())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            进程.cleanup_report_in_progress.as_ref().unwrap().deadline,
+            截止
+        );
+        let 报告 = 进程.cleanup_report().await;
+        assert_eq!(报告.root_status, Some(状态));
+        assert_eq!(状态.code(), Some(7));
+        assert!(
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("earlier failure") && reason.contains("fallback timed out"))
+        );
+        assert!(
+            进程
+                .terminate_and_wait()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("fallback timed out")
+        );
+        进程.清理流程已推进.store(true, Ordering::Release);
+        assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 排队回退超时将未知清理转为失败() {
+        use std::sync::atomic::Ordering;
+
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 0",
+            ])
+            .spawn()
+            .unwrap();
+        let 状态 = 进程.wait_root().await.unwrap();
+        进程.清理回退已排队.store(true, Ordering::Release);
+        进程.清理流程已推进.store(false, Ordering::Release);
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: tokio::time::Instant::now() + Duration::from_millis(30),
+            tree: super::TreeCleanup::Unknown {
+                reason: "unconfirmed".to_owned(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            snapshot_wait: None,
+        });
+        let 报告 = 进程.cleanup_report().await;
+        assert_eq!(报告.root_status, Some(状态));
+        assert!(
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("fallback timed out"))
+        );
+        assert!(进程.terminate_and_wait().await.is_err());
+        进程.清理流程已推进.store(true, Ordering::Release);
     }
 
     #[cfg(windows)]
