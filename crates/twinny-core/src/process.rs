@@ -738,6 +738,7 @@ impl ManagedProcess {
             return report.clone();
         }
         if self.cleanup_report_in_progress.is_none() {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             #[cfg(windows)]
             let snapshot =
                 twinny_win_process::capture_known_job_processes(self.job_handle.as_handle());
@@ -766,7 +767,7 @@ impl ManagedProcess {
                     let task = tokio::task::spawn_blocking(move || {
                         twinny_win_process::wait_for_known_processes(
                             &handles,
-                            Duration::from_secs(10),
+                            deadline.saturating_duration_since(tokio::time::Instant::now()),
                         )
                     });
                     (Some((count, task)), None)
@@ -774,7 +775,7 @@ impl ManagedProcess {
                 Err(error) => (None, Some(error.to_string())),
             };
             self.cleanup_report_in_progress = Some(CleanupReportInProgress {
-                deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+                deadline,
                 tree,
                 confirmed_snapshot_processes: None,
                 #[cfg(windows)]
@@ -795,7 +796,10 @@ impl ManagedProcess {
             .as_mut()
         {
             let count = *count;
-            let result = tokio::time::timeout_at(deadline, task).await;
+            let result = tokio::time::timeout_at(deadline, &mut *task).await;
+            if result.is_err() {
+                task.abort();
+            }
             let state = self.cleanup_report_in_progress.as_mut().unwrap();
             state.snapshot_wait = None;
             match result {
@@ -1172,12 +1176,15 @@ mod tests {
     use twinny_win_process::{DirectProcessHandle, terminate_job_processes};
 
     fn test_directory() -> PathBuf {
+        static 计数: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         std::env::temp_dir().join(format!(
-            "Twinny 测试 {}",
+            "Twinny 测试 {}-{}-{}",
+            std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            计数.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ))
     }
 
