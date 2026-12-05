@@ -911,7 +911,7 @@ async fn 运行(
                                 恢复跟踪表.insert(令牌, 恢复跟踪 { 编号: 编号.clone(), 操作: 操作.clone(), 线程: 线程.clone(), 代次, 已报告: false });
                                 let 资源 = &恢复资源表.get(&线程).expect("validated lease").1;
                                 let 提交 = match 种类 {
-                                    "goal/recoveryRequest" => 资源.发起请求带有序屏障(消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 令牌),
+                                    "goal/recoveryRequest" => 资源.发起代次绑定请求带有序屏障(操作.clone(), 代次, 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 令牌),
                                     "goal/recoveryBegin" => 资源.发起本地操作带屏障(操作.clone(), 代次, 令牌, 恢复本地操作::开始周期),
                                     "goal/recoveryReady" => 资源.发起本地操作带屏障(操作.clone(), 代次, 令牌, 恢复本地操作::就绪),
                                     _ => unreachable!(),
