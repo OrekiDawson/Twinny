@@ -26,6 +26,23 @@ class FakeGoalProtocol extends EventEmitter {
 }
 
 describe("runCodexThreadGoal", () => {
+  it("does not bind an unbound pause to a turn completed before the pause", async () => {
+    const protocol = new FakeGoalProtocol();
+    const result = runCodexThreadGoal(protocol as unknown as CodexProtocolClient, { threadId: "thread_1", cwd: "/tmp" }, { completionTimeoutMs: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const emit = (method: string, params: unknown) => protocol.emit("notification", { method, params });
+    emit("turn/completed", { threadId: "thread_1", turn: { id: "old", status: "completed", items: [] } });
+    emit("thread/goal/updated", { threadId: "thread_1", goal: { ...protocol.currentGoal, status: "paused" } });
+    emit("turn/started", { threadId: "thread_1", turn: { id: "old" } });
+    let done = false;
+    void result.then(() => { done = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(done).toBe(false);
+    emit("turn/started", { threadId: "thread_1", turn: { id: "new" } });
+    emit("turn/completed", { threadId: "thread_1", turn: { id: "new", status: "interrupted", items: [] } });
+    await expect(result).resolves.toMatchObject({ status: "interrupted", turnId: "new" });
+  });
+
   it("resolves an unbound pause when turn completion precedes turn start", async () => {
     const protocol = new FakeGoalProtocol();
     const result = runCodexThreadGoal(protocol as unknown as CodexProtocolClient, { threadId: "thread_1", cwd: "/tmp" }, { completionTimeoutMs: 1000 });

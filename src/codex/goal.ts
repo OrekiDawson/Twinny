@@ -318,6 +318,7 @@ class GoalOutputAccumulator {
   private readonly emittedAgentMessageIds = new Set<string>();
   private readonly pendingAgentMessageCallbacks: Promise<void>[] = [];
   private readonly completedTurnStatuses = new Map<string, string | undefined>();
+  private completedBeforePause = new Set<string>();
   private readonly startedTurnIds = new Set<string>();
   private readonly retiredTurnIds = new Set<string>();
   private activationGeneration = 0;
@@ -421,6 +422,9 @@ class GoalOutputAccumulator {
     }
     if (isTerminalGoalStatus(goal.status) || goal.status === "paused") {
       const previousPausedTurnId = this.terminalGoal?.status === "paused" ? this.terminalTurnId : null;
+      if (goal.status === "paused" && this.terminalGoal?.status !== "paused") {
+        this.completedBeforePause = new Set(this.completedTurnStatuses.keys());
+      }
       this.terminalGoal = goal;
       // Missing identity is not proof that no turn exists. Only bind a pause
       // to an explicit ID or an observed, still-active turn.
@@ -474,7 +478,7 @@ class GoalOutputAccumulator {
       return;
     }
     if (this.completedTurnStatuses.has(turnId)) {
-      if (this.terminalGoal?.status === "paused" && !this.terminalTurnId && this.turnId === turnId) {
+      if (this.terminalGoal?.status === "paused" && !this.terminalTurnId && this.turnId === turnId && !this.completedBeforePause.has(turnId)) {
         this.terminalTurnId = turnId;
         this.resolveTerminalIfReady();
       }
