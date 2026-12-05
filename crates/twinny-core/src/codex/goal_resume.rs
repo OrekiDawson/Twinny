@@ -97,6 +97,64 @@ async fn 等待失权(通知: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+/// 状态写入不能因等待方取消或检测到失权而释放租约：阻塞写入可能仍在执行。
+/// 任务持有两把租约直到写入结束，失权时先等待写入结束再封存；已发生的写入不可撤销。
+/// `写入` 必须在自身完成时确保所有实际文件写入已结束，不能先另行分离写入任务。
+/// 运行时关闭仍会中断此任务。调用方须处理旧锁协议的竞态，不能据此启用生产恢复。
+pub fn 持租约执行状态写入<L, T, F, C, H, HF>(
+    运行锁: std::sync::Arc<L>,
+    恢复锁: std::sync::Arc<L>,
+    检查: C,
+    mut 运行通知: tokio::sync::watch::Receiver<bool>,
+    mut 恢复通知: tokio::sync::watch::Receiver<bool>,
+    写入: F,
+    失权处理: H,
+) -> tokio::sync::oneshot::Receiver<Result<T, 恢复错误>>
+where
+    L: Send + Sync + 'static,
+    T: Send + 'static,
+    F: Future<Output = Result<T, 恢复错误>> + Send + 'static,
+    C: Fn(&L) -> bool + Send + Sync + 'static,
+    H: FnOnce() -> HF + Send + 'static,
+    HF: Future<Output = ()> + Send + 'static,
+{
+    let (mut 发送, 接收) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let 有效 = |运行通知: &tokio::sync::watch::Receiver<bool>,
+                    恢复通知: &tokio::sync::watch::Receiver<bool>| {
+            let 运行有效 = 检查(&运行锁);
+            let 恢复有效 = 检查(&恢复锁);
+            运行有效
+                && 恢复有效
+                && 运行通知.has_changed().is_ok()
+                && 恢复通知.has_changed().is_ok()
+                && !*运行通知.borrow()
+                && !*恢复通知.borrow()
+        };
+        if 发送.is_closed() || !有效(&运行通知, &恢复通知) {
+            失权处理().await;
+            let _ = 发送.send(Err(恢复错误::租约失权));
+            return;
+        }
+        tokio::pin!(写入);
+        let (结果, 已失权) = tokio::select! {
+            biased;
+            _ = 等待失权(&mut 运行通知) => (写入.await, true),
+            _ = 等待失权(&mut 恢复通知) => (写入.await, true),
+            _ = 发送.closed() => (写入.await, true),
+            结果 = &mut 写入 => (结果, false),
+        };
+        let 结果 = if 已失权 || 发送.is_closed() || !有效(&运行通知, &恢复通知) {
+            失权处理().await;
+            Err(恢复错误::租约失权)
+        } else {
+            结果
+        };
+        let _ = 发送.send(结果);
+    });
+    接收
+}
+
 /// 调用方必须提供与生产端兼容的跨进程锁和原子持久化实现。
 /// 锁和跟踪守卫 drop 必须释放资源，包括任务取消；运行锁须保留到目标跟踪结束。
 /// 所有请求和投影回调必须与唯一连接的通知保持同序。
@@ -329,6 +387,66 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn 状态写入期间失权或调用方取消仍持有两把租约直到写入完成() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct 租约(Arc<AtomicUsize>);
+        impl Drop for 租约 {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        for 取消等待 in [false, true] {
+            let 释放数 = Arc::new(AtomicUsize::new(0));
+            let (运行, 运行通知) = tokio::sync::watch::channel(false);
+            let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+            let (已开始, 等开始) = tokio::sync::oneshot::channel();
+            let (放行, 等放行) = std::sync::mpsc::channel();
+            let (已封存, 等封存) = tokio::sync::oneshot::channel();
+            let 结果 = 持租约执行状态写入(
+                Arc::new(租约(释放数.clone())),
+                Arc::new(租约(释放数.clone())),
+                |_| true,
+                运行通知,
+                恢复通知,
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let _ = 已开始.send(());
+                        let _ = 等放行.recv();
+                    })
+                    .await
+                    .map_err(|_| 恢复错误::基础设施)
+                },
+                || async {
+                    let _ = 已封存.send(());
+                },
+            );
+            等开始.await.unwrap();
+            if 取消等待 {
+                drop(结果);
+                tokio::task::yield_now().await;
+                assert_eq!(释放数.load(Ordering::SeqCst), 0);
+                放行.send(()).unwrap();
+                等封存.await.unwrap();
+            } else {
+                恢复.send_replace(true);
+                tokio::task::yield_now().await;
+                assert_eq!(释放数.load(Ordering::SeqCst), 0);
+                放行.send(()).unwrap();
+                assert!(matches!(结果.await.unwrap(), Err(恢复错误::租约失权)));
+                等封存.await.unwrap();
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while 释放数.load(Ordering::SeqCst) != 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            drop((运行, 恢复));
+        }
+    }
 
     #[tokio::test]
     async fn 双租约任一失权中断等待并执行封存() {
