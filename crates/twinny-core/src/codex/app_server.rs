@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -9,10 +9,10 @@ use std::sync::{
 use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
 use crate::process::{
-    ManagedProcess, ProcessError, ProcessTreeTerminationHandle, ProcessWaitError,
+    ManagedProcess, ProcessError, ProcessSpec, ProcessTreeTerminationHandle, ProcessWaitError,
 };
 
 const MAX_QUEUED_EVENTS: usize = 1024;
@@ -354,19 +354,44 @@ impl AppServerProcess {
         working_directory: impl AsRef<Path>,
         codex_home: Option<&Path>,
     ) -> Result<Self, AppServerError> {
-        let mut command = Command::new(binary.as_ref());
-        command
-            .args(app_server_args())
-            .current_dir(working_directory)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        Self::spawn_with_bash_hook(binary, working_directory, codex_home, None).await
+    }
 
-        if let Some(home) = codex_home {
-            command.env("CODEX_HOME", home);
+    /// 接收由调用方管理生命周期和信任状态的 Bash 上下文 hook 命令。
+    pub async fn spawn_with_bash_hook(
+        binary: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        codex_home: Option<&Path>,
+        hook_command: Option<&str>,
+    ) -> Result<Self, AppServerError> {
+        let 工作目录 =
+            std::path::absolute(working_directory.as_ref()).map_err(AppServerError::Spawn)?;
+        let 程序 = binary.as_ref();
+        let 程序 = if 程序.components().count() > 1 || 程序.is_absolute() {
+            std::path::absolute(程序).map_err(AppServerError::Spawn)?
+        } else {
+            程序.to_path_buf()
+        };
+        let mut 配置 = ProcessSpec::new(程序, 工作目录).args(app_server_args());
+        if let Some(命令) = hook_command {
+            配置 = 配置.args(["-c", "features.hooks=true"])
+                .arg("-c")
+                .arg(format!(
+                    "hooks.PreToolUse=[{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={},timeout=10}}]}}]",
+                    serde_json::to_string(命令).expect("string serialization cannot fail")
+                ));
         }
-
-        let mut child = ManagedProcess::spawn(command).map_err(AppServerError::Spawn)?;
+        if let Some(home) = codex_home {
+            let 主目录 = std::path::absolute(home).map_err(AppServerError::Spawn)?;
+            配置 = 配置.env("CODEX_HOME", 主目录.as_os_str());
+        }
+        if std::env::var_os("NO_COLOR").is_none() {
+            配置 = 配置.env("NO_COLOR", "1");
+        }
+        let mut child = 配置.spawn().map_err(|错误| match 错误 {
+            ProcessError::Io(错误) => AppServerError::Spawn(错误),
+            其他 => AppServerError::ProcessTreeTermination(其他.to_string()),
+        })?;
         let stdin = child.take_stdin().expect("piped stdin must be present");
         let stdout = child.take_stdout().expect("piped stdout must be present");
         let stderr = child.take_stderr().expect("piped stderr must be present");
@@ -1449,6 +1474,73 @@ exec sleep 60"#,
             .terminate_and_wait()
             .await
             .expect("test server should be cleaned up");
+    }
+
+    #[tokio::test]
+    async fn 启动时保留参数路径环境和双向标准流() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny app server 测试 {} {}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&目录).unwrap();
+        let 源码 = 目录.join("fake.rs");
+        let 程序 = 目录.join(if cfg!(windows) {
+            "fake codex.exe"
+        } else {
+            "fake codex"
+        });
+        std::fs::write(&源码, r####"
+use std::io::{self, BufRead};
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    assert_eq!(&args[..6], ["app-server", "--listen", "stdio://", "-c", "features.hooks=true", "-c"]);
+    assert!(args[6].contains(r#"matcher="^Bash$""#));
+    assert!(args[6].contains(r#"command="'path with spaces/it's' \"quoted\""#));
+    assert!(args[6].contains("timeout=10"));
+    assert!(std::env::var_os("CODEX_HOME").unwrap().to_string_lossy().contains("home 空格"));
+    assert!(std::env::current_dir().unwrap().to_string_lossy().contains("twinny app server 测试"));
+    assert!(std::env::var_os("NO_COLOR").is_some());
+    eprintln!("fake stderr");
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line).unwrap();
+    assert!(line.contains("initialize"));
+    println!(r#"{{"id":1,"result":{{}}}}"#);
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+"####).unwrap();
+        let 编译 = std::process::Command::new("rustc")
+            .arg(&源码)
+            .arg("-o")
+            .arg(&程序)
+            .status()
+            .unwrap();
+        assert!(编译.success());
+        let 主目录 = 目录.join("home 空格");
+        let mut 进程 = AppServerProcess::spawn_with_bash_hook(
+            &程序,
+            &目录,
+            Some(&主目录),
+            Some("'path with spaces/it's' \"quoted\""),
+        )
+        .await
+        .unwrap();
+        let 结果 = tokio::time::timeout(
+            Duration::from_secs(10),
+            进程.request(1, "initialize", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(结果, json!({"id": 1, "result": {}}));
+        assert!(
+            matches!(进程.next_event().await.unwrap(), AppServerEvent::Stderr(行) if 行 == "fake stderr")
+        );
+        进程.terminate_and_wait().await.unwrap();
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[test]
