@@ -19,6 +19,8 @@ pub enum 锁错误 {
     忙碌,
     #[error("Goal 锁已失权")]
     失权,
+    #[error("Goal 锁已过期，无法安全确认目录所有权")]
+    过期待处理,
     #[error("Goal 锁文件操作失败")]
     文件(#[from] io::Error),
 }
@@ -92,15 +94,8 @@ impl 目标租约 {
                 if 旧时间 >= 毫秒(SystemTime::now())? - 过期毫秒 {
                     return Err(锁错误::忙碌);
                 }
-                // 与 proper-lockfile 相同：仅空目录可回收，随后重新竞争 mkdir。
-                fs::remove_dir(&目录)?;
-                fs::create_dir(&目录).map_err(|错误| {
-                    if 错误.kind() == io::ErrorKind::AlreadyExists {
-                        锁错误::忙碌
-                    } else {
-                        锁错误::文件(错误)
-                    }
-                })?;
+                // 读取 mtime 与删除目录之间可能已出现新的持有者，不能安全自动回收。
+                return Err(锁错误::过期待处理);
             }
             Err(错误) => return Err(错误.into()),
         }
@@ -259,13 +254,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 空过期目录可重新竞争() {
+    async fn 过期目录不能未经所有权确认而删除() {
         let 目录 = 测试目录::新建();
         let 路径 = 锁目录(&目录.0, 锁范围::恢复, "a");
         fs::create_dir(&路径).unwrap();
         设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 20_000).unwrap();
-        let 锁 = 目标租约::获取(&目录.0, 锁范围::恢复, "a").unwrap();
-        锁.检查().unwrap();
+        assert!(matches!(
+            目标租约::获取(&目录.0, 锁范围::恢复, "a"),
+            Err(锁错误::过期待处理)
+        ));
+        assert!(路径.is_dir());
     }
 
     #[tokio::test]
