@@ -37,7 +37,7 @@ impl Codex会话 {
         连接: Codex连接,
         参数: Map<String, Value>,
     ) -> Result<(Self, Value), 会话错误> {
-        let 预期设置 = 预期模型设置::读取(&参数);
+        let 预期设置 = 预期模型设置::读取(&参数, true);
         let 响应 = 连接.请求("thread/start", Value::Object(参数)).await?;
         let 标识 = 响应
             .pointer("/thread/id")
@@ -58,7 +58,7 @@ impl Codex会话 {
         if 标识.is_empty() {
             return Err(会话错误::会话标识无效);
         }
-        let 预期设置 = 预期模型设置::读取(&参数);
+        let 预期设置 = 预期模型设置::读取(&参数, false);
         let 响应 = 连接.请求("thread/resume", 绑定参数(标识, 参数)?).await?;
         if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(标识) {
             return Err(会话错误::会话标识无效);
@@ -138,10 +138,11 @@ struct 预期模型设置 {
     模型: Option<String>,
     供应商: Option<String>,
     推理强度: Option<String>,
+    允许同供应商模型回退: bool,
 }
 
 impl 预期模型设置 {
-    fn 读取(参数: &Map<String, Value>) -> Self {
+    fn 读取(参数: &Map<String, Value>, 支持模型回退: bool) -> Self {
         let 配置 = 参数.get("config").and_then(Value::as_object);
         Self {
             模型: 参数
@@ -162,6 +163,11 @@ impl 预期模型设置 {
                 .and_then(|配置| 配置.get("model_reasoning_effort"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            允许同供应商模型回退: 支持模型回退
+                && 参数
+                    .get("allowProviderModelFallback")
+                    .and_then(Value::as_bool)
+                    == Some(true),
         }
     }
 
@@ -175,10 +181,11 @@ impl 预期模型设置 {
                 会话: 标识.into()
             });
         }
-        if self
-            .模型
-            .as_deref()
-            .is_some_and(|值| 响应["model"].as_str() != Some(值))
+        if !self.允许同供应商模型回退
+            && self
+                .模型
+                .as_deref()
+                .is_some_and(|值| 响应["model"].as_str() != Some(值))
         {
             return Err(会话错误::模型不匹配 {
                 会话: 标识.into()
@@ -289,6 +296,25 @@ mod tests {
         assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "resume"));
         let (会话, _) = Codex会话::新建(连接.clone(), 参数).await.unwrap();
         assert_eq!(会话.标识(), "valid");
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 用户显式启用的同供应商模型回退保持官方语义() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; if ($a.method -ne 'thread/start' -or $a.params.allowProviderModelFallback -ne $true) { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"fallback"},"model":"other","modelProvider":"p"}}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; if ($b.method -ne 'thread/start') { exit 2 }; [Console]::Out.WriteLine('{"id":2,"result":{"thread":{"id":"wrong-provider"},"model":"other","modelProvider":"other"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *'"allowProviderModelFallback":true'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"fallback"},"model":"other","modelProvider":"p"}}'; IFS= read -r b; case "$b" in *'"method":"thread/start"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":2,"result":{"thread":{"id":"wrong-provider"},"model":"other","modelProvider":"other"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 参数 = json!({"model":"m","modelProvider":"p","allowProviderModelFallback":true})
+            .as_object()
+            .unwrap()
+            .clone();
+        let (会话, 响应) = Codex会话::新建(连接.clone(), 参数.clone()).await.unwrap();
+        assert_eq!(会话.标识(), "fallback");
+        assert_eq!(响应["model"], "other");
+        let 结果 = Codex会话::新建(连接.clone(), 参数).await;
+        assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "wrong-provider"));
         连接.关闭().await.unwrap();
     }
 
