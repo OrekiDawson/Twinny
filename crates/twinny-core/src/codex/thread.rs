@@ -142,15 +142,23 @@ struct 预期模型设置 {
 
 impl 预期模型设置 {
     fn 读取(参数: &Map<String, Value>) -> Self {
+        let 配置 = 参数.get("config").and_then(Value::as_object);
         Self {
-            模型: 参数.get("model").and_then(Value::as_str).map(str::to_owned),
+            模型: 参数
+                .get("model")
+                .and_then(Value::as_str)
+                .or_else(|| 配置.and_then(|值| 值.get("model")).and_then(Value::as_str))
+                .map(str::to_owned),
             供应商: 参数
                 .get("modelProvider")
                 .and_then(Value::as_str)
+                .or_else(|| {
+                    配置
+                        .and_then(|值| 值.get("model_provider"))
+                        .and_then(Value::as_str)
+                })
                 .map(str::to_owned),
-            推理强度: 参数
-                .get("config")
-                .and_then(Value::as_object)
+            推理强度: 配置
                 .and_then(|配置| 配置.get("model_reasoning_effort"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
@@ -303,6 +311,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 配置中的模型供应商不会被静默替换() {
+        let 进程 = test_app_server(
+            r#"$请求=[Console]::In.ReadLine() | ConvertFrom-Json; if ($请求.method -ne 'thread/start' -or $请求.params.config.model_provider -ne 'custom') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"config-mismatch"},"model":"m","modelProvider":"openai"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; case "$request" in *'"method":"thread/start"'*'"model_provider":"custom"'*|*'"model_provider":"custom"'*'"method":"thread/start"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"config-mismatch"},"model":"m","modelProvider":"openai"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 参数 = json!({"config":{"model":"m", "model_provider":"custom"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        let 结果 = Codex会话::新建(连接.clone(), 参数).await;
+        assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "config-mismatch"));
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires official Codex and configured IKunCode home; no model request"]
     async fn 官方临时会话验证显式模型和供应商() {
         use crate::codex::app_server::AppServerProcess;
@@ -320,6 +344,8 @@ mod tests {
         let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert!(!会话.标识().is_empty());
         assert_eq!(响应["reasoningEffort"], "high");
+        let (_, 配置响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"config":{"model":"gpt-6.1-terra","model_provider":"custom","model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        assert_eq!(配置响应["reasoningEffort"], "high");
         连接.关闭().await.unwrap();
         消费者.await.unwrap();
     }
