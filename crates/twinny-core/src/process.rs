@@ -838,9 +838,6 @@ impl ManagedProcess {
                     self.进程树终止已确认.store(true, Ordering::Release);
                     self.clear_cleanup_error();
                 }
-            } else {
-                self.进程树终止已确认.store(true, Ordering::Release);
-                self.clear_cleanup_error();
             }
             let wait_status = self
                 .child
@@ -853,6 +850,22 @@ impl ManagedProcess {
                     }),
                     None => ProcessError::Io(error),
                 })?;
+            self.进程树终止已确认.store(false, Ordering::Release);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if job_is_empty(self.job_handle.as_handle())? {
+                        return Ok::<(), io::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .map_err(|_| ProcessError::ProcessTreeTermination("等待作业对象进程退出超时".into()))?
+            .map_err(|错误| {
+                ProcessError::ProcessTreeTermination(format!("检查作业对象失败: {错误}"))
+            })?;
+            self.进程树终止已确认.store(true, Ordering::Release);
+            self.clear_cleanup_error();
             Ok(根进程退出状态.unwrap_or(wait_status))
         }
 
