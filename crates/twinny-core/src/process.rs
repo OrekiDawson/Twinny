@@ -208,6 +208,7 @@ pub struct ManagedProcess {
     process_id: Option<u32>,
     cleanup_error: Arc<Mutex<Option<String>>>,
     进程树终止已确认: Arc<AtomicBool>,
+    #[cfg(windows)]
     清理回退已排队: Arc<AtomicBool>,
     #[cfg(windows)]
     job_handle: JobObjectHandle,
@@ -224,6 +225,7 @@ pub(crate) struct ProcessTreeTerminationHandle {
     direct_process_handle: Option<DirectProcessHandle>,
     cleanup_error: Arc<Mutex<Option<String>>>,
     进程树终止已确认: Arc<AtomicBool>,
+    #[cfg(windows)]
     清理回退已排队: Arc<AtomicBool>,
 }
 
@@ -238,6 +240,7 @@ impl ProcessTreeTerminationHandle {
             direct_process_handle: None,
             cleanup_error: Arc::new(Mutex::new(None)),
             进程树终止已确认: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
             清理回退已排队: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -414,6 +417,7 @@ impl ManagedProcess {
                 process_id,
                 cleanup_error: Arc::new(Mutex::new(None)),
                 进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
                 job_handle,
                 direct_process_handle,
@@ -431,6 +435,7 @@ impl ManagedProcess {
                 process_id,
                 cleanup_error: Arc::new(Mutex::new(None)),
                 进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
             })
         }
@@ -444,6 +449,7 @@ impl ManagedProcess {
                 process_id,
                 cleanup_error: Arc::new(Mutex::new(None)),
                 进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
             })
         }
@@ -580,6 +586,7 @@ impl ManagedProcess {
             direct_process_handle: self.direct_process_handle.clone(),
             cleanup_error: Arc::clone(&self.cleanup_error),
             进程树终止已确认: Arc::clone(&self.进程树终止已确认),
+            #[cfg(windows)]
             清理回退已排队: Arc::clone(&self.清理回退已排队),
         }
     }
