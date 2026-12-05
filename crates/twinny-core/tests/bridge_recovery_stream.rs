@@ -137,6 +137,42 @@ fn 检查恢复响应(慢读取: bool) {
             break;
         }
     }
+    // Keep the fixture's notification producer running throughout begin,
+    // activation and ready; those replies cannot depend on stopping the stream.
+    for (id, command) in [
+        (
+            "begin",
+            json!({"type":"goal/recoveryBegin","requestId":"begin","operationId":"op","threadId":"t"}),
+        ),
+        (
+            "activate",
+            json!({"type":"goal/recoveryRequest","requestId":"activate","operationId":"op","threadId":"t","method":"thread/goal/set","params":{"threadId":"t","status":"active"},"requestTimeoutMs":10000}),
+        ),
+        (
+            "ready",
+            json!({"type":"goal/recoveryReady","requestId":"ready","operationId":"op","threadId":"t"}),
+        ),
+    ] {
+        send(&mut input, command);
+        let mut active_seen = false;
+        loop {
+            let frame = next();
+            if frame["type"] == "goal/event"
+                && frame["event"]["type"] == "changed"
+                && frame["event"]["goal"]["status"] == "active"
+            {
+                active_seen = true;
+            }
+            if frame["type"] == "goal/recoveryResponse" && frame["requestId"] == id {
+                assert!(frame.get("error").is_none(), "{frame}");
+                if id == "activate" {
+                    assert!(active_seen);
+                }
+                assert!(!dir.join("gate").exists());
+                break;
+            }
+        }
+    }
     std::fs::write(dir.join("gate"), "open").unwrap();
     while next()["message"]["method"] != "fixture/end" {}
     send(&mut input, json!({"type":"close"}));

@@ -39,14 +39,21 @@ fn main() {
             );
             io::stdout().flush().unwrap();
             std::fs::write("prepared", "written").unwrap();
-            let mut n = 0;
-            while !std::path::Path::new("gate").exists() {
-                println!("{{\"method\":\"fixture/stream\",\"params\":{{\"n\":{n}}}}}");
-                io::stdout().flush().unwrap();
-                n += 1;
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            println!("{{\"method\":\"fixture/end\"}}");
+            std::thread::spawn(|| {
+                let mut n = 0;
+                while !std::path::Path::new("gate").exists() {
+                    println!("{{\"method\":\"fixture/stream\",\"params\":{{\"n\":{n}}}}}");
+                    io::stdout().flush().unwrap();
+                    n += 1;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                println!("{{\"method\":\"fixture/end\"}}");
+            });
+        } else if line.contains("thread/goal/set") {
+            println!(
+                "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}",
+                id()
+            );
         }
         io::stdout().flush().unwrap();
     }
