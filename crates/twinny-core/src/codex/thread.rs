@@ -237,6 +237,119 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires configured IKunCode and two real model requests"]
+    async fn 官方双会话轮次及取消竞态() {
+        use crate::codex::app_server::{AppServerEvent, AppServerProcess};
+        use std::path::Path;
+
+        let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let 工作目录 = std::env::temp_dir();
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
+            .await
+            .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-isolation-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (连接, mut 原始事件) = Codex连接::启动(进程);
+        let (发送, mut 事件) = tokio::sync::mpsc::unbounded_channel();
+        let 消费者 = tokio::spawn(async move {
+            while let Some(事件) = 原始事件.recv().await {
+                if 发送.send(事件).is_err() {
+                    break;
+                }
+            }
+        });
+        let 参数 = json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone();
+        let (甲, 甲响应) = Codex会话::新建(连接.clone(), 参数.clone()).await.unwrap();
+        let (乙, 乙响应) = Codex会话::新建(连接.clone(), 参数).await.unwrap();
+        for 响应 in [甲响应, 乙响应] {
+            assert_eq!(响应["modelProvider"], "custom");
+            assert_eq!(响应["model"], "gpt-6.1-terra");
+            assert_eq!(响应["reasoningEffort"], "high");
+        }
+        let 乙轮次 = 乙.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_SECOND_OK; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
+        let 乙轮次 = 乙轮次["turn"]["id"].as_str().unwrap();
+        let 甲轮次 = 甲.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reason briefly, then answer ALPHA; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
+        let 甲轮次 = 甲轮次["turn"]["id"].as_str().unwrap();
+        let 取消结果 = 甲.取消轮次(甲轮次).await;
+        let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
+            let mut 甲状态 = None;
+            let mut 乙状态 = None;
+            let mut 乙输出 = String::new();
+            while let Some(事件) = 事件.recv().await {
+                if let AppServerEvent::Notification(消息) = 事件 {
+                    let 参数 = &消息["params"];
+                    if 参数["threadId"] == 乙.标识()
+                        && 消息["method"] == "item/agentMessage/delta"
+                        && let Some(内容) = 参数["delta"].as_str()
+                    {
+                        乙输出.push_str(内容);
+                    }
+                    if 消息["method"] == "turn/completed" {
+                        if 参数["threadId"] == 甲.标识() && 参数["turn"]["id"] == 甲轮次 {
+                            甲状态 = Some(参数["turn"]["status"].clone());
+                        } else if 参数["threadId"] == 乙.标识() && 参数["turn"]["id"] == 乙轮次
+                        {
+                            乙状态 = Some(参数["turn"]["status"].clone());
+                        }
+                    }
+                    if 甲状态.is_some() && 乙状态.is_some() {
+                        return Some((甲状态, 乙状态, 乙输出));
+                    }
+                }
+            }
+            None
+        })
+        .await;
+        let mut 已归档 = true;
+        for 标识 in [甲.标识(), 乙.标识()] {
+            已归档 &= matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    连接.请求("thread/archive", json!({"threadId":标识})),
+                )
+                .await,
+                Ok(Ok(_))
+            );
+        }
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+        assert!(已归档, "测试会话归档失败");
+        let (甲状态, 乙状态, 乙输出) = 结果.expect("双会话轮次超时").expect("事件流提前关闭");
+        if let Err(会话错误::连接(连接错误::远端(错误))) = &取消结果 {
+            let 消息 = 错误["message"].as_str().unwrap_or("");
+            eprintln!(
+                "取消错误代码={}，无活动轮次={}，轮次不匹配={}",
+                错误["code"],
+                消息.contains("no active turn"),
+                消息.contains("expected active turn")
+            );
+        }
+        eprintln!(
+            "轮次结果：甲={甲状态:?}，乙={乙状态:?}，乙输出匹配={}",
+            乙输出.contains("TWINNY_SECOND_OK")
+        );
+        let 甲状态 = 甲状态.unwrap();
+        match 取消结果 {
+            Ok(_) if 甲状态 == "interrupted" => {}
+            Ok(_) if 甲状态 == "completed" => {
+                eprintln!("目标轮次已正常结束；未验证活动轮次取消的隔离性。");
+            }
+            Ok(_) => panic!("目标轮次意外结束：{甲状态}"),
+            Err(会话错误::连接(连接错误::远端(错误)))
+                if 错误["message"]
+                    .as_str()
+                    .is_some_and(|消息| 消息.contains("no active turn"))
+                    && 甲状态 == "completed" =>
+            {
+                eprintln!("取消发生在完成之后；未验证活动轮次取消的隔离性。");
+            }
+            Err(错误) => panic!("取消轮次失败：{错误:?}"),
+        }
+        assert_eq!(乙状态.unwrap(), "completed");
+        assert!(乙输出.contains("TWINNY_SECOND_OK"));
+    }
+
+    #[tokio::test]
     #[ignore = "requires official Codex and an isolated IKunCode test home"]
     async fn 官方持久会话读取设置恢复和清除暂停目标() {
         use crate::codex::app_server::AppServerProcess;
