@@ -30,6 +30,15 @@ test("最新 Kody 跳过或错误不会被旧成功覆盖", () => {
   assert.equal(通过([...基础(), 项(10, "Kody Code Review", 123, "skipped")]), true);
 });
 
+test("可信检查的跳过原因可诊断但不自动放行", () => {
+  const 跳过 = { ...项(10, "Kody Code Review", 413034, "skipped"), output: { summary: "PR is paused due to multiple pushes in a short time window." } };
+  const 结果 = 判定审查门禁({ 检查: [...基础(), 跳过], 文件: 源码, 文件数量: 1, 线程: [] });
+  assert.equal(结果.初核通过, false);
+  assert.match(结果.原因.join(";"), /多次推送/);
+  const 不明 = 判定审查门禁({ 检查: [...基础(), { ...跳过, output: { summary: "unexpected" } }], 文件: 源码, 文件数量: 1, 线程: [] });
+  assert.match(不明.原因.join(";"), /无法确认/);
+});
+
 test("未解决的 Kody 线程需要人工核实，已解决的线程不阻止", () => {
   assert.equal(通过(基础(), 源码, [{ author: "kody-ai", isResolved: false, isOutdated: false }]), false);
   assert.equal(通过(基础(), 源码, [{ author: null, isResolved: false, isOutdated: false }]), false);

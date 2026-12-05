@@ -13,6 +13,15 @@ function 最新检查(检查, 名称, 来源) {
     .sort((甲, 乙) => 乙.id - 甲.id)[0];
 }
 
+function 跳过原因(项) {
+  if (项?.conclusion !== "skipped") return null;
+  const 摘要 = typeof 项.output?.summary === "string" ? 项.output.summary : "";
+  if (摘要.startsWith("PR is paused due to multiple pushes in a short time window.")) return "短时间多次推送导致审查暂停";
+  if (摘要.startsWith("Branch Mismatch")) return "目标分支不在审查范围";
+  if (摘要.startsWith("No changed files")) return "没有待审变更；历史覆盖仍需核实";
+  return "跳过原因无法确认";
+}
+
 function 文档路径(路径) {
   return typeof 路径 === "string" && /\.(?:md|mdx|rst|txt)$/i.test(路径);
 }
@@ -36,7 +45,8 @@ export function 判定审查门禁({ 检查, 文件, 文件数量, 线程 }) {
   {
     const 项 = 最新检查(检查, KODY, KODY来源);
     if (!项 || 项.status !== "completed" || 项.conclusion !== "success") {
-      原因.push("Kody 未在当前 HEAD 完成有效审查；历史覆盖须另行核实");
+      const 跳过 = 跳过原因(项);
+      原因.push(跳过 ? `Kody 跳过：${跳过}` : "Kody 未在当前 HEAD 完成有效审查；历史覆盖须另行核实");
     }
     if (!Array.isArray(线程)) {
       原因.push("无法核实 Kody 审查线程");
