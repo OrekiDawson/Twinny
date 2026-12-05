@@ -268,16 +268,31 @@ mod tests {
         }
         let 乙轮次 = 乙.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_SECOND_OK; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let 乙轮次 = 乙轮次["turn"]["id"].as_str().unwrap();
-        let 甲轮次 = 甲.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reason briefly, then answer ALPHA; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
+        let 甲轮次 = 甲.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Run exactly this shell command and wait for it: python -c \"import time; time.sleep(20)\". Do not write files or run other commands. Then answer ALPHA.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let 甲轮次 = 甲轮次["turn"]["id"].as_str().unwrap();
-        let 取消结果 = 甲.取消轮次(甲轮次).await;
         let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
             let mut 甲状态 = None;
             let mut 乙状态 = None;
             let mut 乙输出 = String::new();
+            let mut 取消结果 = None;
+            let mut 甲事件类型 = Vec::new();
             while let Some(事件) = 事件.recv().await {
                 if let AppServerEvent::Notification(消息) = 事件 {
                     let 参数 = &消息["params"];
+                    if 参数["threadId"] == 甲.标识()
+                        && let Some(方法) = 消息["method"].as_str()
+                    {
+                        let 类型 = 参数["item"]["type"].as_str().unwrap_or("");
+                        甲事件类型.push(format!("{方法}:{类型}"));
+                    }
+                    if 参数["threadId"] == 甲.标识()
+                        && 参数["turnId"] == 甲轮次
+                        && 消息["method"] == "item/started"
+                        && 参数["item"]["type"] == "commandExecution"
+                        && 取消结果.is_none()
+                    {
+                        取消结果 = Some(甲.取消轮次(甲轮次).await);
+                    }
                     if 参数["threadId"] == 乙.标识()
                         && 消息["method"] == "item/agentMessage/delta"
                         && let Some(内容) = 参数["delta"].as_str()
@@ -293,7 +308,7 @@ mod tests {
                         }
                     }
                     if 甲状态.is_some() && 乙状态.is_some() {
-                        return Some((甲状态, 乙状态, 乙输出));
+                        return Some((甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型));
                     }
                 }
             }
@@ -314,7 +329,10 @@ mod tests {
         连接.关闭().await.unwrap();
         消费者.await.unwrap();
         assert!(已归档, "测试会话归档失败");
-        let (甲状态, 乙状态, 乙输出) = 结果.expect("双会话轮次超时").expect("事件流提前关闭");
+        let (甲状态, 乙状态, 乙输出, 取消结果, 甲事件类型) =
+            结果.expect("双会话轮次超时").expect("事件流提前关闭");
+        eprintln!("目标轮次状态={甲状态:?}，事件类型={甲事件类型:?}");
+        let 取消结果 = 取消结果.expect("未收到命令执行开始事件，无法验证活动轮次取消");
         if let Err(会话错误::连接(连接错误::远端(错误))) = &取消结果 {
             let 消息 = 错误["message"].as_str().unwrap_or("");
             eprintln!(
@@ -329,22 +347,8 @@ mod tests {
             乙输出.contains("TWINNY_SECOND_OK")
         );
         let 甲状态 = 甲状态.unwrap();
-        match 取消结果 {
-            Ok(_) if 甲状态 == "interrupted" => {}
-            Ok(_) if 甲状态 == "completed" => {
-                eprintln!("目标轮次已正常结束；未验证活动轮次取消的隔离性。");
-            }
-            Ok(_) => panic!("目标轮次意外结束：{甲状态}"),
-            Err(会话错误::连接(连接错误::远端(错误)))
-                if 错误["message"]
-                    .as_str()
-                    .is_some_and(|消息| 消息.contains("no active turn"))
-                    && 甲状态 == "completed" =>
-            {
-                eprintln!("取消发生在完成之后；未验证活动轮次取消的隔离性。");
-            }
-            Err(错误) => panic!("取消轮次失败：{错误:?}"),
-        }
+        取消结果.expect("活动轮次取消失败");
+        assert_eq!(甲状态, "interrupted", "目标轮次未被取消");
         assert_eq!(乙状态.unwrap(), "completed");
         assert!(乙输出.contains("TWINNY_SECOND_OK"));
     }
