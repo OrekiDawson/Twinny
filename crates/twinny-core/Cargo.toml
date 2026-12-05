@@ -19,7 +19,9 @@ twinny-win-process = { path = "../twinny-win-process" }
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+icu_locale_core = { version = "2.4", features = ["alloc"] }
 twinny-i18n = { path = "../twinny-i18n" }
 
 [dev-dependencies]
+icu_locale_core = { version = "2.4", features = ["alloc"] }
 twinny-i18n = { path = "../twinny-i18n" }

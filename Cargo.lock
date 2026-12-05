@@ -408,6 +408,7 @@ dependencies = [
 name = "twinny-core"
 version = "0.1.0"
 dependencies = [
+ "icu_locale_core",
  "nix 0.30.1",
  "process-wrap",
  "serde_json",
