@@ -29,10 +29,16 @@ fn main() {
    let args: Vec<_> = std::env::args().collect();
    let hook = args.iter().any(|arg| arg.contains("test-hook-command"));
    writeln!(out, "{{\"method\":\"test/environment\",\"params\":{{\"inherited\":{},\"explicit\":{},\"hook\":{}}}}}", home == "inherited-home", std::path::Path::new(&home).ends_with("explicit-home"), hook).unwrap();
+  } else if line.contains("test/flood") {
+   let payload = "x".repeat(4096);
+   for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
    writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+  } else if line.contains("thread/goal/set") {
+   if !line.contains("my objective") || !line.contains("\"status\":\"active\"") { std::process::exit(8); }
+   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
   } else if line.contains("goal-approval") && line.contains("accept") {
    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
    writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"goal-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"complete\"}}}}}}").unwrap();
@@ -43,7 +49,7 @@ fn main() {
   } else if line.contains("approval-7") && line.contains("accept") {
    writeln!(out, "{{\"method\":\"test/approval-received\"}}").unwrap();
   } else if line.contains("test/exit") {
-   writeln!(out, "{{\"id\":9,\"result\":\"before-exit\"}}").unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":\"before-exit\"}}", request_id(&line)).unwrap();
    out.flush().unwrap();
    std::process::exit(7);
   }
@@ -76,10 +82,10 @@ impl 桥接 {
 }
 
 fn 启动() -> (桥接, std::path::PathBuf) {
-    启动配置(false)
+    启动配置(false, Duration::ZERO)
 }
 
-fn 启动配置(显式配置: bool) -> (桥接, std::path::PathBuf) {
+fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}",
         std::process::id(),
@@ -127,12 +133,13 @@ fn 启动配置(显式配置: bool) -> (桥接, std::path::PathBuf) {
     let stdout = child.stdout.take().unwrap();
     let (tx, lines) = mpsc::channel();
     std::thread::spawn(move || {
+        std::thread::sleep(读取延迟);
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str(&line) {
-                if tx.send(value).is_err() {
-                    break;
-                }
+            if let Ok(value) = serde_json::from_str(&line)
+                && tx.send(value).is_err()
+            {
+                break;
             }
         }
     });
@@ -149,7 +156,7 @@ fn 启动配置(显式配置: bool) -> (桥接, std::path::PathBuf) {
 #[test]
 fn 子进程继承或显式覆盖环境并接收_hook() {
     for 显式配置 in [false, true] {
-        let (mut 桥, dir) = 启动配置(显式配置);
+        let (mut 桥, dir) = 启动配置(显式配置, Duration::ZERO);
         桥.send(json!({"type":"send","message":{"id":10,"method":"test/environment"}}));
         let params = 桥.next()["message"]["params"].clone();
         assert_eq!(params["inherited"], !显式配置);
@@ -215,9 +222,10 @@ fn 握手多路请求审批与顺序() {
 }
 
 #[test]
-#[ignore = "等待单连接原始 RPC API 和 Goal 控制器接入"]
 fn 单连接握手后追踪目标并透传审批() {
     let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"goal/start","operationId":"early","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
     桥.send(
         json!({"type":"send","message":{"id":"init-client","method":"initialize","params":{}}}),
     );
@@ -234,14 +242,19 @@ fn 单连接握手后追踪目标并透传审批() {
     let mut 完成 = false;
     let mut 普通响应 = false;
     let mut 通知数 = 0;
-    while !开始 || !审批 || !完成 || !普通响应 {
+    let mut 停止拒绝 = false;
+    while !开始 || !审批 || !完成 || !普通响应 || !停止拒绝 {
         let 事件 = 桥.next();
         match 事件["type"].as_str() {
             Some("goal/started") => {
                 assert_eq!(事件["operationId"], "op");
                 assert_eq!(事件["threadId"], "t");
                 开始 = true;
+                桥.send(json!({"type":"goal/stop","operationId":"wrong","threadId":"t"}));
                 桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+            }
+            Some("goal/rejected") if 事件["operationId"] == "wrong" => {
+                停止拒绝 = true;
             }
             Some("upstream") if 事件["message"]["method"] == "thread/tokenUsage/updated" => {
                 assert_eq!(事件["message"]["params"]["n"], 通知数);
@@ -288,6 +301,74 @@ fn 单连接握手后追踪目标并透传审批() {
             .unwrap()
             .success()
     );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 目标设置和停止本地跟踪() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/start","operationId":"set-op","threadId":"s","action":{"type":"set","objective":"my objective"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    let mut 启动 = false;
+    let mut 结果 = false;
+    while !启动 || !结果 {
+        let event = 桥.next();
+        match event["type"].as_str() {
+            Some("goal/started") => {
+                assert_eq!(event["operationId"], "set-op");
+                启动 = true;
+            }
+            Some("goal/event") if event["event"]["type"] == "result" => {
+                assert_eq!(event["operationId"], "set-op");
+                assert_eq!(event["event"]["status"], "blocked");
+                结果 = true;
+            }
+            Some("error" | "goal/rejected") => panic!("{event}"),
+            _ => {}
+        }
+    }
+    桥.send(json!({"type":"goal/start","operationId":"stop-op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    loop {
+        let event = 桥.next();
+        if event["type"] == "goal/started" {
+            assert_eq!(event["operationId"], "stop-op");
+            break;
+        }
+        assert_ne!(event["type"], "goal/rejected");
+    }
+    桥.send(json!({"type":"goal/stop","operationId":"stop-op","threadId":"t"}));
+    loop {
+        let event = 桥.next();
+        if event["type"] == "goal/stopped" {
+            assert_eq!(event["tracked"], true);
+            break;
+        }
+        assert_ne!(event["type"], "goal/rejected");
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 输出持续阻塞时关闭连接且不无限积压() {
+    let (mut 桥, dir) = 启动配置(false, Duration::from_secs(20));
+    桥.send(json!({"type":"send","message":{"method":"test/flood"}}));
+    let 截止 = std::time::Instant::now() + Duration::from_secs(18);
+    let 状态 = loop {
+        if let Some(status) = 桥.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(std::time::Instant::now() < 截止, "桥接未在超时内结束");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!状态.success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -356,10 +437,10 @@ fn 官方服务隔离握手() {
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str(&line) {
-                if tx.send(value).is_err() {
-                    break;
-                }
+            if let Ok(value) = serde_json::from_str(&line)
+                && tx.send(value).is_err()
+            {
+                break;
             }
         }
     });
@@ -384,6 +465,34 @@ fn 官方服务隔离握手() {
         assert_ne!(event["type"], "error");
         if event["message"]["id"] == 2 {
             assert!(event["message"].get("result").is_some());
+            break;
+        }
+    }
+    桥.send(
+        json!({"type":"send","message":{"id":3,"method":"thread/start","params":{"cwd":dir}}}),
+    );
+    let 线程 = loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["message"]["id"] == 3 {
+            break event["message"]["result"]["thread"]["id"]
+                .as_str()
+                .expect("thread ID")
+                .to_owned();
+        }
+    };
+    桥.send(json!({"type":"goal/start","operationId":"live-get","threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    let mut 已启动 = false;
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        assert_ne!(event["type"], "goal/rejected");
+        if event["type"] == "goal/started" {
+            已启动 = true;
+        }
+        if event["type"] == "goal/event" && event["event"]["type"] == "failure" {
+            assert!(已启动);
+            assert_eq!(event["operationId"], "live-get");
             break;
         }
     }
