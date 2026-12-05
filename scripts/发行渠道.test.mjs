@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkRelease, compareVersions, createDraftRelease, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, createDraftRelease, 选择发行提交哈希, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
@@ -310,6 +310,8 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     } else if (args.includes("PATCH")) {
       commands.push("edit");
       assert.match(args[3], /releases\/42$/);
+      assert.ok(args.includes("-F") && args.includes("draft=false"));
+      assert.ok(args.includes("-f") && args.includes("make_latest=false"));
       assert.deepEqual(checkRelease(state, version, files), []);
       state.draft = false;
     }
@@ -327,6 +329,30 @@ test("GitHub release stays draft until uploaded assets match", async () => {
   await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
   assert.equal(state.draft, true);
   assert.deepEqual(commands, []);
+});
+
+test("发布稳定版时显式设为 Latest", async () => {
+  const stable = "1.2.3";
+  const state = { id: 43, tag_name: stable, prerelease: false, draft: true, assets: [] };
+  let patchArgs;
+  await reconcileRelease({
+    version: stable,
+    files: new Map(),
+    directory: "artifacts",
+    getRelease: async () => state,
+    command: (_command, args) => { patchArgs = args; state.draft = false; },
+    upload: async () => {}
+  });
+  assert.ok(patchArgs.includes("make_latest=true"));
+  assert.equal(state.draft, false);
+});
+
+test("发行提交校验优先使用 Actions SHA，并支持独立 CLI 参数", () => {
+  const actionsSha = "a".repeat(40);
+  const explicitSha = "b".repeat(40);
+  assert.equal(选择发行提交哈希(actionsSha, explicitSha), actionsSha);
+  assert.equal(选择发行提交哈希(undefined, explicitSha), explicitSha);
+  assert.throws(() => 选择发行提交哈希(undefined, undefined), /explicit commit SHA/);
 });
 
 test("newly created GitHub drafts tolerate bounded release-index delay", async () => {
