@@ -498,6 +498,87 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires configured IKunCode and one real model request"]
+    async fn 官方活动轮次接受原生引导() {
+        use crate::codex::app_server::{AppServerEvent, AppServerProcess};
+        use std::path::Path;
+
+        let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let 工作目录 = std::env::temp_dir();
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
+            .await
+            .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-steer-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let (发送, mut 接收) = tokio::sync::mpsc::unbounded_channel();
+        let 消费者 = tokio::spawn(async move {
+            while let Some(项) = 事件.recv().await {
+                if 发送.send(项).is_err() {
+                    break;
+                }
+            }
+        });
+        let (会话, _) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        let 启动会话 = 会话.clone();
+        let mut 启动 = tokio::spawn(async move {
+            启动会话.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Do not use tools. Briefly consider safe asynchronous task control, then answer READY.","text_elements":[]}]}).as_object().unwrap().clone()).await
+        });
+        let mut 轮次 = None::<String>;
+        let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
+            let mut 引导结果 = None;
+            let mut 输出 = String::new();
+            while let Some(事件) = 接收.recv().await {
+                if let AppServerEvent::Notification(消息) = 事件 {
+                    let 参数 = &消息["params"];
+                    if 参数["threadId"] != 会话.标识() { continue; }
+                    if 消息["method"] == "turn/started" && 引导结果.is_none()
+                        && let Some(编号) = 参数["turn"]["id"].as_str() {
+                        轮次 = Some(编号.to_owned());
+                        引导结果 = Some(会话.引导轮次(编号, json!({"input":[{"type":"text","text":"Instead reply TWINNY_STEER_OK. Do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await);
+                    }
+                    if 消息["method"] == "item/agentMessage/delta" && let Some(片段) = 参数["delta"].as_str() { 输出.push_str(片段); }
+                    if 消息["method"] == "turn/completed" && 参数["turn"]["id"].as_str() == 轮次.as_deref() {
+                        return Some((参数["turn"]["status"].clone(), 引导结果, 输出));
+                    }
+                }
+            }
+            None
+        }).await;
+        let 启动结果 = tokio::time::timeout(Duration::from_secs(10), &mut 启动).await;
+        if 启动结果.is_err() {
+            启动.abort();
+        }
+        if 结果.is_err()
+            && let Some(编号) = &轮次
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(10), 会话.取消轮次(编号)).await;
+        }
+        let 已归档 = matches!(
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                连接.请求("thread/archive", json!({"threadId":会话.标识()}))
+            )
+            .await,
+            Ok(Ok(_))
+        );
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+        assert!(已归档, "测试会话归档失败");
+        let 启动响应 = 启动结果
+            .expect("启动请求超时")
+            .expect("启动任务失败")
+            .expect("启动轮次失败");
+        assert_eq!(启动响应["turn"]["id"].as_str(), 轮次.as_deref());
+        let (状态, 引导结果, 输出) = 结果.expect("引导轮次超时").expect("事件流提前关闭");
+        引导结果
+            .expect("未收到轮次开始事件")
+            .expect("原生 Steer 未被接受");
+        assert_eq!(状态, "completed");
+        assert!(输出.contains("TWINNY_STEER_OK"), "流式回复未体现引导内容");
+    }
+
+    #[tokio::test]
     #[ignore = "requires official Codex and an isolated IKunCode test home"]
     async fn 官方持久会话读取设置恢复和清除暂停目标() {
         use crate::codex::app_server::AppServerProcess;
