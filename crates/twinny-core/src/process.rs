@@ -245,14 +245,6 @@ impl ProcessTreeTerminationHandle {
         }
     }
 
-    #[cfg(windows)]
-    #[cfg(test)]
-    fn simulate_job_termination_failure(&self) -> Self {
-        let mut handle = self.clone();
-        handle.job_handle = None;
-        handle
-    }
-
     pub(crate) fn terminate(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
@@ -596,23 +588,55 @@ impl ManagedProcess {
             return Ok(());
         }
         #[cfg(windows)]
-        self.job_handle.terminate(1).map_err(io::Error::other)?;
+        {
+            let job_result = self.job_handle.terminate(1).map_err(io::Error::other);
+            self.finish_start_kill(job_result)
+        }
         #[cfg(unix)]
         {
             terminate_process_tree(self.process_id)?;
+            self.进程树终止已确认.store(true, Ordering::Release);
+            self.clear_cleanup_error();
+            Ok(())
         }
         #[cfg(not(any(unix, windows)))]
-        self.child.start_kill()?;
-        self.进程树终止已确认.store(true, Ordering::Release);
-        self.clear_cleanup_error();
-        Ok(())
+        {
+            self.child.start_kill()?;
+            self.进程树终止已确认.store(true, Ordering::Release);
+            self.clear_cleanup_error();
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    fn finish_start_kill(&self, job_result: io::Result<()>) -> io::Result<()> {
+        match job_result {
+            Ok(()) => {
+                self.进程树终止已确认.store(true, Ordering::Release);
+                self.clear_cleanup_error();
+                Ok(())
+            }
+            Err(job_error) => {
+                let process_tree = self.process_tree_termination_handle();
+                process_tree
+                    .schedule_fallback(job_error.to_string())
+                    .map_err(|schedule_error| {
+                        let error = format!(
+                            "{job_error}; scheduling process cleanup failed: {schedule_error}"
+                        );
+                        self.record_cleanup_error(error.clone());
+                        io::Error::other(error)
+                    })
+            }
+        }
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, ProcessError> {
         #[cfg(windows)]
         {
             let 根进程退出状态 = self.try_wait_root()?;
-            if let Err(作业对象错误) = self.start_kill() {
+            let job_result = self.job_handle.terminate(1).map_err(io::Error::other);
+            if let Err(作业对象错误) = job_result {
                 let taskkill_error = 清理_windows_子进程树(self.process_id).await.err();
                 if let Some(taskkill_error) = taskkill_error {
                     let job_handle = self.job_handle.clone();
@@ -664,6 +688,9 @@ impl ManagedProcess {
                     self.进程树终止已确认.store(true, Ordering::Release);
                     self.clear_cleanup_error();
                 }
+            } else {
+                self.进程树终止已确认.store(true, Ordering::Release);
+                self.clear_cleanup_error();
             }
             let wait_status = self
                 .child
@@ -1255,16 +1282,29 @@ mod tests {
 
     #[tokio::test]
     #[cfg(windows)]
-    async fn 取消回退将taskkill等待移出调用线程并完成回收() {
-        let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
-            .spawn("Start-Sleep -Seconds 60", Path::new("."))
-            .await
+    async fn 公开取消入口在作业对象失败时异步回退并回收整个进程树() {
+        let mut 子进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); Start-Sleep -Seconds 60",
+            ])
+            .spawn()
             .unwrap();
-        let 进程树 = 子进程
-            .process_tree_termination_handle()
-            .simulate_job_termination_failure();
+        let stdout = 子进程.take_stdout().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut descendant_id = String::new();
+        reader.read_line(&mut descendant_id).await.unwrap();
+        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+
         let 开始时间 = std::time::Instant::now();
-        进程树.terminate_or_schedule_fallback();
+        子进程
+            .finish_start_kill(Err(std::io::Error::other(
+                "simulated Job Object termination failure",
+            )))
+            .unwrap();
         assert!(开始时间.elapsed() < Duration::from_millis(250));
 
         let 状态 = tokio::time::timeout(Duration::from_secs(8), 子进程.wait())
@@ -1273,10 +1313,11 @@ mod tests {
             .unwrap();
         assert!(!状态.success());
         assert!(
-            进程树
+            子进程
                 .进程树终止已确认
                 .load(std::sync::atomic::Ordering::Acquire)
         );
+        assert_windows_process_exits(descendant_id).await;
     }
 
     #[tokio::test]
