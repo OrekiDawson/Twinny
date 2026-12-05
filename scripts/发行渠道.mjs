@@ -341,12 +341,14 @@ async function 等待新建发行可见性(发行编号, 读取发行, 等待 = 
   return null;
 }
 
-export async function reconcileRelease({ version, files, directory, getRelease, createDraft, command, upload, waitForRelease, runId = process.env.GITHUB_RUN_ID }) {
+export async function reconcileRelease({ version, files, directory, getRelease, createDraft, command, upload, waitForRelease, verifyOrder, runId = process.env.GITHUB_RUN_ID }) {
   const { kind } = releasePolicy(version);
   if (!/^[1-9]\d*$/.test(runId ?? "")) throw new Error("A GitHub Actions run ID is required to reconcile a release");
   const runMarker = `<!-- twinny-release-run:${runId} -->`;
   let release = await getRelease();
   if (!release) {
+    if (typeof verifyOrder !== "function") throw new Error("GitHub release order verifier is required");
+    await verifyOrder(version);
     if (typeof createDraft !== "function") throw new Error("GitHub draft release creator is required");
     const created = await createDraft(version, kind);
     if (!Number.isSafeInteger(created?.id) || created.id <= 0) throw new Error("GitHub draft creation returned an invalid ID");
@@ -380,6 +382,8 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     if (checkRelease(release, version, files).length) throw new Error("Published GitHub release is missing assets");
     return;
   }
+  if (typeof verifyOrder !== "function") throw new Error("GitHub release order verifier is required");
+  await verifyOrder(version);
   for (const [name, bytes] of files) {
     const current = await getRelease();
     if (!current?.draft) throw new Error("GitHub draft state changed; refusing to upload");
@@ -389,6 +393,10 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   const checked = await getRelease();
   if (!checked?.draft) throw new Error("GitHub draft state changed; refusing to publish");
   if (validateStarters(checked).length || checkRelease(checked, version, files).length) throw new Error("GitHub release assets missing");
+  await verifyOrder(version);
+  const 发布前 = await getRelease();
+  if (!发布前?.draft) throw new Error("GitHub draft state changed; refusing to publish");
+  if (validateStarters(发布前).length || checkRelease(发布前, version, files).length) throw new Error("GitHub release assets missing");
   const 是否设为最新版 = kind === "stable" ? "true" : "false";
   command("gh", ["api", "--method", "PATCH", `repos/${repo}/releases/${releaseId}`, "-F", "draft=false", "-f", `make_latest=${是否设为最新版}`]);
   const published = await getRelease();
@@ -415,7 +423,7 @@ async function main() {
   const { filename, archive, sums } = readArtifact(版本, 产物目录);
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN, 选择发行提交哈希(process.env.GITHUB_SHA, 显式提交哈希)), command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN, 选择发行提交哈希(process.env.GITHUB_SHA, 显式提交哈希)), command: run, getRelease: releaseReader(版本, headers), verifyOrder: (候选版本) => 校验发行候选顺序(候选版本, process.env.GH_TOKEN), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
   console.log(`GitHub release version and asset hashes verified: ${版本}`);
 }
 

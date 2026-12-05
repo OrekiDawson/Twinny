@@ -6,9 +6,10 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
-import { assertStableUpgrade, checkRelease, compareVersions, createDraftRelease, 选择发行提交哈希, 确保发行标签, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, createDraftRelease, 选择发行提交哈希, 确保发行标签, readArtifact, reconcileRelease as 对齐发行, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 process.env.GITHUB_RUN_ID = "123";
+const reconcileRelease = (参数) => 对齐发行({ verifyOrder: async () => {}, ...参数 });
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
 const sums = Buffer.from("checksums");
@@ -407,7 +408,7 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
   });
 
   assert.deepEqual(waits, [250, 500, 1000]);
-  assert.equal(reads, 8);
+  assert.equal(reads, 9);
   assert.equal(state.draft, false);
 });
 
@@ -760,4 +761,57 @@ test("发行运行标识缺失或无效时拒绝远端操作", async () => {
     await assert.rejects(reconcileRelease({ version, files: new Map(), runId: 标识, getRelease: async () => { 读取++; } }), /run ID/);
     assert.equal(读取, 0);
   }
+});
+
+
+test("重试发行在上传和公开前检查版本顺序", async () => {
+  const 草稿 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  for (const 失败阶段 of [1, 2]) {
+    let 检查 = 0, 上传 = 0, 公开 = 0;
+    const 状态 = structuredClone(草稿);
+    await assert.rejects(reconcileRelease({
+      version,
+      files: new Map([["one", bytes]]),
+      getRelease: async () => structuredClone(状态),
+      verifyOrder: async (候选版本) => {
+        assert.equal(候选版本, version);
+        if (++检查 === 失败阶段) throw new Error("newer release already exists");
+      },
+      upload: async (_id, 名称, 内容) => {
+        上传++;
+        状态.assets.push({ name: 名称, state: "uploaded", digest: `sha256:${hash(内容, "sha256")}` });
+      },
+      command: () => { 公开++; }
+    }), /newer release/);
+    assert.equal(上传, 失败阶段 - 1);
+    assert.equal(公开, 0);
+  }
+  await assert.rejects(对齐发行({ version, files: new Map(), getRelease: async () => 草稿 }), /order verifier/);
+});
+
+
+test("过期版本不得创建新发行草稿", async () => {
+  let 新建 = 0;
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map(),
+    getRelease: async () => null,
+    verifyOrder: async () => { throw new Error("newer release already exists"); },
+    createDraft: async () => { 新建++; }
+  }), /newer release/);
+  assert.equal(新建, 0);
+});
+
+
+test("版本顺序查询期间草稿归属改变时拒绝公开", async () => {
+  const 状态 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  let 检查 = 0, 公开 = 0;
+  await assert.rejects(reconcileRelease({
+    version,
+    files: new Map(),
+    getRelease: async () => structuredClone(状态),
+    verifyOrder: async () => { if (++检查 === 2) 状态.body = "<!-- twinny-release-run:124 -->"; },
+    command: () => { 公开++; }
+  }), /another workflow run/);
+  assert.equal(公开, 0);
 });
