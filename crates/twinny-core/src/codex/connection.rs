@@ -98,9 +98,12 @@ pub struct 内部请求响应 {
 impl 内部请求响应 {
     pub fn 取消(&mut self) {
         self.接收.close();
-        let _ = self.取消.send(true);
+        self.取消.send_replace(true);
     }
     pub async fn 等待(&mut self) -> Result<带事件水位的响应, 连接错误> {
+        if *self.取消.borrow() {
+            return Err(连接错误::已断开);
+        }
         (&mut self.接收).await.map_err(|_| 连接错误::已断开)?
     }
 }
@@ -146,7 +149,14 @@ pub struct Codex连接 {
 pub struct Codex事件接收器(
     mpsc::Receiver<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     Arc<Mutex<HashSet<String>>>,
+    Arc<Mutex<HashSet<u64>>>,
 );
+
+/// 连接有序流中的空位只推进水位，不代表上游消息。
+pub enum 连接流项 {
+    事件(AppServerEvent),
+    空位,
+}
 
 /// 水位覆盖连接自启动以来、读取此响应之前已读取的全部事件。
 pub struct 带事件水位的响应 {
@@ -162,30 +172,60 @@ impl Codex事件接收器 {
     /// 从连接启动时开始调用；按序应用事件，并仅在应用完成后推进已应用水位。
     /// 不要与会丢弃序号的 `recv` 混用，否则无法证明水位连续。
     pub async fn recv带序号(&mut self) -> Option<(u64, AppServerEvent)> {
+        match self.recv有序项().await? {
+            (序号, 连接流项::事件(事件)) => Some((序号, 事件)),
+            // 使用空位模式时不得调用旧接口；关闭接收器以免跳过水位。
+            (_, 连接流项::空位) => {
+                self.0.close();
+                None
+            }
+        }
+    }
+
+    /// 从连接启动时起独占消费，空位也必须按序应用并推进水位。
+    pub async fn recv有序项(&mut self) -> Option<(u64, 连接流项)> {
         self.0.recv().await.map(|(序号, 事件, _额度)| {
+            if self.2.lock().expect("event slots").remove(&序号) {
+                return (序号, 连接流项::空位);
+            }
             if let AppServerEvent::Response(消息) = &事件
                 && let Some(编号) = 消息.get("id")
             {
                 self.1.lock().expect("client IDs").remove(&编号.to_string());
             }
-            (序号, 事件)
+            (序号, 连接流项::事件(事件))
         })
     }
 }
 
 impl Codex连接 {
     pub fn 启动(进程: AppServerProcess) -> (Self, Codex事件接收器) {
-        Self::启动含写入期限(进程, 整帧写入期限)
+        Self::启动含模式(进程, 整帧写入期限, false)
     }
 
+    /// 调用方必须从初始化起用 recv有序项 消费所有事件和空位。
+    pub fn 启动带空位(进程: AppServerProcess) -> (Self, Codex事件接收器) {
+        Self::启动含模式(进程, 整帧写入期限, true)
+    }
+
+    #[cfg(test)]
     fn 启动含写入期限(
         进程: AppServerProcess,
         写入期限: Duration,
+    ) -> (Self, Codex事件接收器) {
+        Self::启动含模式(进程, 写入期限, false)
+    }
+
+    fn 启动含模式(
+        进程: AppServerProcess,
+        写入期限: Duration,
+        空位模式: bool,
     ) -> (Self, Codex事件接收器) {
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
         let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, 事件接收) = mpsc::channel(事件容量);
         let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
+        let 空位 = Arc::new(Mutex::new(HashSet::new()));
         tokio::spawn(运行连接(
             进程,
             命令接收,
@@ -193,13 +233,17 @@ impl Codex连接 {
             事件发送,
             客户端编号.clone(),
             写入期限,
+            空位配置 {
+                启用: 空位模式,
+                序号: 空位.clone(),
+            },
         ));
         (
             Self {
                 命令: 命令发送,
                 关闭请求: 关闭发送,
             },
-            Codex事件接收器(事件接收, 客户端编号),
+            Codex事件接收器(事件接收, 客户端编号, 空位),
         )
     }
 
@@ -365,6 +409,8 @@ struct 事件处理<'a> {
     序号: &'a mut u64,
     额度: &'a Arc<Semaphore>,
     溢出: &'a mut bool,
+    空位模式: bool,
+    空位: &'a Arc<Mutex<HashSet<u64>>>,
 }
 
 impl 事件处理<'_> {
@@ -380,6 +426,15 @@ impl 事件处理<'_> {
             if self.待确认.is_some_and(|(编号, _)| v.get("id").and_then(Value::as_u64) == Some(编号)));
         if !需暂存 {
             return self.处理(队列, 事件);
+        }
+        if self.空位模式 {
+            if 队列.len() + 暂存.len() >= 事件积压上限 {
+                *self.溢出 = true;
+                return Err(super::app_server::AppServerError::EventBufferLimit {
+                    termination_error: None,
+                });
+            }
+            return self.处理(暂存, 事件);
         }
         if 队列.len() + 暂存.len() >= 事件积压上限 || !加入事件(暂存, self.额度, 暂存序号, 事件)
         {
@@ -399,6 +454,32 @@ impl 事件处理<'_> {
         确认失败: bool,
     ) -> Result<(), super::app_server::AppServerError> {
         use super::app_server::AppServerError;
+        if self.空位模式 {
+            if 确认失败 {
+                if let Some((序号, AppServerEvent::Response(消息), _)) = 暂存.front() {
+                    if let Some(编号) = 消息.get("id") {
+                        self.客户端编号
+                            .lock()
+                            .expect("client IDs")
+                            .remove(&编号.to_string());
+                    }
+                    self.空位.lock().expect("event slots").insert(*序号);
+                } else if let Some(编号) = 令牌
+                    && let Some(待处理回复::客户端(原始编号)) = self.待回复.remove(&编号)
+                {
+                    self.客户端编号
+                        .lock()
+                        .expect("client IDs")
+                        .remove(&原始编号.to_string());
+                    if self.已取消.len() >= 已取消请求上限 {
+                        return Err(AppServerError::SessionUnusable);
+                    }
+                    self.已取消.insert(编号);
+                }
+            }
+            队列.append(暂存);
+            return Ok(());
+        }
         if 确认失败
             && let Some(编号) = 令牌
             && matches!(self.待回复.get(&编号), Some(待处理回复::客户端(_)))
@@ -575,6 +656,11 @@ async fn 发送期间处理(
     结果
 }
 
+struct 空位配置 {
+    启用: bool,
+    序号: Arc<Mutex<HashSet<u64>>>,
+}
+
 async fn 运行连接(
     mut 进程: AppServerProcess,
     mut 命令接收: mpsc::Receiver<命令>,
@@ -582,7 +668,10 @@ async fn 运行连接(
     事件发送: mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     客户端编号: Arc<Mutex<HashSet<String>>>,
     写入期限: Duration,
+    空位配置: 空位配置,
 ) {
+    let 空位模式 = 空位配置.启用;
+    let 空位 = 空位配置.序号;
     let mut 下一编号 = 1_u64;
     let mut 待回复: HashMap<u64, 待处理回复> = HashMap::new();
     let mut 已取消请求 = HashSet::<u64>::new();
@@ -606,6 +695,8 @@ async fn 运行连接(
                 序号: &mut 事件序号,
                 额度: &事件额度,
                 溢出: &mut 事件溢出,
+                空位模式,
+                空位: &空位,
             };
             match 发送期间处理(
                 &mut 进程,
@@ -704,7 +795,7 @@ async fn 运行连接(
                     let 结果 = 写入并处理!(&消息, '连接循环, 令牌.map(|编号| (编号, &回复)));
                     if 结果.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
                     let 确认失败 = 回复.send(Ok(令牌)).is_err();
-                    let mut 处理 = 事件处理 { 待回复: &mut 待回复, 已取消: &mut 已取消请求, 待处理服务端: &mut 待处理服务端请求, 客户端编号: &客户端编号, 待确认: None, 序号: &mut 事件序号, 额度: &事件额度, 溢出: &mut 事件溢出 };
+                    let mut 处理 = 事件处理 { 待回复: &mut 待回复, 已取消: &mut 已取消请求, 待处理服务端: &mut 待处理服务端请求, 客户端编号: &客户端编号, 待确认: None, 序号: &mut 事件序号, 额度: &事件额度, 溢出: &mut 事件溢出, 空位模式, 空位: &空位 };
                     if 处理.提交暂存(&mut 待发送事件, &mut 暂存事件, 令牌, 确认失败).is_err() { break; }
                 }
                 Some(命令::取消外部请求 { 令牌, 回复 }) => {
@@ -757,7 +848,7 @@ async fn 运行连接(
             },
             事件 = 进程.next_event(), if !流已结束 => match 事件 {
                 Ok(事件 @ (AppServerEvent::Response(_) | AppServerEvent::ServerRequest(_))) => {
-                    let mut 处理 = 事件处理 { 待回复: &mut 待回复, 已取消: &mut 已取消请求, 待处理服务端: &mut 待处理服务端请求, 客户端编号: &客户端编号, 待确认: None, 序号: &mut 事件序号, 额度: &事件额度, 溢出: &mut 事件溢出 };
+                    let mut 处理 = 事件处理 { 待回复: &mut 待回复, 已取消: &mut 已取消请求, 待处理服务端: &mut 待处理服务端请求, 客户端编号: &客户端编号, 待确认: None, 序号: &mut 事件序号, 额度: &事件额度, 溢出: &mut 事件溢出, 空位模式, 空位: &空位 };
                     if 处理.处理(&mut 待发送事件, 事件).is_err() { break; }
                 }
                 Ok(事件) => {
@@ -796,6 +887,19 @@ async fn 运行连接(
             _ = 事件发送.closed() => break,
         }
     }
+    // 关闭时不能丢弃已作为内部响应水位发布的暂存事件。
+    if 空位模式 && !暂存事件.is_empty() {
+        if let Some((序号, AppServerEvent::Response(消息), _)) = 暂存事件.front() {
+            if let Some(编号) = 消息.get("id") {
+                客户端编号
+                    .lock()
+                    .expect("client IDs")
+                    .remove(&编号.to_string());
+            }
+            空位.lock().expect("event slots").insert(*序号);
+        }
+        待发送事件.append(&mut 暂存事件);
+    }
     if 事件溢出 {
         for (_, 回复) in 待回复.drain() {
             if let 待处理回复::内部(回复) = 回复 {
@@ -804,16 +908,8 @@ async fn 运行连接(
         }
     }
     drop(待回复);
-    命令接收.close();
-    while let Ok(命令) = 命令接收.try_recv() {
-        if let 命令::请求 {
-            写入跟踪: Some(跟踪),
-            ..
-        } = 命令
-        {
-            let _ = 跟踪.终结.send(写入终结::未发送);
-        }
-    }
+    // 已取得许可的生产者可能尚未入队；有限等待后仍未交付的屏障保持未知。
+    结束排队请求(&mut 命令接收, Duration::from_millis(250)).await;
     drop(命令接收);
     drop(关闭接收);
     let 清理结果 = 进程
@@ -846,6 +942,22 @@ async fn 运行连接(
             break;
         }
     }
+}
+
+async fn 结束排队请求(命令接收: &mut mpsc::Receiver<命令>, 期限: Duration) {
+    命令接收.close();
+    let 排空 = async {
+        while let Some(命令) = 命令接收.recv().await {
+            if let 命令::请求 {
+                写入跟踪: Some(跟踪),
+                ..
+            } = 命令
+            {
+                let _ = 跟踪.终结.send(写入终结::未发送);
+            }
+        }
+    };
+    let _ = tokio::time::timeout(期限, 排空).await;
 }
 
 // 活跃请求与已取消编号分别受限；上游结果未知，不重放请求。
@@ -1292,6 +1404,8 @@ mod tests {
             序号: &mut 序号,
             额度: &额度,
             溢出: &mut 溢出,
+            空位模式: false,
+            空位: &Arc::new(Mutex::new(HashSet::new())),
         };
         处理
             .处理(
@@ -1314,6 +1428,246 @@ mod tests {
         );
         assert_eq!(序号, 1);
         assert!(matches!(&队列[0].1, AppServerEvent::Response(v) if v["id"] == "other"));
+    }
+
+    #[tokio::test]
+    async fn 取消后不得读取已入槽的内部响应() {
+        let (发送, 接收) = oneshot::channel();
+        let (取消, _) = watch::channel(false);
+        let mut 响应 = 内部请求响应 { 接收, 取消 };
+        assert!(
+            发送
+                .send(Ok(带事件水位的响应 {
+                    结果: Ok(json!({})),
+                    事件水位: 0
+                }))
+                .is_ok()
+        );
+        响应.取消();
+        assert!(matches!(响应.等待().await, Err(连接错误::已断开)));
+    }
+
+    #[tokio::test]
+    async fn 关闭排空已获许可的请求且有界退出() {
+        let (发送, mut 接收) = mpsc::channel(2);
+        let 许可 = 发送.clone().reserve_owned().await.unwrap();
+        let 遗失许可 = 发送.reserve_owned().await.unwrap();
+        let (回复, _) = oneshot::channel();
+        let (终结, 屏障) = oneshot::channel();
+        let (_, 取消) = watch::channel(false);
+        let 任务 = tokio::spawn(async move {
+            结束排队请求(&mut 接收, Duration::from_millis(200)).await;
+        });
+        tokio::task::yield_now().await;
+        许可.send(命令::请求 {
+            方法: "test".into(),
+            参数: json!({}),
+            回复,
+            写入跟踪: Some(写入跟踪 { 取消, 终结 }),
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), 写入终结屏障(屏障).等待())
+                .await
+                .unwrap()
+                .unwrap(),
+            写入终结::未发送
+        );
+        tokio::time::timeout(Duration::from_secs(2), 任务)
+            .await
+            .unwrap()
+            .unwrap();
+        let (回复, _) = oneshot::channel();
+        let (终结, 屏障) = oneshot::channel();
+        let (_, 取消) = watch::channel(false);
+        let _ = 遗失许可.send(命令::请求 {
+            方法: "late".into(),
+            参数: json!({}),
+            回复,
+            写入跟踪: Some(写入跟踪 { 取消, 终结 }),
+        });
+        assert!(matches!(
+            写入终结屏障(屏障).等待().await,
+            Err(连接错误::已断开)
+        ));
+    }
+
+    #[tokio::test]
+    async fn 暂存的内部响应及时结算且取消产生有序空位() {
+        for 取消 in [false, true] {
+            let (确认, mut 确认接收) = oneshot::channel();
+            let (内部发送, 内部接收) = oneshot::channel();
+            let mut 待回复 = HashMap::from([
+                (1, 待处理回复::客户端(json!("client"))),
+                (2, 待处理回复::内部(内部发送)),
+            ]);
+            let mut 已取消 = HashSet::new();
+            let mut 待处理服务端 = HashSet::new();
+            let 客户端编号 = Arc::new(Mutex::new(HashSet::from([json!("client").to_string()])));
+            let 空位 = Arc::new(Mutex::new(HashSet::new()));
+            let mut 序号 = 0;
+            let 额度 = Arc::new(Semaphore::new(事件积压字节上限));
+            let mut 溢出 = false;
+            let mut 队列 = 事件队列::new();
+            let mut 暂存 = 事件队列::new();
+            let mut 暂存序号 = 0;
+            {
+                let mut 处理 = 事件处理 {
+                    待回复: &mut 待回复,
+                    已取消: &mut 已取消,
+                    待处理服务端: &mut 待处理服务端,
+                    客户端编号: &客户端编号,
+                    待确认: Some((1, &确认)),
+                    序号: &mut 序号,
+                    额度: &额度,
+                    溢出: &mut 溢出,
+                    空位模式: true,
+                    空位: &空位,
+                };
+                for 事件 in [
+                    AppServerEvent::Response(json!({"id":1,"result":{}})),
+                    AppServerEvent::Notification(json!({"method":"notice"})),
+                    AppServerEvent::ServerRequest(json!({"id":"approval","method":"approve"})),
+                    AppServerEvent::Response(json!({"id":2,"result":{"ok":true}})),
+                ] {
+                    处理
+                        .暂存或处理(&mut 队列, &mut 暂存, &mut 暂存序号, 事件)
+                        .unwrap();
+                }
+            }
+            let 响应 = 内部接收.await.unwrap().unwrap();
+            assert_eq!(响应.事件水位, 3);
+            assert!(队列.is_empty());
+            if 取消 {
+                drop(确认接收);
+            } else {
+                assert!(确认接收.try_recv().is_err());
+                drop(确认接收);
+            }
+            let mut 处理 = 事件处理 {
+                待回复: &mut 待回复,
+                已取消: &mut 已取消,
+                待处理服务端: &mut 待处理服务端,
+                客户端编号: &客户端编号,
+                待确认: None,
+                序号: &mut 序号,
+                额度: &额度,
+                溢出: &mut 溢出,
+                空位模式: true,
+                空位: &空位,
+            };
+            处理.提交暂存(&mut 队列, &mut 暂存, Some(1), 取消).unwrap();
+            let (发送, 接收) = mpsc::channel(4);
+            let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位);
+            for 事件 in 队列 {
+                发送.send(事件).await.unwrap();
+            }
+            let (序号, 第一) = 接收.recv有序项().await.unwrap();
+            assert_eq!(序号, 1);
+            assert!(if 取消 {
+                matches!(第一, 连接流项::空位)
+            } else {
+                matches!(第一, 连接流项::事件(AppServerEvent::Response(v)) if v["id"] == "client")
+            });
+            assert!(matches!(
+                接收.recv有序项().await,
+                Some((2, 连接流项::事件(AppServerEvent::Notification(_))))
+            ));
+            assert!(matches!(
+                接收.recv有序项().await,
+                Some((3, 连接流项::事件(AppServerEvent::ServerRequest(_))))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn 阻塞外部写入时内部响应带完整水位并保留流顺序() {
+        for 模式 in ["success", "cancel", "close", "timeout"] {
+            let 目录 = std::env::temp_dir().join(format!(
+                "twinny-fifo-{}-{}-{}",
+                std::process::id(),
+                模式,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&目录).unwrap();
+            let 放行 = 目录.join("release");
+            let 脚本 = r#"$first=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"ready"}'); $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [Console]::Out.WriteLine('{"id":2,"result":{"external":true}}'); [Console]::Out.WriteLine('{"method":"notice"}'); [Console]::Out.WriteLine('{"id":"approval","method":"approve"}'); [Console]::Out.WriteLine('{"id":'+$first.id+',"result":{"internal":true}}'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER Start-Sleep -Seconds 60"#
+                .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"))
+                .replace("READ_REMAINDER", windows_read_remainder());
+            let 脚本_unix = r#"IFS= read -r first; printf '%s\n' '{"method":"ready"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":2,"result":{"external":true}}' '{"method":"notice"}' '{"id":"approval","method":"approve"}' '{"id":1,"result":{"internal":true}}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; exec sleep 60"#
+                .replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
+            let 进程 = test_app_server(&脚本, &脚本_unix).await;
+            let (连接, mut 事件) = Codex连接::启动含模式(进程, Duration::from_secs(5), true);
+            let 内部连接 = 连接.clone();
+            let 内部 = tokio::spawn(async move {
+                内部连接.请求带事件水位("inner", json!({})).await
+            });
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项())
+                    .await
+                    .unwrap(),
+                Some((1, 连接流项::事件(AppServerEvent::Notification(_))))
+            ));
+            let 外部连接 = 连接.clone();
+            let mut 外部 = tokio::spawn(async move {
+                外部连接.发送原始(json!({"id":"client","method":"external","params":{"payload":"x".repeat(2 * 1024 * 1024)}})).await
+            });
+            let 响应 = tokio::time::timeout(Duration::from_secs(10), 内部)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(响应.结果.unwrap(), json!({"internal":true}));
+            assert_eq!(响应.事件水位, 4);
+            assert!(!外部.is_finished());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), 事件.recv有序项())
+                    .await
+                    .is_err()
+            );
+            if 模式 == "cancel" {
+                外部.abort();
+                let _ = (&mut 外部).await;
+            }
+            if 模式 == "close" {
+                连接.关闭().await.unwrap();
+            } else if 模式 == "timeout" {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(10), 外部)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .is_err()
+                );
+            } else {
+                std::fs::write(&放行, "release").unwrap();
+                if 模式 == "success" {
+                    外部.await.unwrap().unwrap();
+                }
+            }
+            let 第一 = tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(第一.0, 2);
+            assert!(if 模式 == "success" {
+                matches!(第一.1, 连接流项::事件(AppServerEvent::Response(v)) if v["id"] == "client")
+            } else {
+                matches!(第一.1, 连接流项::空位)
+            });
+            assert!(
+                matches!(事件.recv有序项().await, Some((3, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "notice")
+            );
+            assert!(
+                matches!(事件.recv有序项().await, Some((4, 连接流项::事件(AppServerEvent::ServerRequest(v)))) if v["id"] == "approval")
+            );
+            if 模式 == "success" || 模式 == "cancel" {
+                连接.关闭().await.unwrap();
+            }
+            std::fs::remove_dir_all(目录).unwrap();
+        }
     }
 
     #[test]
@@ -1341,6 +1695,8 @@ mod tests {
                     序号: &mut 序号,
                     额度: &额度,
                     溢出: &mut 溢出,
+                    空位模式: false,
+                    空位: &Arc::new(Mutex::new(HashSet::new())),
                 };
                 处理
                     .暂存或处理(
@@ -1375,6 +1731,8 @@ mod tests {
                 序号: &mut 序号,
                 额度: &额度,
                 溢出: &mut 溢出,
+                空位模式: false,
+                空位: &Arc::new(Mutex::new(HashSet::new())),
             };
             处理.提交暂存(&mut 队列, &mut 暂存, Some(1), 失败).unwrap();
             if 取消 {
@@ -1405,7 +1763,11 @@ mod tests {
         let mut 队列 = VecDeque::new();
         let mut 序号 = 0;
         let (发送, 接收) = mpsc::channel(事件容量);
-        let mut 接收 = Codex事件接收器(接收, Arc::new(Mutex::new(HashSet::new())));
+        let mut 接收 = Codex事件接收器(
+            接收,
+            Arc::new(Mutex::new(HashSet::new())),
+            Arc::new(Mutex::new(HashSet::new())),
+        );
         let 大事件 = || AppServerEvent::Stderr("x".repeat(5 * 1024 * 1024));
         assert!(加入事件(&mut 队列, &额度, &mut 序号, 大事件()));
         发送.send(队列.pop_front().unwrap()).await.unwrap();
@@ -1837,6 +2199,10 @@ mod tests {
             事件发送,
             客户端编号,
             整帧写入期限,
+            空位配置 {
+                启用: false,
+                序号: Arc::new(Mutex::new(HashSet::new())),
+            },
         ));
         let 连接 = Codex连接 {
             命令: 命令发送,
@@ -2188,6 +2554,10 @@ mod tests {
             事件发送,
             客户端编号.clone(),
             整帧写入期限,
+            空位配置 {
+                启用: false,
+                序号: Arc::new(Mutex::new(HashSet::new())),
+            },
         ));
         let 连接 = Codex连接 {
             命令: 命令发送,
