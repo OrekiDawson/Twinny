@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use super::app_server::{AppServerEvent, AppServerProcess};
 
@@ -26,6 +27,8 @@ pub enum 连接错误 {
     事件积压,
     #[error("The server request is no longer pending")]
     服务端请求不存在,
+    #[error("Invalid or duplicate client message")]
+    客户端消息无效,
     #[error("Failed to clean up Codex process")]
     回收失败(String),
 }
@@ -39,6 +42,7 @@ impl std::fmt::Debug for 连接错误 {
             Self::请求过多 => 格式.write_str("请求过多"),
             Self::事件积压 => 格式.write_str("事件积压"),
             Self::服务端请求不存在 => 格式.write_str("服务端请求不存在"),
+            Self::客户端消息无效 => 格式.write_str("客户端消息无效"),
             Self::回收失败(_) => 格式.write_str("回收失败([REDACTED])"),
         }
     }
@@ -48,13 +52,22 @@ enum 命令 {
     请求 {
         方法: String,
         参数: Value,
-        回复: oneshot::Sender<Result<Value, 连接错误>>,
+        回复: oneshot::Sender<Result<带事件水位的响应, 连接错误>>,
     },
     回复服务端 {
         编号: Value,
         内容: 服务端回复,
         回复: oneshot::Sender<Result<(), 连接错误>>,
     },
+    原始发送 {
+        消息: Value,
+        回复: oneshot::Sender<Result<(), 连接错误>>,
+    },
+}
+
+enum 待处理回复 {
+    内部(oneshot::Sender<Result<带事件水位的响应, 连接错误>>),
+    客户端(Value),
 }
 
 enum 服务端回复 {
@@ -75,8 +88,29 @@ pub struct Codex连接 {
     关闭请求: mpsc::Sender<oneshot::Sender<Result<(), 连接错误>>>,
 }
 
+/// 未读事件在内部队列和接收通道中共享字节额度，读取或丢弃后释放。
+pub struct Codex事件接收器(mpsc::Receiver<(u64, AppServerEvent, OwnedSemaphorePermit)>);
+
+/// 水位覆盖连接自启动以来、读取此响应之前已读取的全部事件。
+pub struct 带事件水位的响应 {
+    pub 结果: Result<Value, 连接错误>,
+    pub 事件水位: u64,
+}
+
+impl Codex事件接收器 {
+    pub async fn recv(&mut self) -> Option<AppServerEvent> {
+        self.recv带序号().await.map(|(_, 事件)| 事件)
+    }
+
+    /// 从连接启动时开始调用；按序应用事件，并仅在应用完成后推进已应用水位。
+    /// 不要与会丢弃序号的 `recv` 混用，否则无法证明水位连续。
+    pub async fn recv带序号(&mut self) -> Option<(u64, AppServerEvent)> {
+        self.0.recv().await.map(|(序号, 事件, _额度)| (序号, 事件))
+    }
+}
+
 impl Codex连接 {
-    pub fn 启动(进程: AppServerProcess) -> (Self, mpsc::Receiver<AppServerEvent>) {
+    pub fn 启动(进程: AppServerProcess) -> (Self, Codex事件接收器) {
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
         let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, 事件接收) = mpsc::channel(事件容量);
@@ -86,11 +120,22 @@ impl Codex连接 {
                 命令: 命令发送,
                 关闭请求: 关闭发送,
             },
-            事件接收,
+            Codex事件接收器(事件接收),
         )
     }
 
     pub async fn 请求(&self, 方法: &str, 参数: Value) -> Result<Value, 连接错误> {
+        self.请求带事件水位(方法, 参数).await?.结果
+    }
+
+    /// 响应可先返回；控制器须在已应用水位达到响应水位后再应用响应。
+    /// 等待屏障时须继续驱动事件，并处理需要回复的服务端请求；
+    /// 调用方须限制尚未应用的响应数量。远端错误同样携带水位。
+    pub async fn 请求带事件水位(
+        &self,
+        方法: &str,
+        参数: Value,
+    ) -> Result<带事件水位的响应, 连接错误> {
         let (发送, 接收) = oneshot::channel();
         self.命令
             .send(命令::请求 {
@@ -110,6 +155,18 @@ impl Codex连接 {
                 编号,
                 内容: 服务端回复::结果(结果),
                 回复: 发送,
+            })
+            .await
+            .map_err(|_| 连接错误::已断开)?;
+        接收.await.map_err(|_| 连接错误::已断开)?
+    }
+
+    /// 发送外部客户端的 JSON-RPC；客户端请求编号与内部请求隔离，响应按事件流顺序交付。
+    pub async fn 发送原始(&self, 消息: Value) -> Result<(), 连接错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::原始发送 {
+                消息, 回复: 发送
             })
             .await
             .map_err(|_| 连接错误::已断开)?;
@@ -152,14 +209,16 @@ async fn 运行连接(
     mut 进程: AppServerProcess,
     mut 命令接收: mpsc::Receiver<命令>,
     mut 关闭接收: mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
-    事件发送: mpsc::Sender<AppServerEvent>,
+    事件发送: mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
 ) {
     let mut 下一编号 = 1_u64;
-    let mut 待回复: HashMap<u64, oneshot::Sender<Result<Value, 连接错误>>> = HashMap::new();
+    let mut 待回复: HashMap<u64, 待处理回复> = HashMap::new();
+    let mut 客户端编号 = HashSet::new();
     let mut 待处理服务端请求 = HashSet::new();
     let mut 关闭回复 = None;
-    let mut 待发送事件 = VecDeque::<(AppServerEvent, usize)>::new();
-    let mut 待发送字节 = 0_usize;
+    let mut 待发送事件 = VecDeque::<(u64, AppServerEvent, OwnedSemaphorePermit)>::new();
+    let mut 事件序号 = 0_u64;
+    let 事件额度 = Arc::new(Semaphore::new(事件积压字节上限));
     let mut 事件溢出 = false;
     let mut 流已结束 = false;
     '连接循环: loop {
@@ -177,7 +236,7 @@ async fn 运行连接(
                     if 待回复.len() >= 待回复上限 {
                         let _ = 回复.send(Err(连接错误::请求过多));
                         // 已取消请求仍可能在上游执行。耗尽容量时关闭连接，避免永久占用。
-                        if 待回复.values().any(|回复| 回复.is_closed()) { break; }
+                        if 待回复.values().any(|回复| matches!(回复, 待处理回复::内部(回复) if 回复.is_closed())) { break; }
                         continue;
                     }
                     let 编号 = 下一编号;
@@ -191,7 +250,49 @@ async fn 运行连接(
                         _ = 回复.closed() => break '连接循环,
                     };
                     if 结果.is_err() { break; }
-                    待回复.insert(编号, 回复);
+                    待回复.insert(编号, 待处理回复::内部(回复));
+                }
+                Some(命令::原始发送 { mut 消息, mut 回复 }) => {
+                    if 流已结束 { let _ = 回复.send(Err(连接错误::已断开)); continue; }
+                    if 回复.is_closed() { continue; }
+                    let Some(对象) = 消息.as_object_mut() else { let _ = 回复.send(Err(连接错误::客户端消息无效)); continue; };
+                    let 方法 = 对象.get("method").and_then(Value::as_str).filter(|方法| !方法.is_empty()).is_some();
+                    if 方法 && (对象.contains_key("result") || 对象.contains_key("error")) {
+                        let _ = 回复.send(Err(连接错误::客户端消息无效)); continue;
+                    }
+                    let 原始编号 = 对象.get("id").cloned();
+                    let 编号有效 = 原始编号.as_ref().is_some_and(|值| 值.is_string() || 值.is_i64() || 值.is_u64());
+                    let mut 待登记 = None;
+                    if 方法 && let Some(原始编号) = 原始编号.clone() {
+                        if !编号有效 || 客户端编号.contains(&原始编号.to_string()) {
+                            let _ = 回复.send(Err(连接错误::客户端消息无效)); continue;
+                        }
+                        if 待回复.len() >= 待回复上限 { let _ = 回复.send(Err(连接错误::请求过多)); continue; }
+                        let 编号 = 下一编号;
+                        let Some(后续编号) = 下一编号.checked_add(1) else { break };
+                        下一编号 = 后续编号;
+                        对象.insert("id".into(), json!(编号));
+                        待登记 = Some((编号, 原始编号));
+                    } else if !方法 {
+                        let Some(编号) = 原始编号.filter(|_| 编号有效) else { let _ = 回复.send(Err(连接错误::客户端消息无效)); continue; };
+                        let 合法 = (对象.contains_key("result") ^ 对象.contains_key("error"))
+                            && (!对象.contains_key("error") || 对象.get("error").is_some_and(Value::is_object));
+                        if !合法 || !待处理服务端请求.remove(&编号.to_string()) {
+                            let _ = 回复.send(Err(连接错误::客户端消息无效)); continue;
+                        }
+                    }
+                    let 结果 = tokio::select! {
+                        结果 = 进程.send(&消息) => 结果,
+                        关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break '连接循环; },
+                        _ = 事件发送.closed() => break '连接循环,
+                        _ = 回复.closed() => break '连接循环,
+                    };
+                    if 结果.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
+                    if let Some((编号, 原始编号)) = 待登记 {
+                        客户端编号.insert(原始编号.to_string());
+                        待回复.insert(编号, 待处理回复::客户端(原始编号));
+                    }
+                    let _ = 回复.send(Ok(()));
                 }
                 Some(命令::回复服务端 { 编号, 内容, mut 回复 }) => {
                     if 流已结束 {
@@ -226,8 +327,7 @@ async fn 运行连接(
             },
             许可 = 事件发送.reserve(), if !待发送事件.is_empty() => {
                 let Ok(许可) = 许可 else { break };
-                let (事件, 字节) = 待发送事件.pop_front().expect("pending event");
-                待发送字节 -= 字节;
+                let 事件 = 待发送事件.pop_front().expect("pending event");
                 许可.send(事件);
                 if 流已结束 && 待发送事件.is_empty() { break; }
             },
@@ -236,18 +336,26 @@ async fn 运行连接(
                     let Some(编号) = 消息.get("id").and_then(Value::as_u64) else { break };
                     let Some(回复) = 待回复.remove(&编号) else { break };
                     let Some(对象) = 消息.as_object_mut() else { break };
+                    if let 待处理回复::客户端(原始编号) = 回复 {
+                        客户端编号.remove(&原始编号.to_string());
+                        if !(对象.contains_key("result") ^ 对象.contains_key("error")) { break; }
+                        对象.insert("id".into(), 原始编号);
+                        if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, AppServerEvent::Response(消息)) { 事件溢出 = true; break; }
+                        continue;
+                    }
+                    let 待处理回复::内部(回复) = 回复 else { unreachable!() };
                     let 结果 = match (对象.remove("result"), 对象.remove("error")) {
                         (Some(结果), None) => Ok(结果),
                         (None, Some(错误)) if 错误.is_object() => Err(连接错误::远端(错误)),
                         _ => { let _ = 回复.send(Err(连接错误::响应无效)); break; },
                     };
-                    let _ = 回复.send(结果);
+                    let _ = 回复.send(Ok(带事件水位的响应 { 结果, 事件水位: 事件序号 }));
                 }
                 Ok(AppServerEvent::ServerRequest(消息)) => {
                     let Some(编号) = 消息.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64()) else { break };
                     if !待处理服务端请求.insert(编号.to_string()) || 待处理服务端请求.len() > 待回复上限 { break; }
                     let 事件 = AppServerEvent::ServerRequest(消息);
-                    if !加入事件(&mut 待发送事件, &mut 待发送字节, 事件) { 事件溢出 = true; break; }
+                    if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, 事件) { 事件溢出 = true; break; }
                 }
                 Ok(事件) => {
                     if let AppServerEvent::Notification(消息) = &事件
@@ -261,7 +369,7 @@ async fn 运行连接(
                         待回复.clear();
                         let _ = 进程.terminate_and_wait().await;
                     }
-                    if !加入事件(&mut 待发送事件, &mut 待发送字节, 事件) { 事件溢出 = true; break; }
+                    if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, 事件) { 事件溢出 = true; break; }
                 },
                 Err(_) => break,
             },
@@ -270,7 +378,9 @@ async fn 运行连接(
     }
     if 事件溢出 {
         for (_, 回复) in 待回复.drain() {
-            let _ = 回复.send(Err(连接错误::事件积压));
+            if let 待处理回复::内部(回复) = 回复 {
+                let _ = 回复.send(Err(连接错误::事件积压));
+            }
         }
     }
     drop(待回复);
@@ -285,8 +395,9 @@ async fn 运行连接(
 }
 
 fn 加入事件(
-    队列: &mut VecDeque<(AppServerEvent, usize)>,
-    字节总数: &mut usize,
+    队列: &mut VecDeque<(u64, AppServerEvent, OwnedSemaphorePermit)>,
+    额度: &Arc<Semaphore>,
+    序号: &mut u64,
     事件: AppServerEvent,
 ) -> bool {
     let 字节 = match &事件 {
@@ -300,12 +411,17 @@ fn 加入事件(
         AppServerEvent::Stderr(值) => 值.len(),
         _ => 0,
     };
-    if 队列.len() >= 事件积压上限 || 字节 > 事件积压字节上限.saturating_sub(*字节总数)
-    {
+    if 队列.len() >= 事件积压上限 || 字节 > 事件积压字节上限 {
         return false;
     }
-    *字节总数 += 字节;
-    队列.push_back((事件, 字节));
+    let Ok(许可) = Arc::clone(额度).try_acquire_many_owned(字节 as u32) else {
+        return false;
+    };
+    let Some(下一序号) = 序号.checked_add(1) else {
+        return false;
+    };
+    *序号 = 下一序号;
+    队列.push_back((下一序号, 事件, 许可));
     true
 }
 
@@ -314,6 +430,154 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn 外部请求与内部请求共用连接并按序还原编号() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; $b=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"before"}'); [Console]::Out.WriteLine('{"id":' + $a.id + ',"error":{"code":-1,"message":"rejected"}}'); [Console]::Out.WriteLine('{"method":"after"}'); [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"method":"before"}' '{"id":1,"error":{"code":-1,"message":"rejected"}}' '{"method":"after"}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        连接
+            .发送原始(json!({"id":1,"method":"outer","params":{}}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            连接.发送原始(json!({"id":1,"method":"duplicate"})).await,
+            Err(连接错误::客户端消息无效)
+        ));
+        let 副本 = 连接.clone();
+        let 内部 =
+            tokio::spawn(async move { 副本.请求带事件水位("inner", json!({})).await.unwrap() });
+        let 响应 = tokio::time::timeout(Duration::from_secs(10), 内部)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(响应.事件水位, 3);
+        assert_eq!(响应.结果.unwrap(), json!({"ok":true}));
+        let (_, 第一) = 事件.recv带序号().await.unwrap();
+        let (_, 第二) = 事件.recv带序号().await.unwrap();
+        let (_, 第三) = 事件.recv带序号().await.unwrap();
+        assert!(matches!(第一, AppServerEvent::Notification(v) if v["method"] == "before"));
+        assert!(
+            matches!(第二, AppServerEvent::Response(v) if v == json!({"id":1,"error":{"code":-1,"message":"rejected"}}))
+        );
+        assert!(matches!(第三, AppServerEvent::Notification(v) if v["method"] == "after"));
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 原始通知和审批回复保留服务端编号() {
+        let 进程 = test_app_server(
+            r#"$n=[Console]::In.ReadLine() | ConvertFrom-Json; if ($n.method -ne 'initialized') { exit 3 }; [Console]::Out.WriteLine('{"id":"approval-1","method":"approve"}'); $r=[Console]::In.ReadLine() | ConvertFrom-Json; if ($r.id -ne 'approval-1' -or $r.result.decision -ne 'accept') { exit 4 }; [Console]::Out.WriteLine('{"method":"approved"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r n; case "$n" in *initialized*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":"approval-1","method":"approve"}'; IFS= read -r r; case "$r" in *approval-1*accept*) ;; *) exit 4 ;; esac; printf '%s\n' '{"method":"approved"}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        连接
+            .发送原始(json!({"method":"initialized"}))
+            .await
+            .unwrap();
+        let 请求 = tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(请求, AppServerEvent::ServerRequest(v) if v["id"] == "approval-1"));
+        连接
+            .发送原始(json!({"id":"approval-1","result":{"decision":"accept"}}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            连接.发送原始(json!({"id":"approval-1","result":{}})).await,
+            Err(连接错误::客户端消息无效)
+        ));
+        let 通知 = tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(通知, AppServerEvent::Notification(v) if v["method"] == "approved"));
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 接收通道未读事件占用额度直到读取或丢弃() {
+        let 额度 = Arc::new(Semaphore::new(事件积压字节上限));
+        let mut 队列 = VecDeque::new();
+        let mut 序号 = 0;
+        let (发送, 接收) = mpsc::channel(事件容量);
+        let mut 接收 = Codex事件接收器(接收);
+        let 大事件 = || AppServerEvent::Stderr("x".repeat(5 * 1024 * 1024));
+        assert!(加入事件(&mut 队列, &额度, &mut 序号, 大事件()));
+        发送.send(队列.pop_front().unwrap()).await.unwrap();
+        assert!(!加入事件(&mut 队列, &额度, &mut 序号, 大事件()));
+        assert!(matches!(接收.recv().await, Some(AppServerEvent::Stderr(_))));
+        assert!(加入事件(&mut 队列, &额度, &mut 序号, 大事件()));
+        发送.send(队列.pop_front().unwrap()).await.unwrap();
+        drop(接收);
+        assert!(加入事件(&mut 队列, &额度, &mut 序号, 大事件()));
+    }
+
+    #[tokio::test]
+    async fn 响应水位覆盖请求前积压和响应前通知() {
+        let 进程 = test_app_server(
+            r#"$prepare=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"before"}'); [Console]::Out.WriteLine('{"id":' + $prepare.id + ',"result":{}}'); $target=[Console]::In.ReadLine() | ConvertFrom-Json; for ($count=0; $count -lt 32; $count++) { [Console]::Out.WriteLine('{"method":"during"}') }; [Console]::Out.WriteLine('{"id":' + $target.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r prepare; printf '%s\n' '{"method":"before"}' '{"id":1,"result":{}}'; IFS= read -r target; count=0; while [ "$count" -lt 32 ]; do printf '%s\n' '{"method":"during"}'; count=$((count+1)); done; printf '%s\n' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        连接.请求("prepare", json!({})).await.unwrap();
+        let 响应 = tokio::time::timeout(
+            Duration::from_secs(10),
+            连接.请求带事件水位("target", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(响应.事件水位, 33);
+        assert_eq!(响应.结果.unwrap(), json!({"ok":true}));
+        for 预期 in 1..=响应.事件水位 {
+            let (序号, 项) = tokio::time::timeout(Duration::from_secs(10), 事件.recv带序号())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(序号, 预期);
+            assert!(matches!(项, AppServerEvent::Notification(_)));
+        }
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 写入阻塞期间事件进入水位并保持先进先出() {
+        let 进程 = test_app_server(
+            r#"$stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $count=$stream.Read($buffer,$read,$buffer.Length-$read); if ($count -eq 0) { exit 2 }; $read += $count }; [Console]::Out.WriteLine('{"method":"notice","params":{"index":1}}'); [Console]::Out.WriteLine('{"method":"notice","params":{"index":2}}'); [Console]::Out.Flush(); Start-Sleep -Seconds 1; $remaining=New-Object byte[] 8192; do { $count=$stream.Read($remaining,0,$remaining.Length); if ($count -eq 0) { exit 3 } } while ($remaining[$count-1] -ne 10); [Console]::Out.WriteLine('{"method":"notice","params":{"index":3}}'); [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"notice","params":{"index":1}}' '{"method":"notice","params":{"index":2}}'; sleep 1; IFS= read -r rest; case "$rest" in x*) ;; *) exit 3;; esac; printf '%s\n' '{"method":"notice","params":{"index":3}}' '{"id":1,"result":{"ok":true}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 请求连接 = 连接.clone();
+        let 请求 = tokio::spawn(async move {
+            请求连接
+                .请求带事件水位("blocked", json!({"payload":"x".repeat(2 * 1024 * 1024)}))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!请求.is_finished(), "夹具未阻塞请求写入");
+        let 响应 = tokio::time::timeout(Duration::from_secs(15), 请求)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(响应.事件水位, 3);
+        assert_eq!(响应.结果.unwrap(), json!({"ok":true}));
+        for 预期 in 1..=3 {
+            let (序号, 项) = tokio::time::timeout(Duration::from_secs(10), 事件.recv带序号())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(序号, 预期);
+            assert!(
+                matches!(项, AppServerEvent::Notification(value) if value["params"]["index"] == 预期)
+            );
+        }
+        连接.关闭().await.unwrap();
+    }
 
     #[tokio::test]
     #[ignore = "需要指定官方 Codex 可执行文件及隔离目录"]
@@ -351,8 +615,8 @@ mod tests {
     #[tokio::test]
     async fn 并发请求按编号匹配乱序响应() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; $b=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"method":"' + $b.method + '"}}'); [Console]::Out.WriteLine('{"id":' + $a.id + ',"result":{"method":"' + $a.method + '"}}'); $c=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $c.id + ',"result":{"method":"' + $c.method + '"}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"method":"second"}}' '{"id":1,"result":{"method":"first"}}'; IFS= read -r c; printf '%s\n' '{"id":3,"result":{"method":"third"}}'; exec sleep 60"#,
+            r#"$首个请求=[Console]::In.ReadLine() | ConvertFrom-Json; $第二个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $第二个请求.id + ',"result":{"method":"' + $第二个请求.method + '"}}'); [Console]::Out.WriteLine('{"id":' + $首个请求.id + ',"result":{"method":"' + $首个请求.method + '"}}'); $第三个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $第三个请求.id + ',"result":{"method":"' + $第三个请求.method + '"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first_request; IFS= read -r second_request; printf '%s\n' '{"id":2,"result":{"method":"second"}}' '{"id":1,"result":{"method":"first"}}'; IFS= read -r third_request; printf '%s\n' '{"id":3,"result":{"method":"third"}}'; exec sleep 60"#,
         ).await;
         let (连接, _事件) = Codex连接::启动(进程);
         let 第一连接 = 连接.clone();
@@ -379,8 +643,8 @@ mod tests {
     #[tokio::test]
     async fn 已发送请求的调用方取消后仍能处理后续响应() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"received"}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $a.id + ',"result":{}}'); [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"method":"received"}'; IFS= read -r b; printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
+            r#"$首个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"received"}'); $第二个请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $首个请求.id + ',"result":{}}'); [Console]::Out.WriteLine('{"id":' + $第二个请求.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first_request; printf '%s\n' '{"method":"received"}'; IFS= read -r second_request; printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
         ).await;
         let (连接, mut 事件) = Codex连接::启动(进程);
         let 请求连接 = 连接.clone();

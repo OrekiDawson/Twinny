@@ -284,7 +284,13 @@ impl 目标投影 {
                         self.暂停轮次 = Some(轮次.to_owned());
                     }
                 } else {
-                    if self.当前轮次.as_deref() != Some(轮次) {
+                    if self.当前轮次.as_deref() != Some(轮次)
+                        && self
+                            .不可重试错误
+                            .as_ref()
+                            .and_then(|错误| 错误["turnId"].as_str())
+                            .is_some_and(|编号| 编号 != 轮次)
+                    {
                         self.不可重试错误 = None;
                     }
                     self.当前轮次 = Some(轮次.to_owned());
@@ -582,6 +588,18 @@ mod tests {
             .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
             .unwrap();
         assert!(投影.不可重试错误().is_none());
+    }
+
+    #[test]
+    fn 不带轮次的上游错误不会因新轮次开始而丢失() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&json!({"method":"error", "params":{"threadId":"a", "willRetry":false}}))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
+            .unwrap();
+        assert!(投影.不可重试错误().is_some());
     }
 
     #[test]
