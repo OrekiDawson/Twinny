@@ -51,6 +51,8 @@ export class 原生目标调用 {
     let 完成!: (result: CodexTurnResult) => void;
     let 拒绝!: (error: Error) => void;
     const 结果 = new Promise<CodexTurnResult>((resolve, reject) => { 完成 = resolve; 拒绝 = reject; });
+    // 发送确认之前连接也可能关闭；结果仍会在确认后返回给调用方。
+    void 结果.catch(() => undefined);
     this.运行中.set(operationId, { options: 运行选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false });
     try {
       await this.传输.发送控制({

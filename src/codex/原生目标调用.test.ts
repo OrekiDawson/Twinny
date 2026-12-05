@@ -1,10 +1,31 @@
 import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("发送确认前连接结束时，仍向调用方返回关闭错误", async () => {
+    const 输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(输出, new PassThrough());
+    let 放行!: () => void;
+    const 等待确认 = new Promise<void>((完成) => { 放行 = 完成; });
+    vi.spyOn(传输, "发送控制").mockImplementation((命令) => 命令.type === "goal/start" ? 等待确认 : Promise.resolve());
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+    输出.end();
+    await 协议.waitForClose();
+    await new Promise((完成) => setImmediate(完成));
+    放行();
+    await 断言;
+  });
+
   it("关闭后等待桥接尾部的清理报告", async () => {
     const 输出 = new PassThrough();
     const 传输 = new 原生桥接传输(输出, new PassThrough());
