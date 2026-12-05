@@ -14,7 +14,7 @@ Cargo Workspace、stable Rust、Tokio/Serde，按完整业务组逐步替换 TS/
 
 ## 3. 配置、认证与迁移
 
-默认 CODEX_HOME 为 ~/.codex（Windows 用户主目录下 .codex），允许自定义、多环境及独立 CLI 路径；首次安装读取原配置，默认复用，保留未知字段、profile、外部修改及会话。参考 CC Switch 实现自管理，不依赖其运行；供应商预设取 OpenHub 最新实际支持 OpenAI Compatible 的条目，核实 Responses/App Server 兼容性，不自行转换协议。保留官方 ChatGPT 原生登录、官方 API Key、自定义兼容供应商、模型与推理强度；不得静默切换或回退付费 API。飞书 OAuth 独立。新目录提供 Skills、MCP、AGENTS 预览迁移，合并冲突、备份、原子写入、并发保护、回滚；默认不复制 auth.json、密钥或系统凭据，认证由官方流程管理。凭据安全存储，不回显。
+默认 CODEX_HOME 为 ~/.codex（Windows 用户主目录下 .codex），允许自定义、多环境及独立 CLI 路径；首次安装仅读取选定配置域，保留未知字段、profile、外部修改及会话。默认 .codex 为官方兼容模式，仅通过已验证的公开接口共享兼容数据，遵守会话所有权及并发写入边界，不依赖 ChatGPT Desktop 私有接口。非默认 CODEX_HOME 必须与 ChatGPT Desktop 及其他配置域完全隔离：配置、认证与凭据存储命名空间、Provider、模型、Thread/Turn/Goal、历史与索引、App Server 进程及连接、事件、Skills/MCP、缓存、日志和持久化状态均独立；禁止隐式读取、写入、继承或回退默认域，禁止复用 Desktop 管理的 App Server。Rust Core 按规范化真实路径识别配置域，处理 Windows 大小写、符号链接和目录别名，启动时显式传递选定环境并验证引擎实际使用的配置域；无法确保隔离时拒绝启动并说明原因。切换配置域不得覆盖既有会话或串用凭据、事件；GUI 明示当前域及模式。仅允许显式授权的导入，不建立隐式同步；共享项目工作目录及系统工具不等于共享配置域。真实并行验收默认 .codex、.codex-3rdparty 和多个自定义目录，覆盖认证、配置写入、会话、事件、进程生命周期、切换及重启恢复。参考 CC Switch 实现自管理，不依赖其运行；供应商预设取 OpenHub 最新实际支持 OpenAI Compatible 的条目，核实 Responses/App Server 兼容性，不自行转换协议。保留官方 ChatGPT 原生登录、官方 API Key、自定义兼容供应商、模型与推理强度；不得静默切换或回退付费 API。飞书 OAuth 独立。新目录提供 Skills、MCP、AGENTS 预览迁移，合并冲突、备份、原子写入、并发保护、回滚；默认不复制 auth.json、密钥或系统凭据，认证由官方流程管理。凭据安全存储，不回显。
 
 ## 4. GUI 与飞书
 
