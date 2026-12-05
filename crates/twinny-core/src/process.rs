@@ -309,15 +309,28 @@ impl ManagedProcess {
                     ));
                 }
                 if let Err(taskkill错误) = 清理_windows_子进程树(self.process_id).await {
-                    if let Err(根进程终止错误) = self.child.start_kill() {
+                    if let Err(根进程终止错误) = self.child.inner_mut().start_kill() {
                         return Err(ProcessError::ProcessTreeTermination(format!(
                             "{作业对象错误}; taskkill failed: {taskkill错误}; terminating the root process also failed: {根进程终止错误}"
                         )));
                     }
-                    if let Err(根进程回收错误) = self.child.wait().await {
-                        return Err(ProcessError::ProcessTreeTermination(format!(
-                            "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process also failed: {根进程回收错误}"
-                        )));
+                    match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        self.child.inner_mut().wait(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(根进程回收错误)) => {
+                            return Err(ProcessError::ProcessTreeTermination(format!(
+                                "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process also failed: {根进程回收错误}"
+                            )));
+                        }
+                        Err(_) => {
+                            return Err(ProcessError::ProcessTreeTermination(format!(
+                                "{作业对象错误}; taskkill failed: {taskkill错误}; waiting for the root process timed out"
+                            )));
+                        }
                     }
                     return Err(ProcessError::ProcessTreeTermination(format!(
                         "{作业对象错误}; taskkill failed: {taskkill错误}"
@@ -405,9 +418,9 @@ async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()
                     io::ErrorKind::TimedOut,
                     "taskkill exceeded its 10-second deadline",
                 )),
-                Ok(Err(wait_error)) => Err(io::Error::new(
+                Ok(Err(回收错误)) => Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("taskkill exceeded its deadline and reaping failed: {wait_error}"),
+                    format!("taskkill exceeded its deadline and reaping failed: {回收错误}"),
                 )),
                 Err(_) => Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -421,7 +434,12 @@ async fn 清理_windows_子进程树(进程编号: Option<u32>) -> io::Result<()
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
         // The OS Job Object/process group remains available after the root exits.
-        let _ = self.start_kill();
+        if self.start_kill().is_err() {
+            #[cfg(windows)]
+            let _ = self.child.inner_mut().start_kill();
+            #[cfg(not(windows))]
+            let _ = self.child.start_kill();
+        }
     }
 }
 
@@ -735,6 +753,21 @@ mod tests {
             .unwrap();
         assert_eq!(status.code(), Some(0));
 
+        #[cfg(windows)]
+        {
+            let mut probe = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+                .spawn(
+                    &format!(
+                        "if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }}",
+                        descendant_id.trim()
+                    ),
+                    Path::new("."),
+                )
+                .await
+                .unwrap();
+            assert!(probe.wait().await.unwrap().success());
+        }
+
         #[cfg(unix)]
         {
             assert!(process.进程组终止已确认);
@@ -748,6 +781,69 @@ mod tests {
         })
         .await
         .expect("descendant kept the process output pipe open after tree termination");
+    }
+
+    #[tokio::test]
+    async fn dropping_process_kills_descendants_after_the_root_exits() {
+        #[cfg(windows)]
+        let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id)",
+            ])
+            .spawn()
+            .unwrap();
+
+        #[cfg(unix)]
+        let mut process = ProcessSpec::new("sh", Path::new("."))
+            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\""])
+            .spawn()
+            .unwrap();
+
+        let stdout = process.take_stdout().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut descendant_id = String::new();
+        reader.read_line(&mut descendant_id).await.unwrap();
+        assert!(!descendant_id.trim().is_empty());
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if process.try_wait_root().unwrap().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("root process did not exit while its descendant remained active");
+
+        drop(process);
+
+        #[cfg(unix)]
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut remaining = Vec::new();
+            reader.read_to_end(&mut remaining).await.unwrap();
+        })
+        .await
+        .expect("descendant kept the process output pipe open after process drop");
+
+        #[cfg(windows)]
+        {
+            let mut probe = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+                .spawn(
+                    &format!(
+                        "if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }}",
+                        descendant_id.trim()
+                    ),
+                    Path::new("."),
+                )
+                .await
+                .unwrap();
+            assert!(probe.wait().await.unwrap().success());
+        }
     }
 
     #[tokio::test]
