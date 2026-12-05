@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const packageName = "codex-twinny-bridge";
 const repo = "OrekiDawson/codex-twinny-bridge";
+const 发行页面最大字节 = 16 * 1024 * 1024;
+const 发行分页请求预算 = 150;
+
+class 发行页面超限错误 extends Error {}
 
 function digest(buffer, algorithm, encoding = "hex") {
   return createHash(algorithm).update(buffer).digest(encoding);
@@ -29,6 +33,96 @@ function isLegacyAlphaVersion(version) {
 export function releasePolicy(version, { allowLegacyAlpha = false } = {}) {
   const kind = allowLegacyAlpha && isLegacyAlphaVersion(version) ? "alpha" : releaseKind(version);
   return { kind, prerelease: kind !== "stable" };
+}
+
+export function 读取发行标签() {
+  const 输出文本 = execFileSync("git", ["ls-remote", "--tags", "--refs", `https://github.com/${repo}.git`], {
+    encoding: "utf8",
+    timeout: 30_000,
+    windowsHide: process.platform === "win32"
+  });
+  return 输出文本.split(/\r?\n/).flatMap((输出行) => {
+    const 标签名 = 输出行.split(/\s+/, 2)[1]?.replace(/^refs\/tags\//, "");
+    if (!标签名) return [];
+    const 版本 = 标签名.startsWith("v") ? 标签名.slice(1) : 标签名;
+    try {
+      return [{ tag: 标签名, version: 版本, kind: releaseKind(版本) }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+async function 读取有大小限制的发行页面(响应) {
+  const 长度头 = 响应.headers.get("content-length");
+  const 声明长度 = 长度头 === null ? Number.NaN : Number(长度头);
+  if (Number.isFinite(声明长度) && 声明长度 > 发行页面最大字节) {
+    await 响应.body?.cancel();
+    throw new 发行页面超限错误("GitHub 发行列表页面超过大小限制");
+  }
+  if (!响应.body) throw new Error("GitHub 发行列表响应为空");
+  const 读取器 = 响应.body.getReader();
+  const 数据块列表 = [];
+  let 已读字节 = 0;
+  try {
+    while (true) {
+      const { done: 已结束, value: 数据块 } = await 读取器.read();
+      if (已结束) break;
+      已读字节 += 数据块.byteLength;
+      if (已读字节 > 发行页面最大字节) {
+        await 读取器.cancel();
+        throw new 发行页面超限错误("GitHub 发行列表页面超过大小限制");
+      }
+      数据块列表.push(Buffer.from(数据块));
+    }
+  } finally {
+    读取器.releaseLock();
+  }
+  return JSON.parse(Buffer.concat(数据块列表, 已读字节).toString("utf8"));
+}
+
+export async function 扫描已发布发行记录(初始值, 累积发布, 请求函数 = fetch, 接口基址 = "https://api.github.com", 令牌, 用户代理 = "twinny-release") {
+  if (typeof 累积发布 !== "function") throw new Error("GitHub 发行记录处理器无效");
+  const 请求头 = { Accept: "application/vnd.github+json", "User-Agent": 用户代理 };
+  if (令牌) 请求头.Authorization = `Bearer ${令牌}`;
+  const 查询信号 = AbortSignal.timeout(30_000);
+  let 已请求页数 = 0;
+  let 每页数量 = 100;
+  while (true) {
+    let 累积值 = 初始值;
+    let 需要缩小页面 = false;
+    for (let 页码 = 1; ; 页码++) {
+      if (已请求页数 >= 发行分页请求预算) throw new Error("GitHub 发行历史超过安全查询预算");
+      已请求页数++;
+      const 响应 = await 请求函数(`${接口基址}/repos/${repo}/releases?per_page=${每页数量}&page=${页码}`, {
+        headers: 请求头,
+        signal: 查询信号
+      });
+      if (!响应.ok) throw new Error(`读取 GitHub 发行列表失败：${响应.status}`);
+      let 页面记录;
+      try {
+        页面记录 = await 读取有大小限制的发行页面(响应);
+      } catch (错误) {
+        if (!(错误 instanceof 发行页面超限错误)) throw 错误;
+        需要缩小页面 = true;
+        break;
+      }
+      if (!Array.isArray(页面记录)) throw new Error("GitHub 发行列表不是有效数组");
+      for (const 发布 of 页面记录) {
+        if (!发布 || typeof 发布 !== "object" || Array.isArray(发布) || typeof 发布.tag_name !== "string" || !发布.tag_name || typeof 发布.draft !== "boolean" || typeof 发布.prerelease !== "boolean") {
+          throw new Error("GitHub 发行记录元数据无效");
+        }
+        if (!发布.draft) 累积值 = await 累积发布(累积值, 发布);
+      }
+      const 分页链接 = 响应.headers.get("link");
+      const 有下一页 = 分页链接 !== null
+        && 分页链接.split(/,\s*</).some((链接) => /;\s*rel="?next"?(?:\s*;|\s*$)/i.test(链接));
+      if (!有下一页) return 累积值;
+    }
+    if (!需要缩小页面) throw new Error("GitHub 发行历史超过安全分页预算");
+    if (每页数量 === 1) throw new 发行页面超限错误("GitHub 发行列表页面超过大小限制");
+    每页数量 = Math.max(1, Math.floor(每页数量 / 2));
+  }
 }
 
 export function verifyReleaseArchive(archive, version) {
