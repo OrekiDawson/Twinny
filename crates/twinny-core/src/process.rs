@@ -176,6 +176,8 @@ pub enum ProcessError {
 pub struct ManagedProcess {
     child: WrappedChild,
     process_id: Option<u32>,
+    #[cfg(unix)]
+    进程组终止已确认: bool,
     #[cfg(windows)]
     job_handle: JobObjectHandle,
 }
@@ -209,7 +211,11 @@ impl ManagedProcess {
             command.process_group(0);
             let child = command.spawn()?;
             let process_id = child.id();
-            Ok(Self { child, process_id })
+            Ok(Self {
+                child,
+                process_id,
+                进程组终止已确认: false,
+            })
         }
 
         #[cfg(not(any(unix, windows)))]
@@ -277,7 +283,14 @@ impl ManagedProcess {
         #[cfg(windows)]
         return self.job_handle.terminate(1);
         #[cfg(unix)]
-        return terminate_process_tree(self.process_id);
+        {
+            if self.进程组终止已确认 {
+                return Ok(());
+            }
+            terminate_process_tree(self.process_id)?;
+            self.进程组终止已确认 = true;
+            return Ok(());
+        }
         #[cfg(not(any(unix, windows)))]
         return self.child.start_kill();
     }
@@ -296,8 +309,21 @@ impl ManagedProcess {
         #[cfg(unix)]
         {
             let root_status = self.try_wait()?;
-            self.start_kill()
-                .map_err(|error| ProcessError::ProcessTreeTermination(error.to_string()))?;
+            if let Err(进程组错误) = self.start_kill() {
+                if root_status.is_none() {
+                    if let Err(根进程终止错误) = self.child.start_kill() {
+                        return Err(ProcessError::ProcessTreeTermination(format!(
+                            "{进程组错误}; terminating the root process also failed: {根进程终止错误}"
+                        )));
+                    }
+                    if let Err(根进程回收错误) = self.child.wait().await {
+                        return Err(ProcessError::ProcessTreeTermination(format!(
+                            "{进程组错误}; waiting for the root process also failed: {根进程回收错误}"
+                        )));
+                    }
+                }
+                return Err(ProcessError::ProcessTreeTermination(进程组错误.to_string()));
+            }
             match root_status {
                 Some(status) => Ok(status),
                 None => self.wait().await.map_err(ProcessError::Io),
@@ -435,9 +461,9 @@ mod tests {
         assert!(status.success());
         assert_eq!(output_fields.next(), Some("参数 含空格"));
         assert_eq!(output_fields.next(), Some("环境 含 Unicode λ"));
-        let actual_directory = Path::new(output_fields.next().unwrap());
+        let 实际工作目录 = Path::new(output_fields.next().unwrap());
         assert_eq!(
-            std::fs::canonicalize(actual_directory).unwrap(),
+            std::fs::canonicalize(实际工作目录).unwrap(),
             std::fs::canonicalize(&directory).unwrap()
         );
         std::fs::remove_dir_all(directory).unwrap();
@@ -497,22 +523,31 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn git_bash_receives_environment_and_preserves_quoted_arguments() {
-        let git_bash = [
-            std::env::var_os("ProgramFiles").map(PathBuf::from),
-            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-        ]
-        .into_iter()
-        .flatten()
-        .flat_map(|root| {
-            [
-                root.join("Git/bin/bash.exe"),
-                root.join("Programs/Git/bin/bash.exe"),
-            ]
-        })
-        .find(|candidate| candidate.is_file())
-        .expect("Git for Windows must provide Git Bash for this test");
-        let mut process = ShellCommand::new(git_bash, ShellFlavor::GitBash)
+    async fn git_bash保留环境变量和带空格参数() {
+        let git_bash路径 = std::env::var_os("TWINNY_TEST_GIT_BASH")
+            .map(PathBuf::from)
+            .or_else(|| {
+                [
+                    std::env::var_os("ProgramFiles").map(PathBuf::from),
+                    std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+                ]
+                .into_iter()
+                .flatten()
+                .flat_map(|root| {
+                    [
+                        root.join("Git/bin/bash.exe"),
+                        root.join("Programs/Git/bin/bash.exe"),
+                    ]
+                })
+                .find(|candidate| candidate.is_file())
+            })
+            .expect("Set TWINNY_TEST_GIT_BASH or install Git for Windows for this test");
+        assert!(
+            git_bash路径.is_absolute(),
+            "Git Bash test path must be absolute"
+        );
+        assert!(git_bash路径.is_file(), "Git Bash test path must exist");
+        let mut 子进程 = ShellCommand::new(git_bash路径, ShellFlavor::GitBash)
             .spawn_with_env(
                 "test \"$TWINNY_TEST_VALUE\" = present && printf '%s' \"test value with spaces\"",
                 Path::new("."),
@@ -520,40 +555,40 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut stdout = process.take_stdout().unwrap();
-        let mut output = Vec::new();
-        stdout.read_to_end(&mut output).await.unwrap();
-        let mut stderr = process.take_stderr().unwrap();
-        let mut error_output = Vec::new();
-        stderr.read_to_end(&mut error_output).await.unwrap();
-        let status = process.wait().await.unwrap();
+        let mut stdout = 子进程.take_stdout().unwrap();
+        let mut 输出 = Vec::new();
+        stdout.read_to_end(&mut 输出).await.unwrap();
+        let mut stderr = 子进程.take_stderr().unwrap();
+        let mut 错误输出 = Vec::new();
+        stderr.read_to_end(&mut 错误输出).await.unwrap();
+        let status = 子进程.wait().await.unwrap();
 
         assert!(
             status.success(),
             "Git Bash exited with {status}; stdout: {}; stderr: {}",
-            String::from_utf8_lossy(&output),
-            String::from_utf8_lossy(&error_output)
+            String::from_utf8_lossy(&输出),
+            String::from_utf8_lossy(&错误输出)
         );
-        assert_eq!(output, b"test value with spaces");
+        assert_eq!(输出, b"test value with spaces");
     }
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn windows_shell_descendant_runs_without_a_console_window() {
-        let mut process = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+    async fn windows子进程完成执行并保留输出() {
+        let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
             .spawn(
-                "[Console]::Out.Write('started'); ping.exe -n 5 127.0.0.1 > $null; [Console]::Out.Write('done')",
+                "[Console]::Out.Write('started'); ping.exe -n 5 127.0.0.1 > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; [Console]::Out.Write('done')",
                 Path::new("."),
             )
             .await
             .unwrap();
-        let mut stdout = process.take_stdout().unwrap();
-        let mut output = Vec::new();
-        stdout.read_to_end(&mut output).await.unwrap();
-        let status = process.wait().await.unwrap();
+        let mut stdout = 子进程.take_stdout().unwrap();
+        let mut 输出 = Vec::new();
+        stdout.read_to_end(&mut 输出).await.unwrap();
+        let status = 子进程.wait().await.unwrap();
 
         assert!(status.success());
-        assert_eq!(output, b"starteddone");
+        assert_eq!(输出, b"starteddone");
     }
 
     #[tokio::test]
@@ -600,6 +635,12 @@ mod tests {
         assert_eq!(status.code(), Some(0));
 
         #[cfg(unix)]
+        {
+            assert!(process.进程组终止已确认);
+            process.start_kill().unwrap();
+        }
+
+        #[cfg(unix)]
         tokio::time::timeout(Duration::from_secs(5), async {
             let mut remaining = Vec::new();
             reader.read_to_end(&mut remaining).await.unwrap();
@@ -623,5 +664,23 @@ mod tests {
         let status = process.terminate_and_wait().await.unwrap();
 
         assert!(!status.success());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_group_termination_failure_still_reaps_the_root_process() {
+        let mut 子进程 = ShellCommand::new("sh", ShellFlavor::Posix)
+            .spawn("sleep 60", Path::new("."))
+            .await
+            .unwrap();
+        子进程.process_id = Some(u32::MAX);
+
+        let error = 子进程.terminate_and_wait().await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            super::ProcessError::ProcessTreeTermination(_)
+        ));
+        assert!(子进程.child.try_wait().unwrap().is_some());
     }
 }

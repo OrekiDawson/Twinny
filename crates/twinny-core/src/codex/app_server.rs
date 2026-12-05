@@ -805,10 +805,10 @@ impl AppServerProcess {
         self.child
             .terminate_and_wait()
             .await
-            .map_err(|error| match error {
-                ProcessError::Io(error) => AppServerError::Io(error),
-                ProcessError::ProcessTreeTermination(error) => {
-                    AppServerError::ProcessTreeTermination(error)
+            .map_err(|错误| match 错误 {
+                ProcessError::Io(错误) => AppServerError::Io(错误),
+                ProcessError::ProcessTreeTermination(错误) => {
+                    AppServerError::ProcessTreeTermination(错误)
                 }
             })
     }
