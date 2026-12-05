@@ -2,22 +2,13 @@ name: Rust 持续集成
 
 on:
   pull_request:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/twinny-core/**"
-      - "crates/twinny-i18n/**"
-      - "locales/**"
-      - "scripts/cargo-msvc.cmd"
-      - ".github/workflows/rust-ci.yml"
   push:
     branches:
       - main
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
-      - "crates/twinny-core/**"
-      - "crates/twinny-i18n/**"
+      - "crates/**"
       - "locales/**"
       - "scripts/cargo-msvc.cmd"
       - ".github/workflows/rust-ci.yml"
@@ -26,8 +17,40 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: 判断 Rust 检查范围
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            echo 'rust=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          set +e
+          git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- Cargo.toml Cargo.lock crates locales scripts/cargo-msvc.cmd .github/workflows/rust-ci.yml
+          result=$?
+          set -e
+          case "$result" in
+            0) echo 'rust=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'rust=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$result" ;;
+          esac
+
   rust:
     name: Rust 检查（${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -46,3 +69,25 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: 运行工作区测试及 i18n 资源校验
         run: cargo test --workspace --locked
+
+  rust-gate:
+    name: Rust 检查门禁
+    if: always()
+    needs: [changes, rust]
+    runs-on: ubuntu-latest
+    env:
+      CHANGES_RESULT: ${{ needs.changes.result }}
+      RUST_NEEDED: ${{ needs.changes.outputs.rust }}
+      RUST_RESULT: ${{ needs.rust.result }}
+    steps:
+      - name: 核验适用的 Rust 检查
+        shell: bash
+        run: |
+          if [[ "$CHANGES_RESULT" != success ]]; then
+            echo '::error::无法确定 Rust 检查范围。'
+            exit 1
+          fi
+          if [[ "$RUST_NEEDED" == true && "$RUST_RESULT" == success ]]; then exit 0; fi
+          if [[ "$RUST_NEEDED" == false && "$RUST_RESULT" == skipped ]]; then exit 0; fi
+          echo "::error::Rust 检查状态不符合要求：需要=$RUST_NEEDED，结果=$RUST_RESULT"
+          exit 1
