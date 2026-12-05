@@ -47,6 +47,19 @@ describe("Twinny updater", () => {
     );
   });
 
+  it.each([10, 11])("reads %i full release pages using GitHub pagination", async (pageCount) => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const page = Number(new URL(String(input)).searchParams.get("page"));
+      const releases = Array.from({ length: 100 }, () => release("1.2.0", false));
+      if (page === pageCount) releases[99] = release("2.0.0", false);
+      const link = page < pageCount ? `<https://api.github.com/next?page=${page + 1}>; rel="next"` : "";
+      return new Response(JSON.stringify(releases), { headers: { link } });
+    }) as unknown as typeof fetch;
+    const result = await checkForTwinnyUpgrade({ currentVersion: "1.1.0", channel: "stable", fetchImpl });
+    expect(result.candidateVersion).toBe("2.0.0");
+    expect(fetchImpl).toHaveBeenCalledTimes(pageCount);
+  });
+
   it("disables upgrade decisions when the current version format is invalid", async () => {
     const result = await checkForTwinnyUpgrade({
       currentVersion: "dev",
@@ -135,6 +148,37 @@ describe("Twinny updater", () => {
       verifyManagedServiceUsesRunner: false
     })).rejects.toThrow("SHA-256 mismatch");
     expect(runCommand).not.toHaveBeenCalled();
+    expect(await fs.readdir(home, { recursive: true })).not.toContainEqual(expect.stringMatching(/twinny-release\.tgz$/));
+  });
+
+  it("removes a partial archive when the download stream fails", async () => {
+    const home = await tempHome();
+    const runCommand = vi.fn();
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      if (String(input).startsWith("https://api.github.com/")) {
+        return new Response(JSON.stringify([release("1.2.0", false)]));
+      }
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+        },
+        pull(controller) {
+          controller.error(new Error("download interrupted"));
+        }
+      }));
+    }) as unknown as typeof fetch;
+    await expect(prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(home),
+      currentVersion: "1.1.0",
+      channel: "stable",
+      fetchImpl,
+      runCommand: runCommand as unknown as RunCommand,
+      platform: "darwin",
+      spawnHelper: false,
+      verifyManagedServiceUsesRunner: false
+    })).rejects.toThrow("download interrupted");
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(await fs.readdir(home, { recursive: true })).not.toContainEqual(expect.stringMatching(/twinny-release\.tgz$/));
   });
 
   it("does not install when the selected release is not newer", async () => {
@@ -193,7 +237,13 @@ function fetchForReleases(releases: unknown[], archive = packageBytes) {
     if (String(input).startsWith("https://api.github.com/")) {
       return new Response(JSON.stringify(releases), { status: 200, headers: { "content-type": "application/json" } });
     }
-    return new Response(archive, { status: 200 });
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(archive.subarray(0, 5));
+        controller.enqueue(archive.subarray(5));
+        controller.close();
+      }
+    }), { status: 200 });
   }) as unknown as typeof fetch;
 }
 

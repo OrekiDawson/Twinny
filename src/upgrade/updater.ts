@@ -268,7 +268,7 @@ async function readGitHubReleaseMetadata(options: {
 }): Promise<GitHubReleaseCandidate | undefined> {
   const releases: unknown[] = [];
   const headers = { Accept: "application/vnd.github+json", "User-Agent": "twinny-updater" };
-  for (let page = 1; page <= 10; page += 1) {
+  for (let page = 1; page <= 1000; page += 1) {
     const response = await options.fetchImpl(
       `https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=${page}`,
       { headers, signal: AbortSignal.timeout(15_000) }
@@ -277,8 +277,9 @@ async function readGitHubReleaseMetadata(options: {
     const pageReleases: unknown = await response.json();
     if (!Array.isArray(pageReleases)) throw new Error("GitHub Release response is not an array");
     releases.push(...pageReleases);
-    if (pageReleases.length < 100) break;
-    if (page === 10) throw new Error("GitHub Release lookup exceeded the supported page limit");
+    const hasNextPage = /<[^>]+>\s*;\s*rel="next"/i.test(response.headers.get("link") ?? "");
+    if (!hasNextPage) break;
+    if (page === 1000) throw new Error("GitHub Release lookup exceeded the supported page limit");
   }
 
   const candidates: GitHubReleaseCandidate[] = [];
@@ -324,11 +325,29 @@ async function installTwinnyRunner(options: {
 }): Promise<void> {
   const response = await options.fetchImpl(options.packageUrl, { signal: AbortSignal.timeout(120_000) });
   if (!response.ok) throw new Error(`GitHub Release package download failed: ${response.status}`);
-  const packageArchive = Buffer.from(await response.arrayBuffer());
-  const actualSha256 = createHash("sha256").update(packageArchive).digest("hex");
-  if (actualSha256 !== options.expectedSha256) throw new Error("GitHub Release package SHA-256 mismatch");
   const archivePath = path.join(path.dirname(options.runnerDir), "twinny-release.tgz");
-  await fs.writeFile(archivePath, packageArchive, { flag: "wx" });
+  if (!response.body) throw new Error("GitHub Release package response has no body");
+  const archive = await fs.open(archivePath, "wx");
+  try {
+    const hash = createHash("sha256");
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        hash.update(value);
+        await archive.writeFile(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (hash.digest("hex") !== options.expectedSha256) throw new Error("GitHub Release package SHA-256 mismatch");
+    await archive.close();
+  } catch (error) {
+    await archive.close();
+    await fs.rm(archivePath, { force: true });
+    throw error;
+  }
   const args = ["install", "--prefix", options.runnerDir, "--omit=dev", "--no-audit", "--no-fund", archivePath];
   if (options.registry) {
     args.push("--registry", options.registry);
