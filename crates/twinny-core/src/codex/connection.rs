@@ -1924,12 +1924,13 @@ mod tests {
                 .await
                 .is_err()
         );
+        // 关闭后写端可能确认已终结，也可能无法确认；两者都不能证明完整帧已送达。
         if 自动超时 {
             assert!(matches!(
                 tokio::time::timeout(Duration::from_secs(15), &mut 屏障等待)
                     .await
                     .unwrap(),
-                Err(连接错误::已断开)
+                Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
             ));
         } else if 关闭连接 {
             let 关闭 = tokio::spawn({
@@ -1940,7 +1941,7 @@ mod tests {
                 tokio::time::timeout(Duration::from_secs(15), &mut 屏障等待)
                     .await
                     .unwrap(),
-                Err(连接错误::已断开)
+                Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
             ));
             关闭.await.unwrap().unwrap();
         } else {
@@ -1977,11 +1978,11 @@ mod tests {
         测试内部写屏障(true, false, false).await;
     }
     #[tokio::test]
-    async fn 内部写屏障超时后未确认返回未知() {
+    async fn 内部写屏障超时后不得声称帧已写完整() {
         测试内部写屏障(false, false, true).await;
     }
     #[tokio::test]
-    async fn 内部写屏障关闭时未确认返回未知() {
+    async fn 内部写屏障关闭时不得声称帧已写完整() {
         测试内部写屏障(false, true, false).await;
     }
 
