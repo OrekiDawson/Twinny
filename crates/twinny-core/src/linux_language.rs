@@ -1,59 +1,62 @@
-use std::path::{Path, PathBuf};
 pub use twinny_i18n::LocaleCode;
 use twinny_i18n::normalize_locale;
 
-#[derive(Default)]
-struct 会话环境 {
-    wayland_display: Option<String>,
-    runtime_dir: Option<String>,
-    display: Option<String>,
-    lc_all: Option<String>,
-    lc_messages: Option<String>,
-    lang: Option<String>,
+// logind 会话类型和状态来自机器而非当前进程的终端环境。
+fn 是图形会话(属性: &str) -> bool {
+    let mut 类型 = None;
+    let mut 状态 = None;
+    for 行 in 属性.lines() {
+        match 行.split_once('=') {
+            Some(("Type", 值)) => 类型 = Some(值.trim()),
+            Some(("State", 值)) => 状态 = Some(值.trim()),
+            _ => {}
+        }
+    }
+    matches!(类型, Some("wayland" | "x11")) && matches!(状态, Some("active" | "online"))
 }
 
-fn 非空(value: Option<&str>) -> Option<&str> {
-    value.filter(|value| !value.is_empty())
+fn 读取系统语言(内容: &str) -> Option<String> {
+    let mut 值 = [None, None, None];
+    for 行 in 内容.lines() {
+        let 行 = 行.trim().strip_prefix("export ").unwrap_or(行.trim());
+        let Some((键, 原值)) = 行.split_once('=') else {
+            continue;
+        };
+        let 位置 = match 键.trim() {
+            "LC_ALL" => 0,
+            "LC_MESSAGES" => 1,
+            "LANG" => 2,
+            _ => continue,
+        };
+        let 原值 = 原值.trim();
+        let 原值 = 原值
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| 原值.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(原值);
+        if !原值.is_empty() {
+            值[位置] = Some(原值.to_owned());
+        }
+    }
+    值.into_iter().flatten().next()
+}
+
+fn 存在图形会话(logind: impl FnOnce() -> bool, 端点: impl FnOnce() -> bool) -> bool {
+    logind() || 端点()
 }
 
 fn 决定语言(
     显式语言: Option<LocaleCode>,
-    环境: &会话环境,
-    可连接: impl Fn(&Path) -> bool,
-    可连接本地端口: impl Fn(u16) -> bool,
+    图形会话: impl FnOnce() -> bool,
+    系统语言: impl FnOnce() -> Option<String>,
 ) -> LocaleCode {
     if let Some(语言) = 显式语言 {
         return 语言;
     }
-    let wayland = 非空(环境.wayland_display.as_deref()).and_then(|名称| {
-        let 路径 = Path::new(名称);
-        if 路径.is_absolute() {
-            Some(路径.to_owned())
-        } else {
-            非空(环境.runtime_dir.as_deref()).map(|目录| Path::new(目录).join(路径))
-        }
-    });
-    let 图形会话 = wayland.as_deref().is_some_and(&可连接)
-        || 非空(环境.display.as_deref()).is_some_and(|display| {
-            let Some((主机, 显示号)) = display.rsplit_once(':') else {
-                return false;
-            };
-            let Ok(显示号) = 显示号.split('.').next().unwrap_or("").parse::<u16>() else {
-                return false;
-            };
-            match 主机 {
-                "" | "unix" => 可连接(&PathBuf::from(format!("/tmp/.X11-unix/X{显示号}"))),
-                "localhost" | "127.0.0.1" => 显示号.checked_add(6000).is_some_and(&可连接本地端口),
-                _ => false,
-            }
-        });
-    if !图形会话 {
+    if !图形会话() {
         return LocaleCode::EnUs;
     }
-    let locale = 非空(环境.lc_all.as_deref())
-        .or_else(|| 非空(环境.lc_messages.as_deref()))
-        .or_else(|| 非空(环境.lang.as_deref()))
-        .unwrap_or("C");
+    let locale = 系统语言().unwrap_or_default();
     // POSIX 编码后缀不影响语言；未知 modifier 不能安全地忽略文字体系。
     if locale.contains('@') {
         return LocaleCode::EnUs;
@@ -61,31 +64,103 @@ fn 决定语言(
     normalize_locale(&locale.split('.').next().unwrap_or("").replace('_', "-"))
 }
 
-/// Linux 语言选择。显式设置优先；无法连接图形会话时使用英语。
+#[cfg(target_os = "linux")]
+fn logind存在图形会话() -> bool {
+    use std::process::{Command, Stdio};
+    let 运行 = |参数: &[&str]| {
+        Command::new("loginctl")
+            .args(参数)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|结果| 结果.status.success())
+            .and_then(|结果| String::from_utf8(结果.stdout).ok())
+    };
+    let Some(会话列表) = 运行(&["list-sessions", "--no-legend", "--no-pager"]) else {
+        return false;
+    };
+    会话列表
+        .lines()
+        .filter_map(|行| 行.split_whitespace().next())
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .any(|id| {
+            运行(&[
+                "show-session",
+                id,
+                "--property=Type",
+                "--property=State",
+                "--no-pager",
+            ])
+            .is_some_and(|属性| 是图形会话(&属性))
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn 本地图形端点可连接() -> bool {
+    use std::fs;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    fn 目录包含可连接端点(目录: &Path, 前缀: &str) -> bool {
+        fs::read_dir(目录)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|项| {
+                项.file_name()
+                    .to_str()
+                    .is_some_and(|名称| 名称.starts_with(前缀))
+                    && UnixStream::connect(项.path()).is_ok()
+            })
+    }
+    // 没有 logind 时检查宿主端点，不依赖调用进程的 DISPLAY。
+    if 目录包含可连接端点(Path::new("/tmp/.X11-unix"), "X") {
+        return true;
+    }
+    if fs::read_dir("/run/user")
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|项| 目录包含可连接端点(&项.path(), "wayland-"))
+    {
+        return true;
+    }
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|名称| {
+        let 名称 = Path::new(&名称);
+        if 名称.is_absolute() {
+            UnixStream::connect(名称).is_ok()
+        } else {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .is_some_and(|目录| UnixStream::connect(Path::new(&目录).join(名称)).is_ok())
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn 系统语言() -> Option<String> {
+    for 路径 in ["/etc/locale.conf", "/etc/default/locale"] {
+        if let Some(语言) = std::fs::read_to_string(路径)
+            .ok()
+            .and_then(|内容| 读取系统语言(&内容))
+        {
+            return Some(语言);
+        }
+    }
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|键| std::env::var(键).ok())
+        .find(|值| !值.is_empty())
+}
+
+/// 按宿主图形会话选择 Linux 语言，调用入口和终端类型不影响判断。
 #[cfg(target_os = "linux")]
 pub fn 选择语言(显式语言: Option<LocaleCode>) -> LocaleCode {
-    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-    let 环境 = 会话环境 {
-        wayland_display: std::env::var("WAYLAND_DISPLAY").ok(),
-        runtime_dir: std::env::var("XDG_RUNTIME_DIR").ok(),
-        display: std::env::var("DISPLAY").ok(),
-        lc_all: std::env::var("LC_ALL").ok(),
-        lc_messages: std::env::var("LC_MESSAGES").ok(),
-        lang: std::env::var("LANG").ok(),
-    };
     决定语言(
         显式语言,
-        &环境,
-        |路径| UnixStream::connect(路径).is_ok(),
-        |端口| {
-            TcpStream::connect_timeout(
-                &SocketAddr::from((Ipv4Addr::LOCALHOST, 端口)),
-                Duration::from_millis(100),
-            )
-            .is_ok()
-        },
+        || 存在图形会话(logind存在图形会话, 本地图形端点可连接),
+        系统语言,
     )
 }
 
@@ -94,99 +169,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 显式设置优先且不探测会话() {
-        let 环境 = 会话环境::default();
+    fn 显式设置优先且不探测会话或系统语言() {
         assert_eq!(
             决定语言(
                 Some(LocaleCode::ZhCn),
-                &环境,
-                |_| panic!("不应探测"),
-                |_| panic!("不应探测")
+                || panic!("不应探测"),
+                || panic!("不应读取")
             ),
             LocaleCode::ZhCn
         );
     }
 
     #[test]
-    fn 无有效会话或陈旧显示变量回退英语() {
-        let 环境 = 会话环境 {
-            display: Some(":0".into()),
-            lang: Some("zh_CN.UTF-8".into()),
-            ..Default::default()
-        };
+    fn 宿主图形会话不依赖调用进程的显示变量或终端() {
+        for 属性 in ["Type=wayland\nState=active\n", "Type=x11\nState=online\n"] {
+            assert_eq!(
+                决定语言(None, || 是图形会话(属性), || Some("zh_CN.UTF-8".into())),
+                LocaleCode::ZhCn
+            );
+        }
         assert_eq!(
-            决定语言(None, &环境, |_| false, |_| false),
-            LocaleCode::EnUs
-        );
-        assert_eq!(
-            决定语言(
-                None,
-                &会话环境 {
-                    display: None,
-                    ..环境
-                },
-                |_| false,
-                |_| false
-            ),
-            LocaleCode::EnUs
-        );
-    }
-
-    #[test]
-    fn wayland及x11会话遵循系统语言和locale优先级() {
-        let 环境 = 会话环境 {
-            wayland_display: Some("wayland-0".into()),
-            runtime_dir: Some("/run/user/1000".into()),
-            display: Some(":1.0".into()),
-            lang: Some("en_GB.UTF-8".into()),
-            lc_messages: Some("zh_TW.UTF-8".into()),
-            lc_all: Some("zh_CN.UTF-8".into()),
-        };
-        assert_eq!(
-            决定语言(
-                None,
-                &环境,
-                |p| p == Path::new("/run/user/1000/wayland-0"),
-                |_| false
-            ),
-            LocaleCode::ZhCn
-        );
-        let 环境 = 会话环境 {
-            lc_all: None,
-            ..环境
-        };
-        assert_eq!(
-            决定语言(
-                None,
-                &环境,
-                |p| p == Path::new("/tmp/.X11-unix/X1"),
-                |_| false
-            ),
+            决定语言(None, || true, || Some("zh_TW.UTF-8".into())),
             LocaleCode::ZhTw
         );
-        let 环境 = 会话环境 {
-            display: Some("localhost:10.0".into()),
-            lc_messages: None,
-            ..环境
-        };
+    }
+
+    #[test]
+    fn 无logind时使用宿主端点回退() {
+        assert!(存在图形会话(|| false, || true));
+        assert!(!存在图形会话(|| false, || false));
+        assert!(存在图形会话(|| true, || panic!("已有系统会话证据")));
+    }
+
+    #[test]
+    fn 无图形会话时回退且不读取系统语言() {
+        for 属性 in [
+            "Type=tty\nState=active",
+            "Type=wayland\nState=closing",
+            "Type=x11\nState=closing",
+            "",
+        ] {
+            assert_eq!(
+                决定语言(None, || 是图形会话(属性), || panic!("不应读取")),
+                LocaleCode::EnUs
+            );
+        }
+    }
+
+    #[test]
+    fn 解析系统配置并按locale优先级选择() {
         assert_eq!(
-            决定语言(None, &环境, |_| false, |port| port == 6010),
-            LocaleCode::EnGb
+            读取系统语言(
+                "LANG=en_GB.UTF-8\nexport LC_MESSAGES='zh_TW.UTF-8'\nLC_ALL=\"zh_CN.UTF-8\"\n"
+            ),
+            Some("zh_CN.UTF-8".into())
         );
+        assert_eq!(
+            读取系统语言("# LANG=zh_CN\nLANG=en_GB.UTF-8\n"),
+            Some("en_GB.UTF-8".into())
+        );
+        assert_eq!(读取系统语言("LANG=\"\"\n"), None);
     }
 
     #[test]
     fn 不支持的语言及modifier回退英语() {
-        let 环境 = 会话环境 {
-            display: Some(":0".into()),
-            lang: Some("zh_CN.UTF-8@unknown".into()),
-            ..Default::default()
-        };
-        assert_eq!(决定语言(None, &环境, |_| true, |_| false), LocaleCode::EnUs);
-        let 环境 = 会话环境 {
-            lang: Some("fr_FR.UTF-8".into()),
-            ..环境
-        };
-        assert_eq!(决定语言(None, &环境, |_| true, |_| false), LocaleCode::EnUs);
+        for locale in ["zh_CN.UTF-8@unknown", "fr_FR.UTF-8", "C"] {
+            assert_eq!(
+                决定语言(None, || true, || Some(locale.into())),
+                LocaleCode::EnUs
+            );
+        }
     }
 }
