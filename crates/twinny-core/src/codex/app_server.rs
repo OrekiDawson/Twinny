@@ -424,7 +424,7 @@ impl AppServerProcess {
 
     /// 写入受阻时按读取顺序交付事件；接收方必须立即返回并自行限制积压。
     /// stdout 关闭与进程退出作为发送错误返回，不通过回调交付。
-    pub async fn send_with_event_sink(
+    pub(crate) async fn send_with_event_sink(
         &mut self,
         message: &Value,
         sink: &mut (dyn FnMut(AppServerEvent) -> Result<(), AppServerError> + Send),
