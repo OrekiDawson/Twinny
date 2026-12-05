@@ -361,6 +361,15 @@ impl AppServerProcess {
         })
     }
 
+    /// Performs the official App Server initialization handshake.
+    /// The caller supplies the protocol's client information and capabilities;
+    /// `initialized` is sent only after Codex accepts the `initialize` request.
+    pub async fn initialize(&mut self, id: u64, params: Value) -> Result<Value, AppServerError> {
+        let response = self.request(id, "initialize", params).await?;
+        self.send(&json!({ "method": "initialized" })).await?;
+        Ok(response)
+    }
+
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
@@ -1079,6 +1088,39 @@ mod tests {
             r#"IFS= read -r request; printf '%s\n' '{"method":"turn/started"}'; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn initialize_sends_initialized_only_after_successful_response() {
+        let mut process = test_app_server(
+            r#"$initialize = [Console]::In.ReadLine() | ConvertFrom-Json; if ($initialize.method -ne 'initialize') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"userAgent":"codex-test"}}'); $通知 = [Console]::In.ReadLine() | ConvertFrom-Json; if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }; [Console]::Out.WriteLine('{"method":"test/initialized"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r initialize; case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'; IFS= read -r notification; [ "$notification" = '{"method":"initialized"}' ] || exit 3; printf '%s\n' '{"method":"test/initialized"}'; exec sleep 60"#,
+        )
+        .await;
+
+        let response = process
+            .initialize(
+                17,
+                json!({
+                    "clientInfo": {"name": "twinny-test", "title": "Twinny Test", "version": "0.1.0"},
+                    "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
+                }),
+            )
+            .await
+            .expect("Codex initialize handshake should succeed");
+
+        assert_eq!(response["result"]["userAgent"], "codex-test");
+        assert_eq!(
+            process
+                .next_event()
+                .await
+                .expect("test server should acknowledge the notification"),
+            AppServerEvent::Notification(json!({ "method": "test/initialized" }))
+        );
+        process
+            .terminate_and_wait()
+            .await
+            .expect("test server should be cleaned up");
     }
 
     #[test]
