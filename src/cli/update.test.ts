@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bootstrapTwinnyHome, createTwinnyConfig } from "../config/index.js";
 import { createLaunchAgentPlist, launchAgentLabelForHomeRandom } from "../launchd/plist.js";
@@ -21,7 +22,7 @@ afterEach(async () => {
 describe("update command", () => {
   it("installs a temporary archive of the currently executing package", async () => {
     const home = await configuredHome();
-    const runCommand = vi.fn(async (_command: string, args: string[]) => ({ stdout: args[0] === "pack" ? '[{"filename":"twinny.tgz"}]' : "", stderr: "", exitCode: 0 }));
+    const runCommand = vi.fn(async (_command: string, args: string[]) => ({ stdout: args[0] === "pack" ? '[{"filename":"twinny.tgz","files":[{"path":"dist/main.js"}]}]' : "", stderr: "", exitCode: 0 }));
     const output = createOutput();
 
     await expect(runUpdateCommand({
@@ -39,6 +40,23 @@ describe("update command", () => {
       expect.objectContaining({ stdio: "pipe" })
     );
     expect(runCommand.mock.calls[0][1]).toContain("--ignore-scripts");
+  });
+
+  it("rejects a package missing its CLI entry before changing the runner", async () => {
+    const home = await configuredHome();
+    const fixture = path.join(home, "unbuilt-package");
+    await fs.mkdir(fixture);
+    await fs.writeFile(path.join(fixture, "package.json"), JSON.stringify({ name: "unbuilt-twinny", version: "1.0.0", bin: "dist/main.js" }));
+    const runCommand = vi.fn(async (_command: string, args: string[]) => {
+      if (args[0] !== "pack") throw new Error("runner must not be installed");
+      return execa("npm", [...args.slice(0, -1), fixture], { stdio: "pipe" });
+    });
+    await expect(runUpdateCommand({
+      home,
+      runCommand: runCommand as unknown as UpdateCommandRunner,
+      stdout: createOutput().writer
+    })).rejects.toThrow("missing dist/main.js");
+    expect(runCommand).toHaveBeenCalledTimes(1);
   });
 
   it("rejects an unsafe archive name without installing or restarting", async () => {

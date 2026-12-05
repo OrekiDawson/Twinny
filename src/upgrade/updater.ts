@@ -327,7 +327,13 @@ async function installTwinnyRunner(options: {
   if (!response.ok) throw new Error(`GitHub Release package download failed: ${response.status}`);
   const archivePath = path.join(path.dirname(options.runnerDir), "twinny-release.tgz");
   if (!response.body) throw new Error("GitHub Release package response has no body");
-  const archive = await fs.open(archivePath, "wx");
+  let archive: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    archive = await fs.open(archivePath, "wx");
+  } catch (error) {
+    await response.body.cancel().catch(() => undefined);
+    throw error;
+  }
   try {
     const hash = createHash("sha256");
     const reader = response.body.getReader();
@@ -338,14 +344,17 @@ async function installTwinnyRunner(options: {
         hash.update(value);
         await archive.writeFile(value);
       }
+    } catch (error) {
+      await reader.cancel().catch(() => undefined);
+      throw error;
     } finally {
       reader.releaseLock();
     }
     if (hash.digest("hex") !== options.expectedSha256) throw new Error("GitHub Release package SHA-256 mismatch");
     await archive.close();
   } catch (error) {
-    await archive.close();
-    await fs.rm(archivePath, { force: true });
+    await archive.close().catch(() => undefined);
+    await fs.rm(archivePath, { force: true }).catch(() => undefined);
     throw error;
   }
   const args = ["install", "--prefix", options.runnerDir, "--omit=dev", "--no-audit", "--no-fund", archivePath];

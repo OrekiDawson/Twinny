@@ -73,6 +73,12 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
       if (!/^[^/\\]+\.tgz$/.test(filename) || path.basename(filename) !== filename) {
         throw new Error("npm pack did not return a safe archive filename");
       }
+      const files: unknown = Array.isArray(result) ? result[0]?.files : undefined;
+      if (!Array.isArray(files) || !files.some((file: unknown) =>
+        file !== null && typeof file === "object" && "path" in file && file.path === "dist/main.js"
+      )) {
+        throw new Error("Twinny package is missing dist/main.js; build the package before updating");
+      }
       await installRunnerPackage(runnerDir, path.join(stage, filename), runCommand, registry);
     } finally {
       await fs.rm(stage, { recursive: true, force: true });
