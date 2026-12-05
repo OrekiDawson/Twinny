@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { compareVersions, releaseKind, 扫描已发布发行记录, 读取发行标签 } from "./发行渠道.mjs";
 
-const 仓库名 = "OrekiDawson/codex-twinny-bridge";
+const 仓库名 = "OrekiDawson/Twinny";
 const 接口基址 = "https://api.github.com";
 const 元数据最大字节 = 2 * 1024 * 1024;
 const 归档最大字节 = 128 * 1024 * 1024;
@@ -142,9 +142,11 @@ export async function 下载并校验稳定版产物({ 发布, 版本 }, 目录,
   if (校验资产.length === 0 && !资产摘要) {
     throw new Error(`GitHub 稳定版 ${版本} 缺少 SHA256SUMS 或 GitHub SHA-256 digest`);
   }
-  const 下载前缀 = `https://github.com/${仓库名}/releases/download/${encodeURIComponent(发布.tag_name)}/`;
+  const 下载前缀 = [仓库名, "OrekiDawson/codex-twinny-bridge"].map(
+    (名称) => `https://github.com/${名称}/releases/download/${encodeURIComponent(发布.tag_name)}/`
+  );
   for (const 资产 of [...归档资产, ...校验资产]) {
-    if (typeof 资产.browser_download_url !== "string" || !资产.browser_download_url.startsWith(下载前缀)) {
+    if (typeof 资产.browser_download_url !== "string" || !下载前缀.some((前缀) => 资产.browser_download_url.startsWith(前缀))) {
       throw new Error(`GitHub 稳定版资产地址异常：${资产.name}`);
     }
   }
