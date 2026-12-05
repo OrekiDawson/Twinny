@@ -40,9 +40,9 @@ describe.skipIf(!bridge)("Rust bridge and native Goal adapter", () => {
       expect(await result).toMatchObject({ threadId: "t", turnId: "current" });
       expect(errors).toHaveLength(1);
       expect(errors[0]).toMatchObject({ message: "accepted", willRetry: true, raw: { threadId: "t", turnId: "current", willRetry: true, error: { message: "accepted", codexErrorInfo: { kind: "network" } }, extra: { attempt: 2 } } });
-      await transport.发送控制({ type: "close" });
+      protocol.close();
       const [code] = await once(child, "exit");
-      await protocol.waitForClose();
+      await protocol.waitForDrain();
       expect(code, stderr).toBe(1);
       expect(goal.读取清理状态()).toEqual({ status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {

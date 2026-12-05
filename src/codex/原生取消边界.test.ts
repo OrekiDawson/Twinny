@@ -311,9 +311,9 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
       writeFileSync(join(dir, "gate"), "open");
       await received;
       expect(seen).toEqual(["test/after", "test/approval:approval-id", "test/approvalReceived"]);
-      await transport.发送控制({ type: "close" });
+      client.close();
       const [code] = await once(child, "exit");
-      await client.waitForClose();
+      await client.waitForDrain();
       expect(code, stderr).toBe(1);
       expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {
@@ -343,9 +343,9 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
       protocol.notify("test/release");
       await released;
       await expect(protocol.request("test/new", {}, { timeoutMs: 5000 })).resolves.toBe("new");
-      await transport.发送控制({ type: "close" });
+      protocol.close();
       const [code] = await once(child, "exit");
-      await protocol.waitForClose();
+      await protocol.waitForDrain();
       expect(code, stderr).toBe(1);
       expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {

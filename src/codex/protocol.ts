@@ -149,6 +149,11 @@ export class CodexProtocolClient extends EventEmitter {
     if (this.readLoopDone || this.closed) await this.closedSignal;
   }
 
+  /** 等待读取循环排空；桥接清理状态可能晚于本地关闭请求。 */
+  async waitForDrain(): Promise<void> {
+    await this.readLoopDone;
+  }
+
   async initialize(params: InitializeParams): Promise<InitializeResponse> {
     const response = await this.request<InitializeResponse>("initialize", params);
     this.notify("initialized");
@@ -277,7 +282,7 @@ export class CodexProtocolClient extends EventEmitter {
   }
 
   private handleLine(line: string): void {
-    if (this.closed) {
+    if (this.closed && !this.bridgeControl) {
       return;
     }
 
@@ -290,6 +295,7 @@ export class CodexProtocolClient extends EventEmitter {
     try {
       parsed = JSON.parse(trimmed);
     } catch (error) {
+      if (this.closed) return;
       this.emit(
         "error",
         new TwinnyError(`Invalid Codex protocol JSON line: ${toErrorMessage(error)}`, "CODEX_PROTOCOL_PARSE_ERROR")
@@ -298,7 +304,16 @@ export class CodexProtocolClient extends EventEmitter {
     }
 
     if (!isRecord(parsed)) {
+      if (this.closed) return;
       this.emit("error", new TwinnyError("Codex protocol message is not an object", "CODEX_PROTOCOL_PARSE_ERROR"));
+      return;
+    }
+
+    if (this.closed) {
+      if (this.bridgeControl && parsed.method === this.bridgeControl.method &&
+          isRecord(parsed.params) && parsed.params.type === "cleanup") {
+        this.bridgeControl.onEvent(parsed.params);
+      }
       return;
     }
 

@@ -93,9 +93,9 @@ describe.skipIf(!bridge)("recovery over the actual TS transport and Rust bridge"
           expect(await wait((frame) => frame.type === "goal/rejected" && frame.operationId === "op2")).toBeDefined();
         }
         expect(await protocol.request("test/ping")).toEqual({ ok: true });
-        await control({ type: "close" });
+        protocol.close();
         const [code] = await once(child, "exit");
-        await protocol.waitForClose();
+        await protocol.waitForDrain();
         expect(code, stderr).toBe(1);
         expect(frames).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
       } finally {
