@@ -18,9 +18,18 @@ jobs:
     name: 类型检查、测试与构建
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.candidate.outputs.version }}
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 校验 GitHub Actions 工作流
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        with:
+          args: -color -ignore "unexpected key \"queue\" for \"concurrency\" section"
 
       - uses: pnpm/action-setup@v6.1.1
         with:
@@ -32,6 +41,13 @@ jobs:
           node-version: "22.18.0"
           cache: pnpm
 
+      - name: 生成隔离的 Alpha Dry Run 版本
+        id: candidate
+        shell: bash
+        run: |
+          version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
@@ -41,17 +57,22 @@ jobs:
       - name: 运行测试
         run: |
           pnpm test
-          pnpm test:release
+          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/上一稳定版发行基线.test.mjs scripts/check-rust-migration-guard.test.mjs
+          node scripts/check-rust-migration-guard.mjs
 
-      - name: 构建
-        run: |
-          pnpm build
-          pnpm version:check
+      - name: Dry Run 构建并校验发行归档
+        uses: ./.github/actions/build-release
+        with:
+          version: ${{ steps.candidate.outputs.version }}
+          artifact-directory: artifacts
 
-      - name: 打包并验证离线安装
-        run: |
-          pnpm pack:release artifacts
-          RELEASE_VERSION=$(node -p "require('./package.json').version") node scripts/verify-offline-package.mjs artifacts/codex-twinny-bridge-$(node -p "require('./package.json').version").tgz
+      - name: 校验应用发行版本一致性
+        run: pnpm version:check -- "${{ steps.candidate.outputs.version }}"
+
+      - name: 验证候选离线安装
+        env:
+          RELEASE_VERSION: ${{ steps.candidate.outputs.version }}
+        run: node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-${{ steps.candidate.outputs.version }}.tgz"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
@@ -64,8 +85,10 @@ jobs:
       - name: 上传候选发行包
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-release-package
-          path: artifacts/*.tgz
+          name: candidate-release-${{ steps.candidate.outputs.version }}
+          path: |
+            artifacts/codex-twinny-bridge-${{ steps.candidate.outputs.version }}.tgz
+            artifacts/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
 
@@ -87,12 +110,14 @@ jobs:
           node-version: "22.18.0"
       - uses: actions/download-artifact@v4
         with:
-          name: candidate-release-package
+          name: candidate-release-${{ needs.verify.outputs.version }}
           path: artifacts
       - name: 空缓存安装、加载、重装及卸载
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          $env:RELEASE_VERSION = node -p "require('./package.json').version"
+          node scripts/release-artifact-check.mjs artifacts $env:RELEASE_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -103,6 +128,7 @@ jobs:
           run_install: false
       - name: 验证 Windows 登录提示
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           pnpm install --frozen-lockfile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

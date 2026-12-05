@@ -6,6 +6,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/twinny-core/**"
+      - "crates/twinny-i18n/**"
+      - "locales/**"
       - "scripts/cargo-msvc.cmd"
       - ".github/workflows/rust-ci.yml"
   push:
@@ -15,6 +17,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/twinny-core/**"
+      - "crates/twinny-i18n/**"
+      - "locales/**"
       - "scripts/cargo-msvc.cmd"
       - ".github/workflows/rust-ci.yml"
 
@@ -40,5 +44,5 @@ jobs:
         run: cargo fmt --all -- --check
       - name: 运行 Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: 运行测试
+      - name: 运行工作区测试及 i18n 资源校验
         run: cargo test --workspace --locked
