@@ -1,0 +1,269 @@
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+// 独立可执行夹具使用真实管道，不依赖模型、认证或网络。
+const 夹具: &str = r##"
+use std::io::{self, BufRead, Write};
+fn main() {
+ let input = io::stdin();
+ let mut out = io::stdout().lock();
+ for line in input.lock().lines() {
+  let line = line.unwrap();
+  if line.contains("initialize\"") {
+   writeln!(out, "{{\"id\":1,\"result\":{{\"ready\":true}}}}").unwrap();
+  } else if line.contains("initialized\"") {
+   writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"u\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"test/pid\",\"params\":{{\"pid\":{}}}}}", std::process::id()).unwrap();
+  } else if line.contains("test/first") {
+   for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
+   writeln!(out, "{{\"id\":2,\"result\":{{\"first\":true}}}}").unwrap();
+  } else if line.contains("test/second") {
+   writeln!(out, "{{\"id\":3,\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":\"approval-7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\"}}}}").unwrap();
+  } else if line.contains("approval-7") && line.contains("accept") {
+   writeln!(out, "{{\"method\":\"test/approval-received\"}}").unwrap();
+  } else if line.contains("test/exit") {
+   writeln!(out, "{{\"id\":9,\"result\":\"before-exit\"}}").unwrap();
+   out.flush().unwrap();
+   std::process::exit(7);
+  }
+  out.flush().unwrap();
+ }
+}
+"##;
+
+struct 桥接 {
+    child: Child,
+    input: ChildStdin,
+    lines: mpsc::Receiver<Value>,
+}
+impl Drop for 桥接 {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl 桥接 {
+    fn send(&mut self, v: Value) {
+        writeln!(self.input, "{v}").unwrap();
+        self.input.flush().unwrap();
+    }
+    fn next(&self) -> Value {
+        self.lines
+            .recv_timeout(Duration::from_secs(15))
+            .expect("bridge output timed out")
+    }
+}
+
+fn 启动() -> (桥接, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-bridge-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("fixture.rs");
+    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&source, 夹具).unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .args([
+            "--codex",
+            exe.to_str().unwrap(),
+            "--cwd",
+            dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(value) = serde_json::from_str(&line) {
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (
+        桥接 {
+            child,
+            input,
+            lines,
+        },
+        dir,
+    )
+}
+
+#[test]
+fn 握手多路请求审批与顺序() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(
+        桥.next()["message"],
+        json!({"id":1,"result":{"ready":true}})
+    );
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    assert_eq!(桥.next()["message"]["params"]["turn"]["id"], "u");
+    let pid = 桥.next()["message"]["params"]["pid"].as_u64().unwrap();
+    桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+    桥.send(json!({"type":"send","message":{"id":3,"method":"test/second"}}));
+    for n in 0..32 {
+        let 消息 = 桥.next();
+        assert_eq!(消息["message"]["params"]["n"], n);
+    }
+    assert_eq!(
+        桥.next()["message"],
+        json!({"id":2,"result":{"first":true}})
+    );
+    assert_eq!(
+        桥.next()["message"]["error"],
+        json!({"code":-32000,"message":"original","data":{"x":1}})
+    );
+    let 审批 = 桥.next();
+    assert_eq!(审批["message"]["id"], "approval-7");
+    assert_eq!(审批["message"]["params"]["turnId"], "u");
+    桥.send(json!({"type":"send","message":{"id":"approval-7","result":{"decision":"accept"}}}));
+    assert_eq!(桥.next()["message"]["method"], "test/approval-received");
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    #[cfg(windows)]
+    {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture.exe"));
+    }
+    #[cfg(unix)]
+    assert!(
+        !Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 非法输入关闭桥接() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":null}));
+    assert_eq!(桥.next()["type"], "error");
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 上游退出前结果和状态可见() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":9,"method":"test/exit"}}));
+    assert_eq!(桥.next()["message"]["result"], "before-exit");
+    let 退出 = 桥.next();
+    assert_eq!(退出["type"], "exit");
+    assert_eq!(退出["code"], 7);
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 超大输入关闭桥接() {
+    let (mut 桥, dir) = 启动();
+    let _ = 桥.input.write_all(&vec![b'x'; 8 * 1024 * 1024 + 1]);
+    assert_eq!(桥.next()["message"], "input line too large");
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "需要通过 TWINNY_TEST_CODEX 指定官方 Codex 可执行文件"]
+fn 官方服务隔离握手() {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-bridge-live-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let home = dir.join("codex-home");
+    std::fs::create_dir(&home).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .arg("--codex")
+        .arg(std::env::var_os("TWINNY_TEST_CODEX").expect("TWINNY_TEST_CODEX"))
+        .arg("--cwd")
+        .arg(&dir)
+        .arg("--codex-home")
+        .arg(&home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if let Ok(value) = serde_json::from_str(&line) {
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut 桥 = 桥接 {
+        child,
+        input,
+        lines,
+    };
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"twinny-bridge-test","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}}));
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["message"]["id"] == 1 {
+            assert!(event["message"].get("result").is_some());
+            break;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"send","message":{"id":2,"method":"model/list","params":{}}}));
+    loop {
+        let event = 桥.next();
+        assert_ne!(event["type"], "error");
+        if event["message"]["id"] == 2 {
+            assert!(event["message"].get("result").is_some());
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
