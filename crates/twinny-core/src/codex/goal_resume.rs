@@ -21,6 +21,8 @@ pub enum 恢复错误 {
     设置未确认,
     #[error("Recovery parameters are invalid")]
     参数无效,
+    #[error("Recovery request failed")]
+    请求(super::goal_controller::恢复请求错误),
 }
 
 /// WIP：在每次恢复 RPC、状态读写及配置操作的前后检查两把租约，等待时监听失权。
@@ -211,6 +213,7 @@ pub struct 恢复资源 {
     控制器: super::goal_controller::目标控制器,
     运行锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
     恢复锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+    已就绪: std::sync::atomic::AtomicBool,
 }
 
 impl 恢复资源 {
@@ -232,6 +235,7 @@ impl 恢复资源 {
             控制器,
             运行锁,
             恢复锁,
+            已就绪: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -303,7 +307,7 @@ impl 恢复资源 {
                 请求令牌,
                 Some(self.租约检查()),
             )
-            .map_err(|_| 恢复错误::基础设施)?;
+            .map_err(恢复错误::请求)?;
         let 资源 = self.clone();
         let (mut 发送, 等待) = tokio::sync::oneshot::channel();
         运行时.spawn(async move {
@@ -311,16 +315,7 @@ impl 恢复资源 {
                 接收
                     .await
                     .map_err(|_| 恢复错误::基础设施)?
-                    .map_err(|错误| match 错误 {
-                        super::goal_controller::恢复请求错误::租约失权 => {
-                            恢复错误::租约失权
-                        }
-                        super::goal_controller::恢复请求错误::目标缺失
-                        | super::goal_controller::恢复请求错误::快照无效 => {
-                            恢复错误::目标无效
-                        }
-                        _ => 恢复错误::基础设施,
-                    })
+                    .map_err(恢复错误::请求)
             });
             tokio::select! {
                 biased;
@@ -455,7 +450,27 @@ impl 恢复资源 {
                 .await
                 .map_err(|_| 恢复错误::基础设施)
         })
-        .await
+        .await?;
+        self.已就绪
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    /// 仅在恢复就绪且无其他资源使用者时移交运行锁。
+    /// 尚未结束的写屏障继续持有其捕获的租约；此操作不证明远端执行结束。
+    pub fn 就绪后保留运行锁(
+        self: std::sync::Arc<Self>,
+    ) -> Result<std::sync::Arc<super::goal_resume_lock::目标租约>, std::sync::Arc<Self>> {
+        if !self.已就绪.load(std::sync::atomic::Ordering::Acquire)
+            || self.运行锁.检查().is_err()
+            || self.恢复锁.检查().is_err()
+        {
+            return Err(self);
+        }
+        match std::sync::Arc::try_unwrap(self) {
+            Ok(资源) => Ok(资源.运行锁),
+            Err(资源) => Err(资源),
+        }
     }
 
     fn 租约检查(&self) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
@@ -1608,6 +1623,153 @@ mod tests {
             控制.关闭().await,
             Err(crate::codex::connection::连接错误::回收未知)
         ));
+    }
+
+    #[tokio::test]
+    async fn 带租约恢复请求保留稳定错误且不泄露远端内容() {
+        use crate::codex::{
+            app_server::tests::test_app_server,
+            connection::{Codex连接, 连接错误},
+            goal_controller::{
+                恢复请求错误, 目标启动参数, 目标控制器, 目标操作
+            },
+        };
+        use std::time::Duration;
+        struct 临时目录(std::path::PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+            "twinny-recovery-error-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        )));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 进程 = test_app_server(
+            r#"$r=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$r.id;error=@{code=-32601;message='secret-value'}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r r; printf '%s\n' '{"id":1,"error":{"code":-32601,"message":"secret-value"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, _事件, _本地, _恢复本地) =
+            目标控制器::启动带恢复本地通知(连接, 上游, 0);
+        控制
+            .开始(目标启动参数 {
+                操作: "op".into(),
+                线程: "t".into(),
+                动作: 目标操作::恢复跟踪,
+                请求超时: Duration::from_secs(5),
+                完成超时: Duration::ZERO,
+            })
+            .await
+            .unwrap();
+        let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
+        let 结果 = 资源
+            .发起请求带令牌(
+                "thread/settings/update".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+                1,
+            )
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(结果, Err(恢复错误::请求(恢复请求错误::不支持)));
+        assert!(!结果.unwrap_err().to_string().contains("secret-value"));
+        drop(资源);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test]
+    async fn 恢复就绪后移交运行锁并允许用户暂停取得恢复锁() {
+        use crate::codex::{
+            app_server::tests::test_app_server,
+            connection::{Codex连接, 连接错误},
+            goal_controller::{目标启动参数, 目标控制器, 目标操作},
+            goal_resume_lock::{目标租约, 锁范围, 锁错误},
+            goal_send_guard::{保有租约直到发送终结, 本地写入终结, 终结未知},
+        };
+        use std::time::Duration;
+        struct 临时目录(std::path::PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+            "twinny-recovery-handoff-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        )));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 进程 = test_app_server(
+            r#"$r=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$r.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r r; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        控制
+            .开始(目标启动参数 {
+                操作: "op".into(),
+                线程: "t".into(),
+                动作: 目标操作::恢复跟踪,
+                请求超时: Duration::from_secs(5),
+                完成超时: Duration::ZERO,
+            })
+            .await
+            .unwrap();
+        let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
+        let 资源 = match 资源.就绪后保留运行锁() {
+            Err(资源) => 资源,
+            Ok(_) => panic!("未就绪不得移交"),
+        };
+        资源
+            .请求(
+                "thread/goal/get".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        资源.恢复就绪().await.unwrap();
+        let 副本 = 资源.clone();
+        let 资源 = match 资源.就绪后保留运行锁() {
+            Err(资源) => 资源,
+            Ok(_) => panic!("仍有资源使用者不得移交"),
+        };
+        drop(副本);
+        let (屏障发送, 屏障接收) = tokio::sync::oneshot::channel();
+        let 终结 =
+            保有租约直到发送终结(资源.运行锁.clone(), 资源.恢复锁.clone(), async move {
+                屏障接收.await.map_err(|_| 终结未知)
+            });
+        let 运行锁 = match 资源.就绪后保留运行锁() {
+            Ok(运行锁) => 运行锁,
+            Err(_) => panic!("就绪后应能移交运行锁"),
+        };
+        assert!(matches!(
+            目标租约::获取(&目录.0, 锁范围::运行, "t"),
+            Err(锁错误::忙碌)
+        ));
+        assert!(matches!(
+            用户暂停资源::获取(目录.0.clone(), "t".into(), 控制.clone()),
+            Err(恢复错误::基础设施)
+        ));
+        屏障发送.send(本地写入终结::完整帧).unwrap();
+        assert_eq!(终结.await.unwrap(), Ok(本地写入终结::完整帧));
+        let 暂停 = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(暂停) =
+                    用户暂停资源::获取(目录.0.clone(), "t".into(), 控制.clone())
+                {
+                    break 暂停;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        drop((暂停, 运行锁));
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
