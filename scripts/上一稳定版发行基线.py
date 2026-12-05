@@ -1,9 +1,11 @@
 """为隔离安装验收发现并验证上一稳定版。"""
 
 import hashlib
+import errno
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -129,8 +131,16 @@ def 下载并校验稳定版(发行, 版本, 目录):
         已创建 = False
         摘要已创建 = False
         try:
-            os.link(暂存, 归档路径)
-            已创建 = True
+            try:
+                os.link(暂存, 归档路径)
+                已创建 = True
+            except OSError as 错误:
+                if 错误.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS) and getattr(错误, "winerror", None) not in (1, 50):
+                    raise
+                with 归档路径.open("xb") as 文件:
+                    已创建 = True
+                    with 暂存.open("rb") as 源:
+                        shutil.copyfileobj(源, 文件, length=1024 * 1024)
             with (目录 / "SHA256SUMS").open("xb") as 文件:
                 摘要已创建 = True
                 文件.write(校验内容)

@@ -133,6 +133,14 @@ class 发行测试(unittest.TestCase):
         with patch.object(发行, "_解压上限", 1024), self.assertRaisesRegex(ValueError, "超限"):
             发行.校验归档内容(内容, "1.0.0-alpha.1")
 
+    def test_解析前拒绝超大扩展头(self):
+        for 类型 in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
+            条目 = tarfile.TarInfo("extra")
+            条目.type = 类型
+            条目.size = 1024 * 1024 + 1
+            with self.subTest(类型=类型), self.assertRaisesRegex(ValueError, "扩展头超限"):
+                发行.校验归档内容(gzip.compress(条目.tobuf()), "1.0.0-alpha.1")
+
     def test_归档和摘要读取均受限(self):
         with tempfile.TemporaryDirectory() as 目录, patch.object(发行, "_归档上限", 8), patch.object(发行, "_摘要上限", 4):
             路径 = Path(目录)
@@ -271,10 +279,10 @@ class 发行测试(unittest.TestCase):
 import inspect, json, os, socket, subprocess, sys, types, urllib.parse, urllib.request
 port = int(os.environ["TWINNY_TEST_PORT"])
 原连接 = socket.create_connection
-def 连接模拟服务(地址, *参数, **选项):
-    if 地址[0] != "127.0.0.1" or 地址[1] != port:
+def 连接模拟服务(address, *参数, **选项):
+    if address[0] != "127.0.0.1" or address[1] != port:
         raise RuntimeError("隔离演练禁止外部网络")
-    return 原连接(地址, *参数, **选项)
+    return 原连接(address, *参数, **选项)
 socket.create_connection = 连接模拟服务
 original_open = urllib.request.OpenerDirector.open
 def open_local(self, request, *args, **kwargs):
@@ -358,6 +366,18 @@ else:
             发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
         self.assertEqual(服务.公开次数, 0)
         self.assertEqual(服务.发行["assets"][0]["name"], "unexpected")
+
+    def test_公开时新增额外资产不得报告成功(self):
+        服务 = 模拟服务()
+        原公开 = 服务.公开
+        def 公开并添加资产(编号, 最新版):
+            服务.发行["assets"].append({"name": "unexpected", "state": "uploaded"})
+            原公开(编号, 最新版)
+        服务.公开 = 公开并添加资产
+        with self.assertRaisesRegex(ValueError, "未经验证"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+        self.assertFalse(服务.发行["draft"])
+        self.assertEqual(服务.发行["assets"][-1]["name"], "unexpected")
 
     def test_顺序检查后再次确认归属和并发资产(self):
         文件 = {"one": b"one"}

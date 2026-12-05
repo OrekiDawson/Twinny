@@ -1,4 +1,5 @@
 import hashlib
+import errno
 import os
 import tempfile
 import threading
@@ -125,6 +126,22 @@ urllib.request.OpenerDirector.open = 本地打开
         发行["assets"][0]["digest"] = None
         with tempfile.TemporaryDirectory() as 目录, self.assertRaises(ValueError):
             基线.下载并校验稳定版(发行, "1.2.0", 目录)
+
+    def test_不支持硬链接时安全复制并清理失败(self):
+        名称 = "codex-twinny-bridge-1.2.0.tgz"
+        地址 = f"https://github.com/OrekiDawson/Twinny/releases/download/1.2.0/{名称}"
+        发行 = {"tag_name": "1.2.0", "assets": [{"name": 名称, "browser_download_url": 地址, "digest": "sha256:" + hashlib.sha256(b"archive").hexdigest()}]}
+        def 下载至文件(地址, 上限, 截止, 文件路径):
+            文件路径.write_bytes(b"archive")
+        with tempfile.TemporaryDirectory() as 目录, patch.object(基线, "下载至文件", side_effect=下载至文件), patch.object(基线.os, "link", side_effect=OSError(errno.ENOTSUP, "unsupported")):
+            with patch.object(基线.shutil, "copyfileobj", side_effect=OSError("copy failed")):
+                with self.assertRaisesRegex(OSError, "copy failed"):
+                    基线.下载并校验稳定版(发行, "1.2.0", 目录)
+            self.assertFalse((Path(目录) / 名称).exists())
+            self.assertEqual(基线.下载并校验稳定版(发行, "1.2.0", 目录), 名称)
+            with self.assertRaises(FileExistsError):
+                基线.下载并校验稳定版(发行, "1.2.0", 目录)
+            self.assertEqual((Path(目录) / 名称).read_bytes(), b"archive")
 
 
 if __name__ == "__main__":
