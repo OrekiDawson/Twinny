@@ -419,21 +419,36 @@ impl ManagedProcess {
                 .wrap(KillOnDrop)
                 .wrap(JobObject);
             let child = command.spawn()?;
-            let process_id = child.id();
+            let process_id = child
+                .id()
+                .ok_or_else(|| io::Error::other("managed Windows process has no process ID"))?;
             let job_handle = job_object_handle(&child).ok_or_else(|| {
                 io::Error::other("managed Windows process was not assigned to a Job Object")
             })?;
-            let direct_process_handle =
-                process_id.and_then(|process_id| DirectProcessHandle::open(process_id).ok());
+            let direct_process_handle = match DirectProcessHandle::open(process_id) {
+                Ok(handle) => handle,
+                Err(open_error) => match child.process_handle() {
+                    Some(handle) => DirectProcessHandle::duplicate(handle).map_err(|duplicate_error| {
+                        io::Error::other(format!(
+                            "opening the direct child handle failed: {open_error}; duplicating the child-owned handle failed: {duplicate_error}"
+                        ))
+                    })?,
+                    None => {
+                        return Err(io::Error::other(format!(
+                            "opening the direct child handle failed: {open_error}; child wrapper exposes no process handle"
+                        )));
+                    }
+                },
+            };
             Ok(Self {
                 child,
-                process_id,
+                process_id: Some(process_id),
                 cleanup_error: Arc::new(Mutex::new(None)),
                 进程树终止已确认: Arc::new(AtomicBool::new(false)),
                 #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
                 job_handle,
-                direct_process_handle,
+                direct_process_handle: Some(direct_process_handle),
             })
         }
 
@@ -1090,7 +1105,7 @@ mod tests {
     #[cfg(windows)]
     use std::os::windows::io::AsHandle;
     #[cfg(windows)]
-    use twinny_win_process::terminate_job_processes;
+    use twinny_win_process::{DirectProcessHandle, terminate_job_processes};
 
     fn test_directory() -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -1406,6 +1421,22 @@ mod tests {
         标准输出.read_to_end(&mut 输出).await.unwrap();
         assert!(子进程.wait().await.unwrap().success());
         assert_eq!(输出, b"stdin input");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn auxiliary_process_handle_can_be_duplicated_from_the_child_wrapper() {
+        let mut process = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn("Start-Sleep -Seconds 60", Path::new("."))
+            .await
+            .unwrap();
+        let owned_handle =
+            DirectProcessHandle::duplicate(process.child.process_handle().unwrap()).unwrap();
+
+        assert!(!owned_handle.has_exited().unwrap());
+        process.start_kill().unwrap();
+        process.wait().await.unwrap();
+        assert!(owned_handle.has_exited().unwrap());
     }
 
     #[cfg(windows)]

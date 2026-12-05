@@ -3,14 +3,16 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHand
 use std::sync::Arc;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::JobObjects::{
     IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
     JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
 /// A clonable handle to a direct child process, independent of the child wrapper's lifetime.
@@ -18,6 +20,31 @@ use windows_sys::Win32::System::Threading::{
 pub struct DirectProcessHandle(Arc<OwnedHandle>);
 
 impl DirectProcessHandle {
+    /// Duplicates the process handle already owned by the child wrapper.
+    pub fn duplicate(process: BorrowedHandle<'_>) -> io::Result<Self> {
+        let current_process = unsafe { GetCurrentProcess() };
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: both process handles are valid for this process and `handle` is writable.
+        if unsafe {
+            DuplicateHandle(
+                current_process,
+                process.as_raw_handle().cast(),
+                current_process,
+                &mut handle,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        // SAFETY: DuplicateHandle returned a new owned process handle.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
+        Ok(Self(Arc::new(handle)))
+    }
+
     pub fn open(process_id: u32) -> io::Result<Self> {
         // SAFETY: OpenProcess returns a new owned handle when non-null.
         let handle = unsafe {
