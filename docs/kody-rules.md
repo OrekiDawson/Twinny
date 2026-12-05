@@ -2,11 +2,11 @@
 
 本文件记录官方 Kodus CLI 当前可读取的 active 规则原文及相关审查配置；规则仍由 Kodus 管理。按其原有仓库、路径、状态和语境适用，不将其他项目专属要求扩展到 Twinny。用户明确指令及项目规范的适用范围不得擅自扩大。
 
-内容 SHA-256：`2fd570375dcc58bf2de51febab38ea9fd533d2e7f890ce84594d43a4a2714080`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
+内容 SHA-256：`8e5636135285a7a8e3c6e65467bcd5dbeca86925c6cc8b1554cc07a48da8cb6d`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
 
 数据来源：`kodus rules view --repo-id global --json`、`kodus rules view --repo-id 1475715305 --json`、`kodus config remote show 1475715305 --json`。CLI 返回目录设置为 none；集中配置状态因当前认证不支持该查询，未验证。规则优先级未由本次 CLI 输出明确说明，不能据此推定。空路径按返回值保留，不自行推测 Glob。
 
-仓库还有七条 `pending` 规则，未作为 active 规范；其状态变更后重新读取。全局审查基线要求在必要时复审，但用户禁止主动触发收费或费用不明的审查：采用现有自动审查，不能确认免费时不主动触发。以下规则中继承字段 `inheritable` 均为 true，include/exclude 均为空；目录 ID 均为空，集中配置字段均为空。
+仓库还有七条 `pending` 规则，未作为 active 规范；其状态变更后重新读取。用户授权正常使用已配置的 Kody 服务、现有订阅额度及已授权 BYOK，必要补审无需事先确认免费；不得擅自购买额度、充值、升级订阅、切换收费供应商或无意义重复审查。以下规则保留远端原文；继承字段 `inheritable` 均为 true，include/exclude 均为空；目录 ID 均为空，集中配置字段均为空。
 
 ## Oreki 全局审查基线
 
@@ -104,6 +104,12 @@ GitHub 人工维护的工程协作内容默认使用准确、简洁、自然的�
 - UUID：`eeb2aa6f-2a44-44ea-95b4-94346eea155e`；仓库：`1475715305`；状态：`active`；严重程度：`medium`；范围：`file`；路径：`README*.md`。
 
 README.md 与 README.en.md 必须同步维护产品事实。产品能力、安装、使用、兼容性、配置或发行事实变化（包括应用版本、发行渠道、产物和发行状态）时，在对应业务 PR 中更新两份文档。采用作者向真实用户介绍产品的自然口吻；英文版应符合英语习惯，不逐句机械翻译。内容围绕产品定位、设计理念、已实现能力、安装、快速上手和典型使用场景组织。不得把未实现功能写成已支持，不得写开发流水账、堆积 PR 编号、使用 AI 套话、营销话术或重复堆砌功能清单。开发计划、治理规则、测试记录和迁移细节归入各自职责文档。两版事实、功能状态、命令、版本、链接和兼容性保持一致，可按语言习惯调整表达与结构；保留有效的语言切换入口。仅在事实变化或可读性明显有问题时修改，禁止无实际变化或仅为措辞完美而反复润色。
+
+## Twinny 全项目现行事实与历史包袱治理
+
+- UUID：`8b4a5d8e-7042-4a59-90e5-7d3c00613e57`；仓库：`1475715305`；状态：`active`；严重程度：`high`；范围：`pull-request`；路径：`**/*`。
+
+Twinny 全项目的源码、注释、文档、测试、配置、脚本、CI/CD、GUI 和用户文案均须体现当前有效设计与行为。禁止堆积历史补丁、废弃实现、重复逻辑、过期配置、临时兼容分支及无效说明。文档原位更新、合并重复要求、删除失效内容，不按时间追加开发记录；注释解释设计意图、必要约束与边界，不记录修改过程或复述代码；测试围绕当前业务行为及验收标准组织，不堆积失效或重复用例；用户界面和文案不暴露无关开发历史。Git、Issue、PR、CHANGELOG、必要审计日志、测试证据及版权声明保留各自正常职责。修改相关模块时同步清理实际涉及的流水账及历史包袱；仅依据当前 PR 及可核实证据审查，不以此要求无关全仓重构、反复润色、删除有效测试或破坏兼容性。优先实际业务交付，遵守原子 PR 和现有门禁。
 
 ## 审查配置中的相关指引原文
 
