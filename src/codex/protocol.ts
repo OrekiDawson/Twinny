@@ -76,7 +76,6 @@ export interface CodexProtocolClientEvents {
   message: [message: CodexIncomingMessage];
   error: [error: Error];
   close: [];
-  localClose: [];
 }
 
 export declare interface CodexProtocolClient {
@@ -248,7 +247,6 @@ export class CodexProtocolClient extends EventEmitter {
     }
     this.closed = true;
     this.resolveClosed();
-    this.emit("localClose");
     this.writable.end();
     this.failAllPending(new TwinnyError("Codex protocol connection closed", "CODEX_PROTOCOL_CLOSED"));
   }

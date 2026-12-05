@@ -5,28 +5,6 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
-  it("本地关闭时停止仍在跟踪的目标并拒绝等待", async () => {
-    const 输出 = new PassThrough();
-    const 输入 = new PassThrough();
-    const 命令: Record<string, unknown>[] = [];
-    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
-    const 传输 = new 原生桥接传输(输出, 输入);
-    let 调用!: 原生目标调用;
-    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
-      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
-    });
-    调用 = new 原生目标调用(传输, 协议);
-    协议.start();
-    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
-    const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
-    await new Promise((完成) => setImmediate(完成));
-    协议.close();
-    await 断言;
-    await new Promise((完成) => setImmediate(完成));
-    expect(命令.map((项) => 项.type)).toEqual(["goal/start", "goal/stop", "close"]);
-    输出.end();
-  });
-
   it("发送确认前连接结束时，仍向调用方返回关闭错误", async () => {
     const 输出 = new PassThrough();
     const 传输 = new 原生桥接传输(输出, new PassThrough());
