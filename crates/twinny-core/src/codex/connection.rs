@@ -2366,10 +2366,14 @@ mod tests {
     #[tokio::test]
     async fn 未恢复读取时整帧写入期限关闭并回收连接() {
         let 进程 = test_app_server(
-            r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while ($n -lt 4096) { $r=$s.Read($b,$n,4096-$n); if ($r -eq 0) { exit 2 }; $n += $r }; [Console]::Out.WriteLine('{"method":"partial"}'); Start-Sleep -Seconds 60"#,
-            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"partial"}'; exec sleep 60"#,
+            r#"Start-Sleep -Seconds 3; [Console]::Out.WriteLine('{"method":"fixture/ready"}'); $s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while ($n -lt 4096) { $r=$s.Read($b,$n,4096-$n); if ($r -eq 0) { exit 2 }; $n += $r }; [Console]::Out.WriteLine('{"method":"partial"}'); Start-Sleep -Seconds 60"#,
+            r#"sleep 3; printf '%s\n' '{"method":"fixture/ready"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"partial"}'; exec sleep 60"#,
         ).await;
         let (连接, mut 事件) = Codex连接::启动含写入期限(进程, Duration::from_secs(2));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(20), 事件.recv()).await.expect("夹具未启动"),
+            Some(AppServerEvent::Notification(value)) if value["method"] == "fixture/ready"
+        ));
         let 副本 = 连接.clone();
         let 请求 = tokio::spawn(async move {
             副本
@@ -2380,7 +2384,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(10), 事件.recv())
                 .await
                 .unwrap(),
-            Some(AppServerEvent::Notification(_))
+            Some(AppServerEvent::Notification(value)) if value["method"] == "partial"
         ));
         请求.abort();
         let _ = 请求.await;
