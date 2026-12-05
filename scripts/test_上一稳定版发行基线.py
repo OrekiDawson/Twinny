@@ -13,21 +13,21 @@ import 上一稳定版发行基线 as 基线
 
 class 稳定版基线测试(unittest.TestCase):
     def test_稳定版慢速下载受总时限约束(self):
-        已连接 = threading.Event()
+        已发送 = threading.Event()
         class 慢响应(BaseHTTPRequestHandler):
             def log_message(self, *参数):
                 pass
 
             def do_GET(self):
-                已连接.set()
                 self.send_response(200)
                 self.end_headers()
                 try:
                     for _ in range(20):
                         self.wfile.write(b"x")
                         self.wfile.flush()
+                        已发送.set()
                         time.sleep(0.2)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
         服务器 = ThreadingHTTPServer(("127.0.0.1", 0), 慢响应)
@@ -37,20 +37,22 @@ class 稳定版基线测试(unittest.TestCase):
             with tempfile.TemporaryDirectory() as 目录:
                 (Path(目录) / "sitecustomize.py").write_text('''
 import os, urllib.request
-original_open = urllib.request.OpenerDirector.open
-def open_local(self, request, *args, **kwargs):
-    if request.full_url != "https://github.com/slow":
+原打开 = urllib.request.OpenerDirector.open
+def 本地打开(self, 请求, *参数, **选项):
+    if 请求.full_url != "https://github.com/slow":
         raise RuntimeError("隔离演练拒绝未知地址")
-    local = urllib.request.Request("http://127.0.0.1:" + os.environ["TWINNY_TEST_PORT"] + "/slow")
-    return original_open(self, local, *args, **kwargs)
-urllib.request.OpenerDirector.open = open_local
+    本地请求 = urllib.request.Request("http://127.0.0.1:" + os.environ["TWINNY_TEST_PORT"] + "/slow")
+    return 原打开(self, 本地请求, *参数, **选项)
+urllib.request.OpenerDirector.open = 本地打开
 ''', encoding="utf-8")
                 with patch.dict(os.environ, {"PYTHONPATH": 目录, "TWINNY_TEST_PORT": str(服务器.server_port)}):
                     开始 = time.monotonic()
                     with self.assertRaises(TimeoutError):
                         基线.下载("https://github.com/slow", 1024, 开始 + 1.5)
-                    self.assertTrue(已连接.is_set())
+                    self.assertTrue(已发送.is_set())
                     self.assertLess(time.monotonic() - 开始, 4)
+                    with self.assertRaisesRegex(ValueError, "大小限制"):
+                        基线.下载("https://github.com/slow", 2, time.monotonic() + 5)
         finally:
             服务器.shutdown()
             服务器.server_close()

@@ -85,7 +85,8 @@ def _执行子进程():
             内容 = json.dumps(正文, ensure_ascii=False).encode("utf-8")
         elif 参数["operation"] == "download":
             from 上一稳定版发行基线 import 下载
-            内容 = 下载(参数["url"], 参数["limit"], time.monotonic() + 参数["timeout"], _直接=True)
+            下载(参数["url"], 参数["limit"], time.monotonic() + 参数["timeout"], _目标=参数["target"])
+            内容 = b""
             元数据 = {"ok": True}
         else:
             raise ValueError("无效网络操作")

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -40,15 +41,21 @@ class 安全重定向(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(请求, 文件指针, 状态, 信息, 响应头, 可信下载地址(新地址))
 
 
-def 下载(地址, 上限, 截止, _直接=False):
+def 下载(地址, 上限, 截止, _目标=None):
     剩余 = 截止 - time.monotonic()
     if 剩余 <= 0:
         raise TimeoutError("稳定版下载超时")
-    if not _直接:
+    if _目标 is None:
         可信下载地址(地址)
         try:
-            _, 内容 = 执行网络操作({"operation": "download", "url": 地址, "limit": 上限, "timeout": 剩余}, 剩余)
-            return 内容
+            with tempfile.TemporaryDirectory(prefix="twinny-release-download-") as 临时目录:
+                文件路径 = Path(临时目录) / "asset"
+                执行网络操作({"operation": "download", "url": 地址, "limit": 上限, "timeout": 剩余, "target": str(文件路径)}, 剩余)
+                with 文件路径.open("rb") as 文件:
+                    内容 = 文件.read(上限 + 1)
+                if len(内容) > 上限:
+                    raise ValueError("下载超过大小限制")
+                return 内容
         except 网络时限错误 as 错误:
             raise TimeoutError("稳定版下载超时") from 错误
         except 网络执行错误 as 错误:
@@ -61,12 +68,17 @@ def 下载(地址, 上限, 截止, _直接=False):
         长度 = 响应.headers.get("Content-Length")
         if 长度 and int(长度) > 上限:
             raise ValueError("下载超过大小限制")
-        内容 = 响应.read(上限 + 1)
+        已读 = 0
+        with Path(_目标).open("xb") as 文件:
+            while 数据 := 响应.read1(min(1024 * 1024, 上限 + 1 - 已读)):
+                已读 += len(数据)
+                if 已读 > 上限:
+                    raise ValueError("下载超过大小限制")
+                文件.write(数据)
         if time.monotonic() > 截止:
             raise TimeoutError("稳定版下载超时")
-        if len(内容) > 上限 or (长度 and len(内容) != int(长度)):
+        if 长度 and 已读 != int(长度):
             raise ValueError("下载大小不匹配或超限")
-        return 内容
 
 
 def 下载并校验稳定版(发行, 版本, 目录):

@@ -383,8 +383,9 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
             raise ValueError("已公开发行缺少资产")
         return
 
-    def 读取草稿():
-        服务.校验标签()
+    def 读取草稿(即将写入=False):
+        if 即将写入:
+            服务.校验标签()
         当前 = 服务.读取()
         if not 当前 or 当前.get("draft") is not True:
             raise ValueError("草稿状态改变")
@@ -394,12 +395,12 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
         if 名称 not in 读取草稿():
             continue
         服务.校验顺序(版本)
-        if 名称 in 读取草稿():
+        if 名称 in 读取草稿(即将写入=True):
             服务.上传(编号, 名称, 内容)
     if 读取草稿():
         raise ValueError("发行资产缺失")
     服务.校验顺序(版本)
-    if 读取草稿():
+    if 读取草稿(即将写入=True):
         raise ValueError("发行资产缺失")
     服务.公开(编号, 渠道 == "stable")
     已发布 = 服务.读取()

@@ -47,6 +47,7 @@ class 模拟服务:
 
 class 发行测试(unittest.TestCase):
     def test_持续返回数据仍受总时限约束(self):
+        已发送 = threading.Event()
         class 慢响应(BaseHTTPRequestHandler):
             def log_message(self, *参数):
                 pass
@@ -58,8 +59,9 @@ class 发行测试(unittest.TestCase):
                     for 字节 in b"[          ]":
                         self.wfile.write(bytes([字节]))
                         self.wfile.flush()
+                        已发送.set()
                         time.sleep(0.2)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
         服务器 = ThreadingHTTPServer(("127.0.0.1", 0), 慢响应)
@@ -71,6 +73,7 @@ class 发行测试(unittest.TestCase):
             开始 = time.monotonic()
             with self.assertRaises(发行.请求超时):
                 接口.请求("/slow", 超时=1.5)
+            self.assertTrue(已发送.is_set())
             self.assertLess(time.monotonic() - 开始, 4)
         finally:
             服务器.shutdown()
@@ -228,7 +231,7 @@ class 发行测试(unittest.TestCase):
                 (根 / "artifacts" / 名称).write_bytes(内容)
                 (根 / "artifacts/SHA256SUMS").write_bytes(f"{hashlib.sha256(内容).hexdigest()}  {名称}\n".encode("ascii"))
                 (根 / "sitecustomize.py").write_text('''
-import json, os, socket, subprocess, sys, types, urllib.parse, urllib.request
+import inspect, json, os, socket, subprocess, sys, types, urllib.parse, urllib.request
 port = int(os.environ["TWINNY_TEST_PORT"])
 original_connect = socket.create_connection
 def connect(address, *args, **kwargs):
@@ -251,11 +254,20 @@ def open_local(self, request, *args, **kwargs):
     local = urllib.request.Request(target, data=request.data, headers=dict(request.header_items()), method=request.get_method())
     return original_open(self, local, *args, **kwargs)
 urllib.request.OpenerDirector.open = open_local
-original_run = subprocess.run
+original_popen = subprocess.Popen
+signature = inspect.signature(original_popen)
+worker_path = os.path.realpath(os.path.join(os.path.dirname(__file__), "scripts", "发行网络.py"))
+def guarded_popen(*positional, **kwargs):
+    options = signature.bind(*positional, **kwargs).arguments
+    args = options["args"]
+    if (not isinstance(args, (list, tuple)) or len(args) != 4 or args[0] != sys.executable
+            or args[1] != "-B" or os.path.realpath(args[2]) != worker_path or args[3] != "--worker"
+            or options.get("shell", False) or options.get("executable") not in (None, sys.executable)):
+        raise RuntimeError("隔离演练禁止其他子进程")
+    return original_popen(*positional, **kwargs)
+subprocess.Popen = guarded_popen
 def fake_git(args, **kwargs):
     if args[:4] != ["git", "ls-remote", "--tags", "--refs"]:
-        if len(args) == 4 and args[0] == sys.executable and args[1] == "-B" and args[2].endswith("发行网络.py") and args[3] == "--worker":
-            return original_run(args, **kwargs)
         raise RuntimeError("隔离演练禁止其他子进程")
     import http.client
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
