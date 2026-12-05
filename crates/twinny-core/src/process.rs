@@ -208,8 +208,6 @@ pub struct ManagedProcess {
     process_id: Option<u32>,
     cleanup_error: Arc<Mutex<Option<String>>>,
     进程树终止已确认: Arc<AtomicBool>,
-    #[cfg(unix)]
-    根进程退出已观察: bool,
     #[cfg(windows)]
     清理回退已排队: Arc<AtomicBool>,
     #[cfg(windows)]
@@ -450,7 +448,6 @@ impl ManagedProcess {
                 process_id,
                 cleanup_error: Arc::new(Mutex::new(None)),
                 进程树终止已确认: Arc::new(AtomicBool::new(false)),
-                根进程退出已观察: false,
                 #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
             })
@@ -574,7 +571,9 @@ impl ManagedProcess {
         #[cfg(unix)]
         {
             let status = self.child.try_wait()?;
-            self.根进程退出已观察 |= status.is_some();
+            if status.is_some() && !self.进程树终止已确认.load(Ordering::Acquire) {
+                self.清理根进程退出后的进程组();
+            }
             Ok(status)
         }
         #[cfg(not(any(unix, windows)))]
@@ -587,7 +586,9 @@ impl ManagedProcess {
         #[cfg(unix)]
         {
             let status = self.child.wait().await?;
-            self.根进程退出已观察 = true;
+            if !self.进程树终止已确认.load(Ordering::Acquire) {
+                self.清理根进程退出后的进程组();
+            }
             Ok(status)
         }
         #[cfg(not(any(unix, windows)))]
@@ -632,6 +633,17 @@ impl ManagedProcess {
     fn clear_cleanup_error(&self) {
         if let Ok(mut cleanup_error) = self.cleanup_error.lock() {
             *cleanup_error = None;
+        }
+    }
+
+    #[cfg(unix)]
+    fn 清理根进程退出后的进程组(&self) {
+        match terminate_process_tree(self.process_id) {
+            Ok(()) => {
+                self.进程树终止已确认.store(true, Ordering::Release);
+                self.clear_cleanup_error();
+            }
+            Err(error) => self.record_cleanup_error(error.to_string()),
         }
     }
 
@@ -1010,7 +1022,7 @@ fn windows_taskkill_exe() -> io::Result<PathBuf> {
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if self.进程树终止已确认.load(Ordering::Acquire) || self.根进程退出已观察 {
+        if self.进程树终止已确认.load(Ordering::Acquire) {
             return;
         }
         let termination = self.process_tree_termination_handle();
