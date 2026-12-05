@@ -6,7 +6,7 @@
 
 **把 Codex 留在自己的电脑上，也能从飞书继续开发。**
 
-[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/codex-twinny-bridge)](https://github.com/OrekiDawson/codex-twinny-bridge/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/Twinny)](https://github.com/OrekiDawson/Twinny/releases)
 [![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
 
 [快速开始](#快速开始) · [使用与配置参考](./docs/usage.md) · [Agent 安装指南](./agent_installation_guide.md) · [English](./README.en.md)
@@ -64,14 +64,14 @@ Twinny 保留了原版的聊天式开发流程，并围绕 Codex 增加环境选
 
 在线安装：
 
-稳定版本通过 npm `latest` 发布；预发行版本使用 `next`，不会自动替换稳定版。版本和发布渠道以 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 为准。
+npm 上的包为历史版本。当前版本和发行渠道以 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 为准。
 
 ```sh
 npm install -g codex-twinny-bridge
 codex-twinny-bridge install
 ```
 
-离线安装时，先从 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 下载所需版本的完整 `.tgz` 包，再将文件路径替换为实际路径：
+离线安装时，先从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 下载所需版本的完整 `.tgz` 包，再将文件路径替换为实际路径：
 
 ```sh
 npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund

@@ -6,7 +6,7 @@
 
 **Bring Codex CLI into Feishu / Lark and continue your Codex sessions from chat.**
 
-[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/codex-twinny-bridge)](https://github.com/OrekiDawson/codex-twinny-bridge/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/Twinny)](https://github.com/OrekiDawson/Twinny/releases)
 [![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
 
 Choose the Codex executable, credentials and session directory, and use third-party API providers or model aggregators.
@@ -54,7 +54,9 @@ npm install -g codex-twinny-bridge
 codex-twinny-bridge install
 ```
 
-For offline installation, download the complete `.tgz` for the desired version from [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases), transfer it to the target machine, and use its actual path:
+The npm package is a historical version; current releases are available on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases).
+
+For offline installation, download the complete `.tgz` for the desired version from [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases), transfer it to the target machine, and use its actual path:
 
 ```sh
 npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
