@@ -243,6 +243,7 @@ fn 单连接握手后追踪目标并透传审批() {
     let mut 普通响应 = false;
     let mut 通知数 = 0;
     let mut 停止拒绝 = false;
+    let mut 已见轮次开始 = false;
     while !开始 || !审批 || !完成 || !普通响应 || !停止拒绝 {
         let 事件 = 桥.next();
         match 事件["type"].as_str() {
@@ -260,6 +261,12 @@ fn 单连接握手后追踪目标并透传审批() {
                 assert_eq!(事件["message"]["params"]["n"], 通知数);
                 通知数 += 1;
             }
+            Some("upstream")
+                if 事件["message"]["method"] == "turn/started"
+                    && 事件["message"]["params"]["turn"]["id"] == "goal-turn" =>
+            {
+                已见轮次开始 = true;
+            }
             Some("upstream") if 事件["message"]["id"] == 2 => {
                 assert_eq!(通知数, 32);
                 assert_eq!(事件["message"]["result"], json!({"first":true}));
@@ -271,6 +278,7 @@ fn 单连接握手后追踪目标并透传审批() {
                 审批 = true;
             }
             Some("goal/event") if 事件["event"]["type"] == "result" => {
+                assert!(已见轮次开始, "轮次开始必须在 Goal 结果之前交付");
                 assert_eq!(事件["operationId"], "op");
                 assert_eq!(事件["threadId"], "t");
                 assert_eq!(事件["event"]["status"], "complete");
