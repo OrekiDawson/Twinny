@@ -324,11 +324,17 @@ impl 目标控制器 {
 
     pub async fn 关闭(&self) -> Result<(), 连接错误> {
         let (发送, 接收) = oneshot::channel();
-        self.命令
-            .send(命令::关闭(发送))
-            .await
-            .map_err(|_| 连接错误::已断开)?;
-        接收.await.map_err(|_| 连接错误::已断开)?
+        if self.命令.send(命令::关闭(发送)).await.is_ok()
+            && let Ok(结果) = 接收.await
+        {
+            return 结果;
+        }
+        self.连接.关闭().await
+    }
+
+    /// 独立于 Goal 结果与上游 Exited；自然退出或显式关闭后可反复读取。
+    pub async fn 清理报告(&self) -> Result<crate::process::CleanupReport, 连接错误> {
+        self.连接.清理报告().await
     }
 }
 
@@ -928,6 +934,78 @@ mod tests {
     use crate::codex::app_server::tests::test_app_server;
 
     #[tokio::test]
+    async fn 自然退出先交付真实事件且清理报告可重复读取() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"fixture/before-exit"}'); exit 7"#,
+            r#"printf '%s\n' '{"method":"fixture/before-exit"}'; exit 7"#,
+        )
+        .await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut 收到通知 = false;
+            let mut 收到退出 = false;
+            while let Some(事件) = 事件.recv().await {
+                match 事件 {
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "fixture/before-exit" => {
+                        assert!(!收到退出);
+                        收到通知 = true;
+                    }
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Exited(状态),
+                        ..
+                    } => {
+                        assert!(收到通知 && !收到退出);
+                        assert_eq!(状态.code(), Some(7));
+                        收到退出 = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(收到通知 && 收到退出);
+        })
+        .await
+        .unwrap();
+        let 报告 = tokio::time::timeout(Duration::from_secs(10), 控制.清理报告())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            报告.root_status.as_ref().and_then(|状态| 状态.code()),
+            Some(7)
+        );
+        assert!(matches!(
+            报告.tree,
+            crate::process::TreeCleanup::Unknown { .. }
+        ));
+        assert_eq!(控制.清理报告().await.unwrap(), 报告);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test]
+    async fn 显式关闭保留未知并可查询同一清理报告() {
+        let 进程 = test_app_server(
+            r#"while($null -ne [Console]::In.ReadLine()) {}"#,
+            r#"while IFS= read -r line; do :; done"#,
+        )
+        .await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        let 报告 = 控制.清理报告().await.unwrap();
+        assert!(matches!(
+            报告.tree,
+            crate::process::TreeCleanup::Unknown { .. }
+        ));
+        assert_eq!(控制.清理报告().await.unwrap(), 报告);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(事件.recv().await.is_none());
+    }
+
+    #[tokio::test]
     async fn 双租约监控可中断控制器恢复请求() {
         use crate::codex::goal_resume::{双租约保护, 恢复错误};
         for 失权运行锁 in [true, false] {
@@ -988,7 +1066,7 @@ mod tests {
                     .await
                     .is_err()
             );
-            控制.关闭().await.unwrap();
+            assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
         }
     }
 
@@ -1020,7 +1098,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1105,7 +1183,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1194,7 +1272,7 @@ mod tests {
             Err(恢复请求错误::不可用)
         ));
         控制.恢复就绪("a".into()).await.unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1304,17 +1382,30 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
     async fn 零完成时限不限制已响应请求的目标等待() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Milliseconds 2500; [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"blocked"}}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}'; sleep 2.5; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+            r#"[Console]::Out.WriteLine('{"method":"fixture/ready"}'); $a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Milliseconds 2500; [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"blocked"}}}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"fixture/ready"}'; IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}'; sleep 2.5; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "fixture/ready" => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
         let mut 参数 = 参数("a", "op", Duration::ZERO);
         参数.请求超时 = Duration::from_secs(2);
         控制.开始(参数).await.unwrap();
@@ -1332,7 +1423,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1387,7 +1478,7 @@ mod tests {
         .unwrap();
         assert_eq!(原始, ["old", "old", "new", "old"]);
         assert_eq!(回调, ["old", "new"]);
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1475,7 +1566,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1531,7 +1622,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[test]
@@ -1622,7 +1713,7 @@ mod tests {
         assert_eq!(目标["status"], "blocked");
         assert!(应用有序快照(&mut 投影, 水位, 水位, 目标).unwrap());
         assert_eq!(投影.目标状态(), Some("blocked"));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1689,7 +1780,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1732,7 +1823,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1776,7 +1867,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1816,7 +1907,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1875,7 +1966,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     fn 参数(线程: &str, 操作: &str, 超时: Duration) -> 目标启动参数 {
@@ -1910,7 +2001,7 @@ mod tests {
                 matches!(事件.recv().await, Some(AppServerEvent::Notification(消息)) if 消息["params"]["goal"]["status"] == "active")
             );
         }
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2014,7 +2105,7 @@ mod tests {
                 )
             );
         }
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2079,7 +2170,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2128,7 +2219,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2190,7 +2281,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2238,7 +2329,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2289,7 +2380,7 @@ mod tests {
         })
         .await
         .unwrap();
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2408,6 +2499,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        控制.关闭().await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 }
