@@ -85,6 +85,9 @@ export class 原生目标调用 {
           await 项.options.onCodexError?.(错误);
           throw new TwinnyError(错误.message, "CODEX_THREAD_GOAL_FAILED", 事件.params);
         }
+        case "retryableError":
+          await 项.options.onCodexError?.(parseCodexErrorNotification(事件.params));
+          break;
         case "failure":
           throw new TwinnyError("Codex Goal tracking failed", "CODEX_THREAD_GOAL_FAILED");
         case "result":
