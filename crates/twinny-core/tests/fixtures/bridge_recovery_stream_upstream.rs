@@ -24,13 +24,21 @@ fn main() {
                 "{{\"id\":\"approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}"
             );
         } else if line.contains("approval") && line.contains("result") {
+            let padding = if std::path::Path::new("large").exists() {
+                "x".repeat(8192)
+            } else {
+                String::new()
+            };
             for n in 0..30 {
-                println!("{{\"method\":\"fixture/before\",\"params\":{{\"n\":{n}}}}}");
+                println!(
+                    "{{\"method\":\"fixture/before\",\"params\":{{\"n\":{n},\"padding\":\"{padding}\"}}}}"
+                );
             }
             println!(
                 "{{\"id\":{pending},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"paused\"}}}}}}"
             );
             io::stdout().flush().unwrap();
+            std::fs::write("prepared", "written").unwrap();
             let mut n = 0;
             while !std::path::Path::new("gate").exists() {
                 println!("{{\"method\":\"fixture/stream\",\"params\":{{\"n\":{n}}}}}");

@@ -14,6 +14,15 @@ impl Drop for Guard {
 
 #[test]
 fn 恢复响应在持续通知时可交付并保持先前审批和通知顺序() {
+    检查恢复响应(false);
+}
+
+#[test]
+fn 恢复响应在受控慢读取时保留审批和通知顺序() {
+    检查恢复响应(true);
+}
+
+fn 检查恢复响应(慢读取: bool) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-recovery-stream-{}-{}",
         std::process::id(),
@@ -23,6 +32,9 @@ fn 恢复响应在持续通知时可交付并保持先前审批和通知顺序()
             .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
+    if 慢读取 {
+        std::fs::write(dir.join("large"), "enabled").unwrap();
+    }
     let fixture = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")
@@ -47,7 +59,9 @@ fn 恢复响应在持续通知时可交付并保持先前审批和通知顺序()
     );
     let mut input = bridge.0.stdin.take().unwrap();
     let stdout = bridge.0.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
+    // Bound the test consumer as well as the real OS pipes. This ensures the
+    // reader cannot silently accumulate the stream while the test pauses.
+    let (tx, rx) = mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let line = line.unwrap();
@@ -98,8 +112,21 @@ fn 恢复响应在持续通知时可交付并保持先前审批和通知顺序()
                 &mut input,
                 json!({"type":"send","message":{"id":"approval","result":{}}}),
             );
+            if 慢读取 {
+                // The fixture writes a large prefix before this marker. Keep
+                // the bounded consumer paused until it has emitted the reply.
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !dir.join("prepared").exists() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "fixture did not emit response"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
         if frame["message"]["method"] == "fixture/before" {
+            assert_eq!(frame["message"]["params"]["n"], before);
             before += 1;
         }
         if frame["type"] == "goal/recoveryResponse" && frame["requestId"] == "req" {
@@ -115,6 +142,7 @@ fn 恢复响应在持续通知时可交付并保持先前审批和通知顺序()
     send(&mut input, json!({"type":"close"}));
     assert!(!bridge.0.wait().unwrap().success());
     drop(input);
+    drop(rx);
     reader.join().unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
