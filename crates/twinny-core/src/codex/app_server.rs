@@ -1659,7 +1659,7 @@ fn main() {
     assert!(args[6].contains("timeout=10"));
     let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
     assert_eq!(std::fs::read_to_string(home.join("identity")).unwrap(), "child");
-    assert_eq!(home, std::env::current_dir().unwrap().join("home 空格"));
+    assert_eq!(home.canonicalize().unwrap(), std::env::current_dir().unwrap().join("home 空格").canonicalize().unwrap());
     assert!(std::env::current_dir().unwrap().to_string_lossy().contains("twinny app server 测试"));
     assert!(std::env::var_os("NO_COLOR").is_some());
     eprintln!("fake stderr");
