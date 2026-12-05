@@ -107,7 +107,8 @@ pub struct 目标投影 {
     不可重试错误: Option<Value>,
     待发送可重试错误: Vec<Value>,
     待发送可重试错误字节: usize,
-    待确认通知: Vec<(Value, u64)>,
+    待确认通知: HashMap<String, Vec<(Value, u64, usize)>>,
+    待确认通知数量: usize,
     待确认通知字节: usize,
 }
 
@@ -139,7 +140,8 @@ impl 目标投影 {
             不可重试错误: None,
             待发送可重试错误: Vec::new(),
             待发送可重试错误字节: 0,
-            待确认通知: Vec::new(),
+            待确认通知: HashMap::new(),
+            待确认通知数量: 0,
             待确认通知字节: 0,
         }
     }
@@ -207,6 +209,7 @@ impl 目标投影 {
         self.待发送可重试错误.clear();
         self.待发送可重试错误字节 = 0;
         self.待确认通知.clear();
+        self.待确认通知数量 = 0;
         self.待确认通知字节 = 0;
         self.消息.clear();
         self.消息索引.clear();
@@ -348,20 +351,7 @@ impl 目标投影 {
                         self.暂停轮次 = Some(轮次.to_owned());
                     }
                 }
-                let 待确认 = std::mem::take(&mut self.待确认通知);
-                self.待确认通知字节 = 0;
-                let 确认前版本 = self.版本;
-                for (待处理, 捕获版本) in 待确认 {
-                    if 待处理["method"] == "thread/goal/updated" && 捕获版本 != 确认前版本
-                    {
-                        continue;
-                    }
-                    if 待处理["params"]["turnId"].as_str() == Some(轮次) {
-                        self.处理通知(&待处理)?;
-                    } else {
-                        self.暂存待确认版本(&待处理, 捕获版本)?;
-                    }
-                }
+                self.处理已确认通知(轮次)?;
             }
             Some("turn/completed") => {
                 let Some(轮次) = 参数
@@ -396,6 +386,9 @@ impl 目标投影 {
                     for 项 in 条目 {
                         self.记录助手消息(项, Some(轮次))?;
                     }
+                }
+                if self.当前轮次.as_deref() == Some(轮次) {
+                    self.处理已确认通知(轮次)?;
                 }
             }
             Some("item/completed") => {
@@ -490,6 +483,7 @@ impl 目标投影 {
                 if let Some(编号) = 轮次
                     && !self.退役轮次.contains(编号)
                     && !self.已开始.contains(编号)
+                    && self.当前轮次.as_deref() != Some(编号)
                 {
                     return self.暂存待确认(消息);
                 }
@@ -531,17 +525,39 @@ impl 目标投影 {
     fn 暂存待确认版本(
         &mut self, 消息: &Value, 版本: u64
     ) -> Result<(), 目标投影错误> {
+        let 轮次 = 消息["params"]["turnId"]
+            .as_str()
+            .expect("待确认通知必须有轮次");
         let 大小 = serde_json::to_vec(消息).map_or(usize::MAX, |值| 值.len());
         let 字节 = self
             .待确认通知字节
             .checked_add(大小)
             .filter(|值| *值 <= 消息字节上限)
             .ok_or(目标投影错误::消息记录超限)?;
-        if self.待确认通知.len() >= 消息记录上限 {
+        if self.待确认通知数量 >= 消息记录上限 {
             return Err(目标投影错误::消息记录超限);
         }
-        self.待确认通知.push((消息.clone(), 版本));
+        self.待确认通知
+            .entry(轮次.to_owned())
+            .or_default()
+            .push((消息.clone(), 版本, 大小));
+        self.待确认通知数量 += 1;
         self.待确认通知字节 = 字节;
+        Ok(())
+    }
+
+    fn 处理已确认通知(&mut self, 轮次: &str) -> Result<(), 目标投影错误> {
+        let 确认前版本 = self.版本;
+        if let Some(待确认) = self.待确认通知.remove(轮次) {
+            self.待确认通知数量 -= 待确认.len();
+            self.待确认通知字节 -= 待确认.iter().map(|(_, _, 大小)| 大小).sum::<usize>();
+            for (待处理, 捕获版本, _) in &待确认 {
+                if 待处理["method"] != "thread/goal/updated" || *捕获版本 == 确认前版本
+                {
+                    self.处理通知(待处理)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1161,6 +1177,56 @@ mod tests {
         assert!(投影.不可重试错误().is_none());
         投影.处理通知(&错误("a", "one", false)).unwrap();
         assert!(投影.不可重试错误().is_none());
+    }
+
+    #[test]
+    fn 待确认事件按轮次取出并保留其他轮次额度() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 错误 = |轮次: &str| {
+            json!({"method":"error","params":{
+                "threadId":"a", "turnId":轮次, "willRetry":true, "error":{"message":"x"}
+            }})
+        };
+        投影.处理通知(&错误("one")).unwrap();
+        投影.处理通知(&错误("two")).unwrap();
+        let 二原地址 = 投影.待确认通知["two"][0].0["params"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        let 总字节 = 投影.待确认通知字节;
+        let 一字节 = 投影.待确认通知["one"][0].2;
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "one", "inProgress"))
+            .unwrap();
+        assert_eq!(投影.取出待发送可重试错误().len(), 1);
+        assert_eq!(投影.待确认通知数量, 1);
+        assert_eq!(投影.待确认通知字节, 总字节 - 一字节);
+        assert_eq!(
+            投影.待确认通知["two"][0].0["params"]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            二原地址
+        );
+    }
+
+    #[test]
+    fn 暂停时完成事件确认未收到开始的轮次错误() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let 错误 = json!({"method":"error","params":{
+            "threadId":"a", "turnId":"one", "willRetry":false, "error":{"message":"failed"}
+        }});
+        投影.处理通知(&错误).unwrap();
+        assert!(投影.不可重试错误().is_none());
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated","params":{
+                "threadId":"a","goal":{"threadId":"a","status":"paused"}
+            }}))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "one", "interrupted"))
+            .unwrap();
+        assert_eq!(投影.不可重试错误(), Some(&错误["params"]));
     }
 
     #[test]
