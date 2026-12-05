@@ -2013,13 +2013,18 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(收到, Some(AppServerEvent::Notification(v)) if v["method"] == "ready"));
-        let 关闭 = tokio::spawn(async move { 连接.关闭().await });
+        let mut 关闭 = tokio::spawn(async move { 连接.关闭().await });
         tokio::time::timeout(Duration::from_secs(10), 进入接收)
             .await
             .unwrap()
             .expect("连接关闭必须进入写入清理");
         assert!(
             tokio::time::timeout(Duration::from_millis(100), &mut 屏障等待)
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut 关闭)
                 .await
                 .is_err()
         );

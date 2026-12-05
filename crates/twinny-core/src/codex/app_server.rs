@@ -1136,7 +1136,7 @@ pub(super) mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn 派发写入屏障等待后台阻塞写结束() {
-        let 放行 = std::env::temp_dir().join(format!(
+        let 读取放行标记路径 = std::env::temp_dir().join(format!(
             "twinny-write-barrier-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -1146,7 +1146,7 @@ pub(super) mod tests {
         ));
         let 脚本 = format!(
             r#"[Console]::Out.WriteLine('{{"method":"ready"}}'); [Console]::Out.Flush(); while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 10 }}; $流=[Console]::OpenStandardInput(); $缓冲=New-Object byte[] 8192; while ($流.Read($缓冲,0,$缓冲.Length) -gt 0) {{}}"#,
-            放行.to_string_lossy().replace('\'', "''")
+            读取放行标记路径.to_string_lossy().replace('\'', "''")
         );
         let mut 进程 = test_app_server(&脚本, "").await;
         assert!(
@@ -1163,13 +1163,13 @@ pub(super) mod tests {
                 .await
                 .is_err()
         );
-        std::fs::write(&放行, "").unwrap();
+        std::fs::write(&读取放行标记路径, "").unwrap();
         tokio::time::timeout(Duration::from_secs(10), 进程.等待已派发写入())
             .await
             .unwrap()
             .unwrap();
         进程.terminate_and_wait().await.unwrap();
-        std::fs::remove_file(放行).unwrap();
+        std::fs::remove_file(读取放行标记路径).unwrap();
     }
 
     #[cfg(windows)]
@@ -1815,6 +1815,69 @@ fn main() {
             assert!(后代句柄.has_exited().unwrap());
         }
         std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd包装的钩子参数与原生程序一致() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny argv %!^& 中文 {} {}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 程序 = 目录.join("argv_probe.exe");
+        let 包装 = 目录.join("entry %!^& 中文.cmd");
+        let 源码 =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/argv_probe.rs");
+        let 状态 = std::process::Command::new("rustc")
+            .arg(源码)
+            .arg("-o")
+            .arg(&程序)
+            .status()
+            .unwrap();
+        assert!(状态.success());
+        std::fs::write(&包装, "@echo off\r\n\"%~dp0argv_probe.exe\" %*\r\n").unwrap();
+        for 钩子 in [
+            r#"& 'C:\目录 with spaces\it''s %SystemRoot% !PATH! ^ & | < >' '尾部\\'"#,
+            r#"& 'C:\quoted\"value\"\工具.exe' 'line & echo TWINNY_PROBE'"#,
+        ] {
+            let mut 直接 =
+                AppServerProcess::启动并配置_bash_钩子(&程序, &目录, None, Some(钩子))
+                    .await
+                    .unwrap();
+            let 直接响应 = tokio::time::timeout(
+                Duration::from_secs(10),
+                直接.request(1, "initialize", json!({})),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            直接.terminate_and_wait().await.unwrap();
+            let mut shim =
+                AppServerProcess::启动并配置_bash_钩子(&包装, &目录, None, Some(钩子))
+                    .await
+                    .unwrap();
+            let 包装响应 = tokio::time::timeout(
+                Duration::from_secs(10),
+                shim.request(1, "initialize", json!({})),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(包装响应, 直接响应);
+            shim.terminate_and_wait().await.unwrap();
+        }
+        std::fs::remove_file(包装).unwrap();
+        let 符号 = 程序.with_extension("pdb");
+        if 符号.exists() {
+            std::fs::remove_file(符号).unwrap();
+        }
+        std::fs::remove_file(程序).unwrap();
+        std::fs::remove_dir(目录).unwrap();
     }
 
     #[cfg(windows)]
