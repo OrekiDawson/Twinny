@@ -2,6 +2,10 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use thiserror::Error;
 #[cfg(not(windows))]
 use tokio::process::Child;
@@ -172,15 +176,37 @@ pub enum ProcessError {
     Io(#[from] io::Error),
     #[error("failed to terminate child process tree: {0}")]
     ProcessTreeTermination(String),
+    #[error(transparent)]
+    Poll(#[from] ProcessWaitError),
+}
+
+#[derive(Debug, Error)]
+pub enum ProcessWaitError {
+    #[error("failed to poll child process: {0}")]
+    Io(#[from] io::Error),
+    #[error("root process exited with {status:?}, but descendant cleanup failed: {cleanup_error}")]
+    Cleanup {
+        status: ExitStatus,
+        cleanup_error: String,
+    },
+}
+
+impl ProcessWaitError {
+    pub fn root_exit_status(&self) -> Option<ExitStatus> {
+        match self {
+            Self::Io(_) => None,
+            Self::Cleanup { status, .. } => Some(*status),
+        }
+    }
 }
 
 /// Owns a process and the platform-native boundary used to stop all of its descendants.
 pub struct ManagedProcess {
     child: WrappedChild,
     process_id: Option<u32>,
-    cleanup_error: Option<String>,
-    #[cfg(unix)]
-    进程组终止已确认: bool,
+    cleanup_error: Arc<Mutex<Option<String>>>,
+    进程树终止已确认: Arc<AtomicBool>,
+    清理回退已排队: Arc<AtomicBool>,
     #[cfg(windows)]
     job_handle: JobObjectHandle,
     #[cfg(windows)]
@@ -194,6 +220,9 @@ pub(crate) struct ProcessTreeTerminationHandle {
     job_handle: Option<JobObjectHandle>,
     #[cfg(windows)]
     direct_process_handle: Option<DirectProcessHandle>,
+    cleanup_error: Arc<Mutex<Option<String>>>,
+    进程树终止已确认: Arc<AtomicBool>,
+    清理回退已排队: Arc<AtomicBool>,
 }
 
 impl ProcessTreeTerminationHandle {
@@ -205,40 +234,112 @@ impl ProcessTreeTerminationHandle {
             job_handle: None,
             #[cfg(windows)]
             direct_process_handle: None,
+            cleanup_error: Arc::new(Mutex::new(None)),
+            进程树终止已确认: Arc::new(AtomicBool::new(false)),
+            清理回退已排队: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    #[cfg(windows)]
+    #[cfg(test)]
+    fn simulate_job_termination_failure(&self) -> Self {
+        let mut handle = self.clone();
+        handle.job_handle = None;
+        handle
     }
 
     pub(crate) fn terminate(&self) -> io::Result<()> {
         #[cfg(windows)]
         {
-            let job_error = match &self.job_handle {
-                Some(job_handle) => match job_handle.terminate(1) {
-                    Ok(()) => return Ok(()),
-                    Err(error) => error.to_string(),
-                },
-                None => "managed process has no Windows Job Object handle".to_owned(),
-            };
-            match 同步清理_windows_子进程树(self.process_id) {
-                Ok(()) => Ok(()),
-                Err(taskkill_error) => match self.terminate_direct_child() {
-                    Ok(()) => Err(io::Error::other(format!(
-                        "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child was terminated and reaped but descendants were not confirmed"
-                    ))),
-                    Err(root_error) => Err(io::Error::other(format!(
-                        "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child cleanup failed: {root_error}"
-                    ))),
-                },
+            let result = self
+                .job_handle
+                .as_ref()
+                .ok_or_else(|| {
+                    io::Error::other("managed process has no Windows Job Object handle")
+                })?
+                .terminate(1)
+                .map_err(io::Error::other);
+            if result.is_ok() {
+                self.进程树终止已确认.store(true, Ordering::Release);
+                self.clear_cleanup_error();
             }
+            result
         }
 
         #[cfg(unix)]
         {
-            terminate_process_tree(self.process_id)
+            let result = terminate_process_tree(self.process_id);
+            if result.is_ok() {
+                self.进程树终止已确认.store(true, Ordering::Release);
+            }
+            result
         }
 
         #[cfg(not(any(unix, windows)))]
         {
             Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn schedule_fallback(&self, job_error: String) -> io::Result<()> {
+        if self
+            .清理回退已排队
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(());
+        }
+        let process_tree = self.clone();
+        let result = std::thread::Builder::new()
+            .name("twinny-process-tree-cleanup".to_owned())
+            .spawn(move || {
+                match 同步清理_windows_子进程树(process_tree.process_id) {
+                    Ok(()) => {
+                        process_tree
+                            .进程树终止已确认
+                            .store(true, Ordering::Release);
+                        process_tree.clear_cleanup_error();
+                    }
+                    Err(taskkill_error) => match process_tree.terminate_direct_child() {
+                        Ok(()) => process_tree.record_cleanup_error(format!(
+                            "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child was terminated and reaped but descendants were not confirmed"
+                        )),
+                        Err(root_error) => process_tree.record_cleanup_error(format!(
+                            "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child cleanup failed: {root_error}"
+                        )),
+                    },
+                }
+            })
+            .map(|_| ());
+        if result.is_err() {
+            self.清理回退已排队.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    pub(crate) fn terminate_or_schedule_fallback(&self) {
+        if let Err(error) = self.terminate() {
+            #[cfg(windows)]
+            if let Err(schedule_error) = self.schedule_fallback(error.to_string()) {
+                self.record_cleanup_error(format!(
+                    "{error}; scheduling process cleanup failed: {schedule_error}"
+                ));
+            }
+            #[cfg(not(windows))]
+            self.record_cleanup_error(error.to_string());
+        }
+    }
+
+    fn record_cleanup_error(&self, error: String) {
+        if let Ok(mut cleanup_error) = self.cleanup_error.lock() {
+            *cleanup_error = Some(error);
+        }
+    }
+
+    fn clear_cleanup_error(&self) {
+        if let Ok(mut cleanup_error) = self.cleanup_error.lock() {
+            *cleanup_error = None;
         }
     }
 
@@ -289,7 +390,9 @@ impl ManagedProcess {
             Ok(Self {
                 child,
                 process_id,
-                cleanup_error: None,
+                cleanup_error: Arc::new(Mutex::new(None)),
+                进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                清理回退已排队: Arc::new(AtomicBool::new(false)),
                 job_handle,
                 direct_process_handle,
             })
@@ -304,8 +407,9 @@ impl ManagedProcess {
             Ok(Self {
                 child,
                 process_id,
-                cleanup_error: None,
-                进程组终止已确认: false,
+                cleanup_error: Arc::new(Mutex::new(None)),
+                进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                清理回退已排队: Arc::new(AtomicBool::new(false)),
             })
         }
 
@@ -316,7 +420,9 @@ impl ManagedProcess {
             Ok(Self {
                 child,
                 process_id,
-                cleanup_error: None,
+                cleanup_error: Arc::new(Mutex::new(None)),
+                进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                清理回退已排队: Arc::new(AtomicBool::new(false)),
             })
         }
     }
@@ -346,10 +452,28 @@ impl ManagedProcess {
         return self.child.stderr.take();
     }
 
-    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, ProcessWaitError> {
         let status = self.try_wait_root()?;
-        if let Some(status) = status {
-            self.cleanup_after_abnormal_exit(&status);
+        if let Some(status) = status
+            && !status.success()
+            && !self.进程树终止已确认.load(Ordering::Acquire)
+            && let Err(error) = self.start_kill()
+        {
+            let cleanup_error = error.to_string();
+            self.record_cleanup_error(cleanup_error.clone());
+            #[cfg(windows)]
+            if let Err(schedule_error) = self
+                .process_tree_termination_handle()
+                .schedule_fallback(cleanup_error.clone())
+            {
+                self.record_cleanup_error(format!(
+                    "{cleanup_error}; scheduling process cleanup failed: {schedule_error}"
+                ));
+            }
+            return Err(ProcessWaitError::Cleanup {
+                status,
+                cleanup_error,
+            });
         }
         Ok(status)
     }
@@ -370,37 +494,50 @@ impl ManagedProcess {
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        let status = self.wait_root().await?;
-        self.cleanup_after_abnormal_exit(&status);
-        #[cfg(windows)]
-        if let Err(error) = self.child.wait().await {
-            self.cleanup_error = Some(match self.cleanup_error.take() {
-                Some(cleanup_error) => {
-                    format!("{cleanup_error}; waiting for the Job Object failed: {error}")
-                }
-                None => format!("waiting for the Job Object failed: {error}"),
-            });
+        let 根进程退出状态 = self.wait_root().await?;
+        if !根进程退出状态.success()
+            && !self.进程树终止已确认.load(Ordering::Acquire)
+            && let Err(error) = self.terminate_and_wait().await
+        {
+            let cleanup_error = error.to_string();
+            self.record_cleanup_error(cleanup_error.clone());
+            #[cfg(windows)]
+            if let Err(schedule_error) = self
+                .process_tree_termination_handle()
+                .schedule_fallback(cleanup_error.clone())
+            {
+                self.record_cleanup_error(format!(
+                    "{cleanup_error}; scheduling process cleanup failed: {schedule_error}"
+                ));
+            }
         }
-        Ok(status)
+        #[cfg(windows)]
+        if (根进程退出状态.success() || self.cleanup_error().is_none())
+            && let Err(error) = self.child.wait().await
+        {
+            self.record_cleanup_error(format!("waiting for the Job Object failed: {error}"));
+        }
+        Ok(根进程退出状态)
     }
 
-    fn cleanup_after_abnormal_exit(&mut self, status: &ExitStatus) {
-        if status.success() {
-            return;
+    fn record_cleanup_error(&self, error: String) {
+        if let Ok(mut cleanup_error) = self.cleanup_error.lock() {
+            *cleanup_error = Some(error);
         }
-        if let Err(error) = self.process_tree_termination_handle().terminate() {
-            self.cleanup_error = Some(error.to_string());
-        } else {
-            #[cfg(unix)]
-            {
-                self.进程组终止已确认 = true;
-            }
+    }
+
+    fn clear_cleanup_error(&self) {
+        if let Ok(mut cleanup_error) = self.cleanup_error.lock() {
+            *cleanup_error = None;
         }
     }
 
     /// Returns a process-tree cleanup failure observed while waiting, without losing the root exit status.
-    pub fn cleanup_error(&self) -> Option<&str> {
-        self.cleanup_error.as_deref()
+    pub fn cleanup_error(&self) -> Option<String> {
+        self.cleanup_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone())
     }
 
     pub(crate) fn process_tree_termination_handle(&self) -> ProcessTreeTerminationHandle {
@@ -410,30 +547,33 @@ impl ManagedProcess {
             job_handle: Some(self.job_handle.clone()),
             #[cfg(windows)]
             direct_process_handle: self.direct_process_handle.clone(),
+            cleanup_error: Arc::clone(&self.cleanup_error),
+            进程树终止已确认: Arc::clone(&self.进程树终止已确认),
+            清理回退已排队: Arc::clone(&self.清理回退已排队),
         }
     }
 
     pub fn start_kill(&mut self) -> io::Result<()> {
+        if self.进程树终止已确认.load(Ordering::Acquire) {
+            return Ok(());
+        }
         #[cfg(windows)]
-        return self.job_handle.terminate(1);
+        self.job_handle.terminate(1).map_err(io::Error::other)?;
         #[cfg(unix)]
         {
-            if self.进程组终止已确认 {
-                Ok(())
-            } else {
-                terminate_process_tree(self.process_id)?;
-                self.进程组终止已确认 = true;
-                Ok(())
-            }
+            terminate_process_tree(self.process_id)?;
         }
         #[cfg(not(any(unix, windows)))]
-        return self.child.start_kill();
+        self.child.start_kill()?;
+        self.进程树终止已确认.store(true, Ordering::Release);
+        self.clear_cleanup_error();
+        Ok(())
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, ProcessError> {
         #[cfg(windows)]
         {
-            let 根进程退出状态 = self.try_wait()?;
+            let 根进程退出状态 = self.try_wait_root()?;
             if let Err(作业对象错误) = self.start_kill() {
                 if 根进程退出状态.is_some() {
                     return Err(ProcessError::ProcessTreeTermination(
@@ -471,13 +611,13 @@ impl ManagedProcess {
             }
             match 根进程退出状态 {
                 Some(status) => Ok(status),
-                None => self.wait().await.map_err(ProcessError::Io),
+                None => self.child.wait().await.map_err(ProcessError::Io),
             }
         }
 
         #[cfg(unix)]
         {
-            let root_status = self.try_wait()?;
+            let root_status = self.try_wait_root()?;
             if let Err(进程组错误) = self.start_kill() {
                 if root_status.is_none() {
                     if let Err(根进程终止错误) = self.child.start_kill() {
@@ -495,16 +635,16 @@ impl ManagedProcess {
             }
             match root_status {
                 Some(status) => Ok(status),
-                None => self.wait().await.map_err(ProcessError::Io),
+                None => self.wait_root().await.map_err(ProcessError::Io),
             }
         }
 
         #[cfg(not(any(unix, windows)))]
         {
-            if self.try_wait()?.is_none() {
+            if self.try_wait_root()?.is_none() {
                 self.start_kill()?;
             }
-            self.wait().await.map_err(ProcessError::Io)
+            self.wait_root().await.map_err(ProcessError::Io)
         }
     }
 }
@@ -652,13 +792,12 @@ fn windows_taskkill_exe() -> io::Result<PathBuf> {
 
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
-        // The OS Job Object/process group remains available after the root exits.
-        if self.process_tree_termination_handle().terminate().is_err() {
-            #[cfg(windows)]
-            let _ = self.child.inner_mut().start_kill();
-            #[cfg(not(windows))]
-            let _ = self.child.start_kill();
+        #[cfg(unix)]
+        if self.进程树终止已确认.load(Ordering::Acquire) {
+            return;
         }
+        self.process_tree_termination_handle()
+            .terminate_or_schedule_fallback();
     }
 }
 
@@ -1000,7 +1139,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn taskkill_fallback_terminates_and_waits_for_the_direct_process() {
+    async fn taskkill回退会终止直接子进程并确认退出() {
         let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
             .spawn("Start-Sleep -Seconds 60", Path::new("."))
             .await
@@ -1039,6 +1178,32 @@ mod tests {
             .expect("direct child should already be reaped")
             .unwrap();
         assert!(!状态.success());
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn 取消回退将taskkill等待移出调用线程并完成回收() {
+        let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn("Start-Sleep -Seconds 60", Path::new("."))
+            .await
+            .unwrap();
+        let 进程树 = 子进程
+            .process_tree_termination_handle()
+            .simulate_job_termination_failure();
+        let 开始时间 = std::time::Instant::now();
+        进程树.terminate_or_schedule_fallback();
+        assert!(开始时间.elapsed() < Duration::from_millis(250));
+
+        let 状态 = tokio::time::timeout(Duration::from_secs(8), 子进程.wait())
+            .await
+            .expect("background taskkill did not stop and reap the child")
+            .unwrap();
+        assert!(!状态.success());
+        assert!(
+            进程树
+                .进程树终止已确认
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
     }
 
     #[tokio::test]
@@ -1090,7 +1255,7 @@ mod tests {
 
         #[cfg(unix)]
         {
-            assert!(process.进程组终止已确认);
+            assert!(process.进程树终止已确认.load(Ordering::Acquire));
             process.start_kill().unwrap();
         }
 

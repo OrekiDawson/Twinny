@@ -11,7 +11,9 @@ use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 
-use crate::process::{ManagedProcess, ProcessError, ProcessTreeTerminationHandle};
+use crate::process::{
+    ManagedProcess, ProcessError, ProcessTreeTerminationHandle, ProcessWaitError,
+};
 
 const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
@@ -44,6 +46,13 @@ pub enum AppServerError {
     },
     #[error("failed to terminate Codex App Server process tree: {0}")]
     ProcessTreeTermination(String),
+    #[error(
+        "Codex App Server exited with {status:?}, but process-tree cleanup failed: {cleanup_error}"
+    )]
+    ProcessCleanupAfterExit {
+        status: ExitStatus,
+        cleanup_error: String,
+    },
     #[error("Codex App Server session is unusable after an earlier failure")]
     SessionUnusable,
     #[error("event handler returned a response for a non-request App Server event")]
@@ -273,7 +282,7 @@ impl Drop for ResponseDeliveryGuard {
     fn drop(&mut self) {
         if self.armed {
             self.unusable.store(true, Ordering::Release);
-            let _ = self.process_tree.terminate();
+            self.process_tree.terminate_or_schedule_fallback();
         }
     }
 }
@@ -784,14 +793,19 @@ impl AppServerProcess {
         if !self.terminated
             && let Err(error) = self.terminate_and_wait().await
         {
-            self.cleanup_error = Some(error.to_string());
+            let cleanup_error = error.to_string();
+            self.cleanup_error = Some(cleanup_error.clone());
+            return Err(AppServerError::ProcessCleanupAfterExit {
+                status,
+                cleanup_error,
+            });
         }
         Ok(Some(status))
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
-        self.terminated = true;
-        self.child
+        let status = self
+            .child
             .terminate_and_wait()
             .await
             .map_err(|错误| match 错误 {
@@ -799,7 +813,17 @@ impl AppServerProcess {
                 ProcessError::ProcessTreeTermination(错误) => {
                     AppServerError::ProcessTreeTermination(错误)
                 }
-            })
+                ProcessError::Poll(ProcessWaitError::Io(错误)) => AppServerError::Io(错误),
+                ProcessError::Poll(ProcessWaitError::Cleanup {
+                    status,
+                    cleanup_error,
+                }) => AppServerError::ProcessCleanupAfterExit {
+                    status,
+                    cleanup_error,
+                },
+            })?;
+        self.terminated = true;
+        Ok(status)
     }
 
     pub fn id(&self) -> Option<u32> {
