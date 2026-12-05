@@ -277,6 +277,20 @@ test("existing unprefixed releases are read-only unless a draft belongs to this 
   assert.equal(mutations, 0);
 });
 
+test("accepts a complete release published during asset reconciliation without mutations", async () => {
+  const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
+  const draft = { id: 96, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  const published = { ...draft, draft: false, assets: [...files].map(([name, content]) => ({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` })) };
+  let reads = 0;
+  let mutations = 0;
+  await reconcileRelease({
+    version, files, directory: "artifacts",
+    getRelease: async () => ++reads < 3 ? draft : published,
+    command: () => { mutations++; }, upload: async () => { mutations++; }, runId: "123"
+  });
+  assert.equal(mutations, 0);
+});
+
 test("release creation rechecks ownership before changing the returned draft", async () => {
   let reads = 0;
   let subsequentMutations = 0;
