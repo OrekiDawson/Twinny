@@ -383,12 +383,16 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
     return;
   }
   if (typeof verifyOrder !== "function") throw new Error("GitHub release order verifier is required");
-  await verifyOrder(version);
   for (const [name, bytes] of files) {
     const current = await getRelease();
     if (!current?.draft) throw new Error("GitHub draft state changed; refusing to upload");
     if (validateStarters(current).length) throw new Error("GitHub starter assets require manual inspection; see docs/发行恢复.md");
-    if (checkRelease(current, version, files).includes(name)) await upload(releaseId, name, bytes);
+    if (!checkRelease(current, version, files).includes(name)) continue;
+    await verifyOrder(version);
+    const 上传前 = await getRelease();
+    if (!上传前?.draft) throw new Error("GitHub draft state changed; refusing to upload");
+    if (validateStarters(上传前).length) throw new Error("GitHub starter assets require manual inspection; see docs/发行恢复.md");
+    if (checkRelease(上传前, version, files).includes(name)) await upload(releaseId, name, bytes);
   }
   const checked = await getRelease();
   if (!checked?.draft) throw new Error("GitHub draft state changed; refusing to publish");

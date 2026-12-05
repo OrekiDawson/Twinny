@@ -9,7 +9,7 @@ import test from "node:test";
 import { assertStableUpgrade, checkRelease, compareVersions, createDraftRelease, 选择发行提交哈希, 确保发行标签, readArtifact, reconcileRelease as 对齐发行, releasePolicy, releaseReader, uploadAsset, 校验发行候选顺序, 校验稳定版候选版本 } from "./发行渠道.mjs";
 
 process.env.GITHUB_RUN_ID = "123";
-const reconcileRelease = (参数) => 对齐发行({ verifyOrder: async () => {}, ...参数 });
+const 带默认顺序校验的发行对齐 = (参数) => 对齐发行({ verifyOrder: async () => {}, ...参数 });
 const version = "0.1.3-alpha.123.1";
 const bytes = Buffer.from("release archive");
 const sums = Buffer.from("checksums");
@@ -325,11 +325,11 @@ test("GitHub release stays draft until uploaded assets match", async () => {
     assert.equal(state.draft, true);
     state.assets.push({ name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
   };
-  await reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, createDraft: async () => { command("gh", ["release", "create", version, "--draft", "--prerelease"]); return { id: 42 }; }, command, upload });
+  await 带默认顺序校验的发行对齐({ version, files, directory: "artifacts", getRelease: async () => state, createDraft: async () => { command("gh", ["release", "create", version, "--draft", "--prerelease"]); return { id: 42 }; }, command, upload });
   assert.deepEqual(commands, ["create", "upload", "upload", "edit"]);
   state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [{ name: "package.tgz", state: "uploaded", digest: "sha256:wrong" }] };
   commands.length = 0;
-  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
+  await assert.rejects(带默认顺序校验的发行对齐({ version, files, directory: "artifacts", getRelease: async () => state, command, upload }), /hash/);
   assert.equal(state.draft, true);
   assert.deepEqual(commands, []);
 });
@@ -338,7 +338,7 @@ test("发布稳定版时显式设为 Latest", async () => {
   const stable = "1.2.3";
   const state = { id: 43, tag_name: stable, prerelease: false, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
   let patchArgs;
-  await reconcileRelease({
+  await 带默认顺序校验的发行对齐({
     version: stable,
     files: new Map(),
     directory: "artifacts",
@@ -361,7 +361,7 @@ test("发行提交校验优先使用 Actions SHA，并支持独立 CLI 参数", 
 test("恢复或核验已有发行时不要求新建标签所需的提交 SHA", async () => {
   const 已有发行 = { id: 44, tag_name: version, prerelease: true, draft: false, assets: [] };
   let 创建草稿次数 = 0;
-  await reconcileRelease({
+  await 带默认顺序校验的发行对齐({
     version,
     files: new Map(),
     directory: "artifacts",
@@ -396,7 +396,7 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
     state.assets.push({ name: 附件名称, state: "uploaded", digest: `sha256:${hash(附件内容, "sha256")}` });
   };
 
-  await reconcileRelease({
+  await 带默认顺序校验的发行对齐({
     version,
     files,
     directory: "artifacts",
@@ -408,7 +408,7 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
   });
 
   assert.deepEqual(waits, [250, 500, 1000]);
-  assert.equal(reads, 9);
+  assert.equal(reads, 11);
   assert.equal(state.draft, false);
 });
 
@@ -430,7 +430,7 @@ test("新建草稿按 ID 查询超时后重试同一发行且不重复创建", a
     if (args.includes("PATCH")) 发行状态.draft = false;
   };
 
-  await reconcileRelease({
+  await 带默认顺序校验的发行对齐({
     version,
     files: 文件,
     directory: "artifacts",
@@ -463,7 +463,7 @@ test("RC creates a GitHub prerelease with an RC title", async () => {
       state = { id: 42, tag_name: rc, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
     } else if (args.includes("PATCH")) state.draft = false;
   };
-  await reconcileRelease({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, createDraft: async () => { command("gh", ["release", "create", rc, "--draft", "--prerelease", `RC ${rc}`]); return { id: 42 }; }, command, upload: async () => {} });
+  await 带默认顺序校验的发行对齐({ version: rc, files: new Map(), directory: "artifacts", getRelease: async () => state, createDraft: async () => { command("gh", ["release", "create", rc, "--draft", "--prerelease", `RC ${rc}`]); return { id: 42 }; }, command, upload: async () => {} });
   assert.equal(state.draft, false);
 });
 
@@ -484,9 +484,9 @@ test("failed upload requires manual inspection of starter assets before retry", 
     state.assets.push({ id: 18, name, state: "uploaded", digest: `sha256:${hash(content, "sha256")}` });
   };
   const args = { version, files, directory: "artifacts", getRelease, createDraft: async () => { command("gh", ["release", "create", version]); return { id: 42 }; }, command, upload };
-  await assert.rejects(reconcileRelease(args), /upload failed/);
+  await assert.rejects(带默认顺序校验的发行对齐(args), /upload failed/);
   failUpload = false;
-  await assert.rejects(reconcileRelease(args), (error) => {
+  await assert.rejects(带默认顺序校验的发行对齐(args), (error) => {
     assert.match(error.message, /manual inspection/);
     assert.match(error.message, /release ID 42/);
     assert.match(error.message, /"package\.tgz" \(asset ID 17\)/);
@@ -495,10 +495,10 @@ test("failed upload requires manual inspection of starter assets before retry", 
   });
   assert.equal(state.assets[0].state, "starter");
   state.assets = [];
-  await reconcileRelease(args);
+  await 带默认顺序校验的发行对齐(args);
   assert.equal(state.draft, false);
   state.assets = [{ id: 17, name: "package.tgz", state: "starter" }];
-  await assert.rejects(reconcileRelease(args), /Unsafe/);
+  await assert.rejects(带默认顺序校验的发行对齐(args), /Unsafe/);
 });
 
 test("a later duplicate starter prevents all asset deletions", async () => {
@@ -509,7 +509,7 @@ test("a later duplicate starter prevents all asset deletions", async () => {
     { id: 19, name: "SHA256SUMS", state: "starter" }
   ] };
   let commands = 0;
-  await assert.rejects(reconcileRelease({ version, files, directory: "artifacts", getRelease: async () => release, createDraft: async () => { commands++; return { id: 42 }; }, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
+  await assert.rejects(带默认顺序校验的发行对齐({ version, files, directory: "artifacts", getRelease: async () => release, createDraft: async () => { commands++; return { id: 42 }; }, command: () => { commands++; }, upload: async () => {} }), /Duplicate/);
   assert.equal(commands, 0);
 });
 
@@ -687,7 +687,7 @@ test("new-draft visibility retries query the release by ID", async () => {
 test("new-draft lookup stops after its bounded visibility retries", async () => {
   const 等待间隔 = [];
   let 读取次数 = 0;
-  await assert.rejects(reconcileRelease({
+  await assert.rejects(带默认顺序校验的发行对齐({
     version,
     files: new Map(),
     directory: "artifacts",
@@ -707,12 +707,12 @@ test("发行草稿必须属于当前运行且每次写入前复核", async () =>
   const 草稿 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
   for (const 原文 of [undefined, "<!-- twinny-release-run:124 -->", "prefix <!-- twinny-release-run:123 -->"]) {
     let 写入 = 0;
-    await assert.rejects(reconcileRelease({ version, files: 文件, getRelease: async () => ({ ...草稿, body: 原文 }), upload: async () => { 写入++; }, command: () => { 写入++; } }), /another workflow run/);
+    await assert.rejects(带默认顺序校验的发行对齐({ version, files: 文件, getRelease: async () => ({ ...草稿, body: 原文 }), upload: async () => { 写入++; }, command: () => { 写入++; } }), /another workflow run/);
     assert.equal(写入, 0);
   }
   for (const 变更 of [ { body: "<!-- twinny-release-run:124 -->" }, { draft: false }, { id: 43 } ]) {
     let 读取 = 0, 写入 = 0;
-    await assert.rejects(reconcileRelease({ version, files: 文件, getRelease: async () => ++读取 === 1 ? 草稿 : { ...草稿, ...变更 }, upload: async () => { 写入++; }, command: () => { 写入++; } }));
+    await assert.rejects(带默认顺序校验的发行对齐({ version, files: 文件, getRelease: async () => ++读取 === 1 ? 草稿 : { ...草稿, ...变更 }, upload: async () => { 写入++; }, command: () => { 写入++; } }));
     assert.equal(写入, 0);
   }
 });
@@ -723,7 +723,7 @@ test("新建草稿读回缺少归属标识或编号变化时拒绝写入", async
     { id: 43, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] }
   ]) {
     let 读取 = 0, 写入 = 0;
-    await assert.rejects(reconcileRelease({ version, files: new Map(), getRelease: async () => ++读取 === 1 ? null : 发行, createDraft: async () => ({ id: 42 }), waitForRelease: async () => {}, upload: async () => { 写入++; }, command: () => { 写入++; } }));
+    await assert.rejects(带默认顺序校验的发行对齐({ version, files: new Map(), getRelease: async () => ++读取 === 1 ? null : 发行, createDraft: async () => ({ id: 42 }), waitForRelease: async () => {}, upload: async () => { 写入++; }, command: () => { 写入++; } }));
     assert.equal(写入, 0);
   }
 });
@@ -732,8 +732,8 @@ test("已有公开发行只校验不修改", async () => {
   const 发行 = { id: 42, tag_name: version, prerelease: true, draft: false, assets: [{ name: "one", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }] };
   let 写入 = 0;
   const 参数 = { version, files: new Map([["one", bytes]]), getRelease: async () => 发行, upload: async () => { 写入++; }, command: () => { 写入++; } };
-  await reconcileRelease(参数);
-  await assert.rejects(reconcileRelease({ ...参数, files: new Map([["missing", sums]]) }), /missing assets/);
+  await 带默认顺序校验的发行对齐(参数);
+  await assert.rejects(带默认顺序校验的发行对齐({ ...参数, files: new Map([["missing", sums]]) }), /missing assets/);
   assert.equal(写入, 0);
 });
 
@@ -741,12 +741,12 @@ test("已有公开发行只校验不修改", async () => {
 test("上传后草稿身份或状态变化时不得公开发行", async () => {
   const 草稿 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
   for (const 变更 of [{ body: "<!-- twinny-release-run:124 -->" }, { draft: false }, { tag_name: "1.0.0" }]) {
-    let 读取 = 0, 公开 = 0;
+    let 公开 = 0;
     const 状态 = structuredClone(草稿);
-    await assert.rejects(reconcileRelease({
+    await assert.rejects(带默认顺序校验的发行对齐({
       version,
       files: new Map([["one", bytes]]),
-      getRelease: async () => ++读取 < 3 ? structuredClone(状态) : { ...structuredClone(状态), ...变更 },
+      getRelease: async () => 状态.assets.length === 0 ? structuredClone(状态) : { ...structuredClone(状态), ...变更 },
       upload: async (_id, 名称, 内容) => 状态.assets.push({ name: 名称, state: "uploaded", digest: `sha256:${hash(内容, "sha256")}` }),
       command: () => { 公开++; }
     }));
@@ -758,7 +758,7 @@ test("上传后草稿身份或状态变化时不得公开发行", async () => {
 test("发行运行标识缺失或无效时拒绝远端操作", async () => {
   for (const 标识 of ["", "0", "-1", "1.2", "123\n"]) {
     let 读取 = 0;
-    await assert.rejects(reconcileRelease({ version, files: new Map(), runId: 标识, getRelease: async () => { 读取++; } }), /run ID/);
+    await assert.rejects(带默认顺序校验的发行对齐({ version, files: new Map(), runId: 标识, getRelease: async () => { 读取++; } }), /run ID/);
     assert.equal(读取, 0);
   }
 });
@@ -769,7 +769,7 @@ test("重试发行在上传和公开前检查版本顺序", async () => {
   for (const 失败阶段 of [1, 2]) {
     let 检查 = 0, 上传 = 0, 公开 = 0;
     const 状态 = structuredClone(草稿);
-    await assert.rejects(reconcileRelease({
+    await assert.rejects(带默认顺序校验的发行对齐({
       version,
       files: new Map([["one", bytes]]),
       getRelease: async () => structuredClone(状态),
@@ -792,7 +792,7 @@ test("重试发行在上传和公开前检查版本顺序", async () => {
 
 test("过期版本不得创建新发行草稿", async () => {
   let 新建 = 0;
-  await assert.rejects(reconcileRelease({
+  await assert.rejects(带默认顺序校验的发行对齐({
     version,
     files: new Map(),
     getRelease: async () => null,
@@ -806,12 +806,69 @@ test("过期版本不得创建新发行草稿", async () => {
 test("版本顺序查询期间草稿归属改变时拒绝公开", async () => {
   const 状态 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
   let 检查 = 0, 公开 = 0;
-  await assert.rejects(reconcileRelease({
+  await assert.rejects(带默认顺序校验的发行对齐({
     version,
     files: new Map(),
     getRelease: async () => structuredClone(状态),
-    verifyOrder: async () => { if (++检查 === 2) 状态.body = "<!-- twinny-release-run:124 -->"; },
+    verifyOrder: async () => { if (++检查 === 1) 状态.body = "<!-- twinny-release-run:124 -->"; },
     command: () => { 公开++; }
   }), /another workflow run/);
   assert.equal(公开, 0);
+});
+
+test("后续资产上传前发现更高版本时停止发行", async () => {
+  const 状态 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  let 检查 = 0, 公开 = 0;
+  const 上传 = [];
+  await assert.rejects(带默认顺序校验的发行对齐({
+    version, files: new Map([["one", bytes], ["two", bytes]]),
+    getRelease: async () => structuredClone(状态),
+    verifyOrder: async () => { if (++检查 === 2) throw new Error("newer release already exists"); },
+    upload: async (_id, 名称, 内容) => {
+      上传.push(名称);
+      状态.assets.push({ name: 名称, state: "uploaded", digest: `sha256:${hash(内容, "sha256")}` });
+    },
+    command: () => { 公开++; }
+  }), /newer release/);
+  assert.deepEqual(上传, ["one"]);
+  assert.equal(公开, 0);
+});
+
+test("顺序查询期间并发补齐资产时跳过上传并在公开前再次检查", async () => {
+  const 状态 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  let 检查 = 0, 上传 = 0;
+  await 带默认顺序校验的发行对齐({
+    version, files: new Map([["one", bytes]]),
+    getRelease: async () => structuredClone(状态),
+    verifyOrder: async () => {
+      if (++检查 === 1) 状态.assets.push({ name: "one", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` });
+    },
+    upload: async () => { 上传++; },
+    command: () => { 状态.draft = false; }
+  });
+  assert.equal(上传, 0);
+  assert.equal(检查, 2);
+});
+
+test("资产齐全的草稿仅在公开前检查顺序", async () => {
+  const 状态 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [{ name: "one", state: "uploaded", digest: `sha256:${hash(bytes, "sha256")}` }] };
+  let 检查 = 0;
+  await 带默认顺序校验的发行对齐({
+    version, files: new Map([["one", bytes]]), getRelease: async () => structuredClone(状态),
+    verifyOrder: async () => { 检查++; },
+    upload: async () => { throw new Error("unexpected upload"); },
+    command: () => { 状态.draft = false; }
+  });
+  assert.equal(检查, 1);
+});
+
+test("上传前顺序查询期间草稿归属改变时拒绝上传", async () => {
+  const 状态 = { id: 42, tag_name: version, prerelease: true, draft: true, body: "<!-- twinny-release-run:123 -->", assets: [] };
+  let 上传 = 0;
+  await assert.rejects(带默认顺序校验的发行对齐({
+    version, files: new Map([["one", bytes]]), getRelease: async () => structuredClone(状态),
+    verifyOrder: async () => { 状态.body = "<!-- twinny-release-run:124 -->"; },
+    upload: async () => { 上传++; }
+  }), /another workflow run/);
+  assert.equal(上传, 0);
 });
