@@ -6,4 +6,7 @@
 mod Windows进程;
 
 #[cfg(windows)]
-pub use Windows进程::{DirectProcessHandle, job_is_empty, terminate_job_processes};
+pub use Windows进程::{
+    DirectProcessHandle, capture_known_job_processes, job_is_empty, terminate_job_processes,
+    wait_for_known_processes,
+};
