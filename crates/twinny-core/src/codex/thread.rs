@@ -15,6 +15,10 @@ pub enum 会话错误 {
     轮次标识无效,
     #[error("Steer parameters cannot override expectedTurnId")]
     轮次参数冲突,
+    #[error("Codex selected a different model for the thread")]
+    模型不匹配 { 会话: String },
+    #[error("Codex selected a different provider for the thread")]
+    供应商不匹配 { 会话: String },
 }
 
 /// 绑定上游确认的 Thread；状态、事件和 Goal 语义仍以上游为准。
@@ -26,10 +30,12 @@ pub struct Codex会话 {
 
 impl Codex会话 {
     /// 返回上游原始响应，避免丢失新版本协议字段。
+    /// 设置不匹配时，上游可能已创建会话；错误携带其标识供调用方处理，不自动重试。
     pub async fn 新建(
         连接: Codex连接,
         参数: Map<String, Value>,
     ) -> Result<(Self, Value), 会话错误> {
+        let 预期设置 = 预期模型设置::读取(&参数);
         let 响应 = 连接.请求("thread/start", Value::Object(参数)).await?;
         let 标识 = 响应
             .pointer("/thread/id")
@@ -37,10 +43,11 @@ impl Codex会话 {
             .filter(|标识| !标识.is_empty())
             .ok_or(会话错误::会话标识无效)?
             .to_owned();
+        预期设置.校验(&标识, &响应)?;
         Ok((Self { 连接, 标识 }, 响应))
     }
 
-    /// 重新绑定已有 Thread 时，以官方响应确认会话身份。
+    /// 重新绑定已有 Thread 时，以官方响应确认会话身份及显式选择的模型、供应商。
     pub async fn 恢复(
         连接: Codex连接,
         标识: &str,
@@ -49,10 +56,12 @@ impl Codex会话 {
         if 标识.is_empty() {
             return Err(会话错误::会话标识无效);
         }
+        let 预期设置 = 预期模型设置::读取(&参数);
         let 响应 = 连接.请求("thread/resume", 绑定参数(标识, 参数)?).await?;
         if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(标识) {
             return Err(会话错误::会话标识无效);
         }
+        预期设置.校验(标识, &响应)?;
         Ok((
             Self {
                 连接,
@@ -120,6 +129,45 @@ impl Codex会话 {
         参数: Map<String, Value>,
     ) -> Result<Value, 会话错误> {
         Ok(self.连接.请求(方法, 绑定参数(&self.标识, 参数)?).await?)
+    }
+}
+
+struct 预期模型设置 {
+    模型: Option<String>,
+    供应商: Option<String>,
+}
+
+impl 预期模型设置 {
+    fn 读取(参数: &Map<String, Value>) -> Self {
+        Self {
+            模型: 参数.get("model").and_then(Value::as_str).map(str::to_owned),
+            供应商: 参数
+                .get("modelProvider")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+
+    fn 校验(&self, 标识: &str, 响应: &Value) -> Result<(), 会话错误> {
+        if self
+            .供应商
+            .as_deref()
+            .is_some_and(|值| 响应["modelProvider"].as_str() != Some(值))
+        {
+            return Err(会话错误::供应商不匹配 {
+                会话: 标识.into()
+            });
+        }
+        if self
+            .模型
+            .as_deref()
+            .is_some_and(|值| 响应["model"].as_str() != Some(值))
+        {
+            return Err(会话错误::模型不匹配 {
+                会话: 标识.into()
+            });
+        }
+        Ok(())
     }
 }
 
@@ -192,6 +240,52 @@ mod tests {
         .unwrap();
         assert!(matches!(结果, Err(会话错误::会话标识无效)));
         连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 显式选择的模型和供应商必须与官方响应一致() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; if ($a.method -ne 'thread/start') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"model-mismatch"},"model":"other","modelProvider":"p"}}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; if ($b.method -ne 'thread/start') { exit 2 }; [Console]::Out.WriteLine('{"id":2,"result":{"thread":{"id":"provider-mismatch"},"model":"m","modelProvider":"other"}}'); $c=[Console]::In.ReadLine() | ConvertFrom-Json; if ($c.method -ne 'thread/resume') { exit 2 }; [Console]::Out.WriteLine('{"id":3,"result":{"thread":{"id":"resume"},"model":"m","modelProvider":"other"}}'); $d=[Console]::In.ReadLine() | ConvertFrom-Json; if ($d.method -ne 'thread/start') { exit 2 }; [Console]::Out.WriteLine('{"id":4,"result":{"thread":{"id":"valid"},"model":"m","modelProvider":"p"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *'"method":"thread/start"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"model-mismatch"},"model":"other","modelProvider":"p"}}'; IFS= read -r b; case "$b" in *'"method":"thread/start"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":2,"result":{"thread":{"id":"provider-mismatch"},"model":"m","modelProvider":"other"}}'; IFS= read -r c; case "$c" in *'"method":"thread/resume"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":3,"result":{"thread":{"id":"resume"},"model":"m","modelProvider":"other"}}'; IFS= read -r d; case "$d" in *'"method":"thread/start"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":4,"result":{"thread":{"id":"valid"},"model":"m","modelProvider":"p"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 参数 = json!({"model":"m", "modelProvider":"p"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let 结果 = Codex会话::新建(连接.clone(), 参数.clone()).await;
+        assert!(matches!(结果, Err(会话错误::模型不匹配 { 会话 }) if 会话 == "model-mismatch"));
+        let 结果 = Codex会话::新建(连接.clone(), 参数.clone()).await;
+        assert!(
+            matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "provider-mismatch")
+        );
+        let 结果 = Codex会话::恢复(连接.clone(), "resume", 参数.clone()).await;
+        assert!(matches!(结果, Err(会话错误::供应商不匹配 { 会话 }) if 会话 == "resume"));
+        let (会话, _) = Codex会话::新建(连接.clone(), 参数).await.unwrap();
+        assert_eq!(会话.标识(), "valid");
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires official Codex and configured IKunCode home; no model request"]
+    async fn 官方临时会话验证显式模型和供应商() {
+        use crate::codex::app_server::AppServerProcess;
+        use std::path::Path;
+
+        let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let 工作目录 = std::env::temp_dir();
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
+            .await
+            .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        assert!(!会话.标识().is_empty());
+        assert_eq!(响应["reasoningEffort"], "high");
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
     }
 
     #[tokio::test]
