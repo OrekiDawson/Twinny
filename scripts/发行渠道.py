@@ -407,7 +407,7 @@ def 校验归档内容(归档, 版本):
         raise ValueError("发行归档无效") from 错误
 
 
-def 校验发行(发行, 编号, 版本, 文件, 运行标识):
+def 校验发行(发行, 编号, 版本, 文件, 运行标识, 允许额外资产=False):
     if not isinstance(发行, dict) or type(编号) is not int or 编号 <= 0 or 发行.get("id") != 编号 or 发行.get("tag_name") != 版本 or type(发行.get("draft")) is not bool or 发行.get("prerelease") is not (发行渠道(版本) != "stable"):
         raise ValueError("GitHub 发行身份不匹配")
     if 发行["draft"] and f"<!-- twinny-release-run:{运行标识} -->" not in (发行.get("body") or "").splitlines():
@@ -415,7 +415,7 @@ def 校验发行(发行, 编号, 版本, 文件, 运行标识):
     资产列表 = 发行.get("assets")
     if not isinstance(资产列表, list):
         raise ValueError("无效资产列表")
-    if any(not isinstance(资产, dict) or 资产.get("name") not in 文件 for 资产 in 资产列表):
+    if any(not isinstance(资产, dict) or (not 允许额外资产 and 资产.get("name") not in 文件) for 资产 in 资产列表):
         raise ValueError("发行包含未经验证的资产，须人工检查")
     缺失 = []
     for 名称, 内容 in 文件.items():
@@ -440,7 +440,7 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
             raise ValueError("新草稿身份或状态改变")
     服务.校验标签()
     编号 = 发行.get("id")
-    缺失 = 校验发行(发行, 编号, 版本, 文件, 运行标识)
+    缺失 = 校验发行(发行, 编号, 版本, 文件, 运行标识, 允许额外资产=not 发行.get("draft", True))
     if not 发行["draft"]:
         if 缺失:
             raise ValueError("已公开发行缺少资产")

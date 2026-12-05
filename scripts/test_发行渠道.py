@@ -476,6 +476,8 @@ else:
         服务.上传(42, "one", b"one")
         服务.发行["draft"] = False
         发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
+        服务.发行["assets"].append({"name": "notes.txt", "state": "uploaded"})
+        发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
         self.assertEqual(服务.检查次数, 0)
         self.assertEqual(服务.公开次数, 0)
         服务.发行["assets"] = []

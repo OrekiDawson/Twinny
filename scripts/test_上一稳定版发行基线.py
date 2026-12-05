@@ -138,6 +138,10 @@ urllib.request.OpenerDirector.open = 本地打开
                 with self.assertRaisesRegex(OSError, "copy failed"):
                     基线.下载并校验稳定版(发行, "1.2.0", 目录)
             self.assertFalse((Path(目录) / 名称).exists())
+            with patch.object(基线.shutil, "copyfileobj", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    基线.下载并校验稳定版(发行, "1.2.0", 目录)
+            self.assertFalse((Path(目录) / 名称).exists())
             self.assertEqual(基线.下载并校验稳定版(发行, "1.2.0", 目录), 名称)
             with self.assertRaises(FileExistsError):
                 基线.下载并校验稳定版(发行, "1.2.0", 目录)

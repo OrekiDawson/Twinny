@@ -130,6 +130,7 @@ def 下载并校验稳定版(发行, 版本, 目录):
             raise ValueError("SHA256SUMS 不匹配")
         已创建 = False
         摘要已创建 = False
+        完成 = False
         try:
             try:
                 os.link(暂存, 归档路径)
@@ -144,12 +145,12 @@ def 下载并校验稳定版(发行, 版本, 目录):
             with (目录 / "SHA256SUMS").open("xb") as 文件:
                 摘要已创建 = True
                 文件.write(校验内容)
-        except Exception:
-            if 已创建:
+            完成 = True
+        finally:
+            if 已创建 and not 完成:
                 归档路径.unlink(missing_ok=True)
-            if 摘要已创建:
+            if 摘要已创建 and not 完成:
                 (目录 / "SHA256SUMS").unlink(missing_ok=True)
-            raise
     return 名称
 
 
