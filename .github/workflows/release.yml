@@ -26,7 +26,7 @@ concurrency:
 jobs:
   build:
     name: 构建并验收发行包
-    if: github.repository == 'OrekiDawson/codex-twinny-bridge' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1475715305' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:

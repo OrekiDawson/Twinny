@@ -14,8 +14,8 @@ const 发布 = {
   draft: false,
   prerelease: false,
   assets: [
-    { name: `codex-twinny-bridge-${版本}.tgz`, digest: `sha256:${摘要}`, browser_download_url: `https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v${版本}/codex-twinny-bridge-${版本}.tgz` },
-    { name: "SHA256SUMS", browser_download_url: `https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v${版本}/SHA256SUMS` }
+    { name: `codex-twinny-bridge-${版本}.tgz`, digest: `sha256:${摘要}`, browser_download_url: `https://github.com/OrekiDawson/Twinny/releases/download/v${版本}/codex-twinny-bridge-${版本}.tgz` },
+    { name: "SHA256SUMS", browser_download_url: `https://github.com/OrekiDawson/Twinny/releases/download/v${版本}/SHA256SUMS` }
   ]
 };
 
@@ -28,7 +28,7 @@ test("从 SemVer 标签索引选择最高稳定版并核验对应 Release", asyn
   let 请求次数 = 0;
   const 基线 = await 读取最新稳定版(async (网址, 选项) => {
     请求次数++;
-    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1");
+    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/Twinny/releases?per_page=100&page=1");
     请求选项 = 选项;
     return new Response(JSON.stringify([发布]));
   }, async () => [
@@ -59,7 +59,7 @@ test("最高稳定 tag 没有已发布 Release 时回退到上一最高已发布
     { tag: "v1.9.0", version: "1.9.0", kind: "stable" }
   ];
   const 基线 = await 读取最新稳定版(async (网址) => {
-    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1");
+    assert.equal(网址, "https://api.github.com/repos/OrekiDawson/Twinny/releases?per_page=100&page=1");
     return new Response(JSON.stringify([{ ...发布, tag_name: "v1.9.0" }]));
   }, 标签);
   assert.equal(基线.版本, "1.9.0");
@@ -114,6 +114,18 @@ test("稳定版归档与校验文件下载共用同一超时信号", async () =>
     await assert.rejects(下载并校验稳定版产物({ 发布, 版本 }, 原有包目录, async (网址) =>
       new Response(网址.endsWith("SHA256SUMS") ? `${摘要}  codex-twinny-bridge-${版本}.tgz\n` : 归档)), /EEXIST/);
     assert.equal(readFileSync(原有包路径, "utf8"), "用户已有文件");
+  } finally {
+    rmSync(目录, { recursive: true, force: true });
+  }
+});
+
+test("兼容历史仓库地址的稳定发行资产", async () => {
+  const 目录 = 创建目录();
+  const 旧发布 = { ...发布, assets: 发布.assets.map((资产) => ({ ...资产, browser_download_url: 资产.browser_download_url.replace("OrekiDawson/Twinny", "OrekiDawson/codex-twinny-bridge") })) };
+  try {
+    const 结果 = await 下载并校验稳定版产物({ 发布: 旧发布, 版本 }, 目录, async (网址) =>
+      new Response(网址.endsWith("SHA256SUMS") ? `${摘要}  codex-twinny-bridge-${版本}.tgz\n` : 归档));
+    assert.deepEqual(readFileSync(结果.归档路径), 归档);
   } finally {
     rmSync(目录, { recursive: true, force: true });
   }
