@@ -4,11 +4,41 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+fn 限时确认(
+    截止: Instant,
+    mut 检查: impl FnMut() -> Result<bool, String>,
+) -> Result<(), String> {
+    loop {
+        if 检查()? {
+            return Ok(());
+        }
+        if Instant::now() >= 截止 {
+            return Err("process exit could not be confirmed before deadline".to_owned());
+        }
+        std::thread::sleep(
+            Duration::from_millis(10).min(截止.saturating_duration_since(Instant::now())),
+        );
+    }
+}
+
 struct Guard(Child);
+impl Guard {
+    fn 终止并确认(&mut self) -> Result<(), String> {
+        let 终止错误 = self.0.kill().err();
+        限时确认(Instant::now() + Duration::from_secs(2), || {
+            self.0
+                .try_wait()
+                .map(|状态| 状态.is_some())
+                .map_err(|错误| format!("process exit unknown: {错误}"))
+        })
+        .map_err(|错误| format!("{错误}; kill error: {终止错误:?}"))
+    }
+}
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Err(错误) = self.终止并确认() {
+            eprintln!("test process cleanup unconfirmed: {错误}");
+        }
     }
 }
 
@@ -52,20 +82,21 @@ impl 限时写入 {
             Err(错误) => {
                 // 先结束读取端，再等待写线程退出；不能在阻塞写入时等待线程。
                 self.发送.take();
-                let 终止 = 桥.0.kill();
-                if 终止.is_err() && 桥.0.try_wait().ok().flatten().is_none() {
-                    return Err(format!("bridge termination failed: {终止:?}"));
-                }
-                let _ = 桥.0.wait();
-                if self.完成.recv_timeout(Duration::from_secs(2)).is_ok()
-                    || self.线程.as_ref().is_some_and(|线程| 线程.is_finished())
-                {
-                    if let Some(线程) = self.线程.take() {
-                        线程.join().map_err(|_| "writer panicked".to_owned())?;
-                    }
-                } else {
+                if let Err(清理错误) = 桥.终止并确认() {
                     self.线程.take();
-                    return Err("writer did not stop after bridge termination".to_owned());
+                    return Err(format!("bridge cleanup unconfirmed: {清理错误}"));
+                }
+                let 线程截止 = Instant::now() + Duration::from_secs(2);
+                if 限时确认(线程截止, || {
+                    Ok(self.线程.as_ref().is_none_or(|线程| 线程.is_finished()))
+                })
+                .is_err()
+                {
+                    self.线程.take();
+                    return Err("writer termination unconfirmed after bridge exit".to_owned());
+                }
+                if let Some(线程) = self.线程.take() {
+                    线程.join().map_err(|_| "writer panicked".to_owned())?;
                 }
                 Err(format!("bridge stdin write did not complete: {错误}"))
             }
@@ -74,6 +105,10 @@ impl 限时写入 {
 
     fn 结束(mut self) {
         self.发送.take();
+        限时确认(Instant::now() + Duration::from_secs(2), || {
+            Ok(self.线程.as_ref().is_none_or(|线程| 线程.is_finished()))
+        })
+        .expect("writer termination unconfirmed");
         if let Some(线程) = self.线程.take() {
             线程.join().unwrap();
         }
@@ -313,4 +348,12 @@ fn 被阻塞的写入超时后回收子进程和线程() {
     写入.结束();
     drop(子进程);
     let _ = std::fs::remove_dir_all(目录);
+}
+
+#[test]
+fn 进程退出无法确认时限时返回错误() {
+    let 起点 = Instant::now();
+    let 结果 = 限时确认(起点 + Duration::from_millis(40), || Ok(false));
+    assert!(结果.unwrap_err().contains("could not be confirmed"));
+    assert!(起点.elapsed() < Duration::from_secs(1));
 }
