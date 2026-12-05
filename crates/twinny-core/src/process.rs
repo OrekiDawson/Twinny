@@ -285,11 +285,12 @@ impl ManagedProcess {
         #[cfg(unix)]
         {
             if self.进程组终止已确认 {
-                return Ok(());
+                Ok(())
+            } else {
+                terminate_process_tree(self.process_id)?;
+                self.进程组终止已确认 = true;
+                Ok(())
             }
-            terminate_process_tree(self.process_id)?;
-            self.进程组终止已确认 = true;
-            return Ok(());
         }
         #[cfg(not(any(unix, windows)))]
         return self.child.start_kill();
