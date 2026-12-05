@@ -1906,6 +1906,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 双线程第二个快照之前的轮次和消息不丢失() {
+        let 进程 = test_app_server(
+            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; $second=[Console]::In.ReadLine()|ConvertFrom-Json; if($first.params.threadId -ne 'a' -or $second.params.threadId -ne 'b'){exit 2}; [Console]::Out.WriteLine((@{id=$first.id;result=@{goal=@{threadId='a';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"b","turn":{"id":"turn-b"}}}'); [Console]::Out.WriteLine('{"method":"item/completed","params":{"threadId":"b","turnId":"turn-b","item":{"id":"item-b","type":"agentMessage","text":"answer-b","phase":"final_answer"}}}'); [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=@{threadId='b';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $readback=[Console]::In.ReadLine()|ConvertFrom-Json; if($readback.method -ne 'thread/goal/get' -or $readback.params.threadId -ne 'b'){exit 3}; [Console]::Out.WriteLine((@{id=$readback.id;result=@{goal=@{threadId='b';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first; IFS= read -r second; case "$first:$second" in *'"threadId":"a"'*':'*'"threadId":"b"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"b","turn":{"id":"turn-b"}}}' '{"method":"item/completed","params":{"threadId":"b","turnId":"turn-b","item":{"id":"item-b","type":"agentMessage","text":"answer-b","phase":"final_answer"}}}' '{"id":2,"result":{"goal":{"threadId":"b","status":"active"}}}'; IFS= read -r readback; case "$readback" in *thread/goal/get*'"threadId":"b"'*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":3,"result":{"goal":{"threadId":"b","status":"active"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        for 线程 in ["a", "b"] {
+            控制
+                .开始(参数(线程, &format!("op-{线程}"), Duration::from_secs(10)))
+                .await
+                .unwrap();
+        }
+        let (mut 开始, mut 消息, mut 快照a, mut 快照b) = (false, false, false, false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !(开始 && 消息 && 快照a && 快照b) {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::轮次开始 {
+                        操作, 线程, 轮次
+                    } => {
+                        assert_eq!(
+                            (操作.as_str(), 线程.as_str(), 轮次.as_str()),
+                            ("op-b", "b", "turn-b")
+                        );
+                        assert!(!快照b);
+                        开始 = true;
+                    }
+                    目标控制事件::消息 {
+                        操作, 线程, 内容,
+                    ..
+                    } => {
+                        assert_eq!(
+                            (操作.as_str(), 线程.as_str(), 内容.as_str()),
+                            ("op-b", "b", "answer-b")
+                        );
+                        assert!(!快照b);
+                        消息 = true;
+                    }
+                    目标控制事件::目标变化 {
+                        操作,
+                        线程,
+                        来源: 目标更新来源::快照,
+                        ..
+                    } => {
+                        assert_eq!(操作, format!("op-{线程}"));
+                        match 线程.as_str() {
+                            "a" => 快照a = true,
+                            "b" => 快照b = true,
+                            _ => panic!("未知线程"),
+                        }
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn 超时只结束本地跟踪并允许其他线程继续() {
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId=$a.params.threadId;status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId=$b.params.threadId;status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
