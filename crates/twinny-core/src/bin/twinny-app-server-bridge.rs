@@ -25,7 +25,9 @@ use twinny_core::codex::goal_controller::{
     恢复本地结果未知, 恢复请求错误, 本地结果未知, 目标启动参数, 目标控制事件, 目标控制器, 目标操作,
     目标更新来源, 运行租约失权通知,
 };
-use twinny_core::codex::goal_resume::{恢复资源, 恢复错误 as 资源错误};
+use twinny_core::codex::goal_resume::{
+    恢复响应顺序, 恢复资源, 恢复错误 as 资源错误
+};
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
@@ -60,6 +62,19 @@ fn 输出停滞原因(
 struct 输出状态 {
     已结束: bool,
     已确认停滞: bool,
+}
+
+fn 恢复响应可交付(
+    令牌: Option<u64>,
+    有屏障: bool,
+    已消费: &HashSet<u64>,
+    事件已排空: bool,
+) -> bool {
+    if 有屏障 {
+        令牌.is_some_and(|令牌| 已消费.contains(&令牌))
+    } else {
+        事件已排空
+    }
 }
 
 struct 配置 {
@@ -354,7 +369,10 @@ fn 转换目标事件(
                 json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数}),
             )
         }
-        目标控制事件::响应水位已应用 { .. } => unreachable!("水位通知单独转发"),
+        目标控制事件::响应水位已应用 { .. } | 目标控制事件::恢复响应屏障 { .. } =>
+        {
+            unreachable!("水位通知单独处理")
+        }
         目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } => {
             unreachable!("上游事件单独转发")
         }
@@ -518,11 +536,12 @@ async fn 运行(
     let mut 关闭任务 = None;
     let mut 退出成功 = None;
     let mut 事件已结束 = false;
-    let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Option<u64>, Value)>(64);
+    let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Option<u64>, Value, Option<bool>)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
     let mut 恢复跟踪表 = HashMap::<u64, 恢复跟踪>::new();
     let mut 恢复令牌 = 0_u64;
-    let mut 待输出恢复响应 = VecDeque::<(String, Option<u64>, Value)>::new();
+    let mut 待输出恢复响应 = VecDeque::<(String, Option<u64>, Value, bool)>::new();
+    let mut 已消费恢复屏障 = HashSet::<u64>::new();
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 最大票据 = 0_u64;
@@ -550,10 +569,19 @@ async fn 运行(
                 None => Err("controller stopped; outcome unknown".into()),
             };
         }
-        // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
-        // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
-        if 事件流.is_empty()
-            && let Some((编号, 令牌, 值)) = 待输出恢复响应.pop_front()
+        // 有可靠屏障的请求只等自身屏障；其余请求仍保守地等队列排空。
+        // 桥接输出不等于调用侧回调已完成。
+        if 事件已结束
+            && 待输出恢复响应.front().is_some_and(|(_, 令牌, _, 有屏障)| {
+                *有屏障 && !令牌.is_some_and(|令牌| 已消费恢复屏障.contains(&令牌))
+            })
+        {
+            break Err("recovery barrier missing after event stream closed".into());
+        }
+        let 响应可交付 = 待输出恢复响应.front().is_some_and(|(_, 令牌, _, 有屏障)| {
+            恢复响应可交付(*令牌, *有屏障, &已消费恢复屏障, 事件流.is_empty())
+        });
+        if 响应可交付 && let Some((编号, 令牌, 值, _)) = 待输出恢复响应.pop_front()
         {
             while let Ok(通知) = 恢复本地通知.try_recv() {
                 if let Err(e) = 转发恢复本地通知(通知, &mut 恢复跟踪表, 输出队列, 字节)
@@ -562,6 +590,7 @@ async fn 运行(
                 }
             }
             if let Some(令牌) = 令牌 {
+                已消费恢复屏障.remove(&令牌);
                 if 恢复跟踪表.get(&令牌).is_some_and(|项| 项.已报告) {
                     continue;
                 }
@@ -629,6 +658,11 @@ async fn 运行(
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
                 },
+                Some(目标控制事件::恢复响应屏障 { 操作, 线程, 代次, 请求令牌, .. }) => {
+                    if 恢复跟踪表.get(&请求令牌).is_some_and(|项| 项.操作 == 操作 && 项.线程 == 线程 && 项.代次 == 代次) {
+                        已消费恢复屏障.insert(请求令牌);
+                    }
+                },
                 Some(目标控制事件::响应水位已应用 { 操作, 线程, 代次 }) => {
                     // 独立通知队列可能尚未被调度，确保本地提示先于其 checkpoint。
                     while let Ok(通知) = 本地通知.try_recv() {
@@ -657,8 +691,9 @@ async fn 运行(
 
                 },
             },
-            Some((编号, 令牌, 值)) = 恢复接收.recv() => {
-                待输出恢复响应.push_back((编号, 令牌, 值));
+            Some((编号, 令牌, 值, 有屏障)) = 恢复接收.recv() => {
+                let Some(有屏障) = 有屏障 else { break Err("invalid recovery response barrier".into()); };
+                待输出恢复响应.push_back((编号, 令牌, 值, 有屏障));
             },
             消息 = async { match 待处理输入.take() { Some(消息) => 消息, None => 输入.recv().await } }, if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
@@ -851,16 +886,27 @@ async fn 运行(
                                 let 代次 = 活动.get(&线程).expect("validated tracking").代次;
                                 恢复跟踪表.insert(令牌, 恢复跟踪 { 编号: 编号.clone(), 操作: 操作.clone(), 线程: 线程.clone(), 代次, 已报告: false });
                                 let 资源 = &恢复资源表.get(&线程).expect("validated lease").1;
-                                (Some(令牌), Some(资源.发起请求带令牌(消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 令牌)))
+                                (Some(令牌), Some(资源.发起请求带有序屏障(消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 令牌)))
                             } else { (None, None) };
                             let 控制 = 控制.clone();
                             let 资源 = 恢复资源表.get(&线程).expect("validated lease").1.clone();
                             let 发送 = 恢复发送.clone();
                             let 种类 = 种类.to_owned();
                             tokio::spawn(async move {
+                                let mut 有屏障 = Some(false);
                                 let 结果: Result<Value, Value> = match 种类.as_str() {
                                     "goal/recoveryRequest" => match 已提交.expect("recovery request submitted") {
-                                        Ok(回复) => 回复.await.unwrap_or(Err(资源错误::基础设施)).map_err(资源错误帧),
+                                        Ok(回复) => match 回复.await {
+                                            Ok(回复) => {
+                                                有屏障 = match 回复.顺序 {
+                                                    恢复响应顺序::已入队 { 请求令牌 } if Some(请求令牌) == 令牌 => Some(true),
+                                                    恢复响应顺序::无可靠屏障 => Some(false),
+                                                    _ => None,
+                                                };
+                                                回复.结果.map_err(资源错误帧)
+                                            },
+                                            Err(_) => Err(资源错误帧(资源错误::基础设施)),
+                                        },
                                         Err(错误) => Err(资源错误帧(错误)),
                                     },
                                     "goal/recoveryBegin" => 资源.开始新激活周期().await.map(|()| json!({})).map_err(资源错误帧),
@@ -870,7 +916,7 @@ async fn 运行(
                                 };
                                 let mut 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类});
                                 match 结果 { Ok(结果) => 值["result"] = 结果, Err(错误) => 值["error"] = 错误 }
-                                let _ = 发送.send((编号, 令牌, 值)).await;
+                                let _ = 发送.send((编号, 令牌, 值, 有屏障)).await;
                             });
                         }
                     },
@@ -992,6 +1038,18 @@ mod tests {
         assert!(!已确认);
         assert_eq!(输出停滞原因(Ok(()), &mut 已确认), "output write stalled");
         assert!(已确认);
+    }
+
+    #[test]
+    fn 恢复响应只等待匹配屏障或无屏障时队列排空() {
+        let mut 已消费 = HashSet::new();
+        assert!(!恢复响应可交付(Some(7), true, &已消费, true));
+        已消费.insert(8);
+        assert!(!恢复响应可交付(Some(7), true, &已消费, true));
+        已消费.insert(7);
+        assert!(恢复响应可交付(Some(7), true, &已消费, false));
+        assert!(!恢复响应可交付(Some(7), false, &已消费, false));
+        assert!(恢复响应可交付(Some(7), false, &已消费, true));
     }
 
     #[test]
