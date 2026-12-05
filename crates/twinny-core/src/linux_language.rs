@@ -25,6 +25,13 @@ pub struct 语言决策 {
     pub 来源: 语言来源,
 }
 
+impl 语言决策 {
+    /// 使用本次决策对应的共享资源及可选地区覆盖，保留不存在的键和资源错误。
+    pub fn 翻译(&self, 键: &str, 地区覆盖: Option<&str>) -> Result<Option<String>, String> {
+        self.语言.translation(键, 地区覆盖)
+    }
+}
+
 fn 是图形会话(属性: &str) -> Option<bool> {
     let mut 类型 = None;
     let mut 状态 = None;
@@ -386,6 +393,39 @@ mod tests {
             .语言,
             LocaleCode::ZhCn
         );
+    }
+
+    #[test]
+    fn 决策结果通过共享资源提供对应文案() {
+        let 自动 = 决定语言(
+            None,
+            || 图形会话状态::已登记,
+            || {
+                Some(语言环境 {
+                    lang: Some("zh_CN.UTF-8".into()),
+                    ..Default::default()
+                })
+            },
+        );
+        assert_eq!(
+            自动.翻译("common.followSystem", None).unwrap().as_deref(),
+            Some("跟随系统")
+        );
+        let 无法确认 = 决定语言(None, || 图形会话状态::未确认, || panic!());
+        assert_eq!(
+            无法确认
+                .翻译("common.followSystem", None)
+                .unwrap()
+                .as_deref(),
+            Some("Follow system")
+        );
+        let 显式 = 决定语言(Some(LocaleCode::ZhCn), || panic!(), || panic!());
+        assert_eq!(
+            显式.翻译("common.followSystem", None).unwrap().as_deref(),
+            Some("跟随系统")
+        );
+        assert_eq!(显式.翻译("missing.key", None).unwrap(), None);
+        assert!(显式.翻译("common.followSystem", Some("{")).is_err());
     }
 
     #[test]
