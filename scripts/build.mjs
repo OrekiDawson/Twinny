@@ -4,7 +4,6 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSemVer } from "./发行渠道.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -58,7 +57,9 @@ function readPackageVersion(cwd) {
 }
 
 function validateBuildVersion(version) {
-  parseSemVer(version);
+  if (!/^[A-Za-z0-9._+-]+$/.test(version)) {
+    throw new Error(`Invalid Twinny version "${version}". Use letters, numbers, dots, underscores, plus signs, or hyphens.`);
+  }
 }
 
 function run(command, args) {

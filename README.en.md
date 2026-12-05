@@ -6,7 +6,7 @@
 
 **Bring Codex CLI into Feishu / Lark and continue your Codex sessions from chat.**
 
-[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/codex-twinny-bridge)](https://github.com/OrekiDawson/codex-twinny-bridge/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/Twinny)](https://github.com/OrekiDawson/Twinny/releases)
 [![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
 
 Choose the Codex executable, credentials and session directory, and use third-party API providers or model aggregators.
@@ -43,16 +43,15 @@ Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agen
 
 ### Install Manually
 
-Download the `.tgz` package for the desired version from [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases), then install it and run the interactive installer:
-
-Stable and prerelease versions use separate GitHub Release channels. Stable users do not automatically receive prereleases.
+The npm package is a historical release. The following commands install that older version; current releases are available on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases).
 
 ```sh
-npm install -g "./codex-twinny-bridge-VERSION.tgz" --no-audit --no-fund
+npm install -g codex-twinny-bridge
 codex-twinny-bridge install
 ```
 
-For offline installation, download the complete `.tgz` for the desired version from [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases), transfer it to the target machine, and use its actual path:
+
+For offline installation, download the complete `.tgz` for the desired version from [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases), transfer it to the target machine, and use its actual path:
 
 ```sh
 npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
@@ -86,8 +85,6 @@ codex-twinny-bridge uninstall
 ```
 
 Use `TWINNY_HOME=/path/to/home` with any command when you are not using the default home.
-
-When migrating an existing installation, stop the service and back up the Twinny data directory first, keeping the same `TWINNY_HOME`. Install the desired package from GitHub Releases, then run `codex-twinny-bridge update` to update the runner in that directory. The command automatically restarts only a managed service configured to use the runner. If the service does not use the runner, change its startup entrypoint to the updated runner, start the service manually, and verify the running version and existing data.
 
 Secrets are stored outside `config.toml`. Non-macOS installs, including Windows, store the Lark `app_secret` in the `lark_app_secret` field in `TWINNY_HOME/auth.json`. macOS installs use the system Keychain by default; with `--disable-keychain`, or if the Keychain write fails, the installer stores the secret in `auth.json` instead. On startup, Twinny reads `auth.json` first, then falls back to `TWINNY_LARK_APP_SECRET` and the legacy secret store (macOS Keychain, `runtime/secrets.json` on other platforms).
 
@@ -282,10 +279,10 @@ Recognized fields:
 | `[greeting.group].message`              | Group greeting text or Codex turn input. Required as a non-empty string when `mode` is not `none`.                                                                                                                                                                                                                                                                                       |
 | `[service.launchd].mode`                | macOS launchd placement. `gui` uses the current `gui/<uid>` LaunchAgent by default; `daemon` uses a system LaunchDaemon. Usually written by `twinny install --system-daemon`.                                                                                                                                                                                                              |
 | `[service.launchd].user_name`           | The plist `UserName` when `mode = "daemon"`. Usually written automatically by `twinny install --system-daemon` from the current user.                                                                                                                                                                                                                                                      |
-| `[upgrade].channel`                     | Auto-upgrade channel. `stable` selects stable GitHub Releases; `beta` selects prereleases. Defaults to `stable`.                                                                                                                                                                                                                                                                             |
+| `[upgrade].channel`                     | Auto-upgrade channel. `stable` maps to the npm `latest` dist-tag; `beta` maps to the npm `beta` dist-tag. Defaults to `stable`.                                                                                                                                                                                                                                                             |
 | `[upgrade].check_interval`              | Auto-upgrade check interval. Supports `ms`, `s`, `m`, `h`, and `d` suffixes. Defaults to `1d`.                                                                                                                                                                                                                                                                                             |
 | `[upgrade].auto_update`                 | Whether Twinny should automatically apply a detected newer version. Defaults to `true`. When `false`, Twinny only notifies the owner.                                                                                                                                                                                                                                                        |
-| `[upgrade].registry`                    | Optional npm registry URL used only to resolve runtime dependencies when installing a GitHub Release archive. Version checks and Twinny archive downloads use GitHub Releases.                                                                                                                                                                                                                |
+| `[upgrade].registry`                    | Optional npm registry URL. When set, manual and automatic upgrade checks and downloads use that registry.                                                                                                                                                                                                                                                                                   |
 | `[profiles.<name>].codex_home`          | `CODEX_HOME` for that profile. Absolute paths are used as-is; relative paths are resolved under `TWINNY_HOME`. `host` defaults to `CODEX_HOME` or `~/.codex-3rdparty`; other profiles inherit `host` unless set. |
 | `[profiles.<name>].default_model`       | Default model for new threads in that profile. `host` defaults to `gpt-5.5`; other profiles inherit `host` unless set.                                                                                                                                                                                                                                                                   |
 | `[profiles.<name>].default_effort`      | Default reasoning effort for new threads in that profile. Common values are `minimal`, `low`, `medium`, `high`, and `xhigh`; `host` defaults to `medium`; other profiles inherit `host` unless set.                                                                                                                                                                                      |
@@ -350,7 +347,7 @@ Twinny enables auto-upgrade only when the running version matches `a.b.c` or `a.
 
 Version ordering compares `major.minor.patch` first. For the same base version, a version without a suffix is newer than one with a suffix. If both versions have numeric timestamp suffixes, the larger suffix is newer.
 
-Auto-upgrade selects a SemVer-compatible release from GitHub Releases and verifies the package SHA-256 before installing it into a temporary `runtime/upgrade` runner directory. A detached Node helper performs the replacement: stop the current daemon, back up the whole sqlite directory, back up and replace the runner, start the new runner, and wait up to 2 minutes for the new version to write runtime status. If startup times out or fails, the helper restores the sqlite directory and old runner, then starts the old version again. The sqlite backup includes `-wal` and `-shm` files; even after the daemon stops, WAL may contain committed transactions that have not been checkpointed, so copying the whole sqlite directory is the safest backup.
+Auto-upgrade first checks the npm dist-tag, then downloads the target package into a temporary `runtime/upgrade` runner directory. A detached Node helper performs the replacement: stop the current daemon, back up the whole sqlite directory, back up and replace the runner, start the new runner, and wait up to 2 minutes for the new version to write runtime status. If startup times out or fails, the helper restores the sqlite directory and old runner, then starts the old version again. The sqlite backup includes `-wal` and `-shm` files; even after the daemon stops, WAL may contain committed transactions that have not been checkpointed, so copying the whole sqlite directory is the safest backup.
 
 macOS LaunchAgent, macOS LaunchDaemon, systemd user service, and Windows Task Scheduler are supported through the detached helper. For LaunchDaemon installs, the helper uses a sentinel file plus the current runtime pid and launchd KeepAlive instead of depending on interactive `sudo`. Foreground `codex-twinny-bridge run` has no managed supervisor and is not supported for automatic replacement restarts.
 

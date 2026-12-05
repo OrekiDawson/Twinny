@@ -770,7 +770,7 @@ export class TwinnyRuntime {
       currentVersion: check.currentVersion,
       targetVersion: check.candidateVersion,
       channel: check.channel,
-      publishTime: check.candidateReleaseTime,
+      publishTime: check.candidatePublishTime,
       changelogUrl: check.changelogUrl
     });
   }

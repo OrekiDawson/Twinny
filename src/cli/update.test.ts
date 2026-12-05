@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bootstrapTwinnyHome, createTwinnyConfig } from "../config/index.js";
 import { createLaunchAgentPlist, launchAgentLabelForHomeRandom } from "../launchd/plist.js";
@@ -20,36 +19,11 @@ afterEach(async () => {
 });
 
 describe("update command", () => {
-  it("rejects a concurrent runner update while installation is in progress", async () => {
+  it("defaults to the currently executing package version", async () => {
     const home = await configuredHome();
-    let 放行!: () => void;
-    let 已开始!: () => void;
-    const 等待安装 = new Promise<void>((resolve) => { 放行 = resolve; });
-    const 安装开始 = new Promise<void>((resolve) => { 已开始 = resolve; });
-    const runCommand = vi.fn(async () => {
-      已开始();
-      await 等待安装;
-      return { stdout: "", stderr: "", exitCode: 0 };
-    });
-    const options = { home, restart: false, packageSpec: "fixture", runCommand: runCommand as unknown as UpdateCommandRunner, stdout: createOutput().writer };
-    const 首次更新 = runUpdateCommand(options);
-    await 安装开始;
-    try {
-      await expect(runUpdateCommand(options)).rejects.toThrow();
-      expect(runCommand).toHaveBeenCalledTimes(1);
-    } finally {
-      放行();
-      await 首次更新;
-    }
-  });
-
-  it("installs a temporary archive of the currently executing package", async () => {
-    const home = await configuredHome();
-    const runCommand = vi.fn(async (_command: string, args: string[]) => {
-      if (args[0] === "pack") await fs.writeFile(path.join(args[args.indexOf("--pack-destination") + 1]!, "twinny.tgz"), "archive");
-      return { stdout: args[0] === "pack" ? '[{"filename":"twinny.tgz","files":[{"path":"dist/main.js"}]}]' : "", stderr: "", exitCode: 0 };
-    });
+    const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     const output = createOutput();
+    const identity = await readPackageIdentity();
 
     await expect(runUpdateCommand({
       home,
@@ -58,81 +32,20 @@ describe("update command", () => {
       runCommand: runCommand as unknown as UpdateCommandRunner,
       stdout: output.writer,
       launchAgentPlistPath: path.join(home, "missing.plist")
-    })).resolves.toMatchObject({ packageSpec: expect.any(String) });
+    })).resolves.toMatchObject({
+      packageSpec: `${identity.name}@${identity.version}`
+    });
 
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
-      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", expect.stringMatching(/\.twinny-archives[/\\].+\.tgz$/)],
+      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", `${identity.name}@${identity.version}`],
       expect.objectContaining({ stdio: "pipe" })
     );
-    expect(runCommand.mock.calls[0][1]).toContain("--ignore-scripts");
-    await runUpdateCommand({ home, platform: "darwin", restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: output.writer });
-    const 归档目录 = path.join(twinnyRunnerDir(home), ".twinny-archives");
-    const 归档 = await fs.readdir(归档目录);
-    expect(归档).toHaveLength(1);
-    await fs.writeFile(path.join(归档目录, 归档[0]!), "corrupted");
-    await runUpdateCommand({ home, platform: "darwin", restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: output.writer });
-    expect(await fs.readFile(path.join(归档目录, 归档[0]!), "utf8")).toBe("archive");
-  });
-
-  it("reinstalls from the lockfile after the temporary pack directory is removed", async () => {
-    const home = await configuredHome();
-    const fixture = path.join(home, "built-package");
-    await fs.mkdir(path.join(fixture, "dist"), { recursive: true });
-    await fs.writeFile(path.join(fixture, "package.json"), JSON.stringify({ name: "twinny-runner-fixture", version: "1.0.0", bin: { "twinny-fixture": "dist/main.js" } }));
-    await fs.writeFile(path.join(fixture, "dist", "main.js"), "console.log('fixture');\n");
-    const runCommand = vi.fn(async (command: string, args: string[]) => {
-      const actual = args[0] === "pack" ? [...args.slice(0, -1), fixture] : [...args, "--offline", "--ignore-scripts"];
-      return execa(command, actual, { stdio: "pipe" });
-    });
-    await runUpdateCommand({ home, restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: createOutput().writer });
-    const runner = twinnyRunnerDir(home);
-    const lock = JSON.parse(await fs.readFile(path.join(runner, "package-lock.json"), "utf8"));
-    expect(lock.packages[""].dependencies["twinny-runner-fixture"]).toContain(".twinny-archives");
-    const resolved = lock.packages["node_modules/twinny-runner-fixture"].resolved;
-    expect(resolved).toMatch(/^file:/);
-    expect((await fs.stat(path.resolve(runner, resolved.slice("file:".length)))).isFile()).toBe(true);
-    const cache = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-reinstall-cache-"));
-    tempDirs.push(cache);
-    await execa("npm", ["ci", "--prefix", runner, "--cache", cache, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], { stdio: "pipe" });
-    expect(await fs.readFile(path.join(runner, "node_modules", "twinny-runner-fixture", "dist", "main.js"), "utf8")).toContain("fixture");
-  }, 30_000);
-
-  it("rejects a package missing its CLI entry before changing the runner", async () => {
-    const home = await configuredHome();
-    const fixture = path.join(home, "unbuilt-package");
-    await fs.mkdir(fixture);
-    await fs.writeFile(path.join(fixture, "package.json"), JSON.stringify({ name: "unbuilt-twinny", version: "1.0.0", bin: "dist/main.js" }));
-    const runCommand = vi.fn(async (_command: string, args: string[]) => {
-      if (args[0] !== "pack") throw new Error("runner must not be installed");
-      return execa("npm", [...args.slice(0, -1), fixture], { stdio: "pipe" });
-    });
-    await expect(runUpdateCommand({
-      home,
-      runCommand: runCommand as unknown as UpdateCommandRunner,
-      stdout: createOutput().writer
-    })).rejects.toThrow("missing dist/main.js");
-    expect(runCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("rejects an unsafe archive name without installing or restarting", async () => {
-    const home = await configuredHome();
-    const runCommand = vi.fn(async () => ({ stdout: '[{"filename":"../escape.tgz"}]', stderr: "", exitCode: 0 }));
-    const restartLaunchAgent = vi.fn();
-    await expect(runUpdateCommand({
-      home,
-      platform: "darwin",
-      runCommand: runCommand as unknown as UpdateCommandRunner,
-      restartLaunchAgent: restartLaunchAgent as unknown as RestartLaunchAgent,
-      stdout: createOutput().writer
-    })).rejects.toThrow("safe archive filename");
-    expect(runCommand).toHaveBeenCalledTimes(1);
-    expect(restartLaunchAgent).not.toHaveBeenCalled();
   });
 
   it("updates the home runner and restarts when LaunchAgent uses the runner", async () => {
     const home = await configuredHome();
-    const plistPath = await writeLaunchAgentPlist(home, { entrypoint: twinnyRunnerBinaryPath(home, "darwin") });
+    const plistPath = await writeLaunchAgentPlist(home, { entrypoint: twinnyRunnerBinaryPath(home) });
     const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     const restartLaunchAgent = vi.fn(async () => undefined);
     const output = createOutput();
@@ -148,7 +61,7 @@ describe("update command", () => {
     })).resolves.toMatchObject({
       home,
       runnerDir: twinnyRunnerDir(home),
-      runnerBinary: twinnyRunnerBinaryPath(home, "darwin"),
+      runnerBinary: twinnyRunnerBinaryPath(home),
       packageSpec: "codex-twinny-bridge@latest",
       launchAgentUsesRunner: true,
       restarted: true

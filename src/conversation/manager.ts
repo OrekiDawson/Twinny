@@ -16414,8 +16414,8 @@ function parseUpgradeCommand(
 
 function formatUpgradeCheckMessage(check: TwinnyUpgradeCheckResult): string {
   const candidate = check.candidateVersion
-    ? `候选版本：${check.candidateVersion}（发布时间：${check.candidateReleaseTime ?? "未知"}）`
-    : `候选版本：未找到符合 ${check.channel} 通道的 GitHub Release`;
+    ? `候选版本：${check.candidateVersion}（发布时间：${check.candidatePublishTime ?? "未知"}）`
+    : `候选版本：未找到 ${check.tag} dist-tag`;
   const changelog = check.changelogUrl ? `CHANGELOG: ${check.changelogUrl}` : undefined;
   if (check.disabledReason === "invalid-current-version") {
     return [
@@ -16426,17 +16426,17 @@ function formatUpgradeCheckMessage(check: TwinnyUpgradeCheckResult): string {
   }
   if (check.disabledReason === "invalid-candidate-version") {
     return [
-      `GitHub Release 版本号 ${check.candidateVersion ?? "未知"} 不符合 a.b.c[-时间字符串]，已跳过。`,
+      `npm ${check.tag} 指向的版本号 ${check.candidateVersion ?? "未知"} 不符合 a.b.c[-时间字符串]，已跳过。`,
       `当前版本：${check.currentVersion}`,
       changelog
     ].filter((line): line is string => Boolean(line)).join("\n");
   }
-  if (check.disabledReason === "missing-release") {
-    return `GitHub Releases 中没有找到 ${check.packageName} 的 ${check.channel} 发行包。`;
+  if (check.disabledReason === "missing-dist-tag") {
+    return `npm 上没有找到 ${check.packageName} 的 ${check.tag} dist-tag。`;
   }
   if (check.updateAvailable && check.candidateVersion) {
     return [
-      `发现 Twinny 新版本 ${check.candidateVersion}（发布时间：${check.candidateReleaseTime ?? "未知"}）。`,
+      `发现 Twinny 新版本 ${check.candidateVersion}（发布时间：${check.candidatePublishTime ?? "未知"}）。`,
       `当前版本：${check.currentVersion}`,
       `通道：${check.channel}`,
       `使用 /upgrade ${check.channel} 升级。`,
@@ -16456,8 +16456,7 @@ function formatUpgradeScheduleMessage(result: TwinnyUpgradeScheduleResult): stri
   }
   return [
     `已下载 Twinny ${result.targetVersion}，升级 helper 已调度。`,
-    "助手取得更新锁后将尝试重启服务；失败时可查看状态和日志。",
-    `状态：${result.helperStatusFile}`,
+    "服务会在当前回复发送后重启。",
     `日志：${result.helperLogFile}`,
     result.check.changelogUrl ? `CHANGELOG: ${result.check.changelogUrl}` : undefined
   ].filter((line): line is string => Boolean(line)).join("\n");

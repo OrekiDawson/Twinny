@@ -3,13 +3,14 @@ import { spawnSync } from "node:child_process";
 import { constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { npmPackOutputFilename, releaseKind } from "./发行渠道.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(process.argv[2] ?? path.join(root, "artifacts"));
 const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
 const releaseVersion = process.argv[3] ?? manifest.version;
-releaseKind(releaseVersion);
+if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/.test(releaseVersion)) {
+  throw new Error(`Invalid release version: ${releaseVersion}`);
+}
 const builtVersion = JSON.parse(readFileSync(path.join(root, "dist", "version.json"), "utf8")).version;
 if (builtVersion !== releaseVersion) throw new Error(`Built version ${builtVersion} does not match ${releaseVersion}`);
 manifest.version = releaseVersion;
@@ -25,18 +26,14 @@ try {
   }
   run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--package-import-method=copy", "--ignore-scripts"], stage);
   manifest.bundleDependencies = true;
-  delete manifest.scripts.prepack;
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  const npmPack = run("npm", ["pack", "--ignore-scripts", "--silent", "--json", "--pack-destination", stage], stage, { captureStdout: true });
-  const npmFilename = npmPackOutputFilename(npmPack.stdout);
-  const npmArtifact = path.join(stage, npmFilename);
-  if (!existsSync(npmArtifact)) throw new Error(`npm pack reported a missing artifact: ${npmFilename}`);
-  copyFileSync(npmArtifact, artifact, constants.COPYFILE_EXCL);
+  run("npm", ["pack", "--ignore-scripts", "--silent", "--pack-destination", stage], stage);
+  copyFileSync(path.join(stage, filename), artifact, constants.COPYFILE_EXCL);
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }
 
-function run(command, args, cwd, { captureStdout = false } = {}) {
+function run(command, args, cwd) {
   let executable = command;
   if (process.platform === "win32") {
     const cli = command === "pnpm" ? process.env.npm_execpath : path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
@@ -48,13 +45,7 @@ function run(command, args, cwd, { captureStdout = false } = {}) {
       args = [cli, ...args];
     }
   }
-  const result = spawnSync(executable, args, {
-    cwd,
-    stdio: captureStdout ? ["ignore", "pipe", "inherit"] : "inherit",
-    encoding: captureStdout ? "utf8" : undefined,
-    windowsHide: process.platform === "win32"
-  });
+  const result = spawnSync(executable, args, { cwd, stdio: "inherit", windowsHide: process.platform === "win32" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status}`);
-  return result;
 }

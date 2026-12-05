@@ -66,9 +66,6 @@ jobs:
           version: ${{ steps.candidate.outputs.version }}
           artifact-directory: artifacts
 
-      - name: 校验应用发行版本一致性
-        run: pnpm version:check "${{ steps.candidate.outputs.version }}"
-
       - name: 验证候选离线安装
         env:
           RELEASE_VERSION: ${{ steps.candidate.outputs.version }}

@@ -1,7 +1,6 @@
 {
   "name": "codex-twinny-bridge",
   "version": "1.0.0",
-  "private": true,
   "description": "A Feishu/Lark bridge for Codex CLI with configurable Codex homes and third-party API providers.",
   "type": "module",
   "license": "MIT",
@@ -39,14 +38,10 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "version:check": "node scripts/检查版本一致性.mjs",
     "pack:release": "node scripts/pack-release.mjs",
     "dev": "tsx src/main.ts",
-    "prepack": "node scripts/build.mjs --version $npm_package_version",
-    "release:dry-run": "npm pack --dry-run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:release": "node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs",
     "test:watch": "vitest"
   },
   "packageManager": "pnpm@10.17.1",
