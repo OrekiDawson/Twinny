@@ -696,52 +696,21 @@ enum 写入结果 {
     消费超时,
 }
 
-// 已读取帧入队前暂停读取后续标准输出，同时允许写入已交付的审批回复，
-// 并继续执行消费和写入期限、交付已发布事件。
-async fn 待入队期间发送(
-    进程: &mut AppServerProcess,
-    消息: &Value,
-    待发送: &mut 事件队列,
-    发送: &mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
-    关闭: &mut mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
-    写入期限: Duration,
-    额度等待: (&Arc<Semaphore>, usize, &mut Option<tokio::time::Instant>),
-) -> 写入结果 {
-    let (额度, 需要, 消费截止) = 额度等待;
-    let 写入 = 进程.send_without_reading(消息);
-    tokio::pin!(写入);
-    let 期限 = tokio::time::sleep(写入期限);
-    tokio::pin!(期限);
-    loop {
-        tokio::select! {
-            biased;
-            结果 = &mut 写入 => break 写入结果::完成(结果),
-            _ = &mut 期限 => break 写入结果::写入超时,
-            // 待入队帧获得额度前不读取后续事件，因此其他事件不会抢占该额度。
-            许可 = 额度.clone().acquire_many_owned(需要 as u32), if 消费截止.is_some() && 待发送.len() < 事件积压上限 - 1 => {
-                if let Ok(许可) = 许可 { drop(许可); *消费截止 = None; }
-            },
-            _ = async { tokio::time::sleep_until(消费截止.expect("deadline")).await }, if 消费截止.is_some() => break 写入结果::消费超时,
-            关闭 = 关闭.recv() => break 写入结果::关闭(关闭),
-            _ = 发送.closed() => break 写入结果::消费者关闭,
-            许可 = 发送.reserve(), if !待发送.is_empty() => {
-                let Ok(许可) = 许可 else { break 写入结果::消费者关闭 };
-                许可.send(待发送.pop_front().expect("pending event"));
-            }
-        }
-    }
-}
-
 async fn 发送期间处理(
     进程: &mut AppServerProcess,
     消息: &Value,
     处理: &mut 事件处理<'_>,
-    队列: (&mut 事件队列, &mut 事件队列),
+    队列: (
+        &mut 事件队列,
+        &mut 事件队列,
+        &mut Option<(AppServerEvent, usize)>,
+    ),
     发送: &mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     关闭: &mut mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
-    (写入期限, 消费期限, mut 消费截止): (Duration, Duration, Option<tokio::time::Instant>),
+    (写入期限, 消费期限, 消费截止引用): (Duration, Duration, &mut Option<tokio::time::Instant>),
 ) -> 写入结果 {
-    let (待发送, 暂存) = 队列;
+    let mut 消费截止 = *消费截止引用;
+    let (待发送, 暂存, 待入队事件) = 队列;
     let 队列 = Arc::new(Mutex::new(std::mem::take(待发送)));
     let 唤醒 = Arc::new(tokio::sync::Notify::new());
     let (可读取, mut 读取许可) = watch::channel(false);
@@ -772,43 +741,53 @@ async fn 发送期间处理(
             唤醒副本.notify_one();
             结果.map(|()| None)
         };
-        let 写入 = 进程.send_with_backpressured_sink(消息, &mut 回调, &mut 读取许可);
-        tokio::pin!(写入);
-        let 期限 = tokio::time::sleep(写入期限);
-        tokio::pin!(期限);
-        loop {
-            let 有积压 = !队列.lock().expect("event queue").is_empty();
-            let 需要 = 待入队字节.load(Ordering::Acquire);
-            let 读取受阻 = 需要 != 0
-                || 队列.lock().expect("event queue").len() + 暂存数量.load(Ordering::Acquire)
-                    >= 事件积压上限 - 1;
-            if 读取受阻 {
-                消费截止.get_or_insert_with(|| tokio::time::Instant::now() + 消费期限);
-            } else {
-                消费截止 = None;
+        let mut 未入队 = 待入队事件.take().map(|(事件, 预算)| {
+            待入队字节.store(预算.max(1), Ordering::Release);
+            事件
+        });
+        let 输出 = {
+            let 写入 =
+                进程.send_with_backpressured_sink(消息, &mut 回调, &mut 读取许可, &mut 未入队);
+            tokio::pin!(写入);
+            let 期限 = tokio::time::sleep(写入期限);
+            tokio::pin!(期限);
+            loop {
+                let 有积压 = !队列.lock().expect("event queue").is_empty();
+                let 需要 = 待入队字节.load(Ordering::Acquire);
+                let 读取受阻 = 需要 != 0
+                    || 队列.lock().expect("event queue").len() + 暂存数量.load(Ordering::Acquire)
+                        >= 事件积压上限 - 1;
+                if 读取受阻 {
+                    消费截止.get_or_insert_with(|| tokio::time::Instant::now() + 消费期限);
+                } else {
+                    消费截止 = None;
+                }
+                let 可以授权 = 需要 != 0
+                    && !*可读取.borrow()
+                    && 队列.lock().expect("event queue").len() + 暂存数量.load(Ordering::Acquire)
+                        < 事件积压上限;
+                tokio::select! {
+                    结果 = &mut 写入 => break 写入结果::完成(结果),
+                    _ = &mut 期限 => break 写入结果::写入超时,
+                    _ = async { tokio::time::sleep_until(消费截止.expect("deadline")).await }, if 消费截止.is_some() => break 写入结果::消费超时,
+                    关闭 = 关闭.recv() => break 写入结果::关闭(关闭),
+                    _ = 发送.closed() => break 写入结果::消费者关闭,
+                    _ = 唤醒.notified() => {},
+                    许可 = 额度.clone().acquire_many_owned(需要 as u32), if 可以授权 => {
+                        if let Ok(许可) = 许可 { drop(许可); 可读取.send_replace(true); }
+                    },
+                    许可 = 发送.reserve(), if 有积压 => {
+                        let Ok(许可) = 许可 else { break 写入结果::消费者关闭 };
+                        if let Some(事件) = 队列.lock().expect("event queue").pop_front() { 许可.send(事件); }
+                    },
+                }
             }
-            let 可以授权 = 需要 != 0
-                && !*可读取.borrow()
-                && 队列.lock().expect("event queue").len() + 暂存数量.load(Ordering::Acquire)
-                    < 事件积压上限;
-            tokio::select! {
-                结果 = &mut 写入 => break 写入结果::完成(结果),
-                _ = &mut 期限 => break 写入结果::写入超时,
-                _ = async { tokio::time::sleep_until(消费截止.expect("deadline")).await }, if 消费截止.is_some() => break 写入结果::消费超时,
-                关闭 = 关闭.recv() => break 写入结果::关闭(关闭),
-                _ = 发送.closed() => break 写入结果::消费者关闭,
-                _ = 唤醒.notified() => {},
-                许可 = 额度.clone().acquire_many_owned(需要 as u32), if 可以授权 => {
-                    if let Ok(许可) = 许可 { drop(许可); 可读取.send_replace(true); }
-                },
-                许可 = 发送.reserve(), if 有积压 => {
-                    let Ok(许可) = 许可 else { break 写入结果::消费者关闭 };
-                    if let Some(事件) = 队列.lock().expect("event queue").pop_front() { 许可.send(事件); }
-                },
-            }
-        }
+        };
+        *待入队事件 = 未入队.map(|事件| (事件, 待入队字节.load(Ordering::Acquire)));
+        输出
     };
     *待发送 = std::mem::take(&mut *队列.lock().expect("event queue"));
+    *消费截止引用 = 消费截止;
     结果
 }
 
@@ -845,7 +824,7 @@ async fn 运行连接(
     let mut 事件溢出 = false;
     let mut 流已结束 = false;
     let mut 准备读取 = false;
-    let mut 待入队事件: Option<AppServerEvent> = None;
+    let mut 待入队事件: Option<(AppServerEvent, usize)> = None;
     let mut 消费截止: Option<tokio::time::Instant> = None;
     let mut 活动写入屏障: Option<oneshot::Sender<写入终结>> = None;
     // 写入状态覆盖所有帧，包括原始请求及审批回复。
@@ -865,29 +844,16 @@ async fn 运行连接(
                 空位模式,
                 空位: &空位,
             };
-            let 写入结果 = if let Some(待入队) = &待入队事件 {
-                待入队期间发送(
-                    &mut 进程,
-                    $消息,
-                    &mut 待发送事件,
-                    &事件发送,
-                    &mut 关闭接收,
-                    写入期限,
-                    (&事件额度, 读取事件预算(待入队), &mut 消费截止),
-                )
-                .await
-            } else {
-                发送期间处理(
-                    &mut 进程,
-                    $消息,
-                    &mut 处理,
-                    (&mut 待发送事件, &mut 暂存事件),
-                    &事件发送,
-                    &mut 关闭接收,
-                    (写入期限, 消费期限, 消费截止),
-                )
-                .await
-            };
+            let 写入结果 = 发送期间处理(
+                &mut 进程,
+                $消息,
+                &mut 处理,
+                (&mut 待发送事件, &mut 暂存事件, &mut 待入队事件),
+                &事件发送,
+                &mut 关闭接收,
+                (写入期限, 消费期限, &mut 消费截止),
+            )
+            .await;
             match 写入结果 {
                 写入结果::完成(结果) => {
                     if 结果.is_ok() {
@@ -1045,17 +1011,20 @@ async fn 运行连接(
                 许可.send(事件);
                 if 流已结束 && 待发送事件.is_empty() { break; }
             },
-            许可 = 事件额度.clone().acquire_many_owned(待入队事件.as_ref().map(读取事件预算).unwrap_or(0) as u32), if !流已结束 && !准备读取 && 待入队事件.is_some() && 待发送事件.len() < 事件积压上限 - 1 => {
+            许可 = 事件额度.clone().acquire_many_owned(待入队事件.as_ref().map(|(_, 预算)| *预算).unwrap_or(0) as u32), if !流已结束 && !准备读取 && 待入队事件.is_some() && 待发送事件.len() < 事件积压上限 - 1 => {
                 match 许可 { Ok(许可) => { drop(许可); 准备读取 = true; }, Err(_) => break }
             },
             _ = async { tokio::time::sleep_until(消费截止.expect("deadline")).await }, if 消费截止.is_some() => {
                 事件溢出 = true; break;
             },
-            事件 = async { if let Some(事件) = 待入队事件.take() { Ok(事件) } else { 进程.next_event().await } }, if !流已结束 && 待发送事件.len() < 事件积压上限 - 1 && (待入队事件.is_none() || 准备读取) => {
+            事件 = async { if let Some((事件, _)) = 待入队事件.take() { Ok(事件) } else { 进程.next_event().await } }, if !流已结束 && 待发送事件.len() < 事件积压上限 - 1 && (待入队事件.is_none() || 准备读取) => {
                 准备读取 = false;
-                if let Ok(项) = &事件 && 事件额度.available_permits() < 读取事件预算(项) {
-                    待入队事件 = 事件.ok();
-                    continue;
+                if let Ok(项) = &事件 {
+                    let 预算 = 读取事件预算(项);
+                    if 事件额度.available_permits() < 预算 {
+                        待入队事件 = 事件.ok().map(|事件| (事件, 预算));
+                        continue;
+                    }
                 }
                 match 事件 {
                 Ok(事件 @ (AppServerEvent::Response(_) | AppServerEvent::ServerRequest(_))) => {
@@ -2274,6 +2243,140 @@ mod tests {
         assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
+    #[tokio::test]
+    async fn 提前响应暂存满时完整写入仍确认并保持顺序() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-stage-full-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 完成 = 目录.join("read");
+        let 启动 = 目录.join("started");
+        let 脚本 = r#"[IO.File]::WriteAllText('START','ok'); $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [Console]::Out.WriteLine('{"id":1,"result":{"ok":true}}'); for ($i=0; $i -lt 70; $i++) { [Console]::Out.WriteLine('{"method":"burst","params":{"i":'+$i+'}}') }; READ_REMAINDER [IO.File]::WriteAllText('DONE','ok'); Start-Sleep -Seconds 60"#.replace("READ_REMAINDER", windows_read_remainder()).replace("DONE", &完成.to_string_lossy().replace("'", "''")).replace("START", &启动.to_string_lossy().replace("'", "''"));
+        let 脚本_unix = r#": > 'START'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":1,"result":{"ok":true}}'; i=0; while [ $i -lt 70 ]; do printf '{"method":"burst","params":{"i":%s}}\n' "$i"; i=$((i+1)); done; IFS= read -r remainder; : > 'DONE'; exec sleep 60"#.replace("DONE", &完成.to_string_lossy().replace("'", "'\\''")).replace("START", &启动.to_string_lossy().replace("'", "'\\''"));
+        let 进程 = test_app_server(&脚本, &脚本_unix).await;
+        let (连接, mut 事件) = Codex连接::启动含消费期限(
+            进程,
+            Duration::from_secs(5),
+            true,
+            Duration::from_secs(5),
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !启动.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("上游未启动");
+        let 副本 = 连接.clone();
+        let 发送 = tokio::spawn(async move {
+            副本.发送原始可取消(json!({"id":"client","method":"request","params":{"payload":"x".repeat(2 * 1024 * 1024)}})).await
+        });
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !完成.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("上游未读取完整请求");
+        let _令牌 = tokio::time::timeout(Duration::from_secs(4), 发送)
+            .await
+            .expect("完整写入未确认")
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项()).await.unwrap(), Some((1, 连接流项::事件(AppServerEvent::Response(v)))) if v["id"] == "client")
+        );
+        for i in 0..70 {
+            assert!(
+                matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项()).await.unwrap(), Some((序号, 连接流项::事件(AppServerEvent::Notification(v)))) if 序号 == i+2 && v["params"]["i"] == i)
+            );
+        }
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 审批写入中恢复额度后继续读取后续输出() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-pump-resume-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 已发送 = 目录.join("sent");
+        let 已读 = 目录.join("read");
+        let 脚本 = r#"$data='x' * (5 * 1024 * 1024); [Console]::Out.WriteLine('{"method":"big","params":{"i":0,"data":"'+$data+'"}}'); [Console]::Out.WriteLine('{"id":"approval","method":"approval"}'); [Console]::Out.WriteLine('{"method":"big","params":{"i":1,"data":"'+$data+'"}}'); [IO.File]::WriteAllText('SENT','ok'); $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [IO.File]::WriteAllText('READ','ok'); $extra='y' * (1024 * 1024); [Console]::Out.WriteLine('{"method":"after","params":{"data":"'+$extra+'"}}'); $reader=[IO.StreamReader]::new($stream); $rest=$reader.ReadLine(); $reply=([Text.Encoding]::UTF8.GetString($buffer)+$rest) | ConvertFrom-Json; if ($reply.id -ne 'approval' -or $reply.result.payload.Length -ne (2 * 1024 * 1024)) { exit 9 }; [Console]::Out.WriteLine('{"method":"done"}'); $probe=$reader.ReadLine() | ConvertFrom-Json; if ($probe.method -ne 'probe') { exit 10 }; [Console]::Out.WriteLine('{"id":'+$probe.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#.replace("SENT", &已发送.to_string_lossy().replace("'", "''")).replace("READ", &已读.to_string_lossy().replace("'", "''"));
+        let 脚本_unix = r#"data=$(head -c 5242880 /dev/zero | tr '\000' x); printf '{"method":"big","params":{"i":0,"data":"%s"}}\n' "$data"; printf '%s\n' '{"id":"approval","method":"approval"}'; printf '{"method":"big","params":{"i":1,"data":"%s"}}\n' "$data"; : > 'SENT'; head -c 4096 >/dev/null; : > 'READ'; extra=$(head -c 1048576 /dev/zero | tr '\000' y); printf '{"method":"after","params":{"data":"%s"}}\n' "$extra"; IFS= read -r remainder; printf '%s\n' '{"method":"done"}'; IFS= read -r probe; case "$probe" in *probe*) ;; *) exit 10;; esac; printf '%s\n' '{"id":1,"result":{"ok":true}}'; exec sleep 60"#.replace("SENT", &已发送.to_string_lossy().replace("'", "'\\''")).replace("READ", &已读.to_string_lossy().replace("'", "'\\''"));
+        let 进程 = test_app_server(&脚本, &脚本_unix).await;
+        let (连接, mut 事件) = Codex连接::启动含消费期限(
+            进程,
+            Duration::from_secs(6),
+            false,
+            Duration::from_secs(10),
+        );
+        let (序号, 首帧, 保留额度) = tokio::time::timeout(Duration::from_secs(20), 事件.0.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(序号, 1);
+        assert!(matches!(首帧, AppServerEvent::Notification(v) if v["params"]["i"] == 0));
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(20), 事件.recv带序号()).await.unwrap(), Some((2, AppServerEvent::ServerRequest(v))) if v["id"] == "approval")
+        );
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !已发送.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let 副本 = 连接.clone();
+        let 回复 = tokio::spawn(async move {
+            副本
+                .回复服务端(
+                    json!("approval"),
+                    json!({"payload":"x".repeat(2 * 1024 * 1024)}),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !已读.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("上游未开始读取审批帧");
+        drop(保留额度);
+        tokio::time::timeout(Duration::from_secs(10), 回复)
+            .await
+            .expect("额度恢复后写入未完成")
+            .unwrap()
+            .unwrap();
+        for (序号, 方法) in [(3, "big"), (4, "after"), (5, "done")] {
+            assert!(
+                matches!(tokio::time::timeout(Duration::from_secs(20), 事件.recv带序号()).await.unwrap(), Some((n, AppServerEvent::Notification(v))) if n == 序号 && v["method"] == 方法)
+            );
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), 连接.请求("probe", json!({})))
+                .await
+                .unwrap()
+                .unwrap(),
+            json!({"ok":true})
+        );
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
     async fn 检查大帧待额度时审批回复(原始: bool) {
         let 目录 = std::env::temp_dir().join(format!(
             "twinny-pending-approval-{}-{}",
@@ -3203,8 +3306,8 @@ mod tests {
 
     async fn 验证连接结束须等待派发写入的清理(自动超时: bool) {
         let mut 进程 = test_app_server(
-            r#"$流=[Console]::OpenStandardInput(); $缓冲=New-Object byte[] 4096; $已读=0; while ($已读 -lt $缓冲.Length) { $本次=$流.Read($缓冲,$已读,$缓冲.Length-$已读); if ($本次 -eq 0) { exit 2 }; $已读 += $本次 }; [Console]::Out.WriteLine('{"method":"ready"}'); Start-Sleep -Seconds 60"#,
-            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"ready"}'; exec sleep 60"#,
+            r#"[Console]::Out.WriteLine('{"method":"started"}'); $流=[Console]::OpenStandardInput(); $缓冲=New-Object byte[] 4096; $已读=0; while ($已读 -lt $缓冲.Length) { $本次=$流.Read($缓冲,$已读,$缓冲.Length-$已读); if ($本次 -eq 0) { exit 2 }; $已读 += $本次 }; [Console]::Out.WriteLine('{"method":"ready"}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"started"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"ready"}'; exec sleep 60"#,
         ).await;
         let (进入发送, 进入接收) = oneshot::channel();
         let (放行发送, 放行接收) = oneshot::channel();
@@ -3212,6 +3315,9 @@ mod tests {
         let (连接, mut 事件) = Codex连接::启动含写入期限(
             进程,
             Duration::from_secs(if 自动超时 { 2 } else { 10 }),
+        );
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap(), Some(AppServerEvent::Notification(v)) if v["method"] == "started")
         );
         let (_响应, 屏障) =
             连接.发起内部请求("blocked", json!({"payload": "x".repeat(2 * 1024 * 1024)}));
@@ -3250,10 +3356,14 @@ mod tests {
             终态,
             Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
         ));
-        let 关闭结果 = match 关闭 {
-            Some(关闭) => 关闭.await.unwrap(),
-            None => 连接.关闭().await,
-        };
+        let 关闭结果 = tokio::time::timeout(Duration::from_secs(10), async {
+            match 关闭 {
+                Some(关闭) => 关闭.await.unwrap(),
+                None => 连接.关闭().await,
+            }
+        })
+        .await
+        .expect("关闭未在期限内返回");
         assert!(matches!(关闭结果, Err(连接错误::回收未知)));
     }
 
