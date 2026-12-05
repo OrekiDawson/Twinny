@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use super::app_server::{AppServerEvent, AppServerProcess};
 
@@ -75,8 +76,17 @@ pub struct Codex连接 {
     关闭请求: mpsc::Sender<oneshot::Sender<Result<(), 连接错误>>>,
 }
 
+/// 未读事件在内部队列和接收通道中共享字节额度，读取或丢弃后释放。
+pub struct Codex事件接收器(mpsc::Receiver<(AppServerEvent, OwnedSemaphorePermit)>);
+
+impl Codex事件接收器 {
+    pub async fn recv(&mut self) -> Option<AppServerEvent> {
+        self.0.recv().await.map(|(事件, _额度)| 事件)
+    }
+}
+
 impl Codex连接 {
-    pub fn 启动(进程: AppServerProcess) -> (Self, mpsc::Receiver<AppServerEvent>) {
+    pub fn 启动(进程: AppServerProcess) -> (Self, Codex事件接收器) {
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
         let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, 事件接收) = mpsc::channel(事件容量);
@@ -86,7 +96,7 @@ impl Codex连接 {
                 命令: 命令发送,
                 关闭请求: 关闭发送,
             },
-            事件接收,
+            Codex事件接收器(事件接收),
         )
     }
 
@@ -152,14 +162,14 @@ async fn 运行连接(
     mut 进程: AppServerProcess,
     mut 命令接收: mpsc::Receiver<命令>,
     mut 关闭接收: mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
-    事件发送: mpsc::Sender<AppServerEvent>,
+    事件发送: mpsc::Sender<(AppServerEvent, OwnedSemaphorePermit)>,
 ) {
     let mut 下一编号 = 1_u64;
     let mut 待回复: HashMap<u64, oneshot::Sender<Result<Value, 连接错误>>> = HashMap::new();
     let mut 待处理服务端请求 = HashSet::new();
     let mut 关闭回复 = None;
-    let mut 待发送事件 = VecDeque::<(AppServerEvent, usize)>::new();
-    let mut 待发送字节 = 0_usize;
+    let mut 待发送事件 = VecDeque::<(AppServerEvent, OwnedSemaphorePermit)>::new();
+    let 事件额度 = Arc::new(Semaphore::new(事件积压字节上限));
     let mut 事件溢出 = false;
     let mut 流已结束 = false;
     '连接循环: loop {
@@ -226,8 +236,7 @@ async fn 运行连接(
             },
             许可 = 事件发送.reserve(), if !待发送事件.is_empty() => {
                 let Ok(许可) = 许可 else { break };
-                let (事件, 字节) = 待发送事件.pop_front().expect("pending event");
-                待发送字节 -= 字节;
+                let 事件 = 待发送事件.pop_front().expect("pending event");
                 许可.send(事件);
                 if 流已结束 && 待发送事件.is_empty() { break; }
             },
@@ -247,7 +256,7 @@ async fn 运行连接(
                     let Some(编号) = 消息.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64()) else { break };
                     if !待处理服务端请求.insert(编号.to_string()) || 待处理服务端请求.len() > 待回复上限 { break; }
                     let 事件 = AppServerEvent::ServerRequest(消息);
-                    if !加入事件(&mut 待发送事件, &mut 待发送字节, 事件) { 事件溢出 = true; break; }
+                    if !加入事件(&mut 待发送事件, &事件额度, 事件) { 事件溢出 = true; break; }
                 }
                 Ok(事件) => {
                     if let AppServerEvent::Notification(消息) = &事件
@@ -261,7 +270,7 @@ async fn 运行连接(
                         待回复.clear();
                         let _ = 进程.terminate_and_wait().await;
                     }
-                    if !加入事件(&mut 待发送事件, &mut 待发送字节, 事件) { 事件溢出 = true; break; }
+                    if !加入事件(&mut 待发送事件, &事件额度, 事件) { 事件溢出 = true; break; }
                 },
                 Err(_) => break,
             },
@@ -285,8 +294,8 @@ async fn 运行连接(
 }
 
 fn 加入事件(
-    队列: &mut VecDeque<(AppServerEvent, usize)>,
-    字节总数: &mut usize,
+    队列: &mut VecDeque<(AppServerEvent, OwnedSemaphorePermit)>,
+    额度: &Arc<Semaphore>,
     事件: AppServerEvent,
 ) -> bool {
     let 字节 = match &事件 {
@@ -300,12 +309,13 @@ fn 加入事件(
         AppServerEvent::Stderr(值) => 值.len(),
         _ => 0,
     };
-    if 队列.len() >= 事件积压上限 || 字节 > 事件积压字节上限.saturating_sub(*字节总数)
-    {
+    if 队列.len() >= 事件积压上限 || 字节 > 事件积压字节上限 {
         return false;
     }
-    *字节总数 += 字节;
-    队列.push_back((事件, 字节));
+    let Ok(许可) = Arc::clone(额度).try_acquire_many_owned(字节 as u32) else {
+        return false;
+    };
+    队列.push_back((事件, 许可));
     true
 }
 
@@ -314,6 +324,23 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn 接收通道未读事件占用额度直到读取或丢弃() {
+        let 额度 = Arc::new(Semaphore::new(事件积压字节上限));
+        let mut 队列 = VecDeque::new();
+        let (发送, 接收) = mpsc::channel(事件容量);
+        let mut 接收 = Codex事件接收器(接收);
+        let 大事件 = || AppServerEvent::Stderr("x".repeat(5 * 1024 * 1024));
+        assert!(加入事件(&mut 队列, &额度, 大事件()));
+        发送.send(队列.pop_front().unwrap()).await.unwrap();
+        assert!(!加入事件(&mut 队列, &额度, 大事件()));
+        assert!(matches!(接收.recv().await, Some(AppServerEvent::Stderr(_))));
+        assert!(加入事件(&mut 队列, &额度, 大事件()));
+        发送.send(队列.pop_front().unwrap()).await.unwrap();
+        drop(接收);
+        assert!(加入事件(&mut 队列, &额度, 大事件()));
+    }
 
     #[tokio::test]
     #[ignore = "需要指定官方 Codex 可执行文件及隔离目录"]
