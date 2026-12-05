@@ -1820,6 +1820,16 @@ fn main() {
     #[cfg(windows)]
     #[tokio::test]
     async fn cmd包装的钩子参数与原生程序一致() {
+        async fn 等待探针退出(句柄: &twinny_win_process::DirectProcessHandle) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !句柄.has_exited().unwrap() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("参数探针未退出");
+        }
+
         let 目录 = std::env::temp_dir().join(format!(
             "twinny argv %!^& 中文 {} {}",
             std::process::id(),
@@ -1860,7 +1870,12 @@ fn main() {
             .await
             .unwrap()
             .unwrap();
+            let 直接探针 = twinny_win_process::DirectProcessHandle::open(
+                直接响应["result"]["pid"].as_u64().unwrap() as u32,
+            )
+            .unwrap();
             直接.terminate_and_wait().await.unwrap();
+            等待探针退出(&直接探针).await;
             let mut shim = AppServerProcess::启动并配置_bash_钩子(
                 &包装,
                 &目录,
@@ -1876,8 +1891,13 @@ fn main() {
             .await
             .unwrap()
             .unwrap();
-            assert_eq!(包装响应, 直接响应);
+            let 包装探针 = twinny_win_process::DirectProcessHandle::open(
+                包装响应["result"]["pid"].as_u64().unwrap() as u32,
+            )
+            .unwrap();
+            assert_eq!(包装响应["result"]["args"], 直接响应["result"]["args"]);
             shim.terminate_and_wait().await.unwrap();
+            等待探针退出(&包装探针).await;
         }
         std::fs::remove_file(包装).unwrap();
         let 符号 = 程序.with_extension("pdb");

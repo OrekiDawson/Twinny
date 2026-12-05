@@ -14,6 +14,9 @@ fn main() {
         .join("-");
     let mut 请求 = String::new();
     io::stdin().lock().read_line(&mut 请求).unwrap();
-    println!("{{\"id\":1,\"result\":\"{参数}\"}}");
+    println!(
+        "{{\"id\":1,\"result\":{{\"args\":\"{参数}\",\"pid\":{}}}}}",
+        std::process::id()
+    );
     std::thread::sleep(std::time::Duration::from_secs(60));
 }
