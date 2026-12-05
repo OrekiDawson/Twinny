@@ -287,7 +287,11 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     const transport = new 原生桥接传输(child.stdout, child.stdin);
-    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const cleanup: unknown[] = [];
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      requestTimeoutMs: 0,
+      bridgeControl: { method: transport.控制方法, onEvent: (event) => { cleanup.push(event); } }
+    });
     const seen: string[] = [];
     client.on("response", () => seen.push("response"));
     client.on("notification", (message) => seen.push(message.method));
@@ -307,9 +311,11 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
       writeFileSync(join(dir, "gate"), "open");
       await received;
       expect(seen).toEqual(["test/after", "test/approval:approval-id", "test/approvalReceived"]);
-      client.close();
+      await transport.发送控制({ type: "close" });
       const [code] = await once(child, "exit");
-      expect(code, stderr).toBe(0);
+      await client.waitForClose();
+      expect(code, stderr).toBe(1);
+      expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {
       if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
       rmSync(dir, { recursive: true, force: true });
@@ -323,7 +329,11 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     const transport = new 原生桥接传输(child.stdout, child.stdin);
-    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 30 });
+    const cleanup: unknown[] = [];
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      requestTimeoutMs: 30,
+      bridgeControl: { method: transport.控制方法, onEvent: (event) => { cleanup.push(event); } }
+    });
     protocol.start();
     try {
       for (let i = 0; i < 40; i++) {
@@ -333,9 +343,11 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
       protocol.notify("test/release");
       await released;
       await expect(protocol.request("test/new", {}, { timeoutMs: 5000 })).resolves.toBe("new");
-      protocol.close();
+      await transport.发送控制({ type: "close" });
       const [code] = await once(child, "exit");
-      expect(code, stderr).toBe(0);
+      await protocol.waitForClose();
+      expect(code, stderr).toBe(1);
+      expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {
       if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
       rmSync(dir, { recursive: true, force: true });

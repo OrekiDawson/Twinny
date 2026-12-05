@@ -17,9 +17,14 @@ type 运行 = {
 
 const 回调积压上限 = 8 * 1024 * 1024;
 
+export type 桥接清理状态 =
+  | { status: "unknown"; code: "PROCESS_CLEANUP_UNKNOWN" }
+  | { status: "failed"; code: "PROCESS_CLEANUP_FAILED" };
+
 /** 只负责传递事件和执行回调；目标状态与终态由 Rust 确定。 */
 export class 原生目标调用 {
   private readonly 运行中 = new Map<string, 运行>();
+  private 清理状态?: 桥接清理状态;
 
   constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient) {
     协议.on("serverRequest", (请求) => this.处理审批(请求));
@@ -61,7 +66,16 @@ export class 原生目标调用 {
   }
 
   处理事件(值: unknown): void {
-    if (!对象(值) || typeof 值.type !== "string" || typeof 值.operationId !== "string") return;
+    if (!对象(值) || typeof 值.type !== "string") return;
+    if (值.type === "cleanup") {
+      if (值.status === "unknown" && 值.code === "PROCESS_CLEANUP_UNKNOWN") {
+        this.清理状态 = { status: 值.status, code: 值.code };
+      } else if (值.status === "failed" && 值.code === "PROCESS_CLEANUP_FAILED") {
+        this.清理状态 = { status: 值.status, code: 值.code };
+      }
+      return;
+    }
+    if (typeof 值.operationId !== "string") return;
     const 项 = this.运行中.get(值.operationId);
     if (!项 || 值.threadId !== 项.options.threadId) return;
     if (值.type === "goal/rejected") return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", "CODEX_THREAD_GOAL_FAILED"));
@@ -114,6 +128,11 @@ export class 原生目标调用 {
       }
     };
     this.排队(操作, 项, 事件, 回调);
+  }
+
+  /** 清理结果仅表示进程回收证据，不能作为 Goal 终态或租约释放依据。 */
+  读取清理状态(): 桥接清理状态 | undefined {
+    return this.清理状态 && { ...this.清理状态 };
   }
 
   private 排队(操作: string, 项: 运行, 数据: unknown, 回调: () => Promise<void>): void {

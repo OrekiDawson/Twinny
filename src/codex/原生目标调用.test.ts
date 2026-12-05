@@ -5,6 +5,32 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("独立记录清理未知且不将其当作目标终态", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    let 已结算 = false;
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }).then((值) => { 已结算 = true; return 值; });
+    await new Promise((完成) => setImmediate(完成));
+    输出.write(`${JSON.stringify({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" })}\n`);
+    await new Promise((完成) => setImmediate(完成));
+    expect(调用.读取清理状态()).toEqual({ status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
+    expect(已结算).toBe(false);
+    expect(命令).toHaveLength(1);
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", text: "完成", status: "completed" } } })}\n`);
+    expect(await 结果).toMatchObject({ status: "completed", text: "完成" });
+    协议.close();
+    输出.end();
+  });
+
   it("保持回调顺序并等待回调后返回 Rust 结果", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
