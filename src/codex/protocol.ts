@@ -140,6 +140,8 @@ export class CodexProtocolClient extends EventEmitter {
       this.failAllPending(parsedError);
       if (this.listenerCount("error") > 0) this.emit("error", parsedError);
       this.emit("close");
+    }).finally(() => {
+      (this.writable as Writable & { releaseResponseTickets?: () => void }).releaseResponseTickets?.();
     });
   }
 

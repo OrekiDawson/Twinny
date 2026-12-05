@@ -17,7 +17,7 @@ export class 原生桥接传输 {
   private 检查分发票据 = false;
   private readonly 票据 = new Map<string | number, number>();
   private 下个票据 = 1;
-  private readonly 待取消 = new Map<string | number, number>();
+  private readonly 排队请求 = new Map<string | number, Array<{ 已取消: boolean }>>();
 
   constructor(
     private readonly 上游输出: Readable,
@@ -29,18 +29,13 @@ export class 原生桥接传输 {
           const 消息: unknown = JSON.parse(块.toString("utf8"));
           if (!是对象(消息)) throw new Error("invalid protocol message");
           if (消息.method === this.取消方法 && 是对象(消息.params)) {
-            const id = 消息.params.id;
-            const ticket = (typeof id === "string" || typeof id === "number") ? this.票据.get(id) : undefined;
-            if (typeof id === "string" || typeof id === "number") {
-              const 数量 = this.待取消.get(id) ?? 0;
-              if (数量 <= 1) this.待取消.delete(id);
-              else this.待取消.set(id, 数量 - 1);
-            }
-            if (ticket === undefined) return 完成();
-            this.票据.delete(id as string | number);
-            return this.写入({ type: "cancelRequest", ticket }, 完成);
+            return this.写入({ type: "cancelRequest", ticket: 消息.params.ticket }, 完成);
           }
           if (typeof 消息.method === "string" && (typeof 消息.id === "string" || typeof 消息.id === "number")) {
+            const 队列 = this.排队请求.get(消息.id);
+            const 记录 = 队列?.shift();
+            if (队列?.length === 0) this.排队请求.delete(消息.id);
+            if (记录?.已取消) return 完成();
             if (this.票据.has(消息.id)) return 完成(new Error("duplicate client request id"));
             if (!Number.isSafeInteger(this.下个票据)) return 完成(new Error("request ticket exhausted"));
             const ticket = this.下个票据++;
@@ -59,15 +54,48 @@ export class 原生桥接传输 {
         });
       }
     });
+    // Register before Writable queues the chunk: cancellation can then suppress
+    // a request that has not reached _write, without affecting a reused ID.
+    const 原写入 = this.协议输出.write.bind(this.协议输出);
+    this.协议输出.write = ((块: string | Uint8Array, 编码或回调?: BufferEncoding | ((error?: Error | null) => void), 回调?: (error?: Error | null) => void) => {
+      if (this.协议输出.destroyed || this.协议输出.writableEnded) {
+        return typeof 编码或回调 === "string" ? 原写入(块, 编码或回调, 回调) : 原写入(块, 编码或回调);
+      }
+      const 大小 = typeof 块 === "string" ? Buffer.byteLength(块, typeof 编码或回调 === "string" ? 编码或回调 : "utf8") : 块.byteLength;
+      if (大小 > 消息上限 || this.协议输出.writableLength + 大小 > 消息上限) {
+        const callback = typeof 编码或回调 === "function" ? 编码或回调 : 回调;
+        this.失败();
+        if (!this.协议输出.destroyed) this.协议输出.destroy(new Error("bridge output backlog exceeded"));
+        if (callback) queueMicrotask(() => callback(new Error("bridge output backlog exceeded")));
+        return false;
+      }
+      try {
+        const 消息: unknown = JSON.parse(typeof 块 === "string" ? 块 : Buffer.from(块).toString("utf8"));
+        if (是对象(消息) && typeof 消息.method === "string" && 消息.method !== this.取消方法 && (typeof 消息.id === "string" || typeof 消息.id === "number")) {
+          const 队列 = this.排队请求.get(消息.id) ?? [];
+          队列.push({ 已取消: false });
+          this.排队请求.set(消息.id, 队列);
+        }
+      } catch { /* _write reports invalid JSON */ }
+      return typeof 编码或回调 === "string" ? 原写入(块, 编码或回调, 回调) : 原写入(块, 编码或回调);
+    }) as Writable["write"];
     Object.assign(this.协议输出, { cancelRequest: (id: string | number) => {
-      this.待取消.set(id, (this.待取消.get(id) ?? 0) + 1);
-      this.协议输出.write(JSON.stringify({ method: this.取消方法, params: { id } }));
+      const ticket = this.票据.get(id);
+      if (ticket !== undefined) {
+        this.票据.delete(id);
+        this.协议输出.write(JSON.stringify({ method: this.取消方法, params: { ticket } }));
+        return;
+      }
+      const 记录 = this.排队请求.get(id)?.find((项) => !项.已取消);
+      if (记录) 记录.已取消 = true;
     }, enableResponseTickets: () => { this.检查分发票据 = true; return this.响应票据键; },
+    releaseResponseTickets: () => { this.票据.clear(); },
     acceptResponseTicket: (id: string | number, ticket: unknown) => {
-      if (typeof ticket !== "number" || this.待取消.has(id) || this.票据.get(id) !== ticket) return false;
+      if (typeof ticket !== "number" || this.票据.get(id) !== ticket) return false;
       this.票据.delete(id);
       return true;
     } });
+    this.协议输出.once("close", () => this.排队请求.clear());
     上游输出.on("data", (块: Buffer) => {
       if (this.结束) return;
       this.缓冲 = Buffer.concat([this.缓冲, 块]);
@@ -79,7 +107,7 @@ export class 原生桥接传输 {
     });
     上游输出.on("error", () => this.失败());
     上游输入.on("error", () => this.失败());
-    this.协议输入.once("end", () => { this.票据.clear(); this.待取消.clear(); });
+    this.协议输入.once("end", () => { if (!this.检查分发票据) { this.票据.clear(); this.排队请求.clear(); } });
     this.协议输入.on("drain", () => {
       this.等待排空 = false;
       this.消费();
@@ -121,7 +149,7 @@ export class 原生桥接传输 {
         if (事件.type === "upstream" && 是对象(事件.message) && typeof 事件.message.method !== "string"
             && (typeof 事件.message.id === "string" || typeof 事件.message.id === "number")
             && typeof 事件.ticket === "number") {
-          if (this.待取消.has(事件.message.id) || this.票据.get(事件.message.id) !== 事件.ticket) continue;
+          if (this.票据.get(事件.message.id) !== 事件.ticket) continue;
           if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
           else this.票据.delete(事件.message.id);
         }
@@ -142,7 +170,7 @@ export class 原生桥接传输 {
     if (this.结束) return;
     this.结束 = true;
     this.票据.clear();
-    this.待取消.clear();
+    this.排队请求.clear();
     const 错误 = new Error("invalid or unavailable bridge stream");
     this.协议输入.destroy(错误);
     this.协议输出.destroy(错误);

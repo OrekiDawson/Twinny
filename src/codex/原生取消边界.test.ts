@@ -24,6 +24,95 @@ describe("原生桥接客户端请求取消", () => {
     await expect(result).resolves.toBe("ok");
     await client.waitForClose();
   });
+  it("end 先于末尾响应分发时票据仍有效", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const result = client.request("test");
+    const id = (frames[0].message as { id: string }).id;
+    let ticketAtEnd: number | undefined;
+    transport.协议输入.once("end", () => {
+      ticketAtEnd = (transport as unknown as { 票据: Map<string, number> }).票据.get(id);
+    });
+    const originalIterator = transport.协议输入[Symbol.asyncIterator].bind(transport.协议输入);
+    transport.协议输入[Symbol.asyncIterator] = async function* () {
+      for await (const chunk of { [Symbol.asyncIterator]: originalIterator }) {
+        if (!transport.协议输入.readableEnded) await once(transport.协议输入, "end");
+        yield chunk;
+      }
+    };
+    client.start();
+    output.end(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    await expect(result).resolves.toBe("ok");
+    await client.waitForClose();
+    expect(ticketAtEnd).toBe(frames[0].ticket);
+  });
+
+  it("阻塞期间取消排队请求不会发送，复用 ID 的新请求仍可完成", async () => {
+    const output = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    let release!: () => void;
+    const input = new Writable({ write(chunk, _encoding, done) {
+      frames.push(JSON.parse(chunk.toString()));
+      if (frames.length === 1) release = done; else done();
+    } });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const first = client.request("block");
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    abort.abort();
+    await old;
+    (client as unknown as { nextRequestId: number }).nextRequestId = 2;
+    const next = client.request("new");
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frames.map((frame) => (frame.message as { method?: string })?.method)).toEqual(["block", "new"]);
+    for (const frame of frames) {
+      const message = frame.message as { id: string; method: string };
+      output.write(`${JSON.stringify({ type: "upstream", ticket: frame.ticket, message: { id: message.id, result: message.method } })}\n`);
+    }
+    await expect(first).resolves.toBe("block");
+    await expect(next).resolves.toBe("new");
+    client.close(); output.end();
+  });
+
+  it("阻塞时外层队列超过字节上限即关闭连接", async () => {
+    const output = new PassThrough();
+    const input = new Writable({ write(_chunk, _encoding, _done) {} });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const pending = expect(client.request("block")).rejects.toBeDefined();
+    for (let i = 0; i < 10 && !transport.协议输出.destroyed; i++) {
+      client.notify("fill", { padding: "x".repeat(1024 * 1024) });
+    }
+    await pending;
+    expect(transport.协议输出.destroyed).toBe(true);
+    expect(transport.协议输出.writableLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+  });
+  it("阻塞期间重复排队取消也受外层字节上限约束", async () => {
+    const output = new PassThrough();
+    const input = new Writable({ write(_chunk, _encoding, _done) {} });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const blocked = expect(client.request("block")).rejects.toBeDefined();
+    const cancelled: Promise<unknown>[] = [];
+    for (let i = 0; i < 12 && !transport.协议输出.destroyed; i++) {
+      const abort = new AbortController();
+      cancelled.push(client.request("queued", { padding: "x".repeat(1024 * 1024) }, { signal: abort.signal }).catch(() => undefined));
+      abort.abort();
+    }
+    await Promise.all(cancelled);
+    await blocked;
+    expect(transport.协议输出.destroyed).toBe(true);
+    expect(transport.协议输出.writableLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+  });
   it("旧响应已进入可读流但未分发时仍不能完成新请求", async () => {
     const output = new PassThrough();
     const input = new PassThrough();
