@@ -86,10 +86,45 @@ pub struct 恢复结果<锁, 跟踪> {
     pub 跟踪: 跟踪,
 }
 
+/// WIP：调用方须提供与生产暂停操作共用的恢复锁及持久状态适配器。
+/// 恢复意图先清除，再请求暂停；即使暂停响应丢失也不得自动复活。
+pub async fn 用户暂停目标<E: 恢复环境>(
+    环境: &mut E,
+    线程: &str,
+) -> Result<Option<Value>, 恢复错误> {
+    if 线程.is_empty() {
+        return Err(恢复错误::参数无效);
+    }
+    let _恢复锁 = 环境.获取恢复锁(线程).await?;
+    let 快照 = 环境
+        .请求("thread/goal/get", json!({"threadId":线程}))
+        .await?;
+    let 当前 = match 快照.get("goal") {
+        Some(Value::Null) => None,
+        Some(_) => Some(校验目标(&快照, 线程)?.clone()),
+        None => return Err(恢复错误::目标无效),
+    };
+    环境.清除标记(线程).await?;
+    if 当前.as_ref().is_none_or(|目标| 目标["status"] != "active") {
+        return Ok(当前);
+    }
+    let 响应 = 环境
+        .请求(
+            "thread/goal/set",
+            json!({"threadId":线程,"status":"paused"}),
+        )
+        .await?;
+    let 目标 = 校验目标(&响应, 线程)?;
+    if 目标["status"] != "paused" {
+        return Err(恢复错误::目标无效);
+    }
+    Ok(Some(目标.clone()))
+}
+
 /// WIP：仅表达编排顺序；不能使用与现有 TS 锁不兼容的存储适配器。
 pub async fn 恢复目标<E: 恢复环境>(
     环境: &mut E,
-    参数: 恢复参数,
+    mut 参数: 恢复参数,
 ) -> Result<恢复结果<E::锁, E::跟踪守卫>, 恢复错误> {
     if 参数.线程.is_empty()
         || 参数.模型.is_empty()
@@ -97,6 +132,17 @@ pub async fn 恢复目标<E: 恢复环境>(
         || 参数.会话参数.contains_key("threadId")
     {
         return Err(恢复错误::参数无效);
+    }
+    if let Some(强度) = &参数.强度 {
+        let 配置 = 参数.会话参数.entry("config").or_insert_with(|| json!({}));
+        let 配置 = 配置.as_object_mut().ok_or(恢复错误::参数无效)?;
+        if 配置
+            .get("model_reasoning_effort")
+            .is_some_and(|值| 值.as_str() != Some(强度))
+        {
+            return Err(恢复错误::设置不匹配);
+        }
+        配置.insert("model_reasoning_effort".into(), json!(强度));
     }
     let 运行锁 = 环境.获取运行锁(&参数.线程).await?;
     let 恢复锁 = 环境.获取恢复锁(&参数.线程).await?;
@@ -224,6 +270,8 @@ mod tests {
         设置可用: bool,
         暂停请求: bool,
         修改暂停时间: bool,
+        暂停失败: bool,
+        恢复配置: Option<Value>,
         暂停时间: i64,
     }
     impl 环境 {
@@ -238,6 +286,8 @@ mod tests {
                 设置可用: true,
                 暂停请求: false,
                 修改暂停时间: false,
+                暂停失败: false,
+                恢复配置: None,
                 暂停时间: 42,
             }
         }
@@ -300,14 +350,20 @@ mod tests {
                     json!({"goal":{"threadId":"t","status":self.状态,"updatedAt":self.暂停时间}}),
                 ),
                 "thread/goal/set" => {
+                    if self.暂停失败 && 参数["status"] == "paused" {
+                        return Err(恢复错误::基础设施);
+                    }
                     self.状态 = 参数["status"].as_str().unwrap().into();
                     Ok(
                         json!({"goal":{"threadId":"t","status":self.状态,"updatedAt":self.暂停时间}}),
                     )
                 }
-                "thread/resume" => Ok(
-                    json!({"thread":{"id":"t"},"model":self.模型,"modelProvider":self.供应商,"reasoningEffort":self.强度}),
-                ),
+                "thread/resume" => {
+                    self.恢复配置 = 参数.get("config").cloned();
+                    Ok(
+                        json!({"thread":{"id":"t"},"model":self.模型,"modelProvider":self.供应商,"reasoningEffort":self.强度}),
+                    )
+                }
                 "thread/settings/update" => Ok(json!({})),
                 _ => Err(恢复错误::基础设施),
             }
@@ -329,6 +385,10 @@ mod tests {
         let 结果 = 恢复目标(&mut 环境, 参数()).await.unwrap();
         assert_eq!(结果.目标["status"], "active");
         assert_eq!(环境.标记, None);
+        assert_eq!(
+            环境.恢复配置.as_ref().unwrap()["model_reasoning_effort"],
+            "high"
+        );
         assert_eq!(
             *环境.操作.lock().unwrap(),
             [
@@ -355,6 +415,38 @@ mod tests {
         let 日志 = 环境.操作.lock().unwrap();
         assert!(日志.contains(&"释放:运行锁".to_string()));
         assert!(日志.contains(&"释放:跟踪".to_string()));
+    }
+
+    #[tokio::test]
+    async fn 用户暂停先持锁清除意图即使暂停响应失败也不保留恢复标记() {
+        let mut 环境 = 环境::新建("active", Some(42.0));
+        环境.暂停失败 = true;
+        assert_eq!(用户暂停目标(&mut 环境, "t").await, Err(恢复错误::基础设施));
+        assert_eq!(环境.标记, None);
+        assert_eq!(
+            *环境.操作.lock().unwrap(),
+            [
+                "恢复锁",
+                "thread/goal/get:",
+                "清除标记",
+                "thread/goal/set:paused",
+                "释放:恢复锁"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn 冲突推理强度在任何上游操作之前拒绝() {
+        let mut 环境 = 环境::新建("active", None);
+        let mut 参数 = 参数();
+        参数
+            .会话参数
+            .insert("config".into(), json!({"model_reasoning_effort":"low"}));
+        assert!(matches!(
+            恢复目标(&mut 环境, 参数).await,
+            Err(恢复错误::设置不匹配)
+        ));
+        assert!(环境.操作.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
