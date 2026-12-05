@@ -25,6 +25,8 @@ pub enum 状态错误 {
     旧记录,
     #[error("恢复状态锁失败")]
     锁(#[from] 锁错误),
+    #[error("恢复操作租约已失权")]
+    租约失权,
 }
 
 static 临时文件编号: AtomicU64 = AtomicU64::new(0);
@@ -98,12 +100,29 @@ pub fn 读取状态(目录: &Path) -> Result<恢复状态, 状态错误> {
 pub async fn 更新标记(
     目录: &Path, 线程: &str, 标记: Option<f64>
 ) -> Result<(), 状态错误> {
+    带租约检查更新标记(目录, 线程, 标记, || true).await
+}
+
+/// 检查调用方租约，避免等待状态锁期间失权后继续提交恢复意图。
+/// 检查与文件替换之间仍依赖上游锁协议，不构成原子条件写。
+pub async fn 带租约检查更新标记<C>(
+    目录: &Path,
+    线程: &str,
+    标记: Option<f64>,
+    检查租约: C,
+) -> Result<(), 状态错误>
+where
+    C: Fn() -> bool + Send + 'static,
+{
     if 线程.is_empty() || 标记.is_some_and(|值| !值.is_finite()) {
         return Err(状态错误::格式无效);
     }
     let 锁 = {
         let mut 次数 = 0;
         loop {
+            if !检查租约() {
+                return Err(状态错误::租约失权);
+            }
             match 目标租约::获取(目录, 锁范围::状态, "") {
                 Ok(锁) => break 锁,
                 Err(锁错误::忙碌) if 次数 < 100 => {
@@ -116,20 +135,27 @@ pub async fn 更新标记(
     };
     let 目录 = 目录.to_path_buf();
     let 线程 = 线程.to_owned();
-    tokio::task::spawn_blocking(move || 持锁更新标记(&目录, &线程, 标记, 锁))
+    tokio::task::spawn_blocking(move || 持锁更新标记(&目录, &线程, 标记, 锁, 检查租约))
         .await
         .map_err(|错误| io::Error::other(format!("恢复状态任务失败: {错误}")))?
 }
 
-fn 持锁更新标记(
+fn 持锁更新标记<C: Fn() -> bool>(
     目录: &Path,
     线程: &str,
     标记: Option<f64>,
     锁: 目标租约,
+    检查租约: C,
 ) -> Result<(), 状态错误> {
     锁.检查()?;
+    if !检查租约() {
+        return Err(状态错误::租约失权);
+    }
     let mut 状态 = 读取状态(目录)?;
     状态.标记(线程)?;
+    if !检查租约() {
+        return Err(状态错误::租约失权);
+    }
     let 原值 = 状态.待恢复.get(线程).copied();
     if 原值 == 标记 {
         return Ok(());
@@ -179,6 +205,9 @@ fn 持锁更新标记(
         文件.sync_all()?;
         drop(文件);
         锁.检查()?;
+        if !检查租约() {
+            return Err(状态错误::租约失权);
+        }
         fs::rename(&临时, &状态.文件)?;
         Ok(())
     })();
@@ -297,6 +326,54 @@ mod tests {
         let 状态 = 读取状态(&目录.0).unwrap();
         assert_eq!(状态.标记("a").unwrap(), None);
         assert_eq!(状态.标记("b").unwrap(), Some(34.0));
+    }
+
+    #[tokio::test]
+    async fn 等待状态锁时失权不得写入恢复意图() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let 目录 = 临时目录::新建();
+        let 锁 = 目标租约::获取(&目录.0, 锁范围::状态, "").unwrap();
+        let 有权 = Arc::new(AtomicBool::new(true));
+        let 检查次数 = Arc::new(AtomicU64::new(0));
+        let 路径 = 目录.0.clone();
+        let 调用方有权 = 有权.clone();
+        let 调用方检查次数 = 检查次数.clone();
+        let 更新 = tokio::spawn(async move {
+            带租约检查更新标记(&路径, "thread", Some(1.0), move || {
+                调用方检查次数.fetch_add(1, Ordering::SeqCst);
+                调用方有权.load(Ordering::SeqCst)
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while 检查次数.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        有权.store(false, Ordering::SeqCst);
+        drop(锁);
+        assert!(matches!(更新.await.unwrap(), Err(状态错误::租约失权)));
+        assert_eq!(读取状态(&目录.0).unwrap().标记("thread").unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn 替换状态文件前失权保留原状态() {
+        let 目录 = 临时目录::新建();
+        目录.写("twinny-pending-goal-resumes.json", r#"{"thread":3}"#);
+        let 次数 = AtomicU64::new(0);
+        let 结果 = 带租约检查更新标记(&目录.0, "thread", Some(4.0), move || {
+            次数.fetch_add(1, Ordering::SeqCst) < 3
+        })
+        .await;
+        assert!(matches!(结果, Err(状态错误::租约失权)));
+        assert_eq!(
+            读取状态(&目录.0).unwrap().标记("thread").unwrap(),
+            Some(3.0)
+        );
+        assert_eq!(fs::read_dir(&目录.0).unwrap().count(), 1);
     }
 
     #[tokio::test]
