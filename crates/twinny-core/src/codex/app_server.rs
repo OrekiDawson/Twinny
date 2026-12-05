@@ -1012,12 +1012,12 @@ mod tests {
 
     async fn test_app_server_with_unix_shell(
         unix_shell: &str,
-        windows_script: &str,
+        windows脚本: &str,
         unix_script: &str,
     ) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("pwsh.exe");
-            command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
+            command.args(["-NoProfile", "-NonInteractive", "-Command", windows脚本]);
             command
         } else {
             let mut command = Command::new(unix_shell);
@@ -1109,7 +1109,7 @@ mod tests {
     #[tokio::test]
     async fn initialize_sends_initialized_only_after_successful_response() {
         let mut process = test_app_server_with_unix_shell(
-            "bash",
+            "sh",
             r#"
 Add-Type -TypeDefinition @"
 using System;
@@ -1126,7 +1126,26 @@ if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }
 [Console]::Out.WriteLine('{"method":"test/initialized"}')
 Start-Sleep -Seconds 60
 "#,
-            r#"IFS= read -r initialize; case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac; if IFS= read -r -t 1 early; then exit 4; fi; printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'; IFS= read -r notification; [ "$notification" = '{"method":"initialized"}' ] || exit 3; printf '%s\n' '{"method":"test/initialized"}'; exec sleep 60"#,
+            r#"early_file=$(mktemp) || exit 5
+reader=
+trap 'if [ -n "$reader" ]; then kill "$reader" 2>/dev/null || :; fi; rm -f "$early_file"' 0
+IFS= read -r initialize || exit 2
+case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+exec 3<&0
+(
+  if IFS= read -r early <&3; then printf '%s\n' "$early" > "$early_file"; fi
+) &
+reader=$!
+sleep 1
+if [ -s "$early_file" ]; then exit 4; fi
+kill "$reader" 2>/dev/null || :
+wait "$reader" 2>/dev/null || :
+reader=
+printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'
+IFS= read -r notification || exit 3
+[ "$notification" = '{"method":"initialized"}' ] || exit 3
+printf '%s\n' '{"method":"test/initialized"}'
+exec sleep 60"#,
         )
         .await;
 
