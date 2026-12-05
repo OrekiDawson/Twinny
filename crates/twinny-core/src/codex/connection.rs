@@ -1563,7 +1563,8 @@ mod tests {
                 AppServerEvent::Response(json!({"id":2,"result":{"ok":true}})),
             )
             .unwrap();
-        let 响应 = 内部接收.await.unwrap().unwrap();
+        let mut 内部接收 = 内部接收;
+        let 响应 = 内部接收.try_recv().expect("内部响应应立即结算").unwrap();
         assert_eq!(响应.事件水位, 事件积压上限 as u64);
         处理
             .暂存或处理(
@@ -1655,7 +1656,7 @@ mod tests {
         }
         assert!(matches!(接收.recv有序项().await, Some((1, 连接流项::空位))));
         assert!(
-            matches!(接收.recv有序项().await, Some((2, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "after")
+            matches!(接收.recv有序项().await, Some((2, 连接流项::事件(AppServerEvent::Notification(通知正文)))) if 通知正文["method"] == "after")
         );
     }
 
