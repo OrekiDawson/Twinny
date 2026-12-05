@@ -1845,10 +1845,14 @@ fn main() {
             r#"& 'C:\目录 with spaces\it''s %SystemRoot% !PATH! ^ & | < >' '尾部\\'"#,
             r#"& 'C:\quoted\"value\"\工具.exe' 'line & echo TWINNY_PROBE'"#,
         ] {
-            let mut 直接 =
-                AppServerProcess::启动并配置_bash_钩子(&程序, &目录, None, Some(钩子))
-                    .await
-                    .unwrap();
+            let mut 直接 = AppServerProcess::启动并配置_bash_钩子(
+                &程序,
+                &目录,
+                Some(&目录),
+                Some(钩子),
+            )
+            .await
+            .unwrap();
             let 直接响应 = tokio::time::timeout(
                 Duration::from_secs(10),
                 直接.request(1, "initialize", json!({})),
@@ -1857,10 +1861,14 @@ fn main() {
             .unwrap()
             .unwrap();
             直接.terminate_and_wait().await.unwrap();
-            let mut shim =
-                AppServerProcess::启动并配置_bash_钩子(&包装, &目录, None, Some(钩子))
-                    .await
-                    .unwrap();
+            let mut shim = AppServerProcess::启动并配置_bash_钩子(
+                &包装,
+                &目录,
+                Some(&目录),
+                Some(钩子),
+            )
+            .await
+            .unwrap();
             let 包装响应 = tokio::time::timeout(
                 Duration::from_secs(10),
                 shim.request(1, "initialize", json!({})),

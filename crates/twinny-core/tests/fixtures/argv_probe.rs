@@ -3,6 +3,7 @@ use std::io::{self, BufRead};
 fn main() {
     let 参数 = std::env::args()
         .skip(1)
+        .chain(std::iter::once(std::env::var("CODEX_HOME").unwrap()))
         .map(|项| {
             项.as_bytes()
                 .iter()
