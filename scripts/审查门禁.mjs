@@ -103,16 +103,27 @@ export function 核验现有PR(仓库, 编号) {
   const PR = 请求([路径]);
   const 头 = PR.head?.sha;
   const 基线 = PR.base?.sha;
+  const 基线分支 = PR.base?.ref;
   if (!/^[0-9a-f]{40}$/.test(头 ?? "") || !/^[0-9a-f]{40}$/.test(基线 ?? "")) throw new Error("PR 提交标识无效");
+  if (typeof 基线分支 !== "string" || !基线分支) throw new Error("PR 基线分支无效");
+  const 分支路径 = `repos/${仓库}/branches/${encodeURIComponent(基线分支)}`;
+  const 当前基线 = 请求([分支路径]).commit?.sha;
+  if (!/^[0-9a-f]{40}$/.test(当前基线 ?? "")) throw new Error("无法核实基线分支");
   if (PR.changed_files > 3000) throw new Error("PR 文件超过 GitHub 接口覆盖范围");
   const 文件 = 分页(`${路径}/files`);
-  const 检查 = 分页(`repos/${仓库}/commits/${头}/check-runs`, "check_runs");
+  const 检查 = 分页(`repos/${仓库}/commits/${头}/check-runs`, "check_runs").filter((项) => 项.head_sha === 头);
   const 线程 = 纯文档变更(文件, PR.changed_files) ? [] : 获取线程(所有者, 名称, 编号);
   const 再次读取 = 请求([路径]);
-  if (再次读取.head?.sha !== 头 || 再次读取.base?.sha !== 基线 || 再次读取.changed_files !== PR.changed_files) {
+  const 最终基线 = 请求([分支路径]).commit?.sha;
+  if (再次读取.head?.sha !== 头 || 再次读取.base?.sha !== 基线 || 再次读取.base?.ref !== 基线分支 || 再次读取.changed_files !== PR.changed_files || 最终基线 !== 当前基线) {
     throw new Error("核验期间 PR 发生变化，必须重新检查");
   }
-  return { head: 头, base: 基线, ...判定审查门禁({ 检查, 文件, 文件数量: PR.changed_files, 线程 }) };
+  const 结果 = 判定审查门禁({ 检查, 文件, 文件数量: PR.changed_files, 线程 });
+  if (当前基线 !== 基线) {
+    结果.初核通过 = false;
+    结果.原因.push("PR 基线不是目标分支当前提交，须重新核实审查覆盖");
+  }
+  return { head: 头, base: 基线, 当前基线, ...结果 };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
