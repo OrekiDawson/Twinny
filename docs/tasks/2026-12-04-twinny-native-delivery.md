@@ -1,6 +1,6 @@
 # Twinny｜Rust 原生化与全平台交付任务书（2026-12-04）
 
-最新权威任务书见 [ChatGPT Space](https://chatgpt.com/space/page_2a5f7b4dcbe481919b8ad0c73c6764db)；无法访问时读取对应 GitHub 同步 PR 分支，尚未合并时不得仅依赖 main。
+最新权威任务书见 [ChatGPT Space](https://chatgpt.com/space/page_2a5f7b4dcbe481919b8ad0c73c6764db)；无法访问 Space 时使用 GitHub 后备入口：同步 PR 尚未合并时读取其源分支，不得仅依赖 main；合并后读取经核实包含该同步版本的 main 或对应合并提交。
 
 本任务书仅维护当前有效目标、待办及验收标准；原位更新、合并重复要求、移除过期及已完成事项，历史记录由 Git、Space 版本及 Issue/PR 保存。继承现有 Active Goal、计时、工作树及已验证成果，不重复 /goal。旧任务书 docs/tasks/2026-12-01-twinny-reliability.md 中未完成且仍适用的可靠性任务继续继承；冲突以本版及用户最新指令为准。执行前重新核实远程开放 PR、目标分支及门禁，不把历史 PR 状态当作当前事实或功能验收。
 
