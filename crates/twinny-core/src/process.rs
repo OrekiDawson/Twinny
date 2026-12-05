@@ -559,7 +559,7 @@ impl ManagedProcess {
         }
     }
 
-    /// Checks only the root process. On Windows, `try_wait` also waits for its Job Object.
+    /// 仅检查根进程；Windows 下 `try_wait` 还会等待作业对象中的进程。
     pub fn try_wait_root(&mut self) -> io::Result<Option<ExitStatus>> {
         #[cfg(windows)]
         return self.child.inner_mut().try_wait();
@@ -687,6 +687,13 @@ impl ManagedProcess {
         #[cfg(windows)]
         {
             let 根进程退出状态 = self.try_wait_root()?;
+            if self.清理回退已排队.load(Ordering::Acquire) {
+                self.wait_for_queued_cleanup()
+                    .await
+                    .map_err(ProcessError::ProcessTreeTermination)?;
+                let wait_status = self.child.wait().await.map_err(ProcessError::Io)?;
+                return Ok(根进程退出状态.unwrap_or(wait_status));
+            }
             let job_result = self.job_handle.terminate(1).map_err(io::Error::other);
             if let Err(作业对象错误) = job_result {
                 let taskkill_error = 清理_windows_子进程树(self.process_id).await.err();
@@ -789,6 +796,23 @@ impl ManagedProcess {
             }
             self.wait_root().await.map_err(ProcessError::Io)
         }
+    }
+
+    #[cfg(windows)]
+    async fn wait_for_queued_cleanup(&self) -> Result<(), String> {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if self.进程树终止已确认.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if let Some(error) = self.cleanup_error() {
+                    return Err(error);
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .map_err(|_| "waiting for queued process-tree cleanup timed out".to_owned())?
     }
 }
 

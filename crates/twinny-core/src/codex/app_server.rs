@@ -830,7 +830,6 @@ impl AppServerProcess {
     fn record_cleanup_failure(&mut self, error: &AppServerError) {
         if let AppServerError::ProcessCleanupAfterExit { cleanup_error, .. } = error {
             self.unusable.store(true, Ordering::Release);
-            self.terminated = true;
             self.cleanup_error = Some(cleanup_error.clone());
         }
     }
@@ -858,6 +857,7 @@ impl AppServerProcess {
         match self.child.terminate_and_wait().await {
             Ok(status) => {
                 self.terminated = true;
+                self.cleanup_error = None;
                 Ok(status)
             }
             Err(error) => {
