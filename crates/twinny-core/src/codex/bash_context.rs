@@ -176,6 +176,21 @@ impl Bash上下文 {
 }
 
 impl 轮次上下文守卫 {
+    /// 将官方 turn/started 通知绑定到对应线程；其他通知不改变身份上下文。
+    pub fn 处理通知(&mut self, 通知: &Value) -> io::Result<bool> {
+        if 通知["method"] != "turn/started" {
+            return Ok(false);
+        }
+        let 参数 = &通知["params"];
+        if 参数["threadId"].as_str() != Some(self.线程.as_str()) {
+            return Ok(false);
+        }
+        let 轮次 = 非空字符串(&参数["turn"]["id"])
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing turn ID"))?;
+        self.登记轮次(轮次)?;
+        Ok(true)
+    }
+
     /// 重复事件对同一守卫幂等；不同守卫不得争用同一个上游轮次。
     pub fn 登记轮次(&mut self, 轮次: &str) -> io::Result<()> {
         if self.已结束 || 轮次.is_empty() {
@@ -382,6 +397,43 @@ mod tests {
         乙.结束().unwrap();
         assert!(!乙文件.exists());
         assert!(!标记.exists());
+    }
+
+    #[test]
+    fn 通知只登记对应线程的官方轮次() {
+        let 上下文 = Bash上下文::新建().unwrap();
+        let mut 守卫 = 上下文.开始("thread-a", "user-a").unwrap();
+        let 事件 = |方法: &str, 线程: &str, 轮次: &str| json!({"method": 方法, "params": {"threadId": 线程, "turn": {"id": 轮次}}});
+        assert!(
+            !守卫
+                .处理通知(&事件("turn/started", "thread-b", "other"))
+                .unwrap()
+        );
+        assert!(
+            !守卫
+                .处理通知(&事件("turn/completed", "thread-a", "done"))
+                .unwrap()
+        );
+        assert!(
+            守卫
+                .处理通知(&事件("turn/started", "thread-a", "one"))
+                .unwrap()
+        );
+        assert!(
+            守卫
+                .处理通知(&事件("turn/started", "thread-a", "one"))
+                .unwrap()
+        );
+        assert!(
+            守卫
+                .处理通知(&事件("turn/started", "thread-a", ""))
+                .is_err()
+        );
+        let (正确, _) = 上下文路径(上下文.目录(), "thread-a", "one");
+        let (其他, _) = 上下文路径(上下文.目录(), "thread-b", "other");
+        assert!(正确.exists());
+        assert!(!其他.exists());
+        守卫.结束().unwrap();
     }
 
     #[test]

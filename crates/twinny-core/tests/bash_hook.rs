@@ -120,6 +120,7 @@ async fn 官方轮次实际执行身份钩子() {
     let 消费 = tokio::spawn(async move {
         let mut 输出 = String::new();
         let mut 事件类型 = Vec::new();
+        let mut 模型答复 = String::new();
         while let Some(收到) = 事件.recv().await {
             if let AppServerEvent::Notification(消息) = 收到 {
                 let 参数 = &消息["params"];
@@ -134,47 +135,33 @@ async fn 官方轮次实际执行身份钩子() {
                     ));
                 }
                 if 消息["method"] == "hook/completed" {
-                    fn 脱敏(值: &Value) -> Value {
-                        match 值 {
-                            Value::Object(对象) => Value::Object(
-                                对象.iter().map(|(键, 值)| (键.clone(), 脱敏(值))).collect(),
-                            ),
-                            Value::Array(列表) => Value::Array(列表.iter().map(脱敏).collect()),
-                            Value::String(内容)
-                                if [
-                                    "success",
-                                    "failed",
-                                    "error",
-                                    "completed",
-                                    "denied",
-                                    "allow",
-                                    "deny",
-                                    "PreToolUse",
-                                ]
-                                .contains(&内容.as_str()) =>
-                            {
-                                值.clone()
-                            }
-                            Value::String(_) => json!("[redacted]"),
-                            _ => 值.clone(),
-                        }
-                    }
-                    eprintln!("hook 完成事件：{}", 脱敏(参数));
+                    let 执行 = &参数["run"];
+                    eprintln!(
+                        "hook 类型：event={:?} handler={:?} status={:?} entries={}",
+                        执行["eventName"].as_str(),
+                        执行["handlerType"].as_str(),
+                        执行["status"].as_str(),
+                        执行["entries"].as_array().map_or(0, Vec::len)
+                    );
                 }
                 if 消息["method"] == "turn/started" {
-                    守卫
-                        .登记轮次(参数["turn"]["id"].as_str().expect("turn id"))
-                        .unwrap();
+                    assert!(守卫.处理通知(&消息).unwrap());
                 }
                 if 消息["method"] == "item/completed"
                     && let Some(内容) = 参数["item"]["aggregatedOutput"].as_str()
                 {
                     输出.push_str(内容);
                 }
+                if 消息["method"] == "item/agentMessage/delta"
+                    && let Some(片段) = 参数["delta"].as_str()
+                    && 模型答复.len() < 8192
+                {
+                    模型答复.push_str(片段);
+                }
                 if 消息["method"] == "turn/completed" {
                     let 状态 = 参数["turn"]["status"].clone();
                     守卫.结束().unwrap();
-                    return (状态, 输出, 事件类型, 事件);
+                    return (状态, 输出, 模型答复, 事件类型, 事件);
                 }
             }
         }
@@ -197,10 +184,13 @@ async fn 官方轮次实际执行身份钩子() {
         .unwrap();
     let 结果 = tokio::time::timeout(Duration::from_secs(90), 消费).await;
     连接.关闭().await.unwrap();
-    let (状态, 输出, 事件类型, _事件) = 结果.expect("live hook turn timed out").unwrap();
+    let (状态, 输出, 模型答复, 事件类型, _事件) = 结果.expect("live hook turn timed out").unwrap();
     assert_eq!(状态, "completed");
     assert!(
         输出.contains("twinny-hook-acceptance"),
-        "official tool output did not contain injected identity; event types: {事件类型:?}"
+        "official tool output did not contain injected identity; model mentioned test token={}, shell={}, tool={}; event types: {事件类型:?}",
+        模型答复.contains("twinny-hook-acceptance"),
+        模型答复.to_lowercase().contains("shell"),
+        模型答复.to_lowercase().contains("tool")
     );
 }
