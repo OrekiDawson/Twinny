@@ -369,42 +369,42 @@ test("newly created GitHub drafts tolerate bounded release-index delay", async (
 });
 
 test("新建草稿按 ID 查询超时后重试同一发行且不重复创建", async () => {
-  const files = new Map();
-  let state = null;
-  let draftsCreated = 0;
-  let idReads = 0;
-  const waits = [];
-  const getRelease = async (options = {}) => {
-    if (options.releaseId !== undefined) {
-      assert.equal(options.releaseId, 42);
-      idReads++;
-      if (idReads === 1) throw Object.assign(new Error("request timed out"), { name: "TimeoutError" });
+  const 文件 = new Map();
+  let 发行状态 = null;
+  let 已创建草稿数 = 0;
+  let 按编号读取数 = 0;
+  const 等待间隔 = [];
+  const 读取发行 = async (选项 = {}) => {
+    if (选项.releaseId !== undefined) {
+      assert.equal(选项.releaseId, 42);
+      按编号读取数++;
+      if (按编号读取数 === 1) throw Object.assign(new Error("request timed out"), { name: "TimeoutError" });
     }
-    return state;
+    return 发行状态;
   };
-  const command = (_command, args) => {
-    if (args.includes("PATCH")) state.draft = false;
+  const 执行命令 = (_command, args) => {
+    if (args.includes("PATCH")) 发行状态.draft = false;
   };
 
   await reconcileRelease({
     version,
-    files,
+    files: 文件,
     directory: "artifacts",
-    getRelease,
+    getRelease: 读取发行,
     createDraft: async () => {
-      draftsCreated++;
-      state = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [] };
+      已创建草稿数++;
+      发行状态 = { id: 42, tag_name: `${version}`, prerelease: true, draft: true, assets: [] };
       return { id: 42 };
     },
-    command,
+    command: 执行命令,
     upload: async () => {},
-    waitForRelease: async (milliseconds) => waits.push(milliseconds)
+    waitForRelease: async (milliseconds) => 等待间隔.push(milliseconds)
   });
 
-  assert.equal(draftsCreated, 1);
-  assert.equal(idReads, 2);
-  assert.deepEqual(waits, [250, 500]);
-  assert.equal(state.draft, false);
+  assert.equal(已创建草稿数, 1);
+  assert.equal(按编号读取数, 2);
+  assert.deepEqual(等待间隔, [250, 500]);
+  assert.equal(发行状态.draft, false);
 });
 
 test("RC creates a GitHub prerelease with an RC title", async () => {
