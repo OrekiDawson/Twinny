@@ -21,6 +21,8 @@ use process_wrap::tokio::{
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 #[cfg(windows)]
+use twinny_win_process::DirectProcessHandle;
+#[cfg(windows)]
 type WrappedChild = Box<dyn ChildWrapper>;
 #[cfg(not(windows))]
 type WrappedChild = Child;
@@ -181,6 +183,8 @@ pub struct ManagedProcess {
     进程组终止已确认: bool,
     #[cfg(windows)]
     job_handle: JobObjectHandle,
+    #[cfg(windows)]
+    direct_process_handle: Option<DirectProcessHandle>,
 }
 
 #[derive(Clone)]
@@ -188,6 +192,8 @@ pub(crate) struct ProcessTreeTerminationHandle {
     process_id: Option<u32>,
     #[cfg(windows)]
     job_handle: Option<JobObjectHandle>,
+    #[cfg(windows)]
+    direct_process_handle: Option<DirectProcessHandle>,
 }
 
 impl ProcessTreeTerminationHandle {
@@ -197,6 +203,8 @@ impl ProcessTreeTerminationHandle {
             process_id,
             #[cfg(windows)]
             job_handle: None,
+            #[cfg(windows)]
+            direct_process_handle: None,
         }
     }
 
@@ -212,7 +220,7 @@ impl ProcessTreeTerminationHandle {
             };
             match 同步清理_windows_子进程树(self.process_id) {
                 Ok(()) => Ok(()),
-                Err(taskkill_error) => match 同步清理_windows_根进程(self.process_id) {
+                Err(taskkill_error) => match self.terminate_direct_child() {
                     Ok(()) => Err(io::Error::other(format!(
                         "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child was terminated and reaped but descendants were not confirmed"
                     ))),
@@ -233,6 +241,31 @@ impl ProcessTreeTerminationHandle {
             Ok(())
         }
     }
+
+    #[cfg(windows)]
+    fn terminate_direct_child(&self) -> io::Result<()> {
+        match &self.direct_process_handle {
+            Some(handle) => handle.terminate_and_wait(Duration::from_secs(10)),
+            None => 同步清理_windows_根进程(self.process_id),
+        }
+    }
+
+    #[cfg(windows)]
+    #[cfg(test)]
+    fn cleanup_after_injected_tree_failure(
+        &self,
+        job_error: &str,
+        taskkill_error: io::Error,
+    ) -> io::Result<()> {
+        match self.terminate_direct_child() {
+            Ok(()) => Err(io::Error::other(format!(
+                "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child was terminated and reaped but descendants were not confirmed"
+            ))),
+            Err(root_error) => Err(io::Error::other(format!(
+                "{job_error}; taskkill tree cleanup failed: {taskkill_error}; direct child cleanup failed: {root_error}"
+            ))),
+        }
+    }
 }
 
 impl ManagedProcess {
@@ -251,11 +284,14 @@ impl ManagedProcess {
             let job_handle = job_object_handle(&child).ok_or_else(|| {
                 io::Error::other("managed Windows process was not assigned to a Job Object")
             })?;
+            let direct_process_handle =
+                process_id.and_then(|process_id| DirectProcessHandle::open(process_id).ok());
             Ok(Self {
                 child,
                 process_id,
                 cleanup_error: None,
                 job_handle,
+                direct_process_handle,
             })
         }
 
@@ -311,7 +347,11 @@ impl ManagedProcess {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+        let status = self.try_wait_root()?;
+        if let Some(status) = status {
+            self.cleanup_after_abnormal_exit(&status);
+        }
+        Ok(status)
     }
 
     /// Checks only the root process. On Windows, `try_wait` also waits for its Job Object.
@@ -331,11 +371,7 @@ impl ManagedProcess {
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let status = self.wait_root().await?;
-        if !status.success()
-            && let Err(error) = self.process_tree_termination_handle().terminate()
-        {
-            self.cleanup_error = Some(error.to_string());
-        }
+        self.cleanup_after_abnormal_exit(&status);
         #[cfg(windows)]
         if let Err(error) = self.child.wait().await {
             self.cleanup_error = Some(match self.cleanup_error.take() {
@@ -348,6 +384,20 @@ impl ManagedProcess {
         Ok(status)
     }
 
+    fn cleanup_after_abnormal_exit(&mut self, status: &ExitStatus) {
+        if status.success() {
+            return;
+        }
+        if let Err(error) = self.process_tree_termination_handle().terminate() {
+            self.cleanup_error = Some(error.to_string());
+        } else {
+            #[cfg(unix)]
+            {
+                self.进程组终止已确认 = true;
+            }
+        }
+    }
+
     /// Returns a process-tree cleanup failure observed while waiting, without losing the root exit status.
     pub fn cleanup_error(&self) -> Option<&str> {
         self.cleanup_error.as_deref()
@@ -358,6 +408,8 @@ impl ManagedProcess {
             process_id: self.process_id,
             #[cfg(windows)]
             job_handle: Some(self.job_handle.clone()),
+            #[cfg(windows)]
+            direct_process_handle: self.direct_process_handle.clone(),
         }
     }
 
@@ -963,6 +1015,33 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(windows)]
+    async fn taskkill失败后使用直接子进程句柄终止并等待回收() {
+        let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
+            .spawn("Start-Sleep -Seconds 60", Path::new("."))
+            .await
+            .unwrap();
+        let 进程树 = 子进程.process_tree_termination_handle();
+        let 回退错误 = 进程树
+            .cleanup_after_injected_tree_failure(
+                "simulated job termination failure",
+                std::io::Error::new(std::io::ErrorKind::NotFound, "simulated taskkill missing"),
+            )
+            .unwrap_err();
+        assert!(
+            回退错误
+                .to_string()
+                .contains("direct child was terminated and reaped")
+        );
+
+        let 状态 = tokio::time::timeout(Duration::from_secs(5), 子进程.wait())
+            .await
+            .expect("direct child should already be reaped")
+            .unwrap();
+        assert!(!状态.success());
+    }
+
+    #[tokio::test]
     async fn termination_kills_descendants_after_the_root_exits() {
         #[cfg(windows)]
         let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
@@ -1123,6 +1202,52 @@ mod tests {
             .await
             .expect("waiting for the failed root and its descendants timed out")
             .unwrap();
+        assert_eq!(status.code(), Some(23));
+        assert_eq!(process.cleanup_error(), None);
+
+        #[cfg(windows)]
+        assert_windows_process_exits(descendant_id).await;
+
+        #[cfg(unix)]
+        assert_unix_process_exits(descendant_id).await;
+    }
+
+    #[tokio::test]
+    async fn 轮询发现异常退出后清理后代并保留根进程退出码() {
+        #[cfg(windows)]
+        let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 23",
+            ])
+            .spawn()
+            .unwrap();
+
+        #[cfg(unix)]
+        let mut process = ProcessSpec::new("sh", Path::new("."))
+            .args(["-c", "sleep 60 & printf '%s\\n' \"$!\"; exit 23"])
+            .spawn()
+            .unwrap();
+
+        let stdout = process.take_stdout().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut descendant_id = String::new();
+        reader.read_line(&mut descendant_id).await.unwrap();
+        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+
+        let status = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(status) = process.try_wait().unwrap() {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("polling the failed root and its descendants timed out");
         assert_eq!(status.code(), Some(23));
         assert_eq!(process.cleanup_error(), None);
 
