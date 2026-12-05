@@ -26,6 +26,7 @@ use twinny_core::codex::goal_controller::{
     目标更新来源,
 };
 use twinny_core::codex::goal_resume::{恢复资源, 恢复错误 as 资源错误};
+use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -390,6 +391,9 @@ fn 转发本地通知(
 }
 
 fn 资源错误帧(错误: 资源错误) -> Value {
+    if let 资源错误::请求(错误) = 错误 {
+        return 恢复错误(错误);
+    }
     let 代码 = match 错误 {
         资源错误::租约失权 => "GOAL_RECOVERY_LEASE_LOST",
         资源错误::目标无效 => "GOAL_RECOVERY_INVALID_SNAPSHOT",
@@ -398,7 +402,6 @@ fn 资源错误帧(错误: 资源错误) -> Value {
     json!({"code":代码,"message":错误.to_string()})
 }
 
-#[allow(dead_code)]
 fn 恢复错误(错误: 恢复请求错误) -> Value {
     let 代码 = match 错误 {
         恢复请求错误::租约失权 => "GOAL_RECOVERY_LEASE_LOST",
@@ -486,6 +489,7 @@ async fn 运行(
     let mut 活动 = HashMap::<String, 跟踪>::new();
     // 未获得可靠释放契约前保留资源，且阻止同线程重复接管。
     let mut 恢复资源表 = HashMap::<String, (String, Arc<恢复资源>)>::new();
+    let mut 运行租约表 = HashMap::<String, Arc<目标租约>>::new();
     let mut 上游已结束 = false;
     let mut 关闭任务 = None;
     let mut 退出成功 = None;
@@ -714,7 +718,7 @@ async fn 运行(
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
                             Ok(参数) if matches!(参数.动作, 目标操作::恢复跟踪) => {
-                                if 恢复资源表.len() >= 64 || 恢复资源表.contains_key(&线程) {
+                                if 恢复资源表.len() + 运行租约表.len() >= 64 || 恢复资源表.contains_key(&线程) || 运行租约表.contains_key(&线程) {
                                     Err("recovery lease is unavailable".into())
                                 } else if let Some(home) = 配置.home.as_ref().filter(|路径| 路径.is_absolute() && 路径.is_dir()) {
                                     match 恢复资源::获取(home.clone(), 线程.clone(), 控制.clone()) {
@@ -738,6 +742,42 @@ async fn 运行(
                             Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
+                    },
+                    Some("goal/recoveryHandoff") => {
+                        let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        if 编号.is_empty() || 编号.len() > 1024 || 恢复请求编号.contains(&编号) { break Err("invalid recovery requestId".into()); }
+                        let 可转交 = 消息.as_object().is_some_and(|对象| 对象.len() == 4)
+                            && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作)
+                            && 恢复资源表.get(&线程).is_some_and(|(拥有者, _)| 拥有者 == &操作)
+                            && !恢复跟踪表.values().any(|项| 项.线程 == 线程);
+                        let 结果 = if 可转交 {
+                            let (拥有者, 资源) = 恢复资源表.remove(&线程).expect("validated lease");
+                            match 资源.就绪后保留运行锁() {
+                                Ok(运行锁) => {
+                                    let mut 失权 = 运行锁.订阅失权();
+                                    let 控制 = 控制.clone();
+                                    let 监控线程 = 线程.clone();
+                                    let 监控锁 = 运行锁.clone();
+                                    tokio::spawn(async move {
+                                        if !*失权.borrow() { let _ = 失权.changed().await; }
+                                        let _ = 控制.恢复租约失权(监控线程).await;
+                                        drop(监控锁);
+                                    });
+                                    运行租约表.insert(线程.clone(), 运行锁);
+                                    Ok(())
+                                },
+                                Err(资源) => {
+                                    恢复资源表.insert(线程.clone(), (拥有者, 资源));
+                                    Err(())
+                                },
+                            }
+                        } else { Err(()) };
+                        let mut 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":"goal/recoveryHandoff"});
+                        if 结果.is_ok() { 值["result"] = json!({}); }
+                        else { 值["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery lease handoff is unavailable"}); }
+                        if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
                     },
                     Some(种类 @ ("goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady" | "goal/recoveryLeaseLost")) => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();

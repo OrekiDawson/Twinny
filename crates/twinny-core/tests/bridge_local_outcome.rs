@@ -582,6 +582,17 @@ fn 恢复写阻塞时失权仍持锁且审批在放行后继续() {
     }
     send(
         &mut input,
+        json!({"type":"goal/recoveryHandoff","requestId":"premature","operationId":"op","threadId":"t"}),
+    );
+    let rejected = loop {
+        let frame = next();
+        if frame["requestId"] == "premature" {
+            break frame;
+        }
+    };
+    assert_eq!(rejected["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
+    send(
+        &mut input,
         json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"op","threadId":"t"}),
     );
     let lost = next();

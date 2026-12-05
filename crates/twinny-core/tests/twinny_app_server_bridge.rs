@@ -704,6 +704,14 @@ fn 恢复请求期间透传审批并先输出水位内事件() {
             break;
         }
     }
+    桥.send(json!({"type":"goal/recoveryHandoff","requestId":"early","operationId":"recover-op","threadId":"recover-thread"}));
+    let early = loop {
+        let frame = 桥.next();
+        if frame["requestId"] == "early" {
+            break frame;
+        }
+    };
+    assert_eq!(early["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
     桥.send(json!({"type":"goal/recoveryRequest","requestId":"get","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/get","params":{"threadId":"recover-thread"},"requestTimeoutMs":10000}));
     let (mut 原始开始, mut 派生开始, mut 审批, mut 暂停快照) = (false, false, false, false);
     loop {
@@ -766,6 +774,23 @@ fn 恢复请求期间透传审批并先输出水位内事件() {
             break;
         }
     }
+    桥.send(json!({"type":"goal/recoveryHandoff","requestId":"handoff","operationId":"recover-op","threadId":"recover-thread"}));
+    let handoff = loop {
+        let frame = 桥.next();
+        if frame["requestId"] == "handoff" {
+            break frame;
+        }
+    };
+    assert!(handoff.get("error").is_none(), "{handoff}");
+    use twinny_core::codex::goal_resume_lock::{目标租约, 锁范围};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime_guard = runtime.enter();
+    assert!(目标租约::获取(&dir, 锁范围::运行, "recover-thread").is_err());
+    let pause = 目标租约::获取(&dir, 锁范围::恢复, "recover-thread").unwrap();
+    drop(pause);
     桥.send(json!({"type":"close"}));
     assert!(!桥.child.wait().unwrap().success());
     drop(桥);
