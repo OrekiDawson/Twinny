@@ -291,7 +291,32 @@ impl ProcessTreeTerminationHandle {
         let result = std::thread::Builder::new()
             .name("twinny-process-tree-cleanup".to_owned())
             .spawn(move || {
-                match 同步清理_windows_子进程树(process_tree.process_id) {
+                let taskkill_result = match (
+                    &process_tree.direct_process_handle,
+                    &process_tree.job_handle,
+                ) {
+                    (Some(root_process), Some(job)) => match root_process.has_exited() {
+                        Ok(true) => Err(io::Error::other(
+                            "root process exited; skipping PID-based taskkill",
+                        )),
+                        Ok(false) => match root_process.is_in_job(job.as_handle()) {
+                            Ok(true) => 同步清理_windows_子进程树(process_tree.process_id),
+                            Ok(false) => Err(io::Error::other(
+                                "root process is no longer in its managed Job Object; skipping PID-based taskkill",
+                            )),
+                            Err(error) => Err(io::Error::other(format!(
+                                "could not verify root process identity; skipping PID-based taskkill: {error}"
+                            ))),
+                        },
+                        Err(error) => Err(io::Error::other(format!(
+                            "could not verify root process state; skipping PID-based taskkill: {error}"
+                        ))),
+                    },
+                    _ => Err(io::Error::other(
+                        "root process identity is unavailable; skipping PID-based taskkill",
+                    )),
+                };
+                match taskkill_result {
                     Ok(()) => {
                         process_tree
                             .进程树终止已确认
@@ -364,7 +389,9 @@ impl ProcessTreeTerminationHandle {
     fn terminate_direct_child(&self) -> io::Result<()> {
         match &self.direct_process_handle {
             Some(handle) => handle.terminate_and_wait(Duration::from_secs(10)),
-            None => 同步清理_windows_根进程(self.process_id),
+            None => Err(io::Error::other(
+                "verified direct process handle is unavailable; refusing PID-only cleanup",
+            )),
         }
     }
 
@@ -483,22 +510,10 @@ impl ManagedProcess {
             }
             self.进程树终止已确认.store(true, Ordering::Release);
         }
-        #[cfg(windows)]
-        if let Some(status) = status
-            && self.清理回退已排队.load(Ordering::Acquire)
-            && !self.进程树终止已确认.load(Ordering::Acquire)
-        {
-            if let Some(cleanup_error) = self.cleanup_error() {
-                return Err(ProcessWaitError::Cleanup {
-                    status,
-                    cleanup_error,
-                });
-            }
-            return Ok(None);
-        }
         if let Some(status) = status
             && !status.success()
             && !self.进程树终止已确认.load(Ordering::Acquire)
+            && !self.process_tree_cleanup_is_queued()
             && let Err(error) = self.start_kill()
         {
             let cleanup_error = error.to_string();
@@ -517,7 +532,31 @@ impl ManagedProcess {
                 cleanup_error,
             });
         }
+        #[cfg(windows)]
+        if let Some(status) = status
+            && self.清理回退已排队.load(Ordering::Acquire)
+            && !self.进程树终止已确认.load(Ordering::Acquire)
+        {
+            if let Some(cleanup_error) = self.cleanup_error() {
+                return Err(ProcessWaitError::Cleanup {
+                    status,
+                    cleanup_error,
+                });
+            }
+            return Ok(None);
+        }
         Ok(status)
+    }
+
+    fn process_tree_cleanup_is_queued(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.清理回退已排队.load(Ordering::Acquire)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     /// Checks only the root process. On Windows, `try_wait` also waits for its Job Object.
@@ -803,6 +842,7 @@ pub(crate) fn 同步清理_windows_子进程树(进程编号: Option<u32>) -> io
 }
 
 #[cfg(windows)]
+#[cfg(test)]
 fn 同步清理_windows_根进程(进程编号: Option<u32>) -> io::Result<()> {
     同步运行_windows_taskkill(进程编号, false)
 }
@@ -1382,10 +1422,6 @@ mod tests {
         let mut descendant_id = String::new();
         reader.read_line(&mut descendant_id).await.unwrap();
         let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
-        let process_tree = process.process_tree_termination_handle();
-        process_tree
-            .清理回退已排队
-            .store(true, std::sync::atomic::Ordering::Release);
 
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1397,19 +1433,33 @@ mod tests {
         })
         .await
         .expect("root process did not exit");
-        assert!(process.try_wait().unwrap().is_none());
 
-        let job_handle = process.job_handle.clone();
-        tokio::task::spawn_blocking(move || {
-            terminate_job_processes(job_handle.as_handle(), Duration::from_secs(5))
+        process
+            .finish_start_kill(Err(std::io::Error::other(
+                "simulated Job Object termination failure",
+            )))
+            .unwrap();
+        let root_status = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match process.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) => tokio::time::sleep(Duration::from_millis(20)).await,
+                    Err(error) => panic!("process cleanup failed: {error}"),
+                }
+            }
         })
         .await
-        .unwrap()
-        .unwrap();
-        process
-            .进程树终止已确认
-            .store(true, std::sync::atomic::Ordering::Release);
-        assert_eq!(process.try_wait().unwrap().unwrap().code(), Some(23));
+        .expect("try_wait did not report exit after process cleanup");
+        assert_eq!(root_status.code(), Some(23));
+        let descendant_exited = match twinny_win_process::DirectProcessHandle::open(descendant_id) {
+            Ok(process) => process.has_exited().unwrap(),
+            Err(error) if error.raw_os_error() == Some(87) => true,
+            Err(error) => panic!("could not verify descendant state: {error}"),
+        };
+        assert!(
+            descendant_exited,
+            "try_wait reported root exit while the descendant was still running"
+        );
         assert_windows_process_exits(descendant_id).await;
     }
 

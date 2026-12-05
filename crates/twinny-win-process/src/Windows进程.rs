@@ -65,6 +65,20 @@ impl DirectProcessHandle {
         }
     }
 
+    /// Checks whether the exact process represented by this handle has exited.
+    pub fn has_exited(&self) -> io::Result<bool> {
+        let handle = self.0.as_raw_handle().cast();
+        // SAFETY: the owned handle remains alive and grants SYNCHRONIZE.
+        match unsafe { WaitForSingleObject(handle, 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            WAIT_FAILED => Err(io::Error::last_os_error()),
+            result => Err(io::Error::other(format!(
+                "unexpected process wait result: {result}"
+            ))),
+        }
+    }
+
     /// Checks that the opened process handle still belongs to the intended Job Object.
     pub fn is_in_job(&self, job: BorrowedHandle<'_>) -> io::Result<bool> {
         let mut is_in_job = 0;
