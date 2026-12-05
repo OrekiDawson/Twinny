@@ -100,6 +100,7 @@ interface HelperPayload {
   runnerDir: string;
   runnerBinary: string;
   preparedRunnerDir?: string;
+  expectedRunnerVersion?: string;
   sqliteDir: string;
   runtimeDir: string;
   lockFile: string;
@@ -184,6 +185,12 @@ export async function prepareAndScheduleTwinnyUpgrade(
     return { kind: "no_update", check };
   }
   const paths = createRuntimePaths(options.config.home);
+  const 已安装清单 = path.join(twinnyRunnerDir(paths.home), "node_modules", DEFAULT_PACKAGE_NAME, "package.json");
+  const 已安装版本: unknown = JSON.parse(await fs.readFile(已安装清单, "utf8")).version;
+  if (typeof 已安装版本 !== "string") throw new Error("无法确认已安装的 Twinny runner 版本");
+  const 版本比较 = compareTwinnyVersions(check.candidateVersion, 已安装版本);
+  if (版本比较 === undefined) throw new Error("已安装的 Twinny runner 版本无效");
+  if (版本比较 <= 0) return { kind: "no_update", check: { ...check, updateAvailable: false, comparison: 版本比较 } };
   const runId = createRunId(check.candidateVersion);
   const downloadDir = path.join(paths.runtimeDir, "upgrade", `download-${runId}`);
   const preparedRunnerDir = path.join(downloadDir, "runner");
@@ -205,6 +212,7 @@ export async function prepareAndScheduleTwinnyUpgrade(
     config: options.config,
     platform: options.platform,
     preparedRunnerDir,
+    expectedRunnerVersion: 已安装版本,
     targetVersion: check.candidateVersion,
     expectedVersion: check.candidateVersion,
     runId,
@@ -381,6 +389,7 @@ async function scheduleHelper(options: {
   config: TwinnyConfig;
   platform?: NodeJS.Platform;
   preparedRunnerDir?: string;
+  expectedRunnerVersion?: string;
   targetVersion?: string;
   expectedVersion?: string;
   runId: string;
@@ -406,13 +415,14 @@ async function scheduleHelper(options: {
   const helperDir = path.join(paths.runtimeDir, "upgrade");
   const helperScriptFile = path.join(helperDir, `${options.action}-${options.runId}.mjs`);
   const helperLogFile = path.join(paths.logsDir, `twinny-${options.action}-${options.runId}.log`);
-  const helperStatusFile = path.join(helperDir, `${options.action}-${options.runId}.status.json`);
+  const 助手状态文件路径 = path.join(helperDir, `${options.action}-${options.runId}.status.json`);
   const payload: HelperPayload = {
     action: options.action,
     home: paths.home,
     runnerDir: twinnyRunnerDir(paths.home),
     runnerBinary,
     ...(options.preparedRunnerDir ? { preparedRunnerDir: options.preparedRunnerDir } : {}),
+    ...(options.expectedRunnerVersion ? { expectedRunnerVersion: options.expectedRunnerVersion } : {}),
     sqliteDir: paths.sqliteDir,
     runtimeDir: paths.runtimeDir,
     lockFile: paths.lockFile,
@@ -427,12 +437,12 @@ async function scheduleHelper(options: {
     initialDelayMs: options.helperDelayMs ?? DEFAULT_HELPER_DELAY_MS,
     startupTimeoutMs: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
     logFile: helperLogFile,
-    helperStatusFile
+    helperStatusFile: 助手状态文件路径
   };
   await fs.mkdir(helperDir, { recursive: true });
   await fs.mkdir(path.dirname(helperLogFile), { recursive: true });
   await fs.writeFile(helperScriptFile, createHelperScript(payload), { encoding: "utf8", mode: 0o700 });
-  await fs.writeFile(helperStatusFile, JSON.stringify({ status: "scheduled" }), "utf8");
+  await fs.writeFile(助手状态文件路径, JSON.stringify({ status: "scheduled" }), "utf8");
   await appendHelperLog(helperLogFile, `scheduled ${options.action} helper: ${helperScriptFile}`);
   if (options.spawnHelper !== false) {
     const child = spawn(process.execPath, [helperScriptFile], {
@@ -443,7 +453,7 @@ async function scheduleHelper(options: {
     });
     child.unref();
   }
-  return { helperScriptFile, helperLogFile, helperStatusFile };
+  return { helperScriptFile, helperLogFile, helperStatusFile: 助手状态文件路径 };
 }
 
 async function currentServiceUsesRunner(input: {
@@ -522,8 +532,8 @@ import { createRequire } from "node:module";
 const payload = ${JSON.stringify(payload, null, 2)};
 
 main().catch(async (error) => {
-  log("helper failed: " + errorMessage(error));
   写入助手状态("failed");
+  log("helper failed: " + errorMessage(error));
   process.exit(1);
 });
 
@@ -543,6 +553,7 @@ async function main() {
           break;
         } catch (错误) {
           if (错误?.code !== "ELOCKED" || 次数 >= 5) throw 错误;
+          log("update lock is held; retrying");
           await sleep(Math.min(250 * 2 ** 次数, 1000));
         }
       }
@@ -551,16 +562,33 @@ async function main() {
       throw 错误;
     }
     try {
+      const 清单 = path.join(payload.runnerDir, "node_modules", "codex-twinny-bridge", "package.json");
+      let 当前版本;
+      try {
+        当前版本 = JSON.parse(fs.readFileSync(清单, "utf8")).version;
+        if (typeof 当前版本 !== "string" || !payload.expectedRunnerVersion) throw new Error("cannot verify installed runner version");
+      } catch (错误) {
+        清理未启用的工作区();
+        throw 错误;
+      }
+      if (当前版本 !== payload.expectedRunnerVersion) {
+        清理未启用的工作区();
+        写入助手状态("skipped_runner_changed");
+        log("runner version changed while waiting; upgrade skipped");
+        return;
+      }
       写入助手状态("running");
-      await applyUpgrade();
-      写入助手状态("completed");
-    } catch (error) {
-      await rollbackUpgrade().catch((rollbackError) => {
-        log("rollback failed: " + errorMessage(rollbackError));
-      });
-      throw error;
+      try {
+        await applyUpgrade();
+        写入助手状态("completed");
+      } catch (error) {
+        await rollbackUpgrade().catch((rollbackError) => {
+          log("rollback failed: " + errorMessage(rollbackError));
+        });
+        throw error;
+      }
     } finally {
-      await 释放更新锁();
+      try { await 释放更新锁(); } catch (错误) { log("failed to release update lock: " + errorMessage(错误)); }
     }
     return;
   }
@@ -832,8 +860,10 @@ function sleep(ms) {
 }
 
 function log(message) {
-  fs.mkdirSync(path.dirname(payload.logFile), { recursive: true });
-  fs.appendFileSync(payload.logFile, "[" + new Date().toISOString() + "] " + message + "\\n");
+  try {
+    fs.mkdirSync(path.dirname(payload.logFile), { recursive: true });
+    fs.appendFileSync(payload.logFile, "[" + new Date().toISOString() + "] " + message + "\\n");
+  } catch { /* 日志故障不得遮蔽升级状态或阻止恢复。 */ }
 }
 
 function errorMessage(error) {
