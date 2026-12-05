@@ -258,8 +258,8 @@ class 发行测试(unittest.TestCase):
             self.assertIsNotNone(标签作业)
             self.assertIn("RELEASE_VERSION: ${{ needs.build.outputs.version }}", 标签作业.group(1))
             self.assertIn("RELEASE_SHA: ${{ github.sha }}", 标签作业.group(1))
-            标签命令 = re.findall(r"(?m)^\s*run: (python scripts/发行渠道\.py tag .+)$", 工作流)
-            发布命令 = re.findall(r"(?m)^\s*run: (python scripts/发行渠道\.py github .+)$", 工作流)
+            标签命令 = re.findall(r"(?m)^\s*run: (uv run --locked python scripts/发行渠道\.py tag .+)$", 工作流)
+            发布命令 = re.findall(r"(?m)^\s*run: (uv run --locked python scripts/发行渠道\.py github .+)$", 工作流)
             self.assertEqual(len(标签命令), 1)
             self.assertEqual(len(发布命令), 1)
             bash = shutil.which("bash")
@@ -268,6 +268,8 @@ class 发行测试(unittest.TestCase):
             with tempfile.TemporaryDirectory() as 目录:
                 根 = Path(目录)
                 (根 / "scripts").mkdir()
+                for 配置 in ("pyproject.toml", "uv.lock", ".python-version"):
+                    shutil.copy(Path(__file__).resolve().parent.parent / 配置, 根 / 配置)
                 shutil.copy(Path(发行.__file__), 根 / "scripts/发行渠道.py")
                 shutil.copy(Path(发行.__file__).with_name("发行网络.py"), 根 / "scripts/发行网络.py")
                 (根 / "artifacts").mkdir()

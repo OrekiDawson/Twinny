@@ -25,10 +25,10 @@ const env = { ...process.env, TWINNY_HOME: data, npm_config_registry: "http://12
 const 从GitHub稳定版升级 = ["--upgrade-from-github-stable", "--upgrade-from-latest"].includes(process.argv[3]);
 if (process.argv[3] && !从GitHub稳定版升级) throw new Error("Unknown verification option");
 if (process.argv.length > 4) throw new Error("Unexpected verification argument");
-const Python = process.env.TWINNY_CI_PYTHON || "python";
+const 工具链 = "uv";
 const 发行脚本 = fileURLToPath(new URL("./发行渠道.py", import.meta.url));
 const 基线脚本 = fileURLToPath(new URL("./上一稳定版发行基线.py", import.meta.url));
-if (从GitHub稳定版升级 && run(Python, [发行脚本, "kind", expectedVersion]) !== "stable") throw new Error("GitHub stable-upgrade verification requires a stable candidate version");
+if (从GitHub稳定版升级 && run(工具链, ["run", "--locked", "python", 发行脚本, "kind", expectedVersion]) !== "stable") throw new Error("GitHub stable-upgrade verification requires a stable candidate version");
 
 function run(command, args, runEnv = env) {
   const result = spawnSync(command, args, { env: runEnv, encoding: "utf8", windowsHide: process.platform === "win32" });
@@ -53,7 +53,7 @@ try {
     : path.join(prefix, "lib", "node_modules", "codex-twinny-bridge");
   let 上一版本;
   if (从GitHub稳定版升级) {
-    const 下载结果 = JSON.parse(run(Python, [基线脚本, expectedVersion, 上一发行目录]));
+    const 下载结果 = JSON.parse(run(工具链, ["run", "--locked", "python", 基线脚本, expectedVersion, 上一发行目录]));
     run(npm, [...npmArgs, "install", "--global", "--prefix", prefix, "--cache", 上一版本缓存, "--no-audit", "--no-fund", path.join(上一发行目录, 下载结果.filename)], 上一版本安装环境);
     if (installedCommandVersion() !== 下载结果.version) throw new Error("Previous GitHub stable release did not start");
     上一版本 = 下载结果.version;

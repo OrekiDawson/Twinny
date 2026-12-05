@@ -172,15 +172,9 @@ urllib.request.OpenerDirector.open = 本地打开
             路径.write_bytes(b"archive")
         with tempfile.TemporaryDirectory() as 目录:
             with patch.object(基线, "下载至文件", side_effect=下载至文件), patch.object(Path, "open", 打开), patch.object(Path, "unlink", 删除):
-                if hasattr(OSError, "add_note"):
-                    with self.assertRaisesRegex(OSError, "摘要写入失败") as 异常:
-                        基线.下载并校验稳定版(发行, "1.2.0", 目录)
-                    self.assertIn("归档被占用", " ".join(异常.exception.__notes__))
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "归档被占用") as 异常:
-                        基线.下载并校验稳定版(发行, "1.2.0", 目录)
-                    self.assertIsInstance(异常.exception.__cause__, OSError)
-                    self.assertIn("摘要写入失败", str(异常.exception.__cause__))
+                with self.assertRaisesRegex(OSError, "摘要写入失败") as 异常:
+                    基线.下载并校验稳定版(发行, "1.2.0", 目录)
+                self.assertIn("归档被占用", " ".join(异常.exception.__notes__))
             self.assertFalse((Path(目录) / "SHA256SUMS").exists())
 
     def test_硬链接权限错误时可安全复制(self):

@@ -157,7 +157,7 @@ def 下载并校验稳定版(发行, 版本, 目录):
                         except OSError as 错误:
                             清理错误.append(f"回滚删除 {路径} 失败：{错误!r}")
                 if 清理错误:
-                    if 原错误 is not None and hasattr(原错误, "add_note"):
+                    if 原错误 is not None:
                         for 信息 in 清理错误:
                             原错误.add_note(信息)
                     else:
