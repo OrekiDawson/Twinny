@@ -7,6 +7,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static 夹具编号: AtomicU64 = AtomicU64::new(0);
 
+struct 进程守卫(Child);
+
+impl Drop for 进程守卫 {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn start() -> (
     std::path::PathBuf,
     Child,
@@ -258,7 +267,7 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
 }
 
 fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: bool) {
-    let dir = std::env::temp_dir().join(format!(
+    let 夹具目录 = std::env::temp_dir().join(format!(
         "twinny-init-cancel-{}-{}-{}",
         std::process::id(),
         SystemTime::now()
@@ -267,11 +276,11 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
             .as_nanos(),
         夹具编号.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(&夹具目录).unwrap();
     if 提前响应 {
-        std::fs::write(dir.join("early-mode"), "yes").unwrap();
+        std::fs::write(夹具目录.join("early-mode"), "yes").unwrap();
     }
-    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    let exe = 夹具目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")
             .args(["tests/fixtures/bridge_init_cancel_upstream.rs", "-o"])
@@ -280,31 +289,37 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
             .unwrap()
             .success()
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
-        .args([
-            "--codex",
-            exe.to_str().unwrap(),
-            "--cwd",
-            dir.to_str().unwrap(),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let (tx, rx) = mpsc::channel();
-    let stdout = child.stdout.take().unwrap();
-    let reader = std::thread::spawn(move || {
+    let mut 桥接进程 = 进程守卫(
+        Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+            .args([
+                "--codex",
+                exe.to_str().unwrap(),
+                "--cwd",
+                夹具目录.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut 桥接输入 = 桥接进程.0.stdin.take().unwrap();
+    let (tx, 输出接收端) = mpsc::channel();
+    let stdout = 桥接进程.0.stdout.take().unwrap();
+    let 输出读取线程 = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            tx.send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
-                .unwrap();
+            if tx
+                .send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .is_err()
+            {
+                break;
+            }
         }
     });
     let init = json!({"type":"sendCancelable","ticket":1,"message":{"id":"init-old","method":"initialize","params":{"padding":"x".repeat(2 * 1024 * 1024)}}});
-    writeln!(input, "{init}").unwrap();
-    input.flush().unwrap();
+    writeln!(桥接输入, "{init}").unwrap();
+    桥接输入.flush().unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !dir.join("early").exists() {
+    while !夹具目录.join("early").exists() {
         assert!(
             std::time::Instant::now() < deadline,
             "fixture did not receive initialize"
@@ -312,11 +327,12 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
         std::thread::sleep(Duration::from_millis(5));
     }
     let next = || {
-        rx.recv_timeout(Duration::from_secs(10))
+        输出接收端
+            .recv_timeout(Duration::from_secs(10))
             .expect("bridge output timeout")
     };
     if 写入后取消 {
-        std::fs::write(dir.join("gate"), "open").unwrap();
+        std::fs::write(夹具目录.join("gate"), "open").unwrap();
         loop {
             let event = next();
             assert_ne!(event["message"]["id"], "init-old");
@@ -324,7 +340,7 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
                 break;
             }
         }
-        send(&mut input, json!({"type":"cancelRequest","ticket":1}));
+        send(&mut 桥接输入, json!({"type":"cancelRequest","ticket":1}));
     } else {
         let (done, completed) = mpsc::channel();
         let writer = std::thread::spawn(move || {
@@ -333,22 +349,22 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
                 " ".repeat(256 * 1024)
             );
             for _ in 0..12 {
-                input.write_all(cancel.as_bytes()).unwrap();
+                桥接输入.write_all(cancel.as_bytes()).unwrap();
             }
-            input.flush().unwrap();
-            done.send(input).unwrap();
+            桥接输入.flush().unwrap();
+            done.send(桥接输入).unwrap();
         });
         let returned = completed.recv_timeout(Duration::from_secs(5));
         if returned.is_err() {
-            std::fs::write(dir.join("gate"), "open").unwrap();
-            let _ = child.kill();
-            let _ = child.wait();
+            std::fs::write(夹具目录.join("gate"), "open").unwrap();
+            let _ = 桥接进程.0.kill();
+            let _ = 桥接进程.0.wait();
             let _ = writer.join();
             panic!("bridge did not consume cancellation during initialize write");
         }
-        input = returned.unwrap();
+        桥接输入 = returned.unwrap();
         writer.join().unwrap();
-        std::fs::write(dir.join("gate"), "open").unwrap();
+        std::fs::write(夹具目录.join("gate"), "open").unwrap();
         let mut written = false;
         while !written {
             let event = next();
@@ -360,23 +376,46 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
         }
     }
     send(
-        &mut input,
+        &mut 桥接输入,
+        json!({"type":"send","message":{"method":"fixture/releaseOld"}}),
+    );
+    loop {
+        let event = next();
+        assert_ne!(
+            event["message"]["id"], "init-old",
+            "cancelled response leaked"
+        );
+        if event["message"]["method"] == "fixture/oldReleased" {
+            break;
+        }
+    }
+    // A cancelled response is suppressed by the connection. Reusing its ID
+    // for an unrelated successful request exposes stale initialization state.
+    send(
+        &mut 桥接输入,
+        json!({"type":"send","message":{"id":"init-old","method":"fixture/probe"}}),
+    );
+    let probe = next();
+    assert_eq!(probe["message"]["id"], "init-old");
+    assert_eq!(probe["message"]["result"]["probe"], true);
+    send(
+        &mut 桥接输入,
         json!({"type":"send","message":{"method":"initialized"}}),
     );
     send(
-        &mut input,
+        &mut 桥接输入,
         json!({"type":"goal/start","operationId":"before","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
     );
     let rejected = next();
     assert_eq!(rejected["type"], "goal/rejected");
     assert_eq!(rejected["operationId"], "before");
     writeln!(
-        input,
+        桥接输入,
         "{}",
         json!({"type":"send","message":{"id":"init-old","method":"initialize","params":{}}})
     )
     .unwrap();
-    input.flush().unwrap();
+    桥接输入.flush().unwrap();
     let response = loop {
         let event = next();
         if event["message"]["id"] == "init-old" {
@@ -390,22 +429,22 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
     assert_eq!(response["message"]["result"]["ready"], "new");
     assert_eq!(response["ticket"], Value::Null);
     send(
-        &mut input,
+        &mut 桥接输入,
         json!({"type":"send","message":{"method":"initialized"}}),
     );
     send(
-        &mut input,
+        &mut 桥接输入,
         json!({"type":"goal/start","operationId":"after","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
     );
     let started = next();
     assert_eq!(started["type"], "goal/started");
     assert_eq!(started["operationId"], "after");
-    writeln!(input, "{}", json!({"type":"close"})).unwrap();
-    input.flush().unwrap();
-    assert!(child.wait().unwrap().success());
-    drop(input);
-    reader.join().unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    writeln!(桥接输入, "{}", json!({"type":"close"})).unwrap();
+    桥接输入.flush().unwrap();
+    assert!(桥接进程.0.wait().unwrap().success());
+    drop(桥接输入);
+    输出读取线程.join().unwrap();
+    std::fs::remove_dir_all(夹具目录).unwrap();
 }
 
 #[test]

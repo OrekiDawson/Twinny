@@ -1,5 +1,5 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn request_id(line: &str) -> &str {
     line.split("\"id\":")
@@ -30,7 +30,11 @@ fn main() {
         out.flush().unwrap();
     }
     std::fs::write("early", "ready").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !std::path::Path::new("gate").exists() {
+        if Instant::now() >= deadline {
+            return;
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     let mut lines = BufReader::new(io::Cursor::new(prefix).chain(input)).lines();
@@ -39,16 +43,20 @@ fn main() {
     out.flush().unwrap();
     for line in lines {
         let line = line.unwrap();
-        if line.contains("\"method\":\"initialize\"") {
+        if line.contains("\"method\":\"fixture/releaseOld\"") {
             if !early {
                 writeln!(out, "{{\"id\":{old},\"result\":{{\"ready\":\"old\"}}}}").unwrap();
             }
+            writeln!(out, "{{\"method\":\"fixture/oldReleased\"}}").unwrap();
+        } else if line.contains("\"method\":\"initialize\"") {
             writeln!(
                 out,
                 "{{\"id\":{},\"result\":{{\"ready\":\"new\"}}}}",
                 request_id(&line)
             )
             .unwrap();
+        } else if line.contains("\"method\":\"fixture/probe\"") {
+            writeln!(out, "{{\"id\":{},\"result\":{{\"probe\":true}}}}", request_id(&line)).unwrap();
         } else if line.contains("thread/goal/get") {
             writeln!(
                 out,
