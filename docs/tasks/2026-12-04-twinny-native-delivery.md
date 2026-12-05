@@ -8,6 +8,8 @@
 ## 2. Rust 迁移与可靠性
 Cargo Workspace、stable Rust、Tokio/Serde，按完整业务组逐步替换 TS/Node 后端；每组 Rust 实现真实验收并切换调用链后，同一原子 PR 删除对应旧实现、废弃入口及无用依赖，保留有效测试。已退役业务禁止回归或 fallback，CI 实施最小充分防回归门禁；未迁移模块可继续运行，全部迁移后才彻底退役 Node/npm/pnpm/Sidecar 生产运行时。GUI 和构建、CI/CD 工具不受此语言限制。Windows MSVC ABI 与 VS link.exe，项目级初始化避免 Coreutils 冲突；Linux GNU ABI、macOS Apple 工具链，原生 CI，Thin LTO 与独立符号。缺少依赖从官方渠道安装，最小权限，不改全局安全策略。保留原生 JSONL RPC、流式事件、进程树回收、取消、Steer、多会话隔离、恢复、背压、有界队列及幂等。继承旧任务书的存储 EDQUOT/ENOSPC、UNKNOWN write、Subagent 模型继承/V1/V2/资源回收、飞书出站及卡片容量/续页/终态保护、换行与凭据保护；按证据定向修复，不重做已完成项。记录有效 LOC、依赖、包体积、内存等观察指标，不以 LOC 代替功能验收。生产切换须真实验收；紧急发行回退使用已验证历史产物，不恢复已退役业务源码。
 
+2026-12-05 16:00 北京时间强制迁移约束：冻结旧 TypeScript/Node.js 生产业务功能扩张；新增核心业务及功能改进使用 Rust，旧 TS 仅允许维持当前可用发行的最小阻断性修复，禁止非必要重构、优化及扩展。涉及旧 TS 生产业务的 PR 必须说明不能直接通过 Rust 迁移解决的具体原因。#33、#63 等旧业务 PR 按最新 main 与实际差异优先收口，保留必要修复、有效测试及业务经验，已替代部分删除，后续完善转入 Rust；不盲目关闭或降低门禁。#67 类必要 CI/CD、构建、发行脚本及 React/TypeScript 前端不受语言限制；#69 当前仅微信任务书，不属于旧业务扩张。每组 Rust 业务真实验收并接管生产调用链后，同一原子 PR 删除被替代 TS 实现及无用依赖，不新增长期双轨或旧业务 fallback。以真实生产接管、可运行功能和可下载产物衡量进度，不以 Rust LOC、提交数或审查次数代替交付。继承当前 Goal、计时及成果，优先 P0，不重复规划或审计。
+
 ## 3. 配置、认证与迁移
 默认 CODEX_HOME 为 ~/.codex（Windows 用户主目录下 .codex），允许自定义、多环境及独立 CLI 路径；首次安装读取原配置，默认复用，保留未知字段、profile、外部修改及会话。参考 CC Switch 实现自管理，不依赖其运行；供应商预设取 OpenHub 最新实际支持 OpenAI Compatible 的条目，核实 Responses/App Server 兼容性，不自行转换协议。保留官方 ChatGPT 原生登录、官方 API Key、自定义兼容供应商、模型与推理强度；不得静默切换或回退付费 API。飞书 OAuth 独立。新目录提供 Skills、MCP、AGENTS 预览迁移，合并冲突、备份、原子写入、并发保护、回滚；默认不复制 auth.json、密钥或系统凭据，认证由官方流程管理。凭据安全存储，不回显。
 
