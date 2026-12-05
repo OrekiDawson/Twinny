@@ -1205,6 +1205,68 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires explicitly configured IKunCode test home and a real model request"]
+    async fn 官方临时会话真实模型轮次() {
+        use crate::codex::connection::Codex连接;
+        let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let home = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let cwd = std::env::temp_dir();
+        let mut process = AppServerProcess::spawn(binary, &cwd, Some(std::path::Path::new(&home)))
+            .await
+            .unwrap();
+        process.initialize(99, json!({"clientInfo":{"name":"twinny-live-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (connection, mut events) = Codex连接::启动(process);
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let consumer = tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if send.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let started = connection.请求("thread/start", json!({"cwd": cwd.to_str().unwrap(), "ephemeral": true, "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"})).await.unwrap();
+        assert_eq!(started["model"], "gpt-6.1-terra");
+        assert_eq!(started["modelProvider"], "custom");
+        assert_eq!(started["reasoningEffort"], "high");
+        let thread_id = started
+            .pointer("/thread/id")
+            .and_then(Value::as_str)
+            .unwrap();
+        let turn = connection.请求("turn/start", json!({"threadId":thread_id,"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]})).await.unwrap();
+        let turn_id = turn.pointer("/turn/id").and_then(Value::as_str).unwrap();
+        let mut output = String::new();
+        let status = tokio::time::timeout(Duration::from_secs(90), async {
+            while let Some(event) = receive.recv().await {
+                if let AppServerEvent::Notification(message) = event {
+                    if message["params"]["threadId"] != thread_id {
+                        continue;
+                    }
+                    if message["method"] == "item/agentMessage/delta" {
+                        if let Some(delta) = message["params"]["delta"].as_str() {
+                            output.push_str(delta);
+                        }
+                    }
+                    if message["method"] == "turn/completed"
+                        && message["params"]["turn"]["id"] == turn_id
+                    {
+                        return message["params"]["turn"]["status"].clone();
+                    }
+                }
+            }
+            panic!("event stream ended before turn completion");
+        })
+        .await
+        .expect("live turn timed out");
+        assert_eq!(status, "completed");
+        assert!(
+            output.contains("TWINNY_OK"),
+            "expected streamed model response"
+        );
+        connection.关闭().await.unwrap();
+        consumer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn initialize_sends_initialized_only_after_successful_response() {
         let mut process = test_app_server_with_unix_shell(
             "sh",
