@@ -33,9 +33,9 @@ test("未解决的 Kody 线程需要人工核实，已解决的线程不阻止",
   assert.equal(通过(基础(), 源码, null), false);
 });
 
-test("仅完整可核实的纯文档变更可免除 Kody，仍须通过 Socket", () => {
+test("文件扩展名只能作为文档候选，不能自动豁免 Kody", () => {
   const 文档 = [{ filename: "docs/目标.md", status: "modified" }];
-  assert.equal(通过(基础().filter((项) => 项.id !== 3), 文档), true);
+  assert.equal(通过(基础().filter((项) => 项.id !== 3), 文档), false);
   assert.equal(通过(基础().filter((项) => 项.id !== 2), 文档), false);
   assert.equal(纯文档变更(文档, 2), false);
   assert.equal(纯文档变更([], 0), false);

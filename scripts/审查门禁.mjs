@@ -32,8 +32,8 @@ export function 判定审查门禁({ 检查, 文件, 文件数量, 线程 }) {
       原因.push(`${名称} 未由预期来源成功完成`);
     }
   }
-  const 文档豁免 = 纯文档变更(文件, 文件数量);
-  if (!文档豁免) {
+  const 文档候选 = 纯文档变更(文件, 文件数量);
+  {
     const 项 = 最新检查(检查, KODY, KODY来源);
     if (!项 || 项.status !== "completed" || 项.conclusion !== "success") {
       原因.push("Kody 未在当前 HEAD 完成有效审查；历史覆盖须另行核实");
@@ -45,7 +45,7 @@ export function 判定审查门禁({ 检查, 文件, 文件数量, 线程 }) {
       原因.push("存在未解决的 Kody 审查线程，须先核实其有效性");
     }
   }
-  return { 初核通过: 原因.length === 0, 文档豁免, 业务验收: "未核实", 原因 };
+  return { 初核通过: 原因.length === 0, 文档候选, 文档豁免: "未核实", 业务验收: "未核实", 原因 };
 }
 
 function 请求(参数) {
@@ -112,7 +112,7 @@ export function 核验现有PR(仓库, 编号) {
   if (PR.changed_files > 3000) throw new Error("PR 文件超过 GitHub 接口覆盖范围");
   const 文件 = 分页(`${路径}/files`);
   const 检查 = 分页(`repos/${仓库}/commits/${头}/check-runs`, "check_runs").filter((项) => 项.head_sha === 头);
-  const 线程 = 纯文档变更(文件, PR.changed_files) ? [] : 获取线程(所有者, 名称, 编号);
+  const 线程 = 获取线程(所有者, 名称, 编号);
   const 再次读取 = 请求([路径]);
   const 最终基线 = 请求([分支路径]).commit?.sha;
   if (再次读取.head?.sha !== 头 || 再次读取.base?.sha !== 基线 || 再次读取.base?.ref !== 基线分支 || 再次读取.changed_files !== PR.changed_files || 最终基线 !== 当前基线) {
