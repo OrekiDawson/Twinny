@@ -172,6 +172,7 @@ pub async fn 用户暂停目标<E: 恢复环境>(
         return Err(恢复错误::参数无效);
     }
     let _恢复锁 = 环境.获取恢复锁(线程).await?;
+    环境.清除标记(线程).await?;
     let 快照 = 环境
         .请求("thread/goal/get", json!({"threadId":线程}))
         .await?;
@@ -180,7 +181,6 @@ pub async fn 用户暂停目标<E: 恢复环境>(
         Some(_) => Some(校验目标(&快照, 线程)?.clone()),
         None => return Err(恢复错误::目标无效),
     };
-    环境.清除标记(线程).await?;
     if 当前.as_ref().is_none_or(|目标| 目标["status"] != "active") {
         return Ok(当前);
     }
@@ -611,11 +611,30 @@ mod tests {
             *环境.操作.lock().unwrap(),
             [
                 "恢复锁",
-                "thread/goal/get:",
                 "清除标记",
+                "thread/goal/get:",
                 "thread/goal/set:paused",
                 "释放:恢复锁"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn 用户暂停查询超时也先撤销持久恢复意图() {
+        let mut 环境 = 环境::新建("paused", Some(42.0));
+        环境.暂停请求 = true;
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                用户暂停目标(&mut 环境, "t")
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(环境.标记, None);
+        assert_eq!(
+            *环境.操作.lock().unwrap(),
+            ["恢复锁", "清除标记", "thread/goal/get:", "释放:恢复锁"]
         );
     }
 
