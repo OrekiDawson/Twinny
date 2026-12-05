@@ -636,7 +636,8 @@ async fn 运行(
                     if let Some(消息) = &通知 {
                         let 线程 = 消息.pointer("/params/threadId").and_then(Value::as_str).map(str::to_owned);
                         if let Some(项) = 线程.as_ref().and_then(|线程| 活动.get_mut(线程)) { 更新快照水位(&mut 项.最近快照相关通知序号, 消息, 序号); }
-                        let 先前轮次 = 线程.as_ref().and_then(|线程| 路由.获取(线程)).and_then(|投影| 投影.当前轮次().map(str::to_owned));
+                        let 事件轮次 = 消息.pointer("/params/turn/id").and_then(Value::as_str);
+                        let 先前已开始 = 线程.as_ref().and_then(|线程| 路由.获取(线程)).zip(事件轮次).is_some_and(|(投影, 轮次)| 投影.轮次已开始(轮次));
                         let 先前 = 线程.as_ref().and_then(|线程| 路由.获取(线程)).map(|投影| (投影.当前目标().cloned(), 投影.目标已清除()));
                         if let Err(错误) = 路由.处理通知(消息) {
                             if let Some(线程) = &线程 { 不确定线程.insert(线程.clone()); }
@@ -644,7 +645,7 @@ async fn 运行(
                         } else if let Some(线程) = &线程 {
                             if let (Some(项), Some(投影)) = (活动.get(线程), 路由.获取(线程)) {
                                 let 当前轮次 = 投影.当前轮次();
-                                if 消息["method"] == "turn/started" && 当前轮次 != 先前轮次.as_deref() && 当前轮次 == 消息.pointer("/params/turn/id").and_then(Value::as_str)
+                                if 消息["method"] == "turn/started" && !先前已开始 && 当前轮次 == 事件轮次
                                     && let Some(轮次) = 当前轮次
                                     && 事件.try_send(目标控制事件::轮次开始 { 操作: 项.操作.clone(), 线程: 线程.clone(), 轮次: 轮次.into() }).is_err() { break; }
                                 let 当前 = (投影.当前目标().cloned(), 投影.目标已清除());
@@ -1958,6 +1959,55 @@ mod tests {
                         assert_eq!(状态, "complete");
                         assert_eq!(轮次.as_deref(), Some("new"));
                         assert_eq!(轮次状态.as_deref(), Some("completed"));
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 暂停轮次先完成后开始仍先发布有效轮次回调() {
+        let 进程 = test_app_server(
+            r#"$request=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$request.id;result=@{goal=@{threadId='a';status='paused'}}}|ConvertTo-Json -Compress -Depth 10)); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/ready'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"turn","status":"interrupted"}}}'); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn"}}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"paused"}}}'; IFS= read -r ready; case "$ready" in *fixture/ready*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"turn","status":"interrupted"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
+        控制
+            .开始(参数("a", "op", Duration::from_secs(10)))
+            .await
+            .unwrap();
+        let mut 开始 = false;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::目标变化 {
+                        来源: 目标更新来源::快照,
+                        ..
+                    } => 连接
+                        .发送原始(json!({"method":"fixture/ready"}))
+                        .await
+                        .unwrap(),
+                    目标控制事件::轮次开始 { 轮次, .. } => {
+                        assert_eq!(轮次, "turn");
+                        开始 = true;
+                    }
+                    目标控制事件::结果 {
+                        状态,
+                        轮次,
+                        轮次状态,
+                        ..
+                    } => {
+                        assert!(开始);
+                        assert_eq!(状态, "paused");
+                        assert_eq!(轮次.as_deref(), Some("turn"));
+                        assert_eq!(轮次状态.as_deref(), Some("interrupted"));
                         break;
                     }
                     目标控制事件::失败 { 原因, .. } => panic!("{原因}"),

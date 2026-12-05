@@ -148,6 +148,10 @@ impl 目标投影 {
         self.当前轮次.as_deref()
     }
 
+    pub fn 轮次已开始(&self, 轮次: &str) -> bool {
+        self.已开始.contains(轮次) && !self.退役轮次.contains(轮次)
+    }
+
     pub fn 目标状态(&self) -> Option<&str> {
         self.目标状态.as_deref()
     }
