@@ -294,13 +294,7 @@ impl 目标投影 {
                 else {
                     return Ok(());
                 };
-                if self.退役轮次.contains(轮次) {
-                    return Ok(());
-                }
-                // 已完成的历史轮次可能重放此前未见的条目，不能把它当作新输出。
-                if self.已完成.contains_key(轮次)
-                    && self.当前轮次.as_deref().is_some_and(|当前| 当前 != 轮次)
-                {
+                if self.轮次已过期(轮次) {
                     return Ok(());
                 }
                 self.检查容量(轮次)?;
@@ -327,11 +321,10 @@ impl 目标投影 {
                 }
             }
             Some("item/completed") => {
-                if 参数["turnId"].as_str().is_some_and(|轮次| {
-                    self.退役轮次.contains(轮次)
-                        || (self.已完成.contains_key(轮次)
-                            && self.当前轮次.as_deref().is_some_and(|当前| 当前 != 轮次))
-                }) {
+                if 参数["turnId"]
+                    .as_str()
+                    .is_some_and(|轮次| self.轮次已过期(轮次))
+                {
                     return Ok(());
                 }
                 self.记录助手消息(&参数["item"])?;
@@ -339,7 +332,7 @@ impl 目标投影 {
             Some("thread/goal/updated") => {
                 if 参数["turnId"]
                     .as_str()
-                    .is_some_and(|轮次| self.退役轮次.contains(轮次))
+                    .is_some_and(|轮次| self.轮次已过期(轮次))
                 {
                     return Ok(());
                 }
@@ -418,6 +411,12 @@ impl 目标投影 {
             _ => {}
         }
         Ok(())
+    }
+
+    fn 轮次已过期(&self, 轮次: &str) -> bool {
+        self.退役轮次.contains(轮次)
+            || (self.已完成.contains_key(轮次)
+                && self.当前轮次.as_deref().is_some_and(|当前| 当前 != 轮次))
     }
 
     fn 检查容量(&mut self, 轮次: &str) -> Result<(), 目标投影错误> {
@@ -524,6 +523,22 @@ mod tests {
         }
         assert_eq!(投影.输出文本(), "new");
         assert_eq!(投影.取出待发送消息().len(), 1);
+    }
+
+    #[test]
+    fn 已完成历史轮次的目标事件不能覆盖当前状态() {
+        let mut 投影 = 目标投影::新建("a".into());
+        for 事件 in [
+            轮次事件("turn/started", "a", "old", "inProgress"),
+            轮次事件("turn/completed", "a", "old", "completed"),
+            轮次事件("turn/started", "a", "new", "inProgress"),
+            json!({"method":"thread/goal/updated", "params":{"threadId":"a", "turnId":"new", "goal":{"threadId":"a", "status":"active"}}}),
+            json!({"method":"thread/goal/updated", "params":{"threadId":"a", "turnId":"old", "goal":{"threadId":"a", "status":"complete"}}}),
+        ] {
+            投影.处理通知(&事件).unwrap();
+        }
+        assert_eq!(投影.目标状态(), Some("active"));
+        assert_eq!(投影.已确认终态(), None);
     }
 
     #[test]
