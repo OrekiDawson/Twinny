@@ -1208,6 +1208,7 @@ pub(super) mod tests {
     #[ignore = "requires explicitly configured IKunCode test home and a real model request"]
     async fn 官方临时会话真实模型轮次() {
         use crate::codex::connection::Codex连接;
+        use crate::codex::thread::Codex会话;
         let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let home = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
         let cwd = std::env::temp_dir();
@@ -1224,15 +1225,12 @@ pub(super) mod tests {
                 }
             }
         });
-        let started = connection.请求("thread/start", json!({"cwd": cwd.to_str().unwrap(), "ephemeral": true, "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"})).await.unwrap();
+        let (会话, started) = Codex会话::新建(connection.clone(), json!({"cwd": cwd.to_str().unwrap(), "ephemeral": true, "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"}).as_object().unwrap().clone()).await.unwrap();
         assert_eq!(started["model"], "gpt-6.1-terra");
         assert_eq!(started["modelProvider"], "custom");
         assert_eq!(started["reasoningEffort"], "high");
-        let thread_id = started
-            .pointer("/thread/id")
-            .and_then(Value::as_str)
-            .unwrap();
-        let turn = connection.请求("turn/start", json!({"threadId":thread_id,"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]})).await.unwrap();
+        let thread_id = 会话.标识();
+        let turn = 会话.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let turn_id = turn.pointer("/turn/id").and_then(Value::as_str).unwrap();
         let mut output = String::new();
         let status = tokio::time::timeout(Duration::from_secs(90), async {
