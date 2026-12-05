@@ -387,8 +387,8 @@ export async function reconcileRelease({ version, files, directory, getRelease, 
   }
 }
 
-export function 选择发行提交哈希(Actions提交哈希, 显式提交哈希) {
-  const 提交哈希 = Actions提交哈希 || 显式提交哈希;
+export function 选择发行提交哈希(工作流提交哈希, 显式提交哈希) {
+  const 提交哈希 = 工作流提交哈希 || 显式提交哈希;
   if (!提交哈希) throw new Error("GitHub release requires GITHUB_SHA in Actions or an explicit commit SHA");
   return 提交哈希;
 }
@@ -403,12 +403,11 @@ async function main() {
   if (渠道 !== "github" || !渠道参数) {
     throw new Error("Usage: 发行渠道.mjs <tag <version> <commit-sha>|github <version> <artifact-directory> <commit-sha>>");
   }
-  const 发行提交哈希 = 选择发行提交哈希(process.env.GITHUB_SHA, 显式提交哈希);
   const 产物目录 = 渠道参数;
   const { filename, archive, sums } = readArtifact(版本, 产物目录);
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
-  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN, 发行提交哈希), command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
+  await reconcileRelease({ version: 版本, files, directory: 产物目录, createDraft: (候选版本) => createDraftRelease(候选版本, process.env.GH_TOKEN, 选择发行提交哈希(process.env.GITHUB_SHA, 显式提交哈希)), command: run, getRelease: releaseReader(版本, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN) });
   console.log(`GitHub release version and asset hashes verified: ${版本}`);
 }
 

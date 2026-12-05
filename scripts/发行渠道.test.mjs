@@ -355,6 +355,21 @@ test("发行提交校验优先使用 Actions SHA，并支持独立 CLI 参数", 
   assert.throws(() => 选择发行提交哈希(undefined, undefined), /explicit commit SHA/);
 });
 
+test("恢复或核验已有发行时不要求新建标签所需的提交 SHA", async () => {
+  const 已有发行 = { id: 44, tag_name: version, prerelease: true, draft: false, assets: [] };
+  let 创建草稿次数 = 0;
+  await reconcileRelease({
+    version,
+    files: new Map(),
+    directory: "artifacts",
+    getRelease: async () => 已有发行,
+    createDraft: async () => { 创建草稿次数++; throw new Error("should not create a draft"); },
+    command: () => assert.fail("published releases should not be edited"),
+    upload: async () => assert.fail("complete releases should not upload assets")
+  });
+  assert.equal(创建草稿次数, 0);
+});
+
 test("newly created GitHub drafts tolerate bounded release-index delay", async () => {
   const files = new Map([["package.tgz", bytes], ["SHA256SUMS", sums]]);
   let state = null;
