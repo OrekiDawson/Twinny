@@ -46,22 +46,14 @@ def 下载(地址, 上限, 截止, _目标=None):
     if 剩余 <= 0:
         raise TimeoutError("稳定版下载超时")
     if _目标 is None:
-        可信下载地址(地址)
-        try:
-            with tempfile.TemporaryDirectory(prefix="twinny-release-download-") as 临时目录:
-                文件路径 = Path(临时目录) / "asset"
-                执行网络操作({"operation": "download", "url": 地址, "limit": 上限, "timeout": 剩余, "target": str(文件路径)}, 剩余)
-                with 文件路径.open("rb") as 文件:
-                    内容 = 文件.read(上限 + 1)
-                if len(内容) > 上限:
-                    raise ValueError("下载超过大小限制")
-                return 内容
-        except 网络时限错误 as 错误:
-            raise TimeoutError("稳定版下载超时") from 错误
-        except 网络执行错误 as 错误:
-            if 错误.类型 in ("TimeoutError", "timeout"):
-                raise TimeoutError("稳定版下载超时") from 错误
-            raise ValueError(str(错误)) from 错误
+        with tempfile.TemporaryDirectory(prefix="twinny-release-download-") as 临时目录:
+            文件路径 = Path(临时目录) / "asset"
+            下载至文件(地址, 上限, 截止, 文件路径)
+            with 文件路径.open("rb") as 文件:
+                内容 = 文件.read(上限 + 1)
+            if len(内容) > 上限:
+                raise ValueError("下载超过大小限制")
+            return 内容
     请求器 = urllib.request.build_opener(安全重定向())
     请求 = urllib.request.Request(可信下载地址(地址), headers={"User-Agent": "twinny-release-acceptance"})
     with 请求器.open(请求, timeout=剩余) as 响应:
@@ -79,6 +71,19 @@ def 下载(地址, 上限, 截止, _目标=None):
             raise TimeoutError("稳定版下载超时")
         if 长度 and 已读 != int(长度):
             raise ValueError("下载大小不匹配或超限")
+
+
+def 下载至文件(地址, 上限, 截止, 文件路径):
+    可信下载地址(地址)
+    剩余 = 截止 - time.monotonic()
+    try:
+        执行网络操作({"operation": "download", "url": 地址, "limit": 上限, "timeout": 剩余, "target": str(文件路径)}, 剩余)
+    except 网络时限错误 as 错误:
+        raise TimeoutError("稳定版下载超时") from 错误
+    except 网络执行错误 as 错误:
+        if 错误.类型 in ("TimeoutError", "timeout"):
+            raise TimeoutError("稳定版下载超时") from 错误
+        raise ValueError(str(错误)) from 错误
 
 
 def 下载并校验稳定版(发行, 版本, 目录):
@@ -102,31 +107,39 @@ def 下载并校验稳定版(发行, 版本, 目录):
         if not isinstance(地址, str) or not 地址.startswith(前缀):
             raise ValueError("稳定版资产地址不匹配")
     截止 = time.monotonic() + 300
-    内容 = 下载(归档[0]["browser_download_url"], _归档上限, 截止)
-    哈希 = hashlib.sha256(内容).hexdigest()
-    if API摘要 and API摘要.lower() != f"sha256:{哈希}":
-        raise ValueError("GitHub 资产摘要不匹配")
-    校验内容 = f"{哈希}  {名称}\n".encode()
-    if 摘要 and 下载(摘要[0]["browser_download_url"], _摘要上限, 截止) != 校验内容:
-        raise ValueError("SHA256SUMS 不匹配")
     目录 = Path(目录)
     目录.mkdir(parents=True, exist_ok=True)
     归档路径 = 目录 / 名称
-    已创建 = False
-    摘要已创建 = False
-    try:
-        with 归档路径.open("xb") as 文件:
+    with tempfile.TemporaryDirectory(prefix=".twinny-release-", dir=目录) as 临时目录:
+        暂存 = Path(临时目录) / 名称
+        下载至文件(归档[0]["browser_download_url"], _归档上限, 截止, 暂存)
+        摘要器, 已读 = hashlib.sha256(), 0
+        with 暂存.open("rb") as 文件:
+            while 数据 := 文件.read(1024 * 1024):
+                已读 += len(数据)
+                if 已读 > _归档上限:
+                    raise ValueError("稳定版归档超限")
+                摘要器.update(数据)
+        哈希 = 摘要器.hexdigest()
+        if API摘要 and API摘要.lower() != f"sha256:{哈希}":
+            raise ValueError("GitHub 资产摘要不匹配")
+        校验内容 = f"{哈希}  {名称}\n".encode()
+        if 摘要 and 下载(摘要[0]["browser_download_url"], _摘要上限, 截止) != 校验内容:
+            raise ValueError("SHA256SUMS 不匹配")
+        已创建 = False
+        摘要已创建 = False
+        try:
+            os.link(暂存, 归档路径)
             已创建 = True
-            文件.write(内容)
-        with (目录 / "SHA256SUMS").open("xb") as 文件:
-            摘要已创建 = True
-            文件.write(校验内容)
-    except Exception:
-        if 已创建:
-            归档路径.unlink(missing_ok=True)
-        if 摘要已创建:
-            (目录 / "SHA256SUMS").unlink(missing_ok=True)
-        raise
+            with (目录 / "SHA256SUMS").open("xb") as 文件:
+                摘要已创建 = True
+                文件.write(校验内容)
+        except Exception:
+            if 已创建:
+                归档路径.unlink(missing_ok=True)
+            if 摘要已创建:
+                (目录 / "SHA256SUMS").unlink(missing_ok=True)
+            raise
     return 名称
 
 

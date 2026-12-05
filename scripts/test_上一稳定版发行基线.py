@@ -81,8 +81,10 @@ urllib.request.OpenerDirector.open = 本地打开
             {"name": "SHA256SUMS", "browser_download_url": 根 + "SHA256SUMS"},
         ]}
         def 下载(地址, 上限, 截止):
-            return b"archive" if 地址.endswith(".tgz") else f"{哈希}  {名称}\n".encode()
-        with tempfile.TemporaryDirectory() as 目录, patch.object(基线, "下载", side_effect=下载):
+            return f"{哈希}  {名称}\n".encode()
+        def 下载至文件(地址, 上限, 截止, 文件路径):
+            文件路径.write_bytes(b"archive")
+        with tempfile.TemporaryDirectory() as 目录, patch.object(基线, "下载", side_effect=下载), patch.object(基线, "下载至文件", side_effect=下载至文件):
             self.assertEqual(基线.下载并校验稳定版(发行, "1.2.0", 目录), 名称)
             self.assertEqual((Path(目录) / 名称).read_bytes(), b"archive")
         发行["assets"][0]["browser_download_url"] = "https://evil.example/archive.tgz"
@@ -113,7 +115,9 @@ urllib.request.OpenerDirector.open = 本地打开
         名称 = "codex-twinny-bridge-1.2.0.tgz"
         地址 = f"https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/v1.2.0/{名称}"
         发行 = {"tag_name": "v1.2.0", "assets": [{"name": 名称, "browser_download_url": 地址, "digest": "sha256:" + hashlib.sha256(b"archive").hexdigest()}]}
-        with tempfile.TemporaryDirectory() as 目录, patch.object(基线, "下载", return_value=b"archive"):
+        def 下载至文件(地址, 上限, 截止, 文件路径):
+            文件路径.write_bytes(b"archive")
+        with tempfile.TemporaryDirectory() as 目录, patch.object(基线, "下载至文件", side_effect=下载至文件):
             self.assertEqual(基线.下载并校验稳定版(发行, "1.2.0", 目录), 名称)
             with self.assertRaises(FileExistsError):
                 基线.下载并校验稳定版(发行, "1.2.0", 目录)

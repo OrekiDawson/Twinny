@@ -2,16 +2,20 @@
 
 import argparse
 import email.message
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import socket
 import subprocess
+import tarfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from 发行网络 import 网络执行错误, 网络时限错误, 执行网络操作
 
@@ -24,6 +28,8 @@ _响应上限 = 16 * 1024 * 1024
 _分页预算 = 150
 _归档上限 = 128 * 1024 * 1024
 _摘要上限 = 4096
+_解压上限 = 512 * 1024 * 1024
+_条目上限 = 100000
 
 
 class 响应超限(ValueError):
@@ -343,7 +349,46 @@ def 读取归档(版本, 目录):
     摘要文件 = 读取受限(目录 / "SHA256SUMS", _摘要上限)
     if 摘要文件 != f"{hashlib.sha256(归档).hexdigest()}  {名称}\n".encode():
         raise ValueError("本地 SHA256SUMS 不匹配")
+    校验归档内容(归档, 版本)
     return {名称: 归档, "SHA256SUMS": 摘要文件}
+
+
+def 校验归档内容(归档, 版本):
+    class 限制流:
+        def __init__(self, 源):
+            self.源, self.已读 = 源, 0
+        def read(self, 大小=-1):
+            剩余 = _解压上限 + 1 - self.已读
+            数据 = self.源.read(剩余 if 大小 < 0 else min(大小, 剩余))
+            self.已读 += len(数据)
+            if self.已读 > _解压上限:
+                raise ValueError("发行归档解压数据超限")
+            return 数据
+    必需 = {"package/package.json", "package/dist/version.json", "package/dist/version.js"}
+    已读取 = {}
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(归档)) as 解压:
+            流 = 限制流(解压)
+            with tarfile.open(fileobj=流, mode="r|") as 归档流:
+                for 数量, 条目 in enumerate(归档流, 1):
+                    if 数量 > _条目上限:
+                        raise ValueError("发行归档条目超限")
+                    if 条目.name in 必需:
+                        if 条目.name in 已读取 or not 条目.isfile() or 条目.size > 1024 * 1024:
+                            raise ValueError("发行归档版本文件无效或重复")
+                        已读取[条目.name] = 归档流.extractfile(条目).read()
+            while 流.read(1024 * 1024):
+                pass
+        if set(已读取) != 必需:
+            raise ValueError("发行归档缺少版本文件")
+        for 名称 in ("package/package.json", "package/dist/version.json"):
+            记录 = json.loads(已读取[名称])
+            if not isinstance(记录, dict) or 记录.get("version") != 版本:
+                raise ValueError("发行归档版本不匹配")
+        if 已读取["package/dist/version.js"] != f'export const TWINNY_VERSION = {json.dumps(版本)};\n'.encode():
+            raise ValueError("发行归档运行时版本不匹配")
+    except (tarfile.TarError, OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError, zlib.error) as 错误:
+        raise ValueError("发行归档无效") from 错误
 
 
 def 校验发行(发行, 编号, 版本, 文件, 运行标识):

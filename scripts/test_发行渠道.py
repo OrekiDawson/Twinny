@@ -1,10 +1,14 @@
 import copy
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -14,6 +18,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 import 发行渠道 as 发行
+
+
+def 构造归档(版本):
+    数据 = io.BytesIO()
+    内容 = {
+        "package/package.json": json.dumps({"version": 版本}).encode(),
+        "package/dist/version.json": json.dumps({"version": 版本}).encode(),
+        "package/dist/version.js": f'export const TWINNY_VERSION = {json.dumps(版本)};\n'.encode(),
+    }
+    with tarfile.open(fileobj=数据, mode="w:gz") as 归档:
+        for 名称, 正文 in 内容.items():
+            条目 = tarfile.TarInfo(名称)
+            条目.size = len(正文)
+            归档.addfile(条目, io.BytesIO(正文))
+    return 数据.getvalue()
 
 
 class 模拟服务:
@@ -95,12 +114,24 @@ class 发行测试(unittest.TestCase):
         with tempfile.TemporaryDirectory() as 目录:
             路径 = Path(目录)
             名称 = "codex-twinny-bridge-1.0.0-alpha.1.tgz"
-            (路径 / 名称).write_bytes(b"archive")
-            (路径 / "SHA256SUMS").write_bytes(f"{hashlib.sha256(b'archive').hexdigest()}  {名称}\n".encode())
+            内容 = 构造归档("1.0.0-alpha.1")
+            (路径 / 名称).write_bytes(内容)
+            (路径 / "SHA256SUMS").write_bytes(f"{hashlib.sha256(内容).hexdigest()}  {名称}\n".encode())
             self.assertIn(名称, 发行.读取归档("1.0.0-alpha.1", 路径))
             (路径 / 名称).write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 发行.读取归档("1.0.0-alpha.1", 路径)
+
+    def test_归档拒绝错误版本及损坏条目头(self):
+        内容 = 构造归档("1.0.0-alpha.1")
+        with self.assertRaisesRegex(ValueError, "版本"):
+            发行.校验归档内容(内容, "1.0.0-alpha.2")
+        原始 = bytearray(gzip.decompress(内容))
+        原始[0] ^= 1
+        with self.assertRaisesRegex(ValueError, "无效"):
+            发行.校验归档内容(gzip.compress(原始), "1.0.0-alpha.1")
+        with patch.object(发行, "_解压上限", 1024), self.assertRaisesRegex(ValueError, "超限"):
+            发行.校验归档内容(内容, "1.0.0-alpha.1")
 
     def test_归档和摘要读取均受限(self):
         with tempfile.TemporaryDirectory() as 目录, patch.object(发行, "_归档上限", 8), patch.object(发行, "_摘要上限", 4):
@@ -227,7 +258,7 @@ class 发行测试(unittest.TestCase):
                 shutil.copy(Path(发行.__file__).with_name("发行网络.py"), 根 / "scripts/发行网络.py")
                 (根 / "artifacts").mkdir()
                 名称 = f"codex-twinny-bridge-{版本}.tgz"
-                内容 = b"isolated candidate"
+                内容 = 构造归档(版本)
                 (根 / "artifacts" / 名称).write_bytes(内容)
                 (根 / "artifacts/SHA256SUMS").write_bytes(f"{hashlib.sha256(内容).hexdigest()}  {名称}\n".encode("ascii"))
                 (根 / "sitecustomize.py").write_text('''
@@ -260,9 +291,12 @@ worker_path = os.path.realpath(os.path.join(os.path.dirname(__file__), "scripts"
 def guarded_popen(*positional, **kwargs):
     options = signature.bind(*positional, **kwargs).arguments
     args = options["args"]
+    child_env = options.get("env") if options.get("env") is not None else os.environ
     if (not isinstance(args, (list, tuple)) or len(args) != 4 or args[0] != sys.executable
             or args[1] != "-B" or os.path.realpath(args[2]) != worker_path or args[3] != "--worker"
-            or options.get("shell", False) or options.get("executable") not in (None, sys.executable)):
+            or options.get("shell", False) or options.get("executable") not in (None, sys.executable)
+            or child_env.get("PYTHONPATH") != os.path.dirname(__file__)
+            or child_env.get("TWINNY_TEST_PORT") != str(port)):
         raise RuntimeError("隔离演练禁止其他子进程")
     return original_popen(*positional, **kwargs)
 subprocess.Popen = guarded_popen
@@ -279,6 +313,16 @@ subprocess.run = fake_git
 ''', encoding="utf-8")
                 环境 = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP") if k in os.environ}
                 环境.update(PYTHONPATH=str(根), TWINNY_TEST_PORT=str(服务器.server_port), GH_TOKEN="isolated-test", GITHUB_RUN_ID="123", GITHUB_SHA=提交, RELEASE_SHA=提交, RELEASE_VERSION=版本)
+                拒绝缺少隔离配置 = '''
+import pathlib, subprocess, sys
+try:
+    subprocess.Popen([sys.executable, "-B", str(pathlib.Path("scripts/发行网络.py").resolve()), "--worker"], env={})
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("缺少隔离配置时仍启动子进程")
+'''
+                subprocess.run([sys.executable, "-c", 拒绝缺少隔离配置], cwd=根, env=环境, check=True, timeout=10)
                 命令 = [标签命令[0], 发布命令[0].replace("${{ needs.build.outputs.version }}", "$RELEASE_VERSION")]
                 for 条目 in 命令:
                     结果 = subprocess.run([bash, "-c", 条目], cwd=根, env=环境, timeout=30, capture_output=True, text=True, encoding="utf-8", errors="replace")
