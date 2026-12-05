@@ -315,6 +315,16 @@ fn 恢复请求未知带编号且审批可继续不伪造响应() {
         }
     }
     assert!(approval_seen);
+    // The explicit lease-lost command is local fencing, not evidence that the
+    // upstream request stopped or that its write/lease has been released.
+    send(
+        &mut input,
+        json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"op","threadId":"t"}),
+    );
+    let lost = next();
+    assert_eq!(lost["type"], "goal/recoveryResponse");
+    assert_eq!(lost["requestId"], "lost");
+    assert_eq!(lost["result"]["tracked"], true);
     send(
         &mut input,
         json!({"type":"send","message":{"method":"fixture/release"}}),
