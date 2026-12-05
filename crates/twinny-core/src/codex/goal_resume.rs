@@ -416,15 +416,20 @@ impl 恢复资源 {
         let 资源 = self.clone();
         let (mut 发送, 等待) = tokio::sync::oneshot::channel();
         运行时.spawn(async move {
-            let 执行 = 资源.执行(async move {
+            let 运行检查 = || 资源.运行锁.检查().is_ok();
+            let 恢复检查 = || 资源.恢复锁.检查().is_ok();
+            let mut 保护 = 双租约保护::新建(&运行检查, &恢复检查, 资源.运行锁.订阅失权(), 资源.恢复锁.订阅失权());
+            let 执行 = 保护.执行(async move {
                 接收
                     .await
                     .map_err(|_| 恢复错误::基础设施)?
                     .map_err(|_| 恢复错误::基础设施)
+            }, || async {
+                let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await;
             });
             tokio::select! {
                 biased;
-                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权(资源.线程.clone()).await; },
+                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await; },
                 结果 = 执行 => {
                     let 顺序 = if 结果.is_ok() { 恢复响应顺序::已入队 { 请求令牌 } }
                         else { 恢复响应顺序::无可靠屏障 };
@@ -432,7 +437,7 @@ impl 恢复资源 {
                         资源.已就绪.store(true, std::sync::atomic::Ordering::Release);
                     }
                     if 发送.send(带屏障恢复结果 { 结果: 结果.map(|()| json!({})), 顺序 }).is_err() {
-                        let _ = 资源.控制器.恢复租约失权(资源.线程.clone()).await;
+                        let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await;
                     }
                 }
             }
@@ -1023,7 +1028,69 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
+    async fn 取消匹配代次本地操作仍封存并持有双租约() {
+        use crate::codex::{
+            app_server::tests::test_app_server,
+            connection::{Codex连接, 连接错误},
+            goal_controller::{
+                恢复本地操作, 目标启动参数, 目标控制器, 目标操作
+            },
+            goal_resume_lock::{目标租约, 锁范围, 锁错误},
+        };
+        use std::time::Duration;
+        struct 临时目录(std::path::PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+                "twinny-local-cancel-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, _事件, _本地, _恢复, _失权) =
+            目标控制器::启动带运行租约通知(连接, 上游, 0);
+        let 代次 = 控制
+            .开始带代次(目标启动参数 {
+                操作: "op".into(),
+                线程: "t".into(),
+                动作: 目标操作::恢复跟踪,
+                请求超时: Duration::from_secs(5),
+                完成超时: Duration::ZERO,
+            })
+            .await
+            .unwrap();
+        let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
+        let 请求 = 资源
+            .发起本地操作带屏障("op".into(), 代次, 1, 恢复本地操作::就绪)
+            .unwrap();
+        drop(请求);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !控制.结束跟踪("t".into()).await.unwrap(),
+            "匹配代次应已被封存"
+        );
+        for 范围 in [锁范围::运行, 锁范围::恢复] {
+            assert!(matches!(
+                目标租约::获取(&目录.0, 范围, "t"),
+                Err(锁错误::忙碌)
+            ));
+        }
+        drop(资源);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn 本地恢复操作屏障在受控积压中按代次交付() {
         use crate::codex::{
             app_server::tests::test_app_server,
@@ -1088,6 +1155,13 @@ mod tests {
             .unwrap();
         assert_eq!(过期.顺序, 恢复响应顺序::无可靠屏障);
         assert!(过期.结果.is_err());
+        let 过期取消 = 资源
+            .发起本地操作带屏障("op".into(), 代次 + 1, 103, 恢复本地操作::开始周期)
+            .unwrap();
+        drop(过期取消);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
         let 开始 = 资源
             .发起本地操作带屏障("op".into(), 代次, 101, 恢复本地操作::开始周期)
             .unwrap()

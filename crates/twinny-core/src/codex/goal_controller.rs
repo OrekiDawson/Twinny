@@ -241,6 +241,7 @@ enum 命令 {
         oneshot::Sender<Result<(), String>>,
     ),
     租约失权(String, oneshot::Sender<bool>),
+    租约失权按代次(String, u64, oneshot::Sender<bool>),
     运行租约失权(String, u64, oneshot::Sender<Result<bool, String>>),
     停止(String, oneshot::Sender<bool>),
     关闭(oneshot::Sender<Result<(), 连接错误>>),
@@ -670,6 +671,19 @@ impl 目标控制器 {
         let (发送, 接收) = oneshot::channel();
         self.命令
             .send(命令::租约失权(线程, 发送))
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())
+    }
+
+    pub(crate) async fn 恢复租约失权按代次(
+        &self,
+        线程: String,
+        代次: u64,
+    ) -> Result<bool, String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::租约失权按代次(线程, 代次, 发送))
             .await
             .map_err(|_| "控制器已关闭".to_owned())?;
         接收.await.map_err(|_| "控制器已关闭".to_owned())
@@ -1307,6 +1321,19 @@ async fn 运行(
                         break '控制循环;
                     }
                     let _ = 回复.send(Ok(true));
+                }
+                Some(命令::租约失权按代次(线程, 代次, 回复)) => {
+                    if !活动.get(&线程).is_some_and(|项| 项.代次 == 代次) {
+                        let _ = 回复.send(false); continue;
+                    }
+                    不确定线程.insert(线程.clone());
+                    if let Some(mut 项) = 活动.remove(&线程) && let Some(等待) = 项.恢复回复.take() { let _ = 等待.send(Err(恢复请求错误::租约失权)); }
+                    let 暂停项: Vec<_> = 暂停等待项.iter().filter(|(_, 等待)| 等待.线程 == 线程).map(|(序号, _)| *序号).collect();
+                    for 序号 in 暂停项 {
+                        if let Some(等待) = 暂停等待项.remove(&序号) { let _ = 等待.回复.send(Err(恢复请求错误::租约失权)); }
+                    }
+                    路由.结束跟踪(&线程);
+                    let _ = 回复.send(true);
                 }
                 Some(命令::租约失权(线程, 回复)) | Some(命令::停止(线程, 回复)) => {
                     let 项 = 活动.remove(&线程);
