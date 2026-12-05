@@ -961,7 +961,9 @@ impl AppServerProcess {
         };
         if matches!(&event.event, AppServerEvent::Exited(_)) {
             self.unusable.store(true, Ordering::Release);
-            self.清理报告().await;
+            // Do not suspend after taking the event: a cancelled caller must not
+            // lose the exit status. Cleanup continues independently.
+            self.child.begin_cleanup();
         }
         Ok(event)
     }
@@ -1393,6 +1395,67 @@ pub(super) mod tests {
             .await
             .unwrap();
         assert_eq!(报告.root_status, Some(状态));
+        assert!(matches!(
+            报告.tree,
+            crate::process::TreeCleanup::Unknown { .. }
+        ));
+        assert!(后代.has_exited().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 取消读取后真实退出事件不等待清理且保留顺序() {
+        use std::os::windows::io::AsHandle;
+        let mut 进程 = test_app_server(
+            r#"$info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $child=[Diagnostics.Process]::Start($info); [Console]::Out.WriteLine('{"method":"first","params":{"pid":'+$child.Id+'}}'); [Console]::Out.WriteLine('{"method":"second"}'); [Console]::Out.Flush(); $null=[Console]::In.ReadLine(); exit 7"#, "",
+        ).await;
+        let first = tokio::time::timeout(Duration::from_secs(10), 进程.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        let AppServerEvent::Notification(first) = first else {
+            panic!("missing first notification")
+        };
+        assert_eq!(first["method"], "first");
+        let 后代 = twinny_win_process::DirectProcessHandle::open(
+            first["params"]["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap();
+        let second = 进程.next_event().await.unwrap();
+        assert!(
+            matches!(second, AppServerEvent::Notification(ref value) if value["method"] == "second")
+        );
+        let (进入, 已进入) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        进程.child.test_begin_cleanup_with_capture(move |job| {
+            let _ = 进入.send(());
+            等待放行
+                .recv_timeout(Duration::from_secs(8))
+                .map_err(std::io::Error::other)?;
+            twinny_win_process::capture_known_job_processes(job.as_handle())
+        });
+        tokio::time::timeout(Duration::from_secs(5), 已进入)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), 进程.next_event())
+                .await
+                .is_err()
+        );
+        进程.stdin.write_all(b"continue\n").await.unwrap();
+        进程.stdin.flush().await.unwrap();
+        let 退出 = tokio::time::timeout(Duration::from_secs(3), 进程.next_event())
+            .await
+            .expect("exit event waited for blocked cleanup")
+            .unwrap();
+        assert!(matches!(退出, AppServerEvent::Exited(status) if status.code() == Some(7)));
+        assert!(!后代.has_exited().unwrap());
+        放行.send(()).unwrap();
+        let 报告 = tokio::time::timeout(Duration::from_secs(10), 进程.清理报告())
+            .await
+            .unwrap();
+        assert_eq!(报告.root_status.unwrap().code(), Some(7));
         assert!(matches!(
             报告.tree,
             crate::process::TreeCleanup::Unknown { .. }
