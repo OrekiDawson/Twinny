@@ -230,6 +230,55 @@ describe("Twinny updater", () => {
     await expect(fs.stat(path.dirname(结果.preparedRunnerDir))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("does not replace the runner when the old runtime fails to stop", async () => {
+    const 主目录 = await tempHome();
+    const 结果 = await prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(主目录), currentVersion: "1.1.0", channel: "stable",
+      fetchImpl: fetchForReleases([release("1.2.0", false)]),
+      runCommand: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })) as unknown as RunCommand,
+      platform: "darwin", spawnHelper: false, helperDelayMs: 0, verifyManagedServiceUsesRunner: false
+    });
+    if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
+    tempFiles.push(结果.helperLogFile);
+    const 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
+    const 等待函数 = "async function waitForLockReleased(timeoutMs) {";
+    expect(助手源码).toContain(等待函数);
+    await fs.writeFile(结果.helperScriptFile, 助手源码.replace(等待函数, 等待函数 + " return false;"));
+    await expect(execa(process.execPath, [结果.helperScriptFile])).rejects.toThrow();
+    expect(JSON.parse(await fs.readFile(结果.helperStatusFile, "utf8"))).toEqual({ status: "failed" });
+    expect(JSON.parse(await fs.readFile(path.join(twinnyRunnerDir(主目录), "node_modules", "codex-twinny-bridge", "package.json"), "utf8")).version).toBe("1.1.0");
+    await expect(fs.stat(path.join(主目录, "runtime", "upgrade-in-progress"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(结果.helperLogFile, "utf8")).not.toContain("starting rollback");
+  });
+
+  it("does not restore an incomplete SQLite backup after a copy failure", async () => {
+    const 主目录 = await tempHome();
+    const 数据目录 = path.join(主目录, "sqlite");
+    await fs.mkdir(数据目录, { recursive: true });
+    await fs.writeFile(path.join(数据目录, "twinny.db"), "original");
+    await fs.writeFile(path.join(数据目录, "twinny.db-wal"), "committed data");
+    const 结果 = await prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(主目录), currentVersion: "1.1.0", channel: "stable",
+      fetchImpl: fetchForReleases([release("1.2.0", false)]),
+      runCommand: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })) as unknown as RunCommand,
+      platform: "darwin", spawnHelper: false, helperDelayMs: 0, verifyManagedServiceUsesRunner: false
+    });
+    if (结果.kind !== "scheduled") throw new Error("expected scheduled result");
+    tempFiles.push(结果.helperLogFile);
+    let 助手源码 = await fs.readFile(结果.helperScriptFile, "utf8");
+    const 复制数据 = "fs.cpSync(payload.sqliteDir, backup, { recursive: true, preserveTimestamps: true });";
+    expect(助手源码).toContain(复制数据);
+    助手源码 = 助手源码.replace(复制数据, 'fs.mkdirSync(backup, { recursive: true }); fs.writeFileSync(path.join(backup, "twinny.db"), "partial"); throw new Error("copy failed");');
+    助手源码 = 助手源码.replace("async function stopRuntime(options) {", "async function stopRuntime(options) { return;");
+    助手源码 = 助手源码.replace("async function startRuntime() {", "async function startRuntime() { return;");
+    助手源码 = 助手源码.replace("async function waitForRuntimeHealthy(expectedVersion, timeoutMs) {", "async function waitForRuntimeHealthy(expectedVersion, timeoutMs) { return true;");
+    await fs.writeFile(结果.helperScriptFile, 助手源码);
+    await expect(execa(process.execPath, [结果.helperScriptFile])).rejects.toThrow();
+    expect(await fs.readFile(path.join(数据目录, "twinny.db"), "utf8")).toBe("original");
+    expect(await fs.readFile(path.join(数据目录, "twinny.db-wal"), "utf8")).toBe("committed data");
+    expect(JSON.parse(await fs.readFile(结果.helperStatusFile, "utf8"))).toEqual({ status: "failed" });
+  });
+
   it("rejects a downloaded artifact whose hash differs from the release metadata", async () => {
     const home = await tempHome();
     const fetchImpl = fetchForReleases([release("1.2.0", false)], Buffer.from("tampered"));

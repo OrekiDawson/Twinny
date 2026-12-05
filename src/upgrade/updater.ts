@@ -530,6 +530,8 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const payload = ${JSON.stringify(payload, null, 2)};
+let 升级前运行时已停止 = false;
+let 数据备份完整 = false;
 
 main().catch(async (error) => {
   写入助手状态("failed");
@@ -582,9 +584,14 @@ async function main() {
         await applyUpgrade();
         写入助手状态("completed");
       } catch (error) {
-        await rollbackUpgrade().catch((rollbackError) => {
-          log("rollback failed: " + errorMessage(rollbackError));
-        });
+        if (升级前运行时已停止) {
+          await rollbackUpgrade().catch((rollbackError) => {
+            log("rollback failed: " + errorMessage(rollbackError));
+          });
+        } else {
+          removeSentinel();
+          清理未启用的工作区();
+        }
         throw error;
       }
     } finally {
@@ -626,6 +633,7 @@ async function applyUpgrade() {
   }
   writeSentinel();
   await stopRuntime({ sentinel: true });
+  升级前运行时已停止 = true;
   backupSqlite();
   backupRunner();
   replaceRunner();
@@ -678,7 +686,9 @@ async function stopRuntime(options) {
   } else if (payload.service.kind === "launchd" && payload.service.mode === "gui" && !options.sentinel) {
     await runBestEffort("launchctl", ["bootout", payload.service.launchctlDomain, payload.service.plistPath]);
   }
-  await waitForLockReleased(120000);
+  if (!(await waitForLockReleased(120000))) {
+    throw new Error("Twinny runtime did not stop before the timeout");
+  }
 }
 
 async function startRuntime() {
@@ -708,6 +718,7 @@ function backupSqlite() {
   }
   fs.mkdirSync(path.dirname(backup), { recursive: true });
   fs.cpSync(payload.sqliteDir, backup, { recursive: true, preserveTimestamps: true });
+  数据备份完整 = true;
   log("backed up sqlite dir to " + backup);
 }
 
@@ -743,7 +754,7 @@ function restoreRunner() {
 
 function restoreSqlite() {
   const backup = path.join(payload.backupDir, "sqlite");
-  if (!fs.existsSync(backup)) {
+  if (!数据备份完整 || !fs.existsSync(backup)) {
     log("sqlite backup missing; skipped sqlite restore");
     return;
   }
