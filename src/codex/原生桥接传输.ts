@@ -1,4 +1,5 @@
 import { PassThrough, Writable, type Readable } from "node:stream";
+import { randomUUID } from "node:crypto";
 
 const 消息上限 = 8 * 1024 * 1024;
 
@@ -6,6 +7,7 @@ const 消息上限 = 8 * 1024 * 1024;
 export class 原生桥接传输 {
   readonly 协议输入 = new PassThrough();
   readonly 协议输出: Writable;
+  readonly 控制方法 = `$/twinny-bridge/${randomUUID()}`;
   private 缓冲 = Buffer.alloc(0);
   private 结束 = false;
   private 上游已结束 = false;
@@ -13,8 +15,7 @@ export class 原生桥接传输 {
 
   constructor(
     private readonly 上游输出: Readable,
-    private readonly 上游输入: Writable,
-    private readonly 控制事件: (事件: Record<string, unknown>) => void
+    private readonly 上游输入: Writable
   ) {
     this.协议输出 = new Writable({
       write: (块: Buffer, _编码, 完成) => {
@@ -81,14 +82,13 @@ export class 原生桥接传输 {
       try {
         const 事件: unknown = JSON.parse(行.toString("utf8"));
         if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
-        if (事件.type === "upstream") {
-          if (!是对象(事件.message)) return this.失败();
-          if (!this.协议输入.write(`${JSON.stringify(事件.message)}\n`)) {
-            this.等待排空 = true;
-            this.上游输出.pause();
-          }
-        } else {
-          this.控制事件(事件);
+        if (事件.type === "upstream" && !是对象(事件.message)) return this.失败();
+        const 消息 = 事件.type === "upstream"
+          ? 事件.message
+          : { method: this.控制方法, params: 事件 };
+        if (!this.协议输入.write(`${JSON.stringify(消息)}\n`)) {
+          this.等待排空 = true;
+          this.上游输出.pause();
         }
       } catch {
         return this.失败();
