@@ -110,6 +110,39 @@ describe("原生目标调用", () => {
     输出.end();
   });
 
+  it("终态后忽略用量积压并保留此前排队的回调", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    let 放行!: () => void;
+    const 等待 = new Promise<void>((完成) => { 放行 = 完成; });
+    const 用量: number[] = [];
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onAgentMessage: () => 等待, onTokenUsage: (事件) => { 用量.push(事件.totalTokens); } });
+    await new Promise((完成) => setImmediate(完成));
+    const 发事件 = (event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event })}\n`);
+    const 发用量 = (总量: number, 补充 = "") => 输出.write(`${JSON.stringify({ type: "upstream", message: { method: "thread/tokenUsage/updated", params: { threadId: "thread", tokenUsage: { total: { totalTokens: 总量 } }, 补充 } } })}\n`);
+    发事件({ type: "message", itemId: "item", text: "hello" });
+    发用量(1);
+    发事件({ type: "result", result: { threadId: "thread", text: "hello", status: "completed" } });
+    发用量(2, "x".repeat(4 * 1024 * 1024));
+    发用量(3, "x".repeat(4 * 1024 * 1024));
+    await new Promise((完成) => setImmediate(完成));
+    放行();
+    expect(await 结果).toMatchObject({ status: "completed", text: "hello" });
+    expect(用量).toEqual([1]);
+    expect(命令).toHaveLength(1);
+    协议.close();
+    输出.end();
+  });
+
   it("失败不等待挂起回调且不执行已排队的用量回调", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

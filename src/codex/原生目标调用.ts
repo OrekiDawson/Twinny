@@ -28,7 +28,7 @@ export class 原生目标调用 {
       const 参数 = 通知.params;
       const 项 = [...this.运行中.values()].find((运行) => 运行.options.threadId === 参数.threadId);
       const 总量 = extractTotalTokens(参数);
-      if (!项 || 总量 === undefined) return;
+      if (!项 || 项.已收到结果 || 总量 === undefined) return;
       const 操作 = [...this.运行中].find(([, 运行]) => 运行 === 项)?.[0];
       if (!操作) return;
       this.排队(操作, 项, 参数, async () => {
