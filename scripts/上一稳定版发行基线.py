@@ -1,0 +1,118 @@
+"""为隔离安装验收发现并验证上一稳定版。"""
+
+import hashlib
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from 发行渠道 import GitHub接口, 发行渠道, 读取标签, 比较版本, 验证稳定版升级
+
+_归档上限 = 128 * 1024 * 1024
+_摘要上限 = 4096
+
+
+def 读取最新稳定版(接口, 标签):
+    def 检查(最高, 发行):
+        记录 = 标签.get(发行["tag_name"])
+        if 发行["draft"] or 发行["prerelease"] or not 记录 or 记录[1] != "stable":
+            return 最高
+        return (发行, 记录[0]) if 最高 is None or 比较版本(记录[0], 最高[1]) > 0 else 最高
+    return 接口.发行列表(检查, None)
+
+
+def 可信下载地址(地址):
+    解析 = urllib.parse.urlsplit(地址)
+    主机 = (解析.hostname or "").lower()
+    if 解析.scheme != "https" or not (主机 == "github.com" or 主机.endswith(".githubusercontent.com")) or 解析.username or 解析.password or 解析.port:
+        raise ValueError("不可信 GitHub 下载地址")
+    return 地址
+
+
+class 安全重定向(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, 请求, 文件指针, 状态, 信息, 响应头, 新地址):
+        return super().redirect_request(请求, 文件指针, 状态, 信息, 响应头, 可信下载地址(新地址))
+
+
+def 下载(地址, 上限):
+    请求器 = urllib.request.build_opener(安全重定向())
+    请求 = urllib.request.Request(可信下载地址(地址), headers={"User-Agent": "twinny-release-acceptance"})
+    with 请求器.open(请求, timeout=300) as 响应:
+        长度 = 响应.headers.get("Content-Length")
+        if 长度 and int(长度) > 上限:
+            raise ValueError("下载超过大小限制")
+        内容 = 响应.read(上限 + 1)
+        if len(内容) > 上限 or (长度 and len(内容) != int(长度)):
+            raise ValueError("下载大小不匹配或超限")
+        return 内容
+
+
+def 下载并校验稳定版(发行, 版本, 目录):
+    if 发行渠道(版本) != "stable":
+        raise ValueError("基线必须为稳定版")
+    名称 = f"codex-twinny-bridge-{版本}.tgz"
+    列表 = 发行["assets"]
+    归档 = [项 for 项 in 列表 if 项.get("name") == 名称]
+    摘要 = [项 for 项 in 列表 if 项.get("name") == "SHA256SUMS"]
+    if len(归档) != 1 or len(摘要) > 1:
+        raise ValueError("稳定版资产缺失或重复")
+    API摘要 = 归档[0].get("digest")
+    if API摘要 and not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", API摘要):
+        API摘要 = None
+    if not 摘要 and not API摘要:
+        raise ValueError("稳定版缺少可信摘要")
+    标签 = urllib.parse.quote(发行["tag_name"], safe="")
+    前缀 = tuple(f"https://github.com/{仓库}/releases/download/{标签}/" for 仓库 in ("OrekiDawson/Twinny", "OrekiDawson/codex-twinny-bridge"))
+    for 项 in 归档 + 摘要:
+        地址 = 项.get("browser_download_url")
+        if not isinstance(地址, str) or not 地址.startswith(前缀):
+            raise ValueError("稳定版资产地址不匹配")
+    内容 = 下载(归档[0]["browser_download_url"], _归档上限)
+    哈希 = hashlib.sha256(内容).hexdigest()
+    if API摘要 and API摘要.lower() != f"sha256:{哈希}":
+        raise ValueError("GitHub 资产摘要不匹配")
+    校验内容 = f"{哈希}  {名称}\n".encode()
+    if 摘要 and 下载(摘要[0]["browser_download_url"], _摘要上限) != 校验内容:
+        raise ValueError("SHA256SUMS 不匹配")
+    目录 = Path(目录)
+    目录.mkdir(parents=True, exist_ok=True)
+    归档路径 = 目录 / 名称
+    已创建 = False
+    摘要已创建 = False
+    try:
+        with 归档路径.open("xb") as 文件:
+            已创建 = True
+            文件.write(内容)
+        with (目录 / "SHA256SUMS").open("xb") as 文件:
+            摘要已创建 = True
+            文件.write(校验内容)
+    except Exception:
+        if 已创建:
+            归档路径.unlink(missing_ok=True)
+        if 摘要已创建:
+            (目录 / "SHA256SUMS").unlink(missing_ok=True)
+        raise
+    return 名称
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise ValueError("用法：上一稳定版发行基线.py <候选版本> <目录>")
+    候选版本, 目录 = sys.argv[1:]
+    if 发行渠道(候选版本) != "stable":
+        raise ValueError("候选版本必须为稳定版")
+    接口 = GitHub接口(os.environ.get("GH_TOKEN"), 允许匿名读取=True)
+    基线 = 读取最新稳定版(接口, 读取标签())
+    if 基线 is None:
+        raise ValueError("没有找到已发布稳定版基线")
+    发行, 版本 = 基线
+    验证稳定版升级(版本, 候选版本)
+    名称 = 下载并校验稳定版(发行, 版本, 目录)
+    print(json.dumps({"version": 版本, "filename": 名称}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
