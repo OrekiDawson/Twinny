@@ -1164,6 +1164,31 @@ pub(super) mod tests {
         std::fs::remove_file(放行).unwrap();
     }
 
+    #[tokio::test]
+    async fn 写入期间回调拒绝事件会回收进程并封存连接() {
+        let mut 进程 = test_app_server(
+            r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $null=$s.Read($b,0,$b.Length); [Console]::Out.WriteLine('{"method":"notice"}'); [Console]::Out.Flush(); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"notice"}'; exec sleep 60"#,
+        ).await;
+        let mut 回调 = |_| {
+            Err(AppServerError::EventBufferLimit {
+                termination_error: None,
+            })
+        };
+        let 结果 = tokio::time::timeout(
+            Duration::from_secs(15),
+            进程.send_with_event_sink(&json!({"payload":"x".repeat(2 * 1024 * 1024)}), &mut 回调),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(结果, Err(AppServerError::EventHandler { .. })));
+        assert!(matches!(
+            进程.send(&json!({"method":"after"})).await,
+            Err(AppServerError::SessionUnusable)
+        ));
+        assert!(进程.try_wait().await.unwrap().is_some());
+    }
+
     pub(in crate::codex) async fn test_app_server(
         windows_script: &str,
         unix_script: &str,
