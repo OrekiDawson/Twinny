@@ -1437,8 +1437,6 @@ mod tests {
         let stdout = 子进程.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
         let descendant_id = read_descendant_pid(&mut reader).await;
-        #[cfg(unix)]
-        let _ = descendant_id;
 
         let 开始时间 = std::time::Instant::now();
         子进程
@@ -1478,8 +1476,6 @@ mod tests {
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
         let descendant_id = read_descendant_pid(&mut reader).await;
-        #[cfg(unix)]
-        let _ = descendant_id;
 
         assert_eq!(process.wait_root().await.unwrap().code(), Some(0));
         assert!(process.try_wait().unwrap().is_none());
@@ -1574,6 +1570,8 @@ mod tests {
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
         let descendant_id = read_descendant_pid(&mut reader).await;
+        #[cfg(unix)]
+        let _ = descendant_id;
 
         let root_status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1638,6 +1636,8 @@ mod tests {
         let stdout = process.take_stdout().unwrap();
         let mut reader = BufReader::new(stdout);
         let descendant_id = read_descendant_pid(&mut reader).await;
+        #[cfg(unix)]
+        let _ = descendant_id;
 
         let root_status = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
