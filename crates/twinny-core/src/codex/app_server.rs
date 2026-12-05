@@ -1210,6 +1210,55 @@ pub(super) mod tests {
 
     #[tokio::test]
     #[ignore = "requires TWINNY_TEST_CODEX and an isolated TWINNY_TEST_CODEX_HOME"]
+    async fn 官方应用服务加载带引号的_bash_hook() {
+        let 程序 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_CODEX_HOME").expect("isolated test home");
+        let 主目录 = std::path::Path::new(&主目录);
+        let 脚本 = 主目录.join("hook space 'quoted'.ps1");
+        let 路径 = 脚本.to_str().expect("UTF-8 test path");
+        let 命令 = if cfg!(windows) {
+            format!("& '{}'", 路径.replace('\'', "''"))
+        } else {
+            format!("'{}'", 路径.replace('\'', "'\\''"))
+        };
+        let mut 进程 =
+            AppServerProcess::spawn_with_bash_hook(程序, 主目录, Some(主目录), Some(&命令))
+                .await
+                .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), 进程.initialize(
+            1,
+            json!({"clientInfo":{"name":"twinny-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}}),
+        )).await.unwrap().unwrap();
+        let 响应 = tokio::time::timeout(
+            Duration::from_secs(30),
+            进程.request(2, "hooks/list", json!({"cwds":[主目录.to_str().unwrap()]})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let 条目 = 响应["result"]["data"].as_array().expect("hook list");
+        let 匹配: Vec<_> = 条目
+            .iter()
+            .flat_map(|项| 项["hooks"].as_array().into_iter().flatten())
+            .filter(|hook| {
+                hook["command"] == 命令
+                    && hook["matcher"] == "^Bash$"
+                    && hook["source"] == "sessionFlags"
+                    && hook["enabled"] == true
+            })
+            .collect();
+        assert_eq!(匹配.len(), 1);
+        assert!(匹配[0]["key"].as_str().is_some_and(|值| !值.is_empty()));
+        assert!(
+            匹配[0]["currentHash"]
+                .as_str()
+                .is_some_and(|值| !值.is_empty())
+        );
+        进程.terminate_and_wait().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TWINNY_TEST_CODEX and an isolated TWINNY_TEST_CODEX_HOME"]
     async fn 官方进程并发读取会话() {
         use crate::codex::connection::Codex连接;
         let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
