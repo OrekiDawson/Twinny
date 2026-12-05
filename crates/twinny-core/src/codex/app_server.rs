@@ -1841,8 +1841,8 @@ fn main() {
         std::fs::create_dir(&目录).unwrap();
         let 程序 = 目录.join("argv_probe.exe");
         let 包装 = 目录.join("entry %!^& 中文.cmd");
-        let 源码 =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/argv_probe.rs");
+        let 源码 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/命令行参数回显.rs");
         let 状态 = std::process::Command::new("rustc")
             .arg(源码)
             .arg("-o")
