@@ -7,6 +7,7 @@ use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 use super::app_server::{AppServerEvent, AppServerProcess};
+use crate::process::{CleanupReport, TreeCleanup};
 
 const 命令容量: usize = 64;
 const 事件容量: usize = 16;
@@ -36,6 +37,8 @@ pub enum 连接错误 {
     客户端消息无效,
     #[error("Failed to clean up Codex process")]
     回收失败(String),
+    #[error("Codex process-tree exit could not be confirmed")]
+    回收未知,
 }
 
 impl std::fmt::Debug for 连接错误 {
@@ -49,6 +52,7 @@ impl std::fmt::Debug for 连接错误 {
             Self::服务端请求不存在 => 格式.write_str("服务端请求不存在"),
             Self::客户端消息无效 => 格式.write_str("客户端消息无效"),
             Self::回收失败(_) => 格式.write_str("回收失败([REDACTED])"),
+            Self::回收未知 => 格式.write_str("回收未知"),
         }
     }
 }
@@ -143,6 +147,12 @@ enum 服务端回复 {
 pub struct Codex连接 {
     命令: mpsc::Sender<命令>,
     关闭请求: mpsc::Sender<oneshot::Sender<Result<(), 连接错误>>>,
+    清理结果: watch::Receiver<Option<CleanupReport>>,
+}
+
+struct 关闭通道 {
+    请求: mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
+    清理: watch::Sender<Option<CleanupReport>>,
 }
 
 /// 未读事件在内部队列和接收通道中共享字节额度，读取或丢弃后释放。
@@ -224,12 +234,16 @@ impl Codex连接 {
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
         let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, 事件接收) = mpsc::channel(事件容量);
+        let (清理发送, 清理接收) = watch::channel(None);
         let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
         let 空位 = Arc::new(Mutex::new(HashSet::new()));
         tokio::spawn(运行连接(
             进程,
             命令接收,
-            关闭接收,
+            关闭通道 {
+                请求: 关闭接收,
+                清理: 清理发送,
+            },
             事件发送,
             客户端编号.clone(),
             写入期限,
@@ -242,6 +256,7 @@ impl Codex连接 {
             Self {
                 命令: 命令发送,
                 关闭请求: 关闭发送,
+                清理结果: 清理接收,
             },
             Codex事件接收器(事件接收, 客户端编号, 空位),
         )
@@ -389,11 +404,33 @@ impl Codex连接 {
 
     pub async fn 关闭(&self) -> Result<(), 连接错误> {
         let (发送, 接收) = oneshot::channel();
-        self.关闭请求
-            .send(发送)
-            .await
-            .map_err(|_| 连接错误::已断开)?;
-        接收.await.map_err(|_| 连接错误::已断开)?
+        if self.关闭请求.send(发送).await.is_ok()
+            && let Ok(结果) = 接收.await
+        {
+            return 结果;
+        }
+        清理报告结果(&self.清理报告().await?)
+    }
+
+    /// 自然退出或显式关闭后均可读取；任务中断且无报告时保持未知。
+    pub async fn 清理报告(&self) -> Result<CleanupReport, 连接错误> {
+        let mut 接收 = self.清理结果.clone();
+        loop {
+            if let Some(报告) = 接收.borrow_and_update().clone() {
+                return Ok(报告);
+            }
+            接收.changed().await.map_err(|_| 连接错误::回收未知)?;
+        }
+    }
+}
+
+fn 清理报告结果(报告: &CleanupReport) -> Result<(), 连接错误> {
+    if let Some(error) = &报告.root_wait_error {
+        return Err(连接错误::回收失败(error.clone()));
+    }
+    match &报告.tree {
+        TreeCleanup::Unknown { .. } => Err(连接错误::回收未知),
+        TreeCleanup::Failed { reason } => Err(连接错误::回收失败(reason.clone())),
     }
 }
 
@@ -677,7 +714,10 @@ struct 空位配置 {
 async fn 运行连接(
     mut 进程: AppServerProcess,
     mut 命令接收: mpsc::Receiver<命令>,
-    mut 关闭接收: mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
+    关闭通道 {
+        请求: mut 关闭接收,
+        清理: 清理发送,
+    }: 关闭通道,
     事件发送: mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     客户端编号: Arc<Mutex<HashSet<String>>>,
     写入期限: Duration,
@@ -885,13 +925,11 @@ async fn 运行连接(
                         if let Ok(Ok(状态)) = 状态
                             && !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, AppServerEvent::Exited(状态))
                         { 事件溢出 = true; break; }
-                        let _ = 进程.terminate_and_wait().await;
                         continue;
                     }
                     if matches!(事件, AppServerEvent::Exited(_)) {
                         流已结束 = true;
                         待回复.clear();
-                        let _ = 进程.terminate_and_wait().await;
                     }
                     if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, 事件) { 事件溢出 = true; break; }
                 },
@@ -917,11 +955,8 @@ async fn 运行连接(
     结束排队请求(&mut 命令接收, Duration::from_millis(250)).await;
     drop(命令接收);
     drop(关闭接收);
-    let 清理结果 = 进程
-        .terminate_and_wait()
-        .await
-        .map(|_| ())
-        .map_err(|error| 连接错误::回收失败(error.to_string()));
+    let 报告 = 进程.清理报告().await;
+    let 清理结果 = 清理报告结果(&报告);
     // Windows 的 stdin 写入可能仍由 Tokio 后台阻塞任务持有；必须在 drop 前等待。
     let 写入已终结 = if 活动写入屏障.is_some() {
         matches!(
@@ -932,6 +967,7 @@ async fn 运行连接(
         false
     };
     drop(进程);
+    清理发送.send_replace(Some(报告));
     // 未确认时 sender 被丢弃，接收方必须将其视为未知。
     if let Some(屏障) = 活动写入屏障.take()
         && 写入已终结
@@ -1050,7 +1086,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(事件, Some(AppServerEvent::Notification(v)) if v["params"]["id"] == 7));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1095,7 +1131,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1129,7 +1165,7 @@ mod tests {
             连接.请求("internal", json!({})).await.unwrap(),
             json!({"ok":true})
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1224,7 +1260,7 @@ mod tests {
         assert!(
             matches!(事件.recv().await, Some(AppServerEvent::Response(值)) if 值["id"] == "same")
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1255,7 +1291,7 @@ mod tests {
         assert!(
             matches!(事件.recv().await, Some(AppServerEvent::Notification(值)) if 值["method"] == "verified")
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1279,7 +1315,7 @@ mod tests {
             连接.请求("internal", json!({})).await.unwrap(),
             json!({"ok":true})
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1314,7 +1350,7 @@ mod tests {
             matches!(第二, AppServerEvent::Response(v) if v == json!({"id":1,"error":{"code":-1,"message":"rejected"}}))
         );
         assert!(matches!(第三, AppServerEvent::Notification(v) if v["method"] == "after"));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1346,7 +1382,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(通知, AppServerEvent::Notification(v) if v["method"] == "approved"));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -1380,6 +1416,52 @@ mod tests {
         .unwrap();
         assert!(已响应);
         assert_eq!(退出码, Some(7));
+        let 报告 = tokio::time::timeout(Duration::from_secs(10), 连接.清理报告())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(报告.root_status.and_then(|status| status.code()), Some(7));
+        assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[test]
+    fn 清理失败与未知不会报告成功() {
+        let mut 报告 = CleanupReport {
+            root_status: None,
+            root_wait_error: None,
+            tree: TreeCleanup::Unknown {
+                reason: "unverified".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+        };
+        assert!(matches!(清理报告结果(&报告), Err(连接错误::回收未知)));
+        报告.tree = TreeCleanup::Failed {
+            reason: "injected failure".into(),
+        };
+        assert!(
+            matches!(清理报告结果(&报告), Err(连接错误::回收失败(reason)) if reason == "injected failure")
+        );
+        报告.root_wait_error = Some("root wait failed".into());
+        assert!(
+            matches!(清理报告结果(&报告), Err(连接错误::回收失败(reason)) if reason == "root wait failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn 清理任务丢失时查询和关闭均报告未知() {
+        let (命令, _) = mpsc::channel(1);
+        let (关闭请求, _) = mpsc::channel(1);
+        let (发送, 清理结果) = watch::channel(None);
+        drop(发送);
+        let 连接 = Codex连接 {
+            命令,
+            关闭请求,
+            清理结果,
+        };
+        assert!(matches!(连接.清理报告().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[test]
@@ -1812,7 +1894,7 @@ mod tests {
                 let _ = (&mut 外部).await;
             }
             if 模式 == "close" {
-                连接.关闭().await.unwrap();
+                assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
             } else if 模式 == "timeout" {
                 assert!(
                     tokio::time::timeout(Duration::from_secs(10), 外部)
@@ -1844,7 +1926,7 @@ mod tests {
                 matches!(事件.recv有序项().await, Some((4, 连接流项::事件(AppServerEvent::ServerRequest(v)))) if v["id"] == "approval")
             );
             if 模式 == "success" || 模式 == "cancel" {
-                连接.关闭().await.unwrap();
+                assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
             }
             std::fs::remove_dir_all(目录).unwrap();
         }
@@ -1984,7 +2066,7 @@ mod tests {
             assert_eq!(序号, 预期);
             assert!(matches!(项, AppServerEvent::Notification(_)));
         }
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2047,7 +2129,7 @@ mod tests {
             assert_eq!(实际, 序号);
         }
         assert!(!大请求.is_finished());
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         let _ = 大请求.await;
         std::fs::remove_dir_all(目录).unwrap();
     }
@@ -2130,7 +2212,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv带序号()).await.unwrap(), Some((6, AppServerEvent::Notification(值))) if 值["method"] == "approved")
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -2163,7 +2245,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(账户.get("account").is_some());
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
     }
 
@@ -2192,7 +2274,7 @@ mod tests {
             连接.请求("third", json!({})).await.unwrap(),
             json!({"method":"third"})
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2219,7 +2301,7 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2257,7 +2339,7 @@ mod tests {
         for 请求 in 请求集 {
             请求.abort();
         }
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2272,10 +2354,12 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!请求.is_finished(), "夹具未阻塞写入");
-        tokio::time::timeout(Duration::from_secs(5), 连接.关闭())
-            .await
-            .expect("关闭被写入阻塞")
-            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), 连接.关闭())
+                .await
+                .expect("关闭被写入阻塞"),
+            Err(连接错误::回收未知)
+        ));
         assert!(matches!(请求.await.unwrap(), Err(连接错误::已断开)));
     }
 
@@ -2318,6 +2402,7 @@ mod tests {
     async fn 内部屏障取消排队前确认未发送() {
         let (命令, mut 接收) = mpsc::channel(1);
         let (关闭请求, _) = mpsc::channel(1);
+        let (_清理发送, 清理结果) = watch::channel(None);
         let (占位回复, _占位接收) = oneshot::channel();
         命令
             .try_send(命令::请求 {
@@ -2328,7 +2413,9 @@ mod tests {
             })
             .unwrap_or_else(|_| panic!("queue"));
         let 连接 = Codex连接 {
-            命令, 关闭请求
+            命令,
+            关闭请求,
+            清理结果,
         };
         let (mut 响应, 屏障) = 连接.发起内部请求("cancelled", json!({}));
         响应.取消();
@@ -2372,10 +2459,14 @@ mod tests {
         let mut 响应 = 内部请求响应 { 接收, 取消 };
         响应.取消();
         let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
+        let (清理发送, 清理接收) = watch::channel(None);
         tokio::spawn(运行连接(
             进程,
             命令接收,
-            关闭接收,
+            关闭通道 {
+                请求: 关闭接收,
+                清理: 清理发送,
+            },
             事件发送,
             客户端编号,
             整帧写入期限,
@@ -2387,6 +2478,7 @@ mod tests {
         let 连接 = Codex连接 {
             命令: 命令发送,
             关闭请求: 关闭发送,
+            清理结果: 清理接收,
         };
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(10), 写入终结屏障(屏障).等待())
@@ -2402,7 +2494,7 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2489,7 +2581,7 @@ mod tests {
                     .unwrap(),
                 Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
             ));
-            关闭.await.unwrap().unwrap();
+            assert!(matches!(关闭.await.unwrap(), Err(连接错误::回收未知)));
         } else {
             std::fs::write(&放行, "release").unwrap();
             assert_eq!(
@@ -2510,7 +2602,7 @@ mod tests {
                 事件.0.try_recv(),
                 Err(mpsc::error::TryRecvError::Empty)
             ));
-            连接.关闭().await.unwrap();
+            assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         }
         std::fs::remove_dir_all(目录).unwrap();
     }
@@ -2582,7 +2674,7 @@ mod tests {
             终态,
             Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
         ));
-        关闭.await.unwrap().unwrap();
+        assert!(matches!(关闭.await.unwrap(), Err(连接错误::回收未知)));
     }
 
     async fn 验证写入中取消后连接可继续(审批: bool, 原始: bool) {
@@ -2687,7 +2779,7 @@ mod tests {
             matches!(事件.0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
             "迟到外部响应不应交付"
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -2727,10 +2819,14 @@ mod tests {
             .await
             .unwrap();
         let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
+        let (清理发送, 清理接收) = watch::channel(None);
         tokio::spawn(运行连接(
             进程,
             命令接收,
-            关闭接收,
+            关闭通道 {
+                请求: 关闭接收,
+                清理: 清理发送,
+            },
             事件发送,
             客户端编号.clone(),
             整帧写入期限,
@@ -2742,13 +2838,14 @@ mod tests {
         let 连接 = Codex连接 {
             命令: 命令发送,
             关闭请求: 关闭发送,
+            清理结果: 清理接收,
         };
         let 结果 = tokio::time::timeout(Duration::from_secs(10), 连接.请求("safe", json!({})))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(结果, json!({"ok": true}));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2783,7 +2880,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap().unwrap(),
             AppServerEvent::Notification(value) if value["method"] == "verified"
         ));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2812,7 +2909,7 @@ mod tests {
                 matches!(消息, AppServerEvent::Notification(value) if value["params"]["index"] == 索引)
             );
         }
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2845,7 +2942,7 @@ mod tests {
             连接.请求("probe", json!({})).await.unwrap(),
             json!({"ok":true})
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2896,10 +2993,12 @@ mod tests {
                 .unwrap(),
             Err(连接错误::已断开)
         ));
-        tokio::time::timeout(Duration::from_secs(10), 连接.关闭())
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), 连接.关闭())
+                .await
+                .unwrap(),
+            Err(连接错误::回收未知)
+        ));
     }
 
     #[tokio::test]
@@ -2930,7 +3029,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap().unwrap(), AppServerEvent::Notification(value) if value["method"] == "verified")
         );
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 
     #[tokio::test]
@@ -2950,6 +3049,6 @@ mod tests {
         let 清理错误 = 连接错误::回收失败("sensitive-token".into());
         assert!(!清理错误.to_string().contains("sensitive-token"));
         assert!(!format!("{清理错误:?}").contains("sensitive-token"));
-        连接.关闭().await.unwrap();
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
     }
 }

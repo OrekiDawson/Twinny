@@ -748,13 +748,7 @@ impl ManagedProcess {
                 self.job_handle.terminate(1).map_err(io::Error::other)
             };
             #[cfg(windows)]
-            let request = request.map_err(|error| {
-                let root = self.child.start_kill();
-                io::Error::other(match root {
-                    Ok(()) => format!("Job termination failed: {error}; direct child termination requested; tree exit is unknown"),
-                    Err(root_error) => format!("Job termination failed: {error}; direct child termination failed: {root_error}; tree exit is unknown"),
-                })
-            });
+            let request = self.cleanup_report_request(request);
             #[cfg(not(windows))]
             let request = self.start_kill();
             let tree = match request {
@@ -850,6 +844,21 @@ impl ManagedProcess {
         };
         self.cleanup_report = Some(report.clone());
         report
+    }
+
+    #[cfg(windows)]
+    fn cleanup_report_request(&mut self, request: io::Result<()>) -> io::Result<()> {
+        request.map_err(|error| {
+            let fallback = self.process_tree_termination_handle().schedule_fallback(error.to_string());
+            let detail = match fallback {
+                Ok(()) => "tree fallback scheduled; tree exit is unknown".to_owned(),
+                Err(schedule_error) => {
+                    let root = self.child.start_kill();
+                    format!("tree fallback scheduling failed: {schedule_error}; direct child termination: {root:?}; tree exit is unknown")
+                }
+            };
+            io::Error::other(format!("Job termination failed: {error}; {detail}"))
+        })
     }
 
     pub(crate) fn process_tree_termination_handle(&self) -> ProcessTreeTerminationHandle {
@@ -1493,6 +1502,37 @@ mod tests {
         assert_eq!(报告.snapshot_error, None);
         assert!(后代.has_exited().unwrap());
         assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
+        assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 清理报告的作业终止失败仍发起树回退并保留失败() {
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                "$info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $child=[Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($child.Id); Start-Sleep -Seconds 60"])
+            .spawn().unwrap();
+        let mut 输出 = BufReader::new(进程.take_stdout().unwrap());
+        let 后代 = DirectProcessHandle::open(read_descendant_pid(&mut 输出).await).unwrap();
+        assert!(!后代.has_exited().unwrap());
+        let 错误 = 进程
+            .cleanup_report_request(Err(std::io::Error::other("injected Job failure")))
+            .unwrap_err();
+        assert!(错误.to_string().contains("fallback scheduled"));
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: tokio::time::Instant::now() + Duration::from_secs(20),
+            tree: super::TreeCleanup::Failed {
+                reason: 错误.to_string(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            snapshot_wait: None,
+        });
+        let 报告 = 进程.cleanup_report().await;
+        assert!(
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("injected Job failure"))
+        );
+        assert!(后代.has_exited().unwrap());
         assert_eq!(进程.cleanup_report().await, 报告);
     }
 

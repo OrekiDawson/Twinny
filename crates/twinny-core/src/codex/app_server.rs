@@ -12,7 +12,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
 use crate::process::{
-    ManagedProcess, ProcessError, ProcessSpec, ProcessTreeTerminationHandle, ProcessWaitError,
+    CleanupReport, ManagedProcess, ProcessError, ProcessSpec, ProcessTreeTerminationHandle,
+    ProcessWaitError, TreeCleanup,
 };
 
 const MAX_QUEUED_EVENTS: usize = 1024;
@@ -211,13 +212,10 @@ async fn read_stream_event_parts(
 ) -> Result<StreamEvent, AppServerError> {
     if !*stdout_open && !*stderr_open {
         return match child.try_wait_root().map_err(AppServerError::Io)? {
-            Some(status) => {
-                let status = clean_exited_child(child, status).await?;
-                Ok(StreamEvent {
-                    event: AppServerEvent::Exited(status),
-                    encoded_bytes: 0,
-                })
-            }
+            Some(status) => Ok(StreamEvent {
+                event: AppServerEvent::Exited(status),
+                encoded_bytes: 0,
+            }),
             None => Ok(StreamEvent {
                 event: AppServerEvent::StdoutClosed,
                 encoded_bytes: 0,
@@ -240,7 +238,6 @@ async fn read_stream_event_parts(
     match read {
         ReadResult::Exited(status) => {
             let status = status.map_err(AppServerError::Io)?;
-            let status = clean_exited_child(child, status).await?;
             Ok(StreamEvent {
                 event: AppServerEvent::Exited(status),
                 encoded_bytes: 0,
@@ -287,32 +284,6 @@ async fn read_stream_event_parts(
         }
         ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
     }
-}
-
-async fn clean_exited_child(
-    child: &mut ManagedProcess,
-    status: ExitStatus,
-) -> Result<ExitStatus, AppServerError> {
-    child
-        .terminate_and_wait()
-        .await
-        .map_err(|error| match error {
-            ProcessError::Io(error) => AppServerError::Io(error),
-            ProcessError::ProcessTreeTermination(error) => {
-                AppServerError::ProcessCleanupAfterExit {
-                    status,
-                    cleanup_error: error,
-                }
-            }
-            ProcessError::Poll(ProcessWaitError::Io(error)) => AppServerError::Io(error),
-            ProcessError::Poll(ProcessWaitError::Cleanup { cleanup_error, .. }) => {
-                AppServerError::ProcessCleanupAfterExit {
-                    status,
-                    cleanup_error,
-                }
-            }
-        })?;
-    Ok(status)
 }
 
 struct ResponseDeliveryGuard {
@@ -554,7 +525,7 @@ impl AppServerProcess {
             }
             Err(AppServerError::ProcessExited(code)) => {
                 self.unusable.store(true, Ordering::Release);
-                self.terminate_and_wait().await?;
+                self.清理报告().await;
                 Err(AppServerError::ProcessExited(code))
             }
             Err(AppServerError::StdoutClosed { .. }) => Err(self.fail_stdout_closed().await),
@@ -935,7 +906,7 @@ impl AppServerProcess {
         };
         if matches!(&event.event, AppServerEvent::Exited(_)) {
             self.unusable.store(true, Ordering::Release);
-            self.terminate_and_wait().await?;
+            self.清理报告().await;
         }
         Ok(event)
     }
@@ -952,17 +923,20 @@ impl AppServerProcess {
             return Ok(None);
         };
         self.unusable.store(true, Ordering::Release);
-        if !self.terminated
-            && let Err(error) = self.terminate_and_wait().await
-        {
-            let cleanup_error = error.to_string();
-            self.cleanup_error = Some(cleanup_error.clone());
-            return Err(AppServerError::ProcessCleanupAfterExit {
-                status,
-                cleanup_error,
-            });
-        }
         Ok(Some(status))
+    }
+
+    /// Root status and tree evidence are independent; repeated calls reuse the
+    /// managed process's cached report.
+    pub async fn 清理报告(&mut self) -> CleanupReport {
+        self.unusable.store(true, Ordering::Release);
+        let report = self.child.cleanup_report().await;
+        self.terminated = true;
+        self.cleanup_error = match &report.tree {
+            TreeCleanup::Failed { reason } => Some(reason.clone()),
+            TreeCleanup::Unknown { .. } => report.root_wait_error.clone(),
+        };
+        report
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
@@ -1398,7 +1372,10 @@ pub(super) mod tests {
         .unwrap();
         assert_eq!(a.unwrap(), json!({"value": 1}));
         assert_eq!(b.unwrap(), json!({"value": 2}));
-        connection.关闭().await.unwrap();
+        assert!(matches!(
+            connection.关闭().await,
+            Err(crate::codex::connection::连接错误::回收未知)
+        ));
     }
 
     #[tokio::test]
