@@ -20,6 +20,13 @@ use super::{
 /// 必须从连接启动起独占并按序消费事件，不得先使用无序号接收接口。
 /// 调用方必须持续消费事件；消费停止或积压时关闭唯一连接。
 pub enum 目标控制事件 {
+    /// 仅划分控制器已入队事件，不证明上游读取边界或远端结算。
+    恢复本地事件屏障 {
+        操作: String,
+        线程: String,
+        代次: u64,
+        请求令牌: u64,
+    },
     /// 仅证明该 RPC 水位内的事件及派生事件已先入队，不代表远端 settled。
     恢复响应屏障 {
         操作: String,
@@ -188,8 +195,23 @@ pub struct 运行租约失权通知 {
     pub 代次: u64,
 }
 
+#[derive(Clone, Copy)]
+pub enum 恢复本地操作 {
+    开始周期,
+    就绪,
+}
+
 enum 命令 {
     启动(目标启动参数, oneshot::Sender<Result<u64, String>>),
+    恢复本地操作 {
+        操作: String,
+        线程: String,
+        代次: u64,
+        请求令牌: u64,
+        动作: 恢复本地操作,
+        检查: Arc<dyn Fn() -> bool + Send + Sync>,
+        回复: oneshot::Sender<Result<(), String>>,
+    },
     恢复请求 {
         线程: String,
         方法: String,
@@ -602,6 +624,30 @@ impl 目标控制器 {
     /// 全部恢复 RPC 和持久状态操作成功后，开启终态输出及可选完成超时。
     pub async fn 恢复就绪(&self, 线程: String) -> Result<(), String> {
         self.恢复就绪带检查(线程, None).await
+    }
+
+    pub(crate) fn 发起带屏障恢复本地操作(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+        请求令牌: u64,
+        动作: 恢复本地操作,
+        检查: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        let (回复, 接收) = oneshot::channel();
+        self.命令
+            .try_send(命令::恢复本地操作 {
+                操作,
+                线程,
+                代次,
+                请求令牌,
+                动作,
+                检查,
+                回复,
+            })
+            .map_err(|_| "控制器不可用".to_owned())?;
+        Ok(接收)
     }
 
     pub(crate) async fn 恢复就绪带检查(
@@ -1159,6 +1205,46 @@ async fn 运行(
                     暂停等待项.insert(序号, 暂停等待 { 线程: 线程.clone(), 检查: 租约检查.clone(), 回复, _取消: 取消 });
                     未完成请求 += 1;
                     派发恢复请求(连接.clone(), 暂停发送.clone(), 线程, 序号, (方法, 参数), 超时, (Some(租约检查), 取消通知));
+                }
+                Some(命令::恢复本地操作 { 操作, 线程, 代次, 请求令牌, 动作, 检查, 回复 }) => {
+                    if 回复.is_closed() { continue; }
+                    if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                        let _ = 回复.send(Err("目标代次不可用".into()));
+                        continue;
+                    }
+                    if !检查() {
+                        不确定线程.insert(线程.clone());
+                        if let Some(mut 项) = 活动.remove(&线程) && let Some(等待) = 项.恢复回复.take() { let _ = 等待.send(Err(恢复请求错误::租约失权)); }
+                        路由.结束跟踪(&线程);
+                        let _ = 回复.send(Err("恢复租约失权".into()));
+                        continue;
+                    }
+                    if 不确定线程.contains(&线程) || !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次 && 项.恢复准备中 && !项.恢复请求中 && !项.运行锁已失权) {
+                        let _ = 回复.send(Err("目标代次不可用".into()));
+                        continue;
+                    }
+                    let 结果 = match 动作 {
+                        恢复本地操作::开始周期 => {
+                            if 活动.get(&线程).is_some_and(|项| !项.激活周期已开始) && 路由.获取(&线程).is_some_and(|投影| 投影.目标状态() == Some("paused")) {
+                                路由.获取(&线程).expect("活动跟踪必须有投影").开始新激活周期();
+                                活动.get_mut(&线程).expect("活动跟踪必须存在").激活周期已开始 = true;
+                                Ok(())
+                            } else { Err("线程未处于可切换周期的恢复阶段") }
+                        }
+                        恢复本地操作::就绪 => {
+                            if 路由.获取(&线程).is_none_or(|投影| 投影.当前目标().is_none() || 投影.目标状态() == Some("paused")) { Err("尚未确认可恢复的目标") }
+                            else {
+                                let 项 = 活动.get_mut(&线程).expect("活动跟踪必须存在");
+                                let 截止 = if 项.完成超时.is_zero() { None } else { Instant::now().checked_add(项.完成超时) };
+                                if !项.完成超时.is_zero() && 截止.is_none() { Err("完成超时无效") }
+                                else { 项.截止 = 截止; 项.已响应 = true; 项.恢复准备中 = false; Ok(()) }
+                            }
+                        }
+                    };
+                    if let Err(原因) = 结果 { let _ = 回复.send(Err(原因.into())); continue; }
+                    if matches!(动作, 恢复本地操作::就绪) && !输出(&mut 活动, &mut 不确定线程, &mut 路由, &事件, &线程) { break '控制循环; }
+                    if 事件.try_send(目标控制事件::恢复本地事件屏障 { 操作, 线程, 代次, 请求令牌 }).is_err() { break '控制循环; }
+                    let _ = 回复.send(Ok(()));
                 }
                 Some(命令::新激活周期(线程, 检查, 回复)) => {
                     if 检查.as_ref().is_some_and(|检查| !检查()) {

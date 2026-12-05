@@ -392,6 +392,54 @@ impl 恢复资源 {
         Ok(等待)
     }
 
+    /// 非阻塞提交本地操作；屏障只覆盖控制器已入队事件，不覆盖未读取的上游事件。
+    pub fn 发起本地操作带屏障(
+        self: &std::sync::Arc<Self>,
+        操作: String,
+        代次: u64,
+        请求令牌: u64,
+        动作: super::goal_controller::恢复本地操作,
+    ) -> Result<tokio::sync::oneshot::Receiver<带屏障恢复结果>, 恢复错误> {
+        let 运行时 =
+            tokio::runtime::Handle::try_current().map_err(|_| 恢复错误::基础设施)?;
+        let 接收 = self
+            .控制器
+            .发起带屏障恢复本地操作(
+                操作,
+                self.线程.clone(),
+                代次,
+                请求令牌,
+                动作,
+                self.租约检查(),
+            )
+            .map_err(|_| 恢复错误::基础设施)?;
+        let 资源 = self.clone();
+        let (mut 发送, 等待) = tokio::sync::oneshot::channel();
+        运行时.spawn(async move {
+            let 执行 = 资源.执行(async move {
+                接收
+                    .await
+                    .map_err(|_| 恢复错误::基础设施)?
+                    .map_err(|_| 恢复错误::基础设施)
+            });
+            tokio::select! {
+                biased;
+                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权(资源.线程.clone()).await; },
+                结果 = 执行 => {
+                    let 顺序 = if 结果.is_ok() { 恢复响应顺序::已入队 { 请求令牌 } }
+                        else { 恢复响应顺序::无可靠屏障 };
+                    if 结果.is_ok() && matches!(动作, super::goal_controller::恢复本地操作::就绪) {
+                        资源.已就绪.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    if 发送.send(带屏障恢复结果 { 结果: 结果.map(|()| json!({})), 顺序 }).is_err() {
+                        let _ = 资源.控制器.恢复租约失权(资源.线程.clone()).await;
+                    }
+                }
+            }
+        });
+        Ok(等待)
+    }
+
     /// 控制器出队时再检查租约；响应按连接事件水位应用后返回。
     pub async fn 请求(
         &self,
@@ -974,6 +1022,118 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn 本地恢复操作屏障在受控积压中按代次交付() {
+        use crate::codex::{
+            app_server::tests::test_app_server,
+            connection::{Codex连接, 连接错误},
+            goal_controller::{
+                恢复本地操作, 目标启动参数, 目标控制事件, 目标控制器, 目标操作
+            },
+        };
+        use std::time::Duration;
+        struct 临时目录(std::path::PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+                "twinny-local-fence-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 进程 = test_app_server(
+            r#"$r=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$r.id;result=@{goal=@{threadId='t';status='paused'}}}|ConvertTo-Json -Compress -Depth 10)); for($i=0;$i -lt 20;$i++){[Console]::Out.WriteLine('{"method":"fixture/pre"}')}; $r=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$r.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"id":"approval","method":"fixture/approval"}'); $null=[Console]::In.ReadLine(); for($i=0;$i -lt 20;$i++){[Console]::Out.WriteLine('{"method":"fixture/post"}')}; Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r r; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"paused"}}}'; i=0; while [ "$i" -lt 20 ]; do printf '%s\n' '{"method":"fixture/pre"}'; i=$((i+1)); done; IFS= read -r r; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; printf '%s\n' '{"id":"approval","method":"fixture/approval"}'; IFS= read -r approval; i=0; while [ "$i" -lt 20 ]; do printf '%s\n' '{"method":"fixture/post"}'; i=$((i+1)); done; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, mut 事件, _本地, _恢复, _失权) =
+            目标控制器::启动带运行租约通知(连接, 上游, 0);
+        let 代次 = 控制
+            .开始带代次(目标启动参数 {
+                操作: "op".into(),
+                线程: "t".into(),
+                动作: 目标操作::恢复跟踪,
+                请求超时: Duration::from_secs(5),
+                完成超时: Duration::ZERO,
+            })
+            .await
+            .unwrap();
+        let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
+        资源
+            .请求(
+                "thread/goal/get".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while 事件.len() < 10 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let 过期 = 资源
+            .发起本地操作带屏障("op".into(), 代次 + 1, 100, 恢复本地操作::开始周期)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(过期.顺序, 恢复响应顺序::无可靠屏障);
+        assert!(过期.结果.is_err());
+        let 开始 = 资源
+            .发起本地操作带屏障("op".into(), 代次, 101, 恢复本地操作::开始周期)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(开始.顺序, 恢复响应顺序::已入队 { 请求令牌: 101 });
+        资源
+            .请求(
+                "thread/goal/get".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        let 就绪 = 资源
+            .发起本地操作带屏障("op".into(), 代次, 102, 恢复本地操作::就绪)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(就绪.顺序, 恢复响应顺序::已入队 { 请求令牌: 102 });
+        控制.回复服务端(json!("approval"), json!({})).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while 事件.len() < 35 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut 已见 = Vec::new();
+        while 已见.len() < 2 {
+            if let 目标控制事件::恢复本地事件屏障 {
+                操作,
+                线程,
+                代次: 实际,
+                请求令牌,
+            } = 事件.recv().await.unwrap()
+            {
+                assert_eq!((操作.as_str(), 线程.as_str(), 实际), ("op", "t", 代次));
+                已见.push(请求令牌);
+                assert!(!事件.is_empty(), "屏障交付时事件队列仍须非空");
+            }
+        }
+        assert_eq!(已见, [101, 102]);
+        drop(资源);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
 
     #[tokio::test]
     async fn 恢复就绪失败不交付运行守卫且释放两个锁() {
