@@ -1126,7 +1126,7 @@ if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }
 [Console]::Out.WriteLine('{"method":"test/initialized"}')
 Start-Sleep -Seconds 60
 "#,
-            r#"IFS= read -r initialize; case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac; if IFS= read -r -t 0.1 early; then exit 4; fi; printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'; IFS= read -r notification; [ "$notification" = '{"method":"initialized"}' ] || exit 3; printf '%s\n' '{"method":"test/initialized"}'; exec sleep 60"#,
+            r#"IFS= read -r initialize; case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac; if IFS= read -r -t 1 early; then exit 4; fi; printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'; IFS= read -r notification; [ "$notification" = '{"method":"initialized"}' ] || exit 3; printf '%s\n' '{"method":"test/initialized"}'; exec sleep 60"#,
         )
         .await;
 
