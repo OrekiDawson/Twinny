@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const packageName = "codex-twinny-bridge";
-const repo = "OrekiDawson/codex-twinny-bridge";
+const repo = "OrekiDawson/Twinny";
 const 发行页面最大字节 = 16 * 1024 * 1024;
 const 发行分页请求预算 = 150;
 

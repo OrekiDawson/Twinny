@@ -21,6 +21,7 @@ const releasePublisher = readFileSync(new URL("./发行渠道.mjs", import.meta.
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 test("GitHub Releases 不依赖 npm 发布", () => {
+  assert.match(releaseWorkflow, /github\.repository_id == '1475715305' && github\.ref == 'refs\/heads\/main'/);
   assert.match(releaseWorkflow, /^\s+github:\s*$/m);
   assert.match(releaseWorkflow, /^\s+needs:\s*\[build, tag\]\s*$/m);
   assert.match(releasePublisher, /校验发行候选顺序\(版本, 令牌, 接口基址, 请求函数, 读取标签\)/);
@@ -57,7 +58,7 @@ test("新发行标签不带 v 且历史标签保持不可变", async () => {
   const 标签创建结果 = await 确保发行标签(version, sha, "fake-token", "https://api.example.test", async (请求地址, 请求选项) => {
     请求记录.push({ 请求地址, 请求选项 });
     if (请求地址.endsWith(`/git/ref/tags/v${version}`)) return new Response(null, { status: 404 });
-    assert.equal(请求地址, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/git/refs");
+    assert.equal(请求地址, "https://api.example.test/repos/OrekiDawson/Twinny/git/refs");
     assert.deepEqual(JSON.parse(请求选项.body), { ref: `refs/tags/${version}`, sha });
     return new Response(null, { status: 201 });
   }, async () => []);
@@ -72,7 +73,7 @@ test("release ordering rejects an older run after a newer same-channel release",
   let 请求次数 = 0;
   const 最新版本 = "0.1.3-alpha.1230002";
   const 结果 = await 校验发行候选顺序("0.1.3-alpha.1230003", "fake-token", "https://api.example.test", async (网址) => {
-    assert.equal(网址, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1");
+    assert.equal(网址, "https://api.example.test/repos/OrekiDawson/Twinny/releases?per_page=100&page=1");
     请求次数++;
     return new Response(JSON.stringify([{ tag_name: 最新版本, draft: false, prerelease: true }]));
   }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
@@ -123,8 +124,8 @@ test("发行列表页面超限后减小分页并从头重扫", async () => {
   }, async () => [{ tag: version, version, kind: "alpha" }]);
   assert.equal(最高版本, version);
   assert.deepEqual(请求地址列表, [
-    "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1",
-    "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=50&page=1"
+    "https://api.example.test/repos/OrekiDawson/Twinny/releases?per_page=100&page=1",
+    "https://api.example.test/repos/OrekiDawson/Twinny/releases?per_page=50&page=1"
   ]);
 });
 
@@ -147,7 +148,7 @@ test("发行列表缩页后能完整扫描到第 101 页", async () => {
       prerelease: true
     }));
     const headers = 页码 < 103
-      ? { link: `<https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=50&page=${页码 + 1}>; rel="next"` }
+      ? { link: `<https://api.example.test/repos/OrekiDawson/Twinny/releases?per_page=50&page=${页码 + 1}>; rel="next"` }
       : {};
     return new Response(JSON.stringify(页面记录), { headers });
   }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
@@ -167,7 +168,7 @@ test("发行历史扫描严格遵守分页请求预算", async () => {
       if (每页数量 === 100 && 页码 === 100) {
         return new Response("[]", { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
       }
-      const 下一页链接 = `https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=${每页数量}&page=${页码 + 1}`;
+      const 下一页链接 = `https://api.example.test/repos/OrekiDawson/Twinny/releases?per_page=${每页数量}&page=${页码 + 1}`;
       return new Response(JSON.stringify(页面记录.slice(0, 每页数量)), {
         headers: { link: `<${下一页链接}>; rel="next"` }
       });
@@ -199,7 +200,7 @@ test("分页元数据允许恰好耗尽预算的完整末页正常结束", async
     });
     const headers = 最后一页
       ? {}
-      : { link: `<https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=50&page=${页码 + 1}>; rel="next"` };
+      : { link: `<https://api.example.test/repos/OrekiDawson/Twinny/releases?per_page=50&page=${页码 + 1}>; rel="next"` };
     return new Response(JSON.stringify(页面记录), { headers });
   }, async () => [{ tag: 最新版本, version: 最新版本, kind: "alpha" }]);
   assert.equal(最高版本, 最新版本);
@@ -576,7 +577,7 @@ test("draft creation returns and validates the GitHub release ID", async () => {
     return new Response(JSON.stringify({ id: 42, tag_name: version, draft: true, prerelease: true }), { status: 201 });
   }, "https://api.example.test");
   assert.equal(created.id, 42);
-  assert.equal(capturedRequest.url, "https://api.example.test/repos/OrekiDawson/codex-twinny-bridge/releases");
+  assert.equal(capturedRequest.url, "https://api.example.test/repos/OrekiDawson/Twinny/releases");
   assert.deepEqual(JSON.parse(capturedRequest.options.body), {
     tag_name: version,
     name: `Alpha ${version}`,
