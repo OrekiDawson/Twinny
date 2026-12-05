@@ -203,6 +203,13 @@ pub enum TreeCleanup {
     Unknown { reason: String },
 }
 
+#[cfg(windows)]
+#[derive(Clone)]
+struct 回退完成记录 {
+    时间: tokio::time::Instant,
+    错误: Option<String>,
+}
+
 struct CleanupReportInProgress {
     deadline: tokio::time::Instant,
     tree: TreeCleanup,
@@ -248,6 +255,8 @@ pub struct ManagedProcess {
     清理流程已推进: Arc<AtomicBool>,
     #[cfg(windows)]
     清理回退已排队: Arc<AtomicBool>,
+    #[cfg(windows)]
+    回退完成: Arc<Mutex<Option<回退完成记录>>>,
     cleanup_report_in_progress: Option<CleanupReportInProgress>,
     cleanup_report: Option<CleanupReport>,
     #[cfg(windows)]
@@ -267,9 +276,18 @@ pub(crate) struct ProcessTreeTerminationHandle {
     清理流程已推进: Arc<AtomicBool>,
     #[cfg(windows)]
     清理回退已排队: Arc<AtomicBool>,
+    #[cfg(windows)]
+    回退完成: Arc<Mutex<Option<回退完成记录>>>,
 }
 
 impl ProcessTreeTerminationHandle {
+    #[cfg(windows)]
+    fn 发布回退完成(&self, 时间: tokio::time::Instant, 错误: Option<String>) {
+        if let Ok(mut 记录) = self.回退完成.lock() {
+            *记录 = Some(回退完成记录 { 时间, 错误 });
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn from_process_id(process_id: Option<u32>) -> Self {
         Self {
@@ -282,6 +300,8 @@ impl ProcessTreeTerminationHandle {
             清理流程已推进: Arc::new(AtomicBool::new(false)),
             #[cfg(windows)]
             清理回退已排队: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            回退完成: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -369,22 +389,31 @@ impl ProcessTreeTerminationHandle {
                     .and_then(|job| {
                         terminate_job_processes(job.as_handle(), Duration::from_secs(10))
                     });
-                match job_cleanup {
+                let (时间, 错误) = match job_cleanup {
                     Ok(()) => {
+                        let 时间 = tokio::time::Instant::now();
                         process_tree
                             .清理流程已推进
                             .store(true, Ordering::Release);
                         process_tree.clear_cleanup_error();
+                        (时间, None)
                     }
-                    Err(job_cleanup_error) => match process_tree.terminate_direct_child() {
-                        Ok(()) => process_tree.record_cleanup_error(format!(
+                    Err(job_cleanup_error) => {
+                        let 根结果 = process_tree.terminate_direct_child();
+                        let 时间 = tokio::time::Instant::now();
+                        let 错误 = match 根结果 {
+                        Ok(()) => format!(
                             "{job_error}; {taskkill_summary}; Job Object descendant cleanup failed: {job_cleanup_error}; direct child was terminated and reaped but descendants were not confirmed"
-                        )),
-                        Err(root_error) => process_tree.record_cleanup_error(format!(
+                        ),
+                        Err(root_error) => format!(
                             "{job_error}; {taskkill_summary}; Job Object descendant cleanup failed: {job_cleanup_error}; direct child cleanup failed: {root_error}"
-                        )),
-                    },
-                }
+                        ),
+                        };
+                        process_tree.record_cleanup_error(错误.clone());
+                        (时间, Some(错误))
+                    }
+                };
+                process_tree.发布回退完成(时间, 错误);
             })
             .map(|_| ());
         if result.is_err() {
@@ -643,6 +672,7 @@ impl ManagedProcess {
                 cleanup_report: None,
                 #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
+                回退完成: Arc::new(Mutex::new(None)),
                 job_handle,
                 direct_process_handle: Some(direct_process_handle),
             })
@@ -956,18 +986,26 @@ impl ManagedProcess {
             }
         }
         #[cfg(windows)]
-        let 回退超时 = if self.process_tree_cleanup_is_queued() {
-            tokio::time::timeout_at(deadline, async {
-                while !self.清理流程已推进.load(Ordering::Acquire) && self.cleanup_error().is_none()
+        let 回退已排队 = self.process_tree_cleanup_is_queued();
+        #[cfg(windows)]
+        let 回退记录 = if 回退已排队 {
+            let _ = tokio::time::timeout_at(deadline, async {
+                while self
+                    .回退完成
+                    .lock()
+                    .map(|记录| 记录.is_none())
+                    .unwrap_or(false)
                 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
-            .await
-            .is_err()
+            .await;
+            self.回退完成.lock().ok().and_then(|记录| 记录.clone())
         } else {
-            false
+            None
         };
+        #[cfg(windows)]
+        let 回退超时 = 回退已排队 && 回退记录.as_ref().is_none_or(|记录| 记录.时间 > deadline);
         // Wait only for the root here; Unix `wait_root` also starts group cleanup.
         let root_wait = async {
             #[cfg(windows)]
@@ -985,6 +1023,16 @@ impl ManagedProcess {
         let mut tree = state.tree;
         if let Some(reason) = self.cleanup_error() {
             tree = TreeCleanup::Failed { reason };
+        }
+        #[cfg(windows)]
+        if let Some(错误) = 回退记录
+            .as_ref()
+            .filter(|记录| 记录.时间 <= deadline)
+            .and_then(|记录| 记录.错误.as_ref())
+        {
+            tree = TreeCleanup::Failed {
+                reason: 错误.clone(),
+            };
         }
         #[cfg(windows)]
         if 回退超时 {
@@ -1033,6 +1081,8 @@ impl ManagedProcess {
             清理流程已推进: Arc::clone(&self.清理流程已推进),
             #[cfg(windows)]
             清理回退已排队: Arc::clone(&self.清理回退已排队),
+            #[cfg(windows)]
+            回退完成: Arc::clone(&self.回退完成),
         }
     }
 
@@ -2054,6 +2104,144 @@ mod tests {
     }
 
     #[cfg(windows)]
+    async fn 限时等待回退测试根进程(
+        进程: &mut super::ManagedProcess,
+    ) -> std::process::ExitStatus {
+        match tokio::time::timeout(Duration::from_secs(10), 进程.wait_root()).await {
+            Ok(结果) => 结果.expect("fixture root wait failed"),
+            Err(_) => {
+                let 终止 = 进程.start_kill();
+                let 回收 =
+                    tokio::time::timeout(Duration::from_secs(10), 进程.child.inner_mut().wait())
+                        .await;
+                panic!("fixture root wait timed out; termination: {终止:?}; root reap: {回收:?}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    async fn 验证回退完成时间(截止前: bool) {
+        use std::sync::atomic::Ordering;
+
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 7",
+            ])
+            .spawn()
+            .unwrap();
+        let 状态 = 限时等待回退测试根进程(&mut 进程).await;
+        进程.清理回退已排队.store(true, Ordering::Release);
+        进程.清理流程已推进.store(false, Ordering::Release);
+        let 截止 = tokio::time::Instant::now() + Duration::from_millis(350);
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: 截止,
+            tree: super::TreeCleanup::Unknown {
+                reason: "unconfirmed".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            生命周期: None,
+        });
+        let 终止 = 进程.process_tree_termination_handle();
+        let (开始, 等待开始) = std::sync::mpsc::channel();
+        let 回退 = std::thread::spawn(move || {
+            等待开始.recv_timeout(Duration::from_secs(5)).unwrap();
+            if !截止前 {
+                std::thread::sleep(
+                    截止.saturating_duration_since(tokio::time::Instant::now())
+                        + Duration::from_millis(30),
+                );
+            }
+            let 时间 = tokio::time::Instant::now();
+            终止.清理流程已推进.store(true, Ordering::Release);
+            终止.发布回退完成(时间, None);
+            时间
+        });
+        let mut 等待 = Box::pin(进程.cleanup_report());
+        tokio::select! {
+            _ = &mut 等待 => panic!("fallback has not completed"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        开始.send(()).unwrap();
+        let 时间 = 回退.join().unwrap();
+        assert_eq!(时间 <= 截止, 截止前);
+        if 截止前 {
+            std::thread::sleep(
+                截止.saturating_duration_since(tokio::time::Instant::now())
+                    + Duration::from_millis(30),
+            );
+        }
+        let 报告 = 等待.await;
+        assert_eq!(报告.root_status, Some(状态));
+        if 截止前 {
+            assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
+            assert_eq!(进程.terminate_and_wait().await.unwrap(), 状态);
+        } else {
+            assert!(
+                matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason.contains("fallback timed out"))
+            );
+            assert!(进程.terminate_and_wait().await.is_err());
+        }
+        assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 截止前回退完成即使轮询跨过截止也不误报() {
+        验证回退完成时间(true).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 截止后回退完成仍报告超时() {
+        验证回退完成时间(false).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 截止前回退失败保留失败而不是超时() {
+        use std::sync::atomic::Ordering;
+
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 7",
+            ])
+            .spawn()
+            .unwrap();
+        let 状态 = 限时等待回退测试根进程(&mut 进程).await;
+        进程.清理回退已排队.store(true, Ordering::Release);
+        let 时间 = tokio::time::Instant::now();
+        let 截止 = 时间 + Duration::from_secs(1);
+        进程
+            .process_tree_termination_handle()
+            .发布回退完成(时间, Some("injected fallback failure".into()));
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: 截止,
+            tree: super::TreeCleanup::Unknown {
+                reason: "unconfirmed".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            生命周期: None,
+        });
+        let 报告 = 进程.cleanup_report().await;
+        assert_eq!(报告.root_status, Some(状态));
+        assert!(
+            matches!(&报告.tree, super::TreeCleanup::Failed { reason } if reason == "injected fallback failure")
+        );
+        assert!(进程.terminate_and_wait().await.is_err());
+        assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn 排队回退超时保留根状态并拒绝兼容成功() {
         use std::sync::atomic::Ordering;
@@ -2068,7 +2256,7 @@ mod tests {
             ])
             .spawn()
             .unwrap();
-        let 状态 = 进程.wait_root().await.unwrap();
+        let 状态 = 限时等待回退测试根进程(&mut 进程).await;
         进程.清理回退已排队.store(true, Ordering::Release);
         进程.清理流程已推进.store(false, Ordering::Release);
         let 截止 = tokio::time::Instant::now() + Duration::from_millis(300);
@@ -2123,7 +2311,7 @@ mod tests {
             ])
             .spawn()
             .unwrap();
-        let 状态 = 进程.wait_root().await.unwrap();
+        let 状态 = 限时等待回退测试根进程(&mut 进程).await;
         进程.清理回退已排队.store(true, Ordering::Release);
         进程.清理流程已推进.store(false, Ordering::Release);
         进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
