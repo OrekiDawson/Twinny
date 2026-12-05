@@ -1476,9 +1476,19 @@ mod tests {
     #[tokio::test]
     async fn taskkill回退会终止直接子进程并确认退出() {
         let mut 子进程 = ShellCommand::new("pwsh.exe", ShellFlavor::PowerShell)
-            .spawn("Start-Sleep -Seconds 60", Path::new("."))
+            .spawn(
+                "[Console]::Out.WriteLine('ready'); Start-Sleep -Seconds 60",
+                Path::new("."),
+            )
             .await
             .unwrap();
+        let mut 标准输出 = 子进程.take_stdout().unwrap();
+        let mut 启动确认 = [0; 7];
+        tokio::time::timeout(Duration::from_secs(30), 标准输出.read_exact(&mut 启动确认))
+            .await
+            .expect("child should report readiness before taskkill")
+            .unwrap();
+        assert_eq!(&启动确认, b"ready\r\n");
         同步清理_windows_根进程(子进程.id()).unwrap();
         let 状态 = tokio::time::timeout(Duration::from_secs(5), 子进程.wait())
             .await
