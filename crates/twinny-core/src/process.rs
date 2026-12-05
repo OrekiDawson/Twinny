@@ -24,8 +24,10 @@ use process_wrap::tokio::{
     ChildWrapper, CommandWrap, CreationFlags, JobObject, JobObjectChild, JobObjectHandle,
     KillOnDrop,
 };
+#[cfg(any(unix, windows))]
+use std::time::Duration;
 #[cfg(windows)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 #[cfg(windows)]
 use twinny_win_process::{DirectProcessHandle, job_is_empty, terminate_job_processes};
 #[cfg(windows)]
@@ -717,10 +719,25 @@ impl ManagedProcess {
         }
         #[cfg(unix)]
         {
-            terminate_process_tree(self.process_id)?;
-            self.进程树终止已确认.store(true, Ordering::Release);
-            self.clear_cleanup_error();
-            Ok(())
+            match terminate_process_tree(self.process_id) {
+                Ok(()) => {
+                    self.进程树终止已确认.store(true, Ordering::Release);
+                    self.clear_cleanup_error();
+                    Ok(())
+                }
+                Err(group_error) => {
+                    let cleanup_error = match self.child.start_kill() {
+                        Ok(()) => format!(
+                            "process group termination failed: {group_error}; direct child was terminated but descendant cleanup was not confirmed"
+                        ),
+                        Err(child_error) => format!(
+                            "process group termination failed: {group_error}; direct child termination also failed: {child_error}"
+                        ),
+                    };
+                    self.record_cleanup_error(cleanup_error.clone());
+                    Err(io::Error::other(cleanup_error))
+                }
+            }
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -844,15 +861,18 @@ impl ManagedProcess {
             let root_status = self.try_wait_root()?;
             if let Err(进程组错误) = self.start_kill() {
                 if root_status.is_none() {
-                    if let Err(根进程终止错误) = self.child.start_kill() {
-                        return Err(ProcessError::ProcessTreeTermination(format!(
-                            "{进程组错误}; terminating the root process also failed: {根进程终止错误}"
-                        )));
-                    }
-                    if let Err(根进程回收错误) = self.child.wait().await {
-                        return Err(ProcessError::ProcessTreeTermination(format!(
-                            "{进程组错误}; waiting for the root process also failed: {根进程回收错误}"
-                        )));
+                    match tokio::time::timeout(Duration::from_secs(10), self.wait_root()).await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(根进程回收错误)) => {
+                            return Err(ProcessError::ProcessTreeTermination(format!(
+                                "{进程组错误}; waiting for the terminated root process failed: {根进程回收错误}"
+                            )));
+                        }
+                        Err(_) => {
+                            return Err(ProcessError::ProcessTreeTermination(format!(
+                                "{进程组错误}; waiting for the terminated root process timed out"
+                            )));
+                        }
                     }
                 }
                 return Err(ProcessError::ProcessTreeTermination(进程组错误.to_string()));
@@ -1854,5 +1874,31 @@ mod tests {
             super::ProcessError::ProcessTreeTermination(_)
         ));
         assert!(子进程.child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_start_kill_failure_still_terminates_and_reaps_the_direct_child() {
+        let mut child = ShellCommand::new("sh", ShellFlavor::Posix)
+            .spawn("sleep 60", Path::new("."))
+            .await
+            .unwrap();
+        child.process_id = Some(u32::MAX);
+
+        let error = child.start_kill().unwrap_err();
+        assert!(error.to_string().contains("direct child was terminated"));
+        assert!(
+            child
+                .cleanup_error()
+                .unwrap()
+                .contains("descendant cleanup was not confirmed")
+        );
+
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait_root())
+            .await
+            .expect("direct child did not exit after the fallback kill")
+            .unwrap();
+        assert!(!status.success());
+        assert!(child.child.try_wait().unwrap().is_some());
     }
 }
