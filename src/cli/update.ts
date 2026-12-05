@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
@@ -58,9 +59,25 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
   const runnerDir = twinnyRunnerDir(home);
   const platform = options.platform ?? process.platform;
   const runnerBinary = twinnyRunnerBinaryPath(home, platform);
-  const packageSpec = options.packageSpec ?? await defaultUpdatePackageSpec();
+  const packageSpec = options.packageSpec ?? fileURLToPath(new URL("../../", import.meta.url));
   const registry = options.registry ?? status.config.upgrade.registry;
-  await installRunnerPackage(runnerDir, packageSpec, options.runCommand ?? execa, registry);
+  const runCommand = options.runCommand ?? execa;
+  if (options.packageSpec) {
+    await installRunnerPackage(runnerDir, packageSpec, runCommand, registry);
+  } else {
+    const stage = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-runner-update-"));
+    try {
+      const packed = await runCommand("npm", ["pack", "--ignore-scripts", "--silent", "--json", "--pack-destination", stage, packageSpec], { stdio: "pipe" });
+      const result: unknown = JSON.parse(packed.stdout);
+      const filename = Array.isArray(result) && result.length === 1 && typeof result[0]?.filename === "string" ? result[0].filename : "";
+      if (!/^[^/\\]+\.tgz$/.test(filename) || path.basename(filename) !== filename) {
+        throw new Error("npm pack did not return a safe archive filename");
+      }
+      await installRunnerPackage(runnerDir, path.join(stage, filename), runCommand, registry);
+    } finally {
+      await fs.rm(stage, { recursive: true, force: true });
+    }
+  }
   output.write(`Updated Twinny runner: ${runnerBinary}\n`);
 
   const serviceKind = await resolveManagedServiceKind({ platform });
@@ -196,23 +213,6 @@ function managedServiceLabel(kind: ManagedServiceKind): string {
     case "manual":
       return "foreground runner";
   }
-}
-
-async function defaultUpdatePackageSpec(): Promise<string> {
-  const identity = await readPackageIdentity();
-  return `${identity.name}@${identity.version}`;
-}
-
-async function readPackageIdentity(): Promise<{ name: string; version: string }> {
-  const packageJsonPath = fileURLToPath(new URL("../../package.json", import.meta.url));
-  const raw = JSON.parse(await fs.readFile(packageJsonPath, "utf8")) as { name?: unknown; version?: unknown };
-  if (typeof raw.name !== "string" || !raw.name.trim()) {
-    throw new Error("package.json is missing name");
-  }
-  if (typeof raw.version !== "string" || !raw.version.trim()) {
-    throw new Error("package.json is missing version");
-  }
-  return { name: raw.name.trim(), version: raw.version.trim() };
 }
 
 function childProcessErrorOutput(error: unknown): string {

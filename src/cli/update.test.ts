@@ -19,11 +19,10 @@ afterEach(async () => {
 });
 
 describe("update command", () => {
-  it("defaults to the currently executing package version", async () => {
+  it("installs a temporary archive of the currently executing package", async () => {
     const home = await configuredHome();
-    const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const runCommand = vi.fn(async (_command: string, args: string[]) => ({ stdout: args[0] === "pack" ? '[{"filename":"twinny.tgz"}]' : "", stderr: "", exitCode: 0 }));
     const output = createOutput();
-    const identity = await readPackageIdentity();
 
     await expect(runUpdateCommand({
       home,
@@ -32,20 +31,34 @@ describe("update command", () => {
       runCommand: runCommand as unknown as UpdateCommandRunner,
       stdout: output.writer,
       launchAgentPlistPath: path.join(home, "missing.plist")
-    })).resolves.toMatchObject({
-      packageSpec: `${identity.name}@${identity.version}`
-    });
+    })).resolves.toMatchObject({ packageSpec: expect.any(String) });
 
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
-      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", `${identity.name}@${identity.version}`],
+      ["install", "--prefix", twinnyRunnerDir(home), "--omit=dev", "--no-audit", "--no-fund", expect.stringMatching(/twinny\.tgz$/)],
       expect.objectContaining({ stdio: "pipe" })
     );
+    expect(runCommand.mock.calls[0][1]).toContain("--ignore-scripts");
+  });
+
+  it("rejects an unsafe archive name without installing or restarting", async () => {
+    const home = await configuredHome();
+    const runCommand = vi.fn(async () => ({ stdout: '[{"filename":"../escape.tgz"}]', stderr: "", exitCode: 0 }));
+    const restartLaunchAgent = vi.fn();
+    await expect(runUpdateCommand({
+      home,
+      platform: "darwin",
+      runCommand: runCommand as unknown as UpdateCommandRunner,
+      restartLaunchAgent: restartLaunchAgent as unknown as RestartLaunchAgent,
+      stdout: createOutput().writer
+    })).rejects.toThrow("safe archive filename");
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(restartLaunchAgent).not.toHaveBeenCalled();
   });
 
   it("updates the home runner and restarts when LaunchAgent uses the runner", async () => {
     const home = await configuredHome();
-    const plistPath = await writeLaunchAgentPlist(home, { entrypoint: twinnyRunnerBinaryPath(home) });
+    const plistPath = await writeLaunchAgentPlist(home, { entrypoint: twinnyRunnerBinaryPath(home, "darwin") });
     const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     const restartLaunchAgent = vi.fn(async () => undefined);
     const output = createOutput();
@@ -61,7 +74,7 @@ describe("update command", () => {
     })).resolves.toMatchObject({
       home,
       runnerDir: twinnyRunnerDir(home),
-      runnerBinary: twinnyRunnerBinaryPath(home),
+      runnerBinary: twinnyRunnerBinaryPath(home, "darwin"),
       packageSpec: "codex-twinny-bridge@latest",
       launchAgentUsesRunner: true,
       restarted: true
