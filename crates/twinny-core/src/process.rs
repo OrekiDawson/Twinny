@@ -483,6 +483,19 @@ impl ManagedProcess {
             }
             self.进程树终止已确认.store(true, Ordering::Release);
         }
+        #[cfg(windows)]
+        if let Some(status) = status
+            && self.清理回退已排队.load(Ordering::Acquire)
+            && !self.进程树终止已确认.load(Ordering::Acquire)
+        {
+            if let Some(cleanup_error) = self.cleanup_error() {
+                return Err(ProcessWaitError::Cleanup {
+                    status,
+                    cleanup_error,
+                });
+            }
+            return Ok(None);
+        }
         if let Some(status) = status
             && !status.success()
             && !self.进程树终止已确认.load(Ordering::Acquire)
@@ -1348,6 +1361,55 @@ mod tests {
         .await
         .unwrap();
         cleanup.expect("Job Object fallback should terminate descendants after root exit");
+        assert_windows_process_exits(descendant_id).await;
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn try_wait在后台进程树回退完成前不报告根进程退出() {
+        let mut process = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 23",
+            ])
+            .spawn()
+            .unwrap();
+        let stdout = process.take_stdout().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut descendant_id = String::new();
+        reader.read_line(&mut descendant_id).await.unwrap();
+        let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
+        let process_tree = process.process_tree_termination_handle();
+        process_tree
+            .清理回退已排队
+            .store(true, std::sync::atomic::Ordering::Release);
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if process.try_wait_root().unwrap().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("root process did not exit");
+        assert!(process.try_wait().unwrap().is_none());
+
+        let job_handle = process.job_handle.clone();
+        tokio::task::spawn_blocking(move || {
+            terminate_job_processes(job_handle.as_handle(), Duration::from_secs(5))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        process
+            .进程树终止已确认
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(process.try_wait().unwrap().unwrap().code(), Some(23));
         assert_windows_process_exits(descendant_id).await;
     }
 
