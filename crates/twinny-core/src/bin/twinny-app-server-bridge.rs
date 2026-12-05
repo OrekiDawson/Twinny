@@ -360,6 +360,8 @@ async fn 运行(
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
     let mut 待输出恢复响应 = VecDeque::<(String, Value)>::new();
+    // Tickets distinguish successive uses of the same client ID.
+    let mut 原始请求 = HashMap::<String, (Value, u64)>::new();
     let 结果 = loop {
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
         // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
@@ -392,11 +394,15 @@ async fn 运行(
             _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".to_owned()); },
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
+                    let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| 票据.clone()));
+                    if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
                         初始化成功 = v.get("result").is_some() && v.get("error").is_none();
                         初始化请求 = None;
                     }
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
+                    let mut 帧 = json!({"type":"upstream","message":v});
+                    if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                    if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v) | AppServerEvent::ServerRequest(v), .. })
                 | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
@@ -440,22 +446,47 @@ async fn 运行(
                 Some(Err(错误)) => break Err(错误.into()),
                 Some(Ok(消息)) => match 消息.get("type").and_then(Value::as_str) {
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
-                    Some("send") if 消息.as_object().is_some_and(|o| o.len() == 2) && 消息.get("message").is_some_and(Value::is_object) => {
+                    Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
                         let 原始 = 消息["message"].clone();
+                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始请求.values().any(|(旧编号, _)| 旧编号 == 编号)) {
+                            break Err("client request id still pending delivery".into());
+                        }
+                        let 票据 = if 种类 == "sendCancelable" {
+                            let Some(票据) = 消息.get("ticket").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 1024) else { break Err("invalid request ticket".into()); };
+                            if 原始请求.contains_key(票据) { break Err("duplicate request ticket".into()); }
+                            Some(票据.to_owned())
+                        } else { None };
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 初始化编号 = if 方法 == Some("initialize") { 原始.get("id").cloned() } else { None };
                         let 完成初始化 = 方法 == Some("initialized") && 初始化成功;
                         let 写入 = tokio::select! {
                             _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".into()); },
-                            结果 = tokio::time::timeout(写入超时, 连接.发送原始(原始)) => 结果,
+                            结果 = tokio::time::timeout(写入超时, async {
+                                if 票据.is_some() { 连接.发送原始可取消(原始.clone()).await.map(Some) }
+                                else { 连接.发送原始(原始.clone()).await.map(|()| None) }
+                            }) => 结果,
                         };
                         match 写入 {
-                            Ok(Ok(())) => {
+                            Ok(Ok(令牌)) => {
+                                if let (Some(票据), Some(令牌), Some(编号)) = (票据, 令牌, 原始.get("id")) {
+                                    原始请求.insert(票据, (编号.clone(), 令牌));
+                                }
                                 if 初始化编号.is_some() { 初始化请求 = 初始化编号; 初始化成功 = false; 已初始化 = false; }
                                 if 完成初始化 { 已初始化 = true; }
                             },
                             Ok(Err(错误)) => break Err(错误.to_string()),
                             Err(_) => break Err("upstream write timed out; outcome unknown".into()),
+                        }
+                    },
+                    Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
+                        let Some(票据) = 消息.get("ticket").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 1024) else { break Err("invalid request ticket".into()); };
+                        if let Some((_, 令牌)) = 原始请求.get(票据) {
+                            match tokio::time::timeout(写入超时, 连接.取消外部请求(*令牌)).await {
+                                Ok(Ok(true)) => { 原始请求.remove(票据); },
+                                Ok(Ok(false)) => {},
+                                Ok(Err(e)) => break Err(e.to_string()),
+                                Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
+                            }
                         }
                     },
                     Some("goal/start") => {

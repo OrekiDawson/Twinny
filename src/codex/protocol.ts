@@ -59,6 +59,7 @@ export interface PendingRequest {
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timeout: NodeJS.Timeout | undefined;
+  cleanupAbort?: () => void;
 }
 
 export interface CodexProtocolClientOptions {
@@ -152,11 +153,12 @@ export class CodexProtocolClient extends EventEmitter {
   request<TResult = unknown, TParams = unknown>(
     method: string,
     params?: TParams,
-    options: { timeoutMs?: number } = {}
+    options: { timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<TResult> {
     if (this.closed) {
       return Promise.reject(new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED"));
     }
+    if (options.signal?.aborted) return Promise.reject(new TwinnyError("Codex request cancelled", "CODEX_REQUEST_CANCELLED"));
 
     const id = this.allocateRequestId();
     const message: CodexRequestMessage<TParams> =
@@ -164,14 +166,25 @@ export class CodexProtocolClient extends EventEmitter {
 
     const promise = new Promise<unknown>((resolve, reject) => {
       const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
+      const cancel = (code: string, message: string) => {
+        const item = this.pending.get(id);
+        if (!item) return;
+        this.pending.delete(id);
+        if (item.timeout) clearTimeout(item.timeout);
+        item.cleanupAbort?.();
+        const writable = this.writable as Writable & { cancelRequest?: (id: CodexRequestId) => void };
+        try { writable.cancelRequest?.(id); } catch (error) { this.failWritable(error); }
+        reject(new TwinnyError(message, code));
+      };
       const timeout =
         timeoutMs > 0
           ? setTimeout(() => {
-              this.pending.delete(id);
-              reject(new TwinnyError(`Timed out waiting for Codex response to ${method}`, "CODEX_REQUEST_TIMEOUT"));
+              cancel("CODEX_REQUEST_TIMEOUT", `Timed out waiting for Codex response to ${method}; outcome may be unknown`);
             }, timeoutMs)
           : undefined;
-      this.pending.set(id, { method, resolve, reject, timeout });
+      const onAbort = () => cancel("CODEX_REQUEST_CANCELLED", "Codex request cancelled; outcome may be unknown");
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, { method, resolve, reject, timeout, cleanupAbort: () => options.signal?.removeEventListener("abort", onAbort) });
     });
 
     try {
@@ -180,6 +193,7 @@ export class CodexProtocolClient extends EventEmitter {
       if (error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_SERIALIZATION_ERROR") {
         const pending = this.pending.get(id);
         if (pending?.timeout) clearTimeout(pending.timeout);
+        pending?.cleanupAbort?.();
         this.pending.delete(id);
         pending?.reject(error);
       } else {
@@ -322,6 +336,7 @@ export class CodexProtocolClient extends EventEmitter {
     if (pending.timeout) {
       clearTimeout(pending.timeout);
     }
+    pending.cleanupAbort?.();
     this.pending.delete(message.id);
 
     if (message.error) {
@@ -377,6 +392,7 @@ export class CodexProtocolClient extends EventEmitter {
       if (pending.timeout) {
         clearTimeout(pending.timeout);
       }
+      pending.cleanupAbort?.();
       pending.reject(error);
     }
     this.pending.clear();
