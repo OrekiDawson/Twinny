@@ -857,6 +857,15 @@ async fn 运行连接(
                 (写入期限, 消费期限, &mut 消费截止),
             )
             .await;
+            #[cfg(all(test, windows))]
+            if let Some(通知) = 进程.写入结束测试钩子.take() {
+                let 标签 = match &写入结果 {
+                    写入结果::关闭(_) => "close",
+                    写入结果::写入超时 => "timeout",
+                    _ => "other",
+                };
+                let _ = 通知.send(标签);
+            }
             let 标准输出已关闭 = 进程.写入时已观察标准输出关闭();
             if 标准输出已关闭 {
                 等待清理后的退出状态 = true;
@@ -1469,6 +1478,164 @@ mod tests {
             assert!(外部.await.unwrap().is_err());
         }
         assert_eq!(报告.root_status, 退出状态);
+        assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 标准输出关闭后的清理等待被关闭中断() {
+        验证标准输出关闭后清理等待被中断(false, false).await;
+        验证标准输出关闭后清理等待被中断(false, true).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 标准输出关闭后的清理等待被写入期限中断() {
+        验证标准输出关闭后清理等待被中断(true, false).await;
+        验证标准输出关闭后清理等待被中断(true, true).await;
+    }
+
+    #[cfg(windows)]
+    async fn 验证标准输出关闭后清理等待被中断(超时: bool, 提前响应: bool) {
+        static 目录序号: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-close-cancel-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            目录序号.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        if 提前响应 {
+            std::fs::write(目录.join("early-response"), b"1").unwrap();
+        }
+        let 程序 = 目录.join("upstream.exe");
+        let 源码 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/write_stdout_close_upstream.rs");
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(&源码)
+                .arg("-o")
+                .arg(&程序)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut 进程 = AppServerProcess::spawn(&程序, &目录, None).await.unwrap();
+        let (已进入, 进入) = oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let (已中断, 中断) = oneshot::channel();
+        let (已挂起, 挂起) = oneshot::channel();
+        进程.清理等待已挂起测试钩子 = Some(已挂起);
+        进程.标准输出关闭清理测试钩子 = Some((已进入, 等待放行));
+        进程.写入结束测试钩子 = Some(已中断);
+        let (连接, mut 事件) = Codex连接::启动含消费期限(
+            进程,
+            if 超时 {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_secs(30)
+            },
+            提前响应,
+            Duration::from_secs(20),
+        );
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项()).await.unwrap(),
+            Some((1, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "ready")
+        );
+        let (mut 响应, 屏障, 外部) = if 提前响应 {
+            let 发送连接 = 连接.clone();
+            let 任务 = tokio::spawn(async move {
+                发送连接.发送原始(json!({"id":"client", "method":"big", "params":{"data":"x".repeat(2 * 1024 * 1024)}})).await
+            });
+            (None, None, Some(任务))
+        } else {
+            let (响应, 屏障) =
+                连接.发起内部请求("big", json!({"data":"x".repeat(2 * 1024 * 1024)}));
+            (Some(响应), Some(屏障), None)
+        };
+        // 采集回调仅在读取 stdout EOF 后由 fail_stdout_closed 启动。
+        tokio::time::timeout(Duration::from_secs(8), 进入)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), 挂起)
+            .await
+            .unwrap()
+            .unwrap();
+        let 关闭任务 = if 超时 {
+            None
+        } else {
+            let 副本 = 连接.clone();
+            Some(tokio::spawn(async move { 副本.关闭().await }))
+        };
+        // 此时快照线程仍被闸门阻塞；只有 close/期限能使写 future 返回。
+        let 原因 = tokio::time::timeout(Duration::from_secs(6), 中断)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(原因, if 超时 { "timeout" } else { "close" });
+        放行.send(()).unwrap();
+        let mut 水位 = 1;
+        let mut 项目 = Vec::new();
+        let mut 状态 = None;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some((序号, 项)) = 事件.recv有序项().await {
+                assert_eq!(序号, 水位 + 1);
+                水位 = 序号;
+                match 项 {
+                    连接流项::空位 => 项目.push("slot"),
+                    连接流项::事件(AppServerEvent::Notification(v))
+                        if v["method"] == "before-close" =>
+                    {
+                        项目.push("before")
+                    }
+                    连接流项::事件(AppServerEvent::StdoutClosed) => 项目.push("stdout"),
+                    连接流项::事件(AppServerEvent::Exited(s)) => {
+                        状态 = Some(s);
+                        项目.push("exit");
+                    }
+                    连接流项::事件(AppServerEvent::Response(_)) => panic!("未确认响应被交付"),
+                    _ => panic!("unexpected event"),
+                }
+            }
+        })
+        .await
+        .expect("事件流未结束");
+        assert_eq!(
+            项目,
+            if 提前响应 {
+                vec!["slot", "before", "stdout", "exit"]
+            } else {
+                vec!["before", "stdout", "exit"]
+            }
+        );
+        if let Some(mut 响应) = 响应.take() {
+            assert!(响应.等待().await.is_err());
+        }
+        if let Some(屏障) = 屏障 {
+            let 结果 = 屏障.等待().await;
+            eprintln!(
+                "barrier after {}: {结果:?}",
+                if 超时 { "timeout" } else { "close" }
+            );
+            assert!(matches!(
+                结果,
+                Err(_) | Ok(写入终结::已派发写入结束且写端关闭)
+            ));
+        }
+        if let Some(任务) = 外部 {
+            assert!(任务.await.unwrap().is_err());
+        }
+        if let Some(任务) = 关闭任务 {
+            assert!(matches!(任务.await.unwrap(), Err(连接错误::回收未知)));
+        }
+        let 报告 = 连接.清理报告().await.unwrap();
+        assert!(状态.is_some());
+        assert_eq!(报告.root_status, 状态);
         assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
         std::fs::remove_dir_all(目录).unwrap();
     }

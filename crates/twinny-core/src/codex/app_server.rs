@@ -196,6 +196,15 @@ pub struct AppServerProcess {
     cleanup_error: Option<String>,
     写入时退出状态: Option<ExitStatus>,
     写入时标准输出已关闭: bool,
+    #[cfg(all(test, windows))]
+    pub(super) 标准输出关闭清理测试钩子: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+    #[cfg(all(test, windows))]
+    pub(super) 写入结束测试钩子: Option<tokio::sync::oneshot::Sender<&'static str>>,
+    #[cfg(all(test, windows))]
+    pub(super) 清理等待已挂起测试钩子: Option<tokio::sync::oneshot::Sender<()>>,
     #[cfg(test)]
     pub(super) 写入等待测试钩子: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -386,6 +395,12 @@ impl AppServerProcess {
             cleanup_error: None,
             写入时退出状态: None,
             写入时标准输出已关闭: false,
+            #[cfg(all(test, windows))]
+            标准输出关闭清理测试钩子: None,
+            #[cfg(all(test, windows))]
+            写入结束测试钩子: None,
+            #[cfg(all(test, windows))]
+            清理等待已挂起测试钩子: None,
             #[cfg(test)]
             写入等待测试钩子: None,
         })
@@ -868,8 +883,42 @@ impl AppServerProcess {
     }
 
     async fn fail_stdout_closed(&mut self) -> AppServerError {
+        #[cfg(all(test, windows))]
+        if let Some((进入, 放行)) = self.标准输出关闭清理测试钩子.take() {
+            use std::os::windows::io::AsHandle;
+            self.child.test_begin_cleanup_with_capture(move |job| {
+                let _ = 进入.send(());
+                放行
+                    .recv_timeout(std::time::Duration::from_secs(8))
+                    .map_err(std::io::Error::other)?;
+                twinny_win_process::capture_known_job_processes(job.as_handle())
+            });
+        }
         self.标准错误可排空 = true;
         self.unusable.store(true, Ordering::Release);
+        #[cfg(all(test, windows))]
+        let termination_error = if let Some(已挂起) = self.清理等待已挂起测试钩子.take()
+        {
+            use std::future::Future;
+            let mut 已挂起 = Some(已挂起);
+            let mut 清理 = Box::pin(self.terminate_and_wait());
+            std::future::poll_fn(move |cx| {
+                let 结果 = 清理.as_mut().poll(cx);
+                if 结果.is_pending() {
+                    let _ = 已挂起.take().map(|通知| 通知.send(()));
+                }
+                结果
+            })
+            .await
+            .err()
+            .map(|error| error.to_string())
+        } else {
+            self.terminate_and_wait()
+                .await
+                .err()
+                .map(|error| error.to_string())
+        };
+        #[cfg(not(all(test, windows)))]
         let termination_error = self
             .terminate_and_wait()
             .await
@@ -1529,6 +1578,12 @@ pub(super) mod tests {
             cleanup_error: None,
             写入时退出状态: None,
             写入时标准输出已关闭: false,
+            #[cfg(windows)]
+            标准输出关闭清理测试钩子: None,
+            #[cfg(windows)]
+            写入结束测试钩子: None,
+            #[cfg(windows)]
+            清理等待已挂起测试钩子: None,
             写入等待测试钩子: None,
         }
     }
