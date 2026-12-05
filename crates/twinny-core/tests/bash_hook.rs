@@ -82,6 +82,11 @@ async fn 官方轮次实际执行身份钩子() {
     use twinny_core::codex::connection::Codex连接;
     use twinny_core::codex::thread::Codex会话;
 
+    assert_eq!(
+        std::env::var("TWINNY_TEST_ALLOW_MODEL_REQUEST").as_deref(),
+        Ok("1"),
+        "explicit model test authorization required"
+    );
     let 二进制 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
     let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
     let 工作目录 = tempfile::tempdir().unwrap();
