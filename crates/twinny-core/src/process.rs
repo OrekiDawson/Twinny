@@ -694,9 +694,13 @@ impl ManagedProcess {
                 let wait_status = self.child.wait().await.map_err(ProcessError::Io)?;
                 return Ok(根进程退出状态.unwrap_or(wait_status));
             }
-            let job_result = self.job_handle.terminate(1).map_err(io::Error::other);
+            let job_result = if self.进程树终止已确认.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                self.job_handle.terminate(1).map_err(io::Error::other)
+            };
             if let Err(作业对象错误) = job_result {
-                let taskkill_error = 清理_windows_子进程树(self.process_id).await.err();
+                let taskkill_error = self.清理受管_windows_子进程树().await.err();
                 if let Some(taskkill_error) = taskkill_error {
                     let job_handle = self.job_handle.clone();
                     let job_cleanup = tokio::task::spawn_blocking(move || {
@@ -796,6 +800,26 @@ impl ManagedProcess {
             }
             self.wait_root().await.map_err(ProcessError::Io)
         }
+    }
+
+    #[cfg(windows)]
+    async fn 清理受管_windows_子进程树(&self) -> io::Result<()> {
+        let Some(root_process) = &self.direct_process_handle else {
+            return Err(io::Error::other(
+                "root process identity is unavailable; skipping PID-based taskkill",
+            ));
+        };
+        if root_process.has_exited()? {
+            return Err(io::Error::other(
+                "root process exited; skipping PID-based taskkill",
+            ));
+        }
+        if !root_process.is_in_job(self.job_handle.as_handle())? {
+            return Err(io::Error::other(
+                "root process is no longer in its managed Job Object; skipping PID-based taskkill",
+            ));
+        }
+        清理_windows_子进程树(self.process_id).await
     }
 
     #[cfg(windows)]
@@ -1458,6 +1482,8 @@ mod tests {
         .await
         .expect("root process did not exit");
 
+        let taskkill_guard = process.清理受管_windows_子进程树().await.unwrap_err();
+        assert!(taskkill_guard.to_string().contains("root process exited"));
         process
             .finish_start_kill(Err(std::io::Error::other(
                 "simulated Job Object termination failure",
