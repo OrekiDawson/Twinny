@@ -4,6 +4,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 const 轮次记录上限: usize = 4096;
+const 轮次标识字节上限: usize = 1024;
 const 消息记录上限: usize = 4096;
 const 消息字节上限: usize = 8 * 1024 * 1024;
 const 同时跟踪上限: usize = 128;
@@ -86,6 +87,7 @@ pub struct 目标投影 {
     已观察: HashSet<String>,
     轮次顺序: HashMap<String, usize>,
     已开始: HashSet<String>,
+    轮次最终消息: HashMap<String, usize>,
     已完成: HashMap<String, String>,
     暂停前已完成: HashSet<String>,
     暂停轮次: Option<String>,
@@ -115,6 +117,7 @@ impl 目标投影 {
             已观察: HashSet::new(),
             轮次顺序: HashMap::new(),
             已开始: HashSet::new(),
+            轮次最终消息: HashMap::new(),
             已完成: HashMap::new(),
             暂停前已完成: HashSet::new(),
             暂停轮次: None,
@@ -201,6 +204,7 @@ impl 目标投影 {
         self.消息字节 = 0;
         self.最终消息索引 = None;
         self.最终消息轮次 = 0;
+        self.轮次最终消息.clear();
         self.代次 = self.代次.wrapping_add(1);
         self.版本 = self.版本.wrapping_add(1);
     }
@@ -270,7 +274,19 @@ impl 目标投影 {
         if 参数["threadId"].as_str() != Some(&self.线程) {
             return Ok(());
         }
-        match 消息["method"].as_str() {
+        let 方法 = 消息["method"].as_str();
+        let 轮次标识 = match 方法 {
+            Some("turn/started" | "turn/completed") => 参数.pointer("/turn/id"),
+            Some("item/completed" | "thread/goal/updated" | "error") => 参数.get("turnId"),
+            _ => None,
+        };
+        if 轮次标识
+            .and_then(Value::as_str)
+            .is_some_and(|值| 值.len() > 轮次标识字节上限)
+        {
+            return Err(目标投影错误::轮次记录超限);
+        }
+        match 方法 {
             Some("turn/started") => {
                 let Some(轮次) = 参数
                     .pointer("/turn/id")
@@ -287,6 +303,14 @@ impl 目标投影 {
                 }
                 self.检查容量(轮次)?;
                 self.已开始.insert(轮次.to_owned());
+                let 顺序 = self.轮次顺序.len() + 1;
+                self.轮次顺序.insert(轮次.to_owned(), 顺序);
+                if let Some(&索引) = self.轮次最终消息.get(轮次) {
+                    if 顺序 > self.最终消息轮次 {
+                        self.最终消息索引 = Some(索引);
+                        self.最终消息轮次 = 顺序;
+                    }
+                }
                 if self.已完成.contains_key(轮次) {
                     if self.目标状态.as_deref() == Some("paused")
                         && self.暂停轮次.is_none()
@@ -461,10 +485,6 @@ impl 目标投影 {
             return Err(目标投影错误::轮次记录超限);
         }
         self.已观察.insert(轮次.to_owned());
-        if !self.轮次顺序.contains_key(轮次) {
-            self.轮次顺序
-                .insert(轮次.to_owned(), self.轮次顺序.len() + 1);
-        }
         Ok(())
     }
 
@@ -522,6 +542,11 @@ impl 目标投影 {
             self.待发送消息.push(消息);
             索引
         };
+        if 阶段 == Some("final_answer") {
+            if let Some(轮次) = 轮次 {
+                self.轮次最终消息.insert(轮次.to_owned(), 索引);
+            }
+        }
         let 顺序 = 轮次
             .and_then(|值| self.轮次顺序.get(值))
             .copied()
@@ -545,6 +570,46 @@ mod tests {
 
     fn 轮次事件(方法: &str, 线程: &str, 轮次: &str, 状态: &str) -> Value {
         json!({"method": 方法, "params": {"threadId": 线程, "turn": {"id": 轮次, "status": 状态}}})
+    }
+
+    #[test]
+    fn 最终答案按确认开始顺序而非首次观察排序() {
+        let mut 投影 = 目标投影::新建("a".into());
+        let item = |轮次: &str, 标识: &str, 文本: &str, 阶段: &str| {
+            json!({
+                "method":"item/completed", "params":{"threadId":"a", "turnId":轮次,
+                "item":{"id":标识,"type":"agentMessage","text":文本,"phase":阶段}}
+            })
+        };
+        for 事件 in [
+            item("b", "b-pre", "comment", "commentary"),
+            轮次事件("turn/started", "a", "a", "inProgress"),
+            item("a", "a-final", "A", "final_answer"),
+            轮次事件("turn/started", "a", "b", "inProgress"),
+            item("b", "b-final", "B", "final_answer"),
+            item("a", "a-final", "A", "final_answer"),
+        ] {
+            投影.处理通知(&事件).unwrap();
+        }
+        assert_eq!(投影.输出文本(), "B");
+    }
+
+    #[test]
+    fn 各轮次事件在复制前限制超长标识() {
+        let 长标识 = "x".repeat(轮次标识字节上限 + 1);
+        let mut 投影 = 目标投影::新建("a".into());
+        let 事件 = [
+            轮次事件("turn/started", "a", &长标识, "inProgress"),
+            轮次事件("turn/completed", "a", &长标识, "completed"),
+            json!({"method":"item/completed","params":{"threadId":"a","turnId":长标识}}),
+            json!({"method":"thread/goal/updated","params":{"threadId":"a","turnId":长标识}}),
+            json!({"method":"error","params":{"threadId":"a","turnId":长标识}}),
+        ];
+        for 值 in 事件 {
+            assert_eq!(投影.处理通知(&值), Err(目标投影错误::轮次记录超限));
+        }
+        assert!(投影.已观察.is_empty());
+        assert!(投影.当前轮次().is_none());
     }
 
     fn 暂停事件(线程: &str) -> Value {
