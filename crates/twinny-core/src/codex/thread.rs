@@ -235,4 +235,56 @@ mod tests {
         连接.关闭().await.unwrap();
         消费者.await.unwrap();
     }
+
+    #[tokio::test]
+    #[ignore = "requires official Codex and an isolated IKunCode test home"]
+    async fn 官方持久会话读取设置恢复和清除暂停目标() {
+        use crate::codex::app_server::AppServerProcess;
+        use std::path::Path;
+
+        let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let 主目录 = std::env::var_os("TWINNY_TEST_CODEX_HOME").expect("isolated IKunCode home");
+        let 工作目录 = Path::new(&主目录);
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
+            .await
+            .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-goal-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let (临时会话, _) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        let 错误 = 临时会话.查询目标().await.unwrap_err();
+        assert!(matches!(错误, 会话错误::连接(连接错误::远端(错误))
+            if 错误["message"].as_str().is_some_and(|内容| 内容.contains("ephemeral thread does not support goals"))));
+        let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        assert_eq!(响应["modelProvider"], "custom");
+        assert_eq!(响应["model"], "gpt-6.1-terra");
+        assert!(会话.查询目标().await.unwrap()["goal"].is_null());
+        let 目标 = 会话.设置目标(json!({"objective":"Twinny isolated protocol smoke test", "status":"paused", "origin":"user"}).as_object().unwrap().clone()).await.unwrap();
+        assert_eq!(目标["goal"]["status"], "paused");
+        assert_eq!(
+            会话.查询目标().await.unwrap()["goal"]["objective"],
+            "Twinny isolated protocol smoke test"
+        );
+        let 标识 = 会话.标识().to_owned();
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+
+        let mut 进程 = AppServerProcess::spawn(&可执行文件, 工作目录, Some(Path::new(&主目录)))
+            .await
+            .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-goal-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let (会话, _) = Codex会话::恢复(连接.clone(), &标识, Map::new())
+            .await
+            .unwrap();
+        assert_eq!(会话.查询目标().await.unwrap()["goal"]["status"], "paused");
+        会话
+            .清除目标(json!({"origin":"user"}).as_object().unwrap().clone())
+            .await
+            .unwrap();
+        assert!(会话.查询目标().await.unwrap()["goal"].is_null());
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
+    }
 }
