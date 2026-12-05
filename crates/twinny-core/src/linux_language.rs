@@ -11,9 +11,18 @@ pub enum 图形会话状态 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 语言来源 {
+    显式设置,
+    宿主系统配置,
+    宿主配置未确认,
+    图形会话未确认,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct 语言决策 {
     pub 语言: LocaleCode,
     pub 图形会话: 图形会话状态,
+    pub 来源: 语言来源,
 }
 
 fn 是图形会话(属性: &str) -> Option<bool> {
@@ -78,19 +87,22 @@ impl 语言环境 {
         环境
     }
 
-    // 默认配置填补环境缺省，不覆盖当前服务或用户显式提供的环境。
-    fn 合并默认值(&mut self, 默认: Self) {
-        if self.language.is_none() {
-            self.language = 默认.language;
-        }
-        if self.lc_all.is_none() {
-            self.lc_all = 默认.lc_all;
-        }
-        if self.lc_messages.is_none() {
-            self.lc_messages = 默认.lc_messages;
-        }
-        if self.lang.is_none() {
-            self.lang = 默认.lang;
+    fn 有配置(&self) -> bool {
+        self.language.is_some()
+            || self.lc_all.is_some()
+            || self.lc_messages.is_some()
+            || self.lang.is_some()
+    }
+
+    // systemd 的 locale.* 内核参数覆盖文件中的系统默认值。
+    fn 应用内核参数(&mut self, 命令行: &str) {
+        for 参数 in 命令行.split_whitespace() {
+            if let Some((键, 值)) = 参数
+                .strip_prefix("locale.")
+                .and_then(|参数| 参数.split_once('='))
+            {
+                self.配置值(键, 值, false);
+            }
         }
     }
 }
@@ -162,23 +174,27 @@ fn 本地化语言(环境: &语言环境) -> LocaleCode {
 fn 决定语言(
     显式: Option<LocaleCode>,
     图形会话: impl FnOnce() -> 图形会话状态,
-    环境: impl FnOnce() -> 语言环境,
+    系统配置: impl FnOnce() -> Option<语言环境>,
 ) -> 语言决策 {
     if let Some(语言) = 显式 {
         return 语言决策 {
             语言,
             图形会话: 图形会话状态::未探测,
+            来源: 语言来源::显式设置,
         };
     }
     let 状态 = 图形会话();
-    let 语言 = if 状态 == 图形会话状态::已登记 {
-        本地化语言(&环境())
+    let (语言, 来源) = if 状态 != 图形会话状态::已登记 {
+        (LocaleCode::EnUs, 语言来源::图形会话未确认)
+    } else if let Some(配置) = 系统配置().filter(语言环境::有配置) {
+        (本地化语言(&配置), 语言来源::宿主系统配置)
     } else {
-        LocaleCode::EnUs
+        (LocaleCode::EnUs, 语言来源::宿主配置未确认)
     };
     语言决策 {
         语言,
         图形会话: 状态,
+        来源,
     }
 }
 
@@ -226,27 +242,43 @@ fn 检查图形会话() -> 图形会话状态 {
     })
 }
 
-#[cfg(target_os = "linux")]
-fn 当前环境() -> 语言环境 {
-    let mut 环境 = 语言环境::default();
-    for 键 in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(值) = std::env::var(键) {
-            环境.配置值(键, &值, true);
-        }
-    }
+// 注入读取接口使系统配置优先级与读取失败行为可重复测试。
+fn 读取宿主配置(
+    是否systemd: bool,
+    读取: impl Fn(&str) -> std::io::Result<String>,
+) -> Option<语言环境> {
+    use std::io::ErrorKind;
+    let mut 配置 = None;
     for (路径, 允许lc_all) in [("/etc/locale.conf", false), ("/etc/default/locale", true)] {
-        if let Ok(内容) = std::fs::read_to_string(路径) {
-            环境.合并默认值(语言环境::系统配置(&内容, 允许lc_all));
-            break;
+        match 读取(路径) {
+            Ok(内容) => {
+                配置 = Some(语言环境::系统配置(&内容, 允许lc_all));
+                break;
+            }
+            Err(错误) if 错误.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return None,
         }
     }
-    环境
+    let mut 配置 = 配置.unwrap_or_default();
+    if 是否systemd {
+        let 命令行 = 读取("/proc/cmdline").ok()?;
+        配置.应用内核参数(&命令行);
+    }
+    配置.有配置().then_some(配置)
+}
+
+#[cfg(target_os = "linux")]
+fn 宿主系统配置() -> Option<语言环境> {
+    读取宿主配置(
+        std::path::Path::new("/run/systemd/system").is_dir(),
+        |路径| std::fs::read_to_string(路径),
+    )
 }
 
 /// 不确定宿主 GUI 状态时回退英语，并在结果中向调用方明确暴露未确认状态。
 #[cfg(target_os = "linux")]
 pub fn 选择语言(显式: Option<LocaleCode>) -> 语言决策 {
-    决定语言(显式, 检查图形会话, 当前环境)
+    决定语言(显式, 检查图形会话, 宿主系统配置)
 }
 
 #[cfg(test)]
@@ -309,24 +341,26 @@ mod tests {
             决定语言(Some(LocaleCode::ZhCn), || panic!(), || panic!()),
             语言决策 {
                 语言: LocaleCode::ZhCn,
-                图形会话: 图形会话状态::未探测
+                图形会话: 图形会话状态::未探测,
+                来源: 语言来源::显式设置
             }
         );
         assert_eq!(
             决定语言(None, || 图形会话状态::未确认, || panic!()),
             语言决策 {
                 语言: LocaleCode::EnUs,
-                图形会话: 图形会话状态::未确认
+                图形会话: 图形会话状态::未确认,
+                来源: 语言来源::图形会话未确认
             }
         );
         assert_eq!(
             决定语言(
                 None,
                 || 图形会话状态::已登记,
-                || 语言环境 {
+                || Some(语言环境 {
                     lang: Some("zh_CN.UTF-8".into()),
                     ..Default::default()
-                }
+                })
             )
             .语言,
             LocaleCode::ZhCn
@@ -364,19 +398,86 @@ mod tests {
     }
 
     #[test]
-    fn 环境覆盖系统默认并忽略locale_conf的lc_all() {
-        let 默认 = 语言环境::系统配置(
-            "LANG=zh_CN.UTF-8\nLC_ALL=zh_TW.UTF-8\nLC_MESSAGES=zh_SG.UTF-8\n",
-            false,
-        );
-        let mut 环境 = 语言环境 {
-            lang: Some("en_GB.UTF-8".into()),
-            lc_messages: Some("zh_HK.UTF-8".into()),
-            ..Default::default()
-        };
-        环境.合并默认值(默认);
-        assert_eq!(环境.lc_all, None);
-        assert_eq!(本地化语言(&环境), LocaleCode::ZhHk);
-        assert_eq!(本地化语言(&语言环境::default()), LocaleCode::EnUs);
+    fn 宿主配置不读取调用进程环境() {
+        for (系统, 期望) in [
+            ("zh_CN.UTF-8", LocaleCode::ZhCn),
+            ("zh_TW.UTF-8", LocaleCode::ZhTw),
+            ("en_GB.UTF-8", LocaleCode::EnGb),
+        ] {
+            let 配置 = 读取宿主配置(true, |路径| match 路径 {
+                "/etc/locale.conf" => Ok(format!("LANG={系统}\nLC_ALL=fr_FR.UTF-8\n")),
+                "/proc/cmdline" => Ok(String::new()),
+                _ => panic!("不应读取 {路径}"),
+            });
+            let 结果 = 决定语言(None, || 图形会话状态::已登记, || 配置);
+            assert_eq!(结果.语言, 期望);
+            assert_eq!(结果.来源, 语言来源::宿主系统配置);
+        }
+    }
+
+    #[test]
+    fn 内核参数覆盖系统文件且兼容传统配置() {
+        let 配置 = 读取宿主配置(true, |路径| match 路径 {
+            "/etc/locale.conf" => Err(std::io::ErrorKind::NotFound.into()),
+            "/etc/default/locale" => Ok("LANG=en_GB.UTF-8\n".into()),
+            "/proc/cmdline" => Ok("quiet locale.LANG=zh_CN.UTF-8".into()),
+            _ => panic!(),
+        })
+        .unwrap();
+        assert_eq!(本地化语言(&配置), LocaleCode::ZhCn);
+    }
+
+    #[test]
+    fn 不依赖systemd的宿主使用传统配置() {
+        let 配置 = 读取宿主配置(false, |路径| match 路径 {
+            "/etc/locale.conf" => Err(std::io::ErrorKind::NotFound.into()),
+            "/etc/default/locale" => Ok("LANG=zh_CN.UTF-8\n".into()),
+            _ => panic!("非 systemd 不读取内核参数"),
+        })
+        .unwrap();
+        assert_eq!(本地化语言(&配置), LocaleCode::ZhCn);
+    }
+
+    #[test]
+    fn 不同进程环境仍取宿主默认语言() {
+        const 标记: &str = "TWINNY_I18N_TEST_CHILD";
+        if std::env::var_os(标记).is_some() {
+            let 配置 = 读取宿主配置(false, |路径| match 路径 {
+                "/etc/locale.conf" => Ok("LANG=zh_CN.UTF-8\n".into()),
+                _ => panic!(),
+            });
+            let 结果 = 决定语言(None, || 图形会话状态::已登记, || 配置);
+            assert_eq!(结果.语言, LocaleCode::ZhCn);
+            assert_eq!(结果.来源, 语言来源::宿主系统配置);
+            return;
+        }
+        for (lang, lc_all, language) in [
+            ("en_GB.UTF-8", "C", "en_GB"),
+            ("zh_TW.UTF-8", "zh_TW.UTF-8", "zh_TW"),
+        ] {
+            let 状态 = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "linux_language::tests::不同进程环境仍取宿主默认语言",
+                ])
+                .env(标记, "1")
+                .env("LANG", lang)
+                .env("LC_ALL", lc_all)
+                .env("LANGUAGE", language)
+                .status()
+                .unwrap();
+            assert!(状态.success());
+        }
+    }
+
+    #[test]
+    fn 无法读取系统配置不使用进程locale() {
+        let 配置 = 读取宿主配置(true, |路径| match 路径 {
+            "/etc/locale.conf" => Err(std::io::ErrorKind::PermissionDenied.into()),
+            _ => panic!("不应回退到其他输入"),
+        });
+        let 结果 = 决定语言(None, || 图形会话状态::已登记, || 配置);
+        assert_eq!(结果.语言, LocaleCode::EnUs);
+        assert_eq!(结果.来源, 语言来源::宿主配置未确认);
     }
 }
