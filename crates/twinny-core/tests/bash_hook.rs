@@ -37,6 +37,7 @@ fn 独立进程处理输入并在异常时拒绝() {
 #[ignore = "requires official Codex and configured IKunCode home; no model request"]
 async fn 官方进程识别原生钩子命令() {
     use twinny_core::codex::app_server::AppServerProcess;
+    use twinny_core::codex::bash_context::钩子信任配置;
 
     let 二进制 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
     let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
@@ -73,20 +74,21 @@ async fn 官方进程识别原生钩子命令() {
         .request(2, "hooks/list", json!({"cwds":[路径]}))
         .await
         .unwrap();
-    let 找到 = 结果
-        .pointer("/result/data")
-        .and_then(Value::as_array)
-        .is_some_and(|条目| {
-            条目.iter().any(|项| {
-                项["hooks"].as_array().is_some_and(|列表| {
-                    列表.iter().any(|钩子| {
-                        钩子["command"] == 命令
-                            && 钩子["source"] == "sessionFlags"
-                            && 钩子["enabled"] == true
-                    })
-                })
-            })
-        });
+    let 信任 = 钩子信任配置(&结果["result"], &命令).unwrap();
+    assert_eq!(信任["hooks.state"].as_object().unwrap().len(), 1);
+    let 会话 = 进程
+        .request(
+            3,
+            "thread/start",
+            json!({"cwd":路径,"ephemeral":true,"config":信任}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        会话
+            .pointer("/result/thread/id")
+            .and_then(Value::as_str)
+            .is_some()
+    );
     进程.terminate_and_wait().await.unwrap();
-    assert!(找到);
 }

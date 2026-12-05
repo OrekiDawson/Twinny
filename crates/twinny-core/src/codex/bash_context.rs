@@ -22,6 +22,31 @@ fn 非空字符串(值: &Value) -> Option<&str> {
     值.as_str().filter(|值| !值.is_empty())
 }
 
+/// 只信任启动参数注入的唯一匹配钩子，不影响用户配置的其他钩子。
+pub fn 钩子信任配置(响应: &Value, 命令: &str) -> Result<Value, &'static str> {
+    let 数据 = 响应["data"]
+        .as_array()
+        .ok_or("invalid hooks/list response")?;
+    let mut 匹配 = Vec::new();
+    for 项 in 数据 {
+        let 钩子 = 项["hooks"]
+            .as_array()
+            .ok_or("invalid hooks/list response")?;
+        匹配.extend(钩子.iter().filter(|钩子| {
+            钩子["command"] == 命令
+                && 钩子["source"] == "sessionFlags"
+                && 钩子["matcher"] == "^Bash$"
+                && 钩子["enabled"] == true
+        }));
+    }
+    if 匹配.len() != 1 {
+        return Err("expected one enabled Twinny hook");
+    }
+    let 键 = 非空字符串(&匹配[0]["key"]).ok_or("missing hook key")?;
+    let 摘要 = 非空字符串(&匹配[0]["currentHash"]).ok_or("missing hook hash")?;
+    Ok(json!({"hooks.state": {键: {"trusted_hash": 摘要}}}))
+}
+
 /// 读取精确轮次的身份文件；受管轮次等候文件的时间有限，失败时不沿用其他轮次身份。
 async fn 读取触发用户(目录: &Path, 线程: &str, 轮次: &str) -> Result<String, ()> {
     if !std::fs::metadata(目录).map_err(|_| ())?.is_dir() {
@@ -119,6 +144,19 @@ pub fn 上下文路径(目录: &Path, 线程: &str, 轮次: &str) -> (PathBuf, P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 只信任唯一已启用的会话钩子() {
+        let 钩子 = json!({"key":"twinny","currentHash":"sha256:abc","command":"target","source":"sessionFlags","matcher":"^Bash$","enabled":true});
+        let 响应 = json!({"data":[{"hooks":[钩子.clone(), {"key":"other","command":"other","source":"sessionFlags","matcher":"^Bash$","enabled":true}]}]});
+        assert_eq!(
+            钩子信任配置(&响应, "target").unwrap(),
+            json!({"hooks.state":{"twinny":{"trusted_hash":"sha256:abc"}}})
+        );
+        assert!(钩子信任配置(&json!({"data":[{"hooks":[钩子.clone(), 钩子]}]}), "target").is_err());
+        assert!(钩子信任配置(&json!({"data":[{"hooks":[{"command":"target","source":"sessionFlags","matcher":"^Bash$","enabled":true}]}]}), "target").is_err());
+        assert!(钩子信任配置(&json!({"data":[{}]}), "target").is_err());
+    }
 
     #[tokio::test]
     async fn 精确轮次与子代理身份隔离且引用不执行内容() {
