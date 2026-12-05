@@ -157,7 +157,7 @@ async fn 运行连接(
         tokio::select! {
             关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break; },
             命令 = 命令接收.recv() => match 命令 {
-                Some(命令::请求 { 方法, 参数, 回复 }) => {
+                Some(命令::请求 { 方法, 参数, mut 回复 }) => {
                     if 回复.is_closed() {
                         continue;
                     }
@@ -173,11 +173,12 @@ async fn 运行连接(
                         结果 = 进程.send(&消息) => 结果,
                         关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break '连接循环; },
                         _ = 事件发送.closed() => break '连接循环,
+                        _ = 回复.closed() => break '连接循环,
                     };
                     if 结果.is_err() { break; }
                     待回复.insert(编号, 回复);
                 }
-                Some(命令::回复服务端 { 编号, 内容, 回复 }) => {
+                Some(命令::回复服务端 { 编号, 内容, mut 回复 }) => {
                     if 回复.is_closed() {
                         continue;
                     }
@@ -197,6 +198,7 @@ async fn 运行连接(
                         结果 = 进程.send(&消息) => 结果,
                         关闭 = 关闭接收.recv() => { 关闭回复 = 关闭; break '连接循环; },
                         _ = 事件发送.closed() => break '连接循环,
+                        _ = 回复.closed() => break '连接循环,
                     };
                     if 结果.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
                     let _ = 回复.send(Ok(()));
@@ -267,6 +269,59 @@ mod tests {
             .expect("关闭被写入阻塞")
             .unwrap();
         assert!(matches!(请求.await.unwrap(), Err(连接错误::已断开)));
+    }
+
+    #[tokio::test]
+    async fn 取消阻塞写入的请求会关闭不确定的连接() {
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 请求连接 = 连接.clone();
+        let 请求 = tokio::spawn(async move {
+            请求连接
+                .请求("test", json!({"payload":"x".repeat(2 * 1024 * 1024)}))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!请求.is_finished(), "夹具未阻塞写入");
+        请求.abort();
+        let _ = 请求.await;
+        let 结果 = tokio::time::timeout(Duration::from_secs(5), 连接.请求("other", json!({})))
+            .await
+            .expect("取消写入后连接仍被占用");
+        assert!(matches!(结果, Err(连接错误::已断开)));
+    }
+
+    #[tokio::test]
+    async fn 取消阻塞写入的审批回复会关闭不确定的连接() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{}}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            AppServerEvent::ServerRequest(_)
+        ));
+        let 回复连接 = 连接.clone();
+        let 回复 = tokio::spawn(async move {
+            回复连接
+                .回复服务端(
+                    json!("approval-1"),
+                    json!({"payload":"x".repeat(2 * 1024 * 1024)}),
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!回复.is_finished(), "夹具未阻塞写入");
+        回复.abort();
+        let _ = 回复.await;
+        let 结果 = tokio::time::timeout(Duration::from_secs(5), 连接.请求("other", json!({})))
+            .await
+            .expect("取消审批回复后连接仍被占用");
+        assert!(matches!(结果, Err(连接错误::已断开)));
     }
 
     #[tokio::test]
