@@ -100,6 +100,7 @@ pub struct 目标投影 {
     待发送消息: Vec<助手消息>,
     消息字节: usize,
     最终消息: Option<String>,
+    不可重试错误: Option<Value>,
 }
 
 impl 目标投影 {
@@ -124,6 +125,7 @@ impl 目标投影 {
             待发送消息: Vec::new(),
             消息字节: 0,
             最终消息: None,
+            不可重试错误: None,
         }
     }
 
@@ -141,6 +143,11 @@ impl 目标投影 {
 
     pub fn 目标已清除(&self) -> bool {
         self.目标已清除
+    }
+
+    /// 错误来自官方通知；不会将它转换成伪造的 Goal 状态。
+    pub fn 不可重试错误(&self) -> Option<&Value> {
+        self.不可重试错误.as_ref()
     }
 
     /// 每个上游消息 ID 只发送一次；重放的完成事件不会重复触发回调。
@@ -169,6 +176,7 @@ impl 目标投影 {
         self.目标状态 = None;
         self.当前目标 = None;
         self.目标已清除 = false;
+        self.不可重试错误 = None;
         self.代次 = self.代次.wrapping_add(1);
         self.版本 = self.版本.wrapping_add(1);
     }
@@ -374,6 +382,24 @@ impl 目标投影 {
                 self.暂停轮次 = None;
                 self.终态轮次 = None;
                 self.暂停前已完成.clear();
+            }
+            Some("error") => {
+                let 轮次 = 参数["turnId"].as_str();
+                if 轮次.is_some_and(|编号| self.退役轮次.contains(编号))
+                    || 轮次
+                        .zip(self.当前轮次.as_deref())
+                        .is_some_and(|(错误轮次, 当前)| 错误轮次 != 当前)
+                    || 参数["willRetry"] == true
+                {
+                    return Ok(());
+                }
+                if serde_json::to_vec(参数)
+                    .ok()
+                    .is_none_or(|错误| 错误.len() > 消息字节上限)
+                {
+                    return Err(目标投影错误::消息记录超限);
+                }
+                self.不可重试错误 = Some(参数.clone());
             }
             _ => {}
         }
@@ -728,6 +754,33 @@ mod tests {
             .处理通知(&轮次事件("turn/completed", "a", "one", "completed"))
             .unwrap();
         assert_eq!(投影.已确认终态(), None);
+    }
+
+    #[test]
+    fn 仅记录当前线程当前轮次不可重试的上游错误() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "one", "inProgress"))
+            .unwrap();
+        let 错误 = |线程, 轮次, 重试| {
+            json!({"method":"error", "params":{
+                "threadId":线程, "turnId":轮次, "willRetry":重试, "error":{"message":"failed"}
+            }})
+        };
+        for 事件 in [
+            错误("b", "one", false),
+            错误("a", "old", false),
+            错误("a", "one", true),
+        ] {
+            投影.处理通知(&事件).unwrap();
+            assert!(投影.不可重试错误().is_none());
+        }
+        投影.处理通知(&错误("a", "one", false)).unwrap();
+        assert_eq!(投影.不可重试错误().unwrap()["error"]["message"], "failed");
+        投影.开始新激活周期();
+        assert!(投影.不可重试错误().is_none());
+        投影.处理通知(&错误("a", "one", false)).unwrap();
+        assert!(投影.不可重试错误().is_none());
     }
 
     #[test]
