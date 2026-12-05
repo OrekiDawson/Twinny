@@ -1,9 +1,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+
+static 夹具编号: AtomicU64 = AtomicU64::new(0);
 
 // 独立可执行夹具使用真实管道，不依赖模型、认证或网络。
 const 夹具: &str = r##"
@@ -106,12 +109,13 @@ fn 启动() -> (桥接, std::path::PathBuf) {
 
 fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
-        "twinny-bridge-test-{}-{}",
+        "twinny-bridge-test-{}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        夹具编号.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&dir).unwrap();
     let source = dir.join("fixture.rs");
