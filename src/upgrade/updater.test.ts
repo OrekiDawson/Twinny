@@ -5,6 +5,8 @@ import path from "node:path";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTwinnyConfig } from "../config/index.js";
+import { acquireTwinnyLock } from "../lock/index.js";
+import { twinnyRunnerDir } from "../platform/runner.js";
 import { checkForTwinnyUpgrade, prepareAndScheduleTwinnyUpgrade, twinnyChangelogUrl } from "./updater.js";
 
 type RunCommand = NonNullable<Parameters<typeof checkForTwinnyUpgrade>[0]["runCommand"]>;
@@ -131,6 +133,17 @@ describe("Twinny updater", () => {
     expect(helper).toContain("backupSqlite");
     expect(helper).toContain("rollbackUpgrade");
     await expect(execa(process.execPath, ["--check", result.helperScriptFile])).resolves.toMatchObject({ exitCode: 0 });
+    const runner = twinnyRunnerDir(home);
+    await fs.mkdir(runner, { recursive: true });
+    await fs.writeFile(path.join(runner, "marker"), "keep");
+    const 更新锁 = await acquireTwinnyLock({ lockFile: path.join(home, "runtime", "runner-update.lock") });
+    try {
+      await expect(execa(process.execPath, [result.helperScriptFile])).rejects.toThrow();
+      expect(await fs.readFile(path.join(runner, "marker"), "utf8")).toBe("keep");
+      expect(await fs.readFile(result.helperLogFile, "utf8")).not.toContain("starting rollback");
+    } finally {
+      await 更新锁.release();
+    }
   });
 
   it("rejects a downloaded artifact whose hash differs from the release metadata", async () => {

@@ -67,7 +67,12 @@ describe("update command", () => {
     );
     expect(runCommand.mock.calls[0][1]).toContain("--ignore-scripts");
     await runUpdateCommand({ home, platform: "darwin", restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: output.writer });
-    expect(await fs.readdir(path.join(twinnyRunnerDir(home), ".twinny-archives"))).toHaveLength(1);
+    const 归档目录 = path.join(twinnyRunnerDir(home), ".twinny-archives");
+    const 归档 = await fs.readdir(归档目录);
+    expect(归档).toHaveLength(1);
+    await fs.writeFile(path.join(归档目录, 归档[0]!), "corrupted");
+    await runUpdateCommand({ home, platform: "darwin", restart: false, runCommand: runCommand as unknown as UpdateCommandRunner, stdout: output.writer });
+    expect(await fs.readFile(path.join(归档目录, 归档[0]!), "utf8")).toBe("archive");
   });
 
   it("reinstalls from the lockfile after the temporary pack directory is removed", async () => {

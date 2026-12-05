@@ -65,7 +65,7 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
   const packageSpec = options.packageSpec ?? fileURLToPath(new URL("../../", import.meta.url));
   const registry = options.registry ?? status.config.upgrade.registry;
   const runCommand = options.runCommand ?? execa;
-  const 更新锁 = await acquireTwinnyLock({ lockFile: path.join(runnerDir, ".twinny-update.lock") });
+  const 更新锁 = await acquireTwinnyLock({ lockFile: path.join(status.paths.runtimeDir, "runner-update.lock") });
   try {
     if (options.packageSpec) {
       await installRunnerPackage(runnerDir, packageSpec, runCommand, registry);
@@ -89,10 +89,14 @@ export async function runUpdateCommand(options: RunUpdateCommandOptions = {}): P
       const 来源归档 = path.join(stage, filename);
       const 摘要 = await 计算归档摘要(来源归档);
       const 持久归档 = path.join(归档目录, `${摘要}.tgz`);
+      let 需要写入 = false;
       try {
-        if (await 计算归档摘要(持久归档) !== 摘要) throw new Error("Cached runner archive has an invalid digest");
+        需要写入 = await 计算归档摘要(持久归档) !== 摘要;
       } catch (error) {
         if (!isNodeError(error, "ENOENT")) throw error;
+        需要写入 = true;
+      }
+      if (需要写入) {
         const 临时归档 = path.join(归档目录, `${randomUUID()}.tmp`);
         try {
           await fs.copyFile(来源归档, 临时归档);

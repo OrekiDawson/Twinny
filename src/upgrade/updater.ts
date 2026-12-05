@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { execa } from "execa";
 import { createRuntimePaths } from "../config/paths.js";
 import {
@@ -101,6 +102,8 @@ interface HelperPayload {
   sqliteDir: string;
   runtimeDir: string;
   lockFile: string;
+  updateLockFile: string;
+  lockModulePath: string;
   statusFile: string;
   sentinelFile: string;
   backupDir: string;
@@ -409,6 +412,8 @@ async function scheduleHelper(options: {
     sqliteDir: paths.sqliteDir,
     runtimeDir: paths.runtimeDir,
     lockFile: paths.lockFile,
+    updateLockFile: path.join(paths.runtimeDir, "runner-update.lock"),
+    lockModulePath: createRequire(import.meta.url).resolve("proper-lockfile"),
     statusFile: paths.statusFile,
     sentinelFile: path.join(paths.runtimeDir, "upgrade-in-progress"),
     backupDir: path.join(helperDir, `backup-${options.runId}`),
@@ -506,16 +511,12 @@ function createHelperScript(payload: HelperPayload): string {
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 
 const payload = ${JSON.stringify(payload, null, 2)};
 
 main().catch(async (error) => {
   log("helper failed: " + errorMessage(error));
-  if (payload.action === "upgrade") {
-    await rollbackUpgrade().catch((rollbackError) => {
-      log("rollback failed: " + errorMessage(rollbackError));
-    });
-  }
   process.exit(1);
 });
 
@@ -523,7 +524,20 @@ async function main() {
   await sleep(payload.initialDelayMs);
   log("helper started: " + payload.action);
   if (payload.action === "upgrade") {
-    await applyUpgrade();
+    const lock = createRequire(import.meta.url)(payload.lockModulePath);
+    fs.mkdirSync(path.dirname(payload.updateLockFile), { recursive: true });
+    fs.appendFileSync(payload.updateLockFile, "");
+    const release = await lock.lock(payload.updateLockFile, { realpath: false });
+    try {
+      await applyUpgrade();
+    } catch (error) {
+      await rollbackUpgrade().catch((rollbackError) => {
+        log("rollback failed: " + errorMessage(rollbackError));
+      });
+      throw error;
+    } finally {
+      await release();
+    }
     return;
   }
   await restartRuntime();
