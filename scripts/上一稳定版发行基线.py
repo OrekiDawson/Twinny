@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -33,18 +34,24 @@ def 可信下载地址(地址):
 
 
 class 安全重定向(urllib.request.HTTPRedirectHandler):
+    max_redirections = 5
     def redirect_request(self, 请求, 文件指针, 状态, 信息, 响应头, 新地址):
         return super().redirect_request(请求, 文件指针, 状态, 信息, 响应头, 可信下载地址(新地址))
 
 
-def 下载(地址, 上限):
+def 下载(地址, 上限, 截止):
+    剩余 = 截止 - time.monotonic()
+    if 剩余 <= 0:
+        raise TimeoutError("稳定版下载超时")
     请求器 = urllib.request.build_opener(安全重定向())
     请求 = urllib.request.Request(可信下载地址(地址), headers={"User-Agent": "twinny-release-acceptance"})
-    with 请求器.open(请求, timeout=300) as 响应:
+    with 请求器.open(请求, timeout=剩余) as 响应:
         长度 = 响应.headers.get("Content-Length")
         if 长度 and int(长度) > 上限:
             raise ValueError("下载超过大小限制")
         内容 = 响应.read(上限 + 1)
+        if time.monotonic() > 截止:
+            raise TimeoutError("稳定版下载超时")
         if len(内容) > 上限 or (长度 and len(内容) != int(长度)):
             raise ValueError("下载大小不匹配或超限")
         return 内容
@@ -70,12 +77,13 @@ def 下载并校验稳定版(发行, 版本, 目录):
         地址 = 项.get("browser_download_url")
         if not isinstance(地址, str) or not 地址.startswith(前缀):
             raise ValueError("稳定版资产地址不匹配")
-    内容 = 下载(归档[0]["browser_download_url"], _归档上限)
+    截止 = time.monotonic() + 300
+    内容 = 下载(归档[0]["browser_download_url"], _归档上限, 截止)
     哈希 = hashlib.sha256(内容).hexdigest()
     if API摘要 and API摘要.lower() != f"sha256:{哈希}":
         raise ValueError("GitHub 资产摘要不匹配")
     校验内容 = f"{哈希}  {名称}\n".encode()
-    if 摘要 and 下载(摘要[0]["browser_download_url"], _摘要上限) != 校验内容:
+    if 摘要 and 下载(摘要[0]["browser_download_url"], _摘要上限, 截止) != 校验内容:
         raise ValueError("SHA256SUMS 不匹配")
     目录 = Path(目录)
     目录.mkdir(parents=True, exist_ok=True)
@@ -95,6 +103,27 @@ def 下载并校验稳定版(发行, 版本, 目录):
         if 摘要已创建:
             (目录 / "SHA256SUMS").unlink(missing_ok=True)
         raise
+    return 名称
+
+
+def 校验稳定版本地归档(版本, 目录):
+    if 发行渠道(版本) != "stable":
+        raise ValueError("本地基线必须为稳定版")
+    目录 = Path(目录)
+    名称 = f"codex-twinny-bridge-{版本}.tgz"
+    归档路径, 摘要路径 = 目录 / 名称, 目录 / "SHA256SUMS"
+    if 归档路径.stat().st_size > _归档上限 or 摘要路径.stat().st_size > _摘要上限:
+        raise ValueError("本地稳定版文件超限")
+    哈希 = hashlib.sha256()
+    已读 = 0
+    with 归档路径.open("rb") as 文件:
+        while 数据 := 文件.read(1024 * 1024):
+            已读 += len(数据)
+            if 已读 > _归档上限:
+                raise ValueError("本地稳定版归档超限")
+            哈希.update(数据)
+    if 摘要路径.read_bytes() != f"{哈希.hexdigest()}  {名称}\n".encode():
+        raise ValueError("本地稳定版 SHA-256 不匹配")
     return 名称
 
 

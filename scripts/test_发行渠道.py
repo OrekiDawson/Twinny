@@ -44,6 +44,7 @@ class 发行测试(unittest.TestCase):
                 发行.发行渠道(版本)
         self.assertLess(发行.比较版本("1.0.0-alpha.2", "1.0.0-alpha.10"), 0)
         self.assertLess(发行.比较版本("1.0.0-rc.1", "1.0.0"), 0)
+        self.assertEqual(发行.比较版本("1.0.0+first", "1.0.0+second"), 0)
         self.assertRaises(ValueError, 发行.验证稳定版升级, "1.0.0", "1.0.0")
 
     def test_归档摘要(self):
@@ -151,6 +152,138 @@ class 发行测试(unittest.TestCase):
         with self.assertRaises(ValueError):
             发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
         self.assertEqual(服务.公开次数, 0)
+
+    def test_顺序检查后再次确认归属和并发资产(self):
+        文件 = {"one": b"one"}
+        服务 = 模拟服务()
+        def 改变归属(版本):
+            服务.发行["body"] = "<!-- twinny-release-run:124 -->"
+        服务.校验顺序 = 改变归属
+        with self.assertRaisesRegex(ValueError, "其他"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
+        self.assertFalse(服务.发行["assets"])
+
+        服务 = 模拟服务()
+        原检查 = 服务.校验顺序
+        def 并发上传(版本):
+            原检查(版本)
+            if 服务.检查次数 == 1:
+                服务.上传(42, "one", b"one")
+        服务.校验顺序 = 并发上传
+        发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
+        self.assertEqual(len(服务.发行["assets"]), 1)
+        self.assertEqual(服务.检查次数, 2)
+
+    def test_新草稿读取超时有限重试且不重新创建(self):
+        接口 = 发行.GitHub接口("test")
+        服务 = 发行.发行服务(接口, "1.0.0-alpha.1", "a" * 40, "123")
+        with patch.object(服务, "读取编号", side_effect=[发行.请求超时("timeout"), None, {"id": 42}]) as 读取, patch.object(发行.time, "sleep"):
+            self.assertEqual(服务.等待草稿(42), {"id": 42})
+            self.assertEqual(读取.call_count, 3)
+            self.assertEqual(服务.编号, 42)
+
+    def test_分页缩小后重扫且共享请求预算(self):
+        接口 = 发行.GitHub接口("test")
+        请求 = []
+        def 模拟请求(路径, **参数):
+            请求.append(路径)
+            if "per_page=100" in 路径:
+                raise 发行.响应超限("过大")
+            页码 = int(发行.urllib.parse.parse_qs(发行.urllib.parse.urlsplit(路径).query)["page"][0])
+            记录 = {"tag_name": f"1.0.{页码}", "draft": False, "prerelease": False}
+            return 200, ({"Link": '<x>; rel="next"'} if 页码 == 1 else {}), [记录]
+        接口.请求 = 模拟请求
+        self.assertEqual(接口.发行列表(lambda 累计, 项: 累计 + [项["tag_name"]], []), ["1.0.1", "1.0.2"])
+        self.assertEqual(len(请求), 3)
+
+        def 无尽请求(路径, **参数):
+            return 200, {"Link": '<x>; rel="next"'}, []
+        接口.请求 = 无尽请求
+        with patch.object(发行, "_分页预算", 3), self.assertRaisesRegex(ValueError, "预算"):
+            接口.发行列表(lambda 累计, 项: 累计, None)
+
+    def test_版本查询拒绝错误渠道并忽略草稿(self):
+        接口 = 发行.GitHub接口("test")
+        标签 = {"1.0.0-alpha.10": ("1.0.0-alpha.10", "alpha")}
+        接口.发行列表 = lambda 函数, 初始: 函数(初始, {"tag_name": "1.0.0-alpha.10", "draft": True, "prerelease": True})
+        self.assertIsNone(发行.校验发行顺序(接口, "1.0.0-alpha.1", 标签))
+        接口.发行列表 = lambda 函数, 初始: 函数(初始, {"tag_name": "1.0.0-alpha.10", "draft": False, "prerelease": True})
+        with self.assertRaisesRegex(ValueError, "更新"):
+            发行.校验发行顺序(接口, "1.0.0-alpha.1", 标签)
+        接口.发行列表 = lambda 函数, 初始: 函数(初始, {"tag_name": "1.0.0-alpha.10", "draft": False, "prerelease": False})
+        with self.assertRaisesRegex(ValueError, "渠道"):
+            发行.校验发行顺序(接口, "1.0.0-alpha.1", 标签)
+
+    def test_读取草稿前完整扫描并拒绝重复标签(self):
+        接口 = 发行.GitHub接口("test")
+        记录 = {"id": 42, "tag_name": "1.0.0-alpha.1", "draft": True, "prerelease": True}
+        接口.发行列表 = lambda 函数, 初始: 函数(函数(初始, 记录), 记录)
+        服务 = 发行.发行服务(接口, "1.0.0-alpha.1", "a" * 40, "123")
+        with self.assertRaisesRegex(ValueError, "重复"):
+            服务.读取()
+        self.assertIsNone(服务.编号)
+
+    def test_标签存在时仅允许直接指向相同提交(self):
+        提交 = "a" * 40
+        class 接口:
+            def __init__(self):
+                self.调用 = []
+                self.对象 = {"type": "commit", "sha": 提交}
+            def 请求(self, 路径, 方法="GET", 数据=None):
+                self.调用.append((路径, 方法))
+                if 路径.endswith("/v1.0.0"):
+                    return 404, {}, None
+                if 路径 == "/git/refs":
+                    return 422, {}, None
+                return 200, {}, {"ref": "refs/tags/1.0.0", "object": self.对象}
+        接口实例 = 接口()
+        with patch.object(发行, "校验发行顺序"):
+            self.assertEqual(发行.确保发行标签(接口实例, "1.0.0", 提交), "verified")
+            for 对象 in ({"type": "tag", "sha": 提交}, {"type": "commit", "sha": "b" * 40}):
+                接口实例.对象 = 对象
+                with self.assertRaises(ValueError):
+                    发行.确保发行标签(接口实例, "1.0.0", 提交)
+
+    def test_公开后的发行不可修改且内容必须匹配(self):
+        服务 = 模拟服务()
+        文件 = {"one": b"one"}
+        服务.上传(42, "one", b"one")
+        服务.发行["draft"] = False
+        发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
+        self.assertEqual(服务.检查次数, 0)
+        self.assertEqual(服务.公开次数, 0)
+        服务.发行["assets"] = []
+        with self.assertRaisesRegex(ValueError, "缺少"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", 文件, "123")
+
+    def test_公开前状态变化阻止发布(self):
+        for 变更 in ({"id": 43}, {"tag_name": "1.0.0-alpha.2"}, {"draft": False}, {"body": "<!-- twinny-release-run:124 -->"}):
+            服务 = 模拟服务()
+            原上传 = 服务.上传
+            def 上传后变更(编号, 名称, 内容):
+                原上传(编号, 名称, 内容)
+                服务.发行.update(变更)
+            服务.上传 = 上传后变更
+            with self.subTest(变更=变更), self.assertRaises(ValueError):
+                发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+            self.assertEqual(服务.公开次数, 0)
+
+    def test_多个同名或错误摘要不得覆盖(self):
+        服务 = 模拟服务()
+        服务.上传(42, "one", b"wrong")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+        服务.上传(42, "one", b"one")
+        with self.assertRaisesRegex(ValueError, "重复"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+        self.assertEqual(服务.公开次数, 0)
+
+    def test_发行元数据不完整时停止扫描(self):
+        接口 = 发行.GitHub接口("test")
+        for 记录 in ({}, {"tag_name": "", "draft": False, "prerelease": False}, {"tag_name": "x", "draft": 0, "prerelease": False}):
+            接口.请求 = lambda *参数, **选项: (200, {}, [记录])
+            with self.subTest(记录=记录), self.assertRaises(ValueError):
+                接口.发行列表(lambda 累计, 项: 累计, None)
 
 
 if __name__ == "__main__":

@@ -57,7 +57,8 @@ jobs:
       - name: 运行测试
         run: |
           pnpm test
-          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/上一稳定版发行基线.test.mjs scripts/check-rust-migration-guard.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs scripts/check-rust-migration-guard.test.mjs
+          python -B -m unittest discover -s scripts -p 'test_*.py'
           node scripts/check-rust-migration-guard.mjs
 
       - name: Dry Run 构建并校验发行归档
@@ -114,7 +115,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          node scripts/release-artifact-check.mjs artifacts $env:RELEASE_VERSION
+          python scripts/发行渠道.py artifact $env:RELEASE_VERSION artifacts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

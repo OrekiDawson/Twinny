@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "stable" ]]; then
             version="$(node -p "require('./package.json').version")"
-            VERSION="$version" node --input-type=module -e 'import { releaseKind } from "./scripts/发行渠道.mjs"; if (releaseKind(process.env.VERSION) !== "stable") process.exit(1)'
+            [[ "$(python scripts/发行渠道.py kind "$version")" == "stable" ]]
             echo "kind=stable" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CHANNEL" == "alpha" ]]; then
             version="$(node scripts/生成Alpha版本.mjs "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
@@ -81,7 +81,8 @@ jobs:
         run: |
           pnpm typecheck
           pnpm test
-          node --test scripts/生成Alpha版本.test.mjs scripts/发行渠道.test.mjs scripts/上一稳定版发行基线.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs
+          python -B -m unittest discover -s scripts -p 'test_*.py'
 
       - name: 构建并校验发行归档
         uses: ./.github/actions/build-release
@@ -134,7 +135,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          node scripts/release-artifact-check.mjs artifacts "$env:RELEASE_VERSION"
+          python scripts/发行渠道.py artifact "$env:RELEASE_VERSION" artifacts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -156,7 +157,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
           RELEASE_SHA: ${{ github.sha }}
-        run: node scripts/发行渠道.mjs tag "$RELEASE_VERSION" "$RELEASE_SHA"
+        run: python scripts/发行渠道.py tag "$RELEASE_VERSION" "$RELEASE_SHA"
 
   github:
     name: 发布 GitHub Release
@@ -178,4 +179,4 @@ jobs:
       - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/发行渠道.mjs github "${{ needs.build.outputs.version }}" artifacts
+        run: python scripts/发行渠道.py github "${{ needs.build.outputs.version }}" artifacts

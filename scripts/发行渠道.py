@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 import urllib.error
@@ -16,12 +17,16 @@ from pathlib import Path
 发行仓库 = "OrekiDawson/Twinny"
 包名称 = "codex-twinny-bridge"
 _核心版本 = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-_版本表达式 = re.compile(rf"^{_核心版本}(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$", re.ASCII)
+_版本表达式 = re.compile(rf"^{_核心版本}(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$", re.ASCII)
 _响应上限 = 16 * 1024 * 1024
 _分页预算 = 150
 
 
 class 响应超限(ValueError):
+    pass
+
+
+class 请求超时(ValueError):
     pass
 
 
@@ -60,12 +65,17 @@ class GitHub接口:
                 return 状态, {}, None
             raise ValueError(f"GitHub 请求失败：HTTP {状态}") from None
         except (urllib.error.URLError, TimeoutError) as 错误:
+            if isinstance(错误, (TimeoutError, socket.timeout)) or isinstance(getattr(错误, "reason", None), (TimeoutError, socket.timeout)):
+                raise 请求超时("GitHub 请求超时") from 错误
             raise ValueError("GitHub 请求失败或超时") from 错误
         with 响应:
             长度 = 响应.headers.get("Content-Length")
             if 长度 and int(长度) > _响应上限:
                 raise 响应超限("GitHub 响应超限")
-            正文 = 响应.read(_响应上限 + 1)
+            try:
+                正文 = 响应.read(_响应上限 + 1)
+            except (TimeoutError, socket.timeout) as 错误:
+                raise 请求超时("读取 GitHub 响应超时") from 错误
             if len(正文) > _响应上限:
                 raise 响应超限("GitHub 响应超限")
             return 响应.status, 响应.headers, json.loads(正文) if 正文 else None
@@ -120,6 +130,8 @@ def 读取标签():
 def 校验发行顺序(接口, 候选版本, 标签=None):
     渠道 = 发行渠道(候选版本)
     标签 = 读取标签() if 标签 is None else 标签
+    if not any(记录[1] == 渠道 for 记录 in 标签.values()):
+        return None
     def 检查(最高, 发行):
         标签记录 = 标签.get(发行["tag_name"])
         if 发行["draft"] or not 标签记录 or 标签记录[1] != 渠道:
@@ -204,9 +216,10 @@ class 发行服务:
         校验标签身份(self.接口, 版本, self.提交)
         渠道 = 发行渠道(版本)
         标签 = {"stable": "稳定版", "alpha": "Alpha", "rc": "RC"}[渠道]
+        说明 = "稳定版发行。" if 渠道 == "stable" else f"自动构建的 {标签} 预发行版本。"
         状态, _, 发行 = self.接口.请求("/releases", "POST", {
             "tag_name": 版本, "name": f"{标签} {版本}",
-            "body": f"<!-- twinny-release-run:{self.运行标识} -->",
+            "body": f"{说明}\n\n<!-- twinny-release-run:{self.运行标识} -->",
             "draft": True, "prerelease": 渠道 != "stable",
             "make_latest": "true" if 渠道 == "stable" else "false",
         })
@@ -215,12 +228,19 @@ class 发行服务:
         return 发行["id"]
 
     def 等待草稿(self, 编号):
+        最后超时 = None
         for 尝试 in range(5):
             time.sleep(0.25 * 2 ** 尝试)
-            发行 = self.读取编号(编号)
+            try:
+                发行 = self.读取编号(编号)
+            except 请求超时 as 错误:
+                最后超时 = 错误
+                continue
             if 发行:
                 self.编号 = 编号
                 return 发行
+        if 最后超时:
+            raise 最后超时
         raise ValueError("新草稿不可见")
 
     def 上传(self, 编号, 名称, 内容):
@@ -237,7 +257,7 @@ class 发行服务:
 
 def 发行渠道(版本):
     匹配 = _版本表达式.fullmatch(版本)
-    if not 匹配:
+    if not 匹配 or 匹配.group(5) is not None:
         raise ValueError("无效发行版本")
     预发行 = 匹配.group(4)
     if 预发行 is None:
