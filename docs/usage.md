@@ -6,7 +6,7 @@
 
 ## 安装与服务管理细节
 
-默认使用 `npm install -g codex-twinny-bridge` 在线安装；离线安装可从 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 下载完整 `.tgz` 包，并按 [快速开始](../README.md#快速开始) 使用 `--offline --no-audit --no-fund` 安装。运行 `codex-twinny-bridge install` 启动交互式安装向导。安装软件包可以离线，飞书配置及远程模型请求仍需要网络。
+从 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 下载完整 `.tgz` 包，并按 [快速开始](../README.md#快速开始) 安装；离线安装可使用 `--offline --no-audit --no-fund`。运行 `codex-twinny-bridge install` 启动交互式安装向导。安装软件包可以离线，飞书配置及远程模型请求仍需要网络。
 
 安装向导会询问 Codex CLI 可执行文件路径、Codex 凭据/会话目录（`CODEX_HOME`）以及凭据方式。选择“第三方 API / 聚合模型”时，请先在所选目录的 `config.toml` 配好 `model_provider`、`base_url` 和 `requires_openai_auth = false`；向导会验证配置并沿用该目录的会话与凭据。
 

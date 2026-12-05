@@ -138,6 +138,8 @@ codex-twinny-bridge update
 
 `status` 查看服务状态，`doctor` 排查配置和运行环境。也可以使用 `start`、`stop`、`uninstall` 管理服务。自定义实例需要在每次调用时使用相同的 `TWINNY_HOME`。
 
+从旧版迁移时，先停止服务并备份现有 Twinny 数据目录，保留原有 `TWINNY_HOME`。从 GitHub Releases 安装所需版本的包后，运行 `codex-twinny-bridge update` 更新该目录中的 runner。只有已配置为使用 runner 的托管服务会自动重启；若命令提示服务未使用 runner，请检查服务配置，再确认运行版本和原有数据。
+
 ## 权限与隐私
 
 Twinny 把聊天软件接到本地执行环境，因此授权对象应当是你信任的人。
