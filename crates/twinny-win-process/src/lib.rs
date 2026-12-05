@@ -1,7 +1,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(windows)]
-mod windows_process;
+#[path = "Windows进程.rs"]
+#[allow(non_snake_case)]
+mod Windows进程;
 
 #[cfg(windows)]
-pub use windows_process::{DirectProcessHandle, job_is_empty, terminate_job_processes};
+pub use Windows进程::{DirectProcessHandle, job_is_empty, terminate_job_processes};

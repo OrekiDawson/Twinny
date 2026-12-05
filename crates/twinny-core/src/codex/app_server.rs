@@ -414,7 +414,10 @@ impl AppServerProcess {
                 };
                 match step {
                     SendResult::Written(result) => break result.map_err(AppServerError::Io),
-                    SendResult::StreamError(error) => break Err(error),
+                    SendResult::StreamError(error) => {
+                        self.record_cleanup_failure(&error);
+                        break Err(error);
+                    }
                     SendResult::Exited(status) => {
                         break Err(AppServerError::ProcessExited(status.code()));
                     }
@@ -812,13 +815,24 @@ impl AppServerProcess {
             Err(AppServerError::StreamLineTooLarge { .. }) => {
                 return Err(self.fail_stream_line_too_large().await);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.record_cleanup_failure(&error);
+                return Err(error);
+            }
         };
         if matches!(&event.event, AppServerEvent::Exited(_)) {
             self.unusable.store(true, Ordering::Release);
             self.terminate_and_wait().await?;
         }
         Ok(event)
+    }
+
+    fn record_cleanup_failure(&mut self, error: &AppServerError) {
+        if let AppServerError::ProcessCleanupAfterExit { cleanup_error, .. } = error {
+            self.unusable.store(true, Ordering::Release);
+            self.terminated = true;
+            self.cleanup_error = Some(cleanup_error.clone());
+        }
     }
 
     pub async fn try_wait(&mut self) -> Result<Option<ExitStatus>, AppServerError> {

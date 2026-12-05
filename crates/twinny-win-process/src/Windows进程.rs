@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::JobObjects::{
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
     JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    TerminateProcess, WaitForSingleObject,
 };
 
 /// A clonable handle to a direct child process, independent of the child wrapper's lifetime.
@@ -19,7 +20,13 @@ pub struct DirectProcessHandle(Arc<OwnedHandle>);
 impl DirectProcessHandle {
     pub fn open(process_id: u32) -> io::Result<Self> {
         // SAFETY: OpenProcess returns a new owned handle when non-null.
-        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, process_id) };
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                process_id,
+            )
+        };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -57,6 +64,18 @@ impl DirectProcessHandle {
             ))),
         }
     }
+
+    /// Checks that the opened process handle still belongs to the intended Job Object.
+    pub fn is_in_job(&self, job: BorrowedHandle<'_>) -> io::Result<bool> {
+        let mut is_in_job = 0;
+        let process_handle = self.0.as_raw_handle().cast();
+        let job_handle = job.as_raw_handle().cast();
+        // SAFETY: both handles remain valid for this synchronous membership query.
+        if unsafe { IsProcessInJob(process_handle, job_handle, &mut is_in_job) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(is_in_job != 0)
+    }
 }
 
 /// Terminates and confirms every live process currently assigned to a Windows Job Object.
@@ -65,7 +84,7 @@ impl DirectProcessHandle {
 /// process has already exited, making `taskkill /T` unable to find the descendants.
 pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io::Result<()> {
     let deadline = std::time::Instant::now() + timeout;
-    'job: loop {
+    loop {
         if std::time::Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -124,8 +143,25 @@ pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io
         if count == 0 {
             continue;
         }
-        // SAFETY: Windows bounds this count by the capacity of the successful query buffer.
-        let process_ids = unsafe { std::slice::from_raw_parts(list.ProcessIdList.as_ptr(), count) };
+        if count > capacity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Job Object process ID list exceeded the query buffer capacity",
+            ));
+        }
+        // SAFETY: the PID array begins at this offset in `buffer`, sized for `capacity` entries.
+        let process_ids = unsafe {
+            let first = buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(std::mem::offset_of!(
+                    JOBOBJECT_BASIC_PROCESS_ID_LIST,
+                    ProcessIdList
+                ))
+                .cast::<usize>();
+            std::slice::from_raw_parts(first, count)
+        };
+        let mut access_denied = false;
         for process_id in process_ids {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
@@ -141,14 +177,14 @@ pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io
                 )
             })?;
             match DirectProcessHandle::open(process_id) {
+                Ok(process) if !process.is_in_job(job)? => {}
                 Ok(process) => match process.terminate_and_wait(remaining) {
                     Ok(()) => {}
                     Err(error) if error.raw_os_error() == Some(5) => {
                         if job_process_count(raw_job)? == 0 {
                             return Ok(());
                         }
-                        std::thread::sleep(Duration::from_millis(20));
-                        continue 'job;
+                        access_denied = true;
                     }
                     Err(error) => {
                         return Err(io::Error::other(format!(
@@ -162,8 +198,7 @@ pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io
                     if job_process_count(raw_job)? == 0 {
                         return Ok(());
                     }
-                    std::thread::sleep(Duration::from_millis(20));
-                    continue 'job;
+                    access_denied = true;
                 }
                 Err(error) => {
                     return Err(io::Error::other(format!(
@@ -171,6 +206,9 @@ pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io
                     )));
                 }
             }
+        }
+        if access_denied {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
