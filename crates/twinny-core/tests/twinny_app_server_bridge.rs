@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 // 独立可执行夹具使用真实管道，不依赖模型、认证或网络。
 const 夹具: &str = r##"
 use std::io::{self, BufRead, Write};
+fn request_id(line: &str) -> &str {
+ line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap()
+}
 fn main() {
  let input = io::stdin();
  let mut out = io::stdout().lock();
@@ -20,12 +23,20 @@ fn main() {
    writeln!(out, "{{\"method\":\"test/pid\",\"params\":{{\"pid\":{}}}}}", std::process::id()).unwrap();
   } else if line.contains("test/first") {
    for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
-   writeln!(out, "{{\"id\":2,\"result\":{{\"first\":true}}}}").unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":{{\"first\":true}}}}", request_id(&line)).unwrap();
   } else if line.contains("test/environment") {
    let home = std::env::var("CODEX_HOME").unwrap_or_default();
    let args: Vec<_> = std::env::args().collect();
    let hook = args.iter().any(|arg| arg.contains("test-hook-command"));
    writeln!(out, "{{\"method\":\"test/environment\",\"params\":{{\"inherited\":{},\"explicit\":{},\"hook\":{}}}}}", home == "inherited-home", std::path::Path::new(&home).ends_with("explicit-home"), hook).unwrap();
+  } else if line.contains("thread/goal/get") {
+   let id = request_id(&line);
+   writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+  } else if line.contains("goal-approval") && line.contains("accept") {
+   writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"goal-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"complete\"}}}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"completed\",\"items\":[]}}}}}}").unwrap();
   } else if line.contains("test/second") {
    writeln!(out, "{{\"id\":3,\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}").unwrap();
    writeln!(out, "{{\"id\":\"approval-7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\"}}}}").unwrap();
@@ -191,6 +202,84 @@ fn 握手多路请求审批与顺序() {
             .unwrap();
         assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture.exe"));
     }
+    #[cfg(unix)]
+    assert!(
+        !Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "等待单连接原始 RPC API 和 Goal 控制器接入"]
+fn 单连接握手后追踪目标并透传审批() {
+    let (mut 桥, dir) = 启动();
+    桥.send(
+        json!({"type":"send","message":{"id":"init-client","method":"initialize","params":{}}}),
+    );
+    assert_eq!(
+        桥.next()["message"],
+        json!({"id":"init-client","result":{"ready":true}})
+    );
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    assert_eq!(桥.next()["message"]["method"], "turn/started");
+    let pid = 桥.next()["message"]["params"]["pid"].as_u64().unwrap();
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    let mut 开始 = false;
+    let mut 审批 = false;
+    let mut 完成 = false;
+    let mut 普通响应 = false;
+    let mut 通知数 = 0;
+    while !开始 || !审批 || !完成 || !普通响应 {
+        let 事件 = 桥.next();
+        match 事件["type"].as_str() {
+            Some("goal/started") => {
+                assert_eq!(事件["operationId"], "op");
+                assert_eq!(事件["threadId"], "t");
+                开始 = true;
+                桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+            }
+            Some("upstream") if 事件["message"]["method"] == "thread/tokenUsage/updated" => {
+                assert_eq!(事件["message"]["params"]["n"], 通知数);
+                通知数 += 1;
+            }
+            Some("upstream") if 事件["message"]["id"] == 2 => {
+                assert_eq!(通知数, 32);
+                assert_eq!(事件["message"]["result"], json!({"first":true}));
+                普通响应 = true;
+            }
+            Some("upstream") if 事件["message"]["id"] == "goal-approval" => {
+                assert!(!审批, "审批请求不得重复交付");
+                桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"accept"}}}));
+                审批 = true;
+            }
+            Some("goal/event") if 事件["event"]["type"] == "result" => {
+                assert_eq!(事件["operationId"], "op");
+                assert_eq!(事件["threadId"], "t");
+                assert_eq!(事件["event"]["status"], "complete");
+                完成 = true;
+            }
+            Some("error" | "goal/rejected") => panic!("{事件}"),
+            _ => {}
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    #[cfg(windows)]
+    assert!(
+        !String::from_utf8_lossy(
+            &Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+                .output()
+                .unwrap()
+                .stdout
+        )
+        .contains("fixture.exe")
+    );
     #[cfg(unix)]
     assert!(
         !Command::new("kill")
