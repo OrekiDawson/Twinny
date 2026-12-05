@@ -328,7 +328,7 @@ def fake_git(args, **kwargs):
 subprocess.run = fake_git
 ''', encoding="utf-8")
                 环境 = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP") if k in os.environ}
-                环境.update(PYTHONPATH=str(根), TWINNY_TEST_PORT=str(服务器.server_port), GH_TOKEN="isolated-test", GITHUB_RUN_ID="123", GITHUB_SHA=提交, RELEASE_SHA=提交, RELEASE_VERSION=版本)
+                环境.update(PYTHONPATH=str(根), UV_PYTHON=sys.executable, UV_PYTHON_DOWNLOADS="never", TWINNY_TEST_PORT=str(服务器.server_port), GH_TOKEN="isolated-test", GITHUB_RUN_ID="123", GITHUB_SHA=提交, RELEASE_SHA=提交, RELEASE_VERSION=版本)
                 拒绝缺少隔离配置 = '''
 import pathlib, subprocess, sys
 try:
