@@ -361,6 +361,15 @@ impl AppServerProcess {
         })
     }
 
+    /// Performs the official App Server initialization handshake.
+    /// The caller supplies the protocol's client information and capabilities;
+    /// `initialized` is sent only after Codex accepts the `initialize` request.
+    pub async fn initialize(&mut self, id: u64, params: Value) -> Result<Value, AppServerError> {
+        let 初始化响应 = self.request(id, "initialize", params).await?;
+        self.send(&json!({ "method": "initialized" })).await?;
+        Ok(初始化响应)
+    }
+
     pub async fn send(&mut self, message: &Value) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
@@ -998,12 +1007,20 @@ mod tests {
     }
 
     async fn test_app_server(windows_script: &str, unix_script: &str) -> AppServerProcess {
+        test_app_server_with_unix_shell("sh", windows_script, unix_script).await
+    }
+
+    async fn test_app_server_with_unix_shell(
+        unix_shell: &str,
+        windows脚本: &str,
+        unix_script: &str,
+    ) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("pwsh.exe");
-            command.args(["-NoProfile", "-NonInteractive", "-Command", windows_script]);
+            command.args(["-NoProfile", "-NonInteractive", "-Command", windows脚本]);
             command
         } else {
-            let mut command = Command::new("sh");
+            let mut command = Command::new(unix_shell);
             command.args(["-c", unix_script]);
             command
         };
@@ -1049,6 +1066,14 @@ mod tests {
         .await
     }
 
+    async fn initialize_error_server() -> AppServerProcess {
+        test_app_server(
+            r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"error":{"code":-32000,"message":"denied"}}'); $通知 = [Console]::In.ReadLine(); if ($通知 -ne '{"method":"test/probe"}') { exit 3 }; [Console]::Out.WriteLine('{"method":"test/no-initialized"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r initialize || exit 2; printf '%s\n' '{"id":17,"error":{"code":-32000,"message":"denied"}}'; IFS= read -r notification || exit 3; [ "$notification" = '{"method":"test/probe"}' ] || exit 3; printf '%s\n' '{"method":"test/no-initialized"}'; exec sleep 60"#,
+        )
+        .await
+    }
+
     async fn same_id_server_request_server() -> AppServerProcess {
         test_app_server(
             r#"$null = [Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":17,"method":"item/tool/call","params":{}}'); $reply = [Console]::In.ReadLine(); if ($reply -ne '{"id":17,"result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":17,"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
@@ -1079,6 +1104,112 @@ mod tests {
             r#"IFS= read -r request; printf '%s\n' '{"method":"turn/started"}'; printf '%s\n' '{"id":17,"result":{"ok":true}}'; exec sleep 60"#,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn initialize_sends_initialized_only_after_successful_response() {
+        let mut process = test_app_server_with_unix_shell(
+            "sh",
+            r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Threading.Tasks;
+public static class TwinnyStdinReader { public static Task<string> ReadLineAsync() => Task.Run(() => Console.In.ReadLine()); }
+"@
+$初始化请求 = [Console]::In.ReadLine() | ConvertFrom-Json
+if ($初始化请求.method -ne 'initialize') { exit 2 }
+if ($初始化请求.params.clientInfo.name -ne 'twinny-test' -or $初始化请求.params.clientInfo.title -ne 'Twinny Test' -or $初始化请求.params.clientInfo.version -ne '0.1.0' -or $初始化请求.params.capabilities.experimentalApi -ne $true -or $null -ne $初始化请求.params.capabilities.optOutNotificationMethods) { exit 6 }
+$pending = [TwinnyStdinReader]::ReadLineAsync()
+if ($pending.Wait(100)) { exit 4 }
+[Console]::Out.WriteLine('{"id":17,"result":{"userAgent":"codex-test"}}')
+$通知 = $pending.GetAwaiter().GetResult() | ConvertFrom-Json
+if ($通知.method -ne 'initialized' -or $null -ne $通知.id) { exit 3 }
+[Console]::Out.WriteLine('{"method":"test/initialized"}')
+Start-Sleep -Seconds 60
+"#,
+            r#"early_file=$(mktemp) || exit 5
+reader=
+trap 'if [ -n "$reader" ]; then kill "$reader" 2>/dev/null || :; fi; rm -f "$early_file"' 0
+IFS= read -r initialize || exit 2
+case "$initialize" in *'"method":"initialize"'*) ;; *) exit 2 ;; esac
+case "$initialize" in *'"name":"twinny-test"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"title":"Twinny Test"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"version":"0.1.0"'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"experimentalApi":true'*) ;; *) exit 6 ;; esac
+case "$initialize" in *'"optOutNotificationMethods":null'*) ;; *) exit 6 ;; esac
+exec 3<&0
+(
+  if IFS= read -r early <&3; then printf '%s\n' "$early" > "$early_file"; fi
+) &
+reader=$!
+sleep 1
+if [ -s "$early_file" ]; then exit 4; fi
+printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'
+wait "$reader" || exit 3
+reader=
+IFS= read -r notification < "$early_file" || exit 3
+[ "$notification" = '{"method":"initialized"}' ] || exit 3
+printf '%s\n' '{"method":"test/initialized"}'
+rm -f "$early_file"
+exec sleep 60"#,
+        )
+        .await;
+
+        let 初始化调用 = process.initialize(
+            17,
+            json!({
+                "clientInfo": {"name": "twinny-test", "title": "Twinny Test", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": true, "optOutNotificationMethods": null}
+            }),
+        );
+        let 初始化响应 = tokio::time::timeout(Duration::from_secs(20), 初始化调用)
+            .await
+            .expect("initialize handshake should not hang")
+            .expect("Codex initialize handshake should succeed");
+
+        assert_eq!(
+            初始化响应,
+            json!({ "id": 17, "result": { "userAgent": "codex-test" } })
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(20), process.next_event())
+                .await
+                .expect("test server should acknowledge without hanging")
+                .expect("test server should emit its acknowledgement"),
+            AppServerEvent::Notification(json!({ "method": "test/initialized" }))
+        );
+        process
+            .terminate_and_wait()
+            .await
+            .expect("test server should be cleaned up");
+    }
+
+    #[tokio::test]
+    async fn initialize_error_does_not_send_initialized() {
+        let mut process = initialize_error_server().await;
+        let 初始化结果 = tokio::time::timeout(
+            Duration::from_secs(20),
+            process.initialize(17, json!({ "clientInfo": {}, "capabilities": null })),
+        )
+        .await
+        .expect("initialize error response should not hang");
+
+        assert!(matches!(初始化结果, Err(AppServerError::Remote { .. })));
+        process
+            .send(&json!({ "method": "test/probe" }))
+            .await
+            .expect("test probe should be sent after initialize returns");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(20), process.next_event())
+                .await
+                .expect("server should acknowledge absence of an extra notification")
+                .expect("server should emit an acknowledgement after stdin EOF"),
+            AppServerEvent::Notification(json!({ "method": "test/no-initialized" }))
+        );
+        process
+            .terminate_and_wait()
+            .await
+            .expect("test server should be cleaned up");
     }
 
     #[test]
