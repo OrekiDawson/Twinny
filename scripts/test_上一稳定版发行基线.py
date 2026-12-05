@@ -1,6 +1,10 @@
 import hashlib
+import os
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +12,50 @@ import 上一稳定版发行基线 as 基线
 
 
 class 稳定版基线测试(unittest.TestCase):
+    def test_稳定版慢速下载受总时限约束(self):
+        已连接 = threading.Event()
+        class 慢响应(BaseHTTPRequestHandler):
+            def log_message(self, *参数):
+                pass
+
+            def do_GET(self):
+                已连接.set()
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for _ in range(20):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        服务器 = ThreadingHTTPServer(("127.0.0.1", 0), 慢响应)
+        线程 = threading.Thread(target=服务器.serve_forever, daemon=True)
+        线程.start()
+        try:
+            with tempfile.TemporaryDirectory() as 目录:
+                (Path(目录) / "sitecustomize.py").write_text('''
+import os, urllib.request
+original_open = urllib.request.OpenerDirector.open
+def open_local(self, request, *args, **kwargs):
+    if request.full_url != "https://github.com/slow":
+        raise RuntimeError("隔离演练拒绝未知地址")
+    local = urllib.request.Request("http://127.0.0.1:" + os.environ["TWINNY_TEST_PORT"] + "/slow")
+    return original_open(self, local, *args, **kwargs)
+urllib.request.OpenerDirector.open = open_local
+''', encoding="utf-8")
+                with patch.dict(os.environ, {"PYTHONPATH": 目录, "TWINNY_TEST_PORT": str(服务器.server_port)}):
+                    开始 = time.monotonic()
+                    with self.assertRaises(TimeoutError):
+                        基线.下载("https://github.com/slow", 1024, 开始 + 1.5)
+                    self.assertTrue(已连接.is_set())
+                    self.assertLess(time.monotonic() - 开始, 4)
+        finally:
+            服务器.shutdown()
+            服务器.server_close()
+            线程.join()
+
     def test_选择最高已发布稳定版(self):
         记录 = [
             {"tag_name": "2.0.0", "draft": True, "prerelease": False},

@@ -1,6 +1,7 @@
 """GitHub 发行管理；仅用于构建和交付，不属于产品运行时。"""
 
 import argparse
+import email.message
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from 发行网络 import 网络执行错误, 网络时限错误, 执行网络操作
 
 
 发行仓库 = "OrekiDawson/Twinny"
@@ -42,13 +44,32 @@ class GitHub接口:
         if not 令牌 and not 允许匿名读取:
             raise ValueError("缺少 GitHub 令牌")
         self._令牌 = 令牌
-        self._请求器 = 请求器 or urllib.request.build_opener(禁止重定向())
+        self._请求器 = 请求器
         self._基址 = f"https://api.github.com/repos/{发行仓库}"
 
     def 请求(self, 路径, 方法="GET", 数据=None, 超时=30, 基址=None):
         地址 = (基址 or self._基址) + 路径
         if 方法 != "GET" and not self._令牌:
             raise ValueError("写入发行需要 GitHub 令牌")
+        if self._请求器 is None:
+            是JSON = isinstance(数据, (dict, list))
+            请求体 = json.dumps(数据, ensure_ascii=False).encode("utf-8") if 是JSON else (数据 or b"")
+            参数 = {"operation": "api", "token": self._令牌, "path": 路径, "method": 方法,
+                  "timeout": 超时, "base": 基址 or self._基址, "json": 是JSON, "has_body": 数据 is not None}
+            try:
+                元数据, 正文 = 执行网络操作(参数, 超时, 请求体)
+            except 网络时限错误 as 错误:
+                raise 请求超时("GitHub 请求超时") from 错误
+            except 网络执行错误 as 错误:
+                if 错误.类型 == "响应超限":
+                    raise 响应超限(str(错误)) from 错误
+                if 错误.类型 == "请求超时":
+                    raise 请求超时(str(错误)) from 错误
+                raise ValueError(str(错误)) from 错误
+            响应头 = email.message.Message()
+            for 名称, 值 in 元数据["headers"]:
+                响应头[名称] = 值
+            return 元数据["status"], 响应头, json.loads(正文)
         请求头 = {"Accept": "application/vnd.github+json", "User-Agent": "twinny-release"}
         if self._令牌:
             请求头["Authorization"] = f"Bearer {self._令牌}"

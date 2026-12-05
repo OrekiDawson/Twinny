@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from 发行渠道 import GitHub接口, 发行渠道, 读取标签, 比较版本, 验证稳定版升级
+from 发行网络 import 网络执行错误, 网络时限错误, 执行网络操作
 
 _归档上限 = 128 * 1024 * 1024
 _摘要上限 = 4096
@@ -39,10 +40,21 @@ class 安全重定向(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(请求, 文件指针, 状态, 信息, 响应头, 可信下载地址(新地址))
 
 
-def 下载(地址, 上限, 截止):
+def 下载(地址, 上限, 截止, _直接=False):
     剩余 = 截止 - time.monotonic()
     if 剩余 <= 0:
         raise TimeoutError("稳定版下载超时")
+    if not _直接:
+        可信下载地址(地址)
+        try:
+            _, 内容 = 执行网络操作({"operation": "download", "url": 地址, "limit": 上限, "timeout": 剩余}, 剩余)
+            return 内容
+        except 网络时限错误 as 错误:
+            raise TimeoutError("稳定版下载超时") from 错误
+        except 网络执行错误 as 错误:
+            if 错误.类型 in ("TimeoutError", "timeout"):
+                raise TimeoutError("稳定版下载超时") from 错误
+            raise ValueError(str(错误)) from 错误
     请求器 = urllib.request.build_opener(安全重定向())
     请求 = urllib.request.Request(可信下载地址(地址), headers={"User-Agent": "twinny-release-acceptance"})
     with 请求器.open(请求, timeout=剩余) as 响应:

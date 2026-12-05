@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,6 +46,37 @@ class 模拟服务:
 
 
 class 发行测试(unittest.TestCase):
+    def test_持续返回数据仍受总时限约束(self):
+        class 慢响应(BaseHTTPRequestHandler):
+            def log_message(self, *参数):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for 字节 in b"[          ]":
+                        self.wfile.write(bytes([字节]))
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        服务器 = ThreadingHTTPServer(("127.0.0.1", 0), 慢响应)
+        线程 = threading.Thread(target=服务器.serve_forever, daemon=True)
+        线程.start()
+        try:
+            接口 = 发行.GitHub接口("test")
+            接口._基址 = f"http://127.0.0.1:{服务器.server_port}"
+            开始 = time.monotonic()
+            with self.assertRaises(发行.请求超时):
+                接口.请求("/slow", 超时=1.5)
+            self.assertLess(time.monotonic() - 开始, 4)
+        finally:
+            服务器.shutdown()
+            服务器.server_close()
+            线程.join()
+
     def test_渠道及版本顺序(self):
         self.assertEqual(发行.发行渠道("1.0.0-alpha.2.3"), "alpha")
         self.assertEqual(发行.发行渠道("1.0.0-rc.1"), "rc")
@@ -189,13 +221,14 @@ class 发行测试(unittest.TestCase):
                 根 = Path(目录)
                 (根 / "scripts").mkdir()
                 shutil.copy(Path(发行.__file__), 根 / "scripts/发行渠道.py")
+                shutil.copy(Path(发行.__file__).with_name("发行网络.py"), 根 / "scripts/发行网络.py")
                 (根 / "artifacts").mkdir()
                 名称 = f"codex-twinny-bridge-{版本}.tgz"
                 内容 = b"isolated candidate"
                 (根 / "artifacts" / 名称).write_bytes(内容)
                 (根 / "artifacts/SHA256SUMS").write_bytes(f"{hashlib.sha256(内容).hexdigest()}  {名称}\n".encode("ascii"))
                 (根 / "sitecustomize.py").write_text('''
-import json, os, socket, subprocess, types, urllib.parse, urllib.request
+import json, os, socket, subprocess, sys, types, urllib.parse, urllib.request
 port = int(os.environ["TWINNY_TEST_PORT"])
 original_connect = socket.create_connection
 def connect(address, *args, **kwargs):
@@ -218,8 +251,11 @@ def open_local(self, request, *args, **kwargs):
     local = urllib.request.Request(target, data=request.data, headers=dict(request.header_items()), method=request.get_method())
     return original_open(self, local, *args, **kwargs)
 urllib.request.OpenerDirector.open = open_local
+original_run = subprocess.run
 def fake_git(args, **kwargs):
     if args[:4] != ["git", "ls-remote", "--tags", "--refs"]:
+        if len(args) == 4 and args[0] == sys.executable and args[1] == "-B" and args[2].endswith("发行网络.py") and args[3] == "--worker":
+            return original_run(args, **kwargs)
         raise RuntimeError("隔离演练禁止其他子进程")
     import http.client
     client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -233,7 +269,7 @@ subprocess.run = fake_git
                 环境.update(PYTHONPATH=str(根), TWINNY_TEST_PORT=str(服务器.server_port), GH_TOKEN="isolated-test", GITHUB_RUN_ID="123", GITHUB_SHA=提交, RELEASE_SHA=提交, RELEASE_VERSION=版本)
                 命令 = [标签命令[0], 发布命令[0].replace("${{ needs.build.outputs.version }}", "$RELEASE_VERSION")]
                 for 条目 in 命令:
-                    结果 = subprocess.run([bash, "-c", 条目], cwd=根, env=环境, timeout=30, capture_output=True, text=True)
+                    结果 = subprocess.run([bash, "-c", 条目], cwd=根, env=环境, timeout=30, capture_output=True, text=True, encoding="utf-8", errors="replace")
                     self.assertEqual(结果.returncode, 0, 结果.stderr)
                 self.assertEqual(状态["tags"], {版本: 提交})
                 self.assertFalse(状态["release"]["draft"])
