@@ -1986,6 +1986,54 @@ mod tests {
         测试内部写屏障(false, true, false).await;
     }
 
+    #[tokio::test]
+    async fn 无法确认写入终结时返回未知() {
+        let (发送, 接收) = oneshot::channel();
+        drop(发送);
+        assert!(matches!(
+            写入终结屏障(接收).等待().await,
+            Err(连接错误::已断开)
+        ));
+    }
+
+    #[tokio::test]
+    async fn 连接关闭须等待派发写入的清理() {
+        let mut 进程 = test_app_server(
+            r#"$流=[Console]::OpenStandardInput(); $缓冲=New-Object byte[] 4096; $已读=0; while ($已读 -lt $缓冲.Length) { $本次=$流.Read($缓冲,$已读,$缓冲.Length-$已读); if ($本次 -eq 0) { exit 2 }; $已读 += $本次 }; [Console]::Out.WriteLine('{"method":"ready"}'); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"ready"}'; exec sleep 60"#,
+        ).await;
+        let (进入发送, 进入接收) = oneshot::channel();
+        let (放行发送, 放行接收) = oneshot::channel();
+        进程.写入等待测试钩子 = Some((进入发送, 放行接收));
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let (_响应, 屏障) =
+            连接.发起内部请求("blocked", json!({"payload": "x".repeat(2 * 1024 * 1024)}));
+        let mut 屏障等待 = Box::pin(屏障.等待());
+        let 收到 = tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+            .await
+            .unwrap();
+        assert!(matches!(收到, Some(AppServerEvent::Notification(v)) if v["method"] == "ready"));
+        let 关闭 = tokio::spawn(async move { 连接.关闭().await });
+        tokio::time::timeout(Duration::from_secs(10), 进入接收)
+            .await
+            .unwrap()
+            .expect("连接关闭必须进入写入清理");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut 屏障等待)
+                .await
+                .is_err()
+        );
+        放行发送.send(()).unwrap();
+        let 终态 = tokio::time::timeout(Duration::from_secs(10), 屏障等待)
+            .await
+            .unwrap();
+        assert!(matches!(
+            终态,
+            Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
+        ));
+        关闭.await.unwrap().unwrap();
+    }
+
     async fn 验证写入中取消后连接可继续(审批: bool, 原始: bool) {
         static 计数: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let 标识 = format!(

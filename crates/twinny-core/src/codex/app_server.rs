@@ -193,6 +193,11 @@ pub struct AppServerProcess {
     标准错误可排空: bool,
     terminated: bool,
     cleanup_error: Option<String>,
+    #[cfg(test)]
+    pub(super) 写入等待测试钩子: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 async fn read_stream_event_parts(
@@ -406,6 +411,8 @@ impl AppServerProcess {
             标准错误可排空: false,
             terminated: false,
             cleanup_error: None,
+            #[cfg(test)]
+            写入等待测试钩子: None,
         })
     }
 
@@ -425,6 +432,11 @@ impl AppServerProcess {
     /// 等待写入端已派发的操作结束；不证明被取消的 JSON 帧已经完整送达。
     /// 调用方应在终止上游后施加期限，并将错误或超时视为写入状态未知。
     pub async fn 等待已派发写入(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some((已进入, 放行)) = self.写入等待测试钩子.take() {
+            let _ = 已进入.send(());
+            let _ = 放行.await;
+        }
         self.stdin.flush().await
     }
 
@@ -1301,6 +1313,7 @@ pub(super) mod tests {
             标准错误可排空: false,
             terminated: false,
             cleanup_error: None,
+            写入等待测试钩子: None,
         }
     }
 
