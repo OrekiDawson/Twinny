@@ -175,6 +175,11 @@ pub fn terminate_job_processes(job: BorrowedHandle<'_>, timeout: Duration) -> io
     }
 }
 
+/// Returns whether every process assigned to the Windows Job Object has exited.
+pub fn job_is_empty(job: BorrowedHandle<'_>) -> io::Result<bool> {
+    Ok(job_process_count(job.as_raw_handle().cast())? == 0)
+}
+
 fn job_process_count(job: windows_sys::Win32::Foundation::HANDLE) -> io::Result<u32> {
     let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     // SAFETY: `accounting` is writable for its full size and `job` is held by the caller.

@@ -468,6 +468,9 @@ impl AppServerProcess {
         ) {
             self.标准错误可排空 = false;
         }
+        if matches!(&event.event, AppServerEvent::Exited(_)) {
+            self.terminated = true;
+        }
         Ok(event.event)
     }
 
@@ -837,26 +840,42 @@ impl AppServerProcess {
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<ExitStatus, AppServerError> {
-        let status = self
-            .child
-            .terminate_and_wait()
-            .await
-            .map_err(|错误| match 错误 {
-                ProcessError::Io(错误) => AppServerError::Io(错误),
-                ProcessError::ProcessTreeTermination(错误) => {
-                    AppServerError::ProcessTreeTermination(错误)
+        let observed_status = self.child.try_wait_root().map_err(AppServerError::Io)?;
+        match self.child.terminate_and_wait().await {
+            Ok(status) => {
+                self.terminated = true;
+                Ok(status)
+            }
+            Err(error) => {
+                let status_from_error = match &error {
+                    ProcessError::Poll(ProcessWaitError::Cleanup { status, .. }) => Some(*status),
+                    _ => None,
+                };
+                let observed_status = observed_status
+                    .or(status_from_error)
+                    .or_else(|| self.child.try_wait_root().ok().flatten());
+                let cleanup_error = error.to_string();
+                self.cleanup_error = Some(cleanup_error.clone());
+                match observed_status {
+                    Some(status) => Err(AppServerError::ProcessCleanupAfterExit {
+                        status,
+                        cleanup_error,
+                    }),
+                    None => Err(match error {
+                        ProcessError::Io(error)
+                        | ProcessError::Poll(ProcessWaitError::Io(error)) => {
+                            AppServerError::Io(error)
+                        }
+                        ProcessError::ProcessTreeTermination(error) => {
+                            AppServerError::ProcessTreeTermination(error)
+                        }
+                        ProcessError::Poll(ProcessWaitError::Cleanup { .. }) => {
+                            unreachable!("cleanup errors always retain the observed root status")
+                        }
+                    }),
                 }
-                ProcessError::Poll(ProcessWaitError::Io(错误)) => AppServerError::Io(错误),
-                ProcessError::Poll(ProcessWaitError::Cleanup {
-                    status,
-                    cleanup_error,
-                }) => AppServerError::ProcessCleanupAfterExit {
-                    status,
-                    cleanup_error,
-                },
-            })?;
-        self.terminated = true;
-        Ok(status)
+            }
+        }
     }
 
     pub fn id(&self) -> Option<u32> {

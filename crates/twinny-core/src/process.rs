@@ -27,7 +27,7 @@ use process_wrap::tokio::{
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 #[cfg(windows)]
-use twinny_win_process::{DirectProcessHandle, terminate_job_processes};
+use twinny_win_process::{DirectProcessHandle, job_is_empty, terminate_job_processes};
 #[cfg(windows)]
 type WrappedChild = Box<dyn ChildWrapper>;
 #[cfg(not(windows))]
@@ -476,6 +476,15 @@ impl ManagedProcess {
 
     pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, ProcessWaitError> {
         let status = self.try_wait_root()?;
+        #[cfg(windows)]
+        if status.is_some_and(|status| status.success())
+            && !self.进程树终止已确认.load(Ordering::Acquire)
+        {
+            if !job_is_empty(self.job_handle.as_handle())? {
+                return Ok(None);
+            }
+            self.进程树终止已确认.store(true, Ordering::Release);
+        }
         if let Some(status) = status
             && !status.success()
             && !self.进程树终止已确认.load(Ordering::Acquire)
@@ -649,10 +658,18 @@ impl ManagedProcess {
                     self.clear_cleanup_error();
                 }
             }
-            match 根进程退出状态 {
-                Some(status) => Ok(status),
-                None => self.child.wait().await.map_err(ProcessError::Io),
-            }
+            let wait_status = self
+                .child
+                .wait()
+                .await
+                .map_err(|error| match 根进程退出状态 {
+                    Some(status) => ProcessError::Poll(ProcessWaitError::Cleanup {
+                        status,
+                        cleanup_error: error.to_string(),
+                    }),
+                    None => ProcessError::Io(error),
+                })?;
+            Ok(根进程退出状态.unwrap_or(wait_status))
         }
 
         #[cfg(unix)]
@@ -1264,7 +1281,7 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 23",
+                "$info = [Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $descendant = [Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($descendant.Id); exit 0",
             ])
             .spawn()
             .unwrap();
@@ -1275,7 +1292,8 @@ mod tests {
         reader.read_line(&mut descendant_id).await.unwrap();
         let descendant_id = descendant_id.trim().parse::<u32>().unwrap();
 
-        assert_eq!(process.wait_root().await.unwrap().code(), Some(23));
+        assert_eq!(process.wait_root().await.unwrap().code(), Some(0));
+        assert!(process.try_wait().unwrap().is_none());
         let cleanup = tokio::task::spawn_blocking(move || {
             terminate_job_processes(job_handle.as_handle(), Duration::from_secs(5))
         })
