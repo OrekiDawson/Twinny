@@ -422,6 +422,12 @@ impl AppServerProcess {
         self.send_inner(message, None).await
     }
 
+    /// 等待写入端已派发的操作结束；不证明被取消的 JSON 帧已经完整送达。
+    /// 调用方应在终止上游后施加期限，并将错误或超时视为写入状态未知。
+    pub async fn 等待已派发写入(&mut self) -> std::io::Result<()> {
+        self.stdin.flush().await
+    }
+
     /// 写入受阻时按读取顺序交付事件；接收方必须立即返回并自行限制积压。
     /// stdout 关闭与进程退出作为发送错误返回，不通过回调交付。
     pub(crate) async fn send_with_event_sink(
@@ -1113,6 +1119,68 @@ pub(super) mod tests {
 
     fn spawn_test_child(command: Command) -> std::io::Result<ManagedProcess> {
         ManagedProcess::spawn(command)
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 派发写入屏障等待后台阻塞写结束() {
+        let 放行 = std::env::temp_dir().join(format!(
+            "twinny-write-barrier-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let 脚本 = format!(
+            r#"[Console]::Out.WriteLine('{{"method":"ready"}}'); [Console]::Out.Flush(); while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 10 }}; $流=[Console]::OpenStandardInput(); $缓冲=New-Object byte[] 8192; while ($流.Read($缓冲,0,$缓冲.Length) -gt 0) {{}}"#,
+            放行.to_string_lossy().replace('\'', "''")
+        );
+        let mut 进程 = test_app_server(&脚本, "").await;
+        assert!(
+            matches!(进程.next_event().await.unwrap(), AppServerEvent::Notification(值) if 值["method"] == "ready")
+        );
+        let 数据 = vec![b'x'; 8 * 1024 * 1024];
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), 进程.stdin.write_all(&数据))
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), 进程.等待已派发写入())
+                .await
+                .is_err()
+        );
+        std::fs::write(&放行, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), 进程.等待已派发写入())
+            .await
+            .unwrap()
+            .unwrap();
+        进程.terminate_and_wait().await.unwrap();
+        std::fs::remove_file(放行).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 终止上游后可等待派发写入结束() {
+        let mut 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"ready"}'); [Console]::Out.Flush(); Start-Sleep -Seconds 60"#,
+            "",
+        ).await;
+        assert!(
+            matches!(进程.next_event().await.unwrap(), AppServerEvent::Notification(值) if 值["method"] == "ready")
+        );
+        let 数据 = vec![b'x'; 8 * 1024 * 1024];
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), 进程.stdin.write_all(&数据))
+                .await
+                .is_err()
+        );
+        进程.terminate_and_wait().await.unwrap();
+        // 写端可能报告 BrokenPipe；它的结果不能证明完整帧已送达。
+        let _写入结果 = tokio::time::timeout(Duration::from_secs(10), 进程.等待已派发写入())
+            .await
+            .expect("后台写入未结束");
     }
 
     #[tokio::test]
