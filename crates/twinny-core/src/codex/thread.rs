@@ -283,32 +283,35 @@ mod tests {
             let mut 失败发送 = Some(失败发送);
             let mut 目标 = None::<String>;
             let mut 目标接收中 = true;
-            let mut 暂存 = std::collections::VecDeque::<(Value, usize)>::new();
-            let mut 暂存字节 = 0_usize;
+            let mut 轮次输出 = std::collections::HashMap::<
+                (String, String),
+                (std::collections::VecDeque<u8>, bool),
+            >::new();
+            let mut 轮次状态 = std::collections::HashMap::<String, String>::new();
             let mut 甲轮次 = None::<String>;
             let mut 甲状态 = None::<String>;
             let mut 乙状态 = None::<String>;
-            let mut 尾部 =
-                std::collections::HashMap::<String, std::collections::VecDeque<u8>>::new();
-            let mut 乙输出匹配 = false;
             const 标记: &[u8] = b"TWINNY_SECOND_OK";
             loop {
-                let 事件 = if 目标.is_some() && !暂存.is_empty() {
-                    let (消息, 字节) = 暂存.pop_front().unwrap();
-                    暂存字节 -= 字节;
-                    Some(AppServerEvent::Notification(消息))
-                } else {
-                    tokio::select! {
-                        结果 = &mut 目标接收, if 目标接收中 => {
-                            目标接收中 = false;
-                            match 结果 {
-                                Ok(编号) => 目标 = Some(编号),
-                                Err(_) => { if let Some(发送) = 失败发送.take() { let _ = 发送.send(()); } }
-                            }
-                            continue;
+                let 事件 = tokio::select! {
+                    结果 = &mut 目标接收, if 目标接收中 => {
+                        目标接收中 = false;
+                        match 结果 {
+                            Ok(编号) => 目标 = Some(编号),
+                            Err(_) => { if let Some(发送) = 失败发送.take() { let _ = 发送.send(()); } }
                         }
-                        事件 = 事件.recv() => 事件,
+                        if let Some(编号) = &目标 {
+                            乙状态 = 轮次状态.get(编号).cloned();
+                            if let (Some(甲状态), Some(乙状态)) = (&甲状态, &乙状态)
+                                && let Some(发送) = 完成发送.take()
+                            {
+                                let 匹配 = 轮次输出.iter().any(|((轮次, _), (_, 匹配))| 轮次 == 编号 && *匹配);
+                                let _ = 发送.send((甲状态.clone(), 乙状态.clone(), 编号.clone(), 匹配));
+                            }
+                        }
+                        continue;
                     }
+                    事件 = 事件.recv() => 事件,
                 };
                 let Some(事件) = 事件 else { break };
                 if matches!(事件, AppServerEvent::ServerRequest(_)) {
@@ -340,36 +343,24 @@ mod tests {
                     }
                 }
                 if 参数["threadId"] == 乙
-                    && 目标.is_none()
-                    && (消息["method"] == "item/agentMessage/delta"
-                        || 消息["method"] == "turn/completed")
+                    && 消息["method"] == "item/agentMessage/delta"
+                    && let (Some(轮次), Some(条目), Some(片段)) = (
+                        参数["turnId"].as_str(),
+                        参数["itemId"].as_str(),
+                        参数["delta"].as_str(),
+                    )
+                    && (目标.is_none() || Some(轮次) == 目标.as_deref())
                 {
-                    let 字节 = serde_json::to_vec(&消息)
-                        .map(|值| 值.len())
-                        .unwrap_or(usize::MAX);
-                    if 暂存.len() >= 64 || 字节 > (8 * 1024 * 1024_usize).saturating_sub(暂存字节)
+                    let 键 = (轮次.to_owned(), 条目.to_owned());
+                    if 轮次.len() > 1024
+                        || 条目.len() > 1024
+                        || (轮次输出.len() >= 64 && !轮次输出.contains_key(&键))
                     {
                         if let Some(发送) = 失败发送.take() {
                             let _ = 发送.send(());
                         }
                     } else {
-                        暂存字节 += 字节;
-                        暂存.push_back((消息, 字节));
-                    }
-                    continue;
-                }
-                if 参数["threadId"] == 乙
-                    && 消息["method"] == "item/agentMessage/delta"
-                    && 参数["turnId"].as_str() == 目标.as_deref()
-                    && let (Some(条目), Some(片段)) =
-                        (参数["itemId"].as_str(), 参数["delta"].as_str())
-                {
-                    if 条目.len() > 1024 || (尾部.len() >= 64 && !尾部.contains_key(条目)) {
-                        if let Some(发送) = 失败发送.take() {
-                            let _ = 发送.send(());
-                        }
-                    } else {
-                        let 窗口 = 尾部.entry(条目.to_owned()).or_default();
+                        let (窗口, 匹配) = 轮次输出.entry(键).or_default();
                         for 字节 in 片段.bytes() {
                             窗口.push_back(字节);
                             if 窗口.len() > 标记.len() {
@@ -378,7 +369,7 @@ mod tests {
                             if 窗口.len() == 标记.len()
                                 && 窗口.iter().copied().eq(标记.iter().copied())
                             {
-                                乙输出匹配 = true;
+                                *匹配 = true;
                             }
                         }
                     }
@@ -388,19 +379,61 @@ mod tests {
                     {
                         甲状态 = 参数["turn"]["status"].as_str().map(str::to_owned);
                     } else if 参数["threadId"] == 乙
-                        && 参数["turn"]["id"].as_str() == 目标.as_deref()
+                        && let (Some(轮次), Some(状态)) =
+                            (参数["turn"]["id"].as_str(), 参数["turn"]["status"].as_str())
                     {
-                        乙状态 = 参数["turn"]["status"].as_str().map(str::to_owned);
+                        if 轮次.len() > 1024
+                            || 状态.len() > 1024
+                            || (轮次状态.len() >= 64 && !轮次状态.contains_key(轮次))
+                        {
+                            if let Some(发送) = 失败发送.take() {
+                                let _ = 发送.send(());
+                            }
+                        } else {
+                            轮次状态.insert(轮次.to_owned(), 状态.to_owned());
+                            if Some(轮次) == 目标.as_deref() {
+                                乙状态 = Some(状态.to_owned());
+                            }
+                        }
                     }
                 }
                 if let (Some(甲状态), Some(乙状态), Some(乙轮次)) = (&甲状态, &乙状态, &目标)
                     && let Some(发送) = 完成发送.take()
                 {
-                    let _ = 发送.send((甲状态.clone(), 乙状态.clone(), 乙轮次.clone(), 乙输出匹配));
+                    let 匹配 = 轮次输出
+                        .iter()
+                        .any(|((轮次, _), (_, 匹配))| 轮次 == 乙轮次 && *匹配);
+                    let _ = 发送.send((甲状态.clone(), 乙状态.clone(), 乙轮次.clone(), 匹配));
                 }
             }
         });
         (目标发送, 开始接收, 完成接收, 失败接收, 消费者)
+    }
+
+    #[tokio::test]
+    async fn 目标交付前短增量突发按轮次和条目聚合() {
+        let 进程 = test_app_server(
+            r#"for ($i=0; $i -lt 100; $i++) { [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"b","turnId":"tb","itemId":"ib","delta":"x"}}') }; [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"b","turnId":"tb","itemId":"ib","delta":"TWINNY_SECOND_OK"}}'); [Console]::Out.WriteLine('{"method":"test/consume","params":{"stage":"burst"}}'); $req=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"ta"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"ta","status":"interrupted"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"tb","status":"completed"}}}'); [Console]::Out.WriteLine('{"id":'+$req.id+',"result":{}}'); Start-Sleep -Seconds 60"#,
+            r#"i=0; while [ "$i" -lt 100 ]; do printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"b","turnId":"tb","itemId":"ib","delta":"x"}}'; i=$((i+1)); done; printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"b","turnId":"tb","itemId":"ib","delta":"TWINNY_SECOND_OK"}}' '{"method":"test/consume","params":{"stage":"burst"}}'; IFS= read -r req; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"ta"}}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"ta","status":"interrupted"}}}' '{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"tb","status":"completed"}}}' '{"id":1,"result":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 事件) = Codex连接::启动(进程);
+        let (确认发送, mut 确认接收) = tokio::sync::mpsc::channel(1);
+        let (目标, _开始, 完成, mut 失败, 消费者) =
+            观察双会话(事件, "a".into(), "b".into(), Some(确认发送));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(确认接收.recv().await.as_deref(), Some("burst"));
+            assert!(失败.try_recv().is_err());
+            目标.send("tb".into()).unwrap();
+            连接.请求("continue", json!({})).await.unwrap();
+            assert_eq!(
+                完成.await.unwrap(),
+                ("interrupted".into(), "completed".into(), "tb".into(), true)
+            );
+        })
+        .await
+        .unwrap();
+        连接.关闭().await.unwrap();
+        消费者.await.unwrap();
     }
 
     #[tokio::test]
