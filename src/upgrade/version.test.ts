@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareTwinnyVersions, isExpectedTwinnyVersion, parseTwinnyVersion, upgradeTagForChannel } from "./version.js";
+import { compareTwinnyVersions, isExpectedTwinnyVersion, parseTwinnyVersion } from "./version.js";
 
 describe("Twinny SemVer 2.0.0 handling", () => {
   it("accepts stable, prerelease and build metadata forms", () => {
@@ -43,8 +43,4 @@ describe("Twinny SemVer 2.0.0 handling", () => {
     expect(compareTwinnyVersions("dev", "1.2.3")).toBeUndefined();
   });
 
-  it("maps user update channels to stable and prerelease dist-tags", () => {
-    expect(upgradeTagForChannel("stable")).toBe("latest");
-    expect(upgradeTagForChannel("beta")).toBe("beta");
-  });
 });

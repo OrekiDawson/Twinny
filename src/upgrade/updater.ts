@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execa } from "execa";
 import { createRuntimePaths } from "../config/paths.js";
 import {
@@ -17,7 +17,7 @@ import { systemdUserServicePathForHomeRandom } from "../systemd/install.js";
 import { systemdUnitNameForHomeRandom } from "../systemd/unit.js";
 import type { TwinnyConfig, UpgradeChannel } from "../types.js";
 import { windowsTaskNameForHomeRandom, windowsTaskUsesEntrypoint } from "../windows/task.js";
-import { compareTwinnyVersions, isExpectedTwinnyVersion, parseTwinnyVersion, upgradeTagForChannel } from "./version.js";
+import { compareTwinnyVersions, isExpectedTwinnyVersion, parseTwinnyVersion } from "./version.js";
 
 type CommandRunner = typeof execa;
 
@@ -29,18 +29,18 @@ export type TwinnyUpgradeDisabledReason =
   | "invalid-current-version"
   | "invalid-candidate-version"
   | "prerelease-on-stable-channel"
-  | "missing-dist-tag";
+  | "missing-release";
 
 export interface TwinnyUpgradeCheckResult {
   currentVersion: string;
   currentVersionValid: boolean;
   channel: UpgradeChannel;
-  tag: "latest" | "beta";
-  registry?: string;
   packageName: string;
   candidateVersion?: string;
   candidateVersionValid: boolean;
-  candidatePublishTime?: string;
+  candidateReleaseTime?: string;
+  artifactUrl?: string;
+  artifactSha256?: string;
   changelogUrl?: string;
   updateAvailable: boolean;
   comparison?: number;
@@ -71,6 +71,7 @@ export interface CheckTwinnyUpgradeOptions {
   registry?: string;
   packageName?: string;
   runCommand?: CommandRunner;
+  fetchImpl?: typeof fetch;
 }
 
 export interface PrepareTwinnyUpgradeOptions extends CheckTwinnyUpgradeOptions {
@@ -89,11 +90,6 @@ export interface ScheduleTwinnyServiceRestartOptions {
   helperDelayMs?: number;
   expectedVersion?: string;
   spawnHelper?: boolean;
-}
-
-interface NpmPackageMetadata {
-  distTags: Record<string, string>;
-  time: Record<string, string>;
 }
 
 interface HelperPayload {
@@ -130,31 +126,30 @@ type HelperServicePayload =
 
 export async function checkForTwinnyUpgrade(options: CheckTwinnyUpgradeOptions): Promise<TwinnyUpgradeCheckResult> {
   const packageName = options.packageName ?? DEFAULT_PACKAGE_NAME;
-  const tag = upgradeTagForChannel(options.channel);
-  const metadata = await readNpmPackageMetadata({
+  const candidate = await readGitHubReleaseMetadata({
+    channel: options.channel,
     packageName,
-    registry: options.registry,
-    runCommand: options.runCommand ?? execa
+    fetchImpl: options.fetchImpl ?? fetch
   });
-  const candidateVersion = metadata.distTags[tag];
+  const candidateVersion = candidate?.version;
   const currentVersionValid = isExpectedTwinnyVersion(options.currentVersion);
   const candidateVersionValid = candidateVersion ? isExpectedTwinnyVersion(candidateVersion) : false;
   const base = {
     currentVersion: options.currentVersion,
     currentVersionValid,
     channel: options.channel,
-    tag,
-    ...(options.registry ? { registry: options.registry } : {}),
     packageName,
     ...(candidateVersion ? {
       candidateVersion,
-      candidatePublishTime: metadata.time[candidateVersion],
+      candidateReleaseTime: candidate.publishedAt,
+      artifactUrl: candidate.artifactUrl,
+      artifactSha256: candidate.artifactSha256,
       changelogUrl: twinnyChangelogUrl(candidateVersion)
     } : {}),
     candidateVersionValid
   };
   if (!candidateVersion) {
-    return { ...base, updateAvailable: false, disabledReason: "missing-dist-tag" };
+    return { ...base, updateAvailable: false, disabledReason: "missing-release" };
   }
   if (!currentVersionValid) {
     return { ...base, updateAvailable: false, disabledReason: "invalid-current-version" };
@@ -189,11 +184,16 @@ export async function prepareAndScheduleTwinnyUpgrade(
   const preparedRunnerDir = path.join(downloadDir, "runner");
   await fs.rm(downloadDir, { recursive: true, force: true });
   await fs.mkdir(downloadDir, { recursive: true });
+  if (!check.artifactUrl || !check.artifactSha256) {
+    throw new Error("GitHub Release is missing a verified Twinny package asset");
+  }
   await installTwinnyRunner({
     runnerDir: preparedRunnerDir,
-    packageSpec: `${check.packageName}@${check.candidateVersion}`,
+    packageUrl: check.artifactUrl,
+    expectedSha256: check.artifactSha256,
     registry: options.registry,
-    runCommand: options.runCommand ?? execa
+    runCommand: options.runCommand ?? execa,
+    fetchImpl: options.fetchImpl ?? fetch
   });
   const scheduled = await scheduleHelper({
     action: "upgrade",
@@ -254,42 +254,89 @@ export function twinnyChangelogUrl(version: string): string {
   return `https://github.com/OrekiDawson/codex-twinny-bridge/blob/${tag}/CHANGELOG.md`;
 }
 
-async function readNpmPackageMetadata(options: {
+interface GitHubReleaseCandidate {
+  version: string;
+  publishedAt?: string;
+  artifactUrl: string;
+  artifactSha256: string;
+}
+
+async function readGitHubReleaseMetadata(options: {
+  channel: UpgradeChannel;
   packageName: string;
-  registry?: string;
-  runCommand: CommandRunner;
-}): Promise<NpmPackageMetadata> {
-  const args = ["view", options.packageName, "dist-tags", "time", "versions", "--json"];
-  if (options.registry) {
-    args.push("--registry", options.registry);
+  fetchImpl: typeof fetch;
+}): Promise<GitHubReleaseCandidate | undefined> {
+  const releases: unknown[] = [];
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "twinny-updater" };
+  for (let page = 1; page <= 10; page += 1) {
+    const response = await options.fetchImpl(
+      `https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=${page}`,
+      { headers, signal: AbortSignal.timeout(15_000) }
+    );
+    if (!response.ok) throw new Error(`GitHub Release lookup failed: ${response.status}`);
+    const pageReleases: unknown = await response.json();
+    if (!Array.isArray(pageReleases)) throw new Error("GitHub Release response is not an array");
+    releases.push(...pageReleases);
+    if (pageReleases.length < 100) break;
+    if (page === 10) throw new Error("GitHub Release lookup exceeded the supported page limit");
   }
-  let stdout: string;
-  try {
-    const result = await options.runCommand("npm", args, { stdio: "pipe" });
-    stdout = String(result.stdout ?? "");
-  } catch (error) {
-    throw new Error(errorOutput(error) || `failed to query npm metadata for ${options.packageName}`, { cause: error });
+
+  const candidates: GitHubReleaseCandidate[] = [];
+  for (const value of releases) {
+    if (!value || typeof value !== "object") continue;
+    const release = value as Record<string, unknown>;
+    if (release.draft !== false || release.prerelease !== (options.channel === "beta") || typeof release.tag_name !== "string") continue;
+    const version = release.tag_name.startsWith("v") ? release.tag_name.slice(1) : release.tag_name;
+    if (!isExpectedTwinnyVersion(version)) continue;
+    const parsed = parseTwinnyVersion(version);
+    if (!parsed || Boolean(parsed.prerelease) !== (options.channel === "beta")) continue;
+    if (!Array.isArray(release.assets)) continue;
+    const assetName = `${options.packageName}-${version}.tgz`;
+    const assets = release.assets.filter((asset): asset is Record<string, unknown> =>
+      Boolean(asset) && typeof asset === "object" && (asset as Record<string, unknown>).name === assetName
+    );
+    if (assets.length !== 1) continue;
+    const asset = assets[0];
+    if (asset.state !== "uploaded" || typeof asset.digest !== "string" || !/^sha256:[0-9a-f]{64}$/i.test(asset.digest)) continue;
+    if (typeof asset.browser_download_url !== "string") continue;
+    const url = new URL(asset.browser_download_url);
+    if (url.protocol !== "https:" || url.hostname !== "github.com" || !url.pathname.startsWith("/OrekiDawson/codex-twinny-bridge/releases/download/")) continue;
+    candidates.push({
+      version,
+      ...(typeof release.published_at === "string" ? { publishedAt: release.published_at } : {}),
+      artifactUrl: url.href,
+      artifactSha256: asset.digest.slice("sha256:".length).toLowerCase()
+    });
   }
-  const parsed = parseNpmJson(stdout);
-  const distTags = objectStringMap(readRecordValue(parsed, ["dist-tags", "distTags"]));
-  const time = objectStringMap(readRecordValue(parsed, ["time"]));
-  return { distTags, time };
+  return candidates.reduce<GitHubReleaseCandidate | undefined>((newest, candidate) => {
+    const comparison = newest ? compareTwinnyVersions(candidate.version, newest.version) : 1;
+    return comparison !== undefined && comparison > 0 ? candidate : newest;
+  }, undefined);
 }
 
 async function installTwinnyRunner(options: {
   runnerDir: string;
-  packageSpec: string;
+  packageUrl: string;
+  expectedSha256: string;
   registry?: string;
   runCommand: CommandRunner;
+  fetchImpl: typeof fetch;
 }): Promise<void> {
-  const args = ["install", "--prefix", options.runnerDir, "--omit=dev", "--no-audit", "--no-fund", options.packageSpec];
+  const response = await options.fetchImpl(options.packageUrl, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok) throw new Error(`GitHub Release package download failed: ${response.status}`);
+  const packageArchive = Buffer.from(await response.arrayBuffer());
+  const actualSha256 = createHash("sha256").update(packageArchive).digest("hex");
+  if (actualSha256 !== options.expectedSha256) throw new Error("GitHub Release package SHA-256 mismatch");
+  const archivePath = path.join(path.dirname(options.runnerDir), "twinny-release.tgz");
+  await fs.writeFile(archivePath, packageArchive, { flag: "wx" });
+  const args = ["install", "--prefix", options.runnerDir, "--omit=dev", "--no-audit", "--no-fund", archivePath];
   if (options.registry) {
     args.push("--registry", options.registry);
   }
   try {
     await options.runCommand("npm", args, { stdio: "pipe" });
   } catch (error) {
-    throw new Error(errorOutput(error) || `failed to download ${options.packageSpec}`, { cause: error });
+    throw new Error(errorOutput(error) || `failed to install ${options.packageUrl}`, { cause: error });
   }
 }
 
@@ -700,37 +747,6 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 `;
-}
-
-function parseNpmJson(stdout: string): unknown {
-  try {
-    return JSON.parse(stdout);
-  } catch (error) {
-    throw new Error("failed to parse npm metadata JSON", { cause: error });
-  }
-}
-
-function readRecordValue(input: unknown, keys: string[]): unknown {
-  if (!input || typeof input !== "object") {
-    return undefined;
-  }
-  const record = input as Record<string, unknown>;
-  for (const key of keys) {
-    if (record[key] !== undefined) {
-      return record[key];
-    }
-  }
-  return undefined;
-}
-
-function objectStringMap(input: unknown): Record<string, string> {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return {};
-  }
-  return Object.fromEntries(
-    Object.entries(input)
-      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
-  );
 }
 
 function createRunId(label: string): string {

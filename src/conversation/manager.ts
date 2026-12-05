@@ -16414,8 +16414,8 @@ function parseUpgradeCommand(
 
 function formatUpgradeCheckMessage(check: TwinnyUpgradeCheckResult): string {
   const candidate = check.candidateVersion
-    ? `候选版本：${check.candidateVersion}（发布时间：${check.candidatePublishTime ?? "未知"}）`
-    : `候选版本：未找到 ${check.tag} dist-tag`;
+    ? `候选版本：${check.candidateVersion}（发布时间：${check.candidateReleaseTime ?? "未知"}）`
+    : `候选版本：未找到符合 ${check.channel} 通道的 GitHub Release`;
   const changelog = check.changelogUrl ? `CHANGELOG: ${check.changelogUrl}` : undefined;
   if (check.disabledReason === "invalid-current-version") {
     return [
@@ -16426,17 +16426,17 @@ function formatUpgradeCheckMessage(check: TwinnyUpgradeCheckResult): string {
   }
   if (check.disabledReason === "invalid-candidate-version") {
     return [
-      `npm ${check.tag} 指向的版本号 ${check.candidateVersion ?? "未知"} 不符合 a.b.c[-时间字符串]，已跳过。`,
+      `GitHub Release 版本号 ${check.candidateVersion ?? "未知"} 不符合 a.b.c[-时间字符串]，已跳过。`,
       `当前版本：${check.currentVersion}`,
       changelog
     ].filter((line): line is string => Boolean(line)).join("\n");
   }
-  if (check.disabledReason === "missing-dist-tag") {
-    return `npm 上没有找到 ${check.packageName} 的 ${check.tag} dist-tag。`;
+  if (check.disabledReason === "missing-release") {
+    return `GitHub Releases 中没有找到 ${check.packageName} 的 ${check.channel} 发行包。`;
   }
   if (check.updateAvailable && check.candidateVersion) {
     return [
-      `发现 Twinny 新版本 ${check.candidateVersion}（发布时间：${check.candidatePublishTime ?? "未知"}）。`,
+      `发现 Twinny 新版本 ${check.candidateVersion}（发布时间：${check.candidateReleaseTime ?? "未知"}）。`,
       `当前版本：${check.currentVersion}`,
       `通道：${check.channel}`,
       `使用 /upgrade ${check.channel} 升级。`,

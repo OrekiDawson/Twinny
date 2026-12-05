@@ -6445,12 +6445,11 @@ describe("ConversationManager", () => {
       currentVersion: "1.1.0",
       currentVersionValid: true,
       channel: "beta" as const,
-      tag: "beta" as const,
-      packageName: "twinny",
+      packageName: "codex-twinny-bridge",
       candidateVersion: "1.2.0-20260605010101",
       candidateVersionValid: true,
-      candidatePublishTime: "2026-06-05T01:02:03.000Z",
-      changelogUrl: "https://github.com/hachiwii/twinny/blob/v1.2.0-20260605010101/CHANGELOG.md",
+      candidateReleaseTime: "2026-06-05T01:02:03.000Z",
+      changelogUrl: "https://github.com/OrekiDawson/codex-twinny-bridge/blob/1.2.0-20260605010101/CHANGELOG.md",
       updateAvailable: true,
       comparison: 1
     }));
@@ -6480,12 +6479,11 @@ describe("ConversationManager", () => {
         currentVersion: "1.1.0",
         currentVersionValid: true,
         channel: "stable" as const,
-        tag: "latest" as const,
-        packageName: "twinny",
+        packageName: "codex-twinny-bridge",
         candidateVersion: "1.2.0",
         candidateVersionValid: true,
-        candidatePublishTime: "2026-06-05T01:02:03.000Z",
-        changelogUrl: "https://github.com/hachiwii/twinny/blob/v1.2.0/CHANGELOG.md",
+        candidateReleaseTime: "2026-06-05T01:02:03.000Z",
+        changelogUrl: "https://github.com/OrekiDawson/codex-twinny-bridge/blob/1.2.0/CHANGELOG.md",
         updateAvailable: true,
         comparison: 1
       }

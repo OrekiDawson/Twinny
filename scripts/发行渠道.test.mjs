@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
@@ -9,18 +9,21 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { assertStableUpgrade, checkNpm, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, publishNpmArtifact, publishTag, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive } from "./发行渠道.mjs";
+import { assertStableUpgrade, checkRelease, compareVersions, ensureReleaseTag, npmPackOutputFilename, parseSemVer, readArtifact, reconcileRelease, releasePolicy, releaseReader, uploadAsset, verifyReleaseArchive } from "./发行渠道.mjs";
 
 const version = "0.1.3-alpha.1230001";
 const bytes = Buffer.from("release archive");
 const sums = Buffer.from("checksums");
 const hash = (value, algorithm, encoding = "hex") => createHash(algorithm).update(value).digest(encoding);
-const metadata = { name: "codex-twinny-bridge", version, dist: {
-  integrity: `sha512-${hash(bytes, "sha512", "base64")}`,
-  tarball: "https://registry.example/package.tgz"
-} };
-const fetchWith = (meta, archive = bytes) => async (url) => url.endsWith("package.tgz")
-  ? new Response(archive) : new Response(JSON.stringify(meta), { headers: { "content-type": "application/json" } });
+
+test("GitHub Releases do not depend on npm publishing credentials", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(workflow, /needs:\s*\[build, tag\]/);
+  assert.doesNotMatch(workflow, /^  npm:\s*$/m);
+  assert.doesNotMatch(workflow, /npm publish|registry-url:|id-token:\s*write|NODE_AUTH_TOKEN|NPM_TOKEN/i);
+  assert.equal(manifest.private, true);
+});
 
 function tarball(files) {
   const blocks = [];
@@ -38,18 +41,6 @@ function tarball(files) {
   blocks.push(Buffer.alloc(1024));
   return gzipSync(Buffer.concat(blocks));
 }
-
-test("npm publish receives a filesystem path for a relative artifact directory", () => {
-  const filename = `codex-twinny-bridge-${version}.tgz`;
-  let invocation;
-  publishNpmArtifact("artifacts", filename, "next", (command, args) => { invocation = { command, args }; });
-  assert.equal(invocation.command, "npm");
-  assert.equal(invocation.args[1], path.resolve("artifacts", filename));
-  assert.deepEqual(invocation.args.slice(2), ["--provenance", "--access", "public", "--tag", "next"]);
-  assert.throws(() => publishNpmArtifact("artifacts", "codex-twinny-bridge-1.0.0+build.1.tgz", "next", () => {
-    throw new Error("must not publish a build-metadata version");
-  }), /normalizes SemVer build metadata/);
-});
 
 test("uses the npm-reported normalized tarball name and rejects unsafe paths", () => {
   assert.equal(
@@ -88,23 +79,17 @@ test("refuses a new tag when an immutable historical v-prefixed tag exists", asy
   }), /Historical v-prefixed tag v0.1.2 exists/);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].options.method, undefined);
-  await assert.rejects(ensureReleaseTag("1.0.0-beta.1+build.1", "a".repeat(40), "fake-token", "https://api.example.test", async () => {
-    throw new Error("must not contact GitHub before rejecting npm-incompatible version metadata");
-  }), /normalizes SemVer build metadata/);
-  await assert.rejects(ensureReleaseTag("9007199254740992.0.0", "a".repeat(40), "fake-token", "https://api.example.test", async () => {
-    throw new Error("must not contact GitHub before rejecting npm-incompatible core version");
-  }), /npm's supported SemVer limits/);
 });
 
 test("SemVer release channels accept stable, alpha, beta and RC project prereleases", () => {
-  assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", npmTag: "latest", prerelease: false });
-  assert.deepEqual(releasePolicy(version), { kind: "alpha", npmTag: "next", prerelease: true });
-  assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", npmTag: "next", prerelease: true });
-  assert.deepEqual(releasePolicy("1.0.0-beta.123+win.x64"), { kind: "beta", npmTag: "beta", prerelease: true });
-  assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", npmTag: "next", prerelease: true });
+  assert.deepEqual(releasePolicy("1.2.3"), { kind: "stable", prerelease: false });
+  assert.deepEqual(releasePolicy(version), { kind: "alpha", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-alpha.123"), { kind: "alpha", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-beta.123+win.x64"), { kind: "beta", prerelease: true });
+  assert.deepEqual(releasePolicy("1.0.0-rc.123"), { kind: "rc", prerelease: true });
   assert.throws(() => releasePolicy("0.1.3-alpha.46622803584.1"), /Invalid release version/);
-  assert.deepEqual(releasePolicy("0.1.3-alpha.46622803584.1", { allowLegacyAlpha: true }), { kind: "alpha", npmTag: "next", prerelease: true });
-  assert.deepEqual(releasePolicy("1.2.3+build.001"), { kind: "stable", npmTag: "latest", prerelease: false });
+  assert.deepEqual(releasePolicy("0.1.3-alpha.46622803584.1", { allowLegacyAlpha: true }), { kind: "alpha", prerelease: true });
+  assert.deepEqual(releasePolicy("1.2.3+build.001"), { kind: "stable", prerelease: false });
   for (const invalid of ["v1.2.3", "01.2.3", "1.2.3-alpha.01", "1.2.3-alpha.1.0", "1.2.3-01", "1.2.3+", "1.2.3+build..id"]) {
     assert.throws(() => releasePolicy(invalid), /Invalid/);
   }
@@ -119,36 +104,13 @@ test("stable upgrade requires a strictly newer stable version", () => {
   assert.throws(() => assertStableUpgrade("1.2.3", "1.2.4-rc.1"), /stable/);
 });
 
-test("older recovery does not move next or latest backwards", async () => {
-  const tags = (value) => async () => new Response(JSON.stringify(value));
-  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.1240001" })), "recovery-0-1-3-alpha-1230001");
-  assert.equal(await publishTag(version, "next", "https://registry.example", tags({ next: "0.1.3-alpha.1220001" })), "next");
-  assert.equal(await publishTag("1.2.3", "latest", "https://registry.example", tags({ latest: "1.2.4" })), "recovery-1-2-3");
-  assert.equal(await publishTag("1.2.3+build.4", "latest", "https://registry.example", tags({ latest: "1.2.3+build.3" })), "recovery-1-2-3-build-4");
+test("SemVer comparison follows precedence and ignores build metadata", () => {
   assert.equal(compareVersions("1.0.0-alpha.10", "1.0.0-alpha.9"), 1);
   assert.equal(compareVersions("1.0.0", "1.0.0-rc.1"), 1);
   assert.equal(compareVersions("1.0.0+build.2", "1.0.0+build.1"), 0);
   assert.equal(compareVersions("1.0.0-alpha.beta", "1.0.0-alpha.1"), 1);
   assert.equal(compareVersions("1.0.0-alpha", "1.0.0-alpha.1"), -1);
   assert.throws(() => compareVersions("1.0.0-01", "1.0.0"), /SemVer/);
-  await assert.rejects(publishTag(version, "next", "https://registry.example", tags({ next: "bad" })), /Invalid/);
-  await assert.rejects(publishTag(version, "next", "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
-});
-
-test("RC keeps next ahead of later Alpha builds of the same version", async () => {
-  const tags = async () => new Response(JSON.stringify({ next: "1.0.0-rc.1" }));
-  assert.equal(await publishTag("1.0.0-alpha.999", "next", "https://registry.example", tags), "recovery-1-0-0-alpha-999");
-  assert.equal(await publishTag("1.0.0-rc.2", "next", "https://registry.example", tags), "next");
-});
-
-test("first publication requires both tag and package metadata to be absent", async () => {
-  const missing = async () => new Response(null, { status: 404 });
-  assert.equal(await checkNpm(version, bytes, "https://registry.example", missing), false);
-  assert.equal(await publishTag(version, "next", "https://registry.example", missing), "next");
-  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
-    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response("{}")), /existing package/);
-  await assert.rejects(publishTag(version, "next", "https://registry.example", async (url) =>
-    url.includes("dist-tags") ? new Response(null, { status: 404 }) : new Response(null, { status: 503 })), /503/);
 });
 
 test("local artifact verification rejects tampering and invalid versions", () => {
@@ -164,16 +126,6 @@ test("local artifact verification rejects tampering and invalid versions", () =>
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("npm retry accepts only the same version and archive", async () => {
-  assert.equal(await checkNpm(version, bytes, "https://registry.example", fetchWith(metadata)), true);
-  assert.equal(await checkNpm(version, bytes, "https://registry.example", async () => new Response(null, { status: 404 })), false);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, version: "0.0.1" })), /identity/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith(metadata, Buffer.from("other"))), /hash/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, dist: { ...metadata.dist, integrity: "sha512-wrong" } })), /integrity/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", fetchWith({ ...metadata, dist: { ...metadata.dist, tarball: "https://other.example/a" } })), /origin/);
-  await assert.rejects(checkNpm(version, bytes, "https://registry.example", async () => new Response(null, { status: 503 })), /503/);
 });
 
 test("GitHub retry only fills missing assets and rejects conflicting content", () => {

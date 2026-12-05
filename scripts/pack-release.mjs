@@ -26,7 +26,6 @@ try {
   run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--package-import-method=copy", "--ignore-scripts"], stage);
   manifest.bundleDependencies = true;
   delete manifest.scripts.prepack;
-  delete manifest.scripts.prepublishOnly;
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const npmPack = run("npm", ["pack", "--ignore-scripts", "--silent", "--json", "--pack-destination", stage], stage, { captureStdout: true });
   const npmFilename = npmPackOutputFilename(npmPack.stdout);

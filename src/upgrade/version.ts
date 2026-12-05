@@ -1,5 +1,3 @@
-import type { UpgradeChannel } from "../types.js";
-
 export interface ParsedTwinnyVersion {
   major: bigint;
   minor: bigint;
@@ -58,8 +56,4 @@ export function compareParsedTwinnyVersions(left: ParsedTwinnyVersion, right: Pa
     return leftPart > rightPart ? 1 : -1;
   }
   return 0;
-}
-
-export function upgradeTagForChannel(channel: UpgradeChannel): "latest" | "beta" {
-  return channel === "beta" ? "beta" : "latest";
 }

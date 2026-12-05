@@ -64,10 +64,10 @@ Twinny 保留了原版的聊天式开发流程，并围绕 Codex 增加环境选
 
 在线安装：
 
-稳定版本通过 npm `latest` 发布；预发行版本使用 `next`，不会自动替换稳定版。版本和发布渠道以 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 为准。
+Twinny 发行包通过 [GitHub Releases](https://github.com/OrekiDawson/codex-twinny-bridge/releases) 下载。稳定版和预发行版使用独立渠道，稳定版用户不会自动收到预发行版。
 
 ```sh
-npm install -g codex-twinny-bridge
+npm install -g "./codex-twinny-bridge-VERSION.tgz" --no-audit --no-fund
 codex-twinny-bridge install
 ```
 

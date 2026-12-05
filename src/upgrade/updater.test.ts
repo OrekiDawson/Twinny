@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,8 @@ type RunCommand = NonNullable<Parameters<typeof checkForTwinnyUpgrade>[0]["runCo
 
 const tempDirs: string[] = [];
 const tempFiles: string[] = [];
+const packageBytes = Buffer.from("verified GitHub release package");
+const packageSha256 = createHash("sha256").update(packageBytes).digest("hex");
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
@@ -22,31 +25,25 @@ describe("Twinny updater", () => {
     expect(twinnyChangelogUrl("1.0.0-rc.1")).toBe("https://github.com/OrekiDawson/codex-twinny-bridge/blob/1.0.0-rc.1/CHANGELOG.md");
   });
 
-  it("checks npm dist-tags with the configured registry", async () => {
-    const runCommand = npmMetadataCommand({
-      latest: "1.2.0",
-      time: { "1.2.0": "2026-06-05T01:02:03.000Z" }
-    });
-
-    const result = await checkForTwinnyUpgrade({
-      currentVersion: "1.1.0",
-      channel: "stable",
-      registry: "https://registry.example.test",
-      runCommand
-    });
+  it("checks GitHub Releases and selects the newest stable asset", async () => {
+    const fetchImpl = fetchForReleases([
+      release("1.4.0-rc.1", true),
+      release("1.2.0", false, { published_at: "2026-06-05T01:02:03.000Z" })
+    ]);
+    const result = await checkForTwinnyUpgrade({ currentVersion: "1.1.0", channel: "stable", fetchImpl });
 
     expect(result).toMatchObject({
       currentVersion: "1.1.0",
       currentVersionValid: true,
       candidateVersion: "1.2.0",
-      candidatePublishTime: "2026-06-05T01:02:03.000Z",
-      tag: "latest",
+      candidateReleaseTime: "2026-06-05T01:02:03.000Z",
+      artifactUrl: "https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/1.2.0/codex-twinny-bridge-1.2.0.tgz",
+      artifactSha256: packageSha256,
       updateAvailable: true
     });
-    expect(runCommand).toHaveBeenCalledWith(
-      "npm",
-      ["view", "codex-twinny-bridge", "dist-tags", "time", "versions", "--json", "--registry", "https://registry.example.test"],
-      expect.objectContaining({ stdio: "pipe" })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://api.github.com/repos/OrekiDawson/codex-twinny-bridge/releases?per_page=100&page=1",
+      expect.objectContaining({ headers: expect.objectContaining({ "User-Agent": "twinny-updater" }) })
     );
   });
 
@@ -54,61 +51,52 @@ describe("Twinny updater", () => {
     const result = await checkForTwinnyUpgrade({
       currentVersion: "dev",
       channel: "beta",
-      runCommand: npmMetadataCommand({
-        beta: "1.2.0-20260605010101",
-        time: { "1.2.0-20260605010101": "2026-06-05T01:02:03.000Z" }
-      })
+      fetchImpl: fetchForReleases([release("1.2.0-beta.1", true)])
     });
 
     expect(result).toMatchObject({
       currentVersionValid: false,
-      candidateVersion: "1.2.0-20260605010101",
+      candidateVersion: "1.2.0-beta.1",
       disabledReason: "invalid-current-version",
       updateAvailable: false
     });
   });
 
-  it("keeps prereleases off the stable channel and ignores build metadata for precedence", async () => {
+  it("keeps prereleases off stable and ignores build metadata for precedence", async () => {
     const prerelease = await checkForTwinnyUpgrade({
       currentVersion: "1.2.2",
       channel: "stable",
-      runCommand: npmMetadataCommand({ latest: "1.2.3-rc.1", time: { "1.2.3-rc.1": "2026-12-04T00:00:00.000Z" } })
+      fetchImpl: fetchForReleases([release("1.2.3-rc.1", true)])
     });
-    expect(prerelease).toMatchObject({
-      candidateVersionValid: true,
-      disabledReason: "prerelease-on-stable-channel",
-      updateAvailable: false
-    });
+    expect(prerelease).toMatchObject({ candidateVersionValid: false, disabledReason: "missing-release", updateAvailable: false });
 
     const metadataOnly = await checkForTwinnyUpgrade({
       currentVersion: "1.2.3+windows.1",
       channel: "stable",
-      runCommand: npmMetadataCommand({ latest: "1.2.3+windows.2", time: { "1.2.3+windows.2": "2026-12-04T00:00:00.000Z" } })
+      fetchImpl: fetchForReleases([release("1.2.3+windows.2", false)])
     });
     expect(metadataOnly).toMatchObject({ candidateVersionValid: true, updateAvailable: false, comparison: 0 });
   });
 
-  it("downloads the target version and writes a detached apply helper without spawning in tests", async () => {
-    const home = await tempHome();
-    const runCommand = vi.fn(async (command: string, args: string[]) => {
-      if (command === "npm" && args[0] === "view") {
-        return {
-          stdout: JSON.stringify({
-            "dist-tags": { latest: "1.2.0" },
-            time: { "1.2.0": "2026-06-05T01:02:03.000Z" }
-          }),
-          stderr: "",
-          exitCode: 0
-        };
-      }
-      return { stdout: "", stderr: "", exitCode: 0 };
+  it("selects prereleases only on the beta update channel", async () => {
+    const result = await checkForTwinnyUpgrade({
+      currentVersion: "1.2.2",
+      channel: "beta",
+      fetchImpl: fetchForReleases([release("1.2.3-alpha.2", true), release("1.2.3-rc.1", true)])
     });
+    expect(result).toMatchObject({ channel: "beta", candidateVersion: "1.2.3-rc.1", updateAvailable: true });
+  });
 
+  it("downloads and verifies the GitHub asset before preparing the runner", async () => {
+    const home = await tempHome();
+    const fetchImpl = fetchForReleases([release("1.2.0", false)]);
+    const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     const result = await prepareAndScheduleTwinnyUpgrade({
       config: createConfig(home),
       currentVersion: "1.1.0",
       channel: "stable",
       registry: "https://registry.example.test",
+      fetchImpl,
       runCommand: runCommand as unknown as RunCommand,
       platform: "darwin",
       spawnHelper: false,
@@ -116,23 +104,12 @@ describe("Twinny updater", () => {
     });
 
     expect(result.kind).toBe("scheduled");
-    if (result.kind !== "scheduled") {
-      throw new Error("expected scheduled result");
-    }
+    if (result.kind !== "scheduled") throw new Error("expected scheduled result");
     tempFiles.push(result.helperLogFile);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(runCommand).toHaveBeenCalledWith(
       "npm",
-      [
-        "install",
-        "--prefix",
-        result.preparedRunnerDir,
-        "--omit=dev",
-        "--no-audit",
-        "--no-fund",
-        "codex-twinny-bridge@1.2.0",
-        "--registry",
-        "https://registry.example.test"
-      ],
+      ["install", "--prefix", result.preparedRunnerDir, "--omit=dev", "--no-audit", "--no-fund", expect.stringMatching(/twinny-release\.tgz$/), "--registry", "https://registry.example.test"],
       expect.objectContaining({ stdio: "pipe" })
     );
     const helper = await fs.readFile(result.helperScriptFile, "utf8");
@@ -143,70 +120,81 @@ describe("Twinny updater", () => {
     await expect(execa(process.execPath, ["--check", result.helperScriptFile])).resolves.toMatchObject({ exitCode: 0 });
   });
 
-  it("does not download when the dist-tag is not newer", async () => {
-    const runCommand = npmMetadataCommand({ latest: "1.1.0", time: { "1.1.0": "2026-06-05T01:02:03.000Z" } });
+  it("rejects a downloaded artifact whose hash differs from the release metadata", async () => {
     const home = await tempHome();
-
-    const result = await prepareAndScheduleTwinnyUpgrade({
-      config: createConfig(home),
-      currentVersion: "1.1.0",
-      channel: "stable",
-      runCommand,
-      spawnHelper: false,
-      verifyManagedServiceUsesRunner: false
-    });
-
-    expect(result.kind).toBe("no_update");
-    expect(runCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses to schedule when the managed service is not using the runner", async () => {
-    const home = await tempHome();
-    const runCommand = npmMetadataThenInstallCommand("1.2.0");
-
+    const fetchImpl = fetchForReleases([release("1.2.0", false)], Buffer.from("tampered"));
+    const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
     await expect(prepareAndScheduleTwinnyUpgrade({
       config: createConfig(home),
       currentVersion: "1.1.0",
       channel: "stable",
-      runCommand,
+      fetchImpl,
+      runCommand: runCommand as unknown as RunCommand,
+      platform: "darwin",
+      spawnHelper: false,
+      verifyManagedServiceUsesRunner: false
+    })).rejects.toThrow("SHA-256 mismatch");
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it("does not install when the selected release is not newer", async () => {
+    const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const result = await prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(await tempHome()),
+      currentVersion: "1.1.0",
+      channel: "stable",
+      fetchImpl: fetchForReleases([release("1.1.0", false)]),
+      runCommand: runCommand as unknown as RunCommand,
+      spawnHelper: false,
+      verifyManagedServiceUsesRunner: false
+    });
+    expect(result.kind).toBe("no_update");
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it("refuses to schedule when the managed service is not using the runner", async () => {
+    const home = await tempHome();
+    const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    await expect(prepareAndScheduleTwinnyUpgrade({
+      config: createConfig(home),
+      currentVersion: "1.1.0",
+      channel: "stable",
+      fetchImpl: fetchForReleases([release("1.2.0", false)]),
+      runCommand: runCommand as unknown as RunCommand,
       platform: "darwin",
       spawnHelper: false
     })).rejects.toThrow("当前托管服务没有使用 Twinny runner");
   });
 });
 
-function npmMetadataCommand(input: {
-  latest?: string;
-  beta?: string;
-  time?: Record<string, string>;
-}): RunCommand {
-  return vi.fn(async () => ({
-    stdout: JSON.stringify({
-      "dist-tags": {
-        ...(input.latest ? { latest: input.latest } : {}),
-        ...(input.beta ? { beta: input.beta } : {})
-      },
-      time: input.time ?? {}
-    }),
-    stderr: "",
-    exitCode: 0
-  })) as unknown as RunCommand;
+function release(
+  version: string,
+  prerelease: boolean,
+  extra: Record<string, unknown> = {},
+  digest = `sha256:${packageSha256}`
+) {
+  return {
+    tag_name: version,
+    draft: false,
+    prerelease,
+    published_at: "2026-06-05T01:02:03.000Z",
+    assets: [{
+      name: `codex-twinny-bridge-${version}.tgz`,
+      state: "uploaded",
+      digest,
+      browser_download_url: `https://github.com/OrekiDawson/codex-twinny-bridge/releases/download/${version}/codex-twinny-bridge-${version}.tgz`
+    }],
+    ...extra
+  };
 }
 
-function npmMetadataThenInstallCommand(version: string): RunCommand {
-  return vi.fn(async (command: string, args: string[]) => {
-    if (command === "npm" && args[0] === "view") {
-      return {
-        stdout: JSON.stringify({
-          "dist-tags": { latest: version },
-          time: { [version]: "2026-06-05T01:02:03.000Z" }
-        }),
-        stderr: "",
-        exitCode: 0
-      };
+function fetchForReleases(releases: unknown[], archive = packageBytes) {
+  return vi.fn(async (input: string | URL | Request) => {
+    if (String(input).startsWith("https://api.github.com/")) {
+      return new Response(JSON.stringify(releases), { status: 200, headers: { "content-type": "application/json" } });
     }
-    return { stdout: "", stderr: "", exitCode: 0 };
-  }) as unknown as RunCommand;
+    return new Response(archive, { status: 200 });
+  }) as unknown as typeof fetch;
 }
 
 async function tempHome(): Promise<string> {

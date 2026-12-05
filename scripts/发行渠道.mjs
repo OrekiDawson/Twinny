@@ -7,7 +7,6 @@ import { gunzipSync } from "node:zlib";
 
 const packageName = "codex-twinny-bridge";
 const repo = "OrekiDawson/codex-twinny-bridge";
-const registry = "https://registry.npmjs.org";
 
 function digest(buffer, algorithm, encoding = "hex") {
   return createHash(algorithm).update(buffer).digest(encoding);
@@ -29,15 +28,7 @@ function isLegacyAlphaVersion(version) {
 
 export function releasePolicy(version, { allowLegacyAlpha = false } = {}) {
   const kind = allowLegacyAlpha && isLegacyAlphaVersion(version) ? "alpha" : releaseKind(version);
-  return { kind, npmTag: kind === "stable" ? "latest" : kind === "beta" ? "beta" : "next", prerelease: kind !== "stable" };
-}
-
-function assertNpmCompatibleReleaseVersion(version) {
-  const parsed = parseSemVer(version);
-  if (parsed.build) throw new Error("npm normalizes SemVer build metadata; public release versions must omit build metadata");
-  if (version.length > 256 || parsed.core.some((component) => BigInt(component) > BigInt(Number.MAX_SAFE_INTEGER))) {
-    throw new Error("Public release version exceeds npm's supported SemVer limits");
-  }
+  return { kind, prerelease: kind !== "stable" };
 }
 
 export function verifyReleaseArchive(archive, version) {
@@ -98,7 +89,6 @@ export function verifyReleaseArchive(archive, version) {
 
 export async function ensureReleaseTag(version, commitSha, token, apiBase = "https://api.github.com", fetchImpl = fetch) {
   releaseKind(version);
-  assertNpmCompatibleReleaseVersion(version);
   if (!/^[0-9a-f]{40}$/i.test(commitSha)) throw new Error("Release commit SHA must be a full Git SHA");
   if (!token) throw new Error("GitHub token is required to create a release tag");
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
@@ -166,23 +156,6 @@ export function parseSemVer(version) {
   };
 }
 
-export async function publishTag(version, tag, base = registry, fetchImpl = fetch) {
-  const response = await request(`${base}/-/package/${packageName}/dist-tags`, {}, fetchImpl);
-  if (!response) {
-    const packageResponse = await request(`${base}/${packageName}`, {}, fetchImpl);
-    if (packageResponse) throw new Error("npm dist-tags unavailable for existing package");
-    return tag;
-  }
-  const tags = await response.json();
-  if (!tags || typeof tags !== "object" || Array.isArray(tags)) throw new Error("Invalid npm dist-tags");
-  const current = tags[tag];
-  if (current !== undefined && (typeof current !== "string" || compareVersions(version, current) <= 0)) {
-    if (typeof current !== "string") throw new Error("Invalid npm dist-tag version");
-    return `recovery-${version.replace(/[^0-9A-Za-z-]/g, "-")}`;
-  }
-  return tag;
-}
-
 export function assertStableUpgrade(previous, candidate) {
   if (releaseKind(previous) !== "stable" || releaseKind(candidate) !== "stable") throw new Error("Upgrade requires stable versions");
   if (compareVersions(candidate, previous) <= 0) throw new Error("Candidate must be newer than the previous stable version");
@@ -231,23 +204,6 @@ export function releaseReader(version, headers, fetchImpl = fetch) {
   };
 }
 
-export async function checkNpm(version, bytes, base = registry, fetchImpl = fetch) {
-  const response = await request(`${base}/${packageName}/${encodeURIComponent(version)}`, {}, fetchImpl);
-  if (!response) return false;
-  const metadata = await response.json();
-  if (metadata.name !== packageName || metadata.version !== version) throw new Error("npm package identity mismatch");
-  const expectedIntegrity = `sha512-${digest(bytes, "sha512", "base64")}`;
-  if (metadata.dist?.integrity !== expectedIntegrity) throw new Error("npm integrity mismatch");
-  const tarball = new URL(metadata.dist.tarball);
-  if (tarball.origin !== new URL(base).origin) throw new Error("Unexpected npm tarball origin");
-  const archive = await request(tarball.href, { redirect: "error" }, fetchImpl);
-  if (!archive) throw new Error("npm tarball missing");
-  if (digest(Buffer.from(await archive.arrayBuffer()), "sha256") !== digest(bytes, "sha256")) {
-    throw new Error("npm tarball hash mismatch");
-  }
-  return true;
-}
-
 export function checkRelease(release, version, files) {
   if (!Number.isSafeInteger(release.id) || release.id <= 0 || ![version, `v${version}`].includes(release.tag_name) || release.prerelease !== releasePolicy(version, { allowLegacyAlpha: true }).prerelease || typeof release.draft !== "boolean") {
     throw new Error("GitHub release identity mismatch");
@@ -268,11 +224,6 @@ function run(command, args) {
   const result = spawnSync(command, args, { stdio: "inherit", windowsHide: process.platform === "win32" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed: ${result.status}`);
-}
-
-export function publishNpmArtifact(directory, filename, tag, command = run) {
-  if (filename.includes("+")) throw new Error("npm normalizes SemVer build metadata; public release versions must omit build metadata");
-  command("npm", ["publish", path.resolve(directory, filename), "--provenance", "--access", "public", "--tag", tag]);
 }
 
 export async function uploadAsset(id, name, bytes, token, base = `https://uploads.github.com/repos/${repo}/releases`, fetchImpl = fetch, timeoutMs = 180_000) {
@@ -362,15 +313,14 @@ async function main() {
   const [channel, version, directory] = process.argv.slice(2);
   if (channel === "tag") {
     if (!version || !directory) throw new Error("Usage: 发行渠道.mjs tag <version> <commit-sha>");
-    assertNpmCompatibleReleaseVersion(version);
     const result = await ensureReleaseTag(version, directory, process.env.GH_TOKEN);
     console.log(`Release tag ${version}: ${result}`);
     return;
   }
-  if (!["npm", "github", "verify"].includes(channel) || !version || !directory) {
-    throw new Error("Usage: 发行渠道.mjs <npm|github|verify> <version> <artifact-directory>");
+  if (!["github", "verify"].includes(channel) || !version || !directory) {
+    throw new Error("Usage: 发行渠道.mjs <github|verify> <version> <artifact-directory>");
   }
-  const { npmTag } = releasePolicy(version, { allowLegacyAlpha: channel === "verify" || channel === "github" });
+  releasePolicy(version, { allowLegacyAlpha: channel === "verify" || channel === "github" });
   if (channel === "verify") {
     const archive = readFileSync(path.join(directory, `${packageName}-${version}.tgz`));
     verifyReleaseArchive(archive, version);
@@ -379,16 +329,6 @@ async function main() {
   }
   const { filename, archive, sums } = readArtifact(version, directory);
   verifyReleaseArchive(archive, version);
-  if (channel === "npm") {
-    if (!await checkNpm(version, archive)) {
-      const targetTag = await publishTag(version, npmTag);
-      publishNpmArtifact(directory, filename, targetTag);
-    }
-    if (!await checkNpm(version, archive)) throw new Error("Published npm version missing");
-    console.log(`npm version and archive verified: ${version}`);
-    return;
-  }
-  if (!await checkNpm(version, archive)) throw new Error("npm version must exist before GitHub publication");
   const files = new Map([[filename, archive], ["SHA256SUMS", sums]]);
   const headers = { Authorization: `Bearer ${process.env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "twinny-release" };
   await reconcileRelease({ version, files, directory, command: run, getRelease: releaseReader(version, headers), upload: (id, name, bytes) => uploadAsset(id, name, bytes, process.env.GH_TOKEN), runId: process.env.GITHUB_RUN_ID });

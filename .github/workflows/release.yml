@@ -47,7 +47,6 @@ jobs:
         with:
           node-version: "22.18.0"
           cache: pnpm
-          registry-url: "https://registry.npmjs.org"
 
       - name: 确定发行版本
         id: version
@@ -173,32 +172,9 @@ jobs:
         run: |
           node scripts/发行渠道.mjs tag "$RELEASE_VERSION" "$RELEASE_SHA"
 
-  npm:
-    name: 发布至 npm
-    needs: [build, tag]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.18.0"
-          registry-url: "https://registry.npmjs.org"
-      - run: npm install --global npm@11.5.1
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-${{ needs.build.outputs.version }}
-          path: artifacts
-      - name: 校验并发布
-        run: node scripts/发行渠道.mjs npm "${{ needs.build.outputs.version }}" artifacts
-
   github:
     name: 发布 GitHub Release
-    needs: [build, tag, npm]
+    needs: [build, tag]
     runs-on: ubuntu-latest
     permissions:
       contents: write
