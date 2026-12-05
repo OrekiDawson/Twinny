@@ -80,7 +80,7 @@ enum 服务端回复 {
 }
 
 /// 单一任务管理进程与并发请求；结果不确定的请求不会自动重试。
-/// 启动前调用方必须完成 initialize 握手，并持续消费有界事件队列。
+/// 从连接启动起持续消费有界事件队列，包括初始化期间的事件。
 /// 消费者必须及时读取事件；积压超过限制时连接关闭，待处理请求失败。
 #[derive(Clone)]
 pub struct Codex连接 {
@@ -364,7 +364,24 @@ async fn 运行连接(
                     {
                         待处理服务端请求.remove(&编号.to_string());
                     }
-                    if matches!(事件, AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) {
+                    if matches!(事件, AppServerEvent::StdoutClosed) {
+                        流已结束 = true;
+                        待回复.clear();
+                        if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, 事件) { 事件溢出 = true; break; }
+                        // stdout 关闭可能先于正常退出；短暂等待真实退出码，再回收仍存活的进程树。
+                        let 状态 = tokio::time::timeout(std::time::Duration::from_millis(250), async {
+                            loop {
+                                if let Some(状态) = 进程.try_wait().await? { break Ok::<_, super::app_server::AppServerError>(状态); }
+                                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                            }
+                        }).await;
+                        if let Ok(Ok(状态)) = 状态
+                            && !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, AppServerEvent::Exited(状态))
+                        { 事件溢出 = true; break; }
+                        let _ = 进程.terminate_and_wait().await;
+                        continue;
+                    }
+                    if matches!(事件, AppServerEvent::Exited(_)) {
                         流已结束 = true;
                         待回复.clear();
                         let _ = 进程.terminate_and_wait().await;
@@ -496,6 +513,39 @@ mod tests {
             .unwrap();
         assert!(matches!(通知, AppServerEvent::Notification(v) if v["method"] == "approved"));
         连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 标准输出关闭后保留真实退出码和已发送响应() {
+        let 进程 = test_app_server(
+            r#"$r=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":' + $r.id + ',"result":{"ok":true}}'); exit 7"#,
+            r#"IFS= read -r r; printf '%s\n' '{"id":1,"result":{"ok":true}}'; exit 7"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        连接
+            .发送原始(json!({"id":"client","method":"probe"}))
+            .await
+            .unwrap();
+        let mut 已响应 = false;
+        let mut 退出码 = None;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(项) = 事件.recv().await {
+                match 项 {
+                    AppServerEvent::Response(v) => {
+                        已响应 = v["id"] == "client" && v["result"]["ok"] == true
+                    }
+                    AppServerEvent::Exited(status) => {
+                        退出码 = status.code();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(已响应);
+        assert_eq!(退出码, Some(7));
     }
 
     #[tokio::test]
