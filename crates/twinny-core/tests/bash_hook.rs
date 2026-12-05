@@ -37,58 +37,165 @@ fn 独立进程处理输入并在异常时拒绝() {
 #[ignore = "requires official Codex and configured IKunCode home; no model request"]
 async fn 官方进程识别原生钩子命令() {
     use twinny_core::codex::app_server::AppServerProcess;
-    use twinny_core::codex::bash_context::钩子信任配置;
+    use twinny_core::codex::bash_context::{查询钩子信任, 钩子启动配置};
+    use twinny_core::codex::connection::Codex连接;
+    use twinny_core::codex::thread::Codex会话;
 
     let 二进制 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
     let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
     let 目录 = tempfile::tempdir().unwrap();
     let 钩子 = env!("CARGO_BIN_EXE_twinny-bash-hook");
     let 路径 = 目录.path().to_str().unwrap();
-    let 命令 = if cfg!(windows) {
-        format!(
-            "& '{}' '{}'",
-            钩子.replace('\'', "''"),
-            路径.replace('\'', "''")
-        )
-    } else {
-        format!(
-            "'{}' '{}'",
-            钩子.replace('\'', "'\\''"),
-            路径.replace('\'', "'\\''")
-        )
-    };
-    let 配置 = format!(
-        "hooks.PreToolUse=[{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={},timeout=10}}]}}]",
-        serde_json::to_string(&命令).unwrap()
-    );
+    let (命令, 配置) =
+        钩子启动配置(std::path::Path::new(钩子), 目录.path(), cfg!(windows)).unwrap();
     let mut 进程 = AppServerProcess::使用配置启动(
         二进制,
         目录.path(),
         Some(std::path::Path::new(&主目录)),
-        &["features.hooks=true".into(), 配置.into()],
+        &配置,
     )
     .await
     .unwrap();
     进程.initialize(1, json!({"clientInfo":{"name":"twinny-hook-smoke","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
-    let 结果 = 进程
-        .request(2, "hooks/list", json!({"cwds":[路径]}))
+    let (连接, _事件) = Codex连接::启动(进程);
+    let 信任 = 查询钩子信任(&连接, 目录.path(), &命令).await.unwrap();
+    assert_eq!(信任["hooks.state"].as_object().unwrap().len(), 1);
+    let (_, 响应) = Codex会话::新建(
+        连接.clone(),
+        json!({"cwd":路径,"ephemeral":true,"config":信任})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .await
+    .unwrap();
+    assert!(响应.pointer("/thread/id").and_then(Value::as_str).is_some());
+    连接.关闭().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an authorized IKunCode model request and official Codex"]
+async fn 官方轮次实际执行身份钩子() {
+    use std::time::Duration;
+    use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
+    use twinny_core::codex::bash_context::{Bash上下文, 查询钩子信任, 钩子启动配置};
+    use twinny_core::codex::connection::Codex连接;
+    use twinny_core::codex::thread::Codex会话;
+
+    let 二进制 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+    let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+    let 工作目录 = tempfile::tempdir().unwrap();
+    let 上下文 = Bash上下文::新建().unwrap();
+    let (命令, 配置) = 钩子启动配置(
+        std::path::Path::new(env!("CARGO_BIN_EXE_twinny-bash-hook")),
+        上下文.目录(),
+        cfg!(windows),
+    )
+    .unwrap();
+    let mut 进程 = AppServerProcess::使用配置启动(
+        二进制,
+        工作目录.path(),
+        Some(std::path::Path::new(&主目录)),
+        &配置,
+    )
+    .await
+    .unwrap();
+    进程.initialize(1, json!({"clientInfo":{"name":"twinny-hook-live","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+    let (连接, mut 事件) = Codex连接::启动(进程);
+    let 信任 = 查询钩子信任(&连接, 工作目录.path(), &命令).await.unwrap();
+    let 参数 = json!({"cwd":工作目录.path().to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never","config":信任});
+    let (会话, 响应) = Codex会话::新建(连接.clone(), 参数.as_object().unwrap().clone())
         .await
         .unwrap();
-    let 信任 = 钩子信任配置(&结果["result"], &命令).unwrap();
-    assert_eq!(信任["hooks.state"].as_object().unwrap().len(), 1);
-    let 会话 = 进程
-        .request(
-            3,
-            "thread/start",
-            json!({"cwd":路径,"ephemeral":true,"config":信任}),
+    assert_eq!(响应["modelProvider"], "custom");
+    assert_eq!(响应["model"], "gpt-6.1-terra");
+    assert_eq!(响应["reasoningEffort"], "high");
+    let mut 守卫 = 上下文.开始(会话.标识(), "twinny-hook-acceptance").unwrap();
+    let 标识 = 会话.标识().to_owned();
+    let 消费 = tokio::spawn(async move {
+        let mut 输出 = String::new();
+        let mut 事件类型 = Vec::new();
+        while let Some(收到) = 事件.recv().await {
+            if let AppServerEvent::Notification(消息) = 收到 {
+                let 参数 = &消息["params"];
+                if 参数["threadId"] != 标识 {
+                    continue;
+                }
+                if let Some(方法) = 消息["method"].as_str() {
+                    事件类型.push(format!(
+                        "{}:{}",
+                        方法,
+                        参数["item"]["type"].as_str().unwrap_or("")
+                    ));
+                }
+                if 消息["method"] == "hook/completed" {
+                    fn 脱敏(值: &Value) -> Value {
+                        match 值 {
+                            Value::Object(对象) => Value::Object(
+                                对象.iter().map(|(键, 值)| (键.clone(), 脱敏(值))).collect(),
+                            ),
+                            Value::Array(列表) => Value::Array(列表.iter().map(脱敏).collect()),
+                            Value::String(内容)
+                                if [
+                                    "success",
+                                    "failed",
+                                    "error",
+                                    "completed",
+                                    "denied",
+                                    "allow",
+                                    "deny",
+                                    "PreToolUse",
+                                ]
+                                .contains(&内容.as_str()) =>
+                            {
+                                值.clone()
+                            }
+                            Value::String(_) => json!("[redacted]"),
+                            _ => 值.clone(),
+                        }
+                    }
+                    eprintln!("hook 完成事件：{}", 脱敏(参数));
+                }
+                if 消息["method"] == "turn/started" {
+                    守卫
+                        .登记轮次(参数["turn"]["id"].as_str().expect("turn id"))
+                        .unwrap();
+                }
+                if 消息["method"] == "item/completed"
+                    && let Some(内容) = 参数["item"]["aggregatedOutput"].as_str()
+                {
+                    输出.push_str(内容);
+                }
+                if 消息["method"] == "turn/completed" {
+                    let 状态 = 参数["turn"]["status"].clone();
+                    守卫.结束().unwrap();
+                    return (状态, 输出, 事件类型, 事件);
+                }
+            }
+        }
+        panic!("event stream closed before turn completed");
+    });
+    let shell命令 = if cfg!(windows) {
+        "Write-Output $env:TWINNY_TRIGGER_OPEN_ID"
+    } else {
+        "printf '%s' \"$TWINNY_TRIGGER_OPEN_ID\""
+    };
+    let 提示 = format!("Run exactly this shell command once, then report its output: {shell命令}");
+    会话
+        .开始轮次(
+            json!({"effort":"high","input":[{"type":"text","text":提示,"text_elements":[]}]})
+                .as_object()
+                .unwrap()
+                .clone(),
         )
         .await
         .unwrap();
+    let 结果 = tokio::time::timeout(Duration::from_secs(90), 消费).await;
+    连接.关闭().await.unwrap();
+    let (状态, 输出, 事件类型, _事件) = 结果.expect("live hook turn timed out").unwrap();
+    assert_eq!(状态, "completed");
     assert!(
-        会话
-            .pointer("/result/thread/id")
-            .and_then(Value::as_str)
-            .is_some()
+        输出.contains("twinny-hook-acceptance"),
+        "official tool output did not contain injected identity; event types: {事件类型:?}"
     );
-    进程.terminate_and_wait().await.unwrap();
 }

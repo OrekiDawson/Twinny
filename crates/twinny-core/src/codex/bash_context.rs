@@ -1,8 +1,21 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use super::connection::{Codex连接, 连接错误};
+
+#[derive(Debug, thiserror::Error)]
+pub enum 钩子配置错误 {
+    #[error(transparent)]
+    连接(#[from] 连接错误),
+    #[error("Cannot trust Twinny hook: {0}")]
+    无效(&'static str),
+}
 
 /// 与现有 Bash hook 共用键格式，避免将用户输入直接作为路径。
 fn 上下文键(组成: &[&str]) -> String {
@@ -20,6 +33,30 @@ fn 引号(值: &str, windows: bool) -> String {
 
 fn 非空字符串(值: &Value) -> Option<&str> {
     值.as_str().filter(|值| !值.is_empty())
+}
+
+/// 构建官方 App Server 的独立配置参数，并返回用于精确验证的命令。
+pub fn 钩子启动配置(
+    可执行文件: &Path,
+    目录: &Path,
+    windows: bool,
+) -> Result<(String, Vec<std::ffi::OsString>), &'static str> {
+    let 可执行文件 = 可执行文件.to_str().ok_or("hook path is not UTF-8")?;
+    let 目录 = 目录.to_str().ok_or("context path is not UTF-8")?;
+    if 可执行文件.is_empty() || 目录.is_empty() {
+        return Err("hook path is empty");
+    }
+    let 命令 = format!(
+        "{}{} {}",
+        if windows { "& " } else { "" },
+        引号(可执行文件, windows),
+        引号(目录, windows)
+    );
+    let 编码 = serde_json::to_string(&命令).map_err(|_| "invalid hook command")?;
+    let 配置 = format!(
+        "hooks.PreToolUse=[{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={编码},timeout=10}}]}}]"
+    );
+    Ok((命令, vec!["features.hooks=true".into(), 配置.into()]))
 }
 
 /// 只信任启动参数注入的唯一匹配钩子，不影响用户配置的其他钩子。
@@ -45,6 +82,178 @@ pub fn 钩子信任配置(响应: &Value, 命令: &str) -> Result<Value, &'stati
     let 键 = 非空字符串(&匹配[0]["key"]).ok_or("missing hook key")?;
     let 摘要 = 非空字符串(&匹配[0]["currentHash"]).ok_or("missing hook hash")?;
     Ok(json!({"hooks.state": {键: {"trusted_hash": 摘要}}}))
+}
+
+/// 使用上游当前工作目录的元数据建立单个钩子的信任配置。
+pub async fn 查询钩子信任(
+    连接: &Codex连接,
+    目录: &Path,
+    命令: &str,
+) -> Result<Value, 钩子配置错误> {
+    let 目录 = 目录
+        .to_str()
+        .filter(|值| !值.is_empty())
+        .ok_or(钩子配置错误::无效("invalid working directory"))?;
+    let 响应 = 连接.请求("hooks/list", json!({"cwds": [目录]})).await?;
+    钩子信任配置(&响应, 命令).map_err(钩子配置错误::无效)
+}
+
+#[derive(Default)]
+struct 上下文状态 {
+    活动线程: HashMap<String, usize>,
+    已登记轮次: HashSet<(String, String)>,
+    清理失败线程: HashSet<String>,
+}
+
+struct 上下文内部 {
+    目录: tempfile::TempDir,
+    状态: Mutex<上下文状态>,
+}
+
+/// 每个 App Server 使用独立目录；活动守卫延长目录的生命周期。
+#[derive(Clone)]
+pub struct Bash上下文(Arc<上下文内部>);
+
+pub struct 轮次上下文守卫 {
+    内部: Arc<上下文内部>,
+    线程: String,
+    用户: String,
+    轮次: HashSet<String>,
+    已结束: bool,
+}
+
+fn 状态错误() -> io::Error {
+    io::Error::other("Bash context state is poisoned")
+}
+
+impl Bash上下文 {
+    pub fn 新建() -> io::Result<Self> {
+        Ok(Self(Arc::new(上下文内部 {
+            目录: tempfile::Builder::new()
+                .prefix("twinny-bash-context-")
+                .tempdir()?,
+            状态: Mutex::new(上下文状态::default()),
+        })))
+    }
+
+    pub fn 目录(&self) -> &Path {
+        self.0.目录.path()
+    }
+
+    /// 必须在发送 turn/start 之前登记，避免 hook 先于 turn/started 执行。
+    pub fn 开始(&self, 线程: &str, 用户: &str) -> io::Result<轮次上下文守卫> {
+        if 线程.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty thread ID",
+            ));
+        }
+        let mut 状态 = self.0.状态.lock().map_err(|_| 状态错误())?;
+        if 状态.清理失败线程.contains(线程) {
+            return Err(io::Error::other("thread context cleanup failed"));
+        }
+        let 计数 = 状态.活动线程.entry(线程.to_owned()).or_default();
+        if *计数 == 0 {
+            let (_, 标记) = 上下文路径(self.目录(), 线程, "");
+            if let Err(错误) = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(标记)
+            {
+                状态.活动线程.remove(线程);
+                return Err(错误);
+            }
+        }
+        *计数 += 1;
+        Ok(轮次上下文守卫 {
+            内部: self.0.clone(),
+            线程: 线程.into(),
+            用户: 用户.into(),
+            轮次: HashSet::new(),
+            已结束: false,
+        })
+    }
+}
+
+impl 轮次上下文守卫 {
+    /// 重复事件对同一守卫幂等；不同守卫不得争用同一个上游轮次。
+    pub fn 登记轮次(&mut self, 轮次: &str) -> io::Result<()> {
+        if self.已结束 || 轮次.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid turn ID",
+            ));
+        }
+        if self.轮次.contains(轮次) {
+            return Ok(());
+        }
+        let mut 状态 = self.内部.状态.lock().map_err(|_| 状态错误())?;
+        let 键 = (self.线程.clone(), 轮次.to_owned());
+        if 状态.已登记轮次.contains(&键) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "turn already registered",
+            ));
+        }
+        let (文件, _) = 上下文路径(self.内部.目录.path(), &self.线程, 轮次);
+        let mut 临时 = tempfile::NamedTempFile::new_in(self.内部.目录.path())?;
+        serde_json::to_writer(&mut 临时, &json!({"triggerOpenId":self.用户}))
+            .map_err(io::Error::other)?;
+        临时.flush()?;
+        临时.persist_noclobber(文件).map_err(|错误| 错误.error)?;
+        状态.已登记轮次.insert(键);
+        self.轮次.insert(轮次.to_owned());
+        Ok(())
+    }
+
+    /// 显式结束以便调用方处理清理失败；失败时保留活动标记，避免错误继承身份。
+    pub fn 结束(mut self) -> io::Result<()> {
+        self.清理()
+    }
+
+    fn 清理(&mut self) -> io::Result<()> {
+        if self.已结束 {
+            return Ok(());
+        }
+        let mut 状态 = self.内部.状态.lock().map_err(|_| 状态错误())?;
+        let mut 失败 = None;
+        for 轮次 in &self.轮次 {
+            let (文件, _) = 上下文路径(self.内部.目录.path(), &self.线程, 轮次);
+            if let Err(错误) = std::fs::remove_file(文件)
+                && 错误.kind() != io::ErrorKind::NotFound
+            {
+                失败 = Some(错误);
+            }
+            状态.已登记轮次.remove(&(self.线程.clone(), 轮次.clone()));
+        }
+        if 失败.is_some() {
+            状态.清理失败线程.insert(self.线程.clone());
+        }
+        let 清理失败 = 状态.清理失败线程.contains(&self.线程);
+        if let Some(计数) = 状态.活动线程.get_mut(&self.线程) {
+            *计数 -= 1;
+            if *计数 == 0 {
+                状态.活动线程.remove(&self.线程);
+                if !清理失败 {
+                    let (_, 标记) = 上下文路径(self.内部.目录.path(), &self.线程, "");
+                    if let Err(错误) = std::fs::remove_file(标记)
+                        && 错误.kind() != io::ErrorKind::NotFound
+                    {
+                        状态.清理失败线程.insert(self.线程.clone());
+                        失败 = Some(错误);
+                    }
+                }
+            }
+        }
+        self.已结束 = true;
+        失败.map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for 轮次上下文守卫 {
+    fn drop(&mut self) {
+        let _ = self.清理();
+    }
 }
 
 /// 读取精确轮次的身份文件；受管轮次等候文件的时间有限，失败时不沿用其他轮次身份。
@@ -144,6 +353,62 @@ pub fn 上下文路径(目录: &Path, 线程: &str, 轮次: &str) -> (PathBuf, P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 活动守卫按线程和轮次隔离并清理() {
+        let 上下文 = Bash上下文::新建().unwrap();
+        let mut 甲 = 上下文.开始("thread", "user-a").unwrap();
+        let mut 乙 = 上下文.开始("thread", "user-b").unwrap();
+        甲.登记轮次("one").unwrap();
+        甲.登记轮次("one").unwrap();
+        assert_eq!(
+            乙.登记轮次("one").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        乙.登记轮次("two").unwrap();
+        assert_eq!(
+            读取触发用户(上下文.目录(), "thread", "one").await.unwrap(),
+            "user-a"
+        );
+        assert_eq!(
+            读取触发用户(上下文.目录(), "thread", "two").await.unwrap(),
+            "user-b"
+        );
+        let (甲文件, 标记) = 上下文路径(上下文.目录(), "thread", "one");
+        let (乙文件, _) = 上下文路径(上下文.目录(), "thread", "two");
+        甲.结束().unwrap();
+        assert!(!甲文件.exists());
+        assert!(标记.exists());
+        乙.结束().unwrap();
+        assert!(!乙文件.exists());
+        assert!(!标记.exists());
+    }
+
+    #[test]
+    fn 清理失败后线程不能重新登记或删除活动标记() {
+        let 上下文 = Bash上下文::新建().unwrap();
+        let mut 甲 = 上下文.开始("thread", "user-a").unwrap();
+        let 乙 = 上下文.开始("thread", "user-b").unwrap();
+        甲.登记轮次("one").unwrap();
+        let (文件, 标记) = 上下文路径(上下文.目录(), "thread", "one");
+        std::fs::remove_file(&文件).unwrap();
+        std::fs::create_dir(&文件).unwrap();
+        assert!(甲.结束().is_err());
+        assert!(上下文.开始("thread", "user-c").is_err());
+        乙.结束().unwrap();
+        assert!(标记.exists());
+        assert!(上下文.开始("thread", "user-c").is_err());
+    }
+
+    #[test]
+    fn 钩子启动命令安全引用路径() {
+        let (命令, 配置) = 钩子启动配置(Path::new("a'b"), Path::new("空 格"), true).unwrap();
+        assert_eq!(命令, "& 'a''b' '空 格'");
+        assert!(配置[1].to_string_lossy().contains("a''b"));
+        let (命令, _) = 钩子启动配置(Path::new("a'b"), Path::new("空 格"), false).unwrap();
+        assert_eq!(命令, "'a'\\''b' '空 格'");
+        assert!(钩子启动配置(Path::new(""), Path::new("x"), false).is_err());
+    }
 
     #[test]
     fn 只信任唯一已启用的会话钩子() {
