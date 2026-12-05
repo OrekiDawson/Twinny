@@ -208,6 +208,8 @@ pub struct ManagedProcess {
     process_id: Option<u32>,
     cleanup_error: Arc<Mutex<Option<String>>>,
     进程树终止已确认: Arc<AtomicBool>,
+    #[cfg(unix)]
+    根进程退出已观察: bool,
     #[cfg(windows)]
     清理回退已排队: Arc<AtomicBool>,
     #[cfg(windows)]
@@ -454,6 +456,7 @@ impl ManagedProcess {
                 process_id,
                 cleanup_error: Arc::new(Mutex::new(None)),
                 进程树终止已确认: Arc::new(AtomicBool::new(false)),
+                根进程退出已观察: false,
                 #[cfg(windows)]
                 清理回退已排队: Arc::new(AtomicBool::new(false)),
             })
@@ -502,6 +505,17 @@ impl ManagedProcess {
     pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, ProcessWaitError> {
         let status = self.try_wait_root()?;
         #[cfg(windows)]
+        if let Some(status) = status
+            && self.清理回退已排队.load(Ordering::Acquire)
+            && !self.进程树终止已确认.load(Ordering::Acquire)
+            && let Some(cleanup_error) = self.cleanup_error()
+        {
+            return Err(ProcessWaitError::Cleanup {
+                status,
+                cleanup_error,
+            });
+        }
+        #[cfg(windows)]
         if status.is_some_and(|status| status.success())
             && !self.进程树终止已确认.load(Ordering::Acquire)
         {
@@ -511,7 +525,7 @@ impl ManagedProcess {
             self.进程树终止已确认.store(true, Ordering::Release);
         }
         if let Some(status) = status
-            && !status.success()
+            && (!status.success() || cfg!(unix))
             && !self.进程树终止已确认.load(Ordering::Acquire)
             && !self.process_tree_cleanup_is_queued()
             && let Err(error) = self.start_kill()
@@ -563,23 +577,37 @@ impl ManagedProcess {
     pub fn try_wait_root(&mut self) -> io::Result<Option<ExitStatus>> {
         #[cfg(windows)]
         return self.child.inner_mut().try_wait();
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let status = self.child.try_wait()?;
+            self.根进程退出已观察 |= status.is_some();
+            Ok(status)
+        }
+        #[cfg(not(any(unix, windows)))]
         return self.child.try_wait();
     }
 
     pub(crate) async fn wait_root(&mut self) -> io::Result<ExitStatus> {
         #[cfg(windows)]
         return self.child.inner_mut().wait().await;
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            let status = self.child.wait().await?;
+            self.根进程退出已观察 = true;
+            Ok(status)
+        }
+        #[cfg(not(any(unix, windows)))]
         return self.child.wait().await;
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let 根进程退出状态 = self.wait_root().await?;
-        if !根进程退出状态.success()
-            && !self.进程树终止已确认.load(Ordering::Acquire)
-            && let Err(error) = self.terminate_and_wait().await
-        {
+        #[cfg(unix)]
+        let 需要清理进程树 = !self.进程树终止已确认.load(Ordering::Acquire);
+        #[cfg(not(unix))]
+        let 需要清理进程树 =
+            !根进程退出状态.success() && !self.进程树终止已确认.load(Ordering::Acquire);
+        if 需要清理进程树 && let Err(error) = self.terminate_and_wait().await {
             let cleanup_error = error.to_string();
             self.record_cleanup_error(cleanup_error.clone());
             #[cfg(windows)]
@@ -985,7 +1013,7 @@ fn windows_taskkill_exe() -> io::Result<PathBuf> {
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if self.进程树终止已确认.load(Ordering::Acquire) {
+        if self.进程树终止已确认.load(Ordering::Acquire) || self.根进程退出已观察 {
             return;
         }
         let termination = self.process_tree_termination_handle();
