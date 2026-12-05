@@ -7,6 +7,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum 恢复错误 {
+    #[error("Recovery ownership was lost; the outcome may be unknown")]
+    租约失权,
     #[error("Goal recovery infrastructure failed")]
     基础设施,
     #[error("Goal is missing or the official response is invalid")]
@@ -19,6 +21,80 @@ pub enum 恢复错误 {
     设置未确认,
     #[error("Recovery parameters are invalid")]
     参数无效,
+}
+
+/// WIP：在每次恢复 RPC、状态读写及配置操作的前后检查两把租约，等待时监听失权。
+/// 检查和操作不是原子事务；已提交的文件写入或已发送的上游 RPC 仍可能生效。
+/// 调用方需把失权处理绑定到控制器的 `恢复租约失权`，并在错误后持锁核对。
+pub struct 双租约保护<'a> {
+    运行检查: &'a (dyn Fn() -> bool + Send + Sync),
+    恢复检查: &'a (dyn Fn() -> bool + Send + Sync),
+    运行通知: tokio::sync::watch::Receiver<bool>,
+    恢复通知: tokio::sync::watch::Receiver<bool>,
+}
+
+impl<'a> 双租约保护<'a> {
+    pub fn 新建(
+        运行检查: &'a (dyn Fn() -> bool + Send + Sync),
+        恢复检查: &'a (dyn Fn() -> bool + Send + Sync),
+        运行通知: tokio::sync::watch::Receiver<bool>,
+        恢复通知: tokio::sync::watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            运行检查,
+            恢复检查,
+            运行通知,
+            恢复通知,
+        }
+    }
+
+    fn 两锁有效(&self) -> bool {
+        let 运行有效 = (self.运行检查)();
+        let 恢复有效 = (self.恢复检查)();
+        运行有效
+            && 恢复有效
+            && self.运行通知.has_changed().is_ok()
+            && self.恢复通知.has_changed().is_ok()
+            && !*self.运行通知.borrow()
+            && !*self.恢复通知.borrow()
+    }
+
+    /// 失权回调须封存控制器线程；若操作已执行，错误不代表其未生效。
+    pub async fn 执行<T, F, H, HF>(
+        &mut self, 操作: F, 失权处理: H
+    ) -> Result<T, 恢复错误>
+    where
+        F: Future<Output = Result<T, 恢复错误>>,
+        H: FnOnce() -> HF,
+        HF: Future<Output = ()>,
+    {
+        if !self.两锁有效() {
+            失权处理().await;
+            return Err(恢复错误::租约失权);
+        }
+        let 结果 = tokio::select! {
+            biased;
+            _ = 等待失权(&mut self.运行通知) => None,
+            _ = 等待失权(&mut self.恢复通知) => None,
+            值 = 操作 => Some(值),
+        };
+        if 结果.is_none() || !self.两锁有效() {
+            失权处理().await;
+            return Err(恢复错误::租约失权);
+        }
+        结果.expect("已检查操作结果")
+    }
+}
+
+async fn 等待失权(通知: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *通知.borrow_and_update() {
+            return;
+        }
+        if 通知.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// 调用方必须提供与生产端兼容的跨进程锁和原子持久化实现。
@@ -253,6 +329,113 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn 双租约任一失权中断等待并执行封存() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for 失权运行锁 in [true, false] {
+            let (运行, 运行通知) = tokio::sync::watch::channel(false);
+            let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+            let 已封存 = AtomicUsize::new(0);
+            let mut 保护 = 双租约保护::新建(&|| true, &|| true, 运行通知, 恢复通知);
+            let 操作 = async {
+                if 失权运行锁 {
+                    运行.send_replace(true);
+                } else {
+                    恢复.send_replace(true);
+                }
+                std::future::pending::<Result<(), 恢复错误>>().await
+            };
+            let 结果 = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                保护.执行(操作, || async {
+                    已封存.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(结果, Err(恢复错误::租约失权)));
+            assert_eq!(已封存.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn 租约通知通道关闭视为失权() {
+        let (运行, 运行通知) = tokio::sync::watch::channel(false);
+        let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+        let mut 保护 = 双租约保护::新建(&|| true, &|| true, 运行通知, 恢复通知);
+        let 结果 = 保护
+            .执行(
+                async {
+                    drop(运行);
+                    Ok(())
+                },
+                || async {},
+            )
+            .await;
+        assert!(matches!(结果, Err(恢复错误::租约失权)));
+        drop(恢复);
+    }
+
+    #[tokio::test]
+    async fn 操作前后均检查两锁且失权后不启动下一操作() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        for 失权运行锁 in [true, false] {
+            let (运行, 运行通知) = tokio::sync::watch::channel(false);
+            let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+            let 运行有效 = AtomicBool::new(true);
+            let 恢复有效 = AtomicBool::new(true);
+            let 运行检查次数 = AtomicUsize::new(0);
+            let 恢复检查次数 = AtomicUsize::new(0);
+            let 封存次数 = AtomicUsize::new(0);
+            let 已执行 = AtomicUsize::new(0);
+            let 检查运行 = || {
+                运行检查次数.fetch_add(1, Ordering::SeqCst);
+                运行有效.load(Ordering::SeqCst)
+            };
+            let 检查恢复 = || {
+                恢复检查次数.fetch_add(1, Ordering::SeqCst);
+                恢复有效.load(Ordering::SeqCst)
+            };
+            let mut 保护 = 双租约保护::新建(&检查运行, &检查恢复, 运行通知, 恢复通知);
+            // 模拟响应或状态写入已经发生、但事后检查发现失权。
+            let 结果 = 保护
+                .执行(
+                    async {
+                        已执行.fetch_add(1, Ordering::SeqCst);
+                        if 失权运行锁 {
+                            运行有效.store(false, Ordering::SeqCst);
+                        } else {
+                            恢复有效.store(false, Ordering::SeqCst);
+                        }
+                        Ok(())
+                    },
+                    || async {
+                        封存次数.fetch_add(1, Ordering::SeqCst);
+                    },
+                )
+                .await;
+            assert!(matches!(结果, Err(恢复错误::租约失权)));
+            assert_eq!(已执行.load(Ordering::SeqCst), 1);
+            assert_eq!(运行检查次数.load(Ordering::SeqCst), 2);
+            assert_eq!(恢复检查次数.load(Ordering::SeqCst), 2);
+            let 结果 = 保护
+                .执行(
+                    async {
+                        已执行.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                    || async {
+                        封存次数.fetch_add(1, Ordering::SeqCst);
+                    },
+                )
+                .await;
+            assert!(matches!(结果, Err(恢复错误::租约失权)));
+            assert_eq!(已执行.load(Ordering::SeqCst), 1);
+            assert_eq!(封存次数.load(Ordering::SeqCst), 2);
+            drop((运行, 恢复));
+        }
+    }
 
     struct 守卫(&'static str, Arc<Mutex<Vec<String>>>);
     impl Drop for 守卫 {

@@ -922,6 +922,71 @@ mod tests {
     use crate::codex::app_server::tests::test_app_server;
 
     #[tokio::test]
+    async fn 双租约监控可中断控制器恢复请求() {
+        use crate::codex::goal_resume::{双租约保护, 恢复错误};
+        for 失权运行锁 in [true, false] {
+            let 进程 = test_app_server(
+                r#"$null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"fixture/received"}'); Start-Sleep -Seconds 60"#,
+                r#"IFS= read -r request; printf '%s\n' '{"method":"fixture/received"}'; exec sleep 60"#,
+            ).await;
+            let (连接, 上游) = Codex连接::启动(进程);
+            let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+            let mut 参数a = 参数("a", "op", Duration::ZERO);
+            参数a.动作 = 目标操作::恢复跟踪;
+            控制.开始(参数a).await.unwrap();
+            let (运行, 运行通知) = tokio::sync::watch::channel(false);
+            let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+            let 请求控制 = 控制.clone();
+            let 封存控制 = 控制.clone();
+            let 任务 = tokio::spawn(async move {
+                let mut 保护 = 双租约保护::新建(&|| true, &|| true, 运行通知, 恢复通知);
+                保护
+                    .执行(
+                        async move {
+                            请求控制
+                                .恢复请求(
+                                    "a".into(),
+                                    "thread/goal/get".into(),
+                                    json!({"threadId":"a"}),
+                                    Duration::from_secs(10),
+                                )
+                                .await
+                                .map_err(|_| 恢复错误::基础设施)
+                        },
+                        || async move {
+                            let _ = 封存控制.恢复租约失权("a".into()).await;
+                        },
+                    )
+                    .await
+            });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if matches!(事件.recv().await, Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(消息), .. }) if 消息["method"] == "fixture/received") { break; }
+                }
+            }).await.unwrap();
+            if 失权运行锁 {
+                运行.send_replace(true);
+            } else {
+                恢复.send_replace(true);
+            }
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(1), 任务)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(恢复错误::租约失权)
+            ));
+            assert!(
+                控制
+                    .开始(参数("a", "again", Duration::from_secs(5)))
+                    .await
+                    .is_err()
+            );
+            控制.关闭().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn 发起恢复请求前失权不向上游写入() {
         let 进程 = test_app_server(
             r#"$null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"fixture/unexpected"}'); Start-Sleep -Seconds 60"#,
