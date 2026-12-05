@@ -20,6 +20,14 @@ use super::{
 /// 必须从连接启动起独占并按序消费事件，不得先使用无序号接收接口。
 /// 调用方必须持续消费事件；消费停止或积压时关闭唯一连接。
 pub enum 目标控制事件 {
+    /// 仅证明该 RPC 水位内的事件及派生事件已先入队，不代表远端 settled。
+    恢复响应屏障 {
+        操作: String,
+        线程: String,
+        代次: u64,
+        请求令牌: u64,
+        上游水位: u64,
+    },
     /// 本地未知后已消费到响应水位；不代表远端执行完成或可释放租约。
     响应水位已应用 {
         操作: String,
@@ -188,6 +196,7 @@ enum 命令 {
         参数: Value,
         超时: Duration,
         请求令牌: Option<u64>,
+        屏障标记: Option<Arc<std::sync::atomic::AtomicBool>>,
         租约检查: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         回复: oneshot::Sender<Result<Value, 恢复请求错误>>,
     },
@@ -229,6 +238,7 @@ struct 运行中 {
     恢复回复: Option<oneshot::Sender<Result<Value, 恢复请求错误>>>,
     恢复取消: Option<watch::Sender<bool>>,
     恢复令牌: Option<u64>,
+    恢复屏障标记: Option<Arc<std::sync::atomic::AtomicBool>>,
     恢复本地已报告: bool,
     激活周期已开始: bool,
     激活写入已发: bool,
@@ -256,6 +266,10 @@ struct 暂停等待 {
 type 请求保护 = (
     Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     watch::Receiver<bool>,
+);
+type 恢复屏障保护 = (
+    Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    Arc<std::sync::atomic::AtomicBool>,
 );
 
 struct 请求结果 {
@@ -444,6 +458,33 @@ impl 目标控制器 {
         请求令牌: u64,
         租约检查: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
+        self.发起恢复请求内部(线程, 方法, 参数, 超时, 请求令牌, 租约检查, None)
+    }
+
+    /// 标记只在关联屏障成功入队后置 true；结果未知或拒绝可能没有屏障。
+    pub(crate) fn 发起恢复请求带屏障(
+        &self,
+        线程: String,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        请求令牌: u64,
+        保护: 恢复屏障保护,
+    ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
+        self.发起恢复请求内部(线程, 方法, 参数, 超时, 请求令牌, 保护.0, Some(保护.1))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn 发起恢复请求内部(
+        &self,
+        线程: String,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        请求令牌: u64,
+        租约检查: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        屏障标记: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
         let (回复, 接收) = oneshot::channel();
         self.命令
             .try_send(命令::恢复请求 {
@@ -452,6 +493,7 @@ impl 目标控制器 {
                 参数,
                 超时,
                 请求令牌: Some(请求令牌),
+                屏障标记,
                 租约检查,
                 回复,
             })
@@ -505,6 +547,7 @@ impl 目标控制器 {
                 参数,
                 超时,
                 请求令牌,
+                屏障标记: None,
                 租约检查,
                 回复: 发送,
             })
@@ -877,6 +920,25 @@ async fn 运行(
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
+            if !响应.结果未知
+                && 响应.事件水位 != u64::MAX
+                && !matches!(结果, Err(恢复请求错误::租约失权 | 恢复请求错误::结果未知))
+                && let (Some(令牌), Some(标记)) = (项.恢复令牌, 项.恢复屏障标记.take())
+            {
+                if 事件
+                    .try_send(目标控制事件::恢复响应屏障 {
+                        操作: 项.操作.clone(),
+                        线程: 响应.线程.clone(),
+                        代次: 项.代次,
+                        请求令牌: 令牌,
+                        上游水位: 响应.事件水位,
+                    })
+                    .is_err()
+                {
+                    break '控制循环;
+                }
+                标记.store(true, std::sync::atomic::Ordering::Release);
+            }
             if 回复.send(结果).is_err() {
                 不确定线程.insert(响应.线程.clone());
             }
@@ -1035,11 +1097,11 @@ async fn 运行(
                         目标操作::获取 => (Some("thread/goal/get"), json!({"threadId":参数.线程})),
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复取消: None, 恢复令牌: None, 恢复本地已报告: false, 激活周期已开始: false, 激活写入已发: false, 本地已报告: false, 运行锁已失权: false });
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复取消: None, 恢复令牌: None, 恢复屏障标记: None, 恢复本地已报告: false, 激活周期已开始: false, 激活写入已发: false, 本地已报告: false, 运行锁已失权: false });
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程, 下个代次, 参数.请求超时, 方法, 请求参数); }
                     let _ = 回复.send(Ok(下个代次));
                 }
-                Some(命令::恢复请求 { 线程, 方法, 参数, 超时, 请求令牌, 租约检查, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 方法, 参数, 超时, 请求令牌, 屏障标记, 租约检查, 回复 }) => {
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) {
                         不确定线程.insert(线程.clone());
                         if let Some(mut 项) = 活动.remove(&线程) && let Some(等待) = 项.恢复回复.take() {
@@ -1063,6 +1125,7 @@ async fn 运行(
                     if 方法 == "thread/goal/set" && 参数["status"] == "active" { 项.激活写入已发 = true; }
                     项.恢复请求中 = true;
                     项.恢复令牌 = 请求令牌;
+                    项.恢复屏障标记 = 屏障标记;
                     项.恢复本地已报告 = false;
                     if let Some(令牌) = 请求令牌 { 最近恢复令牌 = Some(令牌); }
                     项.恢复回复 = Some(回复);
@@ -1597,6 +1660,7 @@ mod tests {
                     参数: json!({"threadId":"a"}),
                     超时: Duration::from_secs(5),
                     请求令牌: None,
+                    屏障标记: None,
                     租约检查: Some(Arc::new(move || 检查.load(Ordering::SeqCst))),
                     回复,
                 })
