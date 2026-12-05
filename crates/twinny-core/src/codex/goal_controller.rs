@@ -214,6 +214,7 @@ enum 命令 {
     },
     恢复请求 {
         线程: String,
+        绑定: Option<(String, u64)>,
         方法: String,
         参数: Value,
         超时: Duration,
@@ -481,7 +482,7 @@ impl 目标控制器 {
         请求令牌: u64,
         租约检查: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
-        self.发起恢复请求内部(线程, 方法, 参数, 超时, 请求令牌, 租约检查, None)
+        self.发起恢复请求内部(线程, 方法, 参数, 超时, 请求令牌, 租约检查, None, None)
     }
 
     /// 标记只在关联屏障成功入队后置 true；结果未知或拒绝可能没有屏障。
@@ -494,7 +495,30 @@ impl 目标控制器 {
         请求令牌: u64,
         保护: 恢复屏障保护,
     ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
-        self.发起恢复请求内部(线程, 方法, 参数, 超时, 请求令牌, 保护.0, Some(保护.1))
+        self.发起恢复请求内部(线程, 方法, 参数, 超时, 请求令牌, 保护.0, Some(保护.1), None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn 发起恢复请求带代次屏障(
+        &self,
+        线程: String,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        请求令牌: u64,
+        保护: 恢复屏障保护,
+        绑定: (String, u64),
+    ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
+        self.发起恢复请求内部(
+            线程,
+            方法,
+            参数,
+            超时,
+            请求令牌,
+            保护.0,
+            Some(保护.1),
+            Some(绑定),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -507,11 +531,13 @@ impl 目标控制器 {
         请求令牌: u64,
         租约检查: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         屏障标记: Option<Arc<std::sync::atomic::AtomicBool>>,
+        绑定: Option<(String, u64)>,
     ) -> Result<oneshot::Receiver<Result<Value, 恢复请求错误>>, 恢复请求错误> {
         let (回复, 接收) = oneshot::channel();
         self.命令
             .try_send(命令::恢复请求 {
                 线程,
+                绑定,
                 方法,
                 参数,
                 超时,
@@ -566,6 +592,7 @@ impl 目标控制器 {
         self.命令
             .send(命令::恢复请求 {
                 线程,
+                绑定: None,
                 方法,
                 参数,
                 超时,
@@ -1161,7 +1188,10 @@ async fn 运行(
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程, 下个代次, 参数.请求超时, 方法, 请求参数); }
                     let _ = 回复.send(Ok(下个代次));
                 }
-                Some(命令::恢复请求 { 线程, 方法, 参数, 超时, 请求令牌, 屏障标记, 租约检查, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 方法, 参数, 超时, 请求令牌, 屏障标记, 租约检查, 回复 }) => {
+                    if 绑定.as_ref().is_some_and(|(操作, 代次)| !活动.get(&线程).is_some_and(|项| &项.操作 == 操作 && 项.代次 == *代次)) {
+                        let _ = 回复.send(Err(恢复请求错误::不可用)); continue;
+                    }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) {
                         不确定线程.insert(线程.clone());
                         if let Some(mut 项) = 活动.remove(&线程) && let Some(等待) = 项.恢复回复.take() {
@@ -1769,6 +1799,7 @@ mod tests {
                 .命令
                 .try_send(命令::恢复请求 {
                     线程: "a".into(),
+                    绑定: None,
                     方法: "thread/goal/get".into(),
                     参数: json!({"threadId":"a"}),
                     超时: Duration::from_secs(5),

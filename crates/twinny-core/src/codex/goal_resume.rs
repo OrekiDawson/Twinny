@@ -345,7 +345,7 @@ impl 恢复资源 {
         Ok(等待)
     }
 
-    /// 非阻塞受理；无可靠水位、失权或本地拒绝不会声称存在有序屏障。
+    /// 不带代次的旧 WIP 接口，不应用于生产桥接。
     pub fn 发起请求带有序屏障(
         self: &std::sync::Arc<Self>,
         方法: String,
@@ -387,6 +387,60 @@ impl 恢复资源 {
                         let _ = 资源.控制器.恢复租约失权(资源.线程.clone()).await;
                     }
                 },
+            }
+        });
+        Ok(等待)
+    }
+
+    /// 请求受理和取消均绑定同一操作代次；不证明远端执行已经结束。
+    #[allow(clippy::too_many_arguments)]
+    pub fn 发起代次绑定请求带有序屏障(
+        self: &std::sync::Arc<Self>,
+        操作: String,
+        代次: u64,
+        方法: String,
+        参数: Value,
+        超时: std::time::Duration,
+        请求令牌: u64,
+    ) -> Result<tokio::sync::oneshot::Receiver<带屏障恢复结果>, 恢复错误> {
+        use super::goal_controller::恢复请求错误;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let 运行时 =
+            tokio::runtime::Handle::try_current().map_err(|_| 恢复错误::基础设施)?;
+        let 标记 = std::sync::Arc::new(AtomicBool::new(false));
+        let 接收 = self
+            .控制器
+            .发起恢复请求带代次屏障(
+                self.线程.clone(),
+                方法,
+                参数,
+                超时,
+                请求令牌,
+                (Some(self.租约检查()), 标记.clone()),
+                (操作, 代次),
+            )
+            .map_err(恢复错误::请求)?;
+        let 资源 = self.clone();
+        let (mut 发送, 等待) = tokio::sync::oneshot::channel();
+        运行时.spawn(async move {
+            let 运行检查 = || 资源.运行锁.检查().is_ok();
+            let 恢复检查 = || 资源.恢复锁.检查().is_ok();
+            let mut 保护 = 双租约保护::新建(&运行检查, &恢复检查, 资源.运行锁.订阅失权(), 资源.恢复锁.订阅失权());
+            let 等待响应 = 保护.执行(async move {
+                接收.await.map_err(|_| 恢复错误::基础设施)?.map_err(恢复错误::请求)
+            }, || async { let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await; });
+            tokio::select! {
+                biased;
+                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await; },
+                结果 = 等待响应 => {
+                    let 无可靠结果 = matches!(结果, Err(恢复错误::租约失权 | 恢复错误::基础设施 | 恢复错误::请求(恢复请求错误::租约失权 | 恢复请求错误::结果未知 | 恢复请求错误::已关闭)));
+                    let 顺序 = if !无可靠结果 && 标记.load(Ordering::Acquire) {
+                        恢复响应顺序::已入队 { 请求令牌 }
+                    } else { 恢复响应顺序::无可靠屏障 };
+                    if 发送.send(带屏障恢复结果 { 结果, 顺序 }).is_err() {
+                        let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await;
+                    }
+                }
             }
         });
         Ok(等待)
@@ -1029,6 +1083,124 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[tokio::test(flavor = "current_thread")]
+    async fn 恢复请求绑定代次拒绝过期与取消且当前代次可用() {
+        use crate::codex::{
+            app_server::tests::test_app_server,
+            connection::{Codex连接, 连接错误},
+            goal_controller::{目标启动参数, 目标控制器, 目标操作},
+        };
+        use std::time::Duration;
+        struct 临时目录(std::path::PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+                "twinny-bound-rpc-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 进程 = test_app_server(
+            r#"$r=[Console]::In.ReadLine()|ConvertFrom-Json; if ($r.method -ne 'thread/goal/get') { exit 9 }; [Console]::Out.WriteLine((@{id=$r.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if ($r.method -ne 'thread/goal/get') { exit 10 }; [Console]::Out.WriteLine((@{id=$r.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r r; case "$r" in *thread/goal/get*) ;; *) exit 9;; esac; printf '%s\n' '{"id":1,"result":{"goal":null}}'; IFS= read -r r; case "$r" in *thread/goal/get*) ;; *) exit 10;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, _事件, _本地, _恢复, _失权) =
+            目标控制器::启动带运行租约通知(连接, 上游, 0);
+        let 代次 = 控制
+            .开始带代次(目标启动参数 {
+                操作: "op".into(),
+                线程: "t".into(),
+                动作: 目标操作::恢复跟踪,
+                请求超时: Duration::from_secs(5),
+                完成超时: Duration::ZERO,
+            })
+            .await
+            .unwrap();
+        let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
+        let 缺失 = 资源
+            .发起代次绑定请求带有序屏障(
+                "op".into(),
+                代次,
+                "thread/goal/get".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+                1,
+            )
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            缺失.结果,
+            Err(恢复错误::请求(
+                crate::codex::goal_controller::恢复请求错误::目标缺失
+            ))
+        );
+        let 新代次 = 控制
+            .开始带代次(目标启动参数 {
+                操作: "op".into(),
+                线程: "t".into(),
+                动作: 目标操作::恢复跟踪,
+                请求超时: Duration::from_secs(5),
+                完成超时: Duration::ZERO,
+            })
+            .await
+            .unwrap();
+        assert_ne!(代次, 新代次);
+        let 过期 = 资源
+            .发起代次绑定请求带有序屏障(
+                "op".into(),
+                代次,
+                "thread/resume".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+                2,
+            )
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(过期.顺序, 恢复响应顺序::无可靠屏障);
+        assert!(过期.结果.is_err());
+        let 取消 = 资源
+            .发起代次绑定请求带有序屏障(
+                "op".into(),
+                代次,
+                "thread/resume".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+                3,
+            )
+            .unwrap();
+        drop(取消);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let 匹配 = 资源
+            .发起代次绑定请求带有序屏障(
+                "op".into(),
+                新代次,
+                "thread/goal/get".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+                4,
+            )
+            .unwrap();
+        let 结果 = tokio::time::timeout(Duration::from_secs(5), 匹配)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(结果.顺序, 恢复响应顺序::已入队 { 请求令牌: 4 });
+        assert_eq!(结果.结果.unwrap()["goal"]["status"], "active");
+        drop(资源);
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn 取消匹配代次本地操作仍封存并持有双租约() {
         use crate::codex::{
             app_server::tests::test_app_server,
@@ -1487,7 +1659,9 @@ mod tests {
             .unwrap();
         let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "a".into(), 控制.clone()).unwrap());
         let 请求 = 资源
-            .发起请求带令牌(
+            .发起代次绑定请求带有序屏障(
+                "recover".into(),
+                代次,
                 "thread/resume".into(),
                 json!({"threadId":"a","padding":"x".repeat(2*1024*1024)}),
                 Duration::from_secs(2),
@@ -1515,7 +1689,9 @@ mod tests {
         assert_eq!((通知.代次, 通知.请求令牌), (代次, 73));
         assert!(控制.恢复就绪("a".into()).await.is_err());
         assert!(控制.结束跟踪("a".into()).await.unwrap());
-        assert!(请求.await.unwrap().is_err());
+        let 请求结果 = 请求.await.unwrap();
+        assert!(请求结果.结果.is_err());
+        assert_eq!(请求结果.顺序, 恢复响应顺序::无可靠屏障);
         drop(资源);
         for 范围 in [锁范围::运行, 锁范围::恢复] {
             assert!(matches!(
