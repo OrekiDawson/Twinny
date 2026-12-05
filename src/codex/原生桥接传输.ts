@@ -13,7 +13,11 @@ export class 原生桥接传输 {
   private 上游已结束 = false;
   private 等待排空 = false;
   private readonly 取消方法 = `$/twinny-cancel/${randomUUID()}`;
-  private readonly 票据 = new Map<string | number, string>();
+  private readonly 响应票据键 = `__twinny_ticket_${randomUUID()}`;
+  private 检查分发票据 = false;
+  private readonly 票据 = new Map<string | number, number>();
+  private 下个票据 = 1;
+  private readonly 待取消 = new Map<string | number, number>();
 
   constructor(
     private readonly 上游输出: Readable,
@@ -27,13 +31,19 @@ export class 原生桥接传输 {
           if (消息.method === this.取消方法 && 是对象(消息.params)) {
             const id = 消息.params.id;
             const ticket = (typeof id === "string" || typeof id === "number") ? this.票据.get(id) : undefined;
+            if (typeof id === "string" || typeof id === "number") {
+              const 数量 = this.待取消.get(id) ?? 0;
+              if (数量 <= 1) this.待取消.delete(id);
+              else this.待取消.set(id, 数量 - 1);
+            }
             if (ticket === undefined) return 完成();
             this.票据.delete(id as string | number);
             return this.写入({ type: "cancelRequest", ticket }, 完成);
           }
           if (typeof 消息.method === "string" && (typeof 消息.id === "string" || typeof 消息.id === "number")) {
             if (this.票据.has(消息.id)) return 完成(new Error("duplicate client request id"));
-            const ticket = randomUUID();
+            if (!Number.isSafeInteger(this.下个票据)) return 完成(new Error("request ticket exhausted"));
+            const ticket = this.下个票据++;
             this.票据.set(消息.id, ticket);
             return this.写入({ type: "sendCancelable", ticket, message: 消息 }, 完成);
           }
@@ -50,7 +60,13 @@ export class 原生桥接传输 {
       }
     });
     Object.assign(this.协议输出, { cancelRequest: (id: string | number) => {
+      this.待取消.set(id, (this.待取消.get(id) ?? 0) + 1);
       this.协议输出.write(JSON.stringify({ method: this.取消方法, params: { id } }));
+    }, enableResponseTickets: () => { this.检查分发票据 = true; return this.响应票据键; },
+    acceptResponseTicket: (id: string | number, ticket: unknown) => {
+      if (typeof ticket !== "number" || this.待取消.has(id) || this.票据.get(id) !== ticket) return false;
+      this.票据.delete(id);
+      return true;
     } });
     上游输出.on("data", (块: Buffer) => {
       if (this.结束) return;
@@ -63,6 +79,7 @@ export class 原生桥接传输 {
     });
     上游输出.on("error", () => this.失败());
     上游输入.on("error", () => this.失败());
+    this.协议输入.once("end", () => { this.票据.clear(); this.待取消.clear(); });
     this.协议输入.on("drain", () => {
       this.等待排空 = false;
       this.消费();
@@ -103,7 +120,11 @@ export class 原生桥接传输 {
         if (事件.type === "upstream" && !是对象(事件.message)) return this.失败();
         if (事件.type === "upstream" && 是对象(事件.message) && typeof 事件.message.method !== "string"
             && (typeof 事件.message.id === "string" || typeof 事件.message.id === "number")
-            && typeof 事件.ticket === "string" && this.票据.get(事件.message.id) === 事件.ticket) this.票据.delete(事件.message.id);
+            && typeof 事件.ticket === "number") {
+          if (this.待取消.has(事件.message.id) || this.票据.get(事件.message.id) !== 事件.ticket) continue;
+          if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
+          else this.票据.delete(事件.message.id);
+        }
         const 消息 = 事件.type === "upstream"
           ? 事件.message
           : { method: this.控制方法, params: 事件 };
@@ -120,6 +141,8 @@ export class 原生桥接传输 {
   private 失败(): void {
     if (this.结束) return;
     this.结束 = true;
+    this.票据.clear();
+    this.待取消.clear();
     const 错误 = new Error("invalid or unavailable bridge stream");
     this.协议输入.destroy(错误);
     this.协议输出.destroy(错误);

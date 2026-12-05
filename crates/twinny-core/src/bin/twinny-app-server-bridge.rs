@@ -29,6 +29,11 @@ const 队列上限: usize = 8;
 const 输出条数上限: usize = 128;
 const 输出字节上限: usize = 16 * 1024 * 1024;
 const 写入超时: Duration = Duration::from_secs(10);
+const 最大安全票据: u64 = 9_007_199_254_740_991;
+
+fn 新票据(值: &Value, 最大已用: u64) -> Option<u64> {
+    值.as_u64().filter(|n| *n > 最大已用 && *n <= 最大安全票据)
+}
 
 struct 配置 {
     codex: PathBuf,
@@ -361,7 +366,8 @@ async fn 运行(
     let mut 恢复请求编号 = HashSet::<String>::new();
     let mut 待输出恢复响应 = VecDeque::<(String, Value)>::new();
     // Tickets distinguish successive uses of the same client ID.
-    let mut 原始请求 = HashMap::<String, (Value, u64)>::new();
+    let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
+    let mut 最大票据 = 0_u64;
     let 结果 = loop {
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
         // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
@@ -394,7 +400,7 @@ async fn 运行(
             _ = &mut *输出结束 => { *输出已结束 = true; break Err("output closed".to_owned()); },
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
-                    let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| 票据.clone()));
+                    let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
                         初始化成功 = v.get("result").is_some() && v.get("error").is_none();
@@ -452,9 +458,9 @@ async fn 运行(
                             break Err("client request id still pending delivery".into());
                         }
                         let 票据 = if 种类 == "sendCancelable" {
-                            let Some(票据) = 消息.get("ticket").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 1024) else { break Err("invalid request ticket".into()); };
-                            if 原始请求.contains_key(票据) { break Err("duplicate request ticket".into()); }
-                            Some(票据.to_owned())
+                            let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 最大票据)) else { break Err("invalid or reused request ticket".into()); };
+                            最大票据 = 票据;
+                            Some(票据)
                         } else { None };
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 初始化编号 = if 方法 == Some("initialize") { 原始.get("id").cloned() } else { None };
@@ -479,10 +485,10 @@ async fn 运行(
                         }
                     },
                     Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
-                        let Some(票据) = 消息.get("ticket").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 1024) else { break Err("invalid request ticket".into()); };
-                        if let Some((_, 令牌)) = 原始请求.get(票据) {
+                        let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 0)) else { break Err("invalid request ticket".into()); };
+                        if let Some((_, 令牌)) = 原始请求.get(&票据) {
                             match tokio::time::timeout(写入超时, 连接.取消外部请求(*令牌)).await {
-                                Ok(Ok(true)) => { 原始请求.remove(票据); },
+                                Ok(Ok(true)) => { 原始请求.remove(&票据); },
                                 Ok(Ok(false)) => {},
                                 Ok(Err(e)) => break Err(e.to_string()),
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
@@ -606,6 +612,26 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 票据严格递增且不超出安全整数() {
+        assert_eq!(新票据(&json!(1), 0), Some(1));
+        assert_eq!(
+            新票据(&json!(最大安全票据), 最大安全票据 - 1),
+            Some(最大安全票据)
+        );
+        for 值 in [
+            json!(0),
+            json!(1),
+            json!(-1),
+            json!(1.5),
+            json!("2"),
+            json!(最大安全票据 + 1),
+        ] {
+            assert_eq!(新票据(&值, 1), None);
+        }
+        assert_eq!(新票据(&json!(最大安全票据), 最大安全票据), None);
+    }
 
     #[test]
     fn 零完成超时表示无限且请求超时必须为正() {

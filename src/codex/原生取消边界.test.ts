@@ -1,4 +1,4 @@
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -9,6 +9,137 @@ import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
 describe("原生桥接客户端请求取消", () => {
+  it("上游 EOF 后仍交付已缓冲的有效票据响应", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const result = client.request("test");
+    const id = (frames[0].message as { id: string }).id;
+    output.end(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    client.start();
+    await expect(result).resolves.toBe("ok");
+    await client.waitForClose();
+  });
+  it("旧响应已进入可读流但未分发时仍不能完成新请求", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    abort.abort();
+    await old;
+    (client as unknown as { nextRequestId: number }).nextRequestId = 1;
+    let settled = false;
+    const next = client.request("new").then((value) => { settled = true; return value; });
+    client.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    await expect(next).resolves.toBe("new");
+    client.close();
+    output.end();
+  });
+  it("取消帧等待写入时旧响应也不能完成复用编号的 Promise", async () => {
+    const output = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    let release!: () => void;
+    const input = new Writable({ write(chunk, _encoding, done) {
+      frames.push(JSON.parse(chunk.toString()));
+      if (frames.length === 1) release = done;
+      else done();
+    } });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    abort.abort();
+    await old;
+    (client as unknown as { nextRequestId: number }).nextRequestId = 1;
+    let settled = false;
+    const next = client.request("new").then((value) => { settled = true; return value; });
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frames[1]).toEqual({ type: "cancelRequest", ticket: frames[0].ticket });
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    await expect(next).resolves.toBe("new");
+    client.close();
+    output.end();
+  });
+  it("旧票据响应不能完成复用同一编号的新 Promise", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    abort.abort();
+    await old;
+    // Force the otherwise monotonically allocated ID to reproduce transport reuse.
+    (client as unknown as { nextRequestId: number }).nextRequestId = 1;
+    let settled = false;
+    const next = client.request("new").then((value) => { settled = true; return value; });
+    await new Promise((resolve) => setImmediate(resolve));
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    await expect(next).resolves.toBe("new");
+    client.close();
+    output.end();
+  });
+
+  it("序列化期间取消不会发送请求或取消帧", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: unknown[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出);
+    const abort = new AbortController();
+    await expect(client.request("test", { toJSON() { abort.abort(); return {}; } }, { signal: abort.signal }))
+      .rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    expect(frames).toEqual([]);
+    client.close();
+    output.end();
+  });
+
+  it.each(["message", "response"] as const)("%s 回调同步取消不会改变已收到的响应", async (event) => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出);
+    const abort = new AbortController();
+    client.on(event, () => abort.abort());
+    client.start();
+    const request = client.request("test", undefined, { signal: abort.signal });
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    await expect(request).resolves.toBe("ok");
+    expect(frames).toHaveLength(1);
+    client.close();
+    output.end();
+  });
+
   it("旧响应晚到时不删除同编号新请求的票据", async () => {
     const output = new PassThrough();
     const input = new PassThrough();

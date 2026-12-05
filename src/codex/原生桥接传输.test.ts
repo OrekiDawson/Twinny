@@ -15,7 +15,7 @@ describe("原生桥接传输", () => {
     传输.协议输出.write('{"id":"client","method":"initialize"}\n');
     await 传输.发送控制({ type: "goal/start", operationId: "one" });
     expect(已写入.map((行) => JSON.parse(行))).toEqual([
-      { type: "sendCancelable", ticket: expect.any(String), message: { id: "client", method: "initialize" } },
+      { type: "sendCancelable", ticket: expect.any(Number), message: { id: "client", method: "initialize" } },
       { type: "goal/start", operationId: "one" }
     ]);
     const 行 = Buffer.from('{"type":"upstream","message":{"id":"client","result":{"text":"中文"}}}\n');
