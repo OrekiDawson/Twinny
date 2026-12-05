@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -15,6 +16,7 @@ const 客户端编号字节上限: usize = 4096;
 const 已取消请求上限: usize = 256;
 const 事件积压上限: usize = 64;
 const 事件积压字节上限: usize = 8 * 1024 * 1024;
+const 整帧写入期限: Duration = Duration::from_secs(30);
 
 #[derive(Error)]
 pub enum 连接错误 {
@@ -129,6 +131,13 @@ impl Codex事件接收器 {
 
 impl Codex连接 {
     pub fn 启动(进程: AppServerProcess) -> (Self, Codex事件接收器) {
+        Self::启动含写入期限(进程, 整帧写入期限)
+    }
+
+    fn 启动含写入期限(
+        进程: AppServerProcess,
+        写入期限: Duration,
+    ) -> (Self, Codex事件接收器) {
         let (命令发送, 命令接收) = mpsc::channel(命令容量);
         let (关闭发送, 关闭接收) = mpsc::channel(1);
         let (事件发送, 事件接收) = mpsc::channel(事件容量);
@@ -139,6 +148,7 @@ impl Codex连接 {
             关闭接收,
             事件发送,
             客户端编号.clone(),
+            写入期限,
         ));
         (
             Self {
@@ -276,6 +286,64 @@ struct 事件处理<'a> {
 }
 
 impl 事件处理<'_> {
+    fn 暂存或处理(
+        &mut self,
+        队列: &mut 事件队列,
+        暂存: &mut 事件队列,
+        暂存序号: &mut u64,
+        事件: AppServerEvent,
+    ) -> Result<(), super::app_server::AppServerError> {
+        let 需暂存 = !暂存.is_empty()
+            || matches!(&事件, AppServerEvent::Response(v)
+            if self.待确认.is_some_and(|(编号, _)| v.get("id").and_then(Value::as_u64) == Some(编号)));
+        if !需暂存 {
+            return self.处理(队列, 事件);
+        }
+        if 队列.len() + 暂存.len() >= 事件积压上限 || !加入事件(暂存, self.额度, 暂存序号, 事件)
+        {
+            *self.溢出 = true;
+            return Err(super::app_server::AppServerError::EventBufferLimit {
+                termination_error: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn 提交暂存(
+        &mut self,
+        队列: &mut 事件队列,
+        暂存: &mut 事件队列,
+        令牌: Option<u64>,
+        确认失败: bool,
+    ) -> Result<(), super::app_server::AppServerError> {
+        use super::app_server::AppServerError;
+        if 确认失败
+            && let Some(编号) = 令牌
+            && matches!(self.待回复.get(&编号), Some(待处理回复::客户端(_)))
+        {
+            if 暂存.is_empty() && self.已取消.len() >= 已取消请求上限 {
+                return Err(AppServerError::SessionUnusable);
+            }
+            if let Some(待处理回复::客户端(原始编号)) = self.待回复.remove(&编号) {
+                self.客户端编号
+                    .lock()
+                    .expect("client IDs")
+                    .remove(&原始编号.to_string());
+                if 暂存.is_empty() {
+                    self.已取消.insert(编号);
+                } else {
+                    暂存.pop_front();
+                }
+            }
+        }
+        self.待确认 = None;
+        while let Some((_, 事件, 许可)) = 暂存.pop_front() {
+            drop(许可);
+            self.处理(队列, 事件)?;
+        }
+        Ok(())
+    }
+
     fn 处理(
         &mut self,
         队列: &mut 事件队列,
@@ -377,32 +445,40 @@ enum 写入结果 {
     完成(Result<(), super::app_server::AppServerError>),
     关闭(Option<oneshot::Sender<Result<(), 连接错误>>>),
     消费者关闭,
+    写入超时,
 }
 
 async fn 发送期间处理(
     进程: &mut AppServerProcess,
     消息: &Value,
     处理: &mut 事件处理<'_>,
-    待发送: &mut 事件队列,
+    队列: (&mut 事件队列, &mut 事件队列),
     发送: &mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     关闭: &mut mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
+    写入期限: Duration,
 ) -> 写入结果 {
+    let (待发送, 暂存) = 队列;
     let 队列 = Arc::new(Mutex::new(std::mem::take(待发送)));
     let 唤醒 = Arc::new(tokio::sync::Notify::new());
+    let mut 暂存序号 = 0;
     let 结果 = {
         let 队列副本 = 队列.clone();
         let 唤醒副本 = 唤醒.clone();
         let mut 回调 = |事件| {
-            let 结果 = 处理.处理(&mut 队列副本.lock().expect("event queue"), 事件);
+            let mut 队列 = 队列副本.lock().expect("event queue");
+            let 结果 = 处理.暂存或处理(&mut 队列, 暂存, &mut 暂存序号, 事件);
             唤醒副本.notify_one();
             结果
         };
         let 写入 = 进程.send_with_event_sink(消息, &mut 回调);
         tokio::pin!(写入);
+        let 期限 = tokio::time::sleep(写入期限);
+        tokio::pin!(期限);
         loop {
             let 有积压 = !队列.lock().expect("event queue").is_empty();
             tokio::select! {
                 结果 = &mut 写入 => break 写入结果::完成(结果),
+                _ = &mut 期限 => break 写入结果::写入超时,
                 关闭 = 关闭.recv() => break 写入结果::关闭(关闭),
                 _ = 发送.closed() => break 写入结果::消费者关闭,
                 _ = 唤醒.notified() => {},
@@ -423,6 +499,7 @@ async fn 运行连接(
     mut 关闭接收: mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
     事件发送: mpsc::Sender<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     客户端编号: Arc<Mutex<HashSet<String>>>,
+    写入期限: Duration,
 ) {
     let mut 下一编号 = 1_u64;
     let mut 待回复: HashMap<u64, 待处理回复> = HashMap::new();
@@ -430,6 +507,7 @@ async fn 运行连接(
     let mut 待处理服务端请求 = HashSet::new();
     let mut 关闭回复 = None;
     let mut 待发送事件 = VecDeque::<(u64, AppServerEvent, OwnedSemaphorePermit)>::new();
+    let mut 暂存事件 = 事件队列::new();
     let mut 事件序号 = 0_u64;
     let 事件额度 = Arc::new(Semaphore::new(事件积压字节上限));
     let mut 事件溢出 = false;
@@ -450,9 +528,10 @@ async fn 运行连接(
                 &mut 进程,
                 $消息,
                 &mut 处理,
-                &mut 待发送事件,
+                (&mut 待发送事件, &mut 暂存事件),
                 &事件发送,
                 &mut 关闭接收,
+                写入期限,
             )
             .await
             {
@@ -462,6 +541,7 @@ async fn 运行连接(
                     break $循环;
                 }
                 写入结果::消费者关闭 => break $循环,
+                写入结果::写入超时 => break $循环,
             }
         }};
     }
@@ -537,15 +617,9 @@ async fn 运行连接(
                     }
                     let 结果 = 写入并处理!(&消息, '连接循环, 令牌.map(|编号| (编号, &回复)));
                     if 结果.is_err() { let _ = 回复.send(Err(连接错误::已断开)); break; }
-                    if 回复.send(Ok(令牌)).is_err() && let Some(编号) = 令牌
-                        && matches!(待回复.get(&编号), Some(待处理回复::客户端(_)))
-                    {
-                        if 已取消请求.len() >= 已取消请求上限 { break; }
-                        if let Some(待处理回复::客户端(原始编号)) = 待回复.remove(&编号) {
-                            客户端编号.lock().expect("client IDs").remove(&原始编号.to_string());
-                            已取消请求.insert(编号);
-                        }
-                    }
+                    let 确认失败 = 回复.send(Ok(令牌)).is_err();
+                    let mut 处理 = 事件处理 { 待回复: &mut 待回复, 已取消: &mut 已取消请求, 待处理服务端: &mut 待处理服务端请求, 客户端编号: &客户端编号, 待确认: None, 序号: &mut 事件序号, 额度: &事件额度, 溢出: &mut 事件溢出 };
+                    if 处理.提交暂存(&mut 待发送事件, &mut 暂存事件, 令牌, 确认失败).is_err() { break; }
                 }
                 Some(命令::取消外部请求 { 令牌, 回复 }) => {
                     if !matches!(待回复.get(&令牌), Some(待处理回复::客户端(_))) {
@@ -1130,6 +1204,89 @@ mod tests {
         assert!(matches!(&队列[0].1, AppServerEvent::Response(v) if v["id"] == "other"));
     }
 
+    #[test]
+    fn 提前响应等待确认并按序提交或丢弃() {
+        for 取消 in [false, true] {
+            let (确认, 接收) = oneshot::channel();
+            let mut 接收 = Some(接收);
+            let mut 待回复 = HashMap::from([(1, 待处理回复::客户端(json!("same")))]);
+            let mut 已取消 = HashSet::new();
+            let mut 待处理服务端 = HashSet::new();
+            let 客户端编号 = Arc::new(Mutex::new(HashSet::from([json!("same").to_string()])));
+            let mut 序号 = 0;
+            let 额度 = Arc::new(Semaphore::new(事件积压字节上限));
+            let mut 溢出 = false;
+            let mut 队列 = 事件队列::new();
+            let mut 暂存 = 事件队列::new();
+            let mut 暂存序号 = 0;
+            {
+                let mut 处理 = 事件处理 {
+                    待回复: &mut 待回复,
+                    已取消: &mut 已取消,
+                    待处理服务端: &mut 待处理服务端,
+                    客户端编号: &客户端编号,
+                    待确认: Some((1, &确认)),
+                    序号: &mut 序号,
+                    额度: &额度,
+                    溢出: &mut 溢出,
+                };
+                处理
+                    .暂存或处理(
+                        &mut 队列,
+                        &mut 暂存,
+                        &mut 暂存序号,
+                        AppServerEvent::Response(json!({"id":1,"result":{}})),
+                    )
+                    .unwrap();
+                处理
+                    .暂存或处理(
+                        &mut 队列,
+                        &mut 暂存,
+                        &mut 暂存序号,
+                        AppServerEvent::Notification(json!({"method":"after"})),
+                    )
+                    .unwrap();
+                assert!(队列.is_empty());
+                assert_eq!(暂存.len(), 2);
+                if 取消 {
+                    drop(接收.take());
+                }
+            }
+            let 失败 = 确认.send(Ok(Some(1))).is_err();
+            assert_eq!(失败, 取消);
+            let mut 处理 = 事件处理 {
+                待回复: &mut 待回复,
+                已取消: &mut 已取消,
+                待处理服务端: &mut 待处理服务端,
+                客户端编号: &客户端编号,
+                待确认: None,
+                序号: &mut 序号,
+                额度: &额度,
+                溢出: &mut 溢出,
+            };
+            处理.提交暂存(&mut 队列, &mut 暂存, Some(1), 失败).unwrap();
+            if 取消 {
+                assert!(
+                    !客户端编号
+                        .lock()
+                        .unwrap()
+                        .contains(&json!("same").to_string())
+                );
+                assert!(
+                    matches!(&队列[0], (1, AppServerEvent::Notification(v), _) if v["method"] == "after")
+                );
+                assert_eq!(队列.len(), 1);
+            } else {
+                assert!(
+                    matches!(&队列[0], (1, AppServerEvent::Response(v), _) if v["id"] == "same")
+                );
+                assert!(
+                    matches!(&队列[1], (2, AppServerEvent::Notification(v), _) if v["method"] == "after")
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn 接收通道未读事件占用额度直到读取或丢弃() {
         let 额度 = Arc::new(Semaphore::new(事件积压字节上限));
@@ -1468,6 +1625,41 @@ mod tests {
         assert!(matches!(请求.await.unwrap(), Err(连接错误::已断开)));
     }
 
+    #[tokio::test]
+    async fn 未恢复读取时整帧写入期限关闭并回收连接() {
+        let 进程 = test_app_server(
+            r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while ($n -lt 4096) { $r=$s.Read($b,$n,4096-$n); if ($r -eq 0) { exit 2 }; $n += $r }; [Console]::Out.WriteLine('{"method":"partial"}'); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"partial"}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动含写入期限(进程, Duration::from_secs(2));
+        let 副本 = 连接.clone();
+        let 请求 = tokio::spawn(async move {
+            副本
+                .请求("large", json!({"payload":"x".repeat(2 * 1024 * 1024)}))
+                .await
+        });
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+                .await
+                .unwrap(),
+            Some(AppServerEvent::Notification(_))
+        ));
+        请求.abort();
+        let _ = 请求.await;
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), 连接.请求("next", json!({})))
+                .await
+                .unwrap(),
+            Err(连接错误::已断开)
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
     async fn 验证写入中取消后连接可继续(审批: bool, 原始: bool) {
         static 计数: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let 标识 = format!(
@@ -1566,6 +1758,10 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
+        assert!(
+            matches!(事件.0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "迟到外部响应不应交付"
+        );
         连接.关闭().await.unwrap();
         std::fs::remove_dir_all(目录).unwrap();
     }
@@ -1611,6 +1807,7 @@ mod tests {
             关闭接收,
             事件发送,
             客户端编号.clone(),
+            整帧写入期限,
         ));
         let 连接 = Codex连接 {
             命令: 命令发送,
