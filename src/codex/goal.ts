@@ -470,7 +470,14 @@ class GoalOutputAccumulator {
       return;
     }
     const turnId = stringValue(params.turn.id);
-    if (!turnId || this.retiredTurnIds.has(turnId) || this.startedTurnIds.has(turnId) || this.completedTurnStatuses.has(turnId)) {
+    if (!turnId || this.retiredTurnIds.has(turnId) || this.startedTurnIds.has(turnId)) {
+      return;
+    }
+    if (this.completedTurnStatuses.has(turnId)) {
+      if (this.terminalGoal?.status === "paused" && !this.terminalTurnId && this.turnId === turnId) {
+        this.terminalTurnId = turnId;
+        this.resolveTerminalIfReady();
+      }
       return;
     }
     this.startedTurnIds.add(turnId);

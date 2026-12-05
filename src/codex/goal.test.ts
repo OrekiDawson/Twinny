@@ -26,6 +26,16 @@ class FakeGoalProtocol extends EventEmitter {
 }
 
 describe("runCodexThreadGoal", () => {
+  it("resolves an unbound pause when turn completion precedes turn start", async () => {
+    const protocol = new FakeGoalProtocol();
+    const result = runCodexThreadGoal(protocol as unknown as CodexProtocolClient, { threadId: "thread_1", cwd: "/tmp" }, { completionTimeoutMs: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    protocol.emit("notification", { method: "thread/goal/updated", params: { threadId: "thread_1", goal: { ...protocol.currentGoal, status: "paused" } } });
+    protocol.emit("notification", { method: "turn/completed", params: { threadId: "thread_1", turn: { id: "turn_1", status: "interrupted", items: [] } } });
+    protocol.emit("notification", { method: "turn/started", params: { threadId: "thread_1", turn: { id: "turn_1" } } });
+    await expect(result).resolves.toMatchObject({ status: "interrupted", turnId: "turn_1" });
+  });
+
   it("keeps the current turn when completed-turn events are repeated", async () => {
     const protocol = new FakeGoalProtocol();
     const onTurnStarted = vi.fn();
