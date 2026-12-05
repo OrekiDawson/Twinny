@@ -1,0 +1,731 @@
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
+
+use super::{
+    app_server::AppServerEvent,
+    connection::{Codex连接, 连接错误},
+    goal_projection::{回读标记, 目标事件路由},
+};
+
+/// 尚未接入生产：连接须提供响应与通知的同序屏障，恢复流程也尚未迁移。
+/// 调用方必须持续消费事件；消费停止或积压时关闭唯一连接。
+pub enum 目标控制事件 {
+    上游(AppServerEvent),
+    服务端请求 {
+        操作: Option<String>,
+        线程: Option<String>,
+        请求: Value,
+    },
+    目标变化 {
+        操作: String,
+        线程: String,
+        目标: Option<Value>,
+        已清除: bool,
+    },
+    消息 {
+        操作: String,
+        线程: String,
+        标识: String,
+        内容: String,
+        阶段: Option<String>,
+    },
+    结果 {
+        操作: String,
+        线程: String,
+        状态: String,
+        轮次: Option<String>,
+        轮次状态: Option<String>,
+        目标: Option<Value>,
+        文本: String,
+    },
+    失败 {
+        操作: String,
+        线程: String,
+        原因: String,
+    },
+    上游错误 {
+        操作: String,
+        线程: String,
+        参数: Value,
+    },
+}
+
+/// 设置是显式的上游写入，可能覆盖已有目标；获取不会激活暂停的目标。
+pub enum 目标操作 {
+    设置 { objective: String },
+    获取,
+}
+
+pub struct 目标启动参数 {
+    pub 操作: String,
+    pub 线程: String,
+    pub 动作: 目标操作,
+    pub 请求超时: Duration,
+    pub 完成超时: Duration,
+}
+
+enum 命令 {
+    启动(目标启动参数, oneshot::Sender<Result<(), String>>),
+    停止(String, oneshot::Sender<bool>),
+    关闭(oneshot::Sender<Result<(), 连接错误>>),
+}
+
+struct 运行中 {
+    操作: String,
+    代次: u64,
+    截止: Instant,
+    已响应: bool,
+    标记: Option<回读标记>,
+}
+
+struct 请求结果 {
+    线程: String,
+    代次: u64,
+    结果: Result<Value, String>,
+    结果未知: bool,
+}
+
+#[derive(Clone)]
+pub struct 目标控制器 {
+    命令: mpsc::Sender<命令>,
+    连接: Codex连接,
+}
+
+impl 目标控制器 {
+    /// 接收已初始化连接的唯一事件接收器；不得再由其他任务读取该接收器。
+    pub fn 启动(
+        连接: Codex连接,
+        上游: mpsc::Receiver<AppServerEvent>,
+    ) -> (Self, mpsc::Receiver<目标控制事件>) {
+        let (命令发送, 命令接收) = mpsc::channel(64);
+        let (事件发送, 事件接收) = mpsc::channel(128);
+        tokio::spawn(运行(连接.clone(), 上游, 命令接收, 事件发送));
+        (
+            Self {
+                命令: 命令发送,
+                连接,
+            },
+            事件接收,
+        )
+    }
+
+    /// 确认跟踪已建立；上游请求和最终结果通过事件异步返回。
+    pub async fn 开始(&self, 参数: 目标启动参数) -> Result<(), String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::启动(参数, 发送))
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())?
+    }
+
+    /// 只停止本地跟踪，不修改官方 Goal 或中断上游轮次。
+    /// 结果未确认的线程在此控制器生命周期内不能重新跟踪。
+    pub async fn 结束跟踪(&self, 线程: String) -> Result<bool, String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::停止(线程, 发送))
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())
+    }
+
+    pub async fn 回复服务端(&self, 编号: Value, 结果: Value) -> Result<(), 连接错误> {
+        self.连接.回复服务端(编号, 结果).await
+    }
+
+    pub async fn 回复服务端错误(
+        &self,
+        编号: Value,
+        代码: i64,
+        消息: String,
+        数据: Option<Value>,
+    ) -> Result<(), 连接错误> {
+        self.连接.回复服务端错误(编号, 代码, 消息, 数据).await
+    }
+
+    pub async fn 关闭(&self) -> Result<(), 连接错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::关闭(发送))
+            .await
+            .map_err(|_| 连接错误::已断开)?;
+        接收.await.map_err(|_| 连接错误::已断开)?
+    }
+}
+
+async fn 运行(
+    连接: Codex连接,
+    mut 上游: mpsc::Receiver<AppServerEvent>,
+    mut 命令: mpsc::Receiver<命令>,
+    事件: mpsc::Sender<目标控制事件>,
+) {
+    let mut 路由 = 目标事件路由::default();
+    let mut 活动 = HashMap::<String, 运行中>::new();
+    let mut 不确定线程 = HashSet::<String>::new();
+    let (请求发送, mut 请求接收) = mpsc::channel::<请求结果>(64);
+    let mut 代次 = 0_u64;
+    let mut 未完成请求 = 0_usize;
+    let mut 时钟 = tokio::time::interval(Duration::from_millis(50));
+    let mut 关闭回复 = None;
+    '控制循环: loop {
+        tokio::select! {
+            _ = 事件.closed() => break,
+            命令值 = 命令.recv() => match 命令值 {
+                Some(命令::启动(参数, 回复)) => {
+                    if 回复.is_closed() { continue; }
+                    if 不确定线程.len() >= 128 { let _ = 回复.send(Err("待核对线程过多".into())); continue; }
+                    if 不确定线程.contains(&参数.线程) { let _ = 回复.send(Err("此线程的上游执行结果未知，必须先重新核对".into())); continue; }
+                    if 参数.操作.is_empty() || 参数.操作.len() > 1024 || 活动.values().any(|项| 项.操作 == 参数.操作) || 参数.请求超时.is_zero() || 参数.完成超时.is_zero() {
+                        let _ = 回复.send(Err("操作标识或超时无效，或操作标识已被使用".into()));
+                        continue;
+                    }
+                    if 未完成请求 >= 64 { let _ = 回复.send(Err("等待上游响应的请求过多".into())); continue; }
+                    let Some(截止) = Instant::now().checked_add(参数.完成超时) else { let _ = 回复.send(Err("完成超时无效".into())); continue; };
+                    if Instant::now().checked_add(参数.请求超时).is_none() { let _ = 回复.send(Err("请求超时无效".into())); continue; }
+                    let Some(下个代次) = 代次.checked_add(1) else { let _ = 回复.send(Err("操作代次耗尽".into())); break; };
+                    let 投影 = match 路由.开始跟踪(&参数.线程) {
+                        Ok(投影) => 投影,
+                        Err(错误) => { let _ = 回复.send(Err(错误.to_string())); continue; }
+                    };
+                    代次 = 下个代次;
+                    let 标记 = 投影.捕获回读标记();
+                    let (方法, 请求参数) = match 参数.动作 {
+                        目标操作::设置 { objective } => ("thread/goal/set", json!({"threadId":参数.线程,"objective":objective,"status":"active"})),
+                        目标操作::获取 => ("thread/goal/get", json!({"threadId":参数.线程})),
+                    };
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 标记: Some(标记) });
+                    未完成请求 += 1;
+                    let 请求连接 = 连接.clone();
+                    let 发送 = 请求发送.clone();
+                    let 线程 = 参数.线程;
+                    let 超时 = 参数.请求超时;
+                    tokio::spawn(async move {
+                        let (结果, 结果未知) = match tokio::time::timeout(超时, 请求连接.请求(方法, 请求参数)).await {
+                            Ok(Ok(值)) => (Ok(值), false),
+                            Ok(Err(连接错误::远端(错误))) => (Err(format!("上游拒绝请求: {错误}")), false),
+                            Ok(Err(错误)) => (Err(错误.to_string()), true),
+                            Err(_) => (Err("上游请求超时，执行结果未知".into()), true),
+                        };
+                        let _ = 发送.send(请求结果 { 线程, 代次: 下个代次, 结果, 结果未知 }).await;
+                    });
+                    let _ = 回复.send(Ok(()));
+                }
+                Some(命令::停止(线程, 回复)) => { let 已存在 = 活动.remove(&线程).is_some(); if 已存在 { 不确定线程.insert(线程.clone()); } 路由.结束跟踪(&线程); let _ = 回复.send(已存在); }
+                Some(命令::关闭(回复)) => { 关闭回复 = Some(回复); break; }
+                None => break,
+            },
+            Some(响应) = 请求接收.recv() => {
+                未完成请求 -= 1;
+                if 活动.get(&响应.线程).is_none_or(|项| 项.代次 != 响应.代次) { continue; }
+                let mut 结果未知 = 响应.结果未知;
+                let 错误 = match 响应.结果 {
+                    Ok(值) => match 值.get("goal").filter(|值| !值.is_null()) {
+                        Some(目标) if 目标["threadId"] == 响应.线程 && 目标["status"].as_str().is_some_and(|值| !值.is_empty()) => {
+                            let 项 = 活动.get_mut(&响应.线程).unwrap();
+                            项.已响应 = true;
+                            let 标记 = 项.标记.take().unwrap();
+                            match 路由.获取(&响应.线程).unwrap().应用回读(标记, 目标.clone()) {
+                                Ok(true) => {
+                                    if 事件.try_send(目标控制事件::目标变化 { 操作: 项.操作.clone(), 线程: 响应.线程.clone(), 目标: Some(目标.clone()), 已清除: false }).is_err() { break; }
+                                    None
+                                }
+                                Ok(false) => None,
+                                Err(错误) => { 结果未知 = true; Some(错误.to_string()) },
+                            }
+                        }
+                        _ => { 结果未知 = true; Some("上游未返回有效的 Goal".into()) },
+                    },
+                    Err(错误) => Some(错误),
+                };
+                if let Some(错误) = 错误 {
+                    if 结果未知 { 不确定线程.insert(响应.线程.clone()); }
+                    if !失败(&mut 活动, &mut 路由, &事件, &响应.线程, 错误) { break; }
+                } else if !输出(&mut 活动, &mut 不确定线程, &mut 路由, &事件, &响应.线程) { break; }
+            },
+            事件值 = 上游.recv() => match 事件值 {
+                Some(上游事件) => {
+                    if let AppServerEvent::ServerRequest(请求) = 上游事件 {
+                        let 线程 = 请求.pointer("/params/threadId").and_then(Value::as_str).map(str::to_owned);
+                        let 操作 = 线程.as_ref().and_then(|线程| 活动.get(线程)).map(|项| 项.操作.clone());
+                        if 事件.try_send(目标控制事件::服务端请求 { 操作, 线程, 请求 }).is_err() { break; }
+                        continue;
+                    }
+                    if let AppServerEvent::Notification(消息) = &上游事件 {
+                        let 线程 = 消息.pointer("/params/threadId").and_then(Value::as_str).map(str::to_owned);
+                        let 先前 = 线程.as_ref().and_then(|线程| 路由.获取(线程)).map(|投影| (投影.当前目标().cloned(), 投影.目标已清除()));
+                        if let Err(错误) = 路由.处理通知(消息) {
+                            if let Some(线程) = &线程 { 不确定线程.insert(线程.clone()); }
+                            if let Some(线程) = &线程 && !失败(&mut 活动, &mut 路由, &事件, 线程, 错误.to_string()) { break; }
+                        } else if let Some(线程) = &线程 {
+                            if let (Some(项), Some(投影)) = (活动.get(线程), 路由.获取(线程)) {
+                                let 当前 = (投影.当前目标().cloned(), 投影.目标已清除());
+                                if 先前.as_ref().is_some_and(|先前| *先前 != 当前) && 事件.try_send(目标控制事件::目标变化 { 操作: 项.操作.clone(), 线程: 线程.clone(), 目标: 当前.0, 已清除: 当前.1 }).is_err() { break; }
+                            }
+                            if !输出(&mut 活动, &mut 不确定线程, &mut 路由, &事件, 线程) { break; }
+                        }
+                    }
+                    if 事件.try_send(目标控制事件::上游(上游事件)).is_err() { break; }
+                }
+                None => {
+                    for 线程 in 活动.keys().cloned().collect::<Vec<_>>() {
+                        if !失败(&mut 活动, &mut 路由, &事件, &线程, "连接已断开，执行结果未知".into()) { break; }
+                    }
+                    break;
+                }
+            },
+            _ = 时钟.tick() => {
+                let 过期: Vec<_> = 活动.iter().filter(|(_, 项)| Instant::now() >= 项.截止).map(|(线程, _)| 线程.clone()).collect();
+                for 线程 in 过期 { 不确定线程.insert(线程.clone()); if !失败(&mut 活动, &mut 路由, &事件, &线程, "Goal 等待超时，执行结果未知".into()) { break '控制循环; } }
+            }
+        }
+    }
+    for 线程 in 活动.keys().cloned().collect::<Vec<_>>() {
+        if !失败(
+            &mut 活动,
+            &mut 路由,
+            &事件,
+            &线程,
+            "控制器关闭，执行结果未知".into(),
+        ) {
+            break;
+        }
+    }
+    let 清理 = 连接.关闭().await;
+    if let Some(回复) = 关闭回复 {
+        let _ = 回复.send(清理);
+    }
+}
+
+fn 失败(
+    活动: &mut HashMap<String, 运行中>,
+    路由: &mut 目标事件路由,
+    事件: &mpsc::Sender<目标控制事件>,
+    线程: &str,
+    原因: String,
+) -> bool {
+    路由.结束跟踪(线程);
+    活动.remove(线程).is_none_or(|项| {
+        事件
+            .try_send(目标控制事件::失败 {
+                操作: 项.操作,
+                线程: 线程.into(),
+                原因,
+            })
+            .is_ok()
+    })
+}
+
+fn 输出(
+    活动: &mut HashMap<String, 运行中>,
+    不确定线程: &mut HashSet<String>,
+    路由: &mut 目标事件路由,
+    事件: &mpsc::Sender<目标控制事件>,
+    线程: &str,
+) -> bool {
+    let Some(项) = 活动.get(线程) else {
+        return true;
+    };
+    let Some(投影) = 路由.获取(线程) else {
+        return true;
+    };
+    if let Some(参数) = 投影.不可重试错误().cloned() {
+        let 操作 = 项.操作.clone();
+        活动.remove(线程);
+        不确定线程.insert(线程.into());
+        路由.结束跟踪(线程);
+        return 事件
+            .try_send(目标控制事件::上游错误 {
+                操作,
+                线程: 线程.into(),
+                参数,
+            })
+            .is_ok();
+    }
+    for 消息 in 投影.取出待发送消息() {
+        if 事件
+            .try_send(目标控制事件::消息 {
+                操作: 项.操作.clone(),
+                线程: 线程.into(),
+                标识: 消息.标识,
+                内容: 消息.内容,
+                阶段: 消息.阶段,
+            })
+            .is_err()
+        {
+            return false;
+        }
+    }
+    if !项.已响应 {
+        return true;
+    }
+    let 终态 = if 投影.目标已清除() {
+        Some(("cleared".to_owned(), None, None))
+    } else {
+        投影.已确认终态().map(|(状态, 轮次, 轮次状态)| {
+            (
+                状态.to_owned(),
+                轮次.map(str::to_owned),
+                轮次状态.map(str::to_owned),
+            )
+        })
+    };
+    if let Some((状态, 轮次, 轮次状态)) = 终态 {
+        let 结果 = 目标控制事件::结果 {
+            操作: 项.操作.clone(),
+            线程: 线程.into(),
+            状态,
+            轮次,
+            轮次状态,
+            目标: 投影.当前目标().cloned(),
+            文本: 投影.输出文本(),
+        };
+        活动.remove(线程);
+        路由.结束跟踪(线程);
+        return 事件.try_send(结果).is_ok();
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    #[ignore = "需要指定官方 Codex 与隔离测试目录"]
+    async fn 官方进程两个新线程的事件进入同一控制器() {
+        use crate::codex::app_server::AppServerProcess;
+        let 程序 = std::env::var_os("TWINNY_TEST_CODEX").unwrap();
+        let 目录 = std::env::var_os("TWINNY_TEST_HOME").unwrap();
+        let mut 进程 = AppServerProcess::spawn(
+            &程序,
+            std::env::temp_dir(),
+            Some(std::path::Path::new(&目录)),
+        )
+        .await
+        .unwrap();
+        进程.initialize(99, json!({"clientInfo":{"name":"twinny-controller-test","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
+        let 一 = 连接.请求("thread/start", json!({"cwd":std::env::temp_dir()}));
+        let 二 = 连接.请求("thread/start", json!({"cwd":std::env::temp_dir()}));
+        let (一, 二) = tokio::join!(一, 二);
+        let 一 = 一.unwrap()["thread"]["id"].as_str().unwrap().to_owned();
+        let 二 = 二.unwrap()["thread"]["id"].as_str().unwrap().to_owned();
+        assert_ne!(一, 二);
+        let mut 已见 = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while 已见.len() < 2 {
+                if let Some(目标控制事件::上游(AppServerEvent::Notification(消息))) =
+                    事件.recv().await
+                    && 消息["method"] == "thread/started"
+                    && let Some(线程) = 消息.pointer("/params/thread/id").and_then(Value::as_str)
+                    && (线程 == 一 || 线程 == 二)
+                {
+                    已见.insert(线程.to_owned());
+                }
+            }
+        })
+        .await
+        .unwrap();
+        for (线程, 操作) in [(一, "one"), (二, "two")] {
+            let mut 参数 = 参数(&线程, 操作, Duration::from_secs(10));
+            参数.动作 = 目标操作::获取;
+            控制.开始(参数).await.unwrap();
+        }
+        let mut 失败 = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while 失败.len() < 2 {
+                if let Some(目标控制事件::失败 { 操作, 原因, .. }) = 事件.recv().await
+                {
+                    assert!(原因.contains("Goal"));
+                    失败.insert(操作);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    fn 参数(线程: &str, 操作: &str, 超时: Duration) -> 目标启动参数 {
+        目标启动参数 {
+            操作: 操作.into(),
+            线程: 线程.into(),
+            动作: 目标操作::设置 {
+                objective: "test".into(),
+            },
+            请求超时: Duration::from_secs(5),
+            完成超时: 超时,
+        }
+    }
+
+    #[tokio::test]
+    async fn 单连接隔离两个线程并透传审批及真实协议形状的交错事件() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; $b=[Console]::In.ReadLine()|ConvertFrom-Json; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{id=$x.id;result=@{goal=@{threadId=$t;status='active'}}}|ConvertTo-Json -Compress -Depth 10)) }; foreach($x in @($a,$b)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='turn/started';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='inProgress'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='item/completed';params=@{threadId=$t;turnId=('turn-'+$t);item=@{type='agentMessage';id=('item-'+$t);text=('answer-'+$t);phase='final_answer'}}}|ConvertTo-Json -Compress -Depth 10)) }; $t=$a.params.threadId; [Console]::Out.WriteLine((@{id='approve-1';method='item/commandExecution/requestApproval';params=@{threadId=$t}}|ConvertTo-Json -Compress -Depth 10)); $reply=[Console]::In.ReadLine()|ConvertFrom-Json; if($reply.id -ne 'approve-1' -or $reply.result.decision -ne 'accept') {exit 2}; foreach($x in @($b,$a)) { $t=$x.params.threadId; [Console]::Out.WriteLine((@{method='thread/goal/updated';params=@{threadId=$t;turnId=('turn-'+$t);goal=@{threadId=$t;status='complete'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{method='turn/completed';params=@{threadId=$t;turn=@{id=('turn-'+$t);status='completed';items=@()}}}|ConvertTo-Json -Compress -Depth 10)) }; Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"b","status":"active"}}}' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}' '{"method":"item/completed","params":{"threadId":"a","turnId":"turn-a","item":{"type":"agentMessage","id":"item-a","text":"answer-a","phase":"final_answer"}}}' '{"method":"turn/started","params":{"threadId":"b","turn":{"id":"turn-b","status":"inProgress"}}}' '{"method":"item/completed","params":{"threadId":"b","turnId":"turn-b","item":{"type":"agentMessage","id":"item-b","text":"answer-b","phase":"final_answer"}}}' '{"id":"approve-1","method":"item/commandExecution/requestApproval","params":{"threadId":"a"}}'; IFS= read -r reply; case "$reply" in *'"id":"approve-1"'*'"decision":"accept"'*|*'"decision":"accept"'*'"id":"approve-1"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"b","turnId":"turn-b","goal":{"threadId":"b","status":"complete"}}}' '{"method":"turn/completed","params":{"threadId":"b","turn":{"id":"turn-b","status":"completed","items":[]}}}' '{"method":"thread/goal/updated","params":{"threadId":"a","turnId":"turn-a","goal":{"threadId":"a","status":"complete"}}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"turn-a","status":"completed","items":[]}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        控制
+            .开始(参数("a", "op-a", Duration::from_secs(10)))
+            .await
+            .unwrap();
+        控制
+            .开始(参数("b", "op-b", Duration::from_secs(10)))
+            .await
+            .unwrap();
+        assert!(
+            控制
+                .开始(参数("a", "duplicate", Duration::from_secs(10)))
+                .await
+                .is_err()
+        );
+        let mut 消息 = HashMap::new();
+        let mut 结果 = HashMap::new();
+        let mut 已审批 = false;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while 结果.len() < 2 {
+                match 事件.recv().await.expect("事件流提前结束") {
+                    目标控制事件::消息 {
+                        操作, 线程, 内容,
+                    ..
+                    } => {
+                        消息.insert(线程, (操作, 内容));
+                    }
+                    目标控制事件::服务端请求 {
+                        操作, 线程, 请求
+                    } => {
+                        let 线程 = 线程.unwrap();
+                        assert_eq!(
+                            操作.as_deref(),
+                            Some(if 线程 == "a" { "op-a" } else { "op-b" })
+                        );
+                        控制
+                            .回复服务端(请求["id"].clone(), json!({"decision":"accept"}))
+                            .await
+                            .unwrap();
+                        已审批 = true;
+                    }
+                    目标控制事件::结果 {
+                        操作,
+                        线程,
+                        状态,
+                        轮次,
+                        轮次状态,
+                        文本,
+                        ..
+                    } => {
+                        结果.insert(线程, (操作, 状态, 轮次, 轮次状态, 文本));
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(已审批);
+        for 线程 in ["a", "b"] {
+            assert_eq!(消息[线程], (format!("op-{线程}"), format!("answer-{线程}")));
+            assert_eq!(
+                结果[线程],
+                (
+                    format!("op-{线程}"),
+                    "complete".into(),
+                    Some(format!("turn-{线程}")),
+                    Some("completed".into()),
+                    format!("answer-{线程}")
+                )
+            );
+        }
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 超时只结束本地跟踪并允许其他线程继续() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId=$a.params.threadId;status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId=$b.params.threadId;status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}'; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"b","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        控制
+            .开始(参数("a", "op-a", Duration::from_millis(150)))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(目标控制事件::失败 { 操作, 原因, .. }) = 事件.recv().await
+                {
+                    assert_eq!(操作, "op-a");
+                    assert!(原因.contains("超时"));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!控制.结束跟踪("a".into()).await.unwrap());
+        控制
+            .开始(参数("b", "op-b", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(目标控制事件::结果 { 操作, 状态, .. }) = 事件.recv().await
+                {
+                    assert_eq!(操作, "op-b");
+                    assert_eq!(状态, "blocked");
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 请求超时后拒绝重试该线程但其他线程仍可运行() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; Start-Sleep -Milliseconds 600; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='complete'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='b';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; sleep 0.6; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"complete"}}}'; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"b","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 首次 = 参数("a", "old", Duration::from_secs(5));
+        首次.请求超时 = Duration::from_millis(200);
+        控制.开始(首次).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(目标控制事件::失败 { 操作, 原因, .. }) = 事件.recv().await
+                {
+                    assert_eq!(操作, "old");
+                    assert!(原因.contains("超时"));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            控制
+                .开始(参数("a", "retry", Duration::from_secs(5)))
+                .await
+                .is_err()
+        );
+        控制
+            .开始(参数("b", "new", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match 事件.recv().await.expect("连接中断") {
+                    目标控制事件::结果 { 操作, 状态, .. } => {
+                        assert_eq!(操作, "new");
+                        assert_eq!(状态, "blocked");
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 上游断线时通知每个活动操作结果未知() {
+        let 进程 = test_app_server(
+            r#"$null=[Console]::In.ReadLine(); Start-Sleep -Milliseconds 300; exit 0"#,
+            r#"IFS= read -r a; sleep 0.3; exit 0"#,
+        )
+        .await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        控制
+            .开始(参数("a", "op-a", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        控制
+            .开始(参数("b", "op-b", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        let mut 失败操作 = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(事件) = 事件.recv().await {
+                if let 目标控制事件::失败 { 操作, .. } = 事件 {
+                    失败操作.push(操作);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        失败操作.sort();
+        assert_eq!(失败操作, ["op-a", "op-b"]);
+    }
+
+    #[tokio::test]
+    async fn 不可重试的匹配轮次错误返回原始参数且不伪造完成() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; $b=[Console]::In.ReadLine()|ConvertFrom-Json; foreach($x in @($a,$b)) { [Console]::Out.WriteLine((@{id=$x.id;result=@{goal=@{threadId=$x.params.threadId;status='active'}}}|ConvertTo-Json -Compress -Depth 10)) }; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}'); [Console]::Out.WriteLine('{"method":"error","params":{"threadId":"a","turnId":"other","willRetry":false,"error":{"message":"stale"}}}'); [Console]::Out.WriteLine('{"method":"error","params":{"threadId":"a","turnId":"turn-a","willRetry":true,"error":{"message":"retry"}}}'); [Console]::Out.WriteLine('{"method":"error","params":{"threadId":"a","turnId":"turn-a","willRetry":false,"error":{"message":"fatal","code":"example"}}}'); [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"b","goal":{"threadId":"b","status":"blocked"}}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}' '{"id":2,"result":{"goal":{"threadId":"b","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"turn-a","status":"inProgress"}}}' '{"method":"error","params":{"threadId":"a","turnId":"other","willRetry":false,"error":{"message":"stale"}}}' '{"method":"error","params":{"threadId":"a","turnId":"turn-a","willRetry":true,"error":{"message":"retry"}}}' '{"method":"error","params":{"threadId":"a","turnId":"turn-a","willRetry":false,"error":{"message":"fatal","code":"example"}}}' '{"method":"thread/goal/updated","params":{"threadId":"b","goal":{"threadId":"b","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        控制
+            .开始(参数("a", "op-a", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        控制
+            .开始(参数("b", "op-b", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        let mut 错误 = false;
+        let mut 完成 = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !错误 || !完成 {
+                match 事件.recv().await.expect("连接中断") {
+                    目标控制事件::上游错误 {
+                        操作, 线程, 参数
+                    } => {
+                        assert_eq!((操作.as_str(), 线程.as_str()), ("op-a", "a"));
+                        assert_eq!(参数["turnId"], "turn-a");
+                        assert_eq!(参数["error"]["message"], "fatal");
+                        assert_eq!(参数["error"]["code"], "example");
+                        错误 = true;
+                    }
+                    目标控制事件::结果 { 操作, 状态, .. } => {
+                        assert_eq!(操作, "op-b");
+                        assert_eq!(状态, "blocked");
+                        完成 = true;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            控制
+                .开始(参数("a", "retry", Duration::from_secs(5)))
+                .await
+                .is_err()
+        );
+        控制.关闭().await.unwrap();
+    }
+}
