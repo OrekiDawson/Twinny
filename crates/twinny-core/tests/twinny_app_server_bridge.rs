@@ -725,6 +725,15 @@ fn 恢复请求期间透传审批并先输出水位内事件() {
 
 #[test]
 fn 恢复租约失权中断等待并隔离迟到响应() {
+    恢复中断并隔离迟到响应(false);
+}
+
+#[test]
+fn 停止恢复跟踪中断等待并隔离迟到响应() {
+    恢复中断并隔离迟到响应(true);
+}
+
+fn 恢复中断并隔离迟到响应(停止: bool) {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
@@ -741,11 +750,19 @@ fn 恢复租约失权中断等待并隔离迟到响应() {
             break;
         }
     }
-    桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"lease-op","threadId":"lease-thread"}));
+    if 停止 {
+        桥.send(json!({"type":"goal/stop","operationId":"lease-op","threadId":"lease-thread"}));
+    } else {
+        桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"lease-op","threadId":"lease-thread"}));
+    }
     let (mut 失权, mut 等待失败) = (false, false);
     while !失权 || !等待失败 {
         let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "lost" {
+        if 停止 && 事件["type"] == "goal/stopped" {
+            assert_eq!(事件["tracked"], true);
+            失权 = true;
+        } else if !停止 && 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "lost"
+        {
             assert_eq!(事件["result"]["tracked"], true);
             失权 = true;
         }
