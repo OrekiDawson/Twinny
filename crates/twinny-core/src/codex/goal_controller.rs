@@ -11,7 +11,7 @@ use tokio::{
 
 use super::{
     app_server::AppServerEvent,
-    connection::{Codex事件接收器, Codex连接, 连接错误},
+    connection::{Codex事件接收器, Codex连接, 连接流项, 连接错误},
     goal_projection::{目标事件路由, 目标投影, 目标投影错误},
 };
 
@@ -213,7 +213,7 @@ impl 目标控制器 {
         Self::启动于水位(连接, 上游, 0)
     }
 
-    /// 握手阶段独占消费者须先按序处理并交付所有事件，再以最后处理序号移交接收器。
+    /// 握手阶段独占消费者须先按序处理所有事件及空位，再以最后处理序号移交接收器。
     /// 水位不得跳过、重放或与另一个消费者共享；移交后不再读取该接收器。
     pub fn 启动于水位(
         连接: Codex连接,
@@ -619,10 +619,11 @@ async fn 运行(
                 待应用响应.push(响应);
             },
             Some(响应) = 恢复接收.recv() => { 待恢复响应.push(响应); },
-            事件值 = 上游.recv带序号() => match 事件值 {
-                Some((序号, 上游事件)) => {
+            事件值 = 上游.recv有序项() => match 事件值 {
+                Some((序号, 流项)) => {
                     if 已应用水位.checked_add(1) != Some(序号) { break; }
                     已应用水位 = 序号;
+                    let 连接流项::事件(上游事件) = 流项 else { continue; };
                     if let AppServerEvent::ServerRequest(请求) = 上游事件 {
                         let 线程 = 请求.pointer("/params/threadId").and_then(Value::as_str).map(str::to_owned);
                         let 操作 = 线程.as_ref().and_then(|线程| 活动.get(线程)).map(|项| 项.操作.clone());
@@ -1193,6 +1194,116 @@ mod tests {
             Err(恢复请求错误::不可用)
         ));
         控制.恢复就绪("a".into()).await.unwrap();
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 初始化移交后取消外部响应空位仍按水位交付审批和快照() {
+        struct 临时目录(std::path::PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 纳秒 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let 名称 = format!("twinny-controller-slot-{}-{纳秒}", std::process::id());
+        let 目录 = 临时目录(std::env::temp_dir().join(名称));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 放行 = 目录.0.join("release");
+        let 已发 = 目录.0.join("sent");
+        let 脚本 = r#"$init=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$init.id;result=@{ready=$true}}|ConvertTo-Json -Compress)); $first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"fixture/ready"}'); $probe=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"fixture/probe-ready"}'); $stream=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$stream.Read($b,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"id":4,"result":{"external":true}}'); [Console]::Out.WriteLine('{"method":"fixture/notice","params":{"threadId":"a"}}'); [Console]::Out.WriteLine('{"id":"approval","method":"approve","params":{"threadId":"a"}}'); [Console]::Out.WriteLine((@{id=$first.id;result=@{goal=@{threadId='a';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine((@{id=$probe.id;result=@{observed=$true}}|ConvertTo-Json -Compress)); [IO.File]::WriteAllText('SENT','sent'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); Start-Sleep -Seconds 60"#.replace("SENT", &已发.to_string_lossy().replace("'", "''")).replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
+        let 脚本_unix = r#"IFS= read -r init; printf '%s\n' '{"id":1,"result":{"ready":true}}'; IFS= read -r first; printf '%s\n' '{"method":"fixture/ready"}'; IFS= read -r probe; printf '%s\n' '{"method":"fixture/probe-ready"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":4,"result":{"external":true}}' '{"method":"fixture/notice","params":{"threadId":"a"}}' '{"id":"approval","method":"approve","params":{"threadId":"a"}}' '{"id":2,"result":{"goal":{"threadId":"a","status":"active"}}}' '{"id":3,"result":{"observed":true}}'; printf sent > 'SENT'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; exec sleep 60"#.replace("SENT", &已发.to_string_lossy().replace("'", "'\\''")).replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
+        let 进程 = test_app_server(&脚本, &脚本_unix).await;
+        let (连接, mut 接收) = Codex连接::启动带空位(进程);
+        连接
+            .发送原始(json!({"id":"init","method":"initialize","params":{}}))
+            .await
+            .unwrap();
+        let (水位, 握手) = 接收.recv有序项().await.unwrap();
+        assert_eq!(水位, 1);
+        assert!(matches!(握手, 连接流项::事件(AppServerEvent::Response(v)) if v["id"] == "init"));
+        let (控制, mut 事件) = 目标控制器::启动于水位(连接.clone(), 接收, 水位);
+        let mut 启动参数 = 参数("a", "op", Duration::ZERO);
+        启动参数.请求超时 = Duration::from_secs(3);
+        控制.开始(启动参数).await.unwrap();
+        assert!(
+            matches!(事件.recv().await, Some(目标控制事件::上游 { 序号: 2, 事件: AppServerEvent::Notification(v), .. }) if v["method"] == "fixture/ready")
+        );
+        let 探针连接 = 连接.clone();
+        let 探针 =
+            tokio::spawn(async move { 探针连接.请求带事件水位("probe", json!({})).await });
+        assert!(
+            matches!(事件.recv().await, Some(目标控制事件::上游 { 序号: 3, 事件: AppServerEvent::Notification(v), .. }) if v["method"] == "fixture/probe-ready")
+        );
+        let 外连接 = 连接.clone();
+        let 外部 = tokio::spawn(async move {
+            外连接.发送原始(json!({"id":"client","method":"external","params":{"payload":"x".repeat(2*1024*1024)}})).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !已发.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let 探针响应 = tokio::time::timeout(Duration::from_secs(5), 探针)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(探针响应.事件水位, 6);
+        assert_eq!(探针响应.结果.unwrap()["observed"], true);
+        assert!(!外部.is_finished());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(3200), 事件.recv())
+                .await
+                .is_err()
+        );
+        assert!(!外部.is_finished());
+        外部.abort();
+        let _ = 外部.await;
+        std::fs::write(&放行, "release").unwrap();
+        let (mut 通知, mut 审批) = (false, false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::上游 {
+                        序号,
+                        事件: AppServerEvent::Notification(v),
+                        ..
+                    } if v["method"] == "fixture/notice" => {
+                        assert_eq!(序号, 5);
+                        通知 = true;
+                    }
+                    目标控制事件::服务端请求 { 序号, 请求, .. } => {
+                        assert_eq!(序号, 6);
+                        assert!(通知);
+                        assert_eq!(请求["id"], "approval");
+                        审批 = true;
+                    }
+                    目标控制事件::目标变化 {
+                        来源: 目标更新来源::快照,
+                        目标: Some(目标),
+                        ..
+                    } => {
+                        assert!(通知 && 审批);
+                        assert_eq!(目标["status"], "active");
+                        break;
+                    }
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Response(_),
+                        ..
+                    } => panic!("取消的外部响应不得交付"),
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
         控制.关闭().await.unwrap();
     }
 
