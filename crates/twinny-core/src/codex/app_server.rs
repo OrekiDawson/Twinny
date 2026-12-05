@@ -1144,11 +1144,10 @@ exec 3<&0
 reader=$!
 sleep 1
 if [ -s "$early_file" ]; then exit 4; fi
-kill "$reader" 2>/dev/null || :
-wait "$reader" 2>/dev/null || :
-reader=
 printf '%s\n' '{"id":17,"result":{"userAgent":"codex-test"}}'
-IFS= read -r notification || exit 3
+wait "$reader" || exit 3
+reader=
+IFS= read -r notification < "$early_file" || exit 3
 [ "$notification" = '{"method":"initialized"}' ] || exit 3
 printf '%s\n' '{"method":"test/initialized"}'
 rm -f "$early_file"
