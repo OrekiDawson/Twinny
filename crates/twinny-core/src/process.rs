@@ -948,13 +948,26 @@ impl ManagedProcess {
         if let TreeCleanup::Failed { reason } = report.tree {
             return Err(ProcessError::ProcessTreeTermination(reason));
         }
-        report.root_status.ok_or_else(|| {
-            ProcessError::ProcessTreeTermination(
-                report
-                    .root_wait_error
-                    .unwrap_or_else(|| "root status unavailable".to_owned()),
-            )
-        })
+        if let Some(status) = report.root_status {
+            return Ok(status);
+        }
+        #[cfg(windows)]
+        let observed = self.child.inner_mut().try_wait();
+        #[cfg(not(windows))]
+        let observed = self.child.try_wait();
+        if let Ok(Some(status)) = observed {
+            return Ok(status);
+        }
+        Err(ProcessError::ProcessTreeTermination(
+            observed
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| {
+                    report
+                        .root_wait_error
+                        .unwrap_or_else(|| "root status unavailable".to_owned())
+                }),
+        ))
     }
 
     #[cfg(all(windows, test))]
@@ -1568,6 +1581,34 @@ mod tests {
         assert_eq!(报告.root_status, Some(状态));
         assert_eq!(报告.root_wait_error, None);
         assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
+        assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 根进程迟于清理报告退出时兼容入口返回实际状态() {
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 7",
+            ])
+            .spawn()
+            .unwrap();
+        let 报告 = super::CleanupReport {
+            root_status: None,
+            root_wait_error: Some("root process wait timed out".to_owned()),
+            tree: super::TreeCleanup::Unknown {
+                reason: "unknown".to_owned(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+        };
+        进程.cleanup_report = Some(报告.clone());
+        assert_eq!(进程.wait_root().await.unwrap().code(), Some(7));
+        assert_eq!(进程.terminate_and_wait().await.unwrap().code(), Some(7));
         assert_eq!(进程.cleanup_report().await, 报告);
     }
 
