@@ -98,7 +98,7 @@ struct 运行中 {
     代次: u64,
     截止: Instant,
     已响应: bool,
-    最近通知序号: u64,
+    最近快照相关通知序号: u64,
 }
 
 struct 请求结果 {
@@ -214,8 +214,12 @@ async fn 运行(
                         let 项 = 活动.get_mut(&响应.线程).unwrap();
                         项.已响应 = true;
                         let 投影 = 路由.获取(&响应.线程).unwrap();
-                        let 回读 =
-                            应用有序快照(投影, 项.最近通知序号, 响应.事件水位, 目标.clone());
+                        let 回读 = 应用有序快照(
+                            投影,
+                            项.最近快照相关通知序号,
+                            响应.事件水位,
+                            目标.clone(),
+                        );
                         match 回读 {
                             Ok(true) => {
                                 if 事件
@@ -283,7 +287,7 @@ async fn 运行(
                         目标操作::设置 { objective } => ("thread/goal/set", json!({"threadId":参数.线程,"objective":objective,"status":"active"})),
                         目标操作::获取 => ("thread/goal/get", json!({"threadId":参数.线程})),
                     };
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近通知序号: 0 });
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0 });
                     未完成请求 += 1;
                     let 请求连接 = 连接.clone();
                     let 发送 = 请求发送.clone();
@@ -293,7 +297,7 @@ async fn 运行(
                         let (结果, 结果未知, 事件水位) = match tokio::time::timeout(超时, 请求连接.请求带事件水位(方法, 请求参数)).await {
                             Ok(Ok(响应)) => match 响应.结果 {
                                 Ok(值) => (Ok(值), false, 响应.事件水位),
-                                Err(连接错误::远端(错误)) => (Err(format!("上游拒绝请求: {错误}")), false, 响应.事件水位),
+                                Err(连接错误::远端(_)) => (Err("上游拒绝请求".into()), false, 响应.事件水位),
                                 Err(错误) => (Err(错误.to_string()), true, 响应.事件水位),
                             },
                             Ok(Err(错误)) => (Err(错误.to_string()), true, 0),
@@ -324,7 +328,7 @@ async fn 运行(
                     let 事件操作 = 事件线程.as_ref().and_then(|线程| 活动.get(线程)).map(|项| 项.操作.clone());
                     if let AppServerEvent::Notification(消息) = &上游事件 {
                         let 线程 = 消息.pointer("/params/threadId").and_then(Value::as_str).map(str::to_owned);
-                        if let Some(项) = 线程.as_ref().and_then(|线程| 活动.get_mut(线程)) { 项.最近通知序号 = 序号; }
+                        if let Some(项) = 线程.as_ref().and_then(|线程| 活动.get_mut(线程)) { 更新快照水位(&mut 项.最近快照相关通知序号, 消息, 序号); }
                         let 先前 = 线程.as_ref().and_then(|线程| 路由.获取(线程)).map(|投影| (投影.当前目标().cloned(), 投影.目标已清除()));
                         if let Err(错误) = 路由.处理通知(消息) {
                             if let Some(线程) = &线程 { 不确定线程.insert(线程.clone()); }
@@ -366,6 +370,19 @@ async fn 运行(
     let 清理 = 连接.关闭().await;
     if let Some(回复) = 关闭回复 {
         let _ = 回复.send(清理);
+    }
+}
+
+fn 影响快照(消息: &Value) -> bool {
+    matches!(
+        消息["method"].as_str(),
+        Some("thread/goal/updated" | "thread/goal/cleared" | "turn/started" | "turn/completed")
+    )
+}
+
+fn 更新快照水位(水位: &mut u64, 消息: &Value, 序号: u64) {
+    if 影响快照(消息) {
+        *水位 = 序号;
     }
 }
 
@@ -489,6 +506,39 @@ mod tests {
         assert_eq!(投影.目标状态(), Some("blocked"));
     }
 
+    #[test]
+    fn 水位之后的用量和消息不阻止首次目标快照() {
+        for 方法 in [
+            "thread/tokenUsage/updated",
+            "item/completed",
+            "item/agentMessage/delta",
+        ] {
+            let mut 投影 = 目标投影::新建("a".into());
+            let 消息 = json!({"method":方法,"params":{"threadId":"a"}});
+            let mut 最近相关通知 = 0;
+            投影.处理通知(&消息).unwrap();
+            更新快照水位(&mut 最近相关通知, &消息, 2);
+            assert!(
+                应用有序快照(
+                    &mut 投影,
+                    最近相关通知,
+                    1,
+                    json!({"threadId":"a","status":"blocked"})
+                )
+                .unwrap()
+            );
+            assert_eq!(投影.目标状态(), Some("blocked"));
+        }
+        for 方法 in [
+            "thread/goal/updated",
+            "thread/goal/cleared",
+            "turn/started",
+            "turn/completed",
+        ] {
+            assert!(影响快照(&json!({"method":方法})));
+        }
+    }
+
     #[tokio::test]
     async fn 启动前积压和审批先于响应水位被处理() {
         let 进程 = test_app_server(
@@ -559,8 +609,8 @@ mod tests {
     #[tokio::test]
     async fn 远端错误也等待此前通知被处理() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"before-error","params":{"threadId":"a"}}'); [Console]::Out.WriteLine((@{id=$a.id;error=@{code=-32000;message='denied'}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"method":"before-error","params":{"threadId":"a"}}' '{"id":1,"error":{"code":-32000,"message":"denied"}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"before-error","params":{"threadId":"a"}}'); [Console]::Out.WriteLine((@{id=$a.id;error=@{code=-32000;message='test-secret-token'}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"method":"before-error","params":{"threadId":"a"}}' '{"id":1,"error":{"code":-32000,"message":"test-secret-token"}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
@@ -579,7 +629,8 @@ mod tests {
                     目标控制事件::失败 { 操作, 原因, .. } => {
                         assert!(已见通知);
                         assert_eq!(操作, "op");
-                        assert!(原因.contains("denied"));
+                        assert_eq!(原因, "上游拒绝请求");
+                        assert!(!原因.contains("test-secret-token"));
                         break;
                     }
                     _ => {}
