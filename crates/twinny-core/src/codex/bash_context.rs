@@ -187,22 +187,29 @@ impl 轮次上下文守卫 {
         }
         let 轮次 = 非空字符串(&参数["turn"]["id"])
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing turn ID"))?;
-        self.登记轮次(轮次)?;
+        self.登记轮次内部(轮次, true)?;
         Ok(true)
     }
 
     /// 重复事件对同一守卫幂等；不同守卫不得争用同一个上游轮次。
     pub fn 登记轮次(&mut self, 轮次: &str) -> io::Result<()> {
+        self.登记轮次内部(轮次, false)
+    }
+
+    fn 登记轮次内部(&mut self, 轮次: &str, 需要唯一守卫: bool) -> io::Result<()> {
         if self.已结束 || 轮次.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid turn ID",
             ));
         }
+        let mut 状态 = self.内部.状态.lock().map_err(|_| 状态错误())?;
+        if 需要唯一守卫 && 状态.活动线程.get(&self.线程) != Some(&1) {
+            return Err(io::Error::other("ambiguous thread context ownership"));
+        }
         if self.轮次.contains(轮次) {
             return Ok(());
         }
-        let mut 状态 = self.内部.状态.lock().map_err(|_| 状态错误())?;
         let 键 = (self.线程.clone(), 轮次.to_owned());
         if 状态.已登记轮次.contains(&键) {
             return Err(io::Error::new(
@@ -434,6 +441,26 @@ mod tests {
         assert!(正确.exists());
         assert!(!其他.exists());
         守卫.结束().unwrap();
+    }
+
+    #[tokio::test]
+    async fn 多个守卫不能仅凭线程通知推断轮次归属() {
+        let 上下文 = Bash上下文::新建().unwrap();
+        let mut 甲 = 上下文.开始("thread", "user-a").unwrap();
+        let mut 乙 = 上下文.开始("thread", "user-b").unwrap();
+        let 通知 =
+            json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn"}}});
+        assert!(甲.处理通知(&通知).is_err());
+        assert!(乙.处理通知(&通知).is_err());
+        let (文件, _) = 上下文路径(上下文.目录(), "thread", "turn");
+        assert!(!文件.exists());
+        乙.登记轮次("turn").unwrap();
+        assert_eq!(
+            读取触发用户(上下文.目录(), "thread", "turn").await.unwrap(),
+            "user-b"
+        );
+        乙.结束().unwrap();
+        甲.结束().unwrap();
     }
 
     #[test]
