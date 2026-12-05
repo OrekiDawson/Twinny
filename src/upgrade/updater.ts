@@ -537,10 +537,15 @@ async function main() {
       fs.mkdirSync(path.dirname(payload.updateLockFile), { recursive: true });
       fs.appendFileSync(payload.updateLockFile, "");
       写入助手状态("waiting_for_lock");
-      释放更新锁 = await 更新锁模块.lock(payload.updateLockFile, {
-        realpath: false,
-        retries: { retries: 5, minTimeout: 250, maxTimeout: 1000 }
-      });
+      for (let 次数 = 0; ; 次数 += 1) {
+        try {
+          释放更新锁 = await 更新锁模块.lock(payload.updateLockFile, { realpath: false });
+          break;
+        } catch (错误) {
+          if (错误?.code !== "ELOCKED" || 次数 >= 5) throw 错误;
+          await sleep(Math.min(250 * 2 ** 次数, 1000));
+        }
+      }
     } catch (错误) {
       清理未启用的工作区();
       throw 错误;
