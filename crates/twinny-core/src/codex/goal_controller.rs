@@ -648,7 +648,7 @@ async fn 运行(
                                     && let Some(轮次) = 当前轮次
                                     && 事件.try_send(目标控制事件::轮次开始 { 操作: 项.操作.clone(), 线程: 线程.clone(), 轮次: 轮次.into() }).is_err() { break; }
                                 let 当前 = (投影.当前目标().cloned(), 投影.目标已清除());
-                                if 先前.as_ref().is_some_and(|先前| *先前 != 当前) && 事件.try_send(目标控制事件::目标变化 { 操作: 项.操作.clone(), 线程: 线程.clone(), 目标: 当前.0, 已清除: 当前.1, 来源: 目标更新来源::通知, 轮次: 消息.pointer("/params/turnId").and_then(Value::as_str).map(str::to_owned) }).is_err() { break; }
+                                if 先前.as_ref().is_some_and(|先前| *先前 != 当前) && 事件.try_send(目标控制事件::目标变化 { 操作: 项.操作.clone(), 线程: 线程.clone(), 目标: 当前.0, 已清除: 当前.1, 来源: 目标更新来源::通知, 轮次: 消息.pointer("/params/turnId").or_else(|| 消息.pointer("/params/turn/id")).and_then(Value::as_str).map(str::to_owned) }).is_err() { break; }
                             }
                             if !输出(&mut 活动, &mut 不确定线程, &mut 路由, &事件, 线程) { break; }
                         }
@@ -1902,6 +1902,71 @@ mod tests {
                 )
             );
         }
+        控制.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 终态先于开始时控制器按原始通知和轮次顺序输出() {
+        let 进程 = test_app_server(
+            r#"$request=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$request.id;result=@{goal=@{threadId='a';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/ready'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"new","status":"completed"}}}'); [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"a","turnId":"new","goal":{"threadId":"a","status":"complete"}}}'); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"new"}}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}'; IFS= read -r ready; case "$ready" in *fixture/ready*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"new","status":"completed"}}}' '{"method":"thread/goal/updated","params":{"threadId":"a","turnId":"new","goal":{"threadId":"a","status":"complete"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"new"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
+        控制
+            .开始(参数("a", "op", Duration::from_secs(10)))
+            .await
+            .unwrap();
+        let (mut 原始开始, mut 开始, mut 更新) = (false, false, false);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::目标变化 {
+                        来源: 目标更新来源::快照,
+                        ..
+                    } => {
+                        连接
+                            .发送原始(json!({"method":"fixture/ready"}))
+                            .await
+                            .unwrap();
+                    }
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "turn/started" => 原始开始 = true,
+                    目标控制事件::轮次开始 { 轮次, .. } => {
+                        assert!(原始开始);
+                        assert_eq!(轮次, "new");
+                        开始 = true;
+                    }
+                    目标控制事件::目标变化 {
+                        来源: 目标更新来源::通知,
+                        轮次,
+                        ..
+                    } => {
+                        assert!(开始);
+                        assert_eq!(轮次.as_deref(), Some("new"));
+                        更新 = true;
+                    }
+                    目标控制事件::结果 {
+                        状态,
+                        轮次,
+                        轮次状态,
+                        ..
+                    } => {
+                        assert!(原始开始 && 开始 && 更新);
+                        assert_eq!(状态, "complete");
+                        assert_eq!(轮次.as_deref(), Some("new"));
+                        assert_eq!(轮次状态.as_deref(), Some("completed"));
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
         控制.关闭().await.unwrap();
     }
 
