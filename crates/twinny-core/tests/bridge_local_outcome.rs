@@ -481,3 +481,142 @@ fn 恢复未知保留请求编号并在满额时拒绝新请求() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn 恢复写阻塞时失权仍持锁且审批在放行后继续() {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-recovery-blocked-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        Command::new("rustc")
+            .args(["tests/fixtures/bridge_recovery_blocked_upstream.rs", "-o"])
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .args([
+            "--codex",
+            exe.to_str().unwrap(),
+            "--cwd",
+            dir.to_str().unwrap(),
+            "--codex-home",
+            dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx
+                .send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let send = |input: &mut std::process::ChildStdin, value: Value| {
+        writeln!(input, "{value}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("bridge output timeout")
+    };
+    send(
+        &mut input,
+        json!({"type":"send","message":{"id":"init","method":"initialize","params":{}}}),
+    );
+    assert_eq!(next()["message"]["id"], "init");
+    send(
+        &mut input,
+        json!({"type":"send","message":{"method":"initialized"}}),
+    );
+    send(
+        &mut input,
+        json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"recover"},"requestTimeoutMs":1000,"completionTimeoutMs":0}),
+    );
+    let started = next();
+    assert_eq!(started["type"], "goal/started");
+    use twinny_core::codex::goal_resume_lock::{目标租约, 锁范围};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _runtime_guard = runtime.enter();
+    assert!(目标租约::获取(&dir, 锁范围::运行, "t").is_err());
+    assert!(目标租约::获取(&dir, 锁范围::恢复, "t").is_err());
+    let other = 目标租约::获取(&dir, 锁范围::恢复, "other").unwrap();
+    drop(other);
+    send(
+        &mut input,
+        json!({"type":"goal/recoveryRequest","requestId":"blocked","operationId":"op","threadId":"t","method":"thread/resume","params":{"threadId":"t","padding":"x".repeat(2*1024*1024)},"requestTimeoutMs":300}),
+    );
+    let (mut partial, mut approval, mut unknown) = (false, false, false);
+    while !partial || !approval || !unknown {
+        let frame = next();
+        if frame["message"]["method"] == "fixture/partial" {
+            partial = true;
+        }
+        if frame["message"]["id"] == "approval" {
+            approval = true;
+        }
+        if frame["type"] == "goal/recoveryLocalOutcomeUnknown" {
+            assert_eq!(frame["requestId"], "blocked");
+            assert_eq!(frame["generation"], started["generation"]);
+            unknown = true;
+        }
+    }
+    send(
+        &mut input,
+        json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"op","threadId":"t"}),
+    );
+    let lost = next();
+    assert_eq!(lost["requestId"], "lost");
+    assert!(目标租约::获取(&dir, 锁范围::运行, "t").is_err());
+    assert!(目标租约::获取(&dir, 锁范围::恢复, "t").is_err());
+    std::fs::write(dir.join("gate"), "open").unwrap();
+    loop {
+        let frame = next();
+        assert_ne!(frame["type"], "goal/event");
+        if frame["message"]["method"] == "fixture/drained" {
+            break;
+        }
+    }
+    send(
+        &mut input,
+        json!({"type":"send","message":{"id":"approval","result":{"decision":"accept"}}}),
+    );
+    loop {
+        let frame = next();
+        if frame["message"]["method"] == "fixture/approvalReceived" {
+            break;
+        }
+    }
+    assert!(目标租约::获取(&dir, 锁范围::运行, "t").is_err());
+    assert!(目标租约::获取(&dir, 锁范围::恢复, "t").is_err());
+    send(&mut input, json!({"type":"close"}));
+    assert!(!child.wait().unwrap().success());
+    drop(input);
+    reader.join().unwrap();
+    let tail: Vec<_> = rx.try_iter().collect();
+    assert_eq!(
+        tail.last(),
+        Some(&json!({"type":"cleanup","status":"unknown","code":"PROCESS_CLEANUP_UNKNOWN"})),
+        "{tail:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
