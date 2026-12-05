@@ -1081,6 +1081,53 @@ mod tests {
         .await
     }
 
+    #[tokio::test]
+    async fn 连接并发请求并处理服务端审批() {
+        use crate::codex::connection::Codex连接;
+        let process = test_app_server(
+            r#"$null=[Console]::In.ReadLine(); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"id":"approval","method":"item/tool/call","params":{}}'); [Console]::Out.WriteLine('{"id":2,"result":{"value":2}}'); $reply=[Console]::In.ReadLine(); if ($reply -ne '{"id":"approval","result":{"accepted":true}}') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"value":1}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"id":"approval","method":"item/tool/call","params":{}}' '{"id":2,"result":{"value":2}}'; IFS= read -r reply; [ "$reply" = '{"id":"approval","result":{"accepted":true}}' ] || exit 2; printf '%s\n' '{"id":1,"result":{"value":1}}'; exec sleep 60"#,
+        ).await;
+        let (connection, mut events) = Codex连接::启动(process);
+        let a = connection.请求("first", json!({}));
+        let b = connection.请求("second", json!({}));
+        let approve = async {
+            let event = events.recv().await.unwrap();
+            assert!(matches!(event, AppServerEvent::ServerRequest(_)));
+            connection
+                .回复服务端(json!("approval"), json!({"accepted": true}))
+                .await
+                .unwrap();
+        };
+        let (a, b, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(a, b, approve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(a.unwrap(), json!({"value": 1}));
+        assert_eq!(b.unwrap(), json!({"value": 2}));
+        connection.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TWINNY_TEST_CODEX and an isolated TWINNY_TEST_CODEX_HOME"]
+    async fn 官方进程并发读取会话() {
+        use crate::codex::connection::Codex连接;
+        let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
+        let home = std::env::var_os("TWINNY_TEST_CODEX_HOME").expect("isolated test home");
+        let mut process = AppServerProcess::spawn(binary, &home, Some(std::path::Path::new(&home))).await.unwrap();
+        process.initialize(99, json!({"clientInfo":{"name":"twinny-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
+        let (connection, mut events) = Codex连接::启动(process);
+        let consumer = tokio::spawn(async move { while events.recv().await.is_some() {} });
+        let (first, second) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(connection.请求("thread/list", json!({"limit":1})), connection.请求("thread/list", json!({"limit":1})))
+        }).await.unwrap();
+        assert!(first.unwrap().get("data").is_some());
+        assert!(second.unwrap().get("data").is_some());
+        connection.关闭().await.unwrap();
+        consumer.await.unwrap();
+    }
+
     #[test]
     fn launches_the_official_stdio_app_server_entrypoint() {
         assert_eq!(app_server_args(), ["app-server", "--listen", "stdio://"]);
