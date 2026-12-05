@@ -170,6 +170,9 @@ async fn 运行连接(
                     待回复.insert(编号, 回复);
                 }
                 Some(命令::回复服务端 { 编号, 内容, 回复 }) => {
+                    if 回复.is_closed() {
+                        continue;
+                    }
                     if !待处理服务端请求.remove(&编号.to_string()) {
                         let _ = 回复.send(Err(连接错误::服务端请求不存在));
                         continue;
@@ -262,6 +265,41 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(结果, json!({"ok": true}));
+        连接.关闭().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 已取消且尚未发送的审批回复不会执行() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{}}'); $回复 = [Console]::In.ReadLine() | ConvertFrom-Json; if ($回复.id -ne 'approval-1' -or $回复.result.decision -ne 'decline') { exit 2 }; [Console]::Out.WriteLine('{"method":"verified"}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{}}'; IFS= read -r reply; case "$reply" in *'"id":"approval-1"'*'"decision":"decline"'*|*'"decision":"decline"'*'"id":"approval-1"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"verified"}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), 事件.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            AppServerEvent::ServerRequest(_)
+        ));
+        let (回复, 接收) = oneshot::channel();
+        连接
+            .命令
+            .try_send(命令::回复服务端 {
+                编号: json!("approval-1"),
+                内容: 服务端回复::结果(json!({"decision":"accept"})),
+                回复,
+            })
+            .unwrap();
+        drop(接收);
+        连接
+            .回复服务端(json!("approval-1"), json!({"decision":"decline"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap().unwrap(),
+            AppServerEvent::Notification(value) if value["method"] == "verified"
+        ));
         连接.关闭().await.unwrap();
     }
 
