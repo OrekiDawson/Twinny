@@ -209,7 +209,15 @@ struct CleanupReportInProgress {
     confirmed_snapshot_processes: Option<usize>,
     snapshot_error: Option<String>,
     #[cfg(windows)]
-    snapshot_wait: Option<(usize, tokio::task::JoinHandle<io::Result<()>>)>,
+    生命周期: Option<tokio::task::JoinHandle<Windows清理结果>>,
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct Windows清理结果 {
+    tree: TreeCleanup,
+    confirmed_snapshot_processes: Option<usize>,
+    snapshot_error: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -437,6 +445,160 @@ impl ProcessTreeTerminationHandle {
             ))),
         }
     }
+}
+
+#[cfg(windows)]
+struct Windows终止守卫 {
+    终止: ProcessTreeTerminationHandle,
+    已请求: bool,
+}
+
+#[cfg(windows)]
+impl Windows终止守卫 {
+    fn 请求(&mut self) -> io::Result<()> {
+        self.已请求 = true;
+        if self.终止.清理回退已排队.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let 结果 = self
+            .终止
+            .job_handle
+            .as_ref()
+            .unwrap()
+            .terminate(1)
+            .map_err(io::Error::other);
+        结果.map_err(|错误| {
+            let 回退 = self.终止.schedule_fallback(错误.to_string());
+            if 回退.is_err() {
+                let 终止 = self.终止.clone();
+                if let Err(线程错误) = std::thread::Builder::new()
+                    .name("twinny-root-cleanup".into())
+                    .spawn(move || {
+                        if let Err(错误) = 终止.terminate_direct_child() {
+                            终止.record_cleanup_error(format!(
+                                "direct child cleanup failed: {错误}"
+                            ));
+                        }
+                    })
+                {
+                    self.终止.record_cleanup_error(format!(
+                        "could not start direct child cleanup: {线程错误}"
+                    ));
+                }
+            }
+            io::Error::other(format!(
+                "Job termination failed: {错误}; fallback scheduling: {回退:?}"
+            ))
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Windows终止守卫 {
+    fn drop(&mut self) {
+        if !self.已请求 {
+            let _ = self.请求();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn 快照额度() -> &'static Arc<tokio::sync::Semaphore> {
+    // 超时不会停止已运行的阻塞采集，许可由采集线程持有至实际退出。
+    static 额度: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    额度.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+}
+
+#[cfg(windows)]
+fn 启动_windows_清理<F>(
+    终止: ProcessTreeTerminationHandle,
+    截止: tokio::time::Instant,
+    额度: Arc<tokio::sync::Semaphore>,
+    采集: F,
+) -> tokio::task::JoinHandle<Windows清理结果>
+where
+    F: FnOnce(JobObjectHandle) -> io::Result<Vec<DirectProcessHandle>> + Send + 'static,
+{
+    let mut 守卫 = Windows终止守卫 {
+        终止,
+        已请求: false,
+    };
+    tokio::spawn(async move {
+        let 快照 = match 额度.try_acquire_owned() {
+            Ok(许可) => {
+                let 作业 = 守卫.终止.job_handle.as_ref().unwrap().clone();
+                let mut 任务 = tokio::task::spawn_blocking(move || {
+                    let _许可 = 许可;
+                    采集(作业)
+                });
+                let 结果 = tokio::time::timeout_at(截止, &mut 任务).await;
+                if tokio::time::Instant::now() >= 截止 {
+                    任务.abort();
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "snapshot capture timed out",
+                    ))
+                } else {
+                    match 结果 {
+                        Ok(Ok(结果)) => 结果,
+                        Ok(Err(错误)) => {
+                            Err(io::Error::other(format!("snapshot task failed: {错误}")))
+                        }
+                        Err(_) => {
+                            任务.abort();
+                            Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "snapshot capture timed out",
+                            ))
+                        }
+                    }
+                }
+            }
+            Err(_) => Err(io::Error::other("snapshot capture capacity exhausted")),
+        };
+        let tree = match 守卫.请求() {
+            Ok(()) => TreeCleanup::Unknown {
+                reason: "process-tree exit has not been confirmed".into(),
+            },
+            Err(错误) => TreeCleanup::Failed {
+                reason: 错误.to_string(),
+            },
+        };
+        let (confirmed_snapshot_processes, snapshot_error) = match 快照 {
+            Ok(句柄) => {
+                let 数量 = 句柄.len();
+                let mut 任务 = tokio::task::spawn_blocking(move || {
+                    twinny_win_process::wait_for_known_processes(
+                        &句柄,
+                        截止.saturating_duration_since(tokio::time::Instant::now()),
+                    )
+                });
+                let 结果 = tokio::time::timeout_at(截止, &mut 任务).await;
+                if tokio::time::Instant::now() >= 截止 {
+                    任务.abort();
+                    (None, Some("snapshot wait timed out".into()))
+                } else {
+                    match 结果 {
+                        Ok(Ok(Ok(()))) => (Some(数量), None),
+                        Ok(Ok(Err(错误))) => (None, Some(错误.to_string())),
+                        Ok(Err(错误)) => {
+                            (None, Some(format!("snapshot wait task failed: {错误}")))
+                        }
+                        Err(_) => {
+                            任务.abort();
+                            (None, Some("snapshot wait timed out".into()))
+                        }
+                    }
+                }
+            }
+            Err(错误) => (None, Some(错误.to_string())),
+        };
+        Windows清理结果 {
+            tree,
+            confirmed_snapshot_processes,
+            snapshot_error,
+        }
+    })
 }
 
 impl ManagedProcess {
@@ -740,19 +902,14 @@ impl ManagedProcess {
         if self.cleanup_report_in_progress.is_none() {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             #[cfg(windows)]
-            let snapshot =
-                twinny_win_process::capture_known_job_processes(self.job_handle.as_handle());
-            #[cfg(windows)]
-            let request = if self.process_tree_cleanup_is_queued() {
-                Ok(())
-            } else {
-                self.job_handle.terminate(1).map_err(io::Error::other)
-            };
-            #[cfg(windows)]
-            let request = self.cleanup_report_request(request);
+            let 生命周期 = 启动_windows_清理(
+                self.process_tree_termination_handle(),
+                deadline,
+                快照额度().clone(),
+                |作业| twinny_win_process::capture_known_job_processes(作业.as_handle()),
+            );
             #[cfg(not(windows))]
-            let request = self.start_kill();
-            let tree = match request {
+            let tree = match self.start_kill() {
                 Ok(()) => TreeCleanup::Unknown {
                     reason: "process-tree exit has not been confirmed".to_owned(),
                 },
@@ -761,54 +918,41 @@ impl ManagedProcess {
                 },
             };
             #[cfg(windows)]
-            let (snapshot_wait, snapshot_error) = match snapshot {
-                Ok(handles) => {
-                    let count = handles.len();
-                    let task = tokio::task::spawn_blocking(move || {
-                        twinny_win_process::wait_for_known_processes(
-                            &handles,
-                            deadline.saturating_duration_since(tokio::time::Instant::now()),
-                        )
-                    });
-                    (Some((count, task)), None)
-                }
-                Err(error) => (None, Some(error.to_string())),
+            let tree = TreeCleanup::Unknown {
+                reason: "cleanup in progress".to_owned(),
             };
             self.cleanup_report_in_progress = Some(CleanupReportInProgress {
                 deadline,
                 tree,
                 confirmed_snapshot_processes: None,
-                #[cfg(windows)]
-                snapshot_error,
-                #[cfg(not(windows))]
                 snapshot_error: None,
                 #[cfg(windows)]
-                snapshot_wait,
+                生命周期: Some(生命周期),
             });
         }
         let deadline = self.cleanup_report_in_progress.as_ref().unwrap().deadline;
         #[cfg(windows)]
-        if let Some((count, task)) = self
+        if let Some(任务) = self
             .cleanup_report_in_progress
             .as_mut()
             .unwrap()
-            .snapshot_wait
+            .生命周期
             .as_mut()
         {
-            let count = *count;
-            let result = tokio::time::timeout_at(deadline, &mut *task).await;
-            if result.is_err() {
-                task.abort();
-            }
-            let state = self.cleanup_report_in_progress.as_mut().unwrap();
-            state.snapshot_wait = None;
-            match result {
-                Ok(Ok(Ok(()))) => state.confirmed_snapshot_processes = Some(count),
-                Ok(Ok(Err(error))) => state.snapshot_error = Some(error.to_string()),
-                Ok(Err(error)) => {
-                    state.snapshot_error = Some(format!("snapshot wait task failed: {error}"))
+            let 结果 = (&mut *任务).await;
+            let 状态 = self.cleanup_report_in_progress.as_mut().unwrap();
+            状态.生命周期 = None;
+            match 结果 {
+                Ok(结果) => {
+                    状态.tree = 结果.tree;
+                    状态.snapshot_error = 结果.snapshot_error;
+                    状态.confirmed_snapshot_processes = 结果.confirmed_snapshot_processes;
                 }
-                Err(_) => state.snapshot_error = Some("snapshot wait timed out".to_owned()),
+                Err(错误) => {
+                    状态.tree = TreeCleanup::Failed {
+                        reason: format!("cleanup lifecycle task failed: {错误}"),
+                    };
+                }
             }
         }
         #[cfg(windows)]
@@ -863,7 +1007,7 @@ impl ManagedProcess {
         report
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, test))]
     fn cleanup_report_request(&mut self, request: io::Result<()>) -> io::Result<()> {
         request.map_err(|error| {
             let fallback = self.process_tree_termination_handle().schedule_fallback(error.to_string());
@@ -1522,6 +1666,290 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn 阻塞快照取消后按原期限终止并忽略迟到结果() {
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let 根 = 进程.direct_process_handle.as_ref().unwrap().clone();
+        let (开始, 等待开始) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let 截止 = tokio::time::Instant::now() + Duration::from_millis(500);
+        let 生命周期 = super::启动_windows_清理(
+            进程.process_tree_termination_handle(),
+            截止,
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            move |作业| {
+                let _ = 开始.send(());
+                等待放行.recv_timeout(Duration::from_secs(20)).unwrap();
+                twinny_win_process::capture_known_job_processes(作业.as_handle())
+            },
+        );
+        进程.cleanup_report_in_progress = Some(super::CleanupReportInProgress {
+            deadline: 截止,
+            tree: super::TreeCleanup::Unknown {
+                reason: "pending".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: None,
+            生命周期: Some(生命周期),
+        });
+        tokio::time::timeout(Duration::from_secs(10), 等待开始)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), 进程.cleanup_report())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            进程.cleanup_report_in_progress.as_ref().unwrap().deadline,
+            截止
+        );
+        assert!(!根.has_exited().unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !根.has_exited().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let 报告 = 进程.cleanup_report().await;
+        assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
+        assert_eq!(报告.confirmed_snapshot_processes, None);
+        assert!(
+            报告
+                .snapshot_error
+                .as_deref()
+                .unwrap()
+                .contains("snapshot capture timed out")
+        );
+        放行.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(进程.cleanup_report().await, 报告);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 迟到采集占用额度时新清理跳过采集并终止() {
+        let 额度 = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let 首个 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let 第二个 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let 第二根 = 第二个.direct_process_handle.as_ref().unwrap().clone();
+        let (开始, 等待开始) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let 首次 = super::启动_windows_清理(
+            首个.process_tree_termination_handle(),
+            tokio::time::Instant::now() + Duration::from_millis(200),
+            额度.clone(),
+            move |_作业| {
+                let _ = 开始.send(());
+                等待放行.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err(std::io::Error::other("late capture"))
+            },
+        );
+        等待开始.await.unwrap();
+        let 首次结果 = 首次.await.unwrap();
+        assert!(首次结果.snapshot_error.unwrap().contains("timed out"));
+        assert_eq!(额度.available_permits(), 0);
+        let 第二次 = super::启动_windows_清理(
+            第二个.process_tree_termination_handle(),
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            额度.clone(),
+            move |_作业| panic!("exhausted capacity must not start a capture"),
+        );
+        let 结果 = 第二次.await.unwrap();
+        assert!(结果.snapshot_error.unwrap().contains("capacity exhausted"));
+        assert!(matches!(结果.tree, super::TreeCleanup::Unknown { .. }));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !第二根.has_exited().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        放行.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while 额度.available_permits() != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 截止后才恢复轮询不接受已完成的迟到快照() {
+        let 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let (开始, 等待开始) = tokio::sync::oneshot::channel();
+        let 任务 = super::启动_windows_清理(
+            进程.process_tree_termination_handle(),
+            tokio::time::Instant::now() + Duration::from_millis(150),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            move |作业| {
+                let _ = 开始.send(());
+                std::thread::sleep(Duration::from_millis(30));
+                twinny_win_process::capture_known_job_processes(作业.as_handle())
+            },
+        );
+        等待开始.await.unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        let 结果 = 任务.await.unwrap();
+        assert_eq!(结果.confirmed_snapshot_processes, None);
+        assert!(
+            结果
+                .snapshot_error
+                .unwrap()
+                .contains("snapshot capture timed out")
+        );
+        assert!(matches!(结果.tree, super::TreeCleanup::Unknown { .. }));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 快照采集失败仍终止真实作业() {
+        let 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let 根 = 进程.direct_process_handle.as_ref().unwrap().clone();
+        let 结果 = super::启动_windows_清理(
+            进程.process_tree_termination_handle(),
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            |_作业| Err(std::io::Error::other("injected capture failure")),
+        )
+        .await
+        .unwrap();
+        assert!(
+            结果
+                .snapshot_error
+                .unwrap()
+                .contains("injected capture failure")
+        );
+        assert!(matches!(结果.tree, super::TreeCleanup::Unknown { .. }));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !根.has_exited().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 清理任务尚未轮询即被中止也请求终止() {
+        let 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let 根 = 进程.direct_process_handle.as_ref().unwrap().clone();
+        let 生命周期 = super::启动_windows_清理(
+            进程.process_tree_termination_handle(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            |_作业| panic!("unpolled task must not start capture"),
+        );
+        生命周期.abort();
+        assert!(生命周期.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !根.has_exited().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 清理生命周期被中止时仍请求终止作业() {
+        let 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .spawn()
+            .unwrap();
+        let 根 = 进程.direct_process_handle.as_ref().unwrap().clone();
+        let (开始, 等待开始) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let 生命周期 = super::启动_windows_清理(
+            进程.process_tree_termination_handle(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            super::快照额度().clone(),
+            move |_作业| {
+                let _ = 开始.send(());
+                等待放行.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err(std::io::Error::other("late capture"))
+            },
+        );
+        等待开始.await.unwrap();
+        生命周期.abort();
+        assert!(生命周期.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !根.has_exited().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        放行.send(()).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn 清理报告等待捕获的真实后代句柄但不确认整树() {
         let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
@@ -1565,7 +1993,7 @@ mod tests {
             },
             confirmed_snapshot_processes: None,
             snapshot_error: None,
-            snapshot_wait: None,
+            生命周期: None,
         });
         let 报告 = 进程.cleanup_report().await;
         assert!(
@@ -1651,7 +2079,7 @@ mod tests {
             },
             confirmed_snapshot_processes: None,
             snapshot_error: None,
-            snapshot_wait: None,
+            生命周期: None,
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(30), 进程.cleanup_report())
@@ -1705,7 +2133,7 @@ mod tests {
             },
             confirmed_snapshot_processes: None,
             snapshot_error: None,
-            snapshot_wait: None,
+            生命周期: None,
         });
         let 报告 = 进程.cleanup_report().await;
         assert_eq!(报告.root_status, Some(状态));
@@ -1737,7 +2165,7 @@ mod tests {
             },
             confirmed_snapshot_processes: None,
             snapshot_error: None,
-            snapshot_wait: None,
+            生命周期: None,
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(50), 进程.cleanup_report())
