@@ -498,7 +498,21 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn git_bash_receives_environment_and_preserves_quoted_arguments() {
-        let mut process = ShellCommand::new("bash.exe", ShellFlavor::GitBash)
+        let git_bash = [
+            std::env::var_os("ProgramFiles").map(PathBuf::from),
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|root| {
+            [
+                root.join("Git/bin/bash.exe"),
+                root.join("Programs/Git/bin/bash.exe"),
+            ]
+        })
+        .find(|candidate| candidate.is_file())
+        .expect("Git for Windows must provide Git Bash for this test");
+        let mut process = ShellCommand::new(git_bash, ShellFlavor::GitBash)
             .spawn_with_env(
                 "test \"$TWINNY_TEST_VALUE\" = present && printf '%s' \"test value with spaces\"",
                 Path::new("."),
