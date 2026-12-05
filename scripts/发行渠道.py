@@ -20,6 +20,8 @@ _核心版本 = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 _版本表达式 = re.compile(rf"^{_核心版本}(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$", re.ASCII)
 _响应上限 = 16 * 1024 * 1024
 _分页预算 = 150
+_归档上限 = 128 * 1024 * 1024
+_摘要上限 = 4096
 
 
 class 响应超限(ValueError):
@@ -184,6 +186,9 @@ class 发行服务:
     def 校验顺序(self, 版本):
         校验发行顺序(self.接口, 版本)
 
+    def 校验标签(self):
+        校验标签身份(self.接口, self.版本, self.提交)
+
     def 读取编号(self, 编号):
         if type(编号) is not int or 编号 <= 0:
             raise ValueError("无效发行编号")
@@ -307,8 +312,14 @@ def 读取归档(版本, 目录):
     发行渠道(版本)
     目录 = Path(目录)
     名称 = f"{包名称}-{版本}.tgz"
-    归档 = (目录 / 名称).read_bytes()
-    摘要文件 = (目录 / "SHA256SUMS").read_bytes()
+    def 读取受限(路径, 上限):
+        with 路径.open("rb") as 文件:
+            内容 = 文件.read(上限 + 1)
+        if len(内容) > 上限:
+            raise ValueError("发行文件超过大小限制")
+        return 内容
+    归档 = 读取受限(目录 / 名称, _归档上限)
+    摘要文件 = 读取受限(目录 / "SHA256SUMS", _摘要上限)
     if 摘要文件 != f"{hashlib.sha256(归档).hexdigest()}  {名称}\n".encode():
         raise ValueError("本地 SHA256SUMS 不匹配")
     return {名称: 归档, "SHA256SUMS": 摘要文件}
@@ -343,6 +354,7 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
         发行 = 服务.等待草稿(编号)
         if not 发行 or 发行.get("id") != 编号 or 发行.get("draft") is not True:
             raise ValueError("新草稿身份或状态改变")
+    服务.校验标签()
     编号 = 发行.get("id")
     缺失 = 校验发行(发行, 编号, 版本, 文件, 运行标识)
     if not 发行["draft"]:
@@ -351,6 +363,7 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
         return
 
     def 读取草稿():
+        服务.校验标签()
         当前 = 服务.读取()
         if not 当前 or 当前.get("draft") is not True:
             raise ValueError("草稿状态改变")

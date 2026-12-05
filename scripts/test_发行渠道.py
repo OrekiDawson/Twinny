@@ -17,9 +17,14 @@ class 模拟服务:
         self.检查次数 = 0
         self.失败于 = None
         self.公开次数 = 0
+        self.标签有效 = True
 
     def 读取(self):
         return copy.deepcopy(self.发行)
+
+    def 校验标签(self):
+        if not self.标签有效:
+            raise ValueError("发行标签未直接指向预期提交")
 
     def 校验顺序(self, 版本):
         self.检查次数 += 1
@@ -57,6 +62,30 @@ class 发行测试(unittest.TestCase):
             (路径 / 名称).write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 发行.读取归档("1.0.0-alpha.1", 路径)
+
+    def test_归档和摘要读取均受限(self):
+        with tempfile.TemporaryDirectory() as 目录, patch.object(发行, "_归档上限", 8), patch.object(发行, "_摘要上限", 4):
+            路径 = Path(目录)
+            归档 = 路径 / "codex-twinny-bridge-1.0.0-alpha.1.tgz"
+            归档.write_bytes(b"a" * 9)
+            with self.assertRaisesRegex(ValueError, "超过大小限制"):
+                发行.读取归档("1.0.0-alpha.1", 路径)
+            归档.write_bytes(b"a")
+            (路径 / "SHA256SUMS").write_bytes(b"a" * 5)
+            with self.assertRaisesRegex(ValueError, "超过大小限制"):
+                发行.读取归档("1.0.0-alpha.1", 路径)
+
+    def test_恢复发行及上传前验证标签(self):
+        服务 = 模拟服务()
+        服务.标签有效 = False
+        with self.assertRaisesRegex(ValueError, "标签"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+        self.assertFalse(服务.发行["assets"])
+        服务.标签有效 = True
+        服务.校验顺序 = lambda 版本: setattr(服务, "标签有效", False)
+        with self.assertRaisesRegex(ValueError, "标签"):
+            发行.对齐发行(服务, "1.0.0-alpha.1", {"one": b"one"}, "123")
+        self.assertFalse(服务.发行["assets"])
 
     def test_上传期间发现新版本及幂等恢复(self):
         服务 = 模拟服务()
