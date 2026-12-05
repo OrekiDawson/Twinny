@@ -819,10 +819,128 @@ mod tests {
         assert!(乙输出匹配);
     }
 
+    type 引导观察器 = (
+        tokio::sync::oneshot::Receiver<String>,
+        tokio::sync::oneshot::Receiver<(String, bool)>,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::task::JoinHandle<()>,
+    );
+
+    fn 观察引导轮次(mut 事件: Codex事件接收器, 会话: String) -> 引导观察器 {
+        let (开始发送, 开始接收) = tokio::sync::oneshot::channel();
+        let (完成发送, 完成接收) = tokio::sync::oneshot::channel();
+        let (失败发送, 失败接收) = tokio::sync::oneshot::channel();
+        let 消费者 = tokio::spawn(async move {
+            let mut 开始发送 = Some(开始发送);
+            let mut 完成发送 = Some(完成发送);
+            let mut 失败发送 = Some(失败发送);
+            let mut 轮次 = None::<String>;
+            let mut 条目 =
+                std::collections::HashMap::<String, (std::collections::VecDeque<u8>, bool)>::new();
+            const 标记: &[u8] = b"TWINNY_STEER_OK";
+            while let Some(事件) = 事件.recv().await {
+                if matches!(事件, AppServerEvent::ServerRequest(_)) {
+                    if let Some(发送) = 失败发送.take() {
+                        let _ = 发送.send(());
+                    }
+                    continue;
+                }
+                let AppServerEvent::Notification(消息) = 事件 else {
+                    continue;
+                };
+                let 参数 = &消息["params"];
+                if 参数["threadId"] != 会话 {
+                    continue;
+                }
+                if 消息["method"] == "turn/started"
+                    && 轮次.is_none()
+                    && let Some(编号) = 参数["turn"]["id"].as_str()
+                    && 编号.len() <= 1024
+                {
+                    轮次 = Some(编号.to_owned());
+                    if let Some(发送) = 开始发送.take() {
+                        let _ = 发送.send(编号.to_owned());
+                    }
+                }
+                if 消息["method"] == "item/agentMessage/delta"
+                    && 参数["turnId"].as_str() == 轮次.as_deref()
+                    && 轮次.is_some()
+                    && let (Some(编号), Some(片段)) =
+                        (参数["itemId"].as_str(), 参数["delta"].as_str())
+                {
+                    if 编号.len() > 1024 || (条目.len() >= 64 && !条目.contains_key(编号)) {
+                        if let Some(发送) = 失败发送.take() {
+                            let _ = 发送.send(());
+                        }
+                    } else {
+                        let (窗口, 匹配) = 条目.entry(编号.to_owned()).or_default();
+                        for 字节 in 片段.bytes() {
+                            窗口.push_back(字节);
+                            if 窗口.len() > 标记.len() {
+                                窗口.pop_front();
+                            }
+                            if 窗口.len() == 标记.len()
+                                && 窗口.iter().copied().eq(标记.iter().copied())
+                            {
+                                *匹配 = true;
+                            }
+                        }
+                    }
+                }
+                if 消息["method"] == "turn/completed"
+                    && 轮次.is_some()
+                    && 参数["turn"]["id"].as_str() == 轮次.as_deref()
+                    && let Some(状态) = 参数["turn"]["status"].as_str()
+                    && let Some(发送) = 完成发送.take()
+                {
+                    let _ = 发送.send((状态.to_owned(), 条目.values().any(|(_, 匹配)| *匹配)));
+                }
+            }
+        });
+        (开始接收, 完成接收, 失败接收, 消费者)
+    }
+
+    #[tokio::test]
+    async fn 引导观察隔离轮次条目并在请求期间消费事件() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'); $请求=[Console]::In.ReadLine() | ConvertFrom-Json; for ($i=0; $i -lt 100; $i++) { [Console]::Out.WriteLine('{"method":"notice"}') }; [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"old","itemId":"x","delta":"TWINNY_STEER_OK"}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"two","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'); [Console]::Out.WriteLine('{"id":'+$请求.id+',"result":{}}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'; IFS= read -r request; i=0; while [ "$i" -lt 100 ]; do printf '%s\n' '{"method":"notice"}'; i=$((i+1)); done; printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"old","itemId":"x","delta":"TWINNY_STEER_OK"}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"two","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}' '{"id":1,"result":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 事件) = Codex连接::启动(进程);
+        let (开始, 完成, _失败, 消费者) = 观察引导轮次(事件, "a".into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(开始.await.unwrap(), "t");
+            连接.请求("turn/steer", json!({})).await.unwrap();
+            assert_eq!(完成.await.unwrap(), ("completed".into(), false));
+        })
+        .await
+        .expect("观察器未持续消费事件");
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        消费者.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 引导观察接收目标条目的分段标记() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 事件) = Codex连接::启动(进程);
+        let (开始, 完成, _失败, 消费者) = 观察引导轮次(事件, "a".into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(开始.await.unwrap(), "t");
+            assert_eq!(完成.await.unwrap(), ("completed".into(), true));
+        })
+        .await
+        .expect("未收到目标轮次结果");
+        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        消费者.await.unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires configured IKunCode and one real model request"]
     async fn 官方活动轮次接受原生引导() {
-        use crate::codex::app_server::{AppServerEvent, AppServerProcess};
+        use crate::codex::app_server::AppServerProcess;
         use std::path::Path;
 
         let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
@@ -833,39 +951,25 @@ mod tests {
             .unwrap();
         进程.initialize(99, json!({"clientInfo":{"name":"twinny-steer-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
         let (连接, mut 事件) = Codex连接::启动(进程);
-        let (发送, mut 接收) = tokio::sync::mpsc::unbounded_channel();
-        let 消费者 = tokio::spawn(async move {
-            while let Some(项) = 事件.recv().await {
-                if 发送.send(项).is_err() {
-                    break;
-                }
-            }
-        });
-        let (会话, _) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        let (会话, _) = 等待并消费(&mut 事件, Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone())).await.expect("事件流提前关闭").unwrap();
+        let (开始事件, 完成事件, mut 失败事件, 消费者) =
+            观察引导轮次(事件, 会话.标识().to_owned());
         let 启动会话 = 会话.clone();
         let mut 启动 = tokio::spawn(async move {
             启动会话.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Do not use tools. Briefly consider safe asynchronous task control, then answer READY.","text_elements":[]}]}).as_object().unwrap().clone()).await
         });
         let mut 轮次 = None::<String>;
         let 结果 = tokio::time::timeout(Duration::from_secs(90), async {
-            let mut 引导结果 = None;
-            let mut 输出 = String::new();
-            while let Some(事件) = 接收.recv().await {
-                if let AppServerEvent::Notification(消息) = 事件 {
-                    let 参数 = &消息["params"];
-                    if 参数["threadId"] != 会话.标识() { continue; }
-                    if 消息["method"] == "turn/started" && 引导结果.is_none()
-                        && let Some(编号) = 参数["turn"]["id"].as_str() {
-                        轮次 = Some(编号.to_owned());
-                        引导结果 = Some(会话.引导轮次(编号, json!({"input":[{"type":"text","text":"Instead reply TWINNY_STEER_OK. Do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await);
-                    }
-                    if 消息["method"] == "item/agentMessage/delta" && let Some(片段) = 参数["delta"].as_str() { 输出.push_str(片段); }
-                    if 消息["method"] == "turn/completed" && 参数["turn"]["id"].as_str() == 轮次.as_deref() {
-                        return Some((参数["turn"]["status"].clone(), 引导结果, 输出));
-                    }
-                }
+            tokio::select! {
+                _ = &mut 失败事件 => None,
+                结果 = async {
+                    let 编号 = 开始事件.await.ok()?;
+                    轮次 = Some(编号.clone());
+                    let 引导结果 = 会话.引导轮次(&编号, json!({"input":[{"type":"text","text":"Instead reply TWINNY_STEER_OK. Do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await;
+                    let (状态, 匹配) = 完成事件.await.ok()?;
+                    Some((状态, 引导结果, 匹配))
+                } => 结果,
             }
-            None
         }).await;
         let 启动结果 = tokio::time::timeout(Duration::from_secs(10), &mut 启动).await;
         if 启动结果.is_err() {
@@ -886,18 +990,22 @@ mod tests {
         );
         assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
+        assert!(
+            !matches!(失败事件.try_recv(), Ok(())),
+            "收到意外服务端请求或事件积压"
+        );
         assert!(已归档, "测试会话归档失败");
         let 启动响应 = 启动结果
             .expect("启动请求超时")
             .expect("启动任务失败")
             .expect("启动轮次失败");
         assert_eq!(启动响应["turn"]["id"].as_str(), 轮次.as_deref());
-        let (状态, 引导结果, 输出) = 结果.expect("引导轮次超时").expect("事件流提前关闭");
-        引导结果
-            .expect("未收到轮次开始事件")
-            .expect("原生 Steer 未被接受");
+        let (状态, 引导结果, 匹配) = 结果
+            .expect("引导轮次超时")
+            .expect("事件流提前关闭或收到意外审批");
+        引导结果.expect("原生 Steer 未被接受");
         assert_eq!(状态, "completed");
-        assert!(输出.contains("TWINNY_STEER_OK"), "流式回复未体现引导内容");
+        assert!(匹配, "流式回复未体现引导内容");
     }
 
     #[tokio::test]
