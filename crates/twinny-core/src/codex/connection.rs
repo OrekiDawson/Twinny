@@ -833,12 +833,14 @@ async fn 运行连接(
     macro_rules! 写入并处理 {
         ($消息:expr, $循环:lifetime, $确认:expr) => {{
             写入进行中 = true;
+            let 确认 = $确认;
+            let 待确认编号 = 确认.as_ref().map(|(编号, _)| *编号);
             let mut 处理 = 事件处理 {
                 待回复: &mut 待回复,
                 已取消: &mut 已取消请求,
                 待处理服务端: &mut 待处理服务端请求,
                 客户端编号: &客户端编号,
-                待确认: $确认,
+                待确认: 确认,
                 序号: &mut 事件序号,
                 额度: &事件额度,
                 溢出: &mut 事件溢出,
@@ -855,6 +857,13 @@ async fn 运行连接(
                 (写入期限, 消费期限, &mut 消费截止),
             )
             .await;
+            if 进程.写入时已观察退出()
+                && 处理
+                    .提交暂存(&mut 待发送事件, &mut 暂存事件, 待确认编号, true)
+                    .is_err()
+            {
+                break $循环;
+            }
             match 写入结果 {
                 写入结果::完成(结果) => {
                     if 结果.is_ok() {
@@ -1099,6 +1108,7 @@ async fn 运行连接(
     } else {
         false
     };
+    let 进程退出状态 = 进程.取写入时退出状态();
     drop(进程);
     清理发送.send_replace(Some(报告));
     // 未确认时 sender 被丢弃，接收方必须将其视为未知。
@@ -1116,17 +1126,17 @@ async fn 运行连接(
             return;
         }
     }
-    if let Some(状态) = 清理后的退出状态 {
-        // 清理取得的根进程状态可能来自终止操作；不推断进程树已退出。
-        if 加入事件(
+    // 已读取事件先排空；清理取得的状态可能来自终止，不代表进程树已确认。
+    if let Some(状态) = 进程退出状态.or(清理后的退出状态)
+        && 加入事件(
             &mut 待发送事件,
             &事件额度,
             &mut 事件序号,
             AppServerEvent::Exited(状态),
-        ) && let Some(事件) = 待发送事件.pop_front()
-        {
-            let _ = 事件发送.send(事件).await;
-        }
+        )
+        && let Some(事件) = 待发送事件.pop_front()
+    {
+        let _ = 事件发送.send(事件).await;
     }
 }
 
@@ -1218,6 +1228,115 @@ mod tests {
         {
             ""
         }
+    }
+
+    #[tokio::test]
+    async fn 写入阻塞期间根进程退出保留通知和真实退出码() {
+        验证写入中退出(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn 未确认提前响应后的通知和退出保持顺序() {
+        验证写入中退出(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn 提前响应空位后仍按连续水位交付退出() {
+        验证写入中退出(true, true).await;
+    }
+
+    async fn 验证写入中退出(提前响应: bool, 空位模式: bool) {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-write-exit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        if 提前响应 {
+            std::fs::write(目录.join("early-response"), b"1").unwrap();
+        }
+        let 程序 = 目录.join(format!("upstream{}", std::env::consts::EXE_SUFFIX));
+        let 源码 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/write_exit_upstream.rs");
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(&源码)
+                .arg("-o")
+                .arg(&程序)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let 进程 = AppServerProcess::spawn(&程序, &目录, None).await.unwrap();
+        let (连接, mut 事件) = if 空位模式 {
+            Codex连接::启动带空位(进程)
+        } else {
+            Codex连接::启动(进程)
+        };
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项()).await.unwrap(), Some((1, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "ready")
+        );
+        let (mut 响应, 屏障, 外部) = if 提前响应 {
+            let 发送连接 = 连接.clone();
+            let 任务 = tokio::spawn(async move {
+                发送连接.发送原始(json!({"id":"client", "method":"big", "params":{"data": "x".repeat(2 * 1024 * 1024)}})).await
+            });
+            (None, None, Some(任务))
+        } else {
+            let (响应, 屏障) =
+                连接.发起内部请求("big", json!({"data": "x".repeat(2 * 1024 * 1024)}));
+            (Some(响应), Some(屏障), None)
+        };
+        let mut 收到通知 = false;
+        let mut 退出次数 = 0;
+        let mut 水位 = 1;
+        let mut 空位数 = 0;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some((序号, 项)) = 事件.recv有序项().await {
+                assert_eq!(序号, 水位 + 1);
+                水位 = 序号;
+                let 事件 = match 项 {
+                    连接流项::空位 => {
+                        空位数 += 1;
+                        continue;
+                    }
+                    连接流项::事件(事件) => 事件,
+                };
+                match 事件 {
+                    AppServerEvent::Notification(v) if v["method"] == "before-exit" => {
+                        收到通知 = true
+                    }
+                    AppServerEvent::Exited(状态) => {
+                        assert!(收到通知, "退出事件越过前序通知");
+                        assert_eq!(状态.code(), Some(7));
+                        退出次数 += 1;
+                    }
+                    AppServerEvent::Response(_) => panic!("未确认的提前响应不能交付"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("事件流未结束");
+        assert!(收到通知);
+        assert_eq!(空位数, usize::from(空位模式));
+        assert_eq!(退出次数, 1, "必须恰好交付一次真实退出状态");
+        if let Some(响应) = 响应.as_mut() {
+            assert!(响应.等待().await.is_err());
+        }
+        if let Some(屏障) = 屏障 {
+            assert!(!matches!(屏障.等待().await, Ok(写入终结::已写完整帧)));
+        }
+        if let Some(外部) = 外部 {
+            assert!(外部.await.unwrap().is_err());
+        }
+        let 报告 = 连接.清理报告().await.unwrap();
+        assert_eq!(报告.root_status.and_then(|状态| 状态.code()), Some(7));
+        assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[cfg(windows)]

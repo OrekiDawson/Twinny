@@ -194,6 +194,7 @@ pub struct AppServerProcess {
     标准错误可排空: bool,
     terminated: bool,
     cleanup_error: Option<String>,
+    写入时退出状态: Option<ExitStatus>,
     #[cfg(test)]
     pub(super) 写入等待测试钩子: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -382,6 +383,7 @@ impl AppServerProcess {
             标准错误可排空: false,
             terminated: false,
             cleanup_error: None,
+            写入时退出状态: None,
             #[cfg(test)]
             写入等待测试钩子: None,
         })
@@ -555,6 +557,8 @@ impl AppServerProcess {
                         break Err(error);
                     }
                     SendResult::Exited(status) => {
+                        // 退出码必须在任何可取消的等待之前保存，交由连接按序转发。
+                        self.写入时退出状态 = Some(status);
                         break Err(AppServerError::ProcessExited(status.code()));
                     }
                     SendResult::StdoutClosed => {
@@ -580,7 +584,7 @@ impl AppServerProcess {
             }
             Err(AppServerError::ProcessExited(code)) => {
                 self.unusable.store(true, Ordering::Release);
-                self.清理报告().await;
+                self.child.begin_cleanup();
                 Err(AppServerError::ProcessExited(code))
             }
             Err(AppServerError::StdoutClosed { .. }) => Err(self.fail_stdout_closed().await),
@@ -614,6 +618,14 @@ impl AppServerProcess {
             self.terminated = true;
         }
         Ok(event.event)
+    }
+
+    pub(crate) fn 取写入时退出状态(&mut self) -> Option<ExitStatus> {
+        self.写入时退出状态.take()
+    }
+
+    pub(crate) fn 写入时已观察退出(&self) -> bool {
+        self.写入时退出状态.is_some()
     }
 
     /// Sends one JSON-RPC request and retains unrelated notifications for the caller.
@@ -1507,6 +1519,7 @@ pub(super) mod tests {
             标准错误可排空: false,
             terminated: false,
             cleanup_error: None,
+            写入时退出状态: None,
             写入等待测试钩子: None,
         }
     }
