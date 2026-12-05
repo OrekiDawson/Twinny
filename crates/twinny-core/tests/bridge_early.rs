@@ -1,19 +1,35 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-fn start() -> (std::path::PathBuf, Child, ChildStdin, Receiver<Value>) {
-    let dir = std::env::temp_dir().join(format!(
-        "twinny-early-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+static 夹具编号: AtomicU64 = AtomicU64::new(0);
+
+fn start() -> (
+    std::path::PathBuf,
+    Child,
+    ChildStdin,
+    Receiver<Value>,
+    std::thread::JoinHandle<()>,
+) {
+    let dir = loop {
+        let dir = std::env::temp_dir().join(format!(
+            "twinny-early-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            夹具编号.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create fixture directory: {error}"),
+        }
+    };
     let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")
@@ -37,12 +53,51 @@ fn start() -> (std::path::PathBuf, Child, ChildStdin, Receiver<Value>) {
     let input = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let line = line.expect("bridge stdout read failed");
             let _ = tx.send(serde_json::from_str(&line).unwrap());
         }
     });
-    (dir, child, input, rx)
+    (dir, child, input, rx, reader)
+}
+
+fn 读取至关闭(
+    rx: &Receiver<Value>,
+    timeout: Duration,
+) -> Result<Vec<Value>, RecvTimeoutError> {
+    let deadline = Instant::now() + timeout;
+    let mut output = Vec::new();
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        match rx.recv_timeout(deadline.duration_since(now)) {
+            Ok(value) => output.push(value),
+            Err(RecvTimeoutError::Disconnected) => return Ok(output),
+            Err(RecvTimeoutError::Timeout) => return Err(RecvTimeoutError::Timeout),
+        }
+    }
+}
+
+#[test]
+fn 等待通道关闭时接收迟到尾帧并限制等待时间() {
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        tx.send(json!({"tail": true})).unwrap();
+    });
+    assert_eq!(
+        读取至关闭(&rx, Duration::from_secs(1)).unwrap(),
+        vec![json!({"tail": true})]
+    );
+    reader.join().unwrap();
+    let (_tx, rx) = mpsc::channel();
+    assert!(matches!(
+        读取至关闭(&rx, Duration::from_millis(30)),
+        Err(RecvTimeoutError::Timeout)
+    ));
 }
 
 fn send(input: &mut ChildStdin, value: Value) {
@@ -67,7 +122,7 @@ fn wait_early(dir: &std::path::Path) {
 
 #[test]
 fn 提前响应及后续审批在写入确认后顺序交付() {
-    let (dir, mut child, mut input, rx) = start();
+    let (dir, mut child, mut input, rx, _reader) = start();
     send(&mut input, request());
     wait_early(&dir);
     assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
@@ -98,7 +153,7 @@ fn 提前响应及后续审批在写入确认后顺序交付() {
 
 #[test]
 fn 写入确认超时丢弃提前响应并回收上游() {
-    let (dir, mut child, mut input, rx) = start();
+    let (dir, mut child, mut input, rx, reader) = start();
     let started = Instant::now();
     send(&mut input, request());
     send(&mut input, json!({"type":"cancelRequest","ticket":1}));
@@ -119,7 +174,8 @@ fn 写入确认超时丢弃提前响应并回收上游() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    output.extend(rx.try_iter());
+    output.extend(读取至关闭(&rx, Duration::from_secs(5)).expect("bridge stdout did not close"));
+    reader.join().expect("bridge stdout reader failed");
     assert!(
         status.is_some_and(|status| !status.success()),
         "bridge did not terminate"
@@ -146,7 +202,7 @@ fn 写入确认超时丢弃提前响应并回收上游() {
 
 #[test]
 fn 提前响应和取消交错时保留后续通知审批顺序() {
-    let (dir, mut child, mut input, rx) = start();
+    let (dir, mut child, mut input, rx, _reader) = start();
     send(&mut input, request());
     wait_early(&dir);
     send(&mut input, json!({"type":"cancelRequest","ticket":1}));
