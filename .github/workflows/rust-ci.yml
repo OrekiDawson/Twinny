@@ -11,6 +11,7 @@ on:
       - "crates/**"
       - "locales/**"
       - "scripts/cargo-msvc.cmd"
+      - ".gitattributes"
       - ".github/workflows/rust-ci.yml"
 
 permissions:
@@ -45,7 +46,7 @@ jobs:
             exit 1
           fi
           set +e
-          git diff --quiet HEAD^1 HEAD -- Cargo.toml Cargo.lock crates locales scripts/cargo-msvc.cmd .github/workflows/rust-ci.yml
+          git diff --quiet HEAD^1 HEAD -- Cargo.toml Cargo.lock crates locales scripts/cargo-msvc.cmd .gitattributes .github/workflows/rust-ci.yml
           result=$?
           set -e
           case "$result" in
@@ -70,6 +71,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - name: 验证 Windows LF 批处理入口
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call scripts\cargo-msvc.cmd --version
       - name: 检查格式
         run: cargo fmt --all -- --check
       - name: 运行 Clippy

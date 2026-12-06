@@ -28,6 +28,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: 检查全仓库 LF 换行
+        shell: bash
+        run: bash scripts/检查换行.sh
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version-file: "pyproject.toml"
@@ -113,6 +116,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: 检查全仓库 LF 换行
+        shell: bash
+        run: bash scripts/检查换行.sh
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version-file: "pyproject.toml"
