@@ -211,6 +211,12 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   writeFileSync(path.join(仓库根目录, "RESOURCE"), 内容);
   边界清单.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
   保存清单();
+  const 模板目录 = path.join(仓库根目录, "template");
+  mkdirSync(path.join(模板目录, "info"), { recursive: true });
+  writeFileSync(path.join(模板目录, "info", "attributes"), "RESOURCE -text\n");
+  const 旧模板 = process.env.GIT_TEMPLATE_DIR;
+  process.env.GIT_TEMPLATE_DIR = 模板目录;
+  t.after(() => { if (旧模板 === undefined) delete process.env.GIT_TEMPLATE_DIR; else process.env.GIT_TEMPLATE_DIR = 旧模板; });
   writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE -text\n");
   assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
   execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });

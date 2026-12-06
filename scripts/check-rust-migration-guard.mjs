@@ -139,15 +139,17 @@ function 计算资源摘要(file, 类型) {
   }
 }
 
-function 读取快照文本属性(root, file) {
-  const 路径 = (name) => path.resolve(root, execFileSync("git", ["rev-parse", "--git-path", name], { cwd: root, encoding: "utf8" }).trim());
+function 读取快照文本属性(仓库根目录, 文件) {
+  const 路径 = (Git内部路径) => path.resolve(仓库根目录, execFileSync("git", ["rev-parse", "--git-path", Git内部路径], { cwd: 仓库根目录, encoding: "utf8" }).trim());
+  const 索引路径 = 路径("index");
+  const 对象路径 = 路径("objects");
   const 临时仓库 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-attributes-"));
   const 环境 = { ...process.env, GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(临时仓库, "no-global-config"),
-    GIT_INDEX_FILE: 路径("index"), GIT_OBJECT_DIRECTORY: 路径("objects") };
+    GIT_INDEX_FILE: 索引路径, GIT_OBJECT_DIRECTORY: 对象路径, GIT_TEMPLATE_DIR: "" };
   try {
-    execFileSync("git", ["init", "--bare", "-q", 临时仓库], { env: 环境 });
-    const 属性 = execFileSync("git", ["--git-dir", 临时仓库, "--work-tree", root, "-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", file], {
-      cwd: root, env: 环境,
+    execFileSync("git", ["init", "--bare", "--template=", "-q", 临时仓库], { env: 环境 });
+    const 属性 = execFileSync("git", ["--git-dir", 临时仓库, "--work-tree", 仓库根目录, "-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", 文件], {
+      cwd: 仓库根目录, env: 环境,
     }).toString("utf8").split("\0");
     return 属性[2];
   } finally {
