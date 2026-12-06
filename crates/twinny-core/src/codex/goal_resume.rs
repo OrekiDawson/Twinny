@@ -349,7 +349,10 @@ where
             }) => Some(结果),
         };
         let 结果 = match 结果 {
-            Some(结果) if !发送.is_closed() && 有效(&运行通知, &恢复通知) => 结果,
+            Some(结果)
+                if !发送.is_closed()
+                    && 有效(&运行通知, &恢复通知)
+                    && !matches!(结果, Err(恢复错误::租约失权)) => 结果,
             Some(_) => {
                 失权处理.take().expect("失权处理只能调用一次")().await;
                 Err(恢复错误::租约失权)
@@ -842,6 +845,31 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[tokio::test(flavor = "current_thread")]
+    async fn 状态写入报告失权时必须封存() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (运行, 运行通知) = tokio::sync::watch::channel(false);
+        let (恢复, 恢复通知) = tokio::sync::watch::channel(false);
+        let 封存次数 = Arc::new(AtomicUsize::new(0));
+        let 计数 = 封存次数.clone();
+        let 结果 = 持租约执行状态写入(
+            Arc::new(()),
+            Arc::new(()),
+            |_| true,
+            运行通知,
+            恢复通知,
+            async { Err::<(), _>(恢复错误::租约失权) },
+            move || async move {
+                计数.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(结果, Err(恢复错误::租约失权));
+        assert_eq!(封存次数.load(Ordering::SeqCst), 1);
+        drop((运行, 恢复));
+    }
+
+    #[tokio::test]
     async fn 状态写入首次轮询前取消不会启动写入() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let 接收槽 = Arc::new(Mutex::new(None));
