@@ -963,6 +963,7 @@ async fn 运行(
                             let 控制 = 控制.clone();
                             let 发送 = 恢复发送.clone();
                             let 种类 = 种类.to_owned();
+                            let 代次 = 活动.get(&线程).expect("validated tracking").代次;
                             tokio::spawn(async move {
                                 let mut 有屏障 = Some(false);
                                 let 结果: Result<Value, Value> = match 种类.as_str() {
@@ -980,7 +981,7 @@ async fn 运行(
                                         },
                                         Err(错误) => Err(资源错误帧(错误)),
                                     },
-                                     "goal/recoveryLeaseLost" => 控制.恢复租约失权(线程.clone()).await.map(|已跟踪| json!({"tracked":已跟踪})).map_err(|_| json!({"code":"GOAL_RECOVERY_CLOSED","message":"Recovery controller is closed"})),
+                                     "goal/recoveryLeaseLost" => 控制.恢复租约失权绑定(操作.clone(), 线程.clone(), 代次).await.map(|已跟踪| json!({"tracked":已跟踪})).map_err(|_| json!({"code":"GOAL_RECOVERY_CLOSED","message":"Recovery controller is closed"})),
                                     _ => unreachable!(),
                                 };
                                 let mut 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类});
