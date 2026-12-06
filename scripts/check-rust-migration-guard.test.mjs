@@ -10,12 +10,16 @@ import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migrati
 function 隔离Git环境(执行) {
   const 配置目录 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-config-"));
   const 空配置 = path.join(配置目录, "config");
-  writeFileSync(空配置, "");
   const 原环境 = Object.fromEntries(Object.entries(process.env).filter(([键]) => 键.toUpperCase().startsWith("GIT_")));
-  for (const 键 of Object.keys(原环境)) delete process.env[键];
-  process.env.GIT_CONFIG_NOSYSTEM = "1";
-  process.env.GIT_CONFIG_GLOBAL = 空配置;
   try {
+    writeFileSync(空配置, "");
+    for (const 键 of Object.keys(原环境)) delete process.env[键];
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    process.env.GIT_CONFIG_GLOBAL = 空配置;
+    process.env.GIT_ATTR_NOSYSTEM = "1";
+    process.env.GIT_CONFIG_COUNT = "1";
+    process.env.GIT_CONFIG_KEY_0 = "core.attributesFile";
+    process.env.GIT_CONFIG_VALUE_0 = 空配置;
     return 执行();
   } finally {
     for (const 键 of Object.keys(process.env)) {
