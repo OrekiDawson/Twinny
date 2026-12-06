@@ -488,8 +488,8 @@ fn 创建预留等待原始请求并允许审批回复() {
     let 结果 = 桥.next();
     assert_eq!(结果["type"], "goal/rejected");
     assert_eq!(结果["operationId"], "new");
-    桥.send(json!({"type":"send","message":{"id":5,"method":"test/stderr"}}));
-    assert!(桥.next()["message"]["error"].is_object());
+    桥.send(json!({"type":"send","message":{"id":5,"method":"test/readonly-ping"}}));
+    assert_eq!(桥.next()["message"]["result"], "pong");
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);
@@ -497,7 +497,7 @@ fn 创建预留等待原始请求并允许审批回复() {
 }
 
 #[test]
-fn 创建预留取消后连接保持封存() {
+fn 创建预留取消后其他请求继续() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
@@ -511,8 +511,8 @@ fn 创建预留取消后连接保持封存() {
     assert_eq!(桥.next()["type"], "goal/reserving");
     桥.send(json!({"type":"goal/cancelCreate","operationId":"new"}));
     assert_eq!(桥.next()["type"], "goal/rejected");
-    桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
-    assert!(桥.next()["message"]["error"].is_object());
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping"}}));
+    assert_eq!(桥.next()["message"]["result"], "pong");
     桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
     assert_eq!(桥.next()["message"]["id"], 3);
     桥.send(json!({"type":"close"}));
@@ -541,6 +541,32 @@ fn 创建预留期间取消原始请求后拒绝创建并封存() {
     桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
     assert!(桥.next()["message"]["error"].is_object());
     桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 创建预留超时不封存未派发的创建() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    let _ = 桥.next();
+    let _ = 桥.next();
+    桥.send(json!({"type":"send","message":{"id":3,"method":"thread/goal/get","params":{"threadId":"recover-thread"}}}));
+    let _ = 桥.next();
+    let _ = 桥.next();
+    桥.send(json!({"type":"goal/create","operationId":"new","requestTimeoutMs":100}));
+    assert_eq!(桥.next()["type"], "goal/reserving");
+    let 结果 = 桥.next();
+    assert_eq!(结果["type"], "goal/rejected");
+    assert_eq!(结果["message"], "thread creation reservation timed out");
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping"}}));
+    assert_eq!(桥.next()["message"]["result"], "pong");
+    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    assert_eq!(桥.next()["message"]["id"], 3);
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);

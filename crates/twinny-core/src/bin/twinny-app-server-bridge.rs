@@ -656,7 +656,6 @@ async fn 运行(
                 "thread creation is unavailable"
             };
             原始隔离.创建预留 = false;
-            原始隔离.标记未知(None);
             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":原因})) { break Err(e.into()); }
             continue;
         }
@@ -705,8 +704,7 @@ async fn 运行(
             _ = async { tokio::time::sleep_until(创建.as_ref().expect("reservation").截止).await }, if 创建.is_some() => {
                 let 预留 = 创建.take().expect("creation reservation");
                 原始隔离.创建预留 = false;
-                原始隔离.标记未知(None);
-                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":"thread creation reservation timed out; outcome unknown"})) { break Err(e.into()); }
+                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":"thread creation reservation timed out"})) { break Err(e.into()); }
             },
             _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
             Some(()) = 协调失败接收.recv() => break Err("Goal coordination response could not be delivered; outcome unknown".into()),
@@ -1064,8 +1062,7 @@ async fn 运行(
                         }
                         创建 = None;
                         原始隔离.创建预留 = false;
-                        原始隔离.标记未知(None);
-                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"message":"thread creation cancelled; outcome unknown"})) { break Err(e.into()); }
+                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"message":"thread creation cancelled"})) { break Err(e.into()); }
                     },
                     Some("goal/resume") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
