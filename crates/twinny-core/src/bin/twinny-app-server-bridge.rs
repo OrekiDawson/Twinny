@@ -72,6 +72,22 @@ struct 配置 {
     测试闸门: Option<Arc<测试闸门>>,
 }
 
+fn 解析主目录(值: Option<&std::ffi::OsStr>, 工作目录: &std::path::Path, 用户目录: Option<PathBuf>) -> Option<PathBuf> {
+    match 值.and_then(|值| 值.to_str()).filter(|值| !值.is_empty()) {
+        Some(值) => {
+            let 路径 = 工作目录.join(值);
+            if !路径.is_dir() { return None; }
+            路径.canonicalize().ok()
+        }
+        None => 用户目录.map(|路径| 路径.join(".codex")),
+    }
+}
+
+fn codex主目录(配置: &配置) -> Option<PathBuf> {
+    let 环境 = std::env::var_os("CODEX_HOME");
+    解析主目录(配置.home.as_deref().map(std::path::Path::as_os_str).or(环境.as_deref()), &配置.cwd, dirs::home_dir())
+}
+
 #[cfg(test)]
 struct 测试闸门 {
     引用: Mutex<Option<租约检查引用>>,
@@ -923,7 +939,7 @@ async fn 运行(
                         let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
                         let 持久封存 = if 方法.is_some() {
                             match 目标线程.as_deref() {
-                                Some(线程) => match 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from)) {
+                                Some(线程) => match codex主目录(&配置) {
                                     Some(根) => !matches!(goal_unknown_store::is_blocked(&根, 线程), Ok(false)),
                                     None => true,
                                 },
@@ -1073,7 +1089,7 @@ async fn 运行(
                             continue;
                         }
                         let (_, 参数, 请求超时, 完成超时) = 参数.expect("validated recovery parameters");
-                        let 根 = 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
+                        let 根 = codex主目录(&配置);
                         let Some(根) = 根 else {
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
                             continue;
@@ -1151,7 +1167,7 @@ async fn 运行(
                         }
                         let 参数 = 参数.expect("validated goal parameters");
                         let 暂停超时 = 参数.启动.请求超时;
-                        let 根 = 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
+                        let 根 = codex主目录(&配置);
                         let Some(根) = 根 else {
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
                             continue;
@@ -1507,6 +1523,17 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 主目录遵循上游默认值及相对工作目录() {
+        let cwd = std::env::current_dir().unwrap();
+        let 用户 = cwd.join("example-user");
+        assert_eq!(解析主目录(None, &cwd, Some(用户.clone())), Some(用户.join(".codex")));
+        assert_eq!(解析主目录(Some(std::ffi::OsStr::new("")), &cwd, Some(用户.clone())), Some(用户.join(".codex")));
+        assert_eq!(解析主目录(Some(std::ffi::OsStr::new(".")), &cwd, None), Some(cwd.canonicalize().unwrap()));
+        assert_eq!(解析主目录(Some(std::ffi::OsStr::new("nonexistent-codex-home")), &cwd, Some(用户)), None);
+        assert_eq!(解析主目录(None, &cwd, None), None);
+    }
 
     #[test]
     fn 恢复参数接受一致的准备字段并拒绝冲突() {
