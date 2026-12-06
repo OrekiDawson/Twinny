@@ -874,6 +874,8 @@ async fn 发送期间处理(
     关闭: &mut mpsc::Receiver<oneshot::Sender<Result<(), 连接错误>>>,
     (写入期限, 消费期限, 消费截止引用): (Duration, Duration, &mut Option<tokio::time::Instant>),
 ) -> 写入结果 {
+    #[cfg(all(test, windows))]
+    let mut 测试超时 = 进程.写入超时测试钩子.take();
     let mut 消费截止 = *消费截止引用;
     let (待发送, 暂存, 待入队事件) = 队列;
     let 队列 = Arc::new(Mutex::new(std::mem::take(待发送)));
@@ -941,6 +943,11 @@ async fn 发送期间处理(
                 tokio::select! {
                     结果 = &mut 写入 => break 写入结果::完成(结果),
                     _ = &mut 期限 => break 写入结果::写入超时,
+                    _ = async {
+                        #[cfg(all(test, windows))]
+                        if let Some(触发) = &mut 测试超时 && 触发.await.is_ok() { return; }
+                        std::future::pending::<()>().await;
+                    } => break 写入结果::写入超时,
                     _ = async { tokio::time::sleep_until(消费截止.expect("deadline")).await }, if 消费截止.is_some() => break 写入结果::消费超时,
                     关闭 = 关闭.recv() => break 写入结果::关闭(关闭),
                     _ = 发送.closed() => break 写入结果::消费者关闭,
@@ -2233,16 +2240,16 @@ mod tests {
         let (放行, 等待放行) = std::sync::mpsc::channel();
         let (已中断, 中断) = oneshot::channel();
         let (已挂起, 挂起) = oneshot::channel();
+        let (触发超时, 等待超时) = oneshot::channel();
         进程.清理等待已挂起测试钩子 = Some(已挂起);
         进程.标准输出关闭清理测试钩子 = Some((已进入, 等待放行));
         进程.写入结束测试钩子 = Some(已中断);
+        if 超时 {
+            进程.写入超时测试钩子 = Some(等待超时);
+        }
         let (连接, mut 事件) = Codex连接::启动含消费期限(
             进程,
-            if 超时 {
-                Duration::from_secs(3)
-            } else {
-                Duration::from_secs(30)
-            },
+            Duration::from_secs(30),
             提前响应,
             Duration::from_secs(20),
         );
@@ -2271,6 +2278,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let 关闭任务 = if 超时 {
+            触发超时.send(()).expect("write timeout receiver closed");
             None
         } else {
             let 副本 = 连接.clone();

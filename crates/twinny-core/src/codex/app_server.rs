@@ -209,6 +209,8 @@ pub struct AppServerProcess {
     pub(super) 写入结束测试钩子: Option<tokio::sync::oneshot::Sender<&'static str>>,
     #[cfg(all(test, windows))]
     pub(super) 清理等待已挂起测试钩子: Option<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(all(test, windows))]
+    pub(super) 写入超时测试钩子: Option<tokio::sync::oneshot::Receiver<()>>,
     #[cfg(test)]
     pub(super) 写入等待测试钩子: Option<(
         tokio::sync::oneshot::Sender<()>,
@@ -456,6 +458,8 @@ impl AppServerProcess {
             写入结束测试钩子: None,
             #[cfg(all(test, windows))]
             清理等待已挂起测试钩子: None,
+            #[cfg(all(test, windows))]
+            写入超时测试钩子: None,
             #[cfg(test)]
             写入等待测试钩子: None,
             #[cfg(test)]
@@ -1688,6 +1692,8 @@ pub(super) mod tests {
             写入结束测试钩子: None,
             #[cfg(windows)]
             清理等待已挂起测试钩子: None,
+            #[cfg(windows)]
+            写入超时测试钩子: None,
             写入等待测试钩子: None,
             #[cfg(test)]
             写入记录测试钩子: None,
