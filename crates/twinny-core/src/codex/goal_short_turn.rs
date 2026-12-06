@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const 短轮次阈值: Duration = Duration::from_secs(60);
+const 短轮次阈值: Duration = Duration::from_secs(15 * 60);
 const 连续阈值: u8 = 3;
 const 记录上限: usize = 10;
 const 轮次标识上限: usize = 1024;
@@ -148,9 +148,24 @@ mod tests {
         assert!(!监测.完成("wrong", 起点, "completed"));
         assert!(!监测.完成("a", 起点, "interrupted"));
         监测.开始("b", 起点);
-        assert!(!监测.完成("b", 起点 + Duration::from_secs(60), "completed"));
+        assert!(!监测.完成("b", 起点 + Duration::from_secs(15 * 60), "completed"));
         监测.开始("c", 起点);
         assert!(!监测.完成("c", 起点 + Duration::from_secs(1), "completed"));
+    }
+
+    #[test]
+    fn 连续不足十五分钟的轮次产生诊断但边界轮次重置计数() {
+        let mut 监测 = 短轮次监测::default();
+        let 时间 = Instant::now();
+        for (索引, 秒数) in [120, 300, 899].into_iter().enumerate() {
+            let 轮次 = 索引.to_string();
+            监测.开始(&轮次, 时间);
+            assert_eq!(监测.完成(&轮次, 时间 + Duration::from_secs(秒数), "completed"), 索引 == 2);
+        }
+        监测.开始("long", 时间);
+        assert!(!监测.完成("long", 时间 + Duration::from_secs(900), "completed"));
+        监测.开始("next", 时间);
+        assert!(!监测.完成("next", 时间 + Duration::from_secs(899), "completed"));
     }
 
     #[test]
