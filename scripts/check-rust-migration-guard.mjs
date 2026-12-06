@@ -216,7 +216,14 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         if (!source) {
           const 登记类型 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.kind : "text";
           if (登记类型 === "binary") {
-            const 属性 = execFileSync("git", ["check-attr", "-z", "text", "--", file], { cwd: root }).toString("utf8").split("\0");
+            const 本地属性文件 = execFileSync("git", ["rev-parse", "--git-path", "info/attributes"], { cwd: root, encoding: "utf8" }).trim();
+            if (existsSync(path.resolve(root, 本地属性文件))) {
+              errors.push(`二进制资源不能依赖本地 Git 属性覆盖：${file}`);
+              continue;
+            }
+            const 属性 = execFileSync("git", ["-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", file], {
+              cwd: root, env: { ...process.env, GIT_ATTR_NOSYSTEM: "1" },
+            }).toString("utf8").split("\0");
             if (属性[2] !== "unset") errors.push(`二进制资源须在 Git 属性中禁用换行转换：${file}`);
           }
           const 摘要 = 计算资源摘要(absolute, 登记类型);

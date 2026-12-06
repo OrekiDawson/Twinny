@@ -204,16 +204,18 @@ test("无扩展名资源须独立登记，脚本仍需代码例外", (t) => {
 });
 
 test("二进制资源摘要保留 CRLF 字节", (t) => {
-  const { root, policy, save, files } = languageFixture(t);
+  const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
   const 内容 = Buffer.from([0, 13, 10, 255]);
-  execFileSync("git", ["init", "-q", root]);
-  writeFileSync(path.join(root, ".gitattributes"), "RESOURCE -text\n");
-  writeFileSync(path.join(root, "RESOURCE"), 内容);
-  policy.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
-  save();
-  assert.deepEqual(checkLanguageBoundary(root, [...files, "RESOURCE"]), []);
-  writeFileSync(path.join(root, ".gitattributes"), "");
-  assert.match(checkLanguageBoundary(root, [...files, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
+  execFileSync("git", ["init", "-q", 仓库根目录]);
+  writeFileSync(path.join(仓库根目录, ".gitattributes"), "RESOURCE -text\n");
+  writeFileSync(path.join(仓库根目录, "RESOURCE"), 内容);
+  边界清单.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
+  保存清单();
+  assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
+  execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE -text\n");
+  assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]).join("\n"), /本地 Git 属性覆盖.*RESOURCE/);
 });
 
 test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {
