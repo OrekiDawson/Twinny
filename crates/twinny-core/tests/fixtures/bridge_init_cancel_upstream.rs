@@ -41,14 +41,19 @@ fn main() {
     let _ = lines.next().unwrap().unwrap();
     writeln!(out, "{{\"method\":\"fixture/written\"}}").unwrap();
     out.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::path::Path::new("release-old").exists() {
+        if Instant::now() >= deadline { return; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !early {
+        writeln!(out, "{{\"id\":{old},\"result\":{{\"ready\":\"old\"}}}}").unwrap();
+    }
+    writeln!(out, "{{\"method\":\"fixture/oldReleased\"}}").unwrap();
+    out.flush().unwrap();
     for line in lines {
         let line = line.unwrap();
-        if line.contains("\"method\":\"fixture/releaseOld\"") {
-            if !early {
-                writeln!(out, "{{\"id\":{old},\"result\":{{\"ready\":\"old\"}}}}").unwrap();
-            }
-            writeln!(out, "{{\"method\":\"fixture/oldReleased\"}}").unwrap();
-        } else if line.contains("\"method\":\"initialize\"") {
+        if line.contains("\"method\":\"initialize\"") {
             writeln!(
                 out,
                 "{{\"id\":{},\"result\":{{\"ready\":\"new\"}}}}",

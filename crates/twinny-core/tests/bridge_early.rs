@@ -285,7 +285,7 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: bool) {
+fn 初始化取消后封存连接并隔离迟到响应(提前响应: bool, 写入后取消: bool) {
     let 夹具目录 = std::env::temp_dir().join(format!(
         "twinny-init-cancel-{}-{}-{}",
         std::process::id(),
@@ -394,10 +394,7 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
             written = event["message"]["method"] == "fixture/written";
         }
     }
-    send(
-        &mut 桥接输入,
-        json!({"type":"send","message":{"method":"fixture/releaseOld"}}),
-    );
+    std::fs::write(夹具目录.join("release-old"), "open").unwrap();
     loop {
         let event = next();
         assert_ne!(
@@ -408,56 +405,13 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
             break;
         }
     }
-    // A cancelled response is suppressed by the connection. Reusing its ID
-    // for an unrelated successful request exposes stale initialization state.
     send(
         &mut 桥接输入,
         json!({"type":"send","message":{"id":"init-old","method":"fixture/probe"}}),
     );
     let probe = next();
     assert_eq!(probe["message"]["id"], "init-old");
-    assert_eq!(probe["message"]["result"]["probe"], true);
-    send(
-        &mut 桥接输入,
-        json!({"type":"send","message":{"method":"initialized"}}),
-    );
-    send(
-        &mut 桥接输入,
-        json!({"type":"goal/start","operationId":"before","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
-    );
-    let rejected = next();
-    assert_eq!(rejected["type"], "goal/rejected");
-    assert_eq!(rejected["operationId"], "before");
-    writeln!(
-        桥接输入,
-        "{}",
-        json!({"type":"send","message":{"id":"init-old","method":"initialize","params":{}}})
-    )
-    .unwrap();
-    桥接输入.flush().unwrap();
-    let response = loop {
-        let event = next();
-        if event["message"]["id"] == "init-old" {
-            assert_eq!(
-                event["message"]["result"]["ready"], "new",
-                "cancelled initialize response leaked into reused ID"
-            );
-            break event;
-        }
-    };
-    assert_eq!(response["message"]["result"]["ready"], "new");
-    assert_eq!(response["ticket"], Value::Null);
-    send(
-        &mut 桥接输入,
-        json!({"type":"send","message":{"method":"initialized"}}),
-    );
-    send(
-        &mut 桥接输入,
-        json!({"type":"goal/start","operationId":"after","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
-    );
-    let started = next();
-    assert_eq!(started["type"], "goal/started");
-    assert_eq!(started["operationId"], "after");
+    assert!(probe["message"]["error"].is_object());
     writeln!(桥接输入, "{}", json!({"type":"close"})).unwrap();
     桥接输入.flush().unwrap();
     assert!(!桥接进程.0.wait().unwrap().success());
@@ -469,18 +423,18 @@ fn 初始化取消后可安全重新握手(提前响应: bool, 写入后取消: 
 }
 
 #[test]
-fn 初始化写入中取消成功后清除待初始化编号() {
-    初始化取消后可安全重新握手(false, false);
+fn 初始化写入中取消后封存连接() {
+    初始化取消后封存连接并隔离迟到响应(false, false);
 }
 
 #[test]
-fn 初始化响应提前入队时取消失败仍隔离旧响应并可重新握手() {
-    初始化取消后可安全重新握手(true, false);
+fn 初始化响应提前入队时取消仍隔离旧响应() {
+    初始化取消后封存连接并隔离迟到响应(true, false);
 }
 
 #[test]
-fn 初始化写入确认后取消也清除待初始化状态() {
-    初始化取消后可安全重新握手(false, true);
+fn 初始化写入确认后取消仍封存连接() {
+    初始化取消后封存连接并隔离迟到响应(false, true);
 }
 
 #[test]
