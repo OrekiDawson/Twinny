@@ -973,27 +973,7 @@ async fn 运行(
                     Some("goal/start" | "goal/prepare") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
-                        let 参数 = 解析目标参数(&消息);
-                        let 开始 = Instant::now();
-                        let 回应 = match 参数 {
-                            Err(e) => Err(e),
-                            Ok(_) if !已初始化 => Err("connection is not initialized".into()),
-                            Ok(_) if !原始隔离.可跟踪(&线程) => Err("thread has a pending request or unknown outcome".into()),
-                            Ok(_) if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) => Err("operation id is already used or session limit reached".into()),
-                            Ok(_) if 活动.contains_key(&线程) || 停止中.contains(&线程) || 准备任务.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
-                            Ok(参数) if matches!(参数.动作, 目标操作::恢复跟踪) => Err("recovery is unavailable until migration ownership is established".into()),
-                            Ok(参数) if 消息["type"] == "goal/prepare" && !matches!(参数.动作, 目标操作::准备) => Err("invalid prepare action".into()),
-                            Ok(参数) if 消息["type"] == "goal/start" && matches!(参数.动作, 目标操作::准备) => Err("invalid start action".into()),
-                            Ok(参数) => tokio::select! {
-                                通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
-                                值 = 控制.开始带代次(参数) => 值,
-                            },
-                        };
-                        let 输出值 = match 回应 {
-                            Ok(代次) => { 已用目标操作.insert(操作.clone()); 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始, 诊断: 短轮次诊断::default() }); json!({"type":if 消息["type"] == "goal/prepare" {"goal/prepared"} else {"goal/started"},"operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
-                            Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
-                        };
-                        if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
+                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"legacy Goal commands are unavailable without running lease ownership; use goal/run"})) { break Err(e.into()); }
                     },
                     Some("goal/dispatch") => {
                         let 操作 = 消息["operationId"].as_str().unwrap_or("").to_owned();
@@ -1004,7 +984,9 @@ async fn 运行(
                             Some("set") if 动作.len() == 2 => 动作.get("objective").and_then(Value::as_str).filter(|值| !值.is_empty()).map(|objective| 目标操作::设置 { objective: objective.to_owned() }),
                             _ => None,
                         });
-                        let 回应 = if 消息.as_object().is_none_or(|对象| 对象.len() != 5) || !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次) {
+                        let 回应 = if 运行租约表.contains_key(&线程) {
+                            Err("Goal dispatch is owned by the running operation".to_owned())
+                        } else if 消息.as_object().is_none_or(|对象| 对象.len() != 5) || !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次) {
                             Err("operation or generation does not match".to_owned())
                         } else if let (Some(代次), Some(动作)) = (代次, 动作) {
                             tokio::select! {

@@ -21,6 +21,10 @@ fn main() {
  let mut pending_turn: Option<String> = None;
  for line in input.lock().lines() {
   let line = line.unwrap();
+  if line.contains("raw-resume") || line.contains("raw-turn-probe") || line.contains("legacy-only-probe") {
+   let mut log = std::fs::OpenOptions::new().create(true).append(true).open("unexpected-goal-request.log").unwrap();
+   writeln!(log, "{line}").unwrap();
+  }
   if line.contains("initialize\"") {
    if line.contains("fail-init") {
     writeln!(out, "{{\"id\":{},\"error\":{{\"code\":-32000,\"message\":\"init failed\"}}}}", request_id(&line)).unwrap();
@@ -687,9 +691,21 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
     };
     let run = json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null});
     initialize(&mut first);
+    for command in [
+        json!({"type":"goal/start","operationId":"old-start","threadId":"lease-thread","action":{"type":"set","objective":"legacy-only-probe"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
+        json!({"type":"goal/prepare","operationId":"old-prepare","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
+    ] {
+        first.send(command);
+        assert_eq!(first.next()["type"], "goal/rejected");
+    }
     first.send(run.clone());
-    assert_eq!(first.next()["type"], "goal/started");
+    let started = first.next();
+    assert_eq!(started["type"], "goal/started");
     assert_eq!(first.next()["message"]["method"], "test/recovery-pending");
+    first.send(json!({"type":"goal/dispatch","operationId":"run","threadId":"lease-thread","generation":started["generation"],"action":{"type":"set","objective":"legacy-only-probe"}}));
+    assert_eq!(first.next()["type"], "goal/rejected");
+    first.send(json!({"type":"goal/prepareRequest","requestId":"extra","operationId":"run","threadId":"lease-thread","generation":started["generation"],"method":"thread/resume","params":{"threadId":"lease-thread"},"requestTimeoutMs":10000}));
+    assert_eq!(first.next()["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
     first.child.kill().unwrap();
     let _ = first.child.wait();
     drop(first);
@@ -710,14 +726,21 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
     let rejected = second.next();
     assert_eq!(rejected["type"], "goal/rejected");
     assert_eq!(rejected["outcomeUnknown"], true);
+    for command in [
+        json!({"type":"goal/start","operationId":"restart-start","threadId":"lease-thread","action":{"type":"set","objective":"legacy-only-probe"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
+        json!({"type":"goal/prepare","operationId":"restart-prepare","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}),
+    ] {
+        second.send(command);
+        assert_eq!(second.next()["type"], "goal/rejected");
+    }
     second.send(json!({"type":"send","message":{"id":"raw-resume","method":"thread/resume","params":{"threadId":"lease-thread"}}}));
     let rejected = second.next();
     assert_eq!(rejected["message"]["id"], "raw-resume");
     assert_eq!(rejected["message"]["error"]["data"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
-    second.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":42,"method":"turn/start","params":{"threadId":"lease-thread"}}}));
+    second.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":"raw-turn-probe","method":"turn/start","params":{"threadId":"lease-thread"}}}));
     let rejected = second.next();
     assert_eq!(rejected["ticket"], 1);
-    assert_eq!(rejected["message"]["id"], 42);
+    assert_eq!(rejected["message"]["id"], "raw-turn-probe");
     assert_eq!(rejected["message"]["error"]["code"], -32000);
     assert_eq!(rejected["message"]["error"]["data"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
     second.send(json!({"type":"send","message":{"id":43,"method":"thread/resume","params":{}}}));
@@ -727,6 +750,7 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
     second.send(json!({"type":"close"}));
     let _ = second.child.wait();
     drop(second);
+    assert!(!dir.join("unexpected-goal-request.log").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
