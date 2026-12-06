@@ -59,12 +59,12 @@ fn 取消回收名额并隔离复用编号的迟到响应() {
             &mut input,
             json!({"type":"sendCancelable","ticket":n+1,"message":{"id":"same","method":"test/hold","params":{"threadId":format!("old-{n}")}}}),
         );
-        send(&mut input, json!({"type":"cancelRequest","ticket":n+1}));
         loop {
             if next()["message"]["method"] == "test/held" {
                 break;
             }
         }
+        send(&mut input, json!({"type":"cancelRequest","ticket":n+1}));
     }
     send(
         &mut input,
@@ -141,9 +141,13 @@ fn 写入未完成时取消等待令牌并隔离迟到响应() {
         }
     });
     let (written_tx, written_rx) = mpsc::channel();
+    let (started_tx, started_rx) = mpsc::channel();
     let writer = std::thread::spawn(move || {
+        let first = json!({"type":"sendCancelable","ticket":1,"message":{"id":"same","method":"test/hold","params":{"threadId":"old","padding":"x".repeat(2 * 1024 * 1024)}}});
+        writeln!(input, "{first}").unwrap();
+        input.flush().unwrap();
+        started_rx.recv().unwrap();
         for frame in [
-            json!({"type":"sendCancelable","ticket":1,"message":{"id":"same","method":"test/hold","params":{"threadId":"old","padding":"x".repeat(2 * 1024 * 1024)}}}),
             json!({"type":"cancelRequest","ticket":1}),
             json!({"type":"sendCancelable","ticket":2,"message":{"id":"same","method":"test/new","params":{"threadId":"new"}}}),
             json!({"type":"cancelRequest","ticket":1}),
@@ -167,6 +171,7 @@ fn 写入未完成时取消等待令牌并隔离迟到响应() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    started_tx.send(()).unwrap();
     written_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     std::fs::write(path.join("gate"), "open").unwrap();
     let mut got_new = false;
