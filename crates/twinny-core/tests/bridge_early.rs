@@ -412,6 +412,16 @@ fn 初始化取消后封存连接并隔离迟到响应(提前响应: bool, 写�
     let probe = next();
     assert_eq!(probe["message"]["id"], "init-old");
     assert!(probe["message"]["error"].is_object());
+    send(&mut 桥接输入, json!({
+        "type":"goal/run", "operationId":"uninitialized", "threadId":"t",
+        "action":{"type":"get"}, "requestTimeoutMs":10000, "completionTimeoutMs":0,
+        "resumeParams":{"threadId":"t"}, "settingsParams":{"threadId":"t"},
+        "model":"m", "modelProvider":"p", "reasoningEffort":null
+    }));
+    let rejected = next();
+    assert_eq!(rejected["type"], "goal/rejected");
+    assert_eq!(rejected["operationId"], "uninitialized");
+    assert_eq!(rejected["message"], "connection is not initialized");
     writeln!(桥接输入, "{}", json!({"type":"close"})).unwrap();
     桥接输入.flush().unwrap();
     assert!(!桥接进程.0.wait().unwrap().success());
