@@ -214,6 +214,7 @@ pub struct Codex事件接收器(
 pub struct 有序响应内容 {
     消息: Option<Value>,
     状态: Arc<AtomicU8>,
+    _额度: OwnedSemaphorePermit,
 }
 
 impl 有序响应内容 {
@@ -257,7 +258,7 @@ impl Codex事件接收器 {
 
     /// 从连接启动时起独占消费，空位也必须按序应用并推进水位。
     pub async fn recv有序项(&mut self) -> Option<(u64, 连接流项)> {
-        self.0.recv().await.map(|(序号, 事件, _额度)| {
+        self.0.recv().await.map(|(序号, 事件, 额度)| {
             if self.2.lock().expect("event slots").remove(&序号) {
                 if let AppServerEvent::Message(响应) = 事件
                     && let Some(标识) = 响应.get("id").and_then(Value::as_u64)
@@ -265,7 +266,7 @@ impl Codex事件接收器 {
                     let 状态 = self.3.lock().expect("ordered requests").remove(&标识)
                         .unwrap_or_else(|| Arc::new(AtomicU8::new(有序已取消)));
                     let (确认, 完成) = oneshot::channel();
-                    return (序号, 连接流项::有序响应 { 标识, 响应: 有序响应内容 { 消息: Some(响应), 状态 }, 确认, 完成 });
+                    return (序号, 连接流项::有序响应 { 标识, 响应: 有序响应内容 { 消息: Some(响应), 状态, _额度: 额度 }, 确认, 完成 });
                 }
                 return (序号, 连接流项::空位);
             }
@@ -1361,6 +1362,21 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn 有序响应等待应用期间保留字节额度() {
+        let 额度 = Arc::new(Semaphore::new(64));
+        let 许可 = 额度.clone().acquire_many_owned(48).await.unwrap();
+        let (发送, 接收) = mpsc::channel(1);
+        let 空位 = Arc::new(Mutex::new(HashSet::from([1])));
+        let 注册表 = Arc::new(Mutex::new(HashMap::from([(7, Arc::new(AtomicU8::new(写入完成)))])));
+        let mut 流 = Codex事件接收器(接收, Arc::new(Mutex::new(HashSet::new())), 空位, 注册表);
+        发送.send((1, AppServerEvent::Message(json!({"id":7,"result":{}})), 许可)).await.unwrap();
+        let Some((1, 连接流项::有序响应 { 响应, .. })) = 流.recv有序项().await else { panic!("missing ordered response") };
+        assert_eq!(额度.available_permits(), 16);
+        drop(响应);
+        assert_eq!(额度.available_permits(), 64);
+    }
 
     #[tokio::test]
     async fn 本地屏障位于已编号通知之后() {
