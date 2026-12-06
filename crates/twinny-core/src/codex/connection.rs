@@ -132,6 +132,7 @@ type 有序注册表 = Arc<Mutex<HashMap<u64, Arc<AtomicU8>>>>;
 const 有序已取消: u8 = 1;
 const 写入完成: u8 = 2;
 const 已应用: u8 = 4;
+const 写入开始: u8 = 8;
 
 impl 内部请求响应 {
     pub fn 取消(&mut self) {
@@ -220,7 +221,7 @@ pub struct 有序响应内容 {
 impl 有序响应内容 {
     /// 仅在完整写入且未取消时原子取得响应；写入尚未完成时可重试。
     pub fn 尝试应用(&mut self) -> Option<Value> {
-        self.状态.compare_exchange(写入完成, 写入完成 | 已应用, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        self.状态.compare_exchange(写入开始 | 写入完成, 写入开始 | 写入完成 | 已应用, Ordering::AcqRel, Ordering::Acquire).ok()?;
         self.消息.take()
     }
 }
@@ -1048,6 +1049,15 @@ async fn 运行连接(
                         if let Some(跟踪) = 写入跟踪 { let _ = 跟踪.终结.send(写入终结::未发送); }
                         let _ = 回复.send(Err(连接错误::请求过多));
                         continue;
+                    }
+                    if let Some((_, 状态)) = &有序标识 {
+                        if 状态.fetch_update(Ordering::AcqRel, Ordering::Acquire, |当前| {
+                            (当前 & 有序已取消 == 0).then_some(当前 | 写入开始)
+                        }).is_err() {
+                            if let Some(跟踪) = 写入跟踪 { let _ = 跟踪.终结.send(写入终结::未发送); }
+                            let _ = 回复.send(Err(连接错误::已断开));
+                            continue;
+                        }
                     }
                     let 编号 = 下一编号;
                     let Some(后续编号) = 下一编号.checked_add(1) else { break };
