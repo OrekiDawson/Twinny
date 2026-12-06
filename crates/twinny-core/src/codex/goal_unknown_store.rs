@@ -31,6 +31,52 @@ pub enum GuardError {
     Lease(#[from] 锁错误),
     #[error("unknown outcome marker unavailable: {0}")]
     Store(#[from] io::Error),
+    #[error("running lease acquisition is unavailable or timed out")]
+    Unavailable,
+}
+
+/// The permit remains held by the worker even if the caller times out.
+/// A guard acquired after cancellation is resolved before the worker exits;
+/// if cleanup fails, the durable marker remains in place.
+pub async fn acquire_bounded(
+    root: PathBuf,
+    thread: String,
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+    timeout: std::time::Duration,
+) -> Result<RunningGuard, GuardError> {
+    acquire_bounded_with(permits, timeout, move || {
+        RunningGuard::acquire(&root, &thread)
+    })
+    .await
+}
+
+async fn acquire_bounded_with<F>(
+    permits: std::sync::Arc<tokio::sync::Semaphore>,
+    timeout: std::time::Duration,
+    acquire: F,
+) -> Result<RunningGuard, GuardError>
+where
+    F: FnOnce() -> Result<RunningGuard, GuardError> + Send + 'static,
+{
+    let permit = permits
+        .try_acquire_owned()
+        .map_err(|_| GuardError::Unavailable)?;
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _entered = runtime.enter();
+            let result = acquire();
+            if let Err(Ok(guard)) = send.send(result) {
+                let _ = guard.resolve();
+            }
+            drop(permit);
+        })
+        .map_err(GuardError::Store)?;
+    tokio::time::timeout(timeout, receive)
+        .await
+        .map_err(|_| GuardError::Unavailable)?
+        .map_err(|_| GuardError::Unavailable)?
 }
 
 impl RunningGuard {
@@ -175,6 +221,48 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn timed_out_acquisition_retains_permit_until_unstarted_guard_is_resolved() {
+        let root = Temp::new();
+        let path = root.0.clone();
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let (ready_send, ready_receive) = tokio::sync::oneshot::channel();
+        let (release_send, release_receive) = std::sync::mpsc::channel();
+        let pending = tokio::spawn(acquire_bounded_with(
+            permits.clone(),
+            std::time::Duration::from_millis(100),
+            move || {
+                let guard = RunningGuard::acquire(&path, "thread").unwrap();
+                ready_send.send(()).unwrap();
+                release_receive.recv().unwrap();
+                Ok(guard)
+            },
+        ));
+        ready_receive.await.unwrap();
+        assert!(matches!(
+            pending.await.unwrap(),
+            Err(GuardError::Unavailable)
+        ));
+        assert_eq!(permits.available_permits(), 0);
+        assert!(is_blocked(&root.0, "thread").unwrap());
+        release_send.send(()).unwrap();
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(5), permits.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!is_blocked(&root.0, "thread").unwrap());
+        drop(permit);
+        let guard = acquire_bounded(
+            root.0.clone(),
+            "thread".into(),
+            permits,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        guard.resolve().unwrap();
+    }
 
     #[tokio::test]
     async fn guard_holds_running_lease_and_drop_preserves_marker() {
