@@ -106,6 +106,16 @@ fn 路径仍属租约(状态: &锁状态) -> io::Result<bool> {
     相同目录(&状态.句柄, &打开目录(&状态.目录)?)
 }
 
+fn 确认已发布租约(句柄: &fs::File, 目录: &Path, 时间: i64) -> Result<(), 锁错误> {
+    if !相同目录(句柄, &打开目录(目录)?)?
+        || 修改时间(目录)? != 时间
+        || 毫秒(SystemTime::now())? - 时间 > 过期毫秒
+    {
+        return Err(锁错误::失权);
+    }
+    Ok(())
+}
+
 fn 创建锁目录<C, M>(mut 创建: C, mut 读取: M) -> Result<(), 锁错误>
 where
     C: FnMut() -> io::Result<()>,
@@ -200,6 +210,9 @@ impl 目标租约 {
             删除候选(&候选);
             return Err(错误);
         }
+        // A slow publish may leave a stale or replaced directory. Preserve it
+        // for reconciliation rather than deleting a possible new owner's lock.
+        确认已发布租约(&句柄, &目录, 时间)?;
         let 状态 = Arc::new(Mutex::new(锁状态 {
             目录,
             句柄,
@@ -353,6 +366,30 @@ mod tests {
             创建锁目录(|| Err(io::ErrorKind::AlreadyExists.into()), || Err(io::ErrorKind::PermissionDenied.into())),
             Err(锁错误::文件(错误)) if 错误.kind() == io::ErrorKind::PermissionDenied
         ));
+    }
+
+    #[tokio::test]
+    async fn 发布后过期或替换的候选不能成为有效租约() {
+        let 目录 = 测试目录::新建();
+        let 路径 = 目录.0.join("published");
+        fs::create_dir(&路径).unwrap();
+        let 句柄 = 打开目录(&路径).unwrap();
+        let 过期 = 毫秒(SystemTime::now()).unwrap() - 20_000;
+        设定时间(&路径, 过期).unwrap();
+        assert!(matches!(
+            确认已发布租约(&句柄, &路径, 过期),
+            Err(锁错误::失权)
+        ));
+        设定时间(&路径, 毫秒(SystemTime::now()).unwrap()).unwrap();
+        let 当前 = 修改时间(&路径).unwrap();
+        fs::rename(&路径, 目录.0.join("old")).unwrap();
+        fs::create_dir(&路径).unwrap();
+        设定时间(&路径, 当前).unwrap();
+        assert!(matches!(
+            确认已发布租约(&句柄, &路径, 当前),
+            Err(锁错误::失权)
+        ));
+        assert!(路径.is_dir());
     }
 
     #[tokio::test]
