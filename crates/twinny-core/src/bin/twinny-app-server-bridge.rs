@@ -514,7 +514,7 @@ fn 交付已结算租约(
 
 #[derive(Default)]
 struct 原始隔离 {
-    待确认: Vec<(Value, Option<String>)>,
+    待确认: Vec<(Value, Option<String>, bool)>,
     不确定: HashSet<String>,
     全局不确定: bool,
     创建预留: bool,
@@ -523,11 +523,18 @@ struct 原始隔离 {
 impl 原始隔离 {
     fn 可跟踪(&self, 线程: &str) -> bool {
         !self.创建预留 && !self.全局不确定 && !self.不确定.contains(线程)
-            && !self.待确认.iter().any(|(_, 目标)| 目标.as_deref().is_none_or(|目标| 目标 == 线程))
+            && !self.待确认.iter().any(|(_, 目标, _)| 目标.as_deref().is_none_or(|目标| 目标 == 线程))
     }
 
-    fn 结束(&mut self, 编号: &Value) -> Option<Option<String>> {
-        self.待确认.iter().position(|(id, _)| id == 编号).map(|位置| self.待确认.swap_remove(位置).1)
+    fn 结束(&mut self, 编号: &Value) -> Option<(Option<String>, bool)> {
+        self.待确认.iter().position(|(id, _, _)| id == 编号).map(|位置| {
+            let (_, 线程, 只读) = self.待确认.swap_remove(位置);
+            (线程, 只读)
+        })
+    }
+
+    fn 取消(&mut self, 编号: &Value) {
+        if let Some((线程, false)) = self.结束(编号) { self.标记未知(线程); }
     }
 
     fn 标记未知(&mut self, 线程: Option<String>) {
@@ -903,7 +910,7 @@ async fn 运行(
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
                         let 原始 = 消息["message"].clone();
-                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始隔离.待确认.iter().any(|(旧编号, _)| 旧编号 == 编号)) {
+                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始隔离.待确认.iter().any(|(旧编号, _, _)| 旧编号 == 编号)) {
                             break Err("client request id still pending delivery".into());
                         }
                         let 票据 = if 种类 == "sendCancelable" {
@@ -969,13 +976,16 @@ async fn 运行(
                         match 写入 {
                             Ok(Ok(令牌)) => {
                                 if 方法.is_some() {
-                                    if let Some(编号) = 原始.get("id") { 原始隔离.待确认.push((编号.clone(), 目标线程.clone())); }
+                                    if let Some(编号) = 原始.get("id") {
+                                        let 只读 = 目标线程.is_none() && matches!(方法, Some("model/list" | "thread/list" | "thread/loaded/list"));
+                                        原始隔离.待确认.push((编号.clone(), 目标线程.clone(), 只读));
+                                    }
                                     else if 方法 != Some("initialized") { 原始隔离.标记未知(目标线程); }
                                 }
                                 if let (Some(票据), Some(令牌), Some(编号)) = (票据, 令牌, 原始.get("id")) {
                                     原始请求.insert(票据, (编号.clone(), 令牌));
                                     if 写入中已取消 {
-                                        if let Some(线程) = 原始隔离.结束(编号) { 原始隔离.标记未知(线程); }
+                                        原始隔离.取消(编号);
                                         match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
                                             Ok(Ok(true)) => { 原始请求.remove(&票据); },
                                             Ok(Ok(false)) => { 取消待交付.insert(票据); },
@@ -998,7 +1008,7 @@ async fn 运行(
                     Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
                         let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 0)) else { break Err("invalid request ticket".into()); };
                         if let Some((编号, 令牌)) = 原始请求.get(&票据).cloned() {
-                            if let Some(线程) = 原始隔离.结束(&编号) { 原始隔离.标记未知(线程); }
+                            原始隔离.取消(&编号);
                             match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
                                 Ok(Ok(已取消)) => {
                                     if 初始化请求.as_ref() == Some(&编号) {

@@ -41,6 +41,10 @@ fn main() {
   } else if line.contains("test/first") {
    for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
    writeln!(out, "{{\"id\":{},\"result\":{{\"first\":true}}}}", request_id(&line)).unwrap();
+  } else if line.contains("model/list") || line.contains("thread/list") || line.contains("thread/loaded/list") || line.contains("test/unknown-write") {
+   writeln!(out, "{{\"method\":\"test/readonly-pending\"}}").unwrap();
+  } else if line.contains("test/readonly-ping") {
+   writeln!(out, "{{\"id\":{},\"result\":\"pong\"}}", request_id(&line)).unwrap();
   } else if line.contains("test/stderr") {
    eprintln!("fixture stderr");
    writeln!(out, "{{\"id\":{},\"result\":\"stderr-written\"}}", request_id(&line)).unwrap();
@@ -1092,6 +1096,53 @@ fn 目标事件携带启动代次并允许审批回复() {
     let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 取消全局只读请求不封存连接() {
+    let (mut 桥, 目录) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    for (序号, 方法) in ["model/list", "thread/list", "thread/loaded/list"].into_iter().enumerate() {
+        let 票据 = 序号 + 1;
+        桥.send(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据 + 1,"method":方法,"params":{}}}));
+        assert_eq!(桥.next()["message"]["method"], "test/readonly-pending");
+        桥.send(json!({"type":"cancelRequest","ticket":票据}));
+    }
+    桥.send(json!({"type":"send","message":{"id":10,"method":"test/readonly-ping"}}));
+    let 帧 = 桥.next();
+    assert_eq!(帧["message"]["id"], 10);
+    assert_eq!(帧["message"]["result"], "pong");
+    桥.send(运行目标("after-read-cancel", "t", json!({"type":"get"}), 0));
+    assert_eq!(桥.next()["type"], "goal/started");
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
+}
+
+#[test]
+fn 取消未知全局写请求保持隔离() {
+    let (mut 桥, 目录) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"test/unknown-write","params":{}}}));
+    assert_eq!(桥.next()["message"]["method"], "test/readonly-pending");
+    桥.send(json!({"type":"cancelRequest","ticket":1}));
+    桥.send(json!({"type":"send","message":{"id":3,"method":"test/readonly-ping"}}));
+    assert!(桥.next()["message"]["error"].is_object());
+    桥.send(运行目标("blocked", "t", json!({"type":"get"}), 0));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["type"], "goal/rejected");
+    assert_eq!(拒绝["message"], "thread has a pending request or unknown outcome");
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
 }
 
 #[test]
