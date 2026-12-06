@@ -172,6 +172,40 @@ pub struct 目标启动参数 {
     pub 完成超时: Duration,
 }
 
+/// 线程准备参数由调用方提供，所有请求由控制器按同一代次执行。
+pub struct 目标准备参数 {
+    pub 启动: 目标启动参数,
+    pub 恢复参数: Value,
+    pub 设置参数: Value,
+    pub 模型: String,
+    pub 供应商: String,
+    pub 强度: Option<String>,
+}
+
+struct 准备守卫 {
+    控制: 目标控制器,
+    操作: String,
+    线程: String,
+    代次: u64,
+    已派发: bool,
+}
+
+impl Drop for 准备守卫 {
+    fn drop(&mut self) {
+        if !self.已派发 {
+            let 控制 = self.控制.clone();
+            let 操作 = self.操作.clone();
+            let 线程 = self.线程.clone();
+            let 代次 = self.代次;
+            if let Ok(运行时) = tokio::runtime::Handle::try_current() {
+                运行时.spawn(async move {
+                    let _ = 控制.恢复租约失权绑定(操作, 线程, 代次).await;
+                });
+            }
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum 恢复请求错误 {
     #[error("Recovery ownership was lost; the request outcome may be unknown")]
@@ -288,6 +322,51 @@ pub struct 目标控制器 {
 }
 
 impl 目标控制器 {
+    /// 调用方必须持续消费事件及处理审批。取消准备会封存该代次的线程。
+    pub async fn 准备并派发(&self, 参数: 目标准备参数) -> Result<u64, String> {
+        let 目标准备参数 { 启动, 恢复参数, 设置参数, 模型, 供应商, 强度 } = 参数;
+        if 模型.is_empty() || 供应商.is_empty()
+            || 恢复参数.get("threadId").and_then(Value::as_str) != Some(&启动.线程)
+            || 恢复参数.get("model").and_then(Value::as_str) != Some(&模型)
+            || 恢复参数.get("modelProvider").and_then(Value::as_str) != Some(&供应商)
+            || 设置参数.get("threadId").and_then(Value::as_str) != Some(&启动.线程)
+            || 设置参数.pointer("/collaborationMode/settings/model").and_then(Value::as_str) != Some(&模型)
+            || 设置参数.pointer("/collaborationMode/settings/reasoning_effort").and_then(Value::as_str) != 强度.as_deref()
+            || !matches!(&启动.动作, 目标操作::获取 | 目标操作::设置 { .. })
+        {
+            return Err("无效的 Goal 准备参数".into());
+        }
+        let 操作 = 启动.操作.clone();
+        let 线程 = 启动.线程.clone();
+        let 超时 = 启动.请求超时;
+        let 动作 = 启动.动作;
+        let 代次 = self.开始带代次(目标启动参数 {
+            操作: 操作.clone(), 线程: 线程.clone(), 动作: 目标操作::准备,
+            请求超时: 超时, 完成超时: 启动.完成超时,
+        }).await?;
+        let mut 守卫 = 准备守卫 { 控制: self.clone(), 操作: 操作.clone(), 线程: 线程.clone(), 代次, 已派发: false };
+        let (屏障, 确认) = oneshot::channel();
+        let 响应 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/resume".into(), 恢复参数, 超时, 屏障).await.map_err(|错误| 错误.to_string())?;
+        确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
+        if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(&线程)
+            || 响应.get("modelProvider").and_then(Value::as_str) != Some(&供应商)
+        {
+            return Err("恢复的线程或供应商不匹配".into());
+        }
+        let (屏障, 确认) = oneshot::channel();
+        let 更新 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(), 设置参数, 超时, 屏障).await;
+        确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
+        match 更新 {
+            Ok(_) => (),
+            Err(恢复请求错误::不支持) if 响应.get("model").and_then(Value::as_str) == Some(&模型)
+                && 响应.get("reasoningEffort").and_then(Value::as_str) == 强度.as_deref() => (),
+            Err(错误) => return Err(错误.to_string()),
+        }
+        self.派发目标(操作, 线程, 代次, 动作).await?;
+        守卫.已派发 = true;
+        Ok(代次)
+    }
+
     /// 接收已初始化连接的唯一事件接收器；不得再由其他任务读取该接收器。
     pub fn 启动(
         连接: Codex连接, 上游: Codex事件接收器
@@ -1263,6 +1342,28 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 编排先恢复并设置再读取目标() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;result=@{thread=@{id='a'};model='m';modelProvider='p'}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/settings/update'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.method -ne 'thread/goal/get'){exit 4}; [Console]::Out.WriteLine((@{id=$c.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"a"},"model":"m","modelProvider":"p"}}'; IFS= read -r b; case "$b" in *thread/settings/update*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{}}'; IFS= read -r c; case "$c" in *thread/goal/get*) ;; *) exit 4 ;; esac; printf '%s\n' '{"id":3,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::获取;
+        let 参数 = 目标准备参数 {
+            启动,
+            恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
+            设置参数: json!({"threadId":"a","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}}),
+            模型: "m".into(), 供应商: "p".into(), 强度: None,
+        };
+        tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(参数)).await.unwrap().unwrap();
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
+    }
 
     #[tokio::test]
     async fn 准备投影后按代次派发目标() {
