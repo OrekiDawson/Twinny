@@ -24,6 +24,9 @@ try {
   for (const entry of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "dist", "migrations", "configs", "README.md", "LICENSE"]) {
     cpSync(path.join(root, entry), path.join(stage, entry), { recursive: true });
   }
+  const 换行检查 = spawnSync("uv", ["run", "--locked", "python", "-B", "scripts/检查换行.py", "--prepare-release", stage], { cwd: root, stdio: "inherit", windowsHide: process.platform === "win32" });
+  if (换行检查.error) throw 换行检查.error;
+  if (换行检查.status !== 0) throw new Error("发行暂存区换行转换失败");
   run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--package-import-method=copy", "--ignore-scripts"], stage);
   manifest.bundleDependencies = true;
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);

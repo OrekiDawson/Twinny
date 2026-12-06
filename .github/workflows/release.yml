@@ -21,6 +21,7 @@ permissions:
 
 env:
   UV_MANAGED_PYTHON: "1"
+  PYTHONUTF8: "1"
 
 concurrency:
   group: release
@@ -47,6 +48,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 检查索引 LF 与 Windows 脚本兼容换行
+        run: uv run --locked python -B scripts/检查换行.py
 
       - uses: pnpm/action-setup@v6.1.1
         with:
@@ -141,6 +144,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 检查索引 LF 与 Windows 脚本兼容换行
+        run: uv run --locked python -B scripts/检查换行.py
       - uses: actions/setup-node@v7
         with:
           node-version: "22.18.0"
@@ -176,6 +181,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 检查索引 LF 与 Windows 脚本兼容换行
+        run: uv run --locked python -B scripts/检查换行.py
       - name: 为可信提交创建唯一标签
         env:
           GH_TOKEN: ${{ github.token }}
@@ -200,6 +207,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 检查索引 LF 与 Windows 脚本兼容换行
+        run: uv run --locked python -B scripts/检查换行.py
       - uses: actions/setup-node@v7
         with:
           node-version: "22.18.0"

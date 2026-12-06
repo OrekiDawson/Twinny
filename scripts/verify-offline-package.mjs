@@ -39,10 +39,13 @@ function run(command, args, runEnv = env) {
 }
 
 function installedCommandVersion() {
-  const bin = path.join(prefix, process.platform === "win32" ? "codex-twinny-bridge.cmd" : "bin/codex-twinny-bridge");
-  return process.platform === "win32"
-    ? run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: bin })
-    : run(bin, ["--version"]);
+  if (process.platform !== "win32") return run(path.join(prefix, "bin/codex-twinny-bridge"), ["--version"]);
+  const 批处理入口 = path.join(prefix, "codex-twinny-bridge.cmd");
+  const PowerShell入口 = path.join(prefix, "codex-twinny-bridge.ps1");
+  const 批处理版本 = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: 批处理入口 });
+  const PowerShell版本 = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: PowerShell入口 });
+  if (批处理版本 !== PowerShell版本) throw new Error("CMD 与 PowerShell 入口返回的版本不一致");
+  return 批处理版本;
 }
 
 try {

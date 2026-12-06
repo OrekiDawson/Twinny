@@ -11,6 +11,7 @@ permissions:
 
 env:
   UV_MANAGED_PYTHON: "1"
+  PYTHONUTF8: "1"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -35,6 +36,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 检查索引 LF 与 Windows 脚本兼容换行
+        run: uv run --locked python -B scripts/检查换行.py
 
       - name: 校验 GitHub Actions 工作流
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
@@ -120,6 +123,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 检查索引 LF 与 Windows 脚本兼容换行
+        run: uv run --locked python -B scripts/检查换行.py
       - uses: actions/setup-node@v7
         with:
           node-version: "22.18.0"
