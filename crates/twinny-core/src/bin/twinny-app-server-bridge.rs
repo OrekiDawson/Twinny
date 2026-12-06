@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
-use twinny_core::codex::goal_diagnostic::{短轮次诊断, 网络证据};
+use twinny_core::codex::goal_diagnostic::{Harness证据, 短轮次诊断, 网络证据};
 use twinny_core::codex::goal_unknown_store::{GuardError, RunningGuard};
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
@@ -648,6 +648,16 @@ async fn 运行(
                         目标控制事件::短轮次诊断 { 线程, 操作, 最近轮次 } => {
                             if let Some(项) = 活动.get_mut(线程).filter(|项| &项.操作 == 操作) {
                                 项.诊断.记录轮次(最近轮次);
+                            }
+                        }
+                        目标控制事件::轮次开始 { 线程, 操作, .. } => {
+                            if let Some(项) = 活动.get_mut(线程).filter(|项| &项.操作 == 操作) {
+                                项.诊断.记录_harness(Harness证据::轮次开始);
+                            }
+                        }
+                        目标控制事件::可重试错误 { 线程, 操作, 参数 } => {
+                            if let Some(项) = 活动.get_mut(线程).filter(|项| &项.操作 == 操作) {
+                                项.诊断.记录上游可重试错误(参数);
                             }
                         }
                         _ => {}

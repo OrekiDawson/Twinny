@@ -23,6 +23,7 @@ fn 标识(值: &str) -> Option<String> {
 #[derive(Clone, Copy, Debug)]
 pub enum 网络证据 {
     收到上游响应,
+    响应流中断,
     传输失败(io::ErrorKind),
     请求超时,
 }
@@ -31,6 +32,7 @@ pub enum 网络证据 {
 #[derive(Clone, Copy, Debug)]
 pub enum Harness证据 {
     已派发,
+    轮次开始,
     轮次完成,
     轮次中断,
     轮次失败,
@@ -82,6 +84,7 @@ impl 短轮次诊断 {
     pub fn 记录网络(&mut self, 证据: 网络证据) {
         let 类别 = match 证据 {
             网络证据::收到上游响应 => "response_received",
+            网络证据::响应流中断 => "response_stream_disconnected",
             网络证据::请求超时 => "request_timeout",
             网络证据::传输失败(错误) => match 错误 {
                 io::ErrorKind::ConnectionRefused => "connection_refused",
@@ -99,6 +102,7 @@ impl 短轮次诊断 {
     pub fn 记录_harness(&mut self, 证据: Harness证据) {
         let 类别 = match 证据 {
             Harness证据::已派发 => "turn_dispatched",
+            Harness证据::轮次开始 => "turn_started",
             Harness证据::轮次完成 => "turn_completed",
             Harness证据::轮次中断 => "turn_interrupted",
             Harness证据::轮次失败 => "turn_failed",
@@ -107,6 +111,16 @@ impl 短轮次诊断 {
             Harness证据::上下文限制 => "context_limit",
         };
         self.追加(json!({"source":"harness","kind":类别}));
+    }
+
+    /// 只归集官方结构化错误类别，不读取错误正文或推断网络健康。
+    pub fn 记录上游可重试错误(&mut self, 参数: &Value) {
+        let 类别 = 参数.pointer("/error/codexErrorInfo");
+        if 类别.and_then(Value::as_str) == Some("responseStreamDisconnected")
+            || 类别.and_then(Value::as_object).is_some_and(|值| 值.contains_key("responseStreamDisconnected"))
+        {
+            self.记录网络(网络证据::响应流中断);
+        }
     }
 
     /// 从已关联的轮次监测快照提取最近十轮，不输出未识别的状态原文。
@@ -207,6 +221,20 @@ mod tests {
             json!({"source":"harness","kind":"turn_completed"})
         );
         assert!(报告["confirmedModel"].is_null());
+    }
+
+    #[test]
+    fn 只记录明确的官方流中断类别且不保留错误正文() {
+        let mut 诊断 = 短轮次诊断::default();
+        诊断.记录上游可重试错误(&json!({"error":{"message":"secret","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":503}}}}));
+        诊断.记录上游可重试错误(&json!({"error":{"message":"connection failed"}}));
+        诊断.记录_harness(Harness证据::轮次开始);
+        let 报告 = 诊断.报告();
+        assert_eq!(报告["evidence"], json!([
+            {"source":"transport","kind":"response_stream_disconnected"},
+            {"source":"harness","kind":"turn_started"}
+        ]));
+        assert!(!报告.to_string().contains("secret"));
     }
 
     #[test]

@@ -59,6 +59,9 @@ fn main() {
             writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
             for turn in ["one", "two", "three"] {
                 writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\"}}}}}}").unwrap();
+                if turn == "three" {
+                    writeln!(out, "{{\"method\":\"error\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"three\",\"willRetry\":true,\"error\":{{\"message\":\"private-error\",\"codexErrorInfo\":{{\"responseStreamDisconnected\":{{\"httpStatusCode\":503}}}}}}}}}}").unwrap();
+                }
                 writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"completed\"}}}}}}").unwrap();
             }
             writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"three\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();

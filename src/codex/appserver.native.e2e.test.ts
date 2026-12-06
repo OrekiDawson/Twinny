@@ -176,6 +176,11 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       ]);
       expect(report).toMatchObject({ threadId: "t", report: { requestedModel: "test-model", requestedProvider: "test-provider", confirmedModel: "test-model",
         confirmedProvider: "test-provider", turns: [{ status: "completed" }, { status: "completed" }, { status: "completed" }] } });
+      expect(report).toMatchObject({ report: { evidence: expect.arrayContaining([
+        { source: "harness", kind: "turn_started" },
+        { source: "transport", kind: "response_stream_disconnected" }
+      ]) } });
+      expect(JSON.stringify(report)).not.toContain("private-error");
       release();
       expect(await result).toMatchObject({ threadId: "t", status: "interrupted" });
     } finally {
