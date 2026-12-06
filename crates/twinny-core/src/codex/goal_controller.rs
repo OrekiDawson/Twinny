@@ -458,7 +458,7 @@ enum 命令 {
         oneshot::Sender<Result<(), String>>,
     ),
     租约失权(String, oneshot::Sender<bool>),
-    租约失权按代次(String, u64, oneshot::Sender<bool>),
+    租约失权按代次(Option<String>, String, u64, oneshot::Sender<bool>),
     运行租约失权(String, u64, oneshot::Sender<Result<bool, String>>),
     停止(String, oneshot::Sender<bool>),
     关闭(oneshot::Sender<Result<(), 连接错误>>),
@@ -926,6 +926,21 @@ impl 目标控制器 {
         接收.await.map_err(|_| "控制器已关闭".to_owned())
     }
 
+    /// 只封存执行时仍匹配操作和代次的跟踪，不代表远端执行结束。
+    pub async fn 恢复租约失权绑定(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+    ) -> Result<bool, String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::租约失权按代次(Some(操作), 线程, 代次, 发送))
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())
+    }
+
     pub(crate) async fn 恢复租约失权按代次(
         &self,
         线程: String,
@@ -933,7 +948,7 @@ impl 目标控制器 {
     ) -> Result<bool, String> {
         let (发送, 接收) = oneshot::channel();
         self.命令
-            .send(命令::租约失权按代次(线程, 代次, 发送))
+            .send(命令::租约失权按代次(None, 线程, 代次, 发送))
             .await
             .map_err(|_| "控制器已关闭".to_owned())?;
         接收.await.map_err(|_| "控制器已关闭".to_owned())
@@ -1598,8 +1613,8 @@ async fn 运行(
                     }
                     let _ = 回复.send(Ok(true));
                 }
-                Some(命令::租约失权按代次(线程, 代次, 回复)) => {
-                    if !活动.get(&线程).is_some_and(|项| 项.代次 == 代次) {
+                Some(命令::租约失权按代次(操作, 线程, 代次, 回复)) => {
+                    if !活动.get(&线程).is_some_and(|项| 项.代次 == 代次 && 操作.as_ref().is_none_or(|操作| &项.操作 == 操作)) {
                         let _ = 回复.send(false); continue;
                     }
                     不确定线程.insert(线程.clone());
@@ -2449,6 +2464,63 @@ mod tests {
             Err(恢复请求错误::不可用)
         ));
         控制.恢复就绪("a".into()).await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test]
+    async fn 恢复失权执行时绑定操作及代次并隔离其他线程() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"b"}}'); $reply=[Console]::In.ReadLine()|ConvertFrom-Json; if ($reply.id -ne 'approval') { exit 7 }; Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"b"}}'; IFS= read -r reply; case "$reply" in *approval*) ;; *) exit 7;; esac; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, mut 事件, _本地, _恢复, _失权) =
+            目标控制器::启动带运行租约通知(连接, 上游, 0);
+        let mut a = 参数("a", "new", Duration::ZERO);
+        a.动作 = 目标操作::恢复跟踪;
+        let 代次 = 控制.开始带代次(a).await.unwrap();
+        let mut b = 参数("b", "other", Duration::ZERO);
+        b.动作 = 目标操作::恢复跟踪;
+        let 另一代次 = 控制.开始带代次(b).await.unwrap();
+        assert!(
+            !控制
+                .恢复租约失权绑定("old".into(), "a".into(), 代次)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !控制
+                .恢复租约失权绑定("new".into(), "a".into(), 另一代次)
+                .await
+                .unwrap()
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let 目标控制事件::服务端请求 { 请求, .. } = 事件.recv().await.unwrap()
+                {
+                    控制
+                        .回复服务端(请求["id"].clone(), json!({"decision":"accept"}))
+                        .await
+                        .unwrap();
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            控制
+                .恢复租约失权绑定("new".into(), "a".into(), 代次)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !控制
+                .恢复租约失权绑定("new".into(), "a".into(), 代次)
+                .await
+                .unwrap()
+        );
+        assert!(控制.结束跟踪("b".into()).await.unwrap());
         assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 
