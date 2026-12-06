@@ -393,6 +393,20 @@ impl 轮次聚合 {
             {
                 return Ok(Vec::new());
             }
+            let 轮次 = match 方法 {
+                "turn/started" | "turn/completed" => 参数.pointer("/turn/id"),
+                "item/completed" | "error" => 参数.get("turnId").or_else(|| 参数.get("turn_id")),
+                "thread/tokenUsage/updated" | "thread/goal/updated" | "thread/goal/cleared" => {
+                    参数.get("turnId")
+                }
+                _ => None,
+            };
+            if !轮次
+                .and_then(Value::as_str)
+                .is_some_and(|值| !值.is_empty())
+            {
+                return Ok(Vec::new());
+            }
             let 字节 = serde_json::to_vec(&通知).map_or(待确认字节上限 + 1, |v| v.len());
             if self.等待.len() >= 待确认事件上限
                 || self.等待字节.saturating_add(字节) > 待确认字节上限
@@ -805,6 +819,35 @@ mod tests {
             聚合.结果().unwrap(),
             json!({"threadId":"a","turnId":"ta","text":"answer","status":"completed","durationMs":12})
         );
+    }
+
+    #[test]
+    fn 启动前无轮次归属的通知不占用缓冲() {
+        let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
+        for _ in 0..=待确认事件上限 {
+            assert!(
+                聚合
+                    .记录通知(
+                        json!({"method":"thread/tokenUsage/updated","params":{"threadId":"a"}})
+                    )
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                聚合
+                    .记录通知(
+                        json!({"method":"unknown/event","params":{"threadId":"a","turnId":"t"}})
+                    )
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(聚合.等待字节, 0);
+        assert!(聚合.等待.is_empty());
+        聚合.记录通知(json!({"method":"item/completed","params":{"threadId":"a","turnId":"t","item":{"type":"agentMessage","id":"m","text":"answer"}}})).unwrap();
+        let 事件 = 聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        assert_eq!(事件.len(), 2);
+        assert_eq!(事件[1]["message"]["text"], "answer");
     }
 
     #[test]
