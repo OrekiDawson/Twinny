@@ -50,6 +50,7 @@ pub struct 短轮次诊断 {
     最近: VecDeque<Value>,
     已丢弃: u64,
     轮次: Vec<Value>,
+    当前轮次: Option<String>,
 }
 
 impl 短轮次诊断 {
@@ -62,6 +63,7 @@ impl 短轮次诊断 {
         self.最近.clear();
         self.已丢弃 = 0;
         self.轮次.clear();
+        self.当前轮次 = None;
     }
 
     /// 仅接受已关联到目标线程的成功 thread/resume 结果，不记录原始响应。
@@ -111,6 +113,31 @@ impl 短轮次诊断 {
             Harness证据::上下文限制 => "context_limit",
         };
         self.追加(json!({"source":"harness","kind":类别}));
+    }
+
+    /// 仅记录已由控制器关联到当前 Goal 的轮次。
+    pub fn 开始轮次(&mut self, 轮次: &str) {
+        if 轮次.is_empty() || 轮次.len() > 1024 || self.当前轮次.as_deref() == Some(轮次)
+        {
+            return;
+        }
+        self.当前轮次 = Some(轮次.to_owned());
+        self.记录_harness(Harness证据::轮次开始);
+    }
+
+    /// 只结算已确认开始的同一轮次，不将迟到或重复通知归因于当前运行。
+    pub fn 结束轮次(&mut self, 轮次: &str, 状态: &str) {
+        if self.当前轮次.as_deref() != Some(轮次) {
+            return;
+        }
+        let 证据 = match 状态 {
+            "completed" => Harness证据::轮次完成,
+            "interrupted" => Harness证据::轮次中断,
+            "failed" => Harness证据::轮次失败,
+            _ => return,
+        };
+        self.当前轮次 = None;
+        self.记录_harness(证据);
     }
 
     /// 只归集官方结构化错误类别，不读取错误正文或推断网络健康。
@@ -163,6 +190,29 @@ impl 短轮次诊断 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harness只记录已关联轮次的实际终态() {
+        let mut 诊断 = 短轮次诊断::default();
+        诊断.开始轮次("turn-a");
+        诊断.开始轮次("turn-a");
+        诊断.结束轮次("old", "completed");
+        诊断.结束轮次("turn-a", "unexpected");
+        诊断.结束轮次("turn-a", "interrupted");
+        诊断.结束轮次("turn-a", "completed");
+        诊断.开始轮次("turn-b");
+        诊断.结束轮次("turn-b", "failed");
+        assert_eq!(
+            诊断.报告()["evidence"],
+            json!([
+                {"source":"harness","kind":"turn_started"},
+                {"source":"harness","kind":"turn_interrupted"},
+                {"source":"harness","kind":"turn_started"},
+                {"source":"harness","kind":"turn_failed"}
+            ])
+        );
+        assert!(!诊断.报告().to_string().contains("turn-a"));
+    }
 
     #[test]
     fn 无证据时不声称健康或已确认() {

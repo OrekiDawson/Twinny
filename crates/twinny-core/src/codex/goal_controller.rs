@@ -254,7 +254,10 @@ pub struct 目标身份 {
 }
 
 enum 命令 {
-    订阅暂停就绪(目标身份, oneshot::Sender<Result<tokio::sync::watch::Receiver<bool>, 恢复请求错误>>),
+    订阅暂停就绪(
+        目标身份,
+        oneshot::Sender<Result<tokio::sync::watch::Receiver<bool>, 恢复请求错误>>,
+    ),
     #[cfg(test)]
     测试设定截止(String, oneshot::Sender<()>),
     协调响应(Value, oneshot::Sender<Result<(), String>>),
@@ -865,12 +868,19 @@ impl 目标控制器 {
     }
 
     /// 等待指定代次的初始 Goal 响应被应用；跟踪结束会关闭通知。
-    pub async fn 等待运行暂停就绪(&self, 身份: 目标身份) -> Result<(), 恢复请求错误> {
+    pub async fn 等待运行暂停就绪(
+        &self, 身份: 目标身份
+    ) -> Result<(), 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
-        self.命令.send(命令::订阅暂停就绪(身份, 发送)).await.map_err(|_| 恢复请求错误::已关闭)?;
+        self.命令
+            .send(命令::订阅暂停就绪(身份, 发送))
+            .await
+            .map_err(|_| 恢复请求错误::已关闭)?;
         let mut 就绪 = 接收.await.map_err(|_| 恢复请求错误::已关闭)??;
         loop {
-            if *就绪.borrow_and_update() { return Ok(()); }
+            if *就绪.borrow_and_update() {
+                return Ok(());
+            }
             就绪.changed().await.map_err(|_| 恢复请求错误::不可用)?;
         }
     }
@@ -1393,7 +1403,10 @@ async fn 运行(
             ) {
                 break '控制循环;
             }
-            if let Some(项) = 活动.get(&响应.线程).filter(|项| 项.代次 == 响应.代次 && 项.已响应 && !项.待派发 && !项.恢复准备中) {
+            if let Some(项) = 活动
+                .get(&响应.线程)
+                .filter(|项| 项.代次 == 响应.代次 && 项.已响应 && !项.待派发 && !项.恢复准备中)
+            {
                 项.暂停就绪.send_replace(true);
             }
         }

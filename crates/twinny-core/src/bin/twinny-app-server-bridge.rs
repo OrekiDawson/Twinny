@@ -24,7 +24,7 @@ use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
-use twinny_core::codex::goal_diagnostic::{Harness证据, 短轮次诊断, 网络证据};
+use twinny_core::codex::goal_diagnostic::{短轮次诊断, 网络证据};
 use twinny_core::codex::goal_resume::{
     恢复参数, 恢复结果, 恢复错误 as 编排错误, 目标协调服务, 真实恢复环境, 真实跟踪守卫,
 };
@@ -892,6 +892,15 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v) | AppServerEvent::ServerRequest(v), .. })
                 | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
+                    if v["method"] == "turn/completed"
+                        && let (Some(线程), Some(轮次), Some(状态)) = (
+                            v.pointer("/params/threadId").and_then(Value::as_str),
+                            v.pointer("/params/turn/id").and_then(Value::as_str),
+                            v.pointer("/params/turn/status").and_then(Value::as_str),
+                        )
+                        && let Some(项) = 活动.get_mut(线程) {
+                        项.诊断.结束轮次(轮次, 状态);
+                    }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
@@ -948,9 +957,9 @@ async fn 运行(
                                 项.诊断.记录轮次(最近轮次);
                             }
                         }
-                        目标控制事件::轮次开始 { 线程, 操作, .. } => {
+                        目标控制事件::轮次开始 { 线程, 操作, 轮次 } => {
                             if let Some(项) = 活动.get_mut(线程).filter(|项| &项.操作 == 操作) {
-                                项.诊断.记录_harness(Harness证据::轮次开始);
+                                项.诊断.开始轮次(轮次);
                             }
                         }
                         目标控制事件::可重试错误 { 线程, 操作, 参数 } => {

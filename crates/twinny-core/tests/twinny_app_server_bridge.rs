@@ -313,6 +313,13 @@ fn 连续短轮次诊断包含真实事件但不包含错误正文() {
                     .iter()
                     .any(|值| 值 == &json!({"source":"harness","kind":"turn_started"}))
             );
+            assert!(
+                诊断["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|值| 值 == &json!({"source":"harness","kind":"turn_completed"}))
+            );
             assert!(!诊断.to_string().contains("private-error"));
             break;
         }
@@ -852,18 +859,32 @@ fn 暂停等待初始目标响应后才执行() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
-    桥.send(运行目标("run", "pause-delayed", json!({"type":"get"}), 0));
+    桥.next();
+    桥.next();
+    桥.send(运行目标(
+        "run",
+        "pause-delayed",
+        json!({"type":"get"}),
+        0,
+    ));
     let 开始 = 桥.next();
-    loop { if 桥.next()["message"]["id"] == "pause-delayed-approval" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-delayed-approval" {
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-delayed","generation":开始["generation"]}));
     桥.send(json!({"type":"send","message":{"id":"pause-delayed-approval","result":{"decision":"accept"}}}));
     loop {
         let 帧 = 桥.next();
         assert_ne!(帧["type"], "goal/pauseResponse", "{帧}");
-        if 帧["message"]["id"] == "pause-release" { break; }
+        if 帧["message"]["id"] == "pause-release" {
+            break;
+        }
     }
-    桥.send(json!({"type":"send","message":{"id":"pause-release","result":{"decision":"accept"}}}));
+    桥.send(
+        json!({"type":"send","message":{"id":"pause-release","result":{"decision":"accept"}}}),
+    );
     loop {
         let 帧 = 桥.next();
         if 帧["type"] == "goal/pauseResponse" {
@@ -883,13 +904,27 @@ fn 初始目标响应未到时停止取消暂停等待() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
-    桥.send(运行目标("run", "pause-delayed", json!({"type":"get"}), 0));
+    桥.next();
+    桥.next();
+    桥.send(运行目标(
+        "run",
+        "pause-delayed",
+        json!({"type":"get"}),
+        0,
+    ));
     let 开始 = 桥.next();
-    loop { if 桥.next()["message"]["id"] == "pause-delayed-approval" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-delayed-approval" {
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-delayed","generation":开始["generation"]}));
     桥.send(json!({"type":"send","message":{"id":"pause-delayed-approval","result":{"decision":"accept"}}}));
-    loop { if 桥.next()["message"]["id"] == "pause-release" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-release" {
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/stop","operationId":"run","threadId":"pause-delayed"}));
     let (mut 已暂停回应, mut 已停止) = (false, false);
     while !已暂停回应 || !已停止 {
@@ -899,7 +934,9 @@ fn 初始目标响应未到时停止取消暂停等待() {
             assert_eq!(帧["error"]["outcomeUnknown"], false, "{帧}");
             已暂停回应 = true;
         }
-        if 帧["type"] == "goal/stopped" { 已停止 = true; }
+        if 帧["type"] == "goal/stopped" {
+            已停止 = true;
+        }
     }
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
@@ -914,15 +951,36 @@ fn 初始目标响应未到时失权取消暂停等待() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
-    桥.send(运行目标("run", "pause-delayed", json!({"type":"get"}), 0));
+    桥.next();
+    桥.next();
+    桥.send(运行目标(
+        "run",
+        "pause-delayed",
+        json!({"type":"get"}),
+        0,
+    ));
     let 开始 = 桥.next();
-    loop { if 桥.next()["message"]["id"] == "pause-delayed-approval" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-delayed-approval" {
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-delayed","generation":开始["generation"]}));
     桥.send(json!({"type":"send","message":{"id":"pause-delayed-approval","result":{"decision":"accept"}}}));
-    loop { if 桥.next()["message"]["id"] == "pause-release" { break; } }
-    let lock = dir.join(format!("twinny-goal-running-{:x}.locktarget.lock", Sha256::digest(b"pause-delayed")));
-    std::fs::set_times(lock, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    loop {
+        if 桥.next()["message"]["id"] == "pause-release" {
+            break;
+        }
+    }
+    let lock = dir.join(format!(
+        "twinny-goal-running-{:x}.locktarget.lock",
+        Sha256::digest(b"pause-delayed")
+    ));
+    std::fs::set_times(
+        lock,
+        std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+    )
+    .unwrap();
     let (mut 已暂停回应, mut 已失权) = (false, false);
     while !已暂停回应 || !已失权 {
         let 帧 = 桥.next();
@@ -931,7 +989,9 @@ fn 初始目标响应未到时失权取消暂停等待() {
             assert_eq!(帧["error"]["outcomeUnknown"], false, "{帧}");
             已暂停回应 = true;
         }
-        if 帧["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" { 已失权 = true; }
+        if 帧["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" {
+            已失权 = true;
+        }
     }
     assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "pause-delayed").unwrap());
     桥.send(json!({"type":"close"}));
@@ -946,15 +1006,24 @@ fn 初始目标响应超时取消暂停等待() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
+    桥.next();
+    桥.next();
     let mut 运行 = 运行目标("run", "pause-delayed", json!({"type":"get"}), 0);
     运行["requestTimeoutMs"] = json!(1500);
     桥.send(运行);
     let 开始 = 桥.next();
-    loop { if 桥.next()["message"]["id"] == "pause-delayed-approval" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-delayed-approval" {
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-delayed","generation":开始["generation"]}));
     桥.send(json!({"type":"send","message":{"id":"pause-delayed-approval","result":{"decision":"accept"}}}));
-    loop { if 桥.next()["message"]["id"] == "pause-release" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-release" {
+            break;
+        }
+    }
     loop {
         let 帧 = 桥.next();
         if 帧["type"] == "goal/pauseResponse" {
@@ -975,14 +1044,30 @@ fn 初始目标终态取消暂停等待() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
-    桥.send(运行目标("run", "pause-delayed", json!({"type":"get"}), 0));
+    桥.next();
+    桥.next();
+    桥.send(运行目标(
+        "run",
+        "pause-delayed",
+        json!({"type":"get"}),
+        0,
+    ));
     let 开始 = 桥.next();
-    loop { if 桥.next()["message"]["id"] == "pause-delayed-approval" { break; } }
+    loop {
+        if 桥.next()["message"]["id"] == "pause-delayed-approval" {
+            break;
+        }
+    }
     桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-delayed","generation":开始["generation"]}));
     桥.send(json!({"type":"send","message":{"id":"pause-delayed-approval","result":{"decision":"accept"}}}));
-    loop { if 桥.next()["message"]["id"] == "pause-release" { break; } }
-    桥.send(json!({"type":"send","message":{"id":"pause-release","result":{"decision":"decline"}}}));
+    loop {
+        if 桥.next()["message"]["id"] == "pause-release" {
+            break;
+        }
+    }
+    桥.send(
+        json!({"type":"send","message":{"id":"pause-release","result":{"decision":"decline"}}}),
+    );
     loop {
         let 帧 = 桥.next();
         if 帧["type"] == "goal/pauseResponse" {
