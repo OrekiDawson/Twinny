@@ -35,9 +35,36 @@ pub enum GuardError {
     Unavailable,
 }
 
-/// The permit remains held by the worker even if the caller times out.
-/// A guard acquired after cancellation is resolved before the worker exits;
-/// if cleanup fails, the durable marker remains in place.
+// The receiver can be dropped after oneshot::send succeeds but before the
+// caller takes ownership. Keep cleanup responsibility and the worker permit
+// attached to the value until the caller actually receives it.
+struct UndeliveredGuard {
+    guard: Option<RunningGuard>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl UndeliveredGuard {
+    fn take(mut self) -> RunningGuard {
+        self.guard.take().expect("guard already delivered")
+    }
+}
+
+impl Drop for UndeliveredGuard {
+    fn drop(&mut self) {
+        if let Some(guard) = self.guard.take() {
+            let permit = self.permit.take();
+            // Marker cleanup is filesystem I/O and must not block the async
+            // executor. Failure to start or complete cleanup leaves it sealed.
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = guard.resolve();
+                drop(permit);
+            });
+        }
+    }
+}
+
+/// The permit remains held until acquisition and any abandoned-guard cleanup
+/// finish. If cleanup fails, the durable marker remains in place.
 pub async fn acquire_bounded(
     root: PathBuf,
     thread: String,
@@ -66,17 +93,18 @@ where
     std::thread::Builder::new()
         .spawn(move || {
             let _entered = runtime.enter();
-            let result = acquire();
-            if let Err(Ok(guard)) = send.send(result) {
-                let _ = guard.resolve();
-            }
-            drop(permit);
+            let result = acquire().map(|guard| UndeliveredGuard {
+                guard: Some(guard),
+                permit: Some(permit),
+            });
+            let _ = send.send(result);
         })
         .map_err(GuardError::Store)?;
     tokio::time::timeout(timeout, receive)
         .await
         .map_err(|_| GuardError::Unavailable)?
         .map_err(|_| GuardError::Unavailable)?
+        .map(UndeliveredGuard::take)
 }
 
 impl RunningGuard {
@@ -221,6 +249,30 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn receiver_dropped_after_send_cleans_unstarted_guard() {
+        let root = Temp::new();
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = permits.clone().acquire_owned().await.unwrap();
+        let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        assert!(
+            send.send(UndeliveredGuard {
+                guard: Some(guard),
+                permit: Some(permit),
+            })
+            .is_ok()
+        );
+        assert!(is_blocked(&root.0, "thread").unwrap());
+        drop(receive);
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(5), permits.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!is_blocked(&root.0, "thread").unwrap());
+        drop(permit);
+    }
 
     #[tokio::test]
     async fn timed_out_acquisition_retains_permit_until_unstarted_guard_is_resolved() {
