@@ -103,7 +103,7 @@ async fn 等待失权(通知: &mut tokio::sync::watch::Receiver<bool>) {
 
 /// 单线程的恢复和用户暂停事务共享同一组真实租约与持久状态。
 /// 仅供尚未接入生产的适配器使用；所有上游写入者必须遵守同一协议。
-/// 不得嵌套调用会再次获取同一租约的 `恢复真实目标`。
+/// 共享恢复入口复用此服务持有的租约；旧入口仍自行获取租约。
 #[derive(Clone)]
 pub struct 目标协调服务 {
     内部: std::sync::Arc<协调内部>,
@@ -185,6 +185,35 @@ impl 目标协调服务 {
             }
         });
         接收
+    }
+
+    /// 必须持续消费控制器事件；返回的跟踪守卫须保留至目标事件流结束。
+    pub fn 恢复(
+        &self,
+        mut 环境: 真实恢复环境,
+        参数: 恢复参数,
+    ) -> tokio::sync::oneshot::Receiver<
+        Result<恢复结果<std::sync::Arc<super::goal_resume_lock::目标租约>, 真实跟踪守卫>, 恢复错误>,
+    > {
+        self.执行(move |会话| {
+            Box::pin(async move {
+                if 参数.线程 != 会话.内部.线程
+                    || 环境.目录 != 会话.内部.目录
+                    || 环境.运行锁.is_some()
+                    || 环境.恢复锁.is_some()
+                    || 环境.资源.is_some()
+                    || 环境.共享租约.is_some()
+                {
+                    return Err(恢复错误::参数无效);
+                }
+                环境.共享租约 = Some((
+                    会话.内部.线程.clone(),
+                    会话.内部.运行锁.clone(),
+                    会话.内部.恢复锁.clone(),
+                ));
+                恢复目标(&mut 环境, 参数).await
+            })
+        })
     }
 }
 
@@ -592,6 +621,11 @@ pub struct 真实恢复环境 {
     运行锁: Option<std::sync::Arc<super::goal_resume_lock::目标租约>>,
     恢复锁: Option<std::sync::Arc<super::goal_resume_lock::目标租约>>,
     资源: Option<std::sync::Arc<恢复资源>>,
+    共享租约: Option<(
+        String,
+        std::sync::Arc<super::goal_resume_lock::目标租约>,
+        std::sync::Arc<super::goal_resume_lock::目标租约>,
+    )>,
     跟踪恢复锁:
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<super::goal_resume_lock::目标租约>>>>,
 }
@@ -644,6 +678,7 @@ impl 真实恢复环境 {
             运行锁: None,
             恢复锁: None,
             资源: None,
+            共享租约: None,
             跟踪恢复锁: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -662,6 +697,16 @@ impl 恢复环境 for 真实恢复环境 {
     type 跟踪守卫 = 真实跟踪守卫;
 
     async fn 获取运行锁(&mut self, 线程: &str) -> Result<Self::锁, 恢复错误> {
+        if let Some((绑定线程, 运行, 恢复)) = &self.共享租约 {
+            if 绑定线程 != 线程 {
+                return Err(恢复错误::参数无效);
+            }
+            运行.检查().map_err(|_| 恢复错误::租约失权)?;
+            恢复.检查().map_err(|_| 恢复错误::租约失权)?;
+            let 锁 = 运行.clone();
+            self.运行锁 = Some(锁.clone());
+            return Ok(锁);
+        }
         let 锁 = std::sync::Arc::new(
             super::goal_resume_lock::目标租约::获取(
                 &self.目录,
@@ -674,6 +719,16 @@ impl 恢复环境 for 真实恢复环境 {
         Ok(锁)
     }
     async fn 获取恢复锁(&mut self, 线程: &str) -> Result<Self::锁, 恢复错误> {
+        if let Some((绑定线程, 运行, 恢复)) = &self.共享租约 {
+            if 绑定线程 != 线程 {
+                return Err(恢复错误::参数无效);
+            }
+            运行.检查().map_err(|_| 恢复错误::租约失权)?;
+            恢复.检查().map_err(|_| 恢复错误::租约失权)?;
+            let 锁 = 恢复.clone();
+            self.恢复锁 = Some(锁.clone());
+            return Ok(锁);
+        }
         let 锁 = std::sync::Arc::new(
             super::goal_resume_lock::目标租约::获取(
                 &self.目录,
@@ -997,6 +1052,92 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn 共享恢复复用真实租约并串行暂停状态写入() {
+        use crate::codex::{
+            app_server::tests::test_app_server, connection::Codex连接, goal_controller::目标控制器,
+        };
+        let 目录 = 协调测试目录::新建();
+        let 进程 = test_app_server(
+            r#"$status='active'; while($line=[Console]::In.ReadLine()) { $q=$line|ConvertFrom-Json; $r=@{}; switch($q.method) { 'thread/goal/get' { $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } 'thread/goal/set' { $status=$q.params.status; $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } 'thread/resume' { $r=@{thread=@{id='t'};model='model';modelProvider='provider';reasoningEffort='high'} } 'thread/settings/update' { $r=@{} } default { exit 3 } }; if($q.method -eq 'thread/settings/update' -and $q.params.collaborationMode) { [Console]::Out.WriteLine('{"method":"fixture/recovery-held"}'); Start-Sleep -Milliseconds 500 }; [Console]::Out.WriteLine((@{id=$q.id;result=$r}|ConvertTo-Json -Depth 10 -Compress)) }"#,
+            r#"status=active; while IFS= read -r line; do case "$line" in *'"method":"thread/goal/get"'*) result="{\"goal\":{\"threadId\":\"t\",\"status\":\"$status\",\"updatedAt\":42}}";; *'"method":"thread/goal/set"'*'"status":"paused"'*) status=paused; result='{"goal":{"threadId":"t","status":"paused","updatedAt":42}}';; *'"method":"thread/goal/set"'*'"status":"active"'*) status=active; result='{"goal":{"threadId":"t","status":"active","updatedAt":42}}';; *'"method":"thread/resume"'*) result='{"thread":{"id":"t"},"model":"model","modelProvider":"provider","reasoningEffort":"high"}';; *'"method":"thread/settings/update"'*) result='{}'; case "$line" in *collaborationMode*) printf '%s\n' '{"method":"fixture/recovery-held"}'; sleep 0.5;; esac;; *) exit 3;; esac; id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); printf '{"id":%s,"result":%s}\n' "$id" "$result"; done"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let (到达, 等待到达) = tokio::sync::oneshot::channel();
+        let 消费 = tokio::spawn(async move {
+            let mut 到达 = Some(到达);
+            while let Some(事件) = 事件.recv().await {
+                if let crate::codex::goal_controller::目标控制事件::上游 {
+                    事件: crate::codex::app_server::AppServerEvent::Notification(值),
+                    ..
+                } = 事件
+                    && 值["method"] == "fixture/recovery-held"
+                {
+                    if let Some(到达) = 到达.take() {
+                        let _ = 到达.send(());
+                    }
+                }
+            }
+        });
+        let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
+        let 环境 = 真实恢复环境::新建(
+            目录.0.clone(),
+            "op".into(),
+            控制.clone(),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::ZERO,
+        );
+        let 恢复 = 服务.恢复(环境, 参数());
+        tokio::time::timeout(std::time::Duration::from_secs(8), 等待到达)
+            .await
+            .unwrap()
+            .unwrap();
+        let (暂停开始, 等暂停开始) = tokio::sync::oneshot::channel();
+        let 暂停 = 服务.执行(move |会话| {
+            Box::pin(async move {
+                let _ = 暂停开始.send(());
+                会话.写入标记(None).await
+            })
+        });
+        let mut 等暂停开始 = Box::pin(等暂停开始);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut 等暂停开始)
+                .await
+                .is_err()
+        );
+        let 结果 = tokio::time::timeout(std::time::Duration::from_secs(8), 恢复)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(结果.目标["status"], "active");
+        tokio::time::timeout(std::time::Duration::from_secs(5), 等暂停开始)
+            .await
+            .unwrap()
+            .unwrap();
+        暂停.await.unwrap().unwrap();
+        assert_eq!(
+            super::super::goal_resume_store::读取状态(&目录.0)
+                .unwrap()
+                .标记("t")
+                .unwrap(),
+            None
+        );
+        drop(服务);
+        assert!(
+            super::super::goal_resume_lock::目标租约::获取(
+                &目录.0,
+                super::super::goal_resume_lock::锁范围::运行,
+                "t"
+            )
+            .is_err()
+        );
+        drop(结果);
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
     }
 
     #[tokio::test]
