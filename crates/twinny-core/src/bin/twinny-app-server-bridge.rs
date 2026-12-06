@@ -1336,7 +1336,7 @@ async fn 运行(
                             let 发送 = 恢复发送.clone();
                             let 参数 = 参数.clone();
                             tokio::spawn(async move {
-                                if 控制.轮次请求有序(编号.clone(), 操作, 线程, 代次.unwrap(), 轮次, 方法, 参数, Duration::from_millis(超时.unwrap())).await.is_err() {
+                                if 控制.轮次请求有序(编号.clone(),twinny_core::codex::goal_controller::目标身份 { 操作, 线程, 代次: 代次.unwrap() }, 轮次, 方法, 参数, Duration::from_millis(超时.unwrap())).await.is_err() {
                                     帧["error"] = 恢复错误(恢复请求错误::结果未知);
                                     let _ = 发送.send((编号, 帧)).await;
                                 }
@@ -1370,7 +1370,7 @@ async fn 运行(
                                 let 结果: Result<Value, Value> = match 种类.as_str() {
                                     "goal/prepareRequest" => {
                                         let (屏障, 确认) = tokio::sync::oneshot::channel();
-                                        let 结果 = 控制.准备请求(操作.clone(), 线程.clone(), 代次.unwrap(), 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 屏障).await;
+                                        let 结果 = 控制.准备请求(twinny_core::codex::goal_controller::目标身份 { 操作: 操作.clone(), 线程: 线程.clone(), 代次: 代次.unwrap() }, 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 屏障).await;
                                         let 屏障结果 = 确认.await;
                                         match 结果 {
                                             Ok(值) => 屏障结果.map(|()| 值).map_err(|_| 恢复错误(恢复请求错误::已关闭)),
