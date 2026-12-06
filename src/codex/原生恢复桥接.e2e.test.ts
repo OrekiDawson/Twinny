@@ -61,10 +61,10 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
       await transport.发送控制({ type: "goal/stop", operationId: "op", threadId: "t" });
       expect(await wait((frame) => frame.type === "goal/stopped" && frame.operationId === "op")).toMatchObject({ tracked: true });
       const count = frames.filter((frame) => frame.type === "goal/event" && frame.operationId === "op").length;
-      protocol.notify("test/release");
+      protocol.notify("test/release", { threadId: "other" });
       await wait((frame) => frame.method === "test/released");
       expect(frames.filter((frame) => frame.type === "goal/event" && frame.operationId === "op")).toHaveLength(count);
-      expect(await protocol.request("test/ping")).toEqual({ ok: true });
+      expect(await protocol.request("test/ping", { threadId: "independent" })).toEqual({ ok: true });
     } finally {
       protocol.close();
       if (child.exitCode === null && child.signalCode === null) {
