@@ -15,6 +15,7 @@ type 运行 = {
   积压字节: number;
   已收到结果: boolean;
   要求登记?: boolean;
+  登记定时器?: ReturnType<typeof setTimeout>;
   代次?: string;
   准备?: { resolve: (generation: string) => void; reject: (error: Error) => void };
   停止延后?: boolean;
@@ -171,6 +172,9 @@ export class 原生目标调用 {
 
   async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000, 准备线程?: () => Promise<void>, 原生准备?: 原生目标准备, 恢复 = false): Promise<CodexTurnResult> {
     this.确认可运行(运行选项.threadId);
+    if (原生准备 && (!Number.isSafeInteger(请求超时毫秒数) || 请求超时毫秒数 <= 0 || 请求超时毫秒数 > 2_147_483_647)) {
+      throw new TwinnyError("Invalid Goal registration timeout", "CODEX_THREAD_GOAL_FAILED");
+    }
     const operationId = randomUUID();
     let 完成!: (result: CodexTurnResult) => void;
     let 拒绝!: (error: Error) => void;
@@ -181,6 +185,11 @@ export class 原生目标调用 {
     this.运行中.set(operationId, 项);
     try {
       if (原生准备) {
+        项.登记定时器 = setTimeout(() => {
+          if (this.运行中.get(operationId) !== 项 || 项.代次) return;
+          this.不确定线程.add(运行选项.threadId);
+          this.失败(operationId, new TwinnyError("Goal registration outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+        }, 请求超时毫秒数);
         const 命令 = 恢复 ? {
           type: "goal/resume", operationId, threadId: 运行选项.threadId,
           requestTimeoutMs: 请求超时毫秒数, completionTimeoutMs: 0,
@@ -191,7 +200,7 @@ export class 原生目标调用 {
           action: 运行选项.objective === undefined ? { type: "get" } : { type: "set", objective: 运行选项.objective },
           requestTimeoutMs: 请求超时毫秒数, completionTimeoutMs: 0, ...原生准备
         };
-        await this.传输.发送控制(命令);
+        await Promise.race([this.传输.发送控制(命令), 结果.then(() => undefined)]);
         return await 结果;
       }
       if (准备线程) {
@@ -234,6 +243,7 @@ export class 原生目标调用 {
       });
     } catch (错误) {
       if (this.运行中.get(operationId) === 项) {
+        if (项.登记定时器) clearTimeout(项.登记定时器);
         if (准备线程 || 原生准备) this.不确定线程.add(运行选项.threadId);
         this.运行中.delete(operationId);
         void this.传输.发送控制({ type: "goal/stop", operationId, threadId: 运行选项.threadId }).catch(() => undefined);
@@ -332,6 +342,8 @@ export class 原生目标调用 {
         return this.失败(值.operationId, new TwinnyError("Invalid goal registration", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
       }
       项.代次 = 值.generation;
+      if (项.登记定时器) clearTimeout(项.登记定时器);
+      项.登记定时器 = undefined;
       return;
     }
     if (值.type === "goal/prepared") {
@@ -485,6 +497,7 @@ export class 原生目标调用 {
     }
     const 项 = this.运行中.get(操作);
     if (!项) return;
+    if (项.登记定时器) clearTimeout(项.登记定时器);
     if (this.准备中.has(项.options.threadId)) this.不确定线程.add(项.options.threadId);
     this.运行中.delete(操作);
     项.准备?.reject(错误);
