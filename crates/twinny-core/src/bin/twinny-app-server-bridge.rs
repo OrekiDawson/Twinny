@@ -21,11 +21,11 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
-use twinny_core::codex::goal_diagnostic::{Harness证据, 短轮次诊断, 网络证据};
-use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
+use twinny_core::codex::goal_diagnostic::{Harness证据, 短轮次诊断, 网络证据};
+use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -232,22 +232,36 @@ fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
 
 fn 解析目标运行参数(消息: &Value) -> Result<目标准备参数, String> {
     let 对象 = 消息.as_object().ok_or("invalid goal run command")?;
-    if 对象.len() != 11 && 对象.len() != 12 { return Err("invalid goal run command".into()); }
+    if 对象.len() != 11 && 对象.len() != 12 {
+        return Err("invalid goal run command".into());
+    }
     let mut 基础 = 对象.clone();
     let 复用已加载 = match 基础.remove("reuseLoaded") {
         None => false,
         Some(Value::Bool(值)) => 值,
         _ => return Err("invalid reuseLoaded".into()),
     };
-    for 键 in ["resumeParams", "settingsParams", "model", "modelProvider", "reasoningEffort"] {
+    for 键 in [
+        "resumeParams",
+        "settingsParams",
+        "model",
+        "modelProvider",
+        "reasoningEffort",
+    ] {
         基础.remove(键).ok_or("missing goal run parameter")?;
     }
     let 启动 = 解析目标参数(&Value::Object(基础))?;
     if !matches!(启动.动作, 目标操作::获取 | 目标操作::设置 { .. }) {
         return Err("invalid goal run action".into());
     }
-    let 字符串 = |键: &str| 对象.get(键).and_then(Value::as_str)
-        .filter(|值| !值.is_empty()).map(str::to_owned).ok_or_else(|| format!("invalid {键}"));
+    let 字符串 = |键: &str| {
+        对象
+            .get(键)
+            .and_then(Value::as_str)
+            .filter(|值| !值.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("invalid {键}"))
+    };
     let 强度 = match 对象.get("reasoningEffort") {
         Some(Value::Null) => None,
         Some(Value::String(值)) if !值.is_empty() => Some(值.clone()),
@@ -395,7 +409,10 @@ fn 转换目标事件(
                 json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true}),
             )
         }
-        目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } | 目标控制事件::恢复配置 { .. } | 目标控制事件::轮次响应 { .. } => {
+        目标控制事件::上游 { .. }
+        | 目标控制事件::服务端请求 { .. }
+        | 目标控制事件::恢复配置 { .. }
+        | 目标控制事件::轮次响应 { .. } => {
             unreachable!("上游事件单独转发")
         }
     }
@@ -435,17 +452,22 @@ impl Drop for 租约检查引用 {
 }
 
 fn 尝试结算租约(租约: &mut HashMap<String, 运行租约>, 线程: &str) {
-    let 可结算 = 租约.get(线程).is_some_and(|项| 项.已终态 && 项.准备完成
-        && Arc::strong_count(&项.守卫) == 1 && 项.守卫.check().is_ok());
-    if !可结算 { return; }
+    let 可结算 = 租约.get(线程).is_some_and(|项| {
+        项.已终态 && 项.准备完成 && Arc::strong_count(&项.守卫) == 1 && 项.守卫.check().is_ok()
+    });
+    if !可结算 {
+        return;
+    }
     let 项 = 租约.remove(线程).expect("lease must exist");
     项.监督.abort();
-    if let Ok(守卫) = Arc::try_unwrap(项.守卫) { let _ = 守卫.resolve(); }
+    if let Ok(守卫) = Arc::try_unwrap(项.守卫) {
+        let _ = 守卫.resolve();
+    }
 }
 
 #[derive(Default)]
 struct 原始隔离 {
-    待确认: Vec<(Value, Option<String>)>,
+    待确认: Vec<(Value, Option<String>, bool)>,
     不确定: HashSet<String>,
     全局不确定: bool,
     创建预留: bool,
@@ -453,16 +475,37 @@ struct 原始隔离 {
 
 impl 原始隔离 {
     fn 可跟踪(&self, 线程: &str) -> bool {
-        !self.创建预留 && !self.全局不确定 && !self.不确定.contains(线程)
-            && !self.待确认.iter().any(|(_, 目标)| 目标.as_deref().is_none_or(|目标| 目标 == 线程))
+        !self.创建预留
+            && !self.全局不确定
+            && !self.不确定.contains(线程)
+            && !self
+                .待确认
+                .iter()
+                .any(|(_, 目标, _)| 目标.as_deref().is_none_or(|目标| 目标 == 线程))
     }
 
-    fn 结束(&mut self, 编号: &Value) -> Option<Option<String>> {
-        self.待确认.iter().position(|(id, _)| id == 编号).map(|位置| self.待确认.swap_remove(位置).1)
+    fn 结束(&mut self, 编号: &Value) -> Option<(Option<String>, bool)> {
+        self.待确认
+            .iter()
+            .position(|(id, _, _)| id == 编号)
+            .map(|位置| {
+                let (_, 线程, 只读) = self.待确认.swap_remove(位置);
+                (线程, 只读)
+            })
+    }
+
+    fn 取消(&mut self, 编号: &Value) {
+        if let Some((线程, false)) = self.结束(编号) {
+            self.标记未知(线程);
+        }
     }
 
     fn 标记未知(&mut self, 线程: Option<String>) {
-        if let Some(线程) = 线程 { self.不确定.insert(线程); } else { self.全局不确定 = true; }
+        if let Some(线程) = 线程 {
+            self.不确定.insert(线程);
+        } else {
+            self.全局不确定 = true;
+        }
     }
 }
 
@@ -522,7 +565,8 @@ async fn 运行(
     let mut 已初始化 = false;
     let mut 活动 = HashMap::<String, 跟踪>::new();
     let mut 停止中 = HashSet::<String>::new();
-    let (停止发送, mut 停止接收) = mpsc::channel::<(String, String, Option<u64>, Result<bool, String>)>(64);
+    let (停止发送, mut 停止接收) =
+        mpsc::channel::<(String, String, Option<u64>, Result<bool, String>)>(64);
     let mut 准备任务 = HashMap::<String, 目标准备任务>::new();
     let mut 运行租约表 = HashMap::<String, 运行租约>::new();
     let 租约引用已释放 = Arc::new(tokio::sync::Notify::new());
@@ -552,7 +596,8 @@ async fn 运行(
                 "raw request outcome is unknown"
             } else if tokio::time::Instant::now() >= 预留.截止 {
                 "thread creation reservation timed out"
-            } else if 关闭任务.is_some() || 退出成功.is_some() || 事件已结束 || 上游已结束 {
+            } else if 关闭任务.is_some() || 退出成功.is_some() || 事件已结束 || 上游已结束
+            {
                 "connection is closing"
             } else {
                 // Creation remains disabled until exclusive ownership is established.
@@ -560,17 +605,27 @@ async fn 运行(
             };
             原始隔离.创建预留 = false;
             原始隔离.标记未知(None);
-            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":原因})) { break Err(e.into()); }
+            if let Err(e) = 输出(
+                输出队列,
+                字节,
+                json!({"type":"goal/rejected","operationId":预留.操作,"message":原因}),
+            ) {
+                break Err(e.into());
+            }
             continue;
         }
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
         // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
         if 事件流.is_empty()
-            && 待输出恢复响应.front().is_none_or(|(_, 值)| 值["type"] != "goal/turnResponse" || 事件已结束)
+            && 待输出恢复响应
+                .front()
+                .is_none_or(|(_, 值)| 值["type"] != "goal/turnResponse" || 事件已结束)
             && let Some((编号, 值)) = 待输出恢复响应.pop_front()
         {
             恢复请求编号.remove(&编号);
-            if 值["type"] == "goal/turnResponse" { 轮次帧.remove(&编号); }
+            if 值["type"] == "goal/turnResponse" {
+                轮次帧.remove(&编号);
+            }
             if 值["type"] == "goal/turnResponse"
                 && 值["error"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
                 && let Some(线程) = 值["threadId"].as_str()
@@ -758,7 +813,7 @@ async fn 运行(
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
                         let 原始 = 消息["message"].clone();
-                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始隔离.待确认.iter().any(|(旧编号, _)| 旧编号 == 编号)) {
+                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始隔离.待确认.iter().any(|(旧编号, _, _)| 旧编号 == 编号)) {
                             break Err("client request id still pending delivery".into());
                         }
                         let 票据 = if 种类 == "sendCancelable" {
@@ -824,13 +879,15 @@ async fn 运行(
                         match 写入 {
                             Ok(Ok(令牌)) => {
                                 if 方法.is_some() {
-                                    if let Some(编号) = 原始.get("id") { 原始隔离.待确认.push((编号.clone(), 目标线程.clone())); }
+                                    if let Some(编号) = 原始.get("id") { // 仅明确无状态变更的全局查询免除取消后的未知隔离；未知方法及线程操作仍保守处理。
+                                        let 只读 = 目标线程.is_none() && matches!(方法, Some("model/list" | "thread/list" | "thread/loaded/list"));
+                                        原始隔离.待确认.push((编号.clone(), 目标线程.clone(), 只读)); }
                                     else if 方法 != Some("initialized") { 原始隔离.标记未知(目标线程); }
                                 }
                                 if let (Some(票据), Some(令牌), Some(编号)) = (票据, 令牌, 原始.get("id")) {
                                     原始请求.insert(票据, (编号.clone(), 令牌));
                                     if 写入中已取消 {
-                                        if let Some(线程) = 原始隔离.结束(编号) { 原始隔离.标记未知(线程); }
+                                        原始隔离.取消(编号);
                                         match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
                                             Ok(Ok(true)) => { 原始请求.remove(&票据); },
                                             Ok(Ok(false)) => { 取消待交付.insert(票据); },
@@ -853,7 +910,7 @@ async fn 运行(
                     Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
                         let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 0)) else { break Err("invalid request ticket".into()); };
                         if let Some((编号, 令牌)) = 原始请求.get(&票据).cloned() {
-                            if let Some(线程) = 原始隔离.结束(&编号) { 原始隔离.标记未知(线程); }
+                            原始隔离.取消(&编号);
                             match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
                                 Ok(Ok(已取消)) => {
                                     if 初始化请求.as_ref() == Some(&编号) {
@@ -1145,7 +1202,9 @@ async fn 运行(
 
         }
     };
-    for (_, 项) in 准备任务.drain() { 项.句柄.abort(); }
+    for (_, 项) in 准备任务.drain() {
+        项.句柄.abort();
+    }
     // 先保留原操作错误；清理报告是独立事实，不能改写 Goal 或 Exited。
     let 原错误输出 = if let Err(错误) = &结果 {
         输出(输出队列, 字节, json!({"type":"error","message":错误}))
@@ -1228,21 +1287,45 @@ mod tests {
 
     #[tokio::test]
     async fn 租约结算等待准备终态及最后检查引用() {
-        let 目录 = std::env::temp_dir().join(format!("twinny-lease-settle-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-lease-settle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&目录).unwrap();
         for 终态先到 in [true, false] {
             let 守卫 = Arc::new(RunningGuard::acquire(&目录, "t").unwrap());
             let 通知 = Arc::new(tokio::sync::Notify::new());
-            let 引用 = 租约检查引用 { 守卫: Some(守卫.clone()), 已释放: 通知.clone() };
+            let 引用 = 租约检查引用 {
+                守卫: Some(守卫.clone()),
+                已释放: 通知.clone(),
+            };
             let 监督 = tokio::spawn(std::future::pending());
-            let mut 表 = HashMap::from([("t".to_owned(), 运行租约 { 守卫, 监督, 已终态: 终态先到, 准备完成: !终态先到 })]);
+            let mut 表 = HashMap::from([(
+                "t".to_owned(),
+                运行租约 {
+                    守卫,
+                    监督,
+                    已终态: 终态先到,
+                    准备完成: !终态先到,
+                },
+            )]);
             尝试结算租约(&mut 表, "t");
             assert!(twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
-            { let 项 = 表.get_mut("t").unwrap(); 项.已终态 = true; 项.准备完成 = true; }
+            {
+                let 项 = 表.get_mut("t").unwrap();
+                项.已终态 = true;
+                项.准备完成 = true;
+            }
             尝试结算租约(&mut 表, "t");
             assert!(表.contains_key("t"));
             drop(引用);
-            tokio::time::timeout(Duration::from_secs(1), 通知.notified()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), 通知.notified())
+                .await
+                .unwrap();
             尝试结算租约(&mut 表, "t");
             assert!(!表.contains_key("t"));
             assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
@@ -1410,13 +1493,19 @@ mod tests {
     fn 短轮次诊断不会转换成目标终态() {
         let (线程, 操作, 结束, 值) = 转换目标事件(
             目标控制事件::短轮次诊断 {
-                操作: "op".into(), 线程: "thread".into(),
+                操作: "op".into(),
+                线程: "thread".into(),
                 最近轮次: vec![twinny_core::codex::goal_short_turn::轮次证据 {
-                    时长: Duration::from_millis(123), 状态: "completed".into(),
+                    时长: Duration::from_millis(123),
+                    状态: "completed".into(),
                 }],
-            }, None,
+            },
+            None,
         );
-        assert_eq!((线程.as_str(), 操作.as_str(), 结束), ("thread", "op", false));
+        assert_eq!(
+            (线程.as_str(), 操作.as_str(), 结束),
+            ("thread", "op", false)
+        );
         assert_eq!(值["code"], "GOAL_SHORT_TURN_DIAGNOSTIC");
         assert!(值.get("turns").is_none());
     }

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
+use super::goal_short_turn::{短轮次监测, 轮次证据};
 use serde_json::Value;
 use thiserror::Error;
-use super::goal_short_turn::{短轮次监测, 轮次证据};
 
 const 轮次记录上限: usize = 4096;
 const 轮次标识字节上限: usize = 1024;
@@ -168,9 +168,8 @@ impl 目标投影 {
 
     /// 已按序观察到开始且未观察到完成的当前轮次；不能证明远端仍在运行。
     pub fn 可操作轮次(&self) -> Option<&str> {
-        self.当前轮次().filter(|轮次| {
-            self.轮次已开始(轮次) && !self.已收到完成.contains(*轮次)
-        })
+        self.当前轮次()
+            .filter(|轮次| self.轮次已开始(轮次) && !self.已收到完成.contains(*轮次))
     }
 
     /// 按已消费事件校验指定轮次；不证明远端此刻仍在运行。
@@ -351,7 +350,8 @@ impl 目标投影 {
                     return Ok(());
                 }
                 self.检查容量(轮次)?;
-                if !self.已完成.contains_key(轮次) && self.目标状态.as_deref() == Some("active") {
+                if !self.已完成.contains_key(轮次) && self.目标状态.as_deref() == Some("active")
+                {
                     self.短轮次.开始(轮次, std::time::Instant::now());
                 }
                 self.已开始.insert(轮次.to_owned());
@@ -741,13 +741,21 @@ mod tests {
     #[test]
     fn 连续短轮次只产生一次诊断提示且不改变目标状态() {
         let mut 投影 = 目标投影::新建("thread".into());
-        投影.处理通知(&json!({"method":"thread/goal/updated","params":{
-            "threadId":"thread","goal":{"threadId":"thread","status":"active"}
-        }})).unwrap();
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated","params":{
+                "threadId":"thread","goal":{"threadId":"thread","status":"active"}
+            }}))
+            .unwrap();
         for 轮次 in ["one", "two", "three"] {
-            投影.处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress")).unwrap();
-            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
-            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+            投影
+                .处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress"))
+                .unwrap();
+            投影
+                .处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed"))
+                .unwrap();
+            投影
+                .处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed"))
+                .unwrap();
         }
         assert!(投影.取出短轮次诊断());
         assert!(!投影.取出短轮次诊断());
@@ -758,34 +766,74 @@ mod tests {
     #[test]
     fn 暂停与新激活周期不继承短轮次提示() {
         let mut 投影 = 目标投影::新建("thread".into());
-        let 更新 = |状态| json!({"method":"thread/goal/updated","params":{
-            "threadId":"thread","goal":{"threadId":"thread","status":状态}
-        }});
+        let 更新 = |状态| {
+            json!({"method":"thread/goal/updated","params":{
+                "threadId":"thread","goal":{"threadId":"thread","status":状态}
+            }})
+        };
         投影.处理通知(&更新("active")).unwrap();
         for 轮次 in ["one", "two", "three"] {
-            投影.处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress")).unwrap();
-            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+            投影
+                .处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress"))
+                .unwrap();
+            投影
+                .处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed"))
+                .unwrap();
         }
         投影.处理通知(&更新("paused")).unwrap();
         assert!(!投影.取出短轮次诊断());
         投影.开始新激活周期();
         投影.处理通知(&更新("active")).unwrap();
-        投影.处理通知(&轮次事件("turn/started", "thread", "four", "inProgress")).unwrap();
-        投影.处理通知(&轮次事件("turn/completed", "thread", "four", "completed")).unwrap();
+        投影
+            .处理通知(&轮次事件(
+                "turn/started",
+                "thread",
+                "four",
+                "inProgress",
+            ))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件(
+                "turn/completed",
+                "thread",
+                "four",
+                "completed",
+            ))
+            .unwrap();
         assert!(!投影.取出短轮次诊断());
     }
 
     #[test]
     fn 未确认活动目标的轮次不进入短轮次计数() {
         let mut 投影 = 目标投影::新建("thread".into());
-        投影.处理通知(&轮次事件("turn/started", "thread", "before", "inProgress")).unwrap();
-        投影.处理通知(&json!({"method":"thread/goal/updated","params":{
-            "threadId":"thread","goal":{"threadId":"thread","status":"active"}
-        }})).unwrap();
-        投影.处理通知(&轮次事件("turn/completed", "thread", "before", "completed")).unwrap();
+        投影
+            .处理通知(&轮次事件(
+                "turn/started",
+                "thread",
+                "before",
+                "inProgress",
+            ))
+            .unwrap();
+        投影
+            .处理通知(&json!({"method":"thread/goal/updated","params":{
+                "threadId":"thread","goal":{"threadId":"thread","status":"active"}
+            }}))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件(
+                "turn/completed",
+                "thread",
+                "before",
+                "completed",
+            ))
+            .unwrap();
         for 轮次 in ["one", "two"] {
-            投影.处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress")).unwrap();
-            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+            投影
+                .处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress"))
+                .unwrap();
+            投影
+                .处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed"))
+                .unwrap();
         }
         assert!(!投影.取出短轮次诊断());
     }
@@ -794,42 +842,70 @@ mod tests {
     fn 可操作轮次在完成后失效且迟到开始不能恢复() {
         let mut 投影 = 目标投影::新建("a".into());
         assert_eq!(投影.可操作轮次(), None);
-        投影.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "t", "inProgress"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), Some("t"));
         assert!(投影.可操控轮次("t"));
         assert!(!投影.可操控轮次("other"));
-        投影.处理通知(&json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t"}}})).unwrap();
+        投影
+            .处理通知(
+                &json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t"}}}),
+            )
+            .unwrap();
         assert_eq!(投影.可操作轮次(), None);
         assert!(!投影.可操控轮次("t"));
-        投影.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "t", "inProgress"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), None);
 
         let mut 先完成 = 目标投影::新建("a".into());
-        先完成.处理通知(&轮次事件("turn/completed", "a", "t", "completed")).unwrap();
-        先完成.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
+        先完成
+            .处理通知(&轮次事件("turn/completed", "a", "t", "completed"))
+            .unwrap();
+        先完成
+            .处理通知(&轮次事件("turn/started", "a", "t", "inProgress"))
+            .unwrap();
         assert_eq!(先完成.可操作轮次(), None);
     }
 
     #[test]
     fn 可操作轮次隔离重叠轮次和旧周期事件() {
         let mut 投影 = 目标投影::新建("a".into());
-        投影.处理通知(&轮次事件("turn/started", "a", "old", "inProgress")).unwrap();
-        投影.处理通知(&轮次事件("turn/started", "a", "new", "inProgress")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "old", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "new", "inProgress"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), Some("new"));
         assert!(!投影.可操控轮次("old"));
         assert!(投影.可操控轮次("new"));
-        投影.处理通知(&轮次事件("turn/completed", "a", "old", "completed")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "old", "completed"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), Some("new"));
-        投影.处理通知(&轮次事件("turn/completed", "other", "new", "completed")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "other", "new", "completed"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), Some("new"));
-        投影.处理通知(&轮次事件("turn/completed", "a", "new", "completed")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "new", "completed"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), None);
         投影.开始新激活周期();
-        投影.处理通知(&轮次事件("turn/started", "a", "old", "inProgress")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "old", "inProgress"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), None);
         assert!(!投影.可操控轮次("old"));
-        投影.处理通知(&轮次事件("turn/started", "a", "fresh", "inProgress")).unwrap();
-        投影.处理通知(&轮次事件("turn/completed", "a", "new", "completed")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/started", "a", "fresh", "inProgress"))
+            .unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "new", "completed"))
+            .unwrap();
         assert_eq!(投影.可操作轮次(), Some("fresh"));
     }
 

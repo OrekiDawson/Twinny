@@ -207,10 +207,20 @@ mod tests {
             "twinny-goal-running-{:x}.locktarget.lock",
             Sha256::digest(b"thread")
         ));
-        fs::set_times(&lock, fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
-        assert!(matches!(RunningGuard::acquire(&root.0, "thread"), Err(GuardError::OutcomeUnknown)));
+        fs::set_times(
+            &lock,
+            fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
+        assert!(matches!(
+            RunningGuard::acquire(&root.0, "thread"),
+            Err(GuardError::OutcomeUnknown)
+        ));
         drop(guard);
-        assert!(matches!(RunningGuard::acquire(&root.0, "thread"), Err(GuardError::OutcomeUnknown)));
+        assert!(matches!(
+            RunningGuard::acquire(&root.0, "thread"),
+            Err(GuardError::OutcomeUnknown)
+        ));
     }
     struct Temp(PathBuf);
     impl Temp {

@@ -31,7 +31,8 @@ impl 短轮次监测 {
             return;
         }
         if self.已结束.iter().any(|编号| 编号 == 轮次)
-            || self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次) {
+            || self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次)
+        {
             return;
         }
         if let Some((编号, _)) = self.当前.take() {
@@ -61,7 +62,8 @@ impl 短轮次监测 {
                 状态: match 状态 {
                     "completed" | "failed" | "interrupted" => 状态,
                     _ => "unknown",
-                }.to_owned(),
+                }
+                .to_owned(),
             });
         }
         if 状态 != "completed" || 时长.is_none_or(|值| 值 >= 短轮次阈值) {

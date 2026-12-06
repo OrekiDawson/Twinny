@@ -555,7 +555,8 @@ impl 恢复资源 {
                             Ok(json!({"goal": null}))
                         }
                         其他 => 其他,
-                    }.map_err(恢复错误::请求);
+                    }
+                    .map_err(恢复错误::请求);
                     let 屏障结果 = 屏障接收.await;
                     match (结果, 屏障结果) {
                         (Ok(值), Ok(())) => Ok(值),
@@ -1147,7 +1148,9 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
     Ok(目标)
 }
 
-fn 校验可选目标<'a>(响应: &'a Value, 线程: &str) -> Result<Option<&'a Value>, 恢复错误> {
+fn 校验可选目标<'a>(
+    响应: &'a Value, 线程: &str
+) -> Result<Option<&'a Value>, 恢复错误> {
     match 响应.get("goal") {
         Some(Value::Null) => Ok(None),
         Some(_) => 校验目标(响应, 线程).map(Some),
@@ -1164,7 +1167,13 @@ mod tests {
     fn 暂停快照区分空目标与无效响应() {
         assert_eq!(校验可选目标(&json!({"goal": null}), "t"), Ok(None));
         assert_eq!(校验可选目标(&json!({}), "t"), Err(恢复错误::目标无效));
-        assert_eq!(校验可选目标(&json!({"goal": {"threadId": "other", "status": "active"}}), "t"), Err(恢复错误::目标无效));
+        assert_eq!(
+            校验可选目标(
+                &json!({"goal": {"threadId": "other", "status": "active"}}),
+                "t"
+            ),
+            Err(恢复错误::目标无效)
+        );
     }
 
     struct 协调测试目录(std::path::PathBuf);
@@ -1281,10 +1290,19 @@ mod tests {
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
         let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
-        let 环境 = 真实恢复环境::新建(目录.0.clone(), "op".into(), 控制.clone(), std::time::Duration::from_secs(5), std::time::Duration::ZERO);
+        let 环境 = 真实恢复环境::新建(
+            目录.0.clone(),
+            "op".into(),
+            控制.clone(),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::ZERO,
+        );
         let 结果 = 服务.恢复(环境, 参数()).await.unwrap().unwrap();
         assert_eq!(服务.暂停().await.unwrap(), Ok(None));
-        assert_eq!(服务.执行(|_| Box::pin(async { Ok(()) })).await.unwrap(), Ok(()));
+        assert_eq!(
+            服务.执行(|_| Box::pin(async { Ok(()) })).await.unwrap(),
+            Ok(())
+        );
         drop(结果);
         drop(服务);
         let _ = 控制.关闭().await;
@@ -1349,7 +1367,11 @@ mod tests {
                     .starts_with("twinny-goal-resume-")
             })
             .unwrap();
-        std::fs::set_times(锁目录, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+        std::fs::set_times(
+            锁目录,
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
         assert!(服务.内部.恢复锁.检查().is_err());
         assert_eq!(暂停.await.unwrap(), Err(恢复错误::租约失权));
         assert_eq!(服务.暂停().await.unwrap(), Err(恢复错误::协调已封存));

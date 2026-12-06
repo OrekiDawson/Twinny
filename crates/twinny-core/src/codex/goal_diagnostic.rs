@@ -117,7 +117,9 @@ impl 短轮次诊断 {
     pub fn 记录上游可重试错误(&mut self, 参数: &Value) {
         let 类别 = 参数.pointer("/error/codexErrorInfo");
         if 类别.and_then(Value::as_str) == Some("responseStreamDisconnected")
-            || 类别.and_then(Value::as_object).is_some_and(|值| 值.contains_key("responseStreamDisconnected"))
+            || 类别
+                .and_then(Value::as_object)
+                .is_some_and(|值| 值.contains_key("responseStreamDisconnected"))
         {
             self.记录网络(网络证据::响应流中断);
         }
@@ -230,10 +232,13 @@ mod tests {
         诊断.记录上游可重试错误(&json!({"error":{"message":"connection failed"}}));
         诊断.记录_harness(Harness证据::轮次开始);
         let 报告 = 诊断.报告();
-        assert_eq!(报告["evidence"], json!([
-            {"source":"transport","kind":"response_stream_disconnected"},
-            {"source":"harness","kind":"turn_started"}
-        ]));
+        assert_eq!(
+            报告["evidence"],
+            json!([
+                {"source":"transport","kind":"response_stream_disconnected"},
+                {"source":"harness","kind":"turn_started"}
+            ])
+        );
         assert!(!报告.to_string().contains("secret"));
     }
 

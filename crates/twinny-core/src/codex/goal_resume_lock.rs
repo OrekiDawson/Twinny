@@ -4,8 +4,8 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::watch;
@@ -64,7 +64,11 @@ fn 设定时间(目录: &Path, 毫秒数: i64) -> io::Result<()> {
 
 fn 临时目录(目录: &Path) -> PathBuf {
     let mut 名称 = 目录.as_os_str().to_os_string();
-    名称.push(format!(".{}.{}", std::process::id(), 临时序号.fetch_add(1, Ordering::Relaxed)));
+    名称.push(format!(
+        ".{}.{}",
+        std::process::id(),
+        临时序号.fetch_add(1, Ordering::Relaxed)
+    ));
     PathBuf::from(名称)
 }
 
@@ -131,12 +135,17 @@ impl 目标租约 {
         for _ in 0..100 {
             let 路径 = 临时目录(&目录);
             match fs::create_dir(&路径) {
-                Ok(()) => { 候选 = Some(路径); break; }
+                Ok(()) => {
+                    候选 = Some(路径);
+                    break;
+                }
                 Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(错误) => return Err(错误.into()),
             }
         }
-        let 候选 = 候选.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "无法创建唯一 Goal 锁候选目录"))?;
+        let 候选 = 候选.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::AlreadyExists, "无法创建唯一 Goal 锁候选目录")
+        })?;
         let 初始化 = (|| -> io::Result<(i64, bool)> {
             fs::write(候选.join(标记名), b"twinny goal lease")?;
             let 当前 = 毫秒(SystemTime::now())?;
@@ -152,7 +161,10 @@ impl 目标租约 {
                 return Err(错误.into());
             }
         };
-        if let Err(错误) = 创建锁目录(|| renamest::rename_exclusive(&候选, &目录), || 修改时间(&目录)) {
+        if let Err(错误) = 创建锁目录(
+            || renamest::rename_exclusive(&候选, &目录),
+            || 修改时间(&目录),
+        ) {
             删除候选(&候选);
             return Err(错误);
         }
@@ -352,7 +364,10 @@ mod tests {
         assert!(matches!(锁.检查(), Err(锁错误::失权)));
         drop(锁);
         assert!(路径.join(标记名).is_file());
-        assert!(matches!(目标租约::获取(&目录.0, 锁范围::恢复, "a"), Err(锁错误::过期待处理)));
+        assert!(matches!(
+            目标租约::获取(&目录.0, 锁范围::恢复, "a"),
+            Err(锁错误::过期待处理)
+        ));
     }
 
     #[tokio::test]
@@ -440,14 +455,23 @@ lock.lock(process.argv[1], { realpath: false, fs: injected })
   .then(release => release().then(() => process.exit(2)))
   .catch(e => process.exit(e.code === 'ENOTEMPTY' || e.code === 'EEXIST' ? 0 : 3));
 "#;
-        let mut 子进程 = Command::new("node").args(["-e", 脚本, 目标])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut 子进程 = Command::new("node")
+            .args(["-e", 脚本, 目标])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut 输出 = BufReader::new(子进程.stdout.take().unwrap());
         let mut 行 = String::new();
         输出.read_line(&mut 行).unwrap();
         assert_eq!(行.trim(), "ready");
         let 锁 = 目标租约::获取(&目录.0, 锁范围::运行, "a").unwrap();
-        子进程.stdin.as_mut().unwrap().write_all(b"continue\n").unwrap();
+        子进程
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"continue\n")
+            .unwrap();
         assert!(子进程.wait().unwrap().success());
         锁.检查().unwrap();
         assert!(路径.join(标记名).is_file());

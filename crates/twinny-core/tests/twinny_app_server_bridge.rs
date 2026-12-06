@@ -33,6 +33,10 @@ fn main() {
   } else if line.contains("test/first") {
    for n in 0..32 { writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\",\"n\":{n}}}}}").unwrap(); }
    writeln!(out, "{{\"id\":{},\"result\":{{\"first\":true}}}}", request_id(&line)).unwrap();
+  } else if line.contains("model/list") || line.contains("thread/list") || line.contains("thread/loaded/list") {
+   writeln!(out, "{{\"method\":\"test/readonly-pending\"}}").unwrap();
+  } else if line.contains("test/readonly-ping") {
+   writeln!(out, "{{\"id\":{},\"result\":\"pong\"}}", request_id(&line)).unwrap();
   } else if line.contains("test/stderr") {
    eprintln!("fixture stderr");
    writeln!(out, "{{\"id\":{},\"result\":\"stderr-written\"}}", request_id(&line)).unwrap();
@@ -218,8 +222,16 @@ fn 连续短轮次诊断包含真实事件但不包含错误正文() {
         if 帧["type"] == "goal/event" && 帧["event"]["type"] == "shortTurnDiagnostic" {
             let 诊断 = &帧["event"]["diagnostic"];
             assert_eq!(诊断["turns"].as_array().unwrap().len(), 3);
-            assert!(诊断["evidence"].as_array().unwrap().iter().any(|值| 值 == &json!({"source":"transport","kind":"response_stream_disconnected"})));
-            assert!(诊断["evidence"].as_array().unwrap().iter().any(|值| 值 == &json!({"source":"harness","kind":"turn_started"})));
+            assert!(诊断["evidence"].as_array().unwrap().iter().any(
+                |值| 值 == &json!({"source":"transport","kind":"response_stream_disconnected"})
+            ));
+            assert!(
+                诊断["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|值| 值 == &json!({"source":"harness","kind":"turn_started"}))
+            );
             assert!(!诊断.to_string().contains("private-error"));
             break;
         }
@@ -235,7 +247,13 @@ fn 连续短轮次诊断包含真实事件但不包含错误正文() {
 fn 轮次请求验证绑定并按屏障透传审批() {
     let (mut 桥, dir) = 启动();
     let 代次 = 建立可控轮次(&mut 桥);
-    let mut 错误 = 轮次命令(代次.clone(), "invalid", "turn/interrupt", json!({"threadId":"t","turnId":"wrong"}), 10000);
+    let mut 错误 = 轮次命令(
+        代次.clone(),
+        "invalid",
+        "turn/interrupt",
+        json!({"threadId":"t","turnId":"wrong"}),
+        10000,
+    );
     桥.send(错误.clone());
     let 帧 = 桥.next();
     assert_eq!(帧["type"], "goal/turnResponse");
@@ -245,8 +263,20 @@ fn 轮次请求验证绑定并按屏障透传审批() {
     错误["generation"] = json!("01");
     桥.send(错误);
     assert!(桥.next()["error"].is_object());
-    for (键, 值) in [("operationId", json!("other")), ("threadId", json!("other")), ("generation", json!("999")), ("turnId", json!("old")), ("method", json!("turn/start"))] {
-        let mut 请求 = 轮次命令(代次.clone(), 键, "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000);
+    for (键, 值) in [
+        ("operationId", json!("other")),
+        ("threadId", json!("other")),
+        ("generation", json!("999")),
+        ("turnId", json!("old")),
+        ("method", json!("turn/start")),
+    ] {
+        let mut 请求 = 轮次命令(
+            代次.clone(),
+            键,
+            "turn/interrupt",
+            json!({"threadId":"t","turnId":"control-turn"}),
+            10000,
+        );
         请求[键] = 值;
         桥.send(请求);
         let 帧 = 桥.next();
@@ -254,13 +284,24 @@ fn 轮次请求验证绑定并按屏障透传审批() {
         assert_eq!(帧["requestId"], 键);
         assert!(帧["error"].is_object());
     }
-    桥.send(轮次命令(代次.clone(), "steer", "turn/steer", json!({"threadId":"t","expectedTurnId":"control-turn","input":[]}), 10000));
+    桥.send(轮次命令(
+        代次.clone(),
+        "steer",
+        "turn/steer",
+        json!({"threadId":"t","expectedTurnId":"control-turn","input":[]}),
+        10000,
+    ));
     let mut 通知 = false;
     let mut 审批 = false;
     loop {
         let 帧 = 桥.next();
-        assert_ne!(帧["message"]["method"], "test/turn-after-response", "响应之后的上游通知不得先于桥接响应");
-        if 帧["type"] == "upstream" && 帧["message"]["method"] == "test/turn-before-response" { 通知 = true; }
+        assert_ne!(
+            帧["message"]["method"], "test/turn-after-response",
+            "响应之后的上游通知不得先于桥接响应"
+        );
+        if 帧["type"] == "upstream" && 帧["message"]["method"] == "test/turn-before-response" {
+            通知 = true;
+        }
         if 帧["type"] == "upstream" && 帧["message"]["id"] == "turn-approval" {
             审批 = true;
             桥.send(json!({"type":"send","message":{"id":"turn-approval","result":{"decision":"accept"}}}));
@@ -279,10 +320,18 @@ fn 轮次请求验证绑定并按屏障透传审批() {
     }
     loop {
         let 帧 = 桥.next();
-        if 帧["message"]["method"] == "test/turn-after-response" { break; }
+        if 帧["message"]["method"] == "test/turn-after-response" {
+            break;
+        }
         assert_ne!(帧["type"], "goal/turnResponse");
     }
-    桥.send(轮次命令(代次.clone(), "interrupt", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000));
+    桥.send(轮次命令(
+        代次.clone(),
+        "interrupt",
+        "turn/interrupt",
+        json!({"threadId":"t","turnId":"control-turn"}),
+        10000,
+    ));
     loop {
         let 帧 = 桥.next();
         if 帧["type"] == "upstream" && 帧["message"]["id"] == "turn-approval" {
@@ -335,7 +384,13 @@ fn 轮次请求超时不把交错终态伪装为成功() {
 fn 轮次请求响应先于后续终态() {
     let (mut 桥, dir) = 启动();
     let 代次 = 建立可控轮次(&mut 桥);
-    桥.send(轮次命令(代次, "terminal", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000));
+    桥.send(轮次命令(
+        代次,
+        "terminal",
+        "turn/interrupt",
+        json!({"threadId":"t","turnId":"control-turn"}),
+        10000,
+    ));
     let mut 已响应 = false;
     let mut 已通知 = false;
     loop {
@@ -367,10 +422,18 @@ fn 轮次请求响应先于后续终态() {
 fn 轮次请求关闭时返回未知() {
     let (mut 桥, dir) = 启动();
     let 代次 = 建立可控轮次(&mut 桥);
-    桥.send(轮次命令(代次, "closing", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000));
+    桥.send(轮次命令(
+        代次,
+        "closing",
+        "turn/interrupt",
+        json!({"threadId":"t","turnId":"control-turn"}),
+        10000,
+    ));
     loop {
         let 帧 = 桥.next();
-        if 帧["message"]["id"] == "turn-approval" { break; }
+        if 帧["message"]["id"] == "turn-approval" {
+            break;
+        }
     }
     桥.send(json!({"type":"close"}));
     loop {
@@ -390,17 +453,30 @@ fn 轮次请求关闭时返回未知() {
 fn 轮次请求不接受在途重复编号() {
     let (mut 桥, dir) = 启动();
     let 代次 = 建立可控轮次(&mut 桥);
-    let 请求 = 轮次命令(代次, "duplicate", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000);
+    let 请求 = 轮次命令(
+        代次,
+        "duplicate",
+        "turn/interrupt",
+        json!({"threadId":"t","turnId":"control-turn"}),
+        10000,
+    );
     桥.send(请求.clone());
     loop {
         let 帧 = 桥.next();
-        if 帧["type"] == "upstream" && 帧["message"]["id"] == "turn-approval" { break; }
+        if 帧["type"] == "upstream" && 帧["message"]["id"] == "turn-approval" {
+            break;
+        }
     }
     桥.send(请求);
     loop {
         let 帧 = 桥.next();
         if 帧["type"] == "error" {
-            assert!(帧["message"].as_str().unwrap().contains("duplicate requestId"));
+            assert!(
+                帧["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("duplicate requestId")
+            );
             break;
         }
     }
@@ -426,7 +502,9 @@ fn 创建预留等待原始请求并允许审批回复() {
     let 拒绝 = 桥.next();
     assert_eq!(拒绝["message"]["id"], 4);
     assert!(拒绝["message"]["error"].is_object());
-    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    桥.send(
+        json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}),
+    );
     assert_eq!(桥.next()["message"]["id"], 3);
     let 结果 = 桥.next();
     assert_eq!(结果["type"], "goal/rejected");
@@ -456,7 +534,9 @@ fn 创建预留取消后连接保持封存() {
     assert_eq!(桥.next()["type"], "goal/rejected");
     桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
     assert!(桥.next()["message"]["error"].is_object());
-    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    桥.send(
+        json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}),
+    );
     assert_eq!(桥.next()["message"]["id"], 3);
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
@@ -483,14 +563,20 @@ fn 创建预留期间取消原始请求后拒绝创建并封存() {
     assert_eq!(拒绝["message"], "raw request outcome is unknown");
     桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
     assert!(桥.next()["message"]["error"].is_object());
-    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    桥.send(
+        json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}),
+    );
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn 启动配置(显式配置: bool, 读取延迟: Duration, 隔离目录: bool) -> (桥接, std::path::PathBuf) {
+fn 启动配置(
+    显式配置: bool,
+    读取延迟: Duration,
+    隔离目录: bool,
+) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}-{}",
         std::process::id(),
@@ -521,7 +607,14 @@ fn 启动配置(显式配置: bool, 读取延迟: Duration, 隔离目录: bool) 
             "--cwd",
             dir.to_str().unwrap(),
         ])
-        .env("CODEX_HOME", if 隔离目录 { dir.as_os_str() } else { std::ffi::OsStr::new("inherited-home") });
+        .env(
+            "CODEX_HOME",
+            if 隔离目录 {
+                dir.as_os_str()
+            } else {
+                std::ffi::OsStr::new("inherited-home")
+            },
+        );
     if 显式配置 {
         command.args([
             "--codex-home",
@@ -633,13 +726,19 @@ fn 原子目标运行快速终态后释放租约并可再次运行() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
+    桥.next();
+    桥.next();
     for 操作 in ["instant-1", "instant-2"] {
         桥.send(json!({"type":"goal/run","operationId":操作,"threadId":"t","action":{"type":"set","objective":"instant terminal"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
         loop {
             let 帧 = 桥.next();
             assert_ne!(帧["type"], "goal/rejected", "{帧}");
-            if 帧["type"] == "goal/event" && 帧["operationId"] == 操作 && 帧["event"]["type"] == "result" { break; }
+            if 帧["type"] == "goal/event"
+                && 帧["operationId"] == 操作
+                && 帧["event"]["type"] == "result"
+            {
+                break;
+            }
         }
         let 截止 = std::time::Instant::now() + Duration::from_secs(5);
         while twinny_core::codex::goal_unknown_store::is_blocked(&dir, "t").unwrap() {
@@ -683,7 +782,8 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
         桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
         assert_eq!(桥.next()["message"]["id"], 1);
         桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-        桥.next(); 桥.next();
+        桥.next();
+        桥.next();
     };
     let run = json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null});
     initialize(&mut first);
@@ -696,15 +796,35 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
 
     let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
-        .args(["--codex", exe.to_str().unwrap(), "--cwd", dir.to_str().unwrap(), "--codex-home", dir.to_str().unwrap()])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        .args([
+            "--codex",
+            exe.to_str().unwrap(),
+            "--cwd",
+            dir.to_str().unwrap(),
+            "--codex-home",
+            dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let input = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, lines) = mpsc::channel();
-    std::thread::spawn(move || for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        if let Ok(value) = serde_json::from_str(&line) { if tx.send(value).is_err() { break; } }
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str(&line) {
+                if tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
     });
-    let mut second = 桥接 { child, input, lines };
+    let mut second = 桥接 {
+        child,
+        input,
+        lines,
+    };
     initialize(&mut second);
     second.send(run);
     let rejected = second.next();
@@ -713,13 +833,19 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
     second.send(json!({"type":"send","message":{"id":"raw-resume","method":"thread/resume","params":{"threadId":"lease-thread"}}}));
     let rejected = second.next();
     assert_eq!(rejected["message"]["id"], "raw-resume");
-    assert_eq!(rejected["message"]["error"]["data"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+    assert_eq!(
+        rejected["message"]["error"]["data"]["code"],
+        "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+    );
     second.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":42,"method":"turn/start","params":{"threadId":"lease-thread"}}}));
     let rejected = second.next();
     assert_eq!(rejected["ticket"], 1);
     assert_eq!(rejected["message"]["id"], 42);
     assert_eq!(rejected["message"]["error"]["code"], -32000);
-    assert_eq!(rejected["message"]["error"]["data"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+    assert_eq!(
+        rejected["message"]["error"]["data"]["code"],
+        "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+    );
     second.send(json!({"type":"send","message":{"id":43,"method":"thread/resume","params":{}}}));
     assert_eq!(second.next()["message"]["error"]["code"], -32000);
     second.send(json!({"type":"send","message":{"id":44,"method":"thread/resume","params":{"threadId":"t"}}}));
@@ -751,7 +877,10 @@ fn 原子目标运行准备并透传审批() {
         }
         if 帧["type"] == "goal/event" {
             assert_eq!(帧["generation"], 代次);
-            if 帧["event"]["type"] == "result" { assert!(审批); break; }
+            if 帧["event"]["type"] == "result" {
+                assert!(审批);
+                break;
+            }
             assert_ne!(帧["event"]["type"], "upstreamError");
         }
     }
@@ -776,15 +905,27 @@ fn 原子目标运行租约失权后报告未知() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.next(); 桥.next();
+    桥.next();
+    桥.next();
     桥.send(json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
     assert_eq!(桥.next()["type"], "goal/started");
     assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
-    let lock = dir.join(format!("twinny-goal-running-{:x}.locktarget.lock", Sha256::digest(b"lease-thread")));
-    std::fs::set_times(lock, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    let lock = dir.join(format!(
+        "twinny-goal-running-{:x}.locktarget.lock",
+        Sha256::digest(b"lease-thread")
+    ));
+    std::fs::set_times(
+        lock,
+        std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+    )
+    .unwrap();
     loop {
         let frame = 桥.next();
-        if frame["type"] == "goal/event" && frame["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" { break; }
+        if frame["type"] == "goal/event"
+            && frame["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+        {
+            break;
+        }
     }
     assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "lease-thread").unwrap());
     桥.send(json!({"type":"close"}));
@@ -834,13 +975,44 @@ fn 目标事件携带启动代次并允许审批回复() {
             assert_eq!(帧["operationId"], "op");
             assert_eq!(帧["threadId"], "t");
             assert_eq!(帧["generation"], 代次);
-            if 帧["event"]["type"] == "result" { break; }
+            if 帧["event"]["type"] == "result" {
+                break;
+            }
         }
     }
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 取消全局只读请求不封存连接() {
+    let (mut 桥, 目录) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    for (序号, 方法) in ["model/list", "thread/list", "thread/loaded/list"]
+        .into_iter()
+        .enumerate()
+    {
+        let 票据 = 序号 + 1;
+        桥.send(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据 + 1,"method":方法,"params":{}}}));
+        assert_eq!(桥.next()["message"]["method"], "test/readonly-pending");
+        桥.send(json!({"type":"cancelRequest","ticket":票据}));
+    }
+    桥.send(json!({"type":"send","message":{"id":10,"method":"test/readonly-ping"}}));
+    let 帧 = 桥.next();
+    assert_eq!(帧["message"]["id"], 10);
+    assert_eq!(帧["message"]["result"], "pong");
+    桥.send(json!({"type":"goal/prepare","operationId":"after-read-cancel","threadId":"t","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/prepared");
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
 }
 
 #[test]
@@ -1121,7 +1293,9 @@ fn 原始通知先于目标终态且结果符合旧语义() {
             }
             assert_ne!(event["type"], "goal/rejected");
         }
-        桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"scenario":场景}}}));
+        桥.send(
+            json!({"type":"send","message":{"id":"goal-approval","result":{"scenario":场景}}}),
+        );
         let (mut 原始开始, mut 派生开始, mut 原始目标, mut 原始完成) = (false, false, false, false);
         loop {
             let event = 桥.next();
