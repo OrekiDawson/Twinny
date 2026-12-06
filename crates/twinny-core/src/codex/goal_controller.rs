@@ -2004,7 +2004,7 @@ mod tests {
                 assert!(!大帧.is_finished());
                 let (屏障, _确认) = oneshot::channel();
                 let (回复, 轮次结果) = oneshot::channel();
-                控制.命令.send(命令::轮次请求 { 操作: "op".into(), 线程: "t".into(), 代次, 轮次: "turn".into(), 方法: "turn/interrupt".into(), 参数: json!({"threadId":"t","turnId":"turn"}), 超时: Duration::from_secs(5), 屏障, 回复 }).await.unwrap();
+                控制.命令.send(命令::轮次请求 { 操作: "op".into(), 线程: "t".into(), 代次, 轮次: "turn".into(), 方法: "turn/interrupt".into(), 参数: json!({"threadId":"t","turnId":"turn"}), 超时: Duration::from_secs(5), 屏障, 回复, 事件编号: None }).await.unwrap();
                 let (停止回复, 停止结果) = oneshot::channel();
                 let 命令 = if 绑定失权 { 命令::租约失权绑定("op".into(), "t".into(), 代次, 停止回复) } else { 命令::停止("t".into(), 停止回复) };
                 控制.命令.send(命令).await.unwrap();
