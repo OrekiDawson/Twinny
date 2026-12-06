@@ -1,13 +1,24 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 const 短轮次阈值: Duration = Duration::from_secs(60);
 const 连续阈值: u8 = 3;
+const 记录上限: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct 轮次证据 {
+    pub 时长: Duration,
+    pub 状态: String,
+}
 
 /// 只观察实际派发的轮次，不改变上游 Goal 状态或派发续跑。
 #[derive(Default)]
 pub struct 短轮次监测 {
     当前: Option<(String, Instant)>,
     连续: u8,
+    最近: VecDeque<轮次证据>,
 }
 
 impl 短轮次监测 {
@@ -23,10 +34,23 @@ impl 短轮次监测 {
 
     /// 无法关联的事件不计数；返回 true 仅表示需要诊断，不代表发生故障。
     pub fn 完成(&mut self, 轮次: &str, 时间: Instant, 状态: &str) -> bool {
-        let Some((编号, 开始)) = self.当前.as_ref() else { return false; };
-        if 编号 != 轮次 { return false; }
+        let Some((编号, 开始)) = self.当前.as_ref() else {
+            return false;
+        };
+        if 编号 != 轮次 {
+            return false;
+        }
         let 时长 = 时间.checked_duration_since(*开始);
         self.当前 = None;
+        if let Some(时长) = 时长 {
+            if self.最近.len() == 记录上限 {
+                self.最近.pop_front();
+            }
+            self.最近.push_back(轮次证据 {
+                时长,
+                状态: 状态.to_owned(),
+            });
+        }
         if 状态 != "completed" || 时长.is_none_or(|值| 值 >= 短轮次阈值) {
             self.连续 = 0;
             return false;
@@ -37,6 +61,10 @@ impl 短轮次监测 {
             return true;
         }
         false
+    }
+
+    pub fn 最近轮次(&self) -> &VecDeque<轮次证据> {
+        &self.最近
     }
 }
 
@@ -51,7 +79,10 @@ mod tests {
         for (索引, 轮次) in ["a", "b", "c"].iter().enumerate() {
             监测.开始(轮次, 起点);
             监测.开始(轮次, 起点 + Duration::from_secs(2));
-            assert_eq!(监测.完成(轮次, 起点 + Duration::from_secs(3), "completed"), 索引 == 2);
+            assert_eq!(
+                监测.完成(轮次, 起点 + Duration::from_secs(3), "completed"),
+                索引 == 2
+            );
             assert!(!监测.完成(轮次, 起点 + Duration::from_secs(4), "completed"));
         }
     }
@@ -83,5 +114,25 @@ mod tests {
         assert!(!监测.完成("d", 时间, "completed"));
         监测.开始("e", 时间);
         assert!(监测.完成("e", 时间, "completed"));
+    }
+
+    #[test]
+    fn 诊断证据保留最近十个已关联轮次() {
+        let mut 监测 = 短轮次监测::default();
+        let 时间 = Instant::now();
+        for 索引 in 0..12 {
+            let 轮次 = 索引.to_string();
+            监测.开始(&轮次, 时间);
+            监测.完成(&轮次, 时间 + Duration::from_secs(索引), "completed");
+        }
+        assert_eq!(监测.最近轮次().len(), 10);
+        assert_eq!(
+            监测.最近轮次().front().unwrap().时长,
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            监测.最近轮次().back().unwrap().时长,
+            Duration::from_secs(11)
+        );
     }
 }

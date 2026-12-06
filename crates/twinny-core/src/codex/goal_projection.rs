@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use thiserror::Error;
-use super::goal_short_turn::短轮次监测;
+use super::goal_short_turn::{短轮次监测, 轮次证据};
 
 const 轮次记录上限: usize = 4096;
 const 轮次标识字节上限: usize = 1024;
@@ -171,6 +171,10 @@ impl 目标投影 {
     /// 此提示只表示观察到连续短轮次，不改变官方 Goal 或续跑行为。
     pub fn 取出短轮次诊断(&mut self) -> bool {
         std::mem::take(&mut self.待诊断短轮次)
+    }
+
+    pub fn 最近轮次证据(&self) -> Vec<轮次证据> {
+        self.短轮次.最近轮次().iter().cloned().collect()
     }
 
     pub fn 当前目标(&self) -> Option<&Value> {
@@ -732,6 +736,7 @@ mod tests {
         }
         assert!(投影.取出短轮次诊断());
         assert!(!投影.取出短轮次诊断());
+        assert_eq!(投影.最近轮次证据().len(), 3);
         assert_eq!(投影.目标状态(), Some("active"));
     }
 
