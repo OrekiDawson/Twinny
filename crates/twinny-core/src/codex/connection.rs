@@ -1438,6 +1438,40 @@ fn 加入事件(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 原始请求被拒绝前不派发写入() {
+        let mut 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let 记录 = Arc::new(Mutex::new(Vec::new()));
+        进程.写入记录测试钩子 = Some(记录.clone());
+        let (连接, _事件) = Codex连接::启动(进程);
+
+        for 编号 in 0..外部待回复上限 {
+            连接
+                .发送原始可取消(json!({"id": 编号, "method": "test/request"}))
+                .await
+                .unwrap();
+        }
+        assert_eq!(记录.lock().unwrap().len(), 外部待回复上限);
+        assert!(matches!(
+            连接
+                .发送原始可取消(json!({"id": 33, "method": "test/rejected"}))
+                .await,
+            Err(连接错误::请求过多)
+        ));
+        assert!(matches!(
+            连接
+                .发送原始可取消(
+                    json!({"id": "x".repeat(客户端编号字节上限 + 1), "method": "test/oversized"})
+                )
+                .await,
+            Err(连接错误::客户端消息无效)
+        ));
+        let 已写 = 记录.lock().unwrap().clone();
+        assert_eq!(已写.len(), 外部待回复上限);
+        assert!(已写.iter().all(|消息| 消息["method"] == "test/request"));
+        let _ = 连接.关闭().await;
+    }
     use std::time::Duration;
 
     type 竞争闸门 = (bool, oneshot::Sender<()>, oneshot::Receiver<()>);

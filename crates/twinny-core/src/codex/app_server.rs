@@ -214,6 +214,8 @@ pub struct AppServerProcess {
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     )>,
+    #[cfg(test)]
+    pub(super) 写入记录测试钩子: Option<Arc<std::sync::Mutex<Vec<Value>>>>,
 }
 
 struct StreamReadParts<'a> {
@@ -456,6 +458,8 @@ impl AppServerProcess {
             清理等待已挂起测试钩子: None,
             #[cfg(test)]
             写入等待测试钩子: None,
+            #[cfg(test)]
+            写入记录测试钩子: None,
         })
     }
 
@@ -523,6 +527,10 @@ impl AppServerProcess {
     ) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
+        #[cfg(test)]
+        if let Some(记录) = &self.写入记录测试钩子 {
+            记录.lock().unwrap().push(message.clone());
+        }
         let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
         let initial_pending = pending_out.as_mut().and_then(|slot| slot.take());
         let result = {
@@ -1681,6 +1689,8 @@ pub(super) mod tests {
             #[cfg(windows)]
             清理等待已挂起测试钩子: None,
             写入等待测试钩子: None,
+            #[cfg(test)]
+            写入记录测试钩子: None,
         }
     }
 
