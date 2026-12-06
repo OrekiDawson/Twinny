@@ -19,14 +19,17 @@ pub struct 短轮次监测 {
     当前: Option<(String, Instant)>,
     连续: u8,
     最近: VecDeque<轮次证据>,
+    已结束: VecDeque<String>,
 }
 
 impl 短轮次监测 {
     pub fn 开始(&mut self, 轮次: &str, 时间: Instant) {
-        if self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次) {
+        if self.已结束.iter().any(|编号| 编号 == 轮次)
+            || self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次) {
             return;
         }
-        if self.当前.is_some() {
+        if let Some((编号, _)) = self.当前.take() {
+            self.记录结束(编号);
             self.连续 = 0;
         }
         self.当前 = Some((轮次.to_owned(), 时间));
@@ -42,6 +45,7 @@ impl 短轮次监测 {
         }
         let 时长 = 时间.checked_duration_since(*开始);
         self.当前 = None;
+        self.记录结束(轮次.to_owned());
         if let Some(时长) = 时长 {
             if self.最近.len() == 记录上限 {
                 self.最近.pop_front();
@@ -66,6 +70,13 @@ impl 短轮次监测 {
     pub fn 最近轮次(&self) -> &VecDeque<轮次证据> {
         &self.最近
     }
+
+    fn 记录结束(&mut self, 轮次: String) {
+        if self.已结束.len() == 记录上限 {
+            self.已结束.pop_front();
+        }
+        self.已结束.push_back(轮次);
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +96,23 @@ mod tests {
             );
             assert!(!监测.完成(轮次, 起点 + Duration::from_secs(4), "completed"));
         }
+    }
+
+    #[test]
+    fn 已完成轮次的迟到开始和完成不能重复计数或替换当前轮次() {
+        let mut 监测 = 短轮次监测::default();
+        let 时间 = Instant::now();
+        监测.开始("a", 时间);
+        assert!(!监测.完成("a", 时间, "completed"));
+        监测.开始("b", 时间);
+        监测.开始("a", 时间);
+        assert!(!监测.完成("a", 时间, "completed"));
+        assert!(!监测.完成("b", 时间, "completed"));
+        监测.开始("a", 时间);
+        assert!(!监测.完成("a", 时间, "completed"));
+        监测.开始("c", 时间);
+        assert!(监测.完成("c", 时间, "completed"));
+        assert_eq!(监测.最近轮次().len(), 3);
     }
 
     #[test]
