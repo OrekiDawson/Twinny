@@ -19,6 +19,7 @@ use crate::process::{
 const MAX_QUEUED_EVENTS: usize = 1024;
 const MAX_QUEUED_EVENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STREAM_LINE_BYTES: usize = 8 * 1024 * 1024;
+const EXIT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Error)]
 pub enum AppServerError {
@@ -188,6 +189,9 @@ pub struct AppServerProcess {
     stderr_line_buffer: Vec<u8>,
     stdout_open: bool,
     stderr_open: bool,
+    exit_drain: Option<(ExitStatus, tokio::time::Instant)>,
+    #[cfg(test)]
+    delay_reads_until_exit: bool,
     queued_events: VecDeque<StreamEvent>,
     queued_event_bytes: usize,
     unusable: Arc<AtomicBool>,
@@ -220,80 +224,109 @@ async fn read_stream_event_parts(
     stderr_line_buffer: &mut Vec<u8>,
     stdout_open: &mut bool,
     stderr_open: &mut bool,
+    exit_drain: &mut Option<(ExitStatus, tokio::time::Instant)>,
+    #[cfg(test)] delay_reads_until_exit: bool,
 ) -> Result<StreamEvent, AppServerError> {
-    if !*stdout_open && !*stderr_open {
-        return match child.try_wait_root().map_err(AppServerError::Io)? {
-            Some(status) => Ok(StreamEvent {
-                event: AppServerEvent::Exited(status),
-                encoded_bytes: 0,
-            }),
-            None => Ok(StreamEvent {
-                event: AppServerEvent::StdoutClosed,
-                encoded_bytes: 0,
-            }),
+    loop {
+        if let Some((status, deadline)) = *exit_drain {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    encoded_bytes: 0,
+                });
+            }
+        }
+        if !*stdout_open && !*stderr_open {
+            if let Some((status, _)) = *exit_drain {
+                return Ok(StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    encoded_bytes: 0,
+                });
+            }
+            return match child.try_wait_root().map_err(AppServerError::Io)? {
+                Some(status) => Ok(StreamEvent {
+                    event: AppServerEvent::Exited(status),
+                    encoded_bytes: 0,
+                }),
+                None => Ok(StreamEvent {
+                    event: AppServerEvent::StdoutClosed,
+                    encoded_bytes: 0,
+                }),
+            };
+        }
+
+        enum ReadResult {
+            Stdout(Result<Option<String>, LimitedLineError>),
+            Stderr(Result<Option<String>, LimitedLineError>),
+            Exited(std::io::Result<ExitStatus>),
+        }
+
+        #[cfg(test)]
+        let reads_enabled = !delay_reads_until_exit || exit_drain.is_some();
+        #[cfg(not(test))]
+        let reads_enabled = true;
+        let read = tokio::select! {
+            biased;
+            line = read_limited_line(stdout, stdout_line_buffer, MAX_STREAM_LINE_BYTES), if *stdout_open && reads_enabled => ReadResult::Stdout(line),
+            line = read_limited_line(stderr, stderr_line_buffer, MAX_STREAM_LINE_BYTES), if *stderr_open && reads_enabled => ReadResult::Stderr(line),
+            status = child.wait_root(), if exit_drain.is_none() => ReadResult::Exited(status),
+            _ = async { tokio::time::sleep_until(exit_drain.expect("exit deadline").1).await }, if exit_drain.is_some() => {
+                return Ok(StreamEvent { event: AppServerEvent::Exited(exit_drain.expect("exit status").0), encoded_bytes: 0 });
+            },
         };
-    }
-
-    enum ReadResult {
-        Stdout(Result<Option<String>, LimitedLineError>),
-        Stderr(Result<Option<String>, LimitedLineError>),
-        Exited(std::io::Result<ExitStatus>),
-    }
-
-    let read = tokio::select! {
-        biased;
-        line = read_limited_line(stdout, stdout_line_buffer, MAX_STREAM_LINE_BYTES), if *stdout_open => ReadResult::Stdout(line),
-        line = read_limited_line(stderr, stderr_line_buffer, MAX_STREAM_LINE_BYTES), if *stderr_open => ReadResult::Stderr(line),
-        status = child.wait_root() => ReadResult::Exited(status),
-    };
-    match read {
-        ReadResult::Exited(status) => {
-            let status = status.map_err(AppServerError::Io)?;
-            Ok(StreamEvent {
-                event: AppServerEvent::Exited(status),
-                encoded_bytes: 0,
-            })
-        }
-        ReadResult::Stdout(Ok(Some(line))) => {
-            let encoded_bytes = line.len();
-            Ok(StreamEvent {
-                event: classify_message(serde_json::from_str(&line)?),
-                encoded_bytes,
-            })
-        }
-        ReadResult::Stdout(Ok(None)) => {
-            *stdout_open = false;
-            Ok(StreamEvent {
-                event: AppServerEvent::StdoutClosed,
-                encoded_bytes: 0,
-            })
-        }
-        ReadResult::Stdout(Err(LimitedLineError::TooLarge)) => {
-            Err(AppServerError::StreamLineTooLarge {
-                termination_error: None,
-            })
-        }
-        ReadResult::Stdout(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
-        ReadResult::Stderr(Ok(Some(line))) => {
-            let encoded_bytes = line.len();
-            Ok(StreamEvent {
-                event: AppServerEvent::Stderr(line),
-                encoded_bytes,
-            })
-        }
-        ReadResult::Stderr(Ok(None)) => {
-            *stderr_open = false;
-            Ok(StreamEvent {
-                event: AppServerEvent::StderrClosed,
-                encoded_bytes: 0,
-            })
-        }
-        ReadResult::Stderr(Err(LimitedLineError::TooLarge)) => {
-            Err(AppServerError::StreamLineTooLarge {
-                termination_error: None,
-            })
-        }
-        ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+        return match read {
+            ReadResult::Exited(status) => {
+                let status = status.map_err(AppServerError::Io)?;
+                *exit_drain = Some((status, tokio::time::Instant::now() + EXIT_DRAIN_TIMEOUT));
+                continue;
+            }
+            ReadResult::Stdout(Ok(Some(line))) => {
+                let encoded_bytes = line.len();
+                Ok(StreamEvent {
+                    event: classify_message(serde_json::from_str(&line)?),
+                    encoded_bytes,
+                })
+            }
+            ReadResult::Stdout(Ok(None)) => {
+                *stdout_open = false;
+                if exit_drain.is_some() {
+                    continue;
+                }
+                Ok(StreamEvent {
+                    event: AppServerEvent::StdoutClosed,
+                    encoded_bytes: 0,
+                })
+            }
+            ReadResult::Stdout(Err(LimitedLineError::TooLarge)) => {
+                Err(AppServerError::StreamLineTooLarge {
+                    termination_error: None,
+                })
+            }
+            ReadResult::Stdout(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+            ReadResult::Stderr(Ok(Some(line))) => {
+                let encoded_bytes = line.len();
+                Ok(StreamEvent {
+                    event: AppServerEvent::Stderr(line),
+                    encoded_bytes,
+                })
+            }
+            ReadResult::Stderr(Ok(None)) => {
+                *stderr_open = false;
+                if exit_drain.is_some() {
+                    continue;
+                }
+                Ok(StreamEvent {
+                    event: AppServerEvent::StderrClosed,
+                    encoded_bytes: 0,
+                })
+            }
+            ReadResult::Stderr(Err(LimitedLineError::TooLarge)) => {
+                Err(AppServerError::StreamLineTooLarge {
+                    termination_error: None,
+                })
+            }
+            ReadResult::Stderr(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
+        };
     }
 }
 
@@ -387,6 +420,9 @@ impl AppServerProcess {
             stderr_line_buffer: Vec::new(),
             stdout_open: true,
             stderr_open: true,
+            exit_drain: None,
+            #[cfg(test)]
+            delay_reads_until_exit: false,
             queued_events: VecDeque::new(),
             queued_event_bytes: 0,
             unusable: Arc::new(AtomicBool::new(false)),
@@ -529,6 +565,8 @@ impl AppServerProcess {
                             &mut self.stderr_line_buffer,
                             &mut self.stdout_open,
                             &mut self.stderr_open,
+                            &mut self.exit_drain,
+                            #[cfg(test)] self.delay_reads_until_exit,
                         ), if pending.is_none() && !written => match event {
                             Err(error) => SendResult::StreamError(error),
                             Ok(StreamEvent { event: AppServerEvent::Exited(status), .. }) => SendResult::Exited(status),
@@ -1012,6 +1050,9 @@ impl AppServerProcess {
             &mut self.stderr_line_buffer,
             &mut self.stdout_open,
             &mut self.stderr_open,
+            &mut self.exit_drain,
+            #[cfg(test)]
+            self.delay_reads_until_exit,
         )
         .await
         {
@@ -1535,6 +1576,46 @@ pub(super) mod tests {
         test_app_server_with_unix_shell("sh", windows_script, unix_script).await
     }
 
+    #[tokio::test]
+    async fn root_exit_before_pipe_readiness_still_delivers_notification() {
+        let mut process = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"before-exit"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"before-exit"}'; exit 7"#,
+        ).await;
+        process.delay_reads_until_exit = true;
+        let first = tokio::time::timeout(Duration::from_secs(10), process.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(first, AppServerEvent::Notification(ref value) if value["method"] == "before-exit")
+        );
+        let last = tokio::time::timeout(Duration::from_secs(3), process.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(last, AppServerEvent::Exited(status) if status.code() == Some(7)));
+    }
+
+    #[tokio::test]
+    async fn exit_drain_has_a_fixed_deadline_with_open_pipes() {
+        let mut process = test_app_server(
+            r#"$info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $null=[Diagnostics.Process]::Start($info); exit 7"#,
+            r#"sleep 60 & exit 7"#,
+        ).await;
+        process.delay_reads_until_exit = true;
+        let event = tokio::time::timeout(Duration::from_secs(10), process.next_event())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, AppServerEvent::Exited(status) if status.code() == Some(7)));
+        assert!(
+            process.stdout_open || process.stderr_open,
+            "test requires an inherited pipe to stay open"
+        );
+        process.清理报告().await;
+    }
+
     async fn test_app_server_with_unix_shell(
         unix_shell: &str,
         windows脚本: &str,
@@ -1566,6 +1647,8 @@ pub(super) mod tests {
             stderr_line_buffer: Vec::new(),
             stdout_open: true,
             stderr_open: true,
+            exit_drain: None,
+            delay_reads_until_exit: false,
             queued_events: VecDeque::new(),
             queued_event_bytes: 0,
             unusable: Arc::new(AtomicBool::new(false)),
