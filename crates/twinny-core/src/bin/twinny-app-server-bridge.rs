@@ -167,6 +167,7 @@ where
 struct 测试闸门 {
     引用: Mutex<Option<租约检查引用>>,
     原始检查目录: Option<PathBuf>,
+    发送观察: Option<mpsc::UnboundedSender<Value>>,
 }
 
 fn 解析参数() -> Result<配置, String> {
@@ -1244,6 +1245,10 @@ async fn 运行(
                         let 初始化编号 = if 方法 == Some("initialize") { 原始.get("id").cloned() } else { None };
                         let 完成初始化 = 方法 == Some("initialized") && 初始化成功;
                         let 写入任务 = tokio::time::timeout(写入超时, async {
+                            #[cfg(test)]
+                            if let Some(观察) = 配置.测试闸门.as_ref().and_then(|闸门| 闸门.发送观察.as_ref()) {
+                                let _ = 观察.send(原始.clone());
+                            }
                             if 票据.is_some() { 连接.发送原始可取消(原始.clone()).await.map(Some) }
                             else { 连接.发送原始(原始.clone()).await.map(|()| None) }
                         });
@@ -1808,6 +1813,49 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn 票据超限不触及上游发送边界() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-ticket-boundary-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 夹具 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        let 夹具源码 = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bridge_ticket_limit_upstream.rs");
+        assert!(std::process::Command::new("rustc").arg(夹具源码).arg("-o").arg(&夹具).status().unwrap().success());
+        let (观察发送, mut 观察接收) = mpsc::unbounded_channel();
+        let 配置 = 配置 {
+            codex: 夹具, cwd: 目录.clone(), home: Some(目录.clone()), hook: None,
+            测试闸门: Some(Arc::new(测试闸门 { 引用: Mutex::new(None), 原始检查目录: None, 发送观察: Some(观察发送) })),
+        };
+        let (输入发送, 输入) = mpsc::channel(队列上限);
+        let (输出发送, mut 输出接收) = mpsc::channel(输出条数上限);
+        let 任务 = tokio::spawn(async move {
+            let 字节 = AtomicUsize::new(0);
+            let (_结束发送, mut 结束) = oneshot::channel();
+            let (_停滞发送, mut 停滞) = oneshot::channel();
+            运行(配置, 输入, &输出发送, &字节, &mut 结束, &mut 停滞, &mut 输出状态::default()).await
+        });
+        for 票据 in 1..=原始请求上限 {
+            输入发送.send(Ok(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据,"method":"test/request"}}))).await.unwrap();
+            let 消息 = tokio::time::timeout(Duration::from_secs(5), 观察接收.recv()).await.unwrap().unwrap();
+            assert_eq!(消息["id"], 票据);
+        }
+        let 审批 = tokio::time::timeout(Duration::from_secs(5), 输出接收.recv()).await.unwrap().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&审批).unwrap()["message"]["id"], "approval");
+        输入发送.send(Ok(json!({"type":"send","message":{"id":"approval","result":{}}}))).await.unwrap();
+        let 回复 = tokio::time::timeout(Duration::from_secs(5), 观察接收.recv()).await.unwrap().unwrap();
+        assert_eq!(回复["id"], "approval");
+        输入发送.send(Ok(json!({"type":"sendCancelable","ticket":33,"message":{"id":33,"method":"test/request"}}))).await.unwrap();
+        let 结果 = tokio::time::timeout(Duration::from_secs(30), 任务).await.unwrap().unwrap();
+        assert!(!结果.unwrap());
+        let 帧: Vec<Value> = std::iter::from_fn(|| 输出接收.try_recv().ok())
+            .map(|字节| serde_json::from_slice(&字节).unwrap()).collect();
+        assert!(帧.iter().any(|值| 值["type"] == "error" && 值["message"] == "too many pending bridge requests"));
+        assert!(观察接收.try_recv().is_err(), "超限请求触及上游发送边界");
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
     async fn 封存检查超时仍占用名额并在结束后恢复() {
         let 名额 = Arc::new(tokio::sync::Semaphore::new(1));
         let (开始发送, 开始接收) = oneshot::channel();
@@ -1906,6 +1954,7 @@ mod tests {
         let 闸门 = Arc::new(测试闸门 {
             引用: Mutex::new(None),
             原始检查目录: std::env::var_os("TWINNY_TEST_RAW_GATE").map(PathBuf::from),
+            发送观察: None,
         });
         let 配置 = 配置 {
             codex: 程序.into(),
