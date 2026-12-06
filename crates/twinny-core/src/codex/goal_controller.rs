@@ -1955,7 +1955,11 @@ fn 派发独立读取(
             响应 = tokio::time::timeout_at(截止, 请求.等待()) => Some(响应),
         };
         if !matches!(结果, Some(Ok(Ok(_)))) { 请求.取消(); }
-        let 已写入 = matches!(写入.等待().await, Ok(写入终结::已写完整帧));
+        let 写入结果 = 写入.等待().await;
+        if 写入结果.is_err() {
+            let _ = 连接.关闭().await;
+        }
+        let 已写入 = matches!(写入结果, Ok(写入终结::已写完整帧));
         let (结果, 水位) = match 结果 {
             Some(Ok(Ok(响应))) if 已写入 && 守卫.check().is_ok() => {
                 let 结果 = match 响应.结果 {
@@ -2289,6 +2293,50 @@ fn 输出(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn 独立只读取消后排队写入终结前持有租约() {
+        use crate::codex::goal_resume_lock::{目标租约, 锁范围};
+        use crate::codex::goal_unknown_store::{RunningGuard, is_blocked};
+        let 目录 = std::env::temp_dir().join(format!("twinny-read-queued-{}", std::process::id()));
+        std::fs::create_dir_all(&目录).unwrap();
+        let 放行 = 目录.join("release");
+        let win = r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$s.Read($b,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"method":"fixture/partial"}'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $r=[IO.StreamReader]::new($s); $null=$r.ReadLine(); Start-Sleep -Seconds 30"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
+        let unix = r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/partial"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; exec sleep 30"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
+        let 进程 = test_app_server(&win, &unix).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (阻塞请求, _写入) = 连接.发起内部请求("fixture/block", json!({"payload":"x".repeat(2 * 1024 * 1024)}));
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(事件) = 事件.recv().await {
+                if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
+                    && 值["method"] == "fixture/partial" { return; }
+            }
+            panic!("未收到部分写入通知");
+        }).await.unwrap();
+        let 守卫 = RunningGuard::acquire(&目录, "queued-read").unwrap();
+        let 副本 = 控制.clone();
+        let 路径 = 目录.clone();
+        let 请求 = tokio::spawn(async move { 副本.独立读取目标(&路径, "queued-read".into(), 守卫, Duration::from_secs(10)).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        请求.abort();
+        let _ = 请求.await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(is_blocked(&目录, "queued-read").unwrap());
+        assert!(目标租约::获取(&目录, 锁范围::运行, "queued-read").is_err());
+        std::fs::write(&放行, "release").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(租约) = 目标租约::获取(&目录, 锁范围::运行, "queued-read") { drop(租约); break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
+        assert!(is_blocked(&目录, "queued-read").unwrap());
+        drop(阻塞请求);
+        drop(事件);
+        let _ = 控制.关闭().await;
+        let _ = std::fs::remove_dir_all(目录);
+    }
+
     #[tokio::test]
     async fn 独立只读较新目标通知阻止旧快照解除标记() {
         use crate::codex::goal_unknown_store::{RunningGuard, is_blocked};
