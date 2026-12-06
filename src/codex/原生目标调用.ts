@@ -311,7 +311,8 @@ export class 原生目标调用 {
       }
       if (!对象(事件.result) || 事件.result.threadId !== 项.options.threadId ||
           !["completed", "failed", "interrupted"].includes(String(事件.result.status)) || typeof 事件.result.text !== "string") {
-        return this.失败(操作, new Error("invalid goal result"));
+        this.不确定线程.add(项.options.threadId);
+        return this.失败(操作, new TwinnyError("Invalid goal result; outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
       }
       项.已收到结果 = true;
     }
