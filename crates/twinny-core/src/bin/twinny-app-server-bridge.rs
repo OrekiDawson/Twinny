@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_diagnostic::{Harness证据, 短轮次诊断, 网络证据};
-use twinny_core::codex::goal_unknown_store::{GuardError, RunningGuard};
+use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
@@ -763,6 +763,22 @@ async fn 运行(
                         } else { None };
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
+                        let 持久封存 = if 方法.is_some() {
+                            match 目标线程.as_deref() {
+                                Some(线程) => match 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from)) {
+                                    Some(根) => !matches!(goal_unknown_store::is_blocked(&根, 线程), Ok(false)),
+                                    None => true,
+                                },
+                                None => matches!(方法, Some("thread/resume" | "turn/start")),
+                            }
+                        } else { false };
+                        if 持久封存 {
+                            let Some(编号) = 原始.get("id") else { break Err("raw request blocked: Goal outcome unknown or ownership unavailable".into()); };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Goal outcome unknown or ownership unavailable","data":{"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
                         if 方法.is_some() && (原始隔离.创建预留 || (!活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)))
                             || (!停止中.is_empty() && 目标线程.as_ref().is_none_or(|线程| 停止中.contains(线程)))
                             || (!准备任务.is_empty() && 目标线程.as_ref().is_none_or(|线程| 准备任务.contains_key(线程)))
