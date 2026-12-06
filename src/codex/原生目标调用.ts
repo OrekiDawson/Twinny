@@ -281,6 +281,10 @@ export class 原生目标调用 {
       return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", 值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "CODEX_THREAD_GOAL_FAILED"));
     }
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;
+    if (项.代次 && 值.generation !== 项.代次) {
+      this.不确定线程.add(项.options.threadId);
+      return this.失败(值.operationId, new TwinnyError("Goal event generation does not match", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    }
     const 事件 = 值.event;
     const 操作 = 值.operationId;
     if (事件.type === "shortTurnDiagnostic") {

@@ -5,6 +5,24 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it.each([undefined, "8"])("拒绝已登记 Goal 的缺失或错误代次 (%s)", async (generation) => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    const operationId = 命令[0]!.operationId;
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation, event: { type: "result", result: { threadId: "thread", status: "completed", text: "wrong" } } });
+    await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    协议.close();
+    输出.end();
+  });
+
   it("确定拒绝轮次请求后仍允许当前 Goal 继续", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
@@ -20,7 +38,7 @@ describe("原生目标调用", () => {
     const requestId = 命令[1]!.requestId;
     调用.处理事件({ type: "goal/turnResponse", requestId, operationId, threadId: "thread", generation: "7", turnId: "old", command: "turn/interrupt", error: { code: "GOAL_RECOVERY_UNAVAILABLE" } });
     await expect(控制).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
-    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
     await expect(结果).resolves.toMatchObject({ status: "completed" });
     协议.close();
     输出.end();
@@ -44,7 +62,7 @@ describe("原生目标调用", () => {
     await expect(调用.中断轮次({ threadId: "thread", turnId: "turn" }, 1000)).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
     let 结果已交付 = false;
     void 结果.then(() => { 结果已交付 = true; });
-    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
     await Promise.resolve();
     await Promise.resolve();
     expect(结果已交付).toBe(false);
@@ -72,7 +90,7 @@ describe("原生目标调用", () => {
       const 控制 = 调用.中断轮次({ threadId: "thread", turnId: "turn" }, 1000);
       const 检查 = expect(控制).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
       const 请求 = 命令[1]!;
-      调用.处理事件({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+      调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
       await Promise.resolve();
       if (场景 === "mismatch") 调用.处理事件({ type: "goal/turnResponse", requestId: 请求.requestId, operationId, threadId: "thread", generation: "8", turnId: "turn", command: "turn/interrupt", result: {} });
       else await vi.advanceTimersByTimeAsync(1000);
@@ -334,7 +352,7 @@ describe("原生目标调用", () => {
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
     const operationId = 命令[0]!.operationId;
     输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "42" })}\n`);
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "turnStarted", turnId: "early" } })}\n`);
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", generation: "42", event: { type: "turnStarted", turnId: "early" } })}\n`);
     await new Promise((resolve) => setImmediate(resolve));
     expect(准备).toHaveBeenCalledOnce();
     expect(轮次).toEqual(["early"]);
@@ -342,7 +360,7 @@ describe("原生目标调用", () => {
     完成准备();
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令[1]).toMatchObject({ type: "goal/dispatch", operationId, generation: "42", action: { type: "set", objective: "goal" } });
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", generation: "42", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
     await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
     协议.close();
     输出.end();
@@ -370,7 +388,7 @@ describe("原生目标调用", () => {
     const operationId = 命令[0]!.operationId;
     输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "7" })}\n`);
     await new Promise((resolve) => setImmediate(resolve));
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "failure", code: "CODEX_THREAD_GOAL_FAILED" } })}\n`);
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "failure", code: "CODEX_THREAD_GOAL_FAILED" } })}\n`);
     await new Promise((resolve) => setImmediate(resolve));
     expect(已结束).toBe(false);
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
