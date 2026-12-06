@@ -97,7 +97,11 @@ export function checkMigrationGuard(root = repositoryRoot) {
 
 // 扫描 Git 追踪的整个项目，不依赖生产目录名称来认定新代码合法。
 const sourceExtension = /\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|fish|ksh|ps(?:1|d1|m1)|cmd|bat|kt|kts|java|scala|groovy|go|c|cc|cpp|cxx|h|hpp|cs|fs|fsx|rb|php|pl|lua|swift|m|mm|dart|zig|nim|r|jl|exs?|erl|hrl|clj[sc]?|lisp|vue|svelte|html|wasm)$/i;
-const 既有无扩展名资源 = new Set([".gitignore", ".python-version", "LICENSE"]);
+const 既有无扩展名资源 = {
+  ".gitignore": "7fd3c3182f6c45fcf8b00917be3298b8ec35ed3e8dbc4f743a8daf58c8e6755a",
+  ".python-version": "4f4c88910b6d485ae689143880e5e81b595a48a51ecb391b2f14feaec106d180",
+  LICENSE: "d708fac2c71873b82795fa5f5bfc9d5c28ee4534d11f3a7a245fcb65022d9935",
+};
 
 function 含解释器声明(file) {
   const fd = openSync(file, "r");
@@ -137,7 +141,7 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
   const files = new Set(trackedFiles);
   const errors = [];
   const { frozenLegacy, allowedFiles } = policy;
-  const nonCodeResources = policy.nonCodeResources ?? {};
+  const 非代码资源 = policy.nonCodeResources ?? {};
   for (const [file, hash] of Object.entries(frozenLegacy)) {
     if (!safeSourcePath(file) || !file.startsWith("src/") || !sourceExtension.test(file) ||
         typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
@@ -155,8 +159,10 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
     }
   }
 
-  for (const [file, purpose] of Object.entries(nonCodeResources)) {
-    if (!safeSourcePath(file) || path.extname(file) !== "" || typeof purpose !== "string" || !purpose.trim()) {
+  for (const [file, resource] of Object.entries(非代码资源)) {
+    if (!safeSourcePath(file) || path.extname(file) !== "" || !plainRecord(resource) ||
+        typeof resource.purpose !== "string" || !resource.purpose.trim() ||
+        typeof resource.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(resource.sha256)) {
       errors.push(`无效的非代码资源项：${file}`);
     } else if (!files.has(file)) {
       errors.push(`资源文件已删除，请同步移除登记：${file}`);
@@ -175,12 +181,18 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
     let bytes;
     try {
       let source = sourceExtension.test(file) || extensionless;
-      if (extensionless && (既有无扩展名资源.has(file) || Object.hasOwn(nonCodeResources, file))) {
+      if (extensionless && (Object.hasOwn(既有无扩展名资源, file) || Object.hasOwn(非代码资源, file))) {
         if (!lstatSync(absolute).isFile()) {
           errors.push(`非代码资源必须是普通文件：${file}`);
           continue;
         }
         source = 含解释器声明(absolute);
+        if (!source) {
+          const 内容 = readFileSync(absolute).toString("latin1").replaceAll("\r\n", "\n");
+          const 摘要 = createHash("sha256").update(内容, "latin1").digest("hex");
+          const 登记摘要 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.sha256 : 既有无扩展名资源[file];
+          if (摘要 !== 登记摘要) errors.push(`非代码资源内容已修改，请重新审核登记：${file}`);
+        }
       }
       if (!source) continue;
       if (!lstatSync(absolute).isFile()) {
