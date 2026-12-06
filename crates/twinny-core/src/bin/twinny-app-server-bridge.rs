@@ -148,18 +148,24 @@ struct 原始检查 {
     结果: Pin<Box<dyn Future<Output = bool> + Send>>,
 }
 
-async fn 有界封存检查<F>(名额: Arc<tokio::sync::Semaphore>, 超时: Duration, 检查: F) -> bool
+async fn 有界封存检查<F>(
+    名额: Arc<tokio::sync::Semaphore>, 超时: Duration, 检查: F
+) -> bool
 where
     F: FnOnce() -> bool + Send + 'static,
 {
-    let Ok(许可) = 名额.try_acquire_owned() else { return true; };
+    let Ok(许可) = 名额.try_acquire_owned() else {
+        return true;
+    };
     let (发送, 接收) = oneshot::channel();
     let 任务 = std::thread::Builder::new().spawn(move || {
         let 结果 = 检查();
         drop(许可);
         let _ = 发送.send(结果);
     });
-    if 任务.is_err() { return true; }
+    if 任务.is_err() {
+        return true;
+    }
     !matches!(tokio::time::timeout(超时, 接收).await, Ok(Ok(false)))
 }
 
@@ -1815,17 +1821,37 @@ mod tests {
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {
         let 目录 = std::env::temp_dir().join(format!(
-            "twinny-ticket-boundary-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            "twinny-ticket-boundary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir(&目录).unwrap();
         let 夹具 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
-        let 夹具源码 = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bridge_ticket_limit_upstream.rs");
-        assert!(std::process::Command::new("rustc").arg(夹具源码).arg("-o").arg(&夹具).status().unwrap().success());
+        let 夹具源码 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/bridge_ticket_limit_upstream.rs");
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(夹具源码)
+                .arg("-o")
+                .arg(&夹具)
+                .status()
+                .unwrap()
+                .success()
+        );
         let (观察发送, mut 观察接收) = mpsc::unbounded_channel();
         let 配置 = 配置 {
-            codex: 夹具, cwd: 目录.clone(), home: Some(目录.clone()), hook: None,
-            测试闸门: Some(Arc::new(测试闸门 { 引用: Mutex::new(None), 原始检查目录: None, 发送观察: Some(观察发送) })),
+            codex: 夹具,
+            cwd: 目录.clone(),
+            home: Some(目录.clone()),
+            hook: None,
+            测试闸门: Some(Arc::new(测试闸门 {
+                引用: Mutex::new(None),
+                原始检查目录: None,
+                发送观察: Some(观察发送),
+            })),
         };
         let (输入发送, 输入) = mpsc::channel(队列上限);
         let (输出发送, mut 输出接收) = mpsc::channel(输出条数上限);
@@ -1833,24 +1859,58 @@ mod tests {
             let 字节 = AtomicUsize::new(0);
             let (_结束发送, mut 结束) = oneshot::channel();
             let (_停滞发送, mut 停滞) = oneshot::channel();
-            运行(配置, 输入, &输出发送, &字节, &mut 结束, &mut 停滞, &mut 输出状态::default()).await
+            运行(
+                配置,
+                输入,
+                &输出发送,
+                &字节,
+                &mut 结束,
+                &mut 停滞,
+                &mut 输出状态::default(),
+            )
+            .await
         });
         for 票据 in 1..=原始请求上限 {
             输入发送.send(Ok(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据,"method":"test/request"}}))).await.unwrap();
-            let 消息 = tokio::time::timeout(Duration::from_secs(5), 观察接收.recv()).await.unwrap().unwrap();
+            let 消息 = tokio::time::timeout(Duration::from_secs(5), 观察接收.recv())
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(消息["id"], 票据);
         }
-        let 审批 = tokio::time::timeout(Duration::from_secs(5), 输出接收.recv()).await.unwrap().unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&审批).unwrap()["message"]["id"], "approval");
-        输入发送.send(Ok(json!({"type":"send","message":{"id":"approval","result":{}}}))).await.unwrap();
-        let 回复 = tokio::time::timeout(Duration::from_secs(5), 观察接收.recv()).await.unwrap().unwrap();
+        let 审批 = tokio::time::timeout(Duration::from_secs(5), 输出接收.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&审批).unwrap()["message"]["id"],
+            "approval"
+        );
+        输入发送
+            .send(Ok(
+                json!({"type":"send","message":{"id":"approval","result":{}}}),
+            ))
+            .await
+            .unwrap();
+        let 回复 = tokio::time::timeout(Duration::from_secs(5), 观察接收.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(回复["id"], "approval");
         输入发送.send(Ok(json!({"type":"sendCancelable","ticket":33,"message":{"id":33,"method":"test/request"}}))).await.unwrap();
-        let 结果 = tokio::time::timeout(Duration::from_secs(30), 任务).await.unwrap().unwrap();
+        let 结果 = tokio::time::timeout(Duration::from_secs(30), 任务)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!结果.unwrap());
         let 帧: Vec<Value> = std::iter::from_fn(|| 输出接收.try_recv().ok())
-            .map(|字节| serde_json::from_slice(&字节).unwrap()).collect();
-        assert!(帧.iter().any(|值| 值["type"] == "error" && 值["message"] == "too many pending bridge requests"));
+            .map(|字节| serde_json::from_slice(&字节).unwrap())
+            .collect();
+        assert!(
+            帧.iter()
+                .any(|值| 值["type"] == "error"
+                    && 值["message"] == "too many pending bridge requests")
+        );
         assert!(观察接收.try_recv().is_err(), "超限请求触及上游发送边界");
         std::fs::remove_dir_all(目录).unwrap();
     }
@@ -1860,21 +1920,29 @@ mod tests {
         let 名额 = Arc::new(tokio::sync::Semaphore::new(1));
         let (开始发送, 开始接收) = oneshot::channel();
         let (释放发送, 释放接收) = std::sync::mpsc::channel();
-        let 检查 = tokio::spawn(有界封存检查(名额.clone(), Duration::from_millis(50), move || {
-            let _ = 开始发送.send(());
-            let _ = 释放接收.recv();
-            false
-        }));
+        let 检查 = tokio::spawn(有界封存检查(
+            名额.clone(),
+            Duration::from_millis(50),
+            move || {
+                let _ = 开始发送.send(());
+                let _ = 释放接收.recv();
+                false
+            },
+        ));
         开始接收.await.unwrap();
         assert!(检查.await.unwrap());
         assert!(有界封存检查(名额.clone(), Duration::from_secs(1), || false).await);
         释放发送.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if 名额.available_permits() == 1 { break; }
+                if 名额.available_permits() == 1 {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(!有界封存检查(名额.clone(), Duration::from_secs(1), || false).await);
         assert!(有界封存检查(名额.clone(), Duration::from_secs(1), || true).await);
         assert!(有界封存检查(名额, Duration::from_secs(1), || panic!("check failed")).await);
@@ -2035,19 +2103,36 @@ mod tests {
    });
    writeln!(out, "{{\"id\":{},\"result\":true}}", request_id(&line)).unwrap();
   } else if line.contains("test/first") {"#);
-        let 目录 = std::env::temp_dir().join(format!("twinny-raw-check-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-raw-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&目录).unwrap();
         let 源 = 目录.join("fixture.rs");
         let 程序 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&源, &夹具).unwrap();
-        assert!(std::process::Command::new("rustc").arg(&源).arg("-o").arg(&程序).status().unwrap().success());
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(&源)
+                .arg("-o")
+                .arg(&程序)
+                .status()
+                .unwrap()
+                .success()
+        );
         let mut 子进程 = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::桥子进程入口", "--nocapture"])
             .env("TWINNY_BRIDGE_TEST_FIXTURE", &程序)
             .env("TWINNY_BRIDGE_TEST_HOME", &目录)
             .env("TWINNY_TEST_RAW_GATE", &目录)
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let 输入 = 子进程.stdin.take().unwrap();
         let stdout = 子进程.stdout.take().unwrap();
         let (发送, 输出) = std::sync::mpsc::channel();
@@ -2056,15 +2141,25 @@ mod tests {
         std::thread::spawn(move || {
             for 行 in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(帧) = serde_json::from_str::<Value>(&行) {
-                    if 发送.send(帧).is_err() { break; }
-                } else { 子诊断.lock().unwrap().push(行); }
+                    if 发送.send(帧).is_err() {
+                        break;
+                    }
+                } else {
+                    子诊断.lock().unwrap().push(行);
+                }
             }
         });
-        let mut 桥 = 测试桥进程 { 子进程, 输入, 输出, 诊断 };
+        let mut 桥 = 测试桥进程 {
+            子进程,
+            输入,
+            输出,
+            诊断,
+        };
         桥.发送(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
         assert_eq!(桥.读取()["message"]["id"], 1);
         桥.发送(json!({"type":"send","message":{"method":"initialized"}}));
-        桥.读取(); 桥.读取();
+        桥.读取();
+        桥.读取();
         桥.发送(json!({"type":"send","message":{"id":40,"method":"test/async-notification"}}));
         assert_eq!(桥.读取()["message"]["id"], 40);
         let 等待进入 = || {
@@ -2079,7 +2174,10 @@ mod tests {
         等待进入();
         assert_eq!(桥.读取()["message"]["method"], "test/check-progress");
         桥.发送(json!({"type":"send","message":{"id":42,"method":"test/readonly-ping","params":{"threadId":"s"}}}));
-        assert!(matches!(桥.输出.recv_timeout(Duration::from_millis(150)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        assert!(matches!(
+            桥.输出.recv_timeout(Duration::from_millis(150)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
         std::fs::remove_file(目录.join("hold")).unwrap();
         assert_eq!(桥.读取()["message"]["id"], 41);
         assert_eq!(桥.读取()["message"]["id"], 42);
@@ -2094,23 +2192,41 @@ mod tests {
         桥.发送(json!({"type":"send","message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         let 拒绝 = 桥.读取();
         assert_eq!(拒绝["message"]["id"], 45);
-        assert_eq!(拒绝["message"]["error"]["data"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+        assert_eq!(
+            拒绝["message"]["error"]["data"]["code"],
+            "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+        );
         std::fs::remove_file(目录.join("hold")).unwrap();
         桥.发送(json!({"type":"goal/run","operationId":"lease","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
         loop {
             let 帧 = 桥.读取();
             assert_ne!(帧["type"], "goal/rejected", "{帧}");
-            if 帧["message"]["id"] == "goal-approval" { break; }
+            if 帧["message"]["id"] == "goal-approval" {
+                break;
+            }
         }
         std::fs::remove_file(目录.join("entered")).unwrap();
         std::fs::write(目录.join("hold"), b"").unwrap();
         桥.发送(json!({"type":"send","message":{"id":46,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         等待进入();
         std::fs::remove_file(目录.join("hold")).unwrap();
-        let 拒绝 = loop { let 帧 = 桥.读取(); if 帧["message"]["id"] == 46 { break 帧; } };
-        assert_eq!(拒绝["message"]["error"]["data"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+        let 拒绝 = loop {
+            let 帧 = 桥.读取();
+            if 帧["message"]["id"] == 46 {
+                break 帧;
+            }
+        };
+        assert_eq!(
+            拒绝["message"]["error"]["data"]["code"],
+            "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+        );
         桥.发送(json!({"type":"send","message":{"id":47,"method":"test/readonly-ping","params":{"threadId":"s"}}}));
-        let 独立 = loop { let 帧 = 桥.读取(); if 帧["message"]["id"] == 47 { break 帧; } };
+        let 独立 = loop {
+            let 帧 = 桥.读取();
+            if 帧["message"]["id"] == 47 {
+                break 帧;
+            }
+        };
         assert_eq!(独立["message"]["result"], "pong");
         桥.发送(json!({"type":"close"}));
         let 状态 = 桥.子进程.wait().unwrap();
