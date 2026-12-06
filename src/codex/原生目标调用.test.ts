@@ -502,7 +502,7 @@ describe("原生目标调用", () => {
     输出.end();
   });
 
-  it("发送确认前连接结束时，仍向调用方返回关闭错误", async () => {
+  it("发送确认前连接结束时，不能假定请求未派发", async () => {
     const 输出 = new PassThrough();
     const 传输 = new 原生桥接传输(输出, new PassThrough());
     let 放行!: () => void;
@@ -515,12 +515,35 @@ describe("原生目标调用", () => {
     调用 = new 原生目标调用(传输, 协议);
     协议.start();
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
-    const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+    const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     输出.end();
     await 协议.waitForClose();
     await new Promise((完成) => setImmediate(完成));
     放行();
     await 断言;
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+  });
+
+  it("已登记目标的桥接连接关闭时保留未知状态", async () => {
+    const 输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(输出, new PassThrough());
+    let 操作: unknown;
+    vi.spyOn(传输, "发送控制").mockImplementation(async (命令) => { 操作 = 命令.operationId; });
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, {
+      resumeParams: {}, settingsParams: {}, model: "model", modelProvider: "provider", reasoningEffort: null
+    });
+    const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    调用.处理事件({ type: "goal/started", operationId: 操作, threadId: "thread", generation: "7" });
+    输出.end();
+    await 协议.waitForClose();
+    await 断言;
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
   });
 
   it("关闭后等待桥接尾部的清理报告", async () => {

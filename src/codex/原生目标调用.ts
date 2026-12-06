@@ -461,7 +461,10 @@ export class 原生目标调用 {
     for (const requestId of this.暂停等待.keys()) this.结束暂停请求(requestId, true);
     for (const requestId of this.轮次等待.keys()) this.结束轮次请求(requestId, true);
     for (const [操作, 项] of this.运行中) {
-      if (!项.已收到结果) this.失败(操作, new TwinnyError("Codex bridge closed", "CODEX_PROTOCOL_CLOSED"));
+      if (!项.已收到结果) {
+        this.不确定线程.add(项.options.threadId);
+        this.失败(操作, new TwinnyError("Goal outcome is unknown after bridge closure", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+      }
     }
   }
 }
