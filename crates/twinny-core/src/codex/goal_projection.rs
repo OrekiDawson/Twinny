@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use thiserror::Error;
+use super::goal_short_turn::短轮次监测;
 
 const 轮次记录上限: usize = 4096;
 const 轮次标识字节上限: usize = 1024;
@@ -84,6 +85,8 @@ pub struct 回读标记 {
 /// 只关联官方事件，不推断 Goal 何时应推进或完成。
 pub struct 目标投影 {
     线程: String,
+    短轮次: 短轮次监测,
+    待诊断短轮次: bool,
     当前轮次: Option<String>,
     已观察: HashSet<String>,
     轮次顺序: HashMap<String, usize>,
@@ -119,6 +122,8 @@ impl 目标投影 {
     pub fn 新建(线程: String) -> Self {
         Self {
             线程,
+            短轮次: 短轮次监测::default(),
+            待诊断短轮次: false,
             当前轮次: None,
             已观察: HashSet::new(),
             轮次顺序: HashMap::new(),
@@ -163,6 +168,11 @@ impl 目标投影 {
         self.目标状态.as_deref()
     }
 
+    /// 此提示只表示观察到连续短轮次，不改变官方 Goal 或续跑行为。
+    pub fn 取出短轮次诊断(&mut self) -> bool {
+        std::mem::take(&mut self.待诊断短轮次)
+    }
+
     pub fn 当前目标(&self) -> Option<&Value> {
         self.当前目标.as_ref()
     }
@@ -203,6 +213,8 @@ impl 目标投影 {
     /// 仅在调用方已确认重新激活 Goal 后，隔离此前激活周期的事件。
     pub fn 开始新激活周期(&mut self) {
         self.退役轮次.extend(self.已观察.iter().cloned());
+        self.短轮次 = 短轮次监测::default();
+        self.待诊断短轮次 = false;
         self.当前轮次 = None;
         self.暂停轮次 = None;
         self.终态轮次 = None;
@@ -321,6 +333,9 @@ impl 目标投影 {
                     return Ok(());
                 }
                 self.检查容量(轮次)?;
+                if !self.已完成.contains_key(轮次) && self.目标状态.as_deref() == Some("active") {
+                    self.短轮次.开始(轮次, std::time::Instant::now());
+                }
                 self.已开始.insert(轮次.to_owned());
                 let 顺序 = self.轮次顺序.len() + 1;
                 self.轮次顺序.insert(轮次.to_owned(), 顺序);
@@ -392,6 +407,12 @@ impl 目标投影 {
                     self.当前轮次 = Some(轮次.to_owned());
                 }
                 if let Some(状态) = 参数.pointer("/turn/status").and_then(Value::as_str) {
+                    if !self.已完成.contains_key(轮次)
+                        && self.短轮次.完成(轮次, std::time::Instant::now(), 状态)
+                        && self.目标状态.as_deref() == Some("active")
+                    {
+                        self.待诊断短轮次 = true;
+                    }
                     self.已完成
                         .entry(轮次.to_owned())
                         .or_insert_with(|| 状态.to_owned());
@@ -481,11 +502,17 @@ impl 目标投影 {
                     None
                 };
                 self.目标状态 = Some(状态.to_owned());
+                if 状态 != "active" {
+                    self.短轮次 = 短轮次监测::default();
+                    self.待诊断短轮次 = false;
+                }
                 self.当前目标 = Some(参数["goal"].clone());
                 self.目标已清除 = false;
             }
             Some("thread/goal/cleared") => {
                 self.丢弃待确认目标();
+                self.短轮次 = 短轮次监测::default();
+                self.待诊断短轮次 = false;
                 self.版本 = self.版本.wrapping_add(1);
                 self.目标状态 = None;
                 self.当前目标 = None;
@@ -690,6 +717,57 @@ mod tests {
 
     fn 轮次事件(方法: &str, 线程: &str, 轮次: &str, 状态: &str) -> Value {
         json!({"method": 方法, "params": {"threadId": 线程, "turn": {"id": 轮次, "status": 状态}}})
+    }
+
+    #[test]
+    fn 连续短轮次只产生一次诊断提示且不改变目标状态() {
+        let mut 投影 = 目标投影::新建("thread".into());
+        投影.处理通知(&json!({"method":"thread/goal/updated","params":{
+            "threadId":"thread","goal":{"threadId":"thread","status":"active"}
+        }})).unwrap();
+        for 轮次 in ["one", "two", "three"] {
+            投影.处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress")).unwrap();
+            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+        }
+        assert!(投影.取出短轮次诊断());
+        assert!(!投影.取出短轮次诊断());
+        assert_eq!(投影.目标状态(), Some("active"));
+    }
+
+    #[test]
+    fn 暂停与新激活周期不继承短轮次提示() {
+        let mut 投影 = 目标投影::新建("thread".into());
+        let 更新 = |状态| json!({"method":"thread/goal/updated","params":{
+            "threadId":"thread","goal":{"threadId":"thread","status":状态}
+        }});
+        投影.处理通知(&更新("active")).unwrap();
+        for 轮次 in ["one", "two", "three"] {
+            投影.处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress")).unwrap();
+            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+        }
+        投影.处理通知(&更新("paused")).unwrap();
+        assert!(!投影.取出短轮次诊断());
+        投影.开始新激活周期();
+        投影.处理通知(&更新("active")).unwrap();
+        投影.处理通知(&轮次事件("turn/started", "thread", "four", "inProgress")).unwrap();
+        投影.处理通知(&轮次事件("turn/completed", "thread", "four", "completed")).unwrap();
+        assert!(!投影.取出短轮次诊断());
+    }
+
+    #[test]
+    fn 未确认活动目标的轮次不进入短轮次计数() {
+        let mut 投影 = 目标投影::新建("thread".into());
+        投影.处理通知(&轮次事件("turn/started", "thread", "before", "inProgress")).unwrap();
+        投影.处理通知(&json!({"method":"thread/goal/updated","params":{
+            "threadId":"thread","goal":{"threadId":"thread","status":"active"}
+        }})).unwrap();
+        投影.处理通知(&轮次事件("turn/completed", "thread", "before", "completed")).unwrap();
+        for 轮次 in ["one", "two"] {
+            投影.处理通知(&轮次事件("turn/started", "thread", 轮次, "inProgress")).unwrap();
+            投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
+        }
+        assert!(!投影.取出短轮次诊断());
     }
 
     #[test]
