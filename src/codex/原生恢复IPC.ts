@@ -22,6 +22,8 @@ export class 原生恢复IPC {
   private 已确认 = false;
   private 已结束 = false;
   private 已关闭 = false;
+  private 确认超时 = 0;
+  private 确认定时器?: ReturnType<typeof setTimeout>;
   private readonly 关闭监听 = () => this.关闭();
 
   get 跟踪已确认(): boolean { return this.已确认; }
@@ -33,11 +35,13 @@ export class 原生恢复IPC {
 
   async 开始(requestTimeoutMs: number, completionTimeoutMs = 0): Promise<void> {
     if (this.已关闭 || this.已开始) throw new TwinnyError("Recovery IPC is unavailable", "GOAL_RECOVERY_UNAVAILABLE");
-    if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0 || !Number.isSafeInteger(completionTimeoutMs) || completionTimeoutMs < 0) {
+    if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0 || requestTimeoutMs > 2_147_483_647 || !Number.isSafeInteger(completionTimeoutMs) || completionTimeoutMs < 0) {
       throw new Error("invalid recovery timeout");
     }
     this.已开始 = true;
+    this.确认超时 = requestTimeoutMs;
     const 响应 = new Promise<void>((完成, 拒绝) => { this.开始等待 = { 完成, 拒绝 }; });
+    this.开始确认计时();
     void this.发送({ type: "goal/start", action: { type: "recover" }, requestTimeoutMs, completionTimeoutMs });
     return 响应;
   }
@@ -57,6 +61,7 @@ export class 原生恢复IPC {
     if (this.已关闭 || !this.已确认 || this.已结束 || this.停止等待) return Promise.reject(new TwinnyError("Recovery IPC is unavailable", "GOAL_RECOVERY_UNAVAILABLE"));
     this.已结束 = true;
     const 响应 = new Promise<boolean>((完成, 拒绝) => { this.停止等待 = { 完成, 拒绝 }; });
+    this.开始确认计时();
     void this.发送({ type: "goal/stop" });
     return 响应;
   }
@@ -65,17 +70,20 @@ export class 原生恢复IPC {
   处理事件(value: unknown): boolean {
     if (!对象(value) || value.operationId !== this.操作 || value.threadId !== this.线程) return false;
     if (value.type === "goal/started" && this.开始等待) {
+      this.结束确认计时();
       const 等待 = this.开始等待; this.开始等待 = undefined; this.已确认 = true; 等待.完成(); return true;
     }
     if (value.type === "goal/rejected") {
       const 等待 = this.开始等待 ?? this.停止等待;
       if (!等待) return false;
+      this.结束确认计时();
       const 结果未知 = value.outcomeUnknown === true || this.停止等待 !== undefined;
       this.开始等待 = undefined; this.停止等待 = undefined; this.已结束 = true;
       等待.拒绝(new TwinnyError("Recovery tracking was rejected", 结果未知 ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
       return true;
     }
     if (value.type === "goal/stopped" && this.停止等待 && typeof value.tracked === "boolean") {
+      this.结束确认计时();
       const 等待 = this.停止等待; this.停止等待 = undefined; 等待.完成(value.tracked); return true;
     }
     if (value.type !== "goal/recoveryResponse" || typeof value.requestId !== "string") return false;
@@ -96,6 +104,7 @@ export class 原生恢复IPC {
   关闭(): void {
     if (this.已关闭) return;
     this.已关闭 = true;
+    this.结束确认计时();
     this.协议.off("close", this.关闭监听);
     const 错误 = new TwinnyError("Recovery connection closed; outcome may be unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
     this.开始等待?.拒绝(错误); this.开始等待 = undefined;
@@ -120,6 +129,15 @@ export class 原生恢复IPC {
   private async 发送(消息: Record<string, unknown>): Promise<void> {
     try { await this.传输.发送控制({ ...消息, operationId: this.操作, threadId: this.线程 }); }
     catch { this.关闭(); }
+  }
+
+  private 开始确认计时(): void {
+    this.确认定时器 = setTimeout(() => this.关闭(), this.确认超时);
+  }
+
+  private 结束确认计时(): void {
+    if (this.确认定时器 !== undefined) clearTimeout(this.确认定时器);
+    this.确认定时器 = undefined;
   }
 }
 

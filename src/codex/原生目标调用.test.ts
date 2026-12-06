@@ -5,6 +5,38 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it.each(["start", "stop"] as const)("恢复 %s 确认超时后结束结果并隔离线程", async (阶段) => {
+    vi.useFakeTimers();
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    try {
+      const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
+      const 开始 = 控制.开始(1000);
+      let 确认 = 开始;
+      if (阶段 === "stop") {
+        调用.处理事件({ type: "goal/started", operationId: 控制.操作, threadId: "thread" });
+        await 开始;
+        确认 = 控制.停止().then(() => undefined);
+      }
+      const 确认检查 = expect(确认).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      const 结果检查 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all([确认检查, 结果检查]);
+      await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    } finally {
+      调用.关闭();
+      协议.close();
+      输出.end();
+      vi.useRealTimers();
+    }
+  });
   it("已确认恢复的停止请求被拒绝时保持结果未知", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
