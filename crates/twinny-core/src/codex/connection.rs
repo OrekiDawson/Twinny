@@ -847,7 +847,13 @@ async fn 发送期间处理(
                 唤醒副本.notify_one();
                 return Ok(Some(事件));
             }
+            #[cfg(test)]
+            let 测试暂存通知 = matches!(&事件, AppServerEvent::Notification(v) if v["method"] == "test/staged-before-close") && !暂存.is_empty();
             let 结果 = 处理.暂存或处理(&mut 队列, 暂存, &mut 暂存序号, 事件);
+            #[cfg(test)]
+            if 测试暂存通知 && 结果.is_ok() {
+                tests::通知测试暂存完成();
+            }
             暂存数量副本.store(暂存.len(), Ordering::Release);
             待入队字节副本.store(0, Ordering::Release);
             唤醒副本.notify_one();
@@ -982,7 +988,7 @@ async fn 运行连接(
             if 标准输出已关闭 {
                 等待清理后的退出状态 = true;
             }
-            if (进程.写入时已观察退出() || 标准输出已关闭)
+            if !matches!(&写入结果, 写入结果::完成(Ok(())))
                 && 处理
                     .提交暂存(&mut 待发送事件, &mut 暂存事件, 待确认编号, true)
                     .is_err()
@@ -1383,6 +1389,13 @@ mod tests {
 
     type 竞争闸门 = (bool, oneshot::Sender<()>, oneshot::Receiver<()>);
     static 写入竞争闸门: std::sync::OnceLock<Mutex<HashMap<String, 竞争闸门>>> = std::sync::OnceLock::new();
+    static 测试暂存完成: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+
+    pub(super) fn 通知测试暂存完成() {
+        if let Some(发送) = 测试暂存完成.lock().unwrap().take() {
+            let _ = 发送.send(());
+        }
+    }
 
     pub(super) async fn 等待写入竞争闸门(方法: &str, 已开始: bool) {
         let 闸门 = {
@@ -1637,6 +1650,35 @@ mod tests {
     #[tokio::test]
     async fn 未确认提前响应后的通知和退出保持顺序() {
         验证写入中退出(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn 写入被关闭时保留未确认响应之后的通知() {
+        let (已暂存, 等待暂存) = oneshot::channel();
+        assert!(测试暂存完成.lock().unwrap().replace(已暂存).is_none());
+        let 进程 = test_app_server(
+            r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=0; while($n -lt 4096){$n += $s.Read($b,$n,4096-$n)}; [Console]::Out.WriteLine('{"id":1,"result":{}}'); [Console]::Out.WriteLine('{"method":"test/staged-before-close"}'); [Console]::Out.Flush(); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":1,"result":{}}' '{"method":"test/staged-before-close"}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        let 发送连接 = 连接.clone();
+        let 发送 = tokio::spawn(async move {
+            发送连接.发送原始(json!({"id":"client", "method":"big", "params":{"data":"x".repeat(2 * 1024 * 1024)}})).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), 等待暂存).await.unwrap().unwrap();
+        let 关闭连接 = 连接.clone();
+        let 关闭 = tokio::spawn(async move { 关闭连接.关闭().await });
+        let 通知 = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some((_, 项)) = 事件.recv有序项().await {
+                if let 连接流项::事件(AppServerEvent::Notification(v)) = 项 {
+                    if v["method"] == "test/staged-before-close" { return true; }
+                }
+            }
+            false
+        }).await.unwrap();
+        assert!(通知);
+        assert!(发送.await.unwrap().is_err());
+        let _ = 关闭.await.unwrap();
     }
 
     #[tokio::test]

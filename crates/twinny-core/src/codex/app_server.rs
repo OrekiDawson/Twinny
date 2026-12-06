@@ -643,10 +643,6 @@ impl AppServerProcess {
         self.写入时退出状态.take()
     }
 
-    pub(crate) fn 写入时已观察退出(&self) -> bool {
-        self.写入时退出状态.is_some()
-    }
-
     pub(crate) fn 写入时已观察标准输出关闭(&self) -> bool {
         self.写入时标准输出已关闭
     }
