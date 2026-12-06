@@ -550,7 +550,13 @@ impl 恢复资源 {
                             )
                             .await
                     }
-                    .map_err(恢复错误::请求);
+                    ;
+                    let 结果 = match 结果 {
+                        Err(super::goal_controller::恢复请求错误::目标缺失) if 运行暂停 => {
+                            Ok(json!({"goal": null}))
+                        }
+                        其他 => 其他,
+                    }.map_err(恢复错误::请求);
                     let 屏障结果 = 屏障接收.await;
                     match (结果, 屏障结果) {
                         (Ok(值), Ok(())) => Ok(值),
@@ -1258,6 +1264,30 @@ mod tests {
             .is_err()
         );
         drop(结果);
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
+    }
+
+    #[tokio::test]
+    async fn 运行中暂停空目标不写入也不封存服务() {
+        use crate::codex::{
+            app_server::tests::test_app_server, connection::Codex连接, goal_controller::目标控制器,
+        };
+        let 目录 = 协调测试目录::新建();
+        let 进程 = test_app_server(
+            r#"$status='active'; $gets=0; while($line=[Console]::In.ReadLine()) { $q=$line|ConvertFrom-Json; switch($q.method) { 'thread/goal/get' { $gets++; if($gets -ge 3) { $r=@{goal=$null} } else { $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } } 'thread/goal/set' { $status=$q.params.status; $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } 'thread/resume' { $r=@{thread=@{id='t'};model='model';modelProvider='provider';reasoningEffort='high'} } 'thread/settings/update' { $r=@{} } default { exit 3 } }; [Console]::Out.WriteLine((@{id=$q.id;result=$r}|ConvertTo-Json -Depth 10 -Compress)) }"#,
+            r#"status=active; gets=0; while IFS= read -r line; do case "$line" in *'"method":"thread/goal/get"'*) gets=$((gets+1)); if [ "$gets" -ge 3 ]; then result='{"goal":null}'; else result="{\"goal\":{\"threadId\":\"t\",\"status\":\"$status\",\"updatedAt\":42}}"; fi;; *'"method":"thread/goal/set"'*'"status":"paused"'*) status=paused; result='{"goal":{"threadId":"t","status":"paused","updatedAt":42}}';; *'"method":"thread/goal/set"'*'"status":"active"'*) status=active; result='{"goal":{"threadId":"t","status":"active","updatedAt":42}}';; *'"method":"thread/resume"'*) result='{"thread":{"id":"t"},"model":"model","modelProvider":"provider","reasoningEffort":"high"}';; *'"method":"thread/settings/update"'*) result='{}';; *) exit 3;; esac; id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); printf '{"id":%s,"result":%s}\n' "$id" "$result"; done"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
+        let 环境 = 真实恢复环境::新建(目录.0.clone(), "op".into(), 控制.clone(), std::time::Duration::from_secs(5), std::time::Duration::ZERO);
+        let 结果 = 服务.恢复(环境, 参数()).await.unwrap().unwrap();
+        assert_eq!(服务.暂停().await.unwrap(), Ok(None));
+        assert_eq!(服务.执行(|_| Box::pin(async { Ok(()) })).await.unwrap(), Ok(()));
+        drop(结果);
+        drop(服务);
         let _ = 控制.关闭().await;
         let _ = 消费.await;
     }
