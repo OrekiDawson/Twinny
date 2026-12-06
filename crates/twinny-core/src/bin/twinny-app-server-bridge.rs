@@ -1388,7 +1388,7 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         };
-                        if 服务.绑定运行(控制.clone(), 操作.clone(), 代次, 暂停超时).is_err() {
+                        if 服务.绑定运行(控制.clone(), 操作.clone(), 代次, 暂停超时).await.is_err() {
                             句柄.abort();
                             原始隔离.标记未知(Some(线程.clone()));
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal coordination registration failed; outcome unknown"})) { break Err(e.into()); }

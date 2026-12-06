@@ -172,7 +172,20 @@ impl 目标协调服务 {
         })
     }
 
-    pub fn 绑定运行(
+    pub async fn 绑定运行(
+        &self,
+        控制器: super::goal_controller::目标控制器,
+        操作: String,
+        代次: u64,
+        超时: std::time::Duration,
+    ) -> Result<(), 恢复错误> {
+        let 服务 = self.clone();
+        tokio::task::spawn_blocking(move || 服务.同步绑定运行(控制器, 操作, 代次, 超时))
+            .await
+            .map_err(|_| 恢复错误::基础设施)?
+    }
+
+    fn 同步绑定运行(
         &self,
         控制器: super::goal_controller::目标控制器,
         操作: String,
@@ -1318,6 +1331,44 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn 运行绑定等待锁时不阻塞运行时() {
+        use crate::codex::{
+            app_server::tests::test_app_server, connection::Codex连接, goal_controller::目标控制器,
+        };
+        use std::time::Duration;
+
+        let 目录 = 协调测试目录::新建();
+        let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
+        let 进程 = test_app_server("Start-Sleep -Seconds 30", "sleep 30").await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        let 内部 = 服务.内部.clone();
+        let (已锁定, 等待锁定) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let 持锁线程 = std::thread::spawn(move || {
+            let _守卫 = 内部.绑定.lock().unwrap();
+            let _ = 已锁定.send(());
+            等待放行.recv_timeout(Duration::from_secs(5)).is_ok()
+        });
+        等待锁定.await.unwrap();
+        let 绑定服务 = 服务.clone();
+        let 绑定控制 = 控制.clone();
+        let mut 绑定 = tokio::spawn(async move {
+            绑定服务
+                .绑定运行(绑定控制, "op".into(), 1, Duration::from_secs(1))
+                .await
+        });
+        let 运行时可推进 = tokio::time::timeout(Duration::from_millis(100), &mut 绑定)
+            .await
+            .is_err();
+        let _ = 放行.send(());
+        assert!(持锁线程.join().unwrap(), "绑定阻塞了运行时");
+        assert!(运行时可推进, "绑定在持锁期间意外完成");
+        assert_eq!(绑定.await.unwrap(), Ok(()));
+        let _ = 控制.关闭().await;
     }
 
     #[tokio::test]
