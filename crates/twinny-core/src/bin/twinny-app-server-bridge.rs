@@ -1361,7 +1361,11 @@ async fn 运行(
                                 let 结果 = match 获取 {
                                     Ok(守卫) => {
                                         let 剩余 = 截止.saturating_duration_since(tokio::time::Instant::now());
-                                        if 剩余.is_zero() { Err(恢复错误(if 守卫.resolve().is_ok() { 恢复请求错误::不可用 } else { 恢复请求错误::结果未知 })) }
+                                        if 剩余.is_zero() {
+                                            let 清理 = tokio::task::spawn_blocking(move || 守卫.resolve());
+                                            let 已清理 = matches!(tokio::time::timeout(写入超时, 清理).await, Ok(Ok(Ok(()))));
+                                            Err(恢复错误(if 已清理 { 恢复请求错误::不可用 } else { 恢复请求错误::结果未知 }))
+                                        }
                                         else { tokio::time::timeout_at(截止, 控制.独立读取目标(&根, 线程.clone(), 守卫, 剩余)).await.unwrap_or(Err(恢复请求错误::结果未知)).map_err(恢复错误) }
                                     },
                                     Err(GuardError::OutcomeUnknown) => Err(json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Previous Goal outcome is unknown"})),
