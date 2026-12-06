@@ -154,8 +154,10 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     let observed!: () => void;
     const diagnostic = new Promise<void>((resolve) => { observed = resolve; });
     const events: string[] = [];
+    let report: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
     server.on("notification", (message) => events.push(message.method));
+    server.on("goalDiagnostic", (value) => { report = value; });
     server.on("stderr", (line) => { events.push(line); if (line.includes("GOAL_SHORT_TURN_DIAGNOSTIC")) observed(); });
     try {
       await server.start();
@@ -166,6 +168,8 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
         result.then(() => { throw new Error("Goal ended before diagnostic"); }),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Diagnostic timed out: ${events.join(", ")}`)), 8000); })
       ]);
+      expect(report).toMatchObject({ threadId: "t", report: { requestedModel: "test-model", requestedProvider: "test-provider", confirmedModel: "test-model",
+        confirmedProvider: "test-provider", turns: [{ status: "completed" }, { status: "completed" }, { status: "completed" }] } });
       release();
       expect(await result).toMatchObject({ threadId: "t", status: "interrupted" });
     } finally {

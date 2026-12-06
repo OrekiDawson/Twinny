@@ -118,6 +118,7 @@ export interface ProfileCodexAppServerPoolOptions {
 
 export interface CodexAppServerEvents {
   stderr: [chunk: string];
+  goalDiagnostic: [event: { threadId: string; report: unknown }];
   versionProbeFailed: [failure: CodexVersionProbeFailure];
   notification: [message: CodexNotificationMessage];
   threadNameUpdated: [update: CodexThreadNameUpdate];
@@ -251,8 +252,9 @@ export class CodexAppServer extends EventEmitter {
         } else nativeGoal?.处理事件(event);
       } } : undefined
     });
-    if (transport) nativeGoal = new 原生目标调用(transport, protocol, () => {
+    if (transport) nativeGoal = new 原生目标调用(transport, protocol, (threadId, report) => {
       this.emit("stderr", "GOAL_SHORT_TURN_DIAGNOSTIC: inspect model, provider, network, and harness evidence");
+      this.emit("goalDiagnostic", { threadId, report });
     });
     this.nativeGoal = nativeGoal;
     this.attachProtocolNotifications(protocol);

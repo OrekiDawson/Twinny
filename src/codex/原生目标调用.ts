@@ -40,7 +40,7 @@ export class 原生目标调用 {
   private readonly 不确定线程 = new Set<string>();
   private 清理状态?: 桥接清理状态;
 
-  constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, private readonly 短轮次诊断?: () => void) {
+  constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, private readonly 短轮次诊断?: (threadId: string, report: unknown) => void) {
     协议.on("serverRequest", (请求) => this.处理审批(请求));
     协议.on("notification", (通知) => {
       if (通知.method !== "thread/tokenUsage/updated" || !对象(通知.params) || typeof 通知.params.threadId !== "string") return;
@@ -185,7 +185,7 @@ export class 原生目标调用 {
     const 事件 = 值.event;
     const 操作 = 值.operationId;
     if (事件.type === "shortTurnDiagnostic") {
-      if (!项.已收到结果) this.短轮次诊断?.();
+      if (!项.已收到结果 && 对象(事件.diagnostic)) this.短轮次诊断?.(项.options.threadId, 事件.diagnostic);
       return;
     }
     if (事件.type === "failure" || 事件.type === "upstreamError") {

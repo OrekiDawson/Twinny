@@ -43,6 +43,11 @@ pub enum 目标控制事件 {
         线程: String,
         最近轮次: Vec<轮次证据>,
     },
+    恢复配置 {
+        操作: String,
+        线程: String,
+        配置: Value,
+    },
     目标变化 {
         操作: String,
         线程: String,
@@ -762,6 +767,13 @@ async fn 运行(
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
+            if 响应.方法 == "thread/resume" && let Ok(值) = &结果 {
+                let mut 诊断 = super::goal_diagnostic::短轮次诊断::default();
+                if 诊断.记录恢复响应(&响应.线程, 值)
+                    && 事件.try_send(目标控制事件::恢复配置 {
+                        操作: 项.操作.clone(), 线程: 响应.线程.clone(), 配置: 诊断.报告(),
+                    }).is_err() { break '控制循环; }
+            }
             if 项.待派发 && 结果.is_err()
                 && !(响应.方法 == "thread/settings/update" && matches!(结果, Err(恢复请求错误::不支持)))
             {
