@@ -161,7 +161,13 @@ export class 原生目标调用 {
 
   处理事件(值: unknown): void {
     if (!对象(值) || typeof 值.type !== "string") return;
-    if (typeof 值.threadId === "string" && this.恢复中.get(值.threadId)?.处理事件(值)) return;
+    if (typeof 值.threadId === "string" && this.恢复中.get(值.threadId)?.处理事件(值)) {
+      if (值.type === "goal/rejected" && typeof 值.operationId === "string") {
+        if (值.outcomeUnknown === true) this.不确定线程.add(值.threadId);
+        this.失败(值.operationId, new TwinnyError("Recovery tracking was rejected", 值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
+      }
+      return;
+    }
     if (值.type === "cleanup") {
       if (值.status === "unknown" && 值.code === "PROCESS_CLEANUP_UNKNOWN") {
         this.清理状态 = { status: 值.status, code: 值.code };

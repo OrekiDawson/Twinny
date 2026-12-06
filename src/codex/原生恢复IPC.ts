@@ -69,7 +69,7 @@ export class 原生恢复IPC {
       const 等待 = this.开始等待 ?? this.停止等待;
       if (!等待) return false;
       this.开始等待 = undefined; this.停止等待 = undefined; this.已结束 = true;
-      等待.拒绝(new TwinnyError("Recovery tracking was rejected", "GOAL_RECOVERY_UNAVAILABLE"));
+      等待.拒绝(new TwinnyError("Recovery tracking was rejected", value.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
       return true;
     }
     if (value.type === "goal/stopped" && this.停止等待 && typeof value.tracked === "boolean") {

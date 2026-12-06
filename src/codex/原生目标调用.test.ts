@@ -5,6 +5,35 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("恢复注册拒绝会结束外层跟踪并隔离未知结果", async () => {
+    for (const outcomeUnknown of [false, true]) {
+      const 输出 = new PassThrough();
+      const 输入 = new PassThrough();
+      const 传输 = new 原生桥接传输(输出, 输入);
+      let 调用!: 原生目标调用;
+      const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+        bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+      });
+      调用 = new 原生目标调用(传输, 协议);
+      协议.start();
+      const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
+      const 开始 = 控制.开始(1000);
+      const code = outcomeUnknown ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE";
+      const 开始检查 = expect(开始).rejects.toMatchObject({ code });
+      const 结果检查 = expect(结果).rejects.toMatchObject({ code });
+      输出.write(`${JSON.stringify({ type: "goal/rejected", operationId: 控制.操作, threadId: "thread", outcomeUnknown })}\n`);
+      await Promise.all([开始检查, 结果检查]);
+      if (outcomeUnknown) {
+        await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code });
+      } else {
+        const 新恢复 = 调用.创建恢复({ threadId: "thread", cwd: "." });
+        void 新恢复.结果.catch(() => undefined);
+      }
+      调用.关闭();
+      协议.close();
+      输出.end();
+    }
+  });
   it("区分明确拒绝和注册结果未知", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
