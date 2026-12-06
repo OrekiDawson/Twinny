@@ -224,6 +224,20 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
   writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE text\n");
   assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  execFileSync("git", ["update-index", "--split-index"], { cwd: 仓库根目录 });
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+});
+
+test("二进制属性支持 SHA-256 格式仓库", (t) => {
+  const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
+  execFileSync("git", ["init", "--object-format=sha256", "-q", 仓库根目录]);
+  writeFileSync(path.join(仓库根目录, ".gitattributes"), "RESOURCE -text\n");
+  const 内容 = Buffer.from([0, 13, 10, 255]);
+  writeFileSync(path.join(仓库根目录, "RESOURCE"), 内容);
+  边界清单.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
+  保存清单();
+  execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
 });
 
 test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {

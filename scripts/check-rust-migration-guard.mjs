@@ -1,4 +1,4 @@
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -143,11 +143,14 @@ function 读取快照文本属性(仓库根目录, 文件) {
   const 路径 = (Git内部路径) => path.resolve(仓库根目录, execFileSync("git", ["rev-parse", "--git-path", Git内部路径], { cwd: 仓库根目录, encoding: "utf8" }).trim());
   const 索引路径 = 路径("index");
   const 对象路径 = 路径("objects");
+  const 对象格式 = execFileSync("git", ["rev-parse", "--show-object-format=storage"], { cwd: 仓库根目录, encoding: "utf8" }).trim();
+  const 共享索引 = execFileSync("git", ["rev-parse", "--shared-index-path"], { cwd: 仓库根目录, encoding: "utf8" }).trim();
   const 临时仓库 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-attributes-"));
   const 环境 = { ...process.env, GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(临时仓库, "no-global-config"),
     GIT_INDEX_FILE: 索引路径, GIT_OBJECT_DIRECTORY: 对象路径, GIT_TEMPLATE_DIR: "" };
   try {
-    execFileSync("git", ["init", "--bare", "--template=", "-q", 临时仓库], { env: 环境 });
+    execFileSync("git", ["init", "--bare", "--template=", `--object-format=${对象格式}`, "-q", 临时仓库], { env: 环境 });
+    if (共享索引) copyFileSync(path.resolve(仓库根目录, 共享索引), path.join(临时仓库, path.basename(共享索引)));
     const 属性 = execFileSync("git", ["--git-dir", 临时仓库, "--work-tree", 仓库根目录, "-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", 文件], {
       cwd: 仓库根目录, env: 环境,
     }).toString("utf8").split("\0");
