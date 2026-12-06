@@ -24,7 +24,7 @@ export class 原生恢复IPC {
   private 已关闭 = false;
   private readonly 关闭监听 = () => this.关闭();
 
-  constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, readonly 线程: string) {
+  constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, readonly 线程: string, private readonly 关闭回调?: () => void) {
     if (!线程) throw new Error("threadId is required");
     协议.on("close", this.关闭监听);
   }
@@ -99,6 +99,7 @@ export class 原生恢复IPC {
     this.停止等待?.拒绝(错误); this.停止等待 = undefined;
     for (const 项 of this.等待.values()) 项.拒绝(错误);
     this.等待.clear();
+    this.关闭回调?.();
   }
 
   private 请求控制(命令: 命令, 参数: Record<string, unknown>): Promise<unknown> {

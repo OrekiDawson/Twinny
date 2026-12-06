@@ -136,7 +136,11 @@ export class 原生目标调用 {
     if (this.准备中.has(线程) || this.恢复中.has(线程) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 线程)) {
       throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
     }
-    const 恢复 = new 原生恢复IPC(this.传输, this.协议, 线程);
+    const 恢复 = new 原生恢复IPC(this.传输, this.协议, 线程, () => {
+      if (this.恢复中.get(线程) !== 恢复) return;
+      this.不确定线程.add(线程);
+      this.失败(恢复.操作, new TwinnyError("Recovery connection closed; outcome may be unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    });
     let 完成!: (result: CodexTurnResult) => void;
     let 拒绝!: (error: Error) => void;
     const 结果 = new Promise<CodexTurnResult>((resolve, reject) => { 完成 = resolve; 拒绝 = reject; });
@@ -329,8 +333,9 @@ export class 原生目标调用 {
   }
 
   关闭(): void {
-    for (const 恢复 of this.恢复中.values()) 恢复.关闭();
+    const 恢复项 = [...this.恢复中.values()];
     this.恢复中.clear();
+    for (const 恢复 of 恢复项) 恢复.关闭();
     for (const [操作, 项] of this.运行中) {
       if (!项.已收到结果) this.失败(操作, new TwinnyError("Codex bridge closed", "CODEX_PROTOCOL_CLOSED"));
     }
