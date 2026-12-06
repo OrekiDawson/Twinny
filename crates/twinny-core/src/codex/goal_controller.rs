@@ -249,7 +249,7 @@ enum 命令 {
         回复: oneshot::Sender<Result<Value, 恢复请求错误>>,
         事件编号: Option<String>,
     },
-    派发目标(String, String, u64, 目标操作, oneshot::Sender<Result<(), String>>),
+    派发目标(String, String, u64, 目标操作, Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>, oneshot::Sender<Result<(), String>>),
     预留状态写入(
         String,
         String,
@@ -300,6 +300,7 @@ impl Drop for 状态写入许可 {
 }
 
 struct 运行中 {
+    租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     操作: String,
     代次: u64,
     截止: Option<Instant>,
@@ -380,7 +381,7 @@ impl 目标控制器 {
 
     /// 调用方必须持续消费事件及处理审批。取消准备会封存该代次的线程。
     pub async fn 准备并派发(&self, 参数: 目标准备参数) -> Result<u64, String> {
-        self.准备并派发内(参数, None).await
+        self.准备并派发内(参数, None, None).await
     }
 
     /// 登记确认前不发起上游准备请求；调用方丢弃确认将封存已建立的跟踪。
@@ -389,13 +390,23 @@ impl 目标控制器 {
         参数: 目标准备参数,
         登记: oneshot::Sender<(u64, oneshot::Sender<()>)>,
     ) -> Result<u64, String> {
-        self.准备并派发内(参数, Some(登记)).await
+        self.准备并派发内(参数, Some(登记), None).await
+    }
+
+    pub async fn 持租约准备并派发已登记(
+        &self,
+        参数: 目标准备参数,
+        登记: oneshot::Sender<(u64, oneshot::Sender<()>)>,
+        检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<u64, String> {
+        self.准备并派发内(参数, Some(登记), Some(检查)).await
     }
 
     async fn 准备并派发内(
         &self,
         参数: 目标准备参数,
         登记: Option<oneshot::Sender<(u64, oneshot::Sender<()>)>>,
+        租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Result<u64, String> {
         let 目标准备参数 { 启动, 恢复参数, 设置参数, 模型, 供应商, 强度 } = 参数;
         if 模型.is_empty() || 供应商.is_empty()
@@ -426,7 +437,7 @@ impl 目标控制器 {
             等待.await.map_err(|_| "Goal 登记未确认".to_owned())?;
         }
         let (屏障, 确认) = oneshot::channel();
-        let 响应 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/resume".into(), 恢复参数, 超时, 屏障).await.map_err(|错误| 错误.to_string())?;
+        let 响应 = self.准备请求持租约(操作.clone(), 线程.clone(), 代次, "thread/resume".into(), 恢复参数, 超时, 屏障, 租约检查.clone()).await.map_err(|错误| 错误.to_string())?;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
         if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(&线程)
             || 响应.get("modelProvider").and_then(Value::as_str) != Some(&供应商)
@@ -434,17 +445,18 @@ impl 目标控制器 {
             return Err("恢复的线程或供应商不匹配".into());
         }
         let (屏障, 确认) = oneshot::channel();
-        let 更新模型 = self.准备请求(
+        let 更新模型 = self.准备请求持租约(
             操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(),
-            json!({"threadId":线程,"model":模型,"effort":强度}), 超时, 屏障,
+            json!({"threadId":线程,"model":模型,"effort":强度}), 超时, 屏障, 租约检查.clone(),
         ).await;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
         更新模型.map_err(|错误| 错误.to_string())?;
         let (屏障, 确认) = oneshot::channel();
-        let 更新 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(), 设置参数, 超时, 屏障).await;
+        let 更新 = self.准备请求持租约(操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(), 设置参数, 超时, 屏障, 租约检查.clone()).await;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
         更新.map_err(|错误| 错误.to_string())?;
-        self.派发目标(操作, 线程, 代次, 动作).await?;
+        if 租约检查.as_ref().is_some_and(|检查| !检查()) { return Err("运行租约已失权".into()); }
+        self.派发目标持租约(操作, 线程, 代次, 动作, 租约检查).await?;
         守卫.已派发 = true;
         Ok(代次)
     }
@@ -522,8 +534,12 @@ impl 目标控制器 {
     }
 
     pub async fn 派发目标(&self, 操作: String, 线程: String, 代次: u64, 动作: 目标操作) -> Result<(), String> {
+        self.派发目标持租约(操作, 线程, 代次, 动作, None).await
+    }
+
+    async fn 派发目标持租约(&self, 操作: String, 线程: String, 代次: u64, 动作: 目标操作, 租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>) -> Result<(), String> {
         let (发送, 接收) = oneshot::channel();
-        self.命令.send(命令::派发目标(操作, 线程, 代次, 动作, 发送)).await.map_err(|_| "控制器已关闭".to_owned())?;
+        self.命令.send(命令::派发目标(操作, 线程, 代次, 动作, 租约检查, 发送)).await.map_err(|_| "控制器已关闭".to_owned())?;
         接收.await.map_err(|_| "控制器已关闭".to_owned())?
     }
 
@@ -655,9 +671,23 @@ impl 目标控制器 {
         超时: Duration,
         屏障: oneshot::Sender<()>,
     ) -> Result<Value, 恢复请求错误> {
+        self.准备请求持租约(操作, 线程, 代次, 方法, 参数, 超时, 屏障, None).await
+    }
+
+    async fn 准备请求持租约(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        屏障: oneshot::Sender<()>,
+        租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Result<Value, 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
         self.命令.send(命令::恢复请求 {
-            线程, 绑定: Some((操作, 代次)), 准备: true, 运行暂停: false, 租约检查: None,
+            线程, 绑定: Some((操作, 代次)), 准备: true, 运行暂停: false, 租约检查,
             屏障: Some(屏障), 方法, 参数, 超时, 回复: 发送,
         }).await.map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
@@ -993,6 +1023,7 @@ async fn 运行(
                                         "thread/goal/get",
                                         json!({"threadId":响应.线程}),
                                         取消接收,
+                                        项.租约检查.clone(),
                                     );
                                     None
                                 }
@@ -1016,7 +1047,7 @@ async fn 运行(
                             未完成请求 += 1;
                             let (取消, 接收) = tokio::sync::watch::channel(false);
                             项.请求取消 = Some(取消);
-                            派发请求(连接.clone(), 请求发送.clone(), 响应.线程.clone(), 响应.代次, 项.请求超时, "thread/goal/get", json!({"threadId":响应.线程}), 接收);
+                            派发请求(连接.clone(), 请求发送.clone(), 响应.线程.clone(), 响应.代次, 项.请求超时, "thread/goal/get", json!({"threadId":响应.线程}), 接收, 项.租约检查.clone());
                             None
                         }
                     }
@@ -1050,7 +1081,7 @@ async fn 运行(
                             && 参数["threadId"] == 线程 && 参数["turnId"] == 轮次,
                         _ => false,
                     };
-                    let 有效跟踪 = 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次
+                    let 有效跟踪 = 活动.get(&线程).is_some_and(|项| 项.租约检查.as_ref().is_none_or(|检查| 检查()) && 项.操作 == 操作 && 项.代次 == 代次
                         && 项.已响应 && !项.待派发 && !项.恢复准备中)
                         && 路由.获取(&线程).is_some_and(|投影| 投影.不可重试错误().is_none() && 投影.可操控轮次(&轮次));
                     let 截止 = Instant::now().checked_add(超时);
@@ -1103,16 +1134,17 @@ async fn 运行(
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
                     let (取消, 取消接收) = tokio::sync::watch::channel(false);
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 待派发, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
-                    if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程.clone(), 下个代次, 参数.请求超时, 方法, 请求参数, 取消接收); }
+                    活动.insert(参数.线程.clone(), 运行中 { 租约检查: None, 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 待派发, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
+                    if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程.clone(), 下个代次, 参数.请求超时, 方法, 请求参数, 取消接收, None); }
                     if 回复.send(Ok(下个代次)).is_err() {
                         不确定线程.insert(参数.线程.clone());
                         活动.remove(&参数.线程);
                         路由.结束跟踪(&参数.线程);
                     }
                 }
-                Some(命令::派发目标(操作, 线程, 代次, 动作, 回复)) => {
+                Some(命令::派发目标(操作, 线程, 代次, 动作, 租约检查, 回复)) => {
                     if 回复.is_closed() { continue; }
+                    if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err("运行租约已失权".into())); continue; }
                     let Some(项) = 活动.get_mut(&线程).filter(|项| 项.操作 == 操作 && 项.代次 == 代次 && 项.待派发 && !项.恢复请求中) else { let _ = 回复.send(Err("目标准备已失效或请求尚未完成".into())); continue; };
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err("线程结果未知".into())); continue; }
                     if 未完成请求 >= 64 { let _ = 回复.send(Err("等待上游响应的请求过多".into())); continue; }
@@ -1124,11 +1156,12 @@ async fn 运行(
                     let 截止 = if 项.完成超时.is_zero() { None } else { Instant::now().checked_add(项.完成超时) };
                     if !项.完成超时.is_zero() && 截止.is_none() { let _ = 回复.send(Err("完成超时无效".into())); continue; }
                     项.待派发 = false;
+                    项.租约检查 = 租约检查.clone();
                     项.截止 = 截止;
                     let (取消, 接收) = tokio::sync::watch::channel(false);
                     项.请求取消 = Some(取消);
                     未完成请求 += 1;
-                    派发请求(连接.clone(), 请求发送.clone(), 线程, 代次, 项.请求超时, 方法, 参数, 接收);
+                    派发请求(连接.clone(), 请求发送.clone(), 线程, 代次, 项.请求超时, 方法, 参数, 接收, 租约检查);
                     let _ = 回复.send(Ok(()));
                 }
                 Some(命令::预留状态写入(操作, 线程, 代次, 回复)) => {
@@ -1467,9 +1500,10 @@ fn 派发请求(
     方法: &'static str,
     参数: Value,
     mut 取消: tokio::sync::watch::Receiver<bool>,
+    租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 ) {
     tokio::spawn(async move {
-        if *取消.borrow() || 取消.has_changed().is_err() {
+        if *取消.borrow() || 取消.has_changed().is_err() || 租约检查.as_ref().is_some_and(|检查| !检查()) {
             let _ = 发送.send(请求结果 {
                 线程,
                 代次,
@@ -1490,6 +1524,7 @@ fn 派发请求(
             请求.取消();
         }
         let 写入结果 = 屏障.等待().await;
+        drop(租约检查);
         if 写入结果.is_err() {
             let _ = 连接.关闭().await;
         }
@@ -2211,6 +2246,7 @@ mod tests {
             路由.处理通知(&json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":轮次,"status":"completed"}}})).unwrap();
         }
         let mut 活动 = HashMap::from([("t".into(), 运行中 {
+            租约检查: None,
             操作: "op".into(), 代次: 1, 截止: None, 已响应: true,
             最近快照相关通知序号: 0, 请求超时: Duration::from_secs(1), 补充回读次数: 0,
             恢复准备中: false, 待派发: false, 完成超时: Duration::ZERO,
@@ -3416,6 +3452,7 @@ mod tests {
             "thread/goal/get",
             json!({"threadId":"a"}),
             取消接收,
+            None,
         );
         let 响应 = tokio::time::timeout(Duration::from_secs(5), 接收.recv())
             .await

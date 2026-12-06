@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_diagnostic::{短轮次诊断, 网络证据};
+use twinny_core::codex::goal_unknown_store::{GuardError, RunningGuard};
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
@@ -408,6 +409,22 @@ struct 目标准备任务 {
     句柄: tokio::task::JoinHandle<()>,
 }
 
+struct 运行租约 {
+    守卫: Arc<RunningGuard>,
+    监督: tokio::task::JoinHandle<()>,
+    已终态: bool,
+    准备完成: bool,
+}
+
+fn 尝试结算租约(租约: &mut HashMap<String, 运行租约>, 线程: &str) {
+    let 可结算 = 租约.get(线程).is_some_and(|项| 项.已终态 && 项.准备完成
+        && Arc::strong_count(&项.守卫) == 1 && 项.守卫.check().is_ok());
+    if !可结算 { return; }
+    let 项 = 租约.remove(线程).expect("lease must exist");
+    项.监督.abort();
+    if let Ok(守卫) = Arc::try_unwrap(项.守卫) { let _ = 守卫.resolve(); }
+}
+
 #[derive(Default)]
 struct 原始隔离 {
     待确认: Vec<(Value, Option<String>)>,
@@ -487,6 +504,8 @@ async fn 运行(
     let mut 已初始化 = false;
     let mut 活动 = HashMap::<String, 跟踪>::new();
     let mut 准备任务 = HashMap::<String, 目标准备任务>::new();
+    let mut 运行租约表 = HashMap::<String, 运行租约>::new();
+    let (失权发送, mut 失权接收) = mpsc::channel::<(String, String, u64)>(64);
     let mut 准备字节 = 0_usize;
     let (准备发送, mut 准备接收) = mpsc::channel::<(String, String, u64, Result<u64, String>)>(8);
     let mut 已用目标操作 = HashSet::<String>::new();
@@ -617,6 +636,7 @@ async fn 运行(
                     }
                 },
                 Some(事件) => {
+                    let 官方终态 = matches!(&事件, 目标控制事件::结果 { .. });
                     match &事件 {
                         目标控制事件::目标变化 { 线程, 操作, 来源: 目标更新来源::快照, .. } => {
                             if let Some(项) = 活动.get_mut(线程).filter(|项| &项.操作 == 操作) {
@@ -644,6 +664,10 @@ async fn 运行(
                         内容["diagnostic"] = 跟踪.诊断.报告();
                     }
                     if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
+                    if 官方终态 {
+                        if let Some(项) = 运行租约表.get_mut(&线程) { 项.已终态 = true; }
+                        尝试结算租约(&mut 运行租约表, &线程);
+                    }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容})) { break Err(e.into()); }
                 },
                 None => {
@@ -661,9 +685,20 @@ async fn 运行(
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
             },
+            Some((线程, 操作, 代次)) = 失权接收.recv() => {
+                if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                    原始隔离.标记未知(Some(线程.clone()));
+                    活动.remove(&线程);
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal running lease lost; outcome unknown"}})) { break Err(e.into()); }
+                }
+            },
             Some((线程, 操作, 代次, 结果)) = 准备接收.recv() => {
                 if 准备任务.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
                     if let Some(项) = 准备任务.remove(&线程) { 准备字节 -= 项.字节; }
+                    if 结果.is_ok() {
+                        if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
+                        尝试结算租约(&mut 运行租约表, &线程);
+                    }
                     if let Err(_) = 结果 {
                         原始隔离.标记未知(Some(线程.clone()));
                         if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
@@ -817,6 +852,21 @@ async fn 运行(
                             continue;
                         }
                         let 参数 = 参数.expect("validated goal parameters");
+                        let 根 = 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
+                        let Some(根) = 根 else {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
+                            continue;
+                        };
+                        let 守卫 = match RunningGuard::acquire(&根, &线程) {
+                            Ok(守卫) => Arc::new(守卫),
+                            Err(错误) => {
+                                let 未知 = matches!(错误, GuardError::OutcomeUnknown);
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":未知,"message":if 未知 { "Previous Goal outcome is unknown" } else { "Goal ownership is unavailable" }})) { break Err(e.into()); }
+                                continue;
+                            }
+                        };
+                        let 检查守卫 = Arc::clone(&守卫);
+                        let 检查: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || 检查守卫.check().is_ok());
                         let 请求模型 = 参数.模型.clone();
                         let 请求供应商 = 参数.供应商.clone();
                         let (登记, 接收登记) = oneshot::channel();
@@ -826,7 +876,7 @@ async fn 运行(
                         let 任务操作 = 操作.clone();
                         let (代次发送, 代次接收) = oneshot::channel::<u64>();
                         let 句柄 = tokio::spawn(async move {
-                            let 结果 = 控制副本.准备并派发已登记(参数, 登记).await;
+                            let 结果 = 控制副本.持租约准备并派发已登记(参数, 登记, 检查).await;
                             let 代次 = 代次接收.await.unwrap_or(0);
                             let _ = 发送.send((任务线程, 任务操作, 代次, 结果)).await;
                         });
@@ -837,6 +887,19 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         };
+                        let mut 失权 = 守卫.subscribe_loss();
+                        let 监督控制 = 控制.clone();
+                        let 监督发送 = 失权发送.clone();
+                        let 监督线程 = 线程.clone();
+                        let 监督操作 = 操作.clone();
+                        let 监督 = tokio::spawn(async move {
+                            if !*失权.borrow() { let _ = 失权.changed().await; }
+                            if *失权.borrow() {
+                                let _ = 监督控制.恢复租约失权绑定(监督操作.clone(), 监督线程.clone(), 代次).await;
+                                let _ = 监督发送.send((监督线程, 监督操作, 代次)).await;
+                            }
+                        });
+                        运行租约表.insert(线程.clone(), 运行租约 { 守卫, 监督, 已终态: false, 准备完成: false });
                         已用目标操作.insert(操作.clone());
                         let mut 诊断 = 短轮次诊断::default();
                         诊断.记录请求配置(&请求模型, &请求供应商);
@@ -948,6 +1011,7 @@ async fn 运行(
                         let 长度正确 = 消息.as_object().is_some_and(|对象| 对象.len() == if 种类 == "goal/prepareRequest" { 8 } else if 种类 == "goal/recoveryRequest" { 7 } else { 4 });
                         let 请求有效 = !matches!(种类, "goal/prepareRequest" | "goal/recoveryRequest") || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
                         let 错误 = if 种类 != "goal/prepareRequest" { Some("recovery is unavailable until migration ownership is established") }
+                            else if 运行租约表.contains_key(&线程) { Some("Goal preparation is owned by the running operation") }
                             else if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
                             else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
                             else if 种类 == "goal/prepareRequest" && !活动.get(&线程).is_some_and(|项| Some(项.代次) == 代次) { Some("generation does not match") }

@@ -163,7 +163,7 @@ impl 桥接 {
 }
 
 fn 启动() -> (桥接, std::path::PathBuf) {
-    启动配置(false, Duration::ZERO)
+    启动配置(false, Duration::ZERO, true)
 }
 
 fn 建立可控轮次(桥: &mut 桥接) -> Value {
@@ -450,7 +450,7 @@ fn 创建预留期间取消原始请求后拒绝创建并封存() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
+fn 启动配置(显式配置: bool, 读取延迟: Duration, 隔离目录: bool) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}-{}",
         std::process::id(),
@@ -481,7 +481,7 @@ fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::pat
             "--cwd",
             dir.to_str().unwrap(),
         ])
-        .env("CODEX_HOME", "inherited-home");
+        .env("CODEX_HOME", if 隔离目录 { dir.as_os_str() } else { std::ffi::OsStr::new("inherited-home") });
     if 显式配置 {
         command.args([
             "--codex-home",
@@ -522,7 +522,7 @@ fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::pat
 #[test]
 fn 子进程继承或显式覆盖环境并接收_hook() {
     for 显式配置 in [false, true] {
-        let (mut 桥, dir) = 启动配置(显式配置, Duration::ZERO);
+        let (mut 桥, dir) = 启动配置(显式配置, Duration::ZERO, false);
         桥.send(json!({"type":"send","message":{"id":10,"method":"test/environment"}}));
         let params = 桥.next()["message"]["params"].clone();
         assert_eq!(params["inherited"], !显式配置);
@@ -611,6 +611,46 @@ fn 原子目标运行准备中取消后封存线程() {
 }
 
 #[test]
+fn 原子目标运行桥接重启后拒绝未知结果() {
+    let (mut first, dir) = 启动();
+    let initialize = |桥: &mut 桥接| {
+        桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+        assert_eq!(桥.next()["message"]["id"], 1);
+        桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+        桥.next(); 桥.next();
+    };
+    let run = json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null});
+    initialize(&mut first);
+    first.send(run.clone());
+    assert_eq!(first.next()["type"], "goal/started");
+    assert_eq!(first.next()["message"]["method"], "test/recovery-pending");
+    first.child.kill().unwrap();
+    let _ = first.child.wait();
+    drop(first);
+
+    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .args(["--codex", exe.to_str().unwrap(), "--cwd", dir.to_str().unwrap(), "--codex-home", dir.to_str().unwrap()])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if let Ok(value) = serde_json::from_str(&line) { if tx.send(value).is_err() { break; } }
+    });
+    let mut second = 桥接 { child, input, lines };
+    initialize(&mut second);
+    second.send(run);
+    let rejected = second.next();
+    assert_eq!(rejected["type"], "goal/rejected");
+    assert_eq!(rejected["outcomeUnknown"], true);
+    second.send(json!({"type":"close"}));
+    let _ = second.child.wait();
+    drop(second);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 原子目标运行准备并透传审批() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
@@ -635,6 +675,38 @@ fn 原子目标运行准备并透传审批() {
             assert_ne!(帧["event"]["type"], "upstreamError");
         }
     }
+    桥.send(json!({"type":"goal/run","operationId":"run-again","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["operationId"] == "run-again" {
+            assert_eq!(帧["type"], "goal/started", "{帧}");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原子目标运行租约失权后报告未知() {
+    use sha2::{Digest, Sha256};
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+    assert_eq!(桥.next()["type"], "goal/started");
+    assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
+    let lock = dir.join(format!("twinny-goal-running-{:x}.locktarget.lock", Sha256::digest(b"lease-thread")));
+    std::fs::set_times(lock, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    loop {
+        let frame = 桥.next();
+        if frame["type"] == "goal/event" && frame["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" { break; }
+    }
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "lease-thread").unwrap());
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);
@@ -1306,7 +1378,7 @@ fn 恢复命令拒绝错误操作并返回稳定缺失码() {
 
 #[test]
 fn 输出持续阻塞时关闭连接且不无限积压() {
-    let (mut 桥, dir) = 启动配置(false, Duration::from_secs(20));
+    let (mut 桥, dir) = 启动配置(false, Duration::from_secs(20), true);
     桥.send(json!({"type":"send","message":{"method":"test/flood"}}));
     let 截止 = std::time::Instant::now() + Duration::from_secs(18);
     let 状态 = loop {
