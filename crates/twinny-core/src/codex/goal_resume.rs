@@ -11,6 +11,8 @@ pub enum 恢复错误 {
     租约失权,
     #[error("Goal recovery infrastructure failed")]
     基础设施,
+    #[error("Goal coordination is sealed; reconcile the outcome before retrying")]
+    协调已封存,
     #[error("Goal is missing or the official response is invalid")]
     目标无效,
     #[error("Goal was paused by the user and cannot be automatically resumed")]
@@ -96,6 +98,137 @@ async fn 等待失权(通知: &mut tokio::sync::watch::Receiver<bool>) {
         if 通知.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// 单线程的恢复和用户暂停事务共享同一组真实租约与持久状态。
+/// 仅供尚未接入生产的适配器使用；所有上游写入者必须遵守同一协议。
+/// 不得嵌套调用会再次获取同一租约的 `恢复真实目标`。
+#[derive(Clone)]
+pub struct 目标协调服务 {
+    内部: std::sync::Arc<协调内部>,
+}
+
+struct 协调内部 {
+    目录: std::path::PathBuf,
+    线程: String,
+    运行锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+    恢复锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+    封存: tokio::sync::Mutex<bool>,
+}
+
+/// 仅在服务事务闭包内借用；不得将未完成的上游操作分离出去。
+pub struct 目标协调会话<'a> {
+    内部: &'a 协调内部,
+}
+
+impl 目标协调服务 {
+    pub fn 获取(目录: std::path::PathBuf, 线程: String) -> Result<Self, 恢复错误> {
+        use super::goal_resume_lock::{目标租约, 锁范围};
+        if 线程.is_empty() {
+            return Err(恢复错误::参数无效);
+        }
+        let 运行锁 = std::sync::Arc::new(
+            目标租约::获取(&目录, 锁范围::运行, &线程).map_err(|_| 恢复错误::基础设施)?,
+        );
+        let 恢复锁 = std::sync::Arc::new(
+            目标租约::获取(&目录, 锁范围::恢复, &线程).map_err(|_| 恢复错误::基础设施)?,
+        );
+        Ok(Self {
+            内部: std::sync::Arc::new(协调内部 {
+                目录,
+                线程,
+                运行锁,
+                恢复锁,
+                封存: tokio::sync::Mutex::new(false),
+            }),
+        })
+    }
+
+    /// 恢复和暂停均须通过此入口。接收方取消后，已开始的事务仍持锁运行至结束。
+    /// 错误、失权、panic 或发送结果时接收方已关闭均封存服务，须重新核对状态。
+    /// 调用方不得取消闭包内正在执行的状态写入或分离上游操作；运行时关闭不受保护。
+    pub fn 执行<T, F>(&self, 操作: F) -> tokio::sync::oneshot::Receiver<Result<T, 恢复错误>>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a 目标协调会话<'a>,
+            ) -> std::pin::Pin<
+                Box<dyn Future<Output = Result<T, 恢复错误>> + Send + 'a>,
+            > + Send
+            + 'static,
+    {
+        let 内部 = self.内部.clone();
+        let (发送, 接收) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut 封存 = 内部.封存.lock().await;
+            if 发送.is_closed() {
+                return;
+            }
+            if *封存 {
+                let _ = 发送.send(Err(恢复错误::协调已封存));
+                return;
+            }
+            *封存 = true;
+            let 会话 = 目标协调会话 { 内部: &内部 };
+            let 结果 = match 会话.检查租约() {
+                Ok(()) => 操作(&会话).await,
+                Err(错误) => Err(错误),
+            };
+            let 结果 = match 会话.检查租约() {
+                Ok(()) => 结果,
+                Err(错误) => Err(错误),
+            };
+            let 成功 = 结果.is_ok();
+            if 发送.send(结果).is_ok() && 成功 {
+                *封存 = false;
+            }
+        });
+        接收
+    }
+}
+
+impl 目标协调会话<'_> {
+    pub fn 线程(&self) -> &str {
+        &self.内部.线程
+    }
+
+    pub fn 检查租约(&self) -> Result<(), 恢复错误> {
+        if self.内部.运行锁.检查().is_err() || self.内部.恢复锁.检查().is_err() {
+            return Err(恢复错误::租约失权);
+        }
+        Ok(())
+    }
+
+    pub async fn 读取标记(&self) -> Result<Option<f64>, 恢复错误> {
+        self.检查租约()?;
+        let 目录 = self.内部.目录.clone();
+        let 线程 = self.内部.线程.clone();
+        let 结果 = tokio::task::spawn_blocking(move || {
+            super::goal_resume_store::读取状态(&目录).and_then(|状态| 状态.标记(&线程))
+        })
+        .await
+        .map_err(|_| 恢复错误::基础设施)?;
+        self.检查租约()?;
+        结果.map_err(|_| 恢复错误::基础设施)
+    }
+
+    pub async fn 写入标记(&self, 标记: Option<f64>) -> Result<(), 恢复错误> {
+        self.检查租约()?;
+        let 运行 = self.内部.运行锁.clone();
+        let 恢复 = self.内部.恢复锁.clone();
+        let 结果 = super::goal_resume_store::带租约检查更新标记(
+            &self.内部.目录,
+            &self.内部.线程,
+            标记,
+            move || 运行.检查().is_ok() && 恢复.检查().is_ok(),
+        )
+        .await;
+        self.检查租约()?;
+        结果.map_err(|错误| match 错误 {
+            super::goal_resume_store::状态错误::租约失权 => 恢复错误::租约失权,
+            _ => 恢复错误::基础设施,
+        })
     }
 }
 
@@ -352,7 +485,10 @@ where
             Some(结果)
                 if !发送.is_closed()
                     && 有效(&运行通知, &恢复通知)
-                    && !matches!(结果, Err(恢复错误::租约失权)) => 结果,
+                    && !matches!(结果, Err(恢复错误::租约失权)) =>
+            {
+                结果
+            }
             Some(_) => {
                 失权处理.take().expect("失权处理只能调用一次")().await;
                 Err(恢复错误::租约失权)
@@ -843,6 +979,124 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    struct 协调测试目录(std::path::PathBuf);
+    impl 协调测试目录 {
+        fn 新建() -> Self {
+            static 序号: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let 路径 = std::env::temp_dir().join(format!(
+                "twinny-coordinate-{}-{}",
+                std::process::id(),
+                序号.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&路径).unwrap();
+            Self(路径)
+        }
+    }
+    impl Drop for 协调测试目录 {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn 共享协调服务将恢复激活与用户暂停串行化() {
+        let 目录 = 协调测试目录::新建();
+        let 服务 = 目标协调服务::获取(目录.0.clone(), "thread".into()).unwrap();
+        assert!(目标协调服务::获取(目录.0.clone(), "thread".into()).is_err());
+        let 状态 = Arc::new(Mutex::new("paused"));
+        let (已检查, 等待检查) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = tokio::sync::oneshot::channel();
+        let 恢复状态 = 状态.clone();
+        let 恢复 = 服务.执行(move |会话| {
+            Box::pin(async move {
+                会话.写入标记(Some(42.0)).await?;
+                assert_eq!(会话.读取标记().await?, Some(42.0));
+                let _ = 已检查.send(());
+                let _ = 等待放行.await;
+                会话.检查租约()?;
+                *恢复状态.lock().unwrap() = "active";
+                Ok(())
+            })
+        });
+        等待检查.await.unwrap();
+        let 暂停状态 = 状态.clone();
+        let 暂停 = 服务.执行(move |会话| {
+            Box::pin(async move {
+                会话.写入标记(None).await?;
+                *暂停状态.lock().unwrap() = "paused";
+                Ok(())
+            })
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(*状态.lock().unwrap(), "paused");
+        放行.send(()).unwrap();
+        恢复.await.unwrap().unwrap();
+        暂停.await.unwrap().unwrap();
+        assert_eq!(*状态.lock().unwrap(), "paused");
+        assert_eq!(
+            super::super::goal_resume_store::读取状态(&目录.0)
+                .unwrap()
+                .标记("thread")
+                .unwrap(),
+            None
+        );
+        drop(服务);
+        assert!(目标协调服务::获取(目录.0.clone(), "thread".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn 取消等待不提前释放租约且未交付结果后封存() {
+        let 目录 = 协调测试目录::新建();
+        let 服务 = 目标协调服务::获取(目录.0.clone(), "thread".into()).unwrap();
+        let (开始, 等开始) = tokio::sync::oneshot::channel();
+        let (放行, 等放行) = tokio::sync::oneshot::channel();
+        let 接收 = 服务.执行(move |会话| {
+            Box::pin(async move {
+                let _ = 开始.send(());
+                let _ = 等放行.await;
+                会话.写入标记(Some(5.0)).await
+            })
+        });
+        等开始.await.unwrap();
+        drop(接收);
+        let 后续 = 服务.执行(|_| Box::pin(async { Ok(()) }));
+        assert!(目标协调服务::获取(目录.0.clone(), "thread".into()).is_err());
+        放行.send(()).unwrap();
+        assert_eq!(后续.await.unwrap(), Err(恢复错误::协调已封存));
+        assert_eq!(
+            super::super::goal_resume_store::读取状态(&目录.0)
+                .unwrap()
+                .标记("thread")
+                .unwrap(),
+            Some(5.0)
+        );
+        drop(服务);
+        assert!(目标协调服务::获取(目录.0.clone(), "thread".into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn 协调事务发生错误或恐慌后拒绝后续操作() {
+        for 恐慌 in [false, true] {
+            let 目录 = 协调测试目录::新建();
+            let 服务 = 目标协调服务::获取(目录.0.clone(), "thread".into()).unwrap();
+            let 首次 = 服务.执行(move |_| {
+                Box::pin(async move {
+                    if 恐慌 {
+                        panic!("测试事务中断");
+                    }
+                    Err::<(), _>(恢复错误::目标无效)
+                })
+            });
+            if 恐慌 {
+                assert!(首次.await.is_err());
+            } else {
+                assert_eq!(首次.await.unwrap(), Err(恢复错误::目标无效));
+            }
+            let 后续 = 服务.执行(|_| Box::pin(async { Ok(()) }));
+            assert_eq!(后续.await.unwrap(), Err(恢复错误::协调已封存));
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn 状态写入报告失权时必须封存() {
