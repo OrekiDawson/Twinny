@@ -5,6 +5,7 @@ use thiserror::Error;
 
 const 轮次记录上限: usize = 4096;
 const 轮次标识字节上限: usize = 1024;
+const 轮次状态字节上限: usize = 1024;
 const 消息记录上限: usize = 4096;
 const 消息字节上限: usize = 8 * 1024 * 1024;
 const 同时跟踪上限: usize = 128;
@@ -369,6 +370,13 @@ impl 目标投影 {
                 if self.退役轮次.contains(轮次) {
                     return Ok(());
                 }
+                if 参数
+                    .pointer("/turn/status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|状态| 状态.len() > 轮次状态字节上限)
+                {
+                    return Err(目标投影错误::轮次记录超限);
+                }
                 self.检查容量(轮次)?;
                 if self.目标状态.as_deref() == Some("paused")
                     && (self.当前轮次.is_none()
@@ -681,6 +689,22 @@ mod tests {
 
     fn 轮次事件(方法: &str, 线程: &str, 轮次: &str, 状态: &str) -> Value {
         json!({"method": 方法, "params": {"threadId": 线程, "turn": {"id": 轮次, "status": 状态}}})
+    }
+
+    #[test]
+    fn 已完成轮次的状态长度受限且保留未知状态() {
+        let mut 投影 = 目标投影::新建("thread".into());
+        let 超长 = "x".repeat(轮次状态字节上限 + 1);
+        assert_eq!(
+            投影.处理通知(&轮次事件("turn/completed", "thread", "turn", &超长)),
+            Err(目标投影错误::轮次记录超限)
+        );
+        assert!(!投影.已完成.contains_key("turn"));
+        let 状态 = "x".repeat(轮次状态字节上限);
+        投影
+            .处理通知(&轮次事件("turn/completed", "thread", "turn", &状态))
+            .unwrap();
+        assert_eq!(投影.已完成.get("turn"), Some(&状态));
     }
 
     #[test]
