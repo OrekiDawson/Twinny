@@ -46,6 +46,14 @@ fn main() {
    for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
   } else if line.contains("goal-approval") && line.contains("start-turn-control") {
    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"control-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
+  } else if line.contains("goal-approval") && line.contains("short-diagnostic") {
+   for turn in ["short-one", "short-two", "short-three"] {
+    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\"}}}}}}").unwrap();
+    if turn == "short-three" {
+     writeln!(out, "{{\"method\":\"error\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"{turn}\",\"willRetry\":true,\"error\":{{\"message\":\"private-error\",\"codexErrorInfo\":{{\"responseStreamDisconnected\":{{}}}}}}}}}}").unwrap();
+    }
+    writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"completed\"}}}}}}").unwrap();
+   }
   } else if line.contains("turn/steer") || line.contains("turn/interrupt") {
    let id = request_id(&line).to_owned();
    if line.contains("timeout-marker") {
@@ -189,6 +197,36 @@ fn 建立可控轮次(桥: &mut 桥接) -> Value {
 
 fn 轮次命令(代次: Value, 编号: &str, 方法: &str, 参数: Value, 超时: u64) -> Value {
     json!({"type":"goal/turnRequest","requestId":编号,"operationId":"op","threadId":"t","generation":代次,"turnId":"control-turn","method":方法,"params":参数,"requestTimeoutMs":超时})
+}
+
+#[test]
+fn 连续短轮次诊断包含真实事件但不包含错误正文() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "goal-approval" {
+            桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"short-diagnostic"}}}));
+        }
+        if 帧["type"] == "goal/event" && 帧["event"]["type"] == "shortTurnDiagnostic" {
+            let 诊断 = &帧["event"]["diagnostic"];
+            assert_eq!(诊断["turns"].as_array().unwrap().len(), 3);
+            assert!(诊断["evidence"].as_array().unwrap().iter().any(|值| 值 == &json!({"source":"transport","kind":"response_stream_disconnected"})));
+            assert!(诊断["evidence"].as_array().unwrap().iter().any(|值| 值 == &json!({"source":"harness","kind":"turn_started"})));
+            assert!(!诊断.to_string().contains("private-error"));
+            break;
+        }
+        assert_ne!(帧["type"], "goal/rejected");
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
