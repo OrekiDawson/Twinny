@@ -7,5 +7,6 @@ pub mod goal_resume;
 pub mod goal_resume_lock;
 pub mod goal_resume_store;
 pub mod goal_short_turn;
+pub mod goal_unknown_store;
 pub mod thread;
 pub mod turn;
