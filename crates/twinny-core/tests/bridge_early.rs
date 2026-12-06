@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,10 +9,47 @@ static 夹具编号: AtomicU64 = AtomicU64::new(0);
 
 struct 进程守卫(Child);
 
+fn 限时等待进程(child: &mut Child, timeout: Duration) -> std::io::Result<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "bridge exit not confirmed",
+            ));
+        }
+        std::thread::sleep(
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+}
+
+fn 终止并确认(child: &mut Child) -> std::io::Result<ExitStatus> {
+    let kill_error = child.kill().err();
+    限时等待进程(child, Duration::from_secs(2))
+        .map_err(|error| std::io::Error::other(format!("{error}; kill error: {kill_error:?}")))
+}
+
+fn 等待桥接退出(child: &mut Child) -> std::io::Result<ExitStatus> {
+    match 限时等待进程(child, Duration::from_secs(15)) {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            let cleanup = 终止并确认(child);
+            Err(std::io::Error::other(format!(
+                "{error}; cleanup: {cleanup:?}"
+            )))
+        }
+    }
+}
+
 impl Drop for 进程守卫 {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Err(error) = 终止并确认(&mut self.0) {
+            eprintln!("test process cleanup unconfirmed: {error}");
+        }
     }
 }
 
@@ -105,6 +142,20 @@ fn 断言清理尾帧(tail: &[Value]) {
 }
 
 #[test]
+fn 进程等待超时后仍可确认回收() {
+    let (dir, mut child, input, rx, reader) = start();
+    let started = Instant::now();
+    let error = 限时等待进程(&mut child, Duration::from_millis(40)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    终止并确认(&mut child).expect("bridge cleanup unconfirmed");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(input);
+    读取至关闭(&rx, Duration::from_secs(5)).expect("stdout did not close after cleanup");
+    reader.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 等待通道关闭时接收迟到尾帧并限制等待时间() {
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -170,7 +221,7 @@ fn 提前响应及后续审批在写入确认后顺序交付() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(!child.wait().unwrap().success());
+    assert!(!等待桥接退出(&mut child).unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
     断言清理尾帧(&tail);
@@ -194,8 +245,7 @@ fn 写入确认超时丢弃提前响应并回收上游() {
             break Some(status);
         }
         if Instant::now() >= deadline {
-            child.kill().unwrap();
-            let _ = child.wait();
+            终止并确认(&mut child).expect("bridge cleanup unconfirmed");
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -250,8 +300,7 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
     let input = completed.recv_timeout(Duration::from_secs(5));
     if input.is_err() {
         std::fs::write(dir.join("gate"), "open").unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
+        终止并确认(&mut child).expect("bridge cleanup unconfirmed; writer detached");
         let _ = writer.join();
         panic!("bridge did not consume cancellation during blocked write");
     }
@@ -273,7 +322,7 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(!child.wait().unwrap().success());
+    assert!(!等待桥接退出(&mut child).unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
     断言清理尾帧(&tail);
@@ -376,8 +425,7 @@ fn 初始化取消后封存连接并隔离迟到响应(提前响应: bool, 写�
         let returned = completed.recv_timeout(Duration::from_secs(5));
         if returned.is_err() {
             std::fs::write(夹具目录.join("gate"), "open").unwrap();
-            let _ = 桥接进程.0.kill();
-            let _ = 桥接进程.0.wait();
+            终止并确认(&mut 桥接进程.0).expect("bridge cleanup unconfirmed; writer detached");
             let _ = writer.join();
             panic!("bridge did not consume cancellation during initialize write");
         }
@@ -427,7 +475,7 @@ fn 初始化取消后封存连接并隔离迟到响应(提前响应: bool, 写�
     assert_eq!(rejected["message"], "connection is not initialized");
     writeln!(桥接输入, "{}", json!({"type":"close"})).unwrap();
     桥接输入.flush().unwrap();
-    assert!(!桥接进程.0.wait().unwrap().success());
+    assert!(!等待桥接退出(&mut 桥接进程.0).unwrap().success());
     drop(桥接输入);
     let tail = 读取至关闭(&输出接收端, Duration::from_secs(5)).unwrap();
     输出读取线程.join().unwrap();
@@ -479,7 +527,7 @@ fn 提前响应和取消交错时保留后续通知审批顺序() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(!child.wait().unwrap().success());
+    assert!(!等待桥接退出(&mut child).unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
     断言清理尾帧(&tail);
