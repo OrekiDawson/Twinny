@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::watch;
@@ -12,6 +13,8 @@ use tokio::task::JoinHandle;
 
 const 过期毫秒: i64 = 10_000;
 const 刷新间隔: Duration = Duration::from_secs(5);
+const 标记名: &str = "twinny-owner";
+static 临时序号: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
 pub enum 锁错误 {
@@ -57,6 +60,17 @@ fn 修改时间(目录: &Path) -> io::Result<i64> {
 fn 设定时间(目录: &Path, 毫秒数: i64) -> io::Result<()> {
     let 时间 = UNIX_EPOCH + Duration::from_millis(u64::try_from(毫秒数).map_err(io::Error::other)?);
     fs::set_times(目录, fs::FileTimes::new().set_modified(时间))
+}
+
+fn 临时目录(目录: &Path) -> PathBuf {
+    let mut 名称 = 目录.as_os_str().to_os_string();
+    名称.push(format!(".{}.{}", std::process::id(), 临时序号.fetch_add(1, Ordering::Relaxed)));
+    PathBuf::from(名称)
+}
+
+fn 删除候选(目录: &Path) {
+    let _ = fs::remove_file(目录.join(标记名));
+    let _ = fs::remove_dir(目录);
 }
 
 fn 创建锁目录<C, M>(mut 创建: C, mut 读取: M) -> Result<(), 锁错误>
@@ -113,21 +127,27 @@ impl 目标租约 {
         }
         fs::create_dir_all(根)?;
         let 目录 = 锁目录(根, 范围, 线程);
-        创建锁目录(|| fs::create_dir(&目录), || 修改时间(&目录))?;
+        let 候选 = 临时目录(&目录);
+        fs::create_dir(&候选)?;
         let 初始化 = (|| -> io::Result<(i64, bool)> {
+            fs::write(候选.join(标记名), b"twinny goal lease")?;
             let 当前 = 毫秒(SystemTime::now())?;
             let 探测 = (当前.div_euclid(1000) + 1) * 1000 + 5;
-            设定时间(&目录, 探测)?;
-            let 实际 = 修改时间(&目录)?;
+            设定时间(&候选, 探测)?;
+            let 实际 = 修改时间(&候选)?;
             Ok((实际, 实际 % 1000 == 0))
         })();
         let (时间, 秒精度) = match 初始化 {
             Ok(值) => 值,
             Err(错误) => {
-                // 初始化失败时无法证明目录仍属本次创建，保留目录以免删除其他持有者的锁。
+                删除候选(&候选);
                 return Err(错误.into());
             }
         };
+        if let Err(错误) = 创建锁目录(|| renamest::rename_exclusive(&候选, &目录), || 修改时间(&目录)) {
+            删除候选(&候选);
+            return Err(错误);
+        }
         let 状态 = Arc::new(Mutex::new(锁状态 {
             目录,
             毫秒: 时间,
@@ -204,7 +224,10 @@ impl Drop for 目标租约 {
                 && 修改时间(&状态.目录).ok() == Some(状态.毫秒)
                 && 毫秒(SystemTime::now()).is_ok_and(|现在| 现在 - 状态.毫秒 <= 过期毫秒)
             {
-                let _ = fs::remove_dir(&状态.目录);
+                let 临时 = 临时目录(&状态.目录);
+                if renamest::rename_exclusive(&状态.目录, &临时).is_ok() {
+                    删除候选(&临时);
+                }
             }
             状态.有效 = false;
         }
@@ -288,6 +311,7 @@ mod tests {
         let mut 通知 = 锁.订阅失权();
         let 路径 = 锁目录(&目录.0, 锁范围::恢复, "a");
         let 原时间 = 修改时间(&路径).unwrap();
+        fs::remove_file(路径.join(标记名)).unwrap();
         fs::remove_dir(&路径).unwrap();
         fs::create_dir(&路径).unwrap();
         设定时间(&路径, 原时间 + 2_000).unwrap();
@@ -309,6 +333,18 @@ mod tests {
             Err(锁错误::过期待处理)
         ));
         assert!(路径.is_dir());
+    }
+
+    #[tokio::test]
+    async fn 过期原生租约保留标记并阻止重新获取() {
+        let 目录 = 测试目录::新建();
+        let 锁 = 目标租约::获取(&目录.0, 锁范围::恢复, "a").unwrap();
+        let 路径 = 锁目录(&目录.0, 锁范围::恢复, "a");
+        设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 20_000).unwrap();
+        assert!(matches!(锁.检查(), Err(锁错误::失权)));
+        drop(锁);
+        assert!(路径.join(标记名).is_file());
+        assert!(matches!(目标租约::获取(&目录.0, 锁范围::恢复, "a"), Err(锁错误::过期待处理)));
     }
 
     #[tokio::test]
@@ -371,6 +407,44 @@ lock.lock(process.argv[1], { realpath: false, fs: injected })
             .status()
             .unwrap();
         assert!(结果.success(), "未能复现旧版删除新锁目录的竞争");
+    }
+
+    #[tokio::test]
+    #[ignore = "需要 Node 和 proper-lockfile 4.1.2；验证旧版回收与新租约竞争"]
+    async fn 旧版过期回收不能删除新原生租约() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let 目录 = 测试目录::新建();
+        let 路径 = 锁目录(&目录.0, 锁范围::运行, "a");
+        let 目标 = 路径.to_str().unwrap().strip_suffix(".lock").unwrap();
+        fs::create_dir(&路径).unwrap();
+        设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 60_000).unwrap();
+        let 脚本 = r#"
+const fs = require('fs');
+const lock = require('proper-lockfile');
+const injected = Object.assign({}, fs);
+injected.rmdir = (p, cb) => {
+  fs.rmdirSync(p);
+  console.log('ready');
+  process.stdin.once('data', () => fs.rmdir(p, cb));
+};
+lock.lock(process.argv[1], { realpath: false, fs: injected })
+  .then(release => release().then(() => process.exit(2)))
+  .catch(e => process.exit(e.code === 'ENOTEMPTY' || e.code === 'EEXIST' ? 0 : 3));
+"#;
+        let mut 子进程 = Command::new("node").args(["-e", 脚本, 目标])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut 输出 = BufReader::new(子进程.stdout.take().unwrap());
+        let mut 行 = String::new();
+        输出.read_line(&mut 行).unwrap();
+        assert_eq!(行.trim(), "ready");
+        let 锁 = 目标租约::获取(&目录.0, 锁范围::运行, "a").unwrap();
+        子进程.stdin.as_mut().unwrap().write_all(b"continue\n").unwrap();
+        assert!(子进程.wait().unwrap().success());
+        锁.检查().unwrap();
+        assert!(路径.join(标记名).is_file());
+        drop(锁);
+        assert!(!路径.exists());
     }
 
     #[tokio::test]
