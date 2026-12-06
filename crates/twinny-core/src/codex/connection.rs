@@ -345,7 +345,9 @@ impl Codex连接 {
         self.发起内部请求实现(方法, 参数, None)
     }
 
-    /// 有序响应占用独立流序号；调用方须在该序号处应用响应并确认。
+    // Production use remains blocked until cancellation and write completion
+    // are atomically tied to response application and frame budgets are fixed.
+    #[cfg(test)]
     pub fn 发起有序内部请求(
         &self,
         方法: &str,
