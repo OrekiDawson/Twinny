@@ -580,6 +580,7 @@ export class CodexAppServer extends EventEmitter {
     if (this.options.nativeBridgeBinary && !this.nativeGoal) {
       throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
     }
+    this.nativeGoal?.确认可运行(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }

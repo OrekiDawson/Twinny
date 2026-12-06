@@ -72,6 +72,15 @@ export class 原生目标调用 {
       || [...this.轮次等待.values()].some((项) => 项.线程 === 线程);
   }
 
+  确认可运行(线程: string): void {
+    if (this.不确定线程.has(线程)) {
+      throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+    }
+    if (this.是否跟踪(线程)) {
+      throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
+    }
+  }
+
   引导轮次(选项: TurnSteerOptions, 超时 = 120_000): Promise<void> {
     return this.发送轮次请求(选项.threadId, 选项.turnId, "turn/steer", buildTurnSteerParams(选项), 超时);
   }
@@ -116,12 +125,7 @@ export class 原生目标调用 {
   }
 
   async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000, 准备线程?: () => Promise<void>, 原生准备?: 原生目标准备): Promise<CodexTurnResult> {
-    if (this.不确定线程.has(运行选项.threadId)) {
-      throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
-    }
-    if (this.是否跟踪(运行选项.threadId)) {
-      throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
-    }
+    this.确认可运行(运行选项.threadId);
     const operationId = randomUUID();
     let 完成!: (result: CodexTurnResult) => void;
     let 拒绝!: (error: Error) => void;

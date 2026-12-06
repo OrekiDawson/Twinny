@@ -283,8 +283,10 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     try {
       await server.start();
       await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toThrow();
+      await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
       const recorded = readFileSync(trace, "utf8");
       expect(recorded).toContain('"method":"thread/settings/update"');
+      expect(recorded.match(/"method":"thread\/resume"/g)).toHaveLength(1);
       expect(recorded).not.toContain('"method":"thread/goal/get"');
       expect(recorded).not.toContain('"method":"thread/goal/set"');
       expect(recorded).not.toContain('"collaborationMode"');
