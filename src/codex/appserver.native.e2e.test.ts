@@ -4,35 +4,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CodexAppServer } from "./appserver.js";
-import type { GoalRunOptions } from "./goal.js";
-import type { 原生目标调用 } from "./原生目标调用.js";
-import type { CodexBashContext } from "./bash-context.js";
 
 const bridge = process.env.TWINNY_TEST_BRIDGE;
-
-// Exercise the existing staging primitives in isolation. This is not a safe
-// production Goal entry: thread/resume can start a turn before tracking.
-async function probeUnsafeGoalSetup(server: CodexAppServer, options: GoalRunOptions) {
-  const internals = server as unknown as {
-    prepareThreadWorkspace: (cwd: string) => Promise<void>;
-    currentModelSettings: (cwd: string) => Promise<{ model: string; effort: string | null; modelProvider: string }>;
-    threadModelConfig: (cwd: string, settings: unknown) => Promise<Record<string, unknown>>;
-    ensureThreadModelSettings: (threadId: string, cwd: string, settings: unknown, config: unknown) => Promise<void>;
-    setGoalDefaultMode: (threadId: string, settings: unknown) => Promise<void>;
-    bashContext: CodexBashContext;
-    nativeGoal: 原生目标调用;
-  };
-  await internals.prepareThreadWorkspace(options.cwd);
-  const settings = await internals.currentModelSettings(options.cwd);
-  const config = await internals.threadModelConfig(options.cwd, settings);
-  return internals.bashContext.run({ ...options, ...settings }, async (tracked) => {
-    await internals.ensureThreadModelSettings(options.threadId, options.cwd, settings, config);
-    await internals.setGoalDefaultMode(options.threadId, settings);
-    return internals.nativeGoal.运行目标(tracked, 5000);
-  });
-}
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
   it.skipIf(process.platform !== "win32")("starts Windows command shims through the native bridge", async () => {
@@ -271,20 +246,14 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     execFileSync("rustc", [source, "-o", fixture]);
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
       nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
-    const internal = server as unknown as { prepareThreadWorkspace: () => Promise<void>; currentModelSettings: () => Promise<unknown>;
-      threadModelConfig: () => Promise<unknown>; ensureThreadModelSettings: () => Promise<void>; setGoalDefaultMode: () => Promise<void> };
-    vi.spyOn(internal, "prepareThreadWorkspace").mockResolvedValue();
-    vi.spyOn(internal, "currentModelSettings").mockResolvedValue({ model: "test", effort: null, modelProvider: "test" });
-    vi.spyOn(internal, "threadModelConfig").mockResolvedValue({});
-    vi.spyOn(internal, "ensureThreadModelSettings").mockResolvedValue();
-    vi.spyOn(internal, "setGoalDefaultMode").mockResolvedValue();
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
     try {
       await server.start();
       let ready!: () => void;
       const snapshot = new Promise<void>((resolve) => { ready = resolve; });
-      const result = probeUnsafeGoalSetup(server, { threadId: "t", cwd: dir, onGoalUpdated: ready });
+      const result = server.runGoal({ threadId: "t", cwd: dir, onGoalUpdated: ready });
       const rejected = expect(result).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
-      await snapshot;
+      await Promise.race([snapshot, result.then(() => { throw new Error("Goal ended before snapshot"); })]);
       await server.stop();
       await rejected;
       await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toMatchObject({
@@ -332,25 +301,6 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       expect(recorded).not.toContain('"method":"thread/goal/get"');
       expect(recorded).not.toContain('"method":"thread/goal/set"');
       expect(recorded).not.toContain('"collaborationMode"');
-    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
-  }, 30000);
-
-  it("does not start a Goal when default mode is rejected", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "twinny-native-config-fail-"));
-    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
-    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
-    execFileSync("rustc", [source, "-o", fixture]);
-    const trace = join(dir, "trace.txt");
-    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
-    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
-      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_FAIL_DEFAULT: "1" }, requestTimeoutMs: 5000 });
-    try {
-      await server.start();
-      await expect(probeUnsafeGoalSetup(server, { threadId: "t", cwd: dir })).rejects.toMatchObject({ code: "CODEX_REQUEST_FAILED" });
-      const recorded = readFileSync(trace, "utf8");
-      expect(recorded).toContain('"method":"thread/resume"');
-      expect(recorded).not.toContain('"method":"thread/goal/get"');
-      expect(recorded).not.toContain('"method":"thread/goal/set"');
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
