@@ -6,6 +6,7 @@ use std::{
 const 短轮次阈值: Duration = Duration::from_secs(60);
 const 连续阈值: u8 = 3;
 const 记录上限: usize = 10;
+const 轮次标识上限: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct 轮次证据 {
@@ -24,6 +25,11 @@ pub struct 短轮次监测 {
 
 impl 短轮次监测 {
     pub fn 开始(&mut self, 轮次: &str, 时间: Instant) {
+        if 轮次.is_empty() || 轮次.len() > 轮次标识上限 {
+            self.当前 = None;
+            self.连续 = 0;
+            return;
+        }
         if self.已结束.iter().any(|编号| 编号 == 轮次)
             || self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次) {
             return;
@@ -52,7 +58,10 @@ impl 短轮次监测 {
             }
             self.最近.push_back(轮次证据 {
                 时长,
-                状态: 状态.to_owned(),
+                状态: match 状态 {
+                    "completed" | "failed" | "interrupted" => 状态,
+                    _ => "unknown",
+                }.to_owned(),
             });
         }
         if 状态 != "completed" || 时长.is_none_or(|值| 值 >= 短轮次阈值) {
@@ -113,6 +122,22 @@ mod tests {
         监测.开始("c", 时间);
         assert!(监测.完成("c", 时间, "completed"));
         assert_eq!(监测.最近轮次().len(), 3);
+    }
+
+    #[test]
+    fn 无效标识与未知状态不会无限扩大诊断缓存() {
+        let mut 监测 = 短轮次监测::default();
+        let 时间 = Instant::now();
+        监测.开始("a", 时间);
+        assert!(!监测.完成("a", 时间, "completed"));
+        let 超长 = "x".repeat(轮次标识上限 + 1);
+        监测.开始(&超长, 时间);
+        assert!(!监测.完成(&超长, 时间, "completed"));
+        监测.开始("b", 时间);
+        assert!(!监测.完成("b", 时间, &超长));
+        assert_eq!(监测.最近轮次().back().unwrap().状态, "unknown");
+        监测.开始("c", 时间);
+        assert!(!监测.完成("c", 时间, "completed"));
     }
 
     #[test]
