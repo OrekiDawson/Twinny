@@ -41,6 +41,20 @@ describe("原生桥接传输", () => {
     expect(消息.map((项) => 项.id)).toEqual(Array.from({ length: 512 }, (_, id) => id));
   });
 
+  it("背压期间保留的数据不受上游复用缓冲区影响", async () => {
+    const 上游输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(上游输出, new PassThrough());
+    const 行 = Array.from({ length: 512 }, (_, id) => JSON.stringify({ type: "upstream", message: { id, text: "x".repeat(100) } }) + "\n").join("");
+    const 块 = Buffer.from(行);
+    上游输出.write(块);
+    块.fill(120);
+    上游输出.end();
+    const 已读: Buffer[] = [];
+    for await (const 项 of 传输.协议输入) 已读.push(Buffer.from(项));
+    const 消息 = Buffer.concat(已读).toString("utf8").trim().split("\n").map((项) => JSON.parse(项));
+    expect(消息.map((项) => 项.id)).toEqual(Array.from({ length: 512 }, (_, id) => id));
+  });
+
   it("按块接收大帧并保留同一块后续消息", async () => {
     const 上游输出 = new PassThrough();
     const 传输 = new 原生桥接传输(上游输出, new PassThrough());

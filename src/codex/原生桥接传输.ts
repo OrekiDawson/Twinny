@@ -109,7 +109,7 @@ export class 原生桥接传输 {
     this.协议输出.once("close", () => this.排队请求.clear());
     上游输出.on("data", (块: Buffer) => {
       if (this.结束) return;
-      this.输入块.push(块);
+      this.输入块.push(Buffer.from(块));
       this.消费();
     });
     上游输出.on("end", () => {
