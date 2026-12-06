@@ -904,7 +904,9 @@ fn 恢复请求期间透传审批并先输出水位内事件() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.send(json!({"type":"goal/start","operationId":"recover-op","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
     loop {
-        if 桥.next()["type"] == "goal/started" {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
+        if 事件["type"] == "goal/started" {
             break;
         }
     }
@@ -993,7 +995,9 @@ fn 恢复中断并隔离迟到响应(停止: bool) {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.send(json!({"type":"goal/start","operationId":"lease-op","threadId":"lease-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
     loop {
-        if 桥.next()["type"] == "goal/started" {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
+        if 事件["type"] == "goal/started" {
             break;
         }
     }
@@ -1050,7 +1054,9 @@ fn 恢复命令拒绝错误操作并返回稳定缺失码() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.send(json!({"type":"goal/start","operationId":"op","threadId":"missing-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
     loop {
-        if 桥.next()["type"] == "goal/started" {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
+        if 事件["type"] == "goal/started" {
             break;
         }
     }
