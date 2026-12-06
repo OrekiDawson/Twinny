@@ -5,6 +5,7 @@
 //! including confirmation and marker removal. Legacy clients do not read these
 //! markers and must not be allowed to operate on the same threads.
 
+use super::goal_resume_lock::{目标租约, 锁范围, 锁错误};
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -13,6 +14,51 @@ use std::{
 };
 
 const DIRECTORY: &str = "twinny-goal-unknown-v1";
+
+/// Owns the actual cross-process running lease for the lifetime of the marker.
+/// Dropping the guard leaves the marker in place, even on panic or cancellation.
+pub struct RunningGuard {
+    root: PathBuf,
+    thread: String,
+    lease: 目标租约,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GuardError {
+    #[error("running lease unavailable: {0}")]
+    Lease(#[from] 锁错误),
+    #[error("unknown outcome marker unavailable: {0}")]
+    Store(#[from] io::Error),
+}
+
+impl RunningGuard {
+    pub fn acquire(root: &Path, thread: &str) -> Result<Self, GuardError> {
+        let lease = 目标租约::获取(root, 锁范围::运行, thread)?;
+        lease.检查()?;
+        begin(root, thread)?;
+        lease.检查()?;
+        Ok(Self {
+            root: root.to_owned(),
+            thread: thread.to_owned(),
+            lease,
+        })
+    }
+
+    pub fn check(&self) -> Result<(), GuardError> {
+        self.lease.检查().map_err(Into::into)
+    }
+
+    pub fn subscribe_loss(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.lease.订阅失权()
+    }
+
+    /// Only call after the tracked operation and every related write have settled.
+    pub fn resolve(self) -> Result<(), GuardError> {
+        self.lease.检查()?;
+        resolve(&self.root, &self.thread)?;
+        Ok(())
+    }
+}
 
 fn marker(root: &Path, thread: &str) -> io::Result<PathBuf> {
     if thread.is_empty() || thread.len() > 1024 {
@@ -100,6 +146,43 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn guard_holds_running_lease_and_drop_preserves_marker() {
+        let root = Temp::new();
+        let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
+        assert!(matches!(
+            RunningGuard::acquire(&root.0, "thread"),
+            Err(GuardError::Lease(_))
+        ));
+        drop(guard);
+        assert!(is_blocked(&root.0, "thread").unwrap());
+        assert!(matches!(
+            RunningGuard::acquire(&root.0, "thread"),
+            Err(GuardError::Store(_))
+        ));
+        resolve(&root.0, "thread").unwrap();
+        let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
+        guard.resolve().unwrap();
+        assert!(!is_blocked(&root.0, "thread").unwrap());
+    }
+
+    #[tokio::test]
+    async fn lost_lease_prevents_removal() {
+        let root = Temp::new();
+        let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
+        let lock = root.0.join(format!(
+            "twinny-goal-running-{:x}.locktarget.lock",
+            Sha256::digest(b"thread")
+        ));
+        fs::set_times(
+            &lock,
+            fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
+        assert!(guard.resolve().is_err());
+        assert!(is_blocked(&root.0, "thread").unwrap());
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
