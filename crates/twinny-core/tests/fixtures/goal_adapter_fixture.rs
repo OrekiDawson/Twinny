@@ -5,6 +5,8 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         if line.contains("\"method\":\"initialize\"")
+            || line.contains("\"method\":\"thread/resume\"")
+            || line.contains("\"method\":\"thread/settings/update\"")
             || line.contains("\"method\":\"thread/goal/get\"")
         {
             let id = line
@@ -14,8 +16,10 @@ fn main() {
                 .split(|c: char| !c.is_ascii_digit())
                 .next()
                 .unwrap();
-            if line.contains("initialize") {
+            if line.contains("initialize") || line.contains("thread/settings/update") {
                 writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
+            } else if line.contains("thread/resume") {
+                writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}").unwrap();
             } else {
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
                 if !requested {

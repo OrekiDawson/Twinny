@@ -19,7 +19,7 @@ describe.skipIf(!bridge)("Rust bridge and native Goal adapter", () => {
     const 夹具源码路径 = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/goal_adapter_fixture.rs", import.meta.url));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [夹具源码路径, "-o", exe]);
-    const child = spawn(bridge!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(bridge!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (part) => { stderr += String(part); });
     const transport = new 原生桥接传输(child.stdout, child.stdin);
@@ -36,7 +36,11 @@ describe.skipIf(!bridge)("Rust bridge and native Goal adapter", () => {
       let release!: () => void;
       const gate = new Promise<void>((resolve) => { release = resolve; });
       const errors: unknown[] = [];
-      const result = goal.运行目标({ threadId: "t", cwd: dir, onGoalUpdated: () => { ready(); }, onCodexError: (error) => { errors.push(error); }, onRequestUserInput: async (_request, responder) => { await gate; responder.respond({ answers: {} }); } });
+      const result = goal.运行目标({ threadId: "t", cwd: dir, onGoalUpdated: () => { ready(); }, onCodexError: (error) => { errors.push(error); }, onRequestUserInput: async (_request, responder) => { await gate; responder.respond({ answers: {} }); } }, 10_000, undefined, {
+        resumeParams: { threadId: "t", model: "m", modelProvider: "p" },
+        settingsParams: { threadId: "t", collaborationMode: { mode: "default", settings: { model: "m", reasoning_effort: null } } },
+        model: "m", modelProvider: "p", reasoningEffort: null
+      });
       await snapshot;
       release();
       expect(await result).toMatchObject({ threadId: "t", turnId: "current" });
