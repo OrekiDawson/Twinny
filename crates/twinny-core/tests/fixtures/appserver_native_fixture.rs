@@ -19,6 +19,12 @@ fn main() {
         let line = line.unwrap();
         writeln!(file, "RPC={line}").unwrap();
         if line.contains("\"method\":\"initialized\"") { writeln!(file, "INITIALIZED").unwrap(); }
+        if recovery && line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_MISSING_GOAL").is_some() {
+            let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
+            out.flush().unwrap();
+            continue;
+        }
         if recovery && (line.contains("\"method\":\"thread/goal/get\"") || line.contains("\"method\":\"thread/goal/set\"")) {
             let id = line.split("\"id\":").nth(1).unwrap()
                 .split(|c: char| !c.is_ascii_digit()).next().unwrap();

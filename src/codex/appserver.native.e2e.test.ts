@@ -378,6 +378,25 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
+  it("reports a missing Goal from native recovery and blocks an unverified retry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-recovery-missing-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1", TWINNY_FIXTURE_MISSING_GOAL: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      await expect(server.resumeGoal({ threadId: "t", cwd: dir })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_MISSING" });
+      await expect(server.resumeGoal({ threadId: "t", cwd: dir })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).not.toContain('"method":"thread/goal/set"');
+      expect(recorded).not.toContain('"method":"thread/resume"');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
   it("serializes a user pause with native recovery and preserves its origin", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-recovery-pause-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
