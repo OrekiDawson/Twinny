@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -207,47 +207,70 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
   const 内容 = Buffer.from([0, 13, 10, 255]);
   execFileSync("git", ["init", "-q", 仓库根目录]);
-  writeFileSync(path.join(仓库根目录, ".gitattributes"), "RESOURCE -text\n");
-  writeFileSync(path.join(仓库根目录, "RESOURCE"), 内容);
-  边界清单.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
+  writeFileSync(path.join(仓库根目录, ".gitattributes"), "二进制资源 -text\n");
+  writeFileSync(path.join(仓库根目录, "二进制资源"), 内容);
+  边界清单.nonCodeResources = { 二进制资源: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
   保存清单();
   const 模板目录 = path.join(仓库根目录, "template");
   mkdirSync(path.join(模板目录, "info"), { recursive: true });
-  writeFileSync(path.join(模板目录, "info", "attributes"), "RESOURCE -text\n");
+  writeFileSync(path.join(模板目录, "info", "attributes"), "二进制资源 -text\n");
   const 旧模板 = process.env.GIT_TEMPLATE_DIR;
   process.env.GIT_TEMPLATE_DIR = 模板目录;
   t.after(() => { if (旧模板 === undefined) delete process.env.GIT_TEMPLATE_DIR; else process.env.GIT_TEMPLATE_DIR = 旧模板; });
-  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE -text\n");
-  assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
+  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "二进制资源 -text\n");
+  assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]).join("\n"), /禁用换行转换.*二进制资源/);
   execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
   writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "OTHER -text\n");
-  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
-  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE text\n");
-  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
+  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "二进制资源 text\n");
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
   execFileSync("git", ["update-index", "--split-index"], { cwd: 仓库根目录 });
-  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
   const 原Git目录 = process.env.GIT_DIR;
   const 原工作目录 = process.env.GIT_WORK_TREE;
   process.env.GIT_DIR = path.join(仓库根目录, ".git");
   process.env.GIT_WORK_TREE = 仓库根目录;
   try {
-    assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+    assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
   } finally {
     if (原Git目录 === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = 原Git目录;
     if (原工作目录 === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = 原工作目录;
   }
 });
 
+test("二进制属性可从备用对象库读取", (t) => {
+  const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
+  execFileSync("git", ["init", "-q", 仓库根目录]);
+  const 备用目录 = path.join(仓库根目录, "备用对象");
+  mkdirSync(备用目录);
+  const 属性路径 = path.join(仓库根目录, ".gitattributes");
+  writeFileSync(属性路径, "二进制资源 -text\n");
+  const 内容 = Buffer.from([0, 13, 10, 255]);
+  writeFileSync(path.join(仓库根目录, "二进制资源"), 内容);
+  边界清单.nonCodeResources = { 二进制资源: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
+  保存清单();
+  const 对象 = execFileSync("git", ["hash-object", "-w", 属性路径], { cwd: 仓库根目录, env: { ...process.env, GIT_OBJECT_DIRECTORY: 备用目录 }, encoding: "utf8" }).trim();
+  const 旧备用目录 = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = 备用目录;
+  try {
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", "100644", 对象, ".gitattributes"], { cwd: 仓库根目录 });
+    assert.equal(existsSync(path.join(仓库根目录, ".git", "objects", 对象.slice(0, 2), 对象.slice(2))), false);
+    assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
+  } finally {
+    if (旧备用目录 === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES; else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = 旧备用目录;
+  }
+});
+
 test("二进制属性支持 SHA-256 格式仓库", (t) => {
   const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
   execFileSync("git", ["init", "--object-format=sha256", "-q", 仓库根目录]);
-  writeFileSync(path.join(仓库根目录, ".gitattributes"), "RESOURCE -text\n");
+  writeFileSync(path.join(仓库根目录, ".gitattributes"), "二进制资源 -text\n");
   const 内容 = Buffer.from([0, 13, 10, 255]);
-  writeFileSync(path.join(仓库根目录, "RESOURCE"), 内容);
-  边界清单.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
+  writeFileSync(path.join(仓库根目录, "二进制资源"), 内容);
+  边界清单.nonCodeResources = { 二进制资源: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
   保存清单();
   execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
-  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
 });
 
 test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {

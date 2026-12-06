@@ -149,6 +149,9 @@ function 读取快照文本属性(仓库根目录, 文件) {
   const 环境 = Object.fromEntries(Object.entries(process.env).filter(([键]) => !键.toUpperCase().startsWith("GIT_")));
   Object.assign(环境, { GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(临时仓库, "no-global-config"),
     GIT_INDEX_FILE: 索引路径, GIT_OBJECT_DIRECTORY: 对象路径, GIT_TEMPLATE_DIR: "" });
+  if (process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES !== undefined) {
+    环境.GIT_ALTERNATE_OBJECT_DIRECTORIES = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  }
   try {
     execFileSync("git", ["init", "--bare", "--template=", `--object-format=${对象格式}`, "-q", 临时仓库], { env: 环境 });
     if (共享索引) {
