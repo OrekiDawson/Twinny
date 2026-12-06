@@ -846,13 +846,14 @@ async fn 运行(
                         }
                         if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
                     },
-                    Err(_) => {
+                    Err(错误) => {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                         恢复跟踪表.remove(&线程);
                         原始隔离.标记未知(Some(线程.clone()));
                         if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
                             活动.remove(&线程);
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal recovery failed; outcome unknown"}})) { break Err(e.into()); }
+                            let 代码 = if matches!(错误, 编排错误::请求(恢复请求错误::目标缺失)) { "CODEX_THREAD_GOAL_MISSING" } else { "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" };
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":代码,"outcomeUnknown":true,"message":"Goal recovery failed; outcome unknown"}})) { break Err(e.into()); }
                         }
                     }
                 }

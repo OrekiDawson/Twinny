@@ -103,6 +103,7 @@ fn main() {
    let id = request_id(&line);
    if resume_gets == 1 {
     pending_recovery = Some(id.to_owned());
+    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"resume-target\",\"turn\":{{\"id\":\"recovery-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
     writeln!(out, "{{\"id\":\"resume-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"resume-target\"}}}}").unwrap();
    } else {
     writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"resume-target\",\"status\":\"{resume_status}\",\"updatedAt\":42}}}}}}").unwrap();
@@ -1529,192 +1530,140 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
-fn 恢复请求期间透传审批并先输出水位内事件() {
-    let (mut 桥, dir) = 启动();
+fn 恢复命令(操作: &str, 线程: &str) -> Value {
+    json!({"type":"goal/resume","operationId":操作,"threadId":线程,"model":"m","modelProvider":"p","reasoningEffort":"high","resumeParams":{},"requestTimeoutMs":10000,"completionTimeoutMs":0})
+}
+
+fn 启动待审批恢复(桥: &mut 桥接) -> Value {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"recover-op","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.next(); 桥.next();
+    桥.send(恢复命令("recover-op", "resume-target"));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    开始
+}
+
+#[test]
+fn 恢复请求期间透传审批并先输出水位内事件() {
+    let (mut 桥, dir) = 启动();
+    let 开始 = 启动待审批恢复(&mut 桥);
+    let (mut 原始开始, mut 派生开始) = (false, false);
     loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
-        if 事件["type"] == "goal/started" {
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"get","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/get","params":{"threadId":"recover-thread"},"requestTimeoutMs":10000}));
-    let (mut 原始开始, mut 派生开始, mut 审批, mut 暂停快照) = (false, false, false, false);
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "upstream"
-            && 事件["message"]["method"] == "turn/started"
-            && 事件["message"]["params"]["threadId"] == "recover-thread"
-        {
-            原始开始 = true;
-        }
-        if 事件["type"] == "goal/event" && 事件["event"]["type"] == "turnStarted" {
+        let 帧 = 桥.next();
+        if 帧["message"]["method"] == "turn/started" && 帧["message"]["params"]["threadId"] == "resume-target" { 原始开始 = true; }
+        if 帧["type"] == "goal/event" && 帧["event"]["type"] == "turnStarted" {
             assert!(原始开始);
+            assert_eq!(帧["generation"], 开始["generation"]);
             派生开始 = true;
         }
-        if 事件["type"] == "upstream" && 事件["message"]["id"] == "recover-approval" {
-            审批 = true;
-            桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
-        }
-        if 事件["type"] == "goal/event"
-            && 事件["event"]["type"] == "changed"
-            && 事件["event"]["goal"]["status"] == "paused"
-        {
-            暂停快照 = true;
-        }
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "get" {
-            assert!(原始开始 && 派生开始 && 审批 && 暂停快照);
-            assert_eq!(事件["result"]["goal"]["status"], "paused");
+        if 帧["message"]["id"] == "resume-approval" {
+            assert!(原始开始 && 派生开始);
+            桥.send(json!({"type":"send","message":{"id":"resume-approval","result":{"decision":"accept"}}}));
             break;
         }
     }
-    桥.send(json!({"type":"goal/recoveryBegin","requestId":"begin","operationId":"recover-op","threadId":"recover-thread"}));
     loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "begin" {
-            assert!(事件.get("error").is_none());
-            break;
-        }
+        let 帧 = 桥.next();
+        assert_ne!(帧["type"], "goal/rejected", "{帧}");
+        assert_ne!(帧["event"]["type"], "upstreamError", "{帧}");
+        if 帧["message"]["method"] == "fixture/resumed" { break; }
     }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"activate","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/set","params":{"threadId":"recover-thread","status":"active"},"requestTimeoutMs":10000}));
-    let mut 活动快照 = false;
+    桥.send(json!({"type":"send","message":{"id":9,"method":"test/resume-finish","params":{"threadId":"other"}}}));
     loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/event"
-            && 事件["event"]["type"] == "changed"
-            && 事件["event"]["goal"]["status"] == "active"
-        {
-            活动快照 = true;
-        }
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "activate" {
-            assert!(活动快照);
-            assert_eq!(事件["result"]["goal"]["status"], "active");
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryReady","requestId":"ready","operationId":"recover-op","threadId":"recover-thread"}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "ready" {
-            assert!(事件.get("error").is_none());
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/event" && 帧["event"]["type"] == "result" {
+            assert_eq!(帧["generation"], 开始["generation"]);
             break;
         }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
 fn 恢复租约失权中断等待并隔离迟到响应() {
     恢复中断并隔离迟到响应(false);
 }
 
 #[test]
-#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
 fn 停止恢复跟踪中断等待并隔离迟到响应() {
     恢复中断并隔离迟到响应(true);
 }
 
 fn 恢复中断并隔离迟到响应(停止: bool) {
+    use sha2::{Digest, Sha256};
     let (mut 桥, dir) = 启动();
-    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
-    assert_eq!(桥.next()["message"]["id"], 1);
-    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"lease-op","threadId":"lease-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    let 开始 = 启动待审批恢复(&mut 桥);
     loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
-        if 事件["type"] == "goal/started" {
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"pending","operationId":"lease-op","threadId":"lease-thread","method":"thread/goal/get","params":{"threadId":"lease-thread"},"requestTimeoutMs":10000}));
-    loop {
-        if 桥.next()["message"]["method"] == "test/recovery-pending" {
-            break;
-        }
+        if 桥.next()["message"]["id"] == "resume-approval" { break; }
     }
     if 停止 {
-        桥.send(json!({"type":"goal/stop","operationId":"lease-op","threadId":"lease-thread"}));
+        桥.send(json!({"type":"goal/stop","operationId":"recover-op","threadId":"resume-target"}));
+        loop {
+            let 帧 = 桥.next();
+            if 帧["type"] == "goal/stopped" {
+                assert_eq!(帧["tracked"], true);
+                break;
+            }
+        }
     } else {
-        桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"lease-op","threadId":"lease-thread"}));
-    }
-    let (mut 失权, mut 等待失败) = (false, false);
-    while !失权 || !等待失败 {
-        let 事件 = 桥.next();
-        if 停止 && 事件["type"] == "goal/stopped" {
-            assert_eq!(事件["tracked"], true);
-            失权 = true;
-        } else if !停止 && 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "lost"
-        {
-            assert_eq!(事件["result"]["tracked"], true);
-            失权 = true;
-        }
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "pending" {
-            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_LEASE_LOST");
-            等待失败 = true;
+        let lock = dir.join(format!("twinny-goal-running-{:x}.locktarget.lock", Sha256::digest(b"resume-target")));
+        std::fs::set_times(lock, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+        loop {
+            let 帧 = 桥.next();
+            if 帧["type"] == "goal/event" && 帧["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" {
+                assert_eq!(帧["generation"], 开始["generation"]);
+                break;
+            }
         }
     }
-    桥.send(json!({"type":"send","message":{"method":"test/release-recovery"}}));
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "resume-target").unwrap());
+    桥.send(json!({"type":"send","message":{"id":"resume-approval","result":{"decision":"accept"}}}));
+    桥.send(json!({"type":"send","message":{"id":97,"method":"test/stderr"}}));
     loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/recoveryResponse");
-        assert!(
-            !(事件["type"] == "goal/event" && 事件["operationId"] == "lease-op"),
-            "已停止或失权的操作收到迟到的派生事件: {事件}"
-        );
-        if 事件["message"]["method"] == "test/recovery-released" {
-            break;
-        }
+        let 帧 = 桥.next();
+        assert_ne!(帧["message"]["method"], "fixture/resumed", "{帧}");
+        assert!(!(帧["type"] == "goal/event" && 帧["operationId"] == "recover-op"), "{帧}");
+        if 帧["message"]["id"] == 97 { break; }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
-fn 恢复命令拒绝错误操作并返回稳定缺失码() {
+fn 恢复命令拒绝错误参数并返回稳定缺失码() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"missing-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.next(); 桥.next();
+    let mut 错误 = 恢复命令("invalid", "missing-thread");
+    错误["resumeParams"] = json!({"threadId":"other"});
+    桥.send(错误);
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["type"], "goal/rejected");
+    assert_eq!(拒绝["operationId"], "invalid");
+    assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&dir, "missing-thread").unwrap());
+    桥.send(恢复命令("missing", "missing-thread"));
+    assert_eq!(桥.next()["type"], "goal/started");
     loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
-        if 事件["type"] == "goal/started" {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/event" && (帧["event"]["type"] == "failure" || 帧["event"]["type"] == "upstreamError") {
+            assert_eq!(帧["operationId"], "missing");
+            assert_eq!(帧["event"]["code"], "CODEX_THREAD_GOAL_MISSING");
+            assert_eq!(帧["event"]["outcomeUnknown"], true);
             break;
         }
     }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"invalid","operationId":"other","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "invalid" {
-            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"missing","operationId":"op","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "missing" {
-            assert_eq!(事件["error"]["code"], "CODEX_THREAD_GOAL_MISSING");
-            break;
-        }
-    }
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "missing-thread").unwrap());
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
