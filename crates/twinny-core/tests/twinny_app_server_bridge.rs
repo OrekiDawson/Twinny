@@ -1581,6 +1581,33 @@ fn 目标事件携带启动代次并允许审批回复() {
 }
 
 #[test]
+fn 桥接票据满载在写入上游前拒绝请求() {
+    let (mut 桥, 目录) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    for 票据 in 1..=32 {
+        桥.send(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据 + 1,"method":"model/list","params":{}}}));
+        assert_eq!(桥.next()["message"]["method"], "test/readonly-pending");
+    }
+    桥.send(json!({"type":"sendCancelable","ticket":33,"message":{"id":34,"method":"model/list","params":{"marker":"budget-rejected-marker"}}}));
+    let 错误 = 桥.next();
+    assert_eq!(错误["type"], "error");
+    assert!(
+        错误["message"]
+            .as_str()
+            .unwrap()
+            .contains("too many pending bridge requests")
+    );
+    let _ = 桥.child.wait();
+    assert!(!目录.join("budget-rejected-dispatched").exists());
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
+}
+
+#[test]
 fn 取消全局只读请求不封存连接() {
     let (mut 桥, 目录) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
