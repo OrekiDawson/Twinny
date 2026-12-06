@@ -7,6 +7,11 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migration-guard.mjs";
 
+// Tests run in their own process and must never target the caller's Git repository.
+for (const 键 of Object.keys(process.env)) {
+  if (键.toUpperCase().startsWith("GIT_")) delete process.env[键];
+}
+
 function fixture(t, module) {
   const root = mkdtempSync(path.join(os.tmpdir(), "twinny-migration-guard-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -249,12 +254,12 @@ test("二进制属性可从备用对象库读取", (t) => {
   writeFileSync(path.join(仓库根目录, "二进制资源"), 内容);
   边界清单.nonCodeResources = { 二进制资源: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
   保存清单();
-  const 对象 = execFileSync("git", ["hash-object", "-w", 属性路径], { cwd: 仓库根目录, env: { ...process.env, GIT_OBJECT_DIRECTORY: 备用目录 }, encoding: "utf8" }).trim();
+  const 属性对象哈希 = execFileSync("git", ["hash-object", "-w", 属性路径], { cwd: 仓库根目录, env: { ...process.env, GIT_OBJECT_DIRECTORY: 备用目录 }, encoding: "utf8" }).trim();
   const 旧备用目录 = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
   process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = 备用目录;
   try {
-    execFileSync("git", ["update-index", "--add", "--cacheinfo", "100644", 对象, ".gitattributes"], { cwd: 仓库根目录 });
-    assert.equal(existsSync(path.join(仓库根目录, ".git", "objects", 对象.slice(0, 2), 对象.slice(2))), false);
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", "100644", 属性对象哈希, ".gitattributes"], { cwd: 仓库根目录 });
+    assert.equal(existsSync(path.join(仓库根目录, ".git", "objects", 属性对象哈希.slice(0, 2), 属性对象哈希.slice(2))), false);
     assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
   } finally {
     if (旧备用目录 === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES; else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = 旧备用目录;
