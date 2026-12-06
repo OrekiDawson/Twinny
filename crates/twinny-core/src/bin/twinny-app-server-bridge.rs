@@ -807,7 +807,7 @@ async fn 运行(
                         let Ok(Ok((代次, 确认))) = 登记结果 else {
                             句柄.abort();
                             原始隔离.标记未知(Some(线程.clone()));
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         };
                         已用目标操作.insert(操作.clone());

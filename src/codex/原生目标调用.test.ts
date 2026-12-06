@@ -5,6 +5,32 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("区分明确拒绝和注册结果未知", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 首次 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    await new Promise((完成) => setImmediate(完成));
+    输出.write(`${JSON.stringify({ type: "goal/rejected", operationId: 命令[0]!.operationId, threadId: "thread" })}\n`);
+    await expect(首次).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_FAILED" });
+    const 再次 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    await new Promise((完成) => setImmediate(完成));
+    const 运行 = [...命令].reverse().find((项) => 项.type === "goal/start")!;
+    输出.write(`${JSON.stringify({ type: "goal/rejected", operationId: 运行.operationId, threadId: "thread", outcomeUnknown: true })}\n`);
+    await expect(再次).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    协议.close();
+    输出.end();
+  });
+
   it("原生运行发送失败后隔离同线程的重试", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

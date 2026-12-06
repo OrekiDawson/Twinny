@@ -180,7 +180,10 @@ export class 原生目标调用 {
       准备.resolve(值.generation);
       return;
     }
-    if (值.type === "goal/rejected") return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", "CODEX_THREAD_GOAL_FAILED"));
+    if (值.type === "goal/rejected") {
+      if (值.outcomeUnknown === true) this.不确定线程.add(项.options.threadId);
+      return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", 值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "CODEX_THREAD_GOAL_FAILED"));
+    }
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;
     const 事件 = 值.event;
     const 操作 = 值.operationId;
