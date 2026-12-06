@@ -271,7 +271,11 @@ impl 轮次执行 {
         self.终止 || self.结果未知.load(Ordering::Acquire)
     }
     pub fn 检查回退(&mut self, 当前: Instant) -> bool {
-        !self.已封存() && !self.引导中 && self.聚合.检查回退(当前)
+        if !self.已封存() && !self.引导中 && self.聚合.检查回退(当前) {
+            self.结果未知.store(true, Ordering::Release);
+            return true;
+        }
+        false
     }
     pub fn 结果(&self) -> Option<Value> {
         if self.已封存() {
@@ -446,7 +450,6 @@ impl 轮次聚合 {
             && self.回退期限.is_some_and(|期限| 当前 >= 期限)
         {
             self.回退期限 = None;
-            self.完成 = Some(json!({"status":"completed"}));
             return true;
         }
         false
@@ -863,7 +866,23 @@ mod tests {
         assert!(!聚合.检查回退(期限));
         聚合.记录通知(json!({"method":"item/completed","params":{"threadId":"a","turnId":"ta","item":{"type":"agentMessage","id":"m2","text":"second","phase":"final_answer"}}})).unwrap();
         assert!(聚合.检查回退(聚合.回退期限().unwrap()));
-        assert_eq!(聚合.结果().unwrap()["text"], "second");
+        assert!(聚合.结果().is_none());
+        assert_eq!(聚合.最终文本.as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn 最终消息之后真实终态优先于超时() {
+        for 状态 in ["failed", "interrupted"] {
+            let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
+            聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+            聚合.记录通知(json!({"method":"item/completed","params":{"threadId":"a","turnId":"t","item":{"type":"agentMessage","id":"m","text":"answer","phase":"final_answer"}}})).unwrap();
+            let 期限 = 聚合.回退期限().unwrap();
+            聚合.记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":状态}}})).unwrap();
+            assert!(!聚合.检查回退(期限));
+            let 结果 = 聚合.结果().unwrap();
+            assert_eq!(结果["status"], 状态);
+            assert_eq!(结果["text"], "answer");
+        }
     }
 
     #[test]
