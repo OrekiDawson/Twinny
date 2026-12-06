@@ -251,6 +251,26 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
+  it("does not dispatch a Goal when the resumed provider differs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-provider-fail-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_WRONG_PROVIDER: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toThrow();
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).toContain('"method":"thread/resume"');
+      expect(recorded).not.toContain('"method":"thread/settings/update"');
+      expect(recorded).not.toContain('"method":"thread/goal/get"');
+      expect(recorded).not.toContain('"method":"thread/goal/set"');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
   it("does not dispatch a Goal when model settings are rejected", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-model-fail-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
