@@ -258,6 +258,7 @@ enum 命令 {
         线程: String,
         绑定: Option<(String, u64)>,
         准备: bool,
+        运行暂停: bool,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
         屏障: Option<oneshot::Sender<()>>,
         方法: String,
@@ -519,6 +520,7 @@ impl 目标控制器 {
                 线程,
                 绑定: None,
                 准备: false,
+                运行暂停: false,
                 租约检查: None,
                 屏障: None,
                 方法,
@@ -548,6 +550,7 @@ impl 目标控制器 {
                 线程,
                 绑定: Some((操作, 代次)),
                 准备: false,
+                运行暂停: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法,
@@ -557,6 +560,26 @@ impl 目标控制器 {
             })
             .await
             .map_err(|_| 恢复请求错误::已关闭)?;
+        接收.await.map_err(|_| 恢复请求错误::已关闭)?
+    }
+
+    /// 运行中的暂停请求绑定操作代次与租约，并按事件水位交付。
+    pub async fn 运行暂停请求绑定(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        租约检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        屏障: oneshot::Sender<()>,
+    ) -> Result<Value, 恢复请求错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令.send(命令::恢复请求 {
+            线程, 绑定: Some((操作, 代次)), 准备: false, 运行暂停: true,
+            租约检查: Some(租约检查), 屏障: Some(屏障), 方法, 参数, 超时, 回复: 发送,
+        }).await.map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
     }
 
@@ -573,7 +596,7 @@ impl 目标控制器 {
     ) -> Result<Value, 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
         self.命令.send(命令::恢复请求 {
-            线程, 绑定: Some((操作, 代次)), 准备: true, 租约检查: None,
+            线程, 绑定: Some((操作, 代次)), 准备: true, 运行暂停: false, 租约检查: None,
             屏障: Some(屏障), 方法, 参数, 超时, 回复: 发送,
         }).await.map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
@@ -695,7 +718,7 @@ async fn 运行(
             未完成请求 -= 1;
             let Some(项) = 活动
                 .get_mut(&响应.线程)
-                .filter(|项| 项.代次 == 响应.代次 && (项.恢复准备中 || 项.待派发))
+                .filter(|项| 项.代次 == 响应.代次 && 项.恢复请求中)
             else {
                 continue;
             };
@@ -980,13 +1003,14 @@ async fn 运行(
                     if 事件.屏障(屏障).is_err() { break '控制循环; }
                     let _ = 回复.send(Ok(()));
                 }
-                Some(命令::恢复请求 { 线程, 绑定, 准备, 租约检查, 屏障, 方法, 参数, 超时, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 租约检查, 屏障, 方法, 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
-                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
+                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 运行暂停 { !项.恢复准备中 && !项.待派发 && 项.已响应 } else if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
                     if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
+                        || (运行暂停 && (!matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set") || (方法 == "thread/goal/set" && 参数["status"] != "paused")))
                         || if 准备 { !matches!(方法.as_str(), "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
