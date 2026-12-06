@@ -222,6 +222,43 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     }
   }, 30000);
 
+  it("blocks a new Goal after an active bridge stops with an unknown outcome", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-restart-fence-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const trace = join(dir, "trace.txt");
+    const create = () => new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace }, requestTimeoutMs: 5000 });
+    const first = create();
+    const second = create();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await first.start();
+      let ready!: () => void;
+      const snapshot = new Promise<void>((resolve) => { ready = resolve; });
+      const firstResult = first.runGoal({ threadId: "t", cwd: dir, onGoalUpdated: ready });
+      const firstFailure = expect(firstResult).rejects.toThrow();
+      await Promise.race([snapshot, firstResult.then(() => { throw new Error("Goal ended before snapshot"); })]);
+      await first.stop();
+      await firstFailure;
+      const before = readFileSync(trace, "utf8").split('"method":"thread/resume"').length - 1;
+      await second.start();
+      await expect(Promise.race([
+        second.runGoal({ threadId: "t", cwd: dir, onGoalUpdated: () => { throw new Error("restart fence allowed another Goal snapshot"); } }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("restart fence did not reject")), 7000); })
+      ])).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      const after = readFileSync(trace, "utf8").split('"method":"thread/resume"').length - 1;
+      expect(after).toBe(before);
+    } finally {
+      if (timer) clearTimeout(timer);
+      await first.stop();
+      await second.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it("settles an active Goal when stopped", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-stop-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
