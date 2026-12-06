@@ -283,7 +283,7 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     const dir = mkdtempSync(join(tmpdir(), "twinny-early-cancel-"));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/bridge_early_upstream.rs"), "-o", exe]);
-    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     const transport = new 原生桥接传输(child.stdout, child.stdin);
@@ -325,7 +325,7 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     const dir = mkdtempSync(join(tmpdir(), "twinny-rpc-cancel-"));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/cancel_upstream.rs"), "-o", exe]);
-    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     const transport = new 原生桥接传输(child.stdout, child.stdin);
@@ -337,12 +337,12 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     protocol.start();
     try {
       for (let i = 0; i < 40; i++) {
-        await expect(protocol.request("test/hold")).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
+        await expect(protocol.request("test/hold", { threadId: `old-${i}` })).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
       }
       const released = new Promise<void>((resolve) => protocol.on("notification", (message) => { if (message.method === "test/released") resolve(); }));
-      protocol.notify("test/release");
+      protocol.notify("test/release", { threadId: "release" });
       await released;
-      await expect(protocol.request("test/new", {}, { timeoutMs: 5000 })).resolves.toBe("new");
+      await expect(protocol.request("test/new", { threadId: "new" }, { timeoutMs: 5000 })).resolves.toBe("new");
       protocol.close();
       const [code] = await once(child, "exit");
       await protocol.waitForDrain();
