@@ -258,7 +258,8 @@ enum 命令 {
         线程: String,
         守卫: super::goal_unknown_store::RunningGuard,
         超时: Duration,
-        回复: oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
+        回复:
+            oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
     },
     订阅暂停就绪(
         目标身份,
@@ -427,8 +428,15 @@ impl 目标控制器 {
             return Err(恢复请求错误::租约失权);
         }
         let (发送, 接收) = oneshot::channel();
-        self.命令.send(命令::独立读取 { 线程, 守卫, 超时, 回复: 发送 })
-            .await.map_err(|_| 恢复请求错误::已关闭)?;
+        self.命令
+            .send(命令::独立读取 {
+                线程,
+                守卫,
+                超时,
+                回复: 发送,
+            })
+            .await
+            .map_err(|_| 恢复请求错误::已关闭)?;
         let (值, 守卫) = 接收.await.map_err(|_| 恢复请求错误::已关闭)??;
         守卫.resolve().map_err(|_| 恢复请求错误::租约失权)?;
         Ok(值)
@@ -1117,9 +1125,13 @@ async fn 运行(
     let mut 时钟 = tokio::time::interval(Duration::from_millis(50));
     let mut 关闭回复 = None;
     '控制循环: loop {
-        while let Some(位置) = 待独立响应.iter().position(|响应| 响应.水位 <= 已应用水位) {
+        while let Some(位置) = 待独立响应.iter().position(|响应| 响应.水位 <= 已应用水位)
+        {
             let 响应 = 待独立响应.swap_remove(位置);
-            if 独立线程.get(&响应.线程).is_some_and(|序号| *序号 > 响应.水位) {
+            if 独立线程
+                .get(&响应.线程)
+                .is_some_and(|序号| *序号 > 响应.水位)
+            {
                 独立线程.remove(&响应.线程);
                 不确定线程.insert(响应.线程);
                 let _ = 响应.回复.send(Err(恢复请求错误::快照无效));
@@ -1133,7 +1145,9 @@ async fn 运行(
             match 响应.结果 {
                 Ok(值) => {
                     let (屏障, 等待) = oneshot::channel();
-                    if 事件.屏障(屏障).is_err() { break '控制循环; }
+                    if 事件.屏障(屏障).is_err() {
+                        break '控制循环;
+                    }
                     let 终结 = 独立终结发送.clone();
                     let mut 存活 = 控制存活.subscribe();
                     tokio::spawn(async move {
@@ -1154,7 +1168,11 @@ async fn 运行(
                         let _ = 终结.send((响应.线程, 成功)).await;
                     });
                 }
-                Err(错误) => { 独立线程.remove(&响应.线程); 不确定线程.insert(响应.线程); let _ = 响应.回复.send(Err(错误)); }
+                Err(错误) => {
+                    独立线程.remove(&响应.线程);
+                    不确定线程.insert(响应.线程);
+                    let _ = 响应.回复.send(Err(错误));
+                }
             }
         }
         if 待应用轮次.as_ref().is_some_and(|项| {
@@ -1938,12 +1956,23 @@ fn 派发独立读取(
     线程: String,
     守卫: super::goal_unknown_store::RunningGuard,
     超时: Duration,
-    mut 回复: oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
+    mut 回复: oneshot::Sender<
+        Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>,
+    >,
 ) {
     tokio::spawn(async move {
         let 截止 = Instant::now() + 超时;
         if 回复.is_closed() || 守卫.check().is_err() {
-            let _ = 发送.send(独立读取响应 { 线程, 水位: 0, 截止, 结果: Err(恢复请求错误::租约失权), 守卫, 回复 }).await;
+            let _ = 发送
+                .send(独立读取响应 {
+                    线程,
+                    水位: 0,
+                    截止,
+                    结果: Err(恢复请求错误::租约失权),
+                    守卫,
+                    回复,
+                })
+                .await;
             return;
         }
         let (mut 请求, 写入) = 连接.发起内部请求("thread/goal/get", json!({"threadId":线程}));
@@ -1954,7 +1983,9 @@ fn 派发独立读取(
             _ = 失权.changed() => None,
             响应 = tokio::time::timeout_at(截止, 请求.等待()) => Some(响应),
         };
-        if !matches!(结果, Some(Ok(Ok(_)))) { 请求.取消(); }
+        if !matches!(结果, Some(Ok(Ok(_)))) {
+            请求.取消();
+        }
         let 写入结果 = 写入.等待().await;
         if 写入结果.is_err() {
             let _ = 连接.关闭().await;
@@ -1963,9 +1994,15 @@ fn 派发独立读取(
         let (结果, 水位) = match 结果 {
             Some(Ok(Ok(响应))) if 已写入 && 守卫.check().is_ok() => {
                 let 结果 = match 响应.结果 {
-                    Ok(值) if 值.get("goal") == Some(&Value::Null)
-                        || 值.get("goal").is_some_and(|目标| 目标["threadId"] == 线程
-                            && 目标["status"].as_str().is_some_and(|状态| !状态.is_empty())) => Ok(值),
+                    Ok(值)
+                        if 值.get("goal") == Some(&Value::Null)
+                            || 值.get("goal").is_some_and(|目标| {
+                                目标["threadId"] == 线程
+                                    && 目标["status"].as_str().is_some_and(|状态| !状态.is_empty())
+                            }) =>
+                    {
+                        Ok(值)
+                    }
                     _ => Err(恢复请求错误::结果未知),
                 };
                 (结果, 响应.事件水位)
@@ -1973,8 +2010,19 @@ fn 派发独立读取(
             _ => (Err(恢复请求错误::结果未知), 0),
         };
         #[cfg(test)]
-        if 结果.is_ok() { tests::等待空快照测试闸门(&线程).await; }
-        let _ = 发送.send(独立读取响应 { 线程, 水位, 截止, 结果, 守卫, 回复 }).await;
+        if 结果.is_ok() {
+            tests::等待空快照测试闸门(&线程).await;
+        }
+        let _ = 发送
+            .send(独立读取响应 {
+                线程,
+                水位,
+                截止,
+                结果,
+                守卫,
+                回复,
+            })
+            .await;
     });
 }
 
@@ -2304,19 +2352,34 @@ mod tests {
         let unix = r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/partial"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; exec sleep 30"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
         let 进程 = test_app_server(&win, &unix).await;
         let (连接, 上游) = Codex连接::启动(进程);
-        let (阻塞请求, _写入) = 连接.发起内部请求("fixture/block", json!({"payload":"x".repeat(2 * 1024 * 1024)}));
+        let (阻塞请求, _写入) = 连接.发起内部请求(
+            "fixture/block",
+            json!({"payload":"x".repeat(2 * 1024 * 1024)}),
+        );
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
         tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(事件) = 事件.recv().await {
-                if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
-                    && 值["method"] == "fixture/partial" { return; }
+                if let 目标控制事件::上游 {
+                    事件: AppServerEvent::Notification(值),
+                    ..
+                } = 事件
+                    && 值["method"] == "fixture/partial"
+                {
+                    return;
+                }
             }
             panic!("未收到部分写入通知");
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let 守卫 = RunningGuard::acquire(&目录, "queued-read").unwrap();
         let 副本 = 控制.clone();
         let 路径 = 目录.clone();
-        let 请求 = tokio::spawn(async move { 副本.独立读取目标(&路径, "queued-read".into(), 守卫, Duration::from_secs(10)).await });
+        let 请求 = tokio::spawn(async move {
+            副本
+                .独立读取目标(&路径, "queued-read".into(), 守卫, Duration::from_secs(10))
+                .await
+        });
         tokio::time::sleep(Duration::from_millis(200)).await;
         请求.abort();
         let _ = 请求.await;
@@ -2326,10 +2389,16 @@ mod tests {
         std::fs::write(&放行, "release").unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Ok(租约) = 目标租约::获取(&目录, 锁范围::运行, "queued-read") { drop(租约); break; }
+                if let Ok(租约) = 目标租约::获取(&目录, 锁范围::运行, "queued-read")
+                {
+                    drop(租约);
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(is_blocked(&目录, "queued-read").unwrap());
         drop(阻塞请求);
         drop(事件);
@@ -2352,17 +2421,38 @@ mod tests {
         let 守卫 = RunningGuard::acquire(&目录, "stale-read").unwrap();
         let 副本 = 控制.clone();
         let 路径 = 目录.clone();
-        let 请求 = tokio::spawn(async move { 副本.独立读取目标(&路径, "stale-read".into(), 守卫, Duration::from_secs(5)).await });
-        tokio::time::timeout(Duration::from_secs(5), 到达).await.unwrap().unwrap();
+        let 请求 = tokio::spawn(async move {
+            副本
+                .独立读取目标(&路径, "stale-read".into(), 守卫, Duration::from_secs(5))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), 到达)
+            .await
+            .unwrap()
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(事件) = 事件.recv().await {
-                if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
-                    && 值["method"] == "thread/goal/updated" { return; }
+                if let 目标控制事件::上游 {
+                    事件: AppServerEvent::Notification(值),
+                    ..
+                } = 事件
+                    && 值["method"] == "thread/goal/updated"
+                {
+                    return;
+                }
             }
             panic!("未收到目标通知");
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         放行.send(()).unwrap();
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), 请求).await.unwrap().unwrap(), Err(恢复请求错误::快照无效));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), 请求)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(恢复请求错误::快照无效)
+        );
         assert!(is_blocked(&目录, "stale-read").unwrap());
         drop(事件);
         let _ = 控制.关闭().await;
@@ -2373,7 +2463,8 @@ mod tests {
     async fn 独立只读取消失权关闭或断连保留持久标记() {
         use crate::codex::goal_unknown_store::{RunningGuard, is_blocked};
         for 模式 in ["cancel", "lease", "closed", "disconnect"] {
-            let 目录 = std::env::temp_dir().join(format!("twinny-read-failure-{}-{模式}", std::process::id()));
+            let 目录 = std::env::temp_dir()
+                .join(format!("twinny-read-failure-{}-{模式}", std::process::id()));
             std::fs::create_dir_all(&目录).unwrap();
             let win = if 模式 == "disconnect" {
                 r#"$q=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"fixture/held"}'); exit 3"#
@@ -2391,20 +2482,45 @@ mod tests {
             let 守卫 = RunningGuard::acquire(&目录, "a").unwrap();
             let 副本 = 控制.clone();
             let 路径 = 目录.clone();
-            let 请求 = tokio::spawn(async move { 副本.独立读取目标(&路径, "a".into(), 守卫, Duration::from_secs(4)).await });
+            let 请求 = tokio::spawn(async move {
+                副本
+                    .独立读取目标(&路径, "a".into(), 守卫, Duration::from_secs(4))
+                    .await
+            });
             tokio::time::timeout(Duration::from_secs(5), async {
                 while let Some(事件) = 事件.recv().await {
-                    if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
-                        && 值["method"] == "fixture/held" { return; }
+                    if let 目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } = 事件
+                        && 值["method"] == "fixture/held"
+                    {
+                        return;
+                    }
                 }
                 panic!("未收到夹具通知");
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             match 模式 {
                 "cancel" => 请求.abort(),
                 "lease" => {
-                    let 锁 = std::fs::read_dir(&目录).unwrap().map(|项| 项.unwrap().path())
-                        .find(|路径| 路径.file_name().unwrap().to_string_lossy().starts_with("twinny-goal-running-")).unwrap();
-                    std::fs::set_times(锁, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+                    let 锁 = std::fs::read_dir(&目录)
+                        .unwrap()
+                        .map(|项| 项.unwrap().path())
+                        .find(|路径| {
+                            路径
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with("twinny-goal-running-")
+                        })
+                        .unwrap();
+                    std::fs::set_times(
+                        锁,
+                        std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+                    )
+                    .unwrap();
                 }
                 _ => {}
             }
@@ -2412,11 +2528,17 @@ mod tests {
                 drop(事件);
                 None
             } else {
-                Some(tokio::spawn(async move { while 事件.recv().await.is_some() {} }))
+                Some(tokio::spawn(async move {
+                    while 事件.recv().await.is_some() {}
+                }))
             };
-            let _ = tokio::time::timeout(Duration::from_secs(6), 请求).await.unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(6), 请求)
+                .await
+                .unwrap();
             let _ = 控制.关闭().await;
-            if let Some(消费) = 消费 { let _ = 消费.await; }
+            if let Some(消费) = 消费 {
+                let _ = 消费.await;
+            }
             assert!(is_blocked(&目录, "a").unwrap(), "{模式}");
             assert!(RunningGuard::acquire(&目录, "a").is_err());
             let _ = std::fs::remove_dir_all(目录);
@@ -2426,7 +2548,11 @@ mod tests {
     #[tokio::test]
     async fn 独立只读等待审批和消费者屏障后解除持久标记() {
         use crate::codex::goal_unknown_store::{RunningGuard, is_blocked};
-        let 目录 = std::env::temp_dir().join(format!("twinny-read-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-read-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&目录).unwrap();
         let 进程 = test_app_server(
             r#"$q=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"id":"approval","method":"approve","params":{"threadId":"a"}}'); $r=[Console]::In.ReadLine()|ConvertFrom-Json; if($r.id -ne 'approval'){exit 3}; [Console]::Out.WriteLine('{"method":"fixture/before","params":{"threadId":"a"}}'); [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 30"#,
@@ -2437,18 +2563,39 @@ mod tests {
         let 守卫 = RunningGuard::acquire(&目录, "a").unwrap();
         let 副本 = 控制.clone();
         let 路径 = 目录.clone();
-        let mut 请求 = tokio::spawn(async move { 副本.独立读取目标(&路径, "a".into(), 守卫, Duration::from_secs(5)).await });
+        let mut 请求 = tokio::spawn(async move {
+            副本
+                .独立读取目标(&路径, "a".into(), 守卫, Duration::from_secs(5))
+                .await
+        });
         loop {
             match 事件.recv().await.unwrap() {
-                目标控制事件::服务端请求 { 请求, .. } => 控制.回复服务端(请求["id"].clone(), json!({"ok":true})).await.unwrap(),
-                目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } if 值["method"] == "fixture/before" => break,
+                目标控制事件::服务端请求 { 请求, .. } => 控制
+                    .回复服务端(请求["id"].clone(), json!({"ok":true}))
+                    .await
+                    .unwrap(),
+                目标控制事件::上游 {
+                    事件: AppServerEvent::Notification(值),
+                    ..
+                } if 值["method"] == "fixture/before" => break,
                 _ => {}
             }
         }
-        assert!(tokio::time::timeout(Duration::from_millis(100), &mut 请求).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut 请求)
+                .await
+                .is_err()
+        );
         assert!(is_blocked(&目录, "a").unwrap());
         let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), 请求).await.unwrap().unwrap().unwrap()["goal"], Value::Null);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), 请求)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()["goal"],
+            Value::Null
+        );
         assert!(!is_blocked(&目录, "a").unwrap());
         控制.关闭().await.unwrap();
         消费.await.unwrap();
