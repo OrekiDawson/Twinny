@@ -149,6 +149,10 @@ class 发行测试(unittest.TestCase):
             self.assertEqual((根 / "setup.ps1").read_bytes(), b"Write-Output ok\r\n")
             self.assertEqual((根 / "image.png").read_bytes(), b"\x89PNG\r\n\0")
             self.assertEqual(检查(), 0)
+            本地属性 = 根 / ".git/info/attributes"
+            本地属性.write_bytes(b"setup.CMD -text !eol\n")
+            self.assertNotEqual(检查(), 0)
+            本地属性.unlink()
             (根 / "source.txt").write_bytes(b"one\r\ntwo\n")
             self.assertNotEqual(检查(), 0)
             (根 / "source.txt").write_bytes(b"one\ntwo\n")
@@ -178,7 +182,7 @@ class 发行测试(unittest.TestCase):
             with self.subTest(名称=名称), self.assertRaises(ValueError):
                 发行.校验归档内容(构造归档(版本, {名称: 内容}), 版本)
 
-    def test_发行保留精确路径字节(self):
+    def test_发行精确路径例外保留文件原始字节(self):
         from 检查换行 import 准备发行
         with tempfile.TemporaryDirectory() as 目录:
             仓库 = Path(目录)
@@ -208,6 +212,16 @@ class 发行测试(unittest.TestCase):
                 发行.校验归档内容(构造归档(版本, {
                     "package/configs/other.bin": 二进制,
                 }), 版本, 仓库=仓库)
+
+    def test_无Windows入口的源码快照无需Git元数据(self):
+        from 检查换行 import 准备发行
+        with tempfile.TemporaryDirectory() as 目录:
+            仓库 = Path(目录)
+            暂存 = 仓库 / "stage"
+            暂存.mkdir()
+            (暂存 / "README.md").write_bytes(b"hello\n")
+            准备发行(仓库, 暂存)
+            self.assertEqual((暂存 / "README.md").read_bytes(), b"hello\n")
 
     def test_归档拒绝错误版本及损坏条目头(self):
         内容 = 构造归档("1.0.0-alpha.1")
@@ -399,7 +413,8 @@ def 校验并创建进程(*位置参数, **关键字参数):
     参数 = 选项["args"]
     子进程环境 = 选项.get("env") if 选项.get("env") is not None else os.environ
     # 仅允许在隔离仓库查询已暂存的本地换行属性，不访问网络。
-    if (参数 == ["git", "check-attr", "--cached", "-z", "--stdin", "text", "eol"]
+    if (参数 == ["git", "-c", f"core.attributesFile={os.devnull}", "check-attr", "--cached", "-z", "--stdin", "text", "eol"]
+            and 子进程环境.get("GIT_ATTR_NOSYSTEM") == "1"
             and os.path.realpath(选项.get("cwd", "")) == os.path.dirname(__file__)
             and 选项.get("stdin") == subprocess.PIPE and 选项.get("stdout") == subprocess.PIPE
             and not 选项.get("shell", False) and 选项.get("executable") is None):
@@ -413,6 +428,13 @@ def 校验并创建进程(*位置参数, **关键字参数):
     return 原进程创建(*位置参数, **关键字参数)
 subprocess.Popen = 校验并创建进程
 def fake_git(args, **kwargs):
+    if (args == ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"]
+            and os.path.realpath(kwargs.get("cwd", "")) == os.path.dirname(__file__)):
+        with 原进程创建(args, cwd=kwargs["cwd"], stdout=subprocess.PIPE) as 进程:
+            内容, _ = 进程.communicate()
+            if 进程.returncode:
+                raise RuntimeError("无法查询隔离仓库属性路径")
+            return types.SimpleNamespace(stdout=内容)
     if args[:4] != ["git", "ls-remote", "--tags", "--refs"]:
         raise RuntimeError("隔离演练禁止其他子进程")
     import http.client
