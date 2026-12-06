@@ -269,6 +269,54 @@ fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO, true)
 }
 
+#[test]
+fn 独立读取经过事件屏障且不绕过未知标记() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/read","requestId":"read","threadId":"recover-thread","requestTimeoutMs":10000}));
+    let mut 通知 = false;
+    let mut 审批 = false;
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["method"] == "turn/started" {
+            通知 = true;
+        }
+        if 帧["message"]["id"] == "recover-approval" {
+            审批 = true;
+            桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+        }
+        if 帧["type"] == "goal/readResponse" {
+            assert!(通知 && 审批);
+            assert_eq!(帧["result"]["goal"]["status"], "paused");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/read","requestId":"timeout","threadId":"lease-thread","requestTimeoutMs":300}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["requestId"] == "timeout" {
+            assert!(帧["error"].is_object());
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/read","requestId":"blocked","threadId":"lease-thread","requestTimeoutMs":10000}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["requestId"] == "blocked" {
+            assert_eq!(帧["error"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn 运行目标(操作: &str, 线程: &str, 动作: Value, 完成超时: u64) -> Value {
     json!({"type":"goal/run","operationId":操作,"threadId":线程,"action":动作,"requestTimeoutMs":10000,"completionTimeoutMs":完成超时,"resumeParams":{"threadId":线程,"model":"m","modelProvider":"p"},"settingsParams":{"threadId":线程,"collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null})
 }

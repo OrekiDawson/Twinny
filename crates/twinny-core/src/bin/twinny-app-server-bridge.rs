@@ -844,6 +844,7 @@ async fn 运行(
     let mut 事件已结束 = false;
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
+    let 独立读取额度 = Arc::new(tokio::sync::Semaphore::new(8));
     let mut 命令预算 = 在途命令预算::default();
     #[cfg(test)]
     if 配置.测试闸门.is_some()
@@ -1326,6 +1327,48 @@ async fn 运行(
                                 Ok(Err(e)) => break Err(e.to_string()),
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
                             }
+                        }
+                    },
+                    Some("goal/read") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 超时 = 消息.get("requestTimeoutMs").and_then(Value::as_u64).filter(|值| *值 > 0 && *值 <= 600_000);
+                        let 根 = codex主目录(&配置);
+                        if 编号.is_empty() || 编号.len() > 1024 || 恢复请求编号.contains(&编号) { break Err("invalid or duplicate read requestId".into()); }
+                        let 有效 = 消息.as_object().is_some_and(|值| 值.len() == 4)
+                            && !线程.is_empty() && 线程.len() <= 1024 && 超时.is_some()
+                            && 已初始化 && 原始隔离.可跟踪(&线程) && !活动.contains_key(&线程)
+                            && !停止中.contains(&线程) && !准备任务.contains_key(&线程)
+                            && 恢复请求编号.len() < 64 && 根.is_some();
+                        let 额度 = if 有效 { 独立读取额度.clone().try_acquire_owned().ok() } else { None };
+                        if let Some(额度) = 额度.filter(|_| 命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len()))) {
+                            恢复请求编号.insert(编号.clone());
+                            let 控制 = 控制.clone();
+                            let 发送 = 恢复发送.clone();
+                            tokio::spawn(async move {
+                                let 根 = 根.expect("validated home");
+                                let 截止 = tokio::time::Instant::now() + Duration::from_millis(超时.unwrap());
+                                let 锁根 = 根.clone();
+                                let 锁线程 = 线程.clone();
+                                let 获取 = tokio::task::spawn_blocking(move || {
+                                    let _额度 = 额度;
+                                    RunningGuard::acquire(&锁根, &锁线程)
+                                });
+                                let 结果 = match tokio::time::timeout_at(截止, 获取).await {
+                                    Ok(Ok(Ok(守卫))) => {
+                                        let 剩余 = 截止.saturating_duration_since(tokio::time::Instant::now());
+                                        if 剩余.is_zero() { Err(恢复错误(恢复请求错误::结果未知)) }
+                                        else { tokio::time::timeout_at(截止, 控制.独立读取目标(&根, 线程.clone(), 守卫, 剩余)).await.unwrap_or(Err(恢复请求错误::结果未知)).map_err(恢复错误) }
+                                    },
+                                    Ok(Ok(Err(GuardError::OutcomeUnknown))) => Err(json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Previous Goal outcome is unknown"})),
+                                    _ => Err(json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":true,"message":"Goal ownership unavailable or timed out"})),
+                                };
+                                let mut 帧 = json!({"type":"goal/readResponse","requestId":编号,"threadId":线程});
+                                match 结果 { Ok(值) => 帧["result"] = 值, Err(错误) => 帧["error"] = 错误 }
+                                let _ = 发送.send((编号, 帧)).await;
+                            });
+                        } else {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/readResponse","requestId":编号,"threadId":线程,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Goal read is unavailable"}})) { break Err(e.into()); }
                         }
                     },
                     Some("goal/create") => {
