@@ -1469,14 +1469,22 @@ fn 派发请求(
     mut 取消: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
+        let (mut 请求, 屏障) = 连接.发起内部请求(方法, 参数);
         let 响应 = tokio::select! {
             biased;
             _ = 取消.changed() => None,
-            响应 = tokio::time::timeout(超时, 连接.请求带事件水位(方法, 参数)) => Some(响应),
+            响应 = tokio::time::timeout(超时, 请求.等待()) => Some(响应),
         };
+        if 响应.is_none() || matches!(响应, Some(Err(_))) {
+            请求.取消();
+        }
+        let 写入结果 = 屏障.等待().await;
+        if 写入结果.is_err() {
+            let _ = 连接.关闭().await;
+        }
         let (结果, 结果未知, 事件水位) =
             match 响应 {
-                Some(Ok(Ok(响应))) => match 响应.结果 {
+                Some(Ok(Ok(响应))) if 写入结果.is_ok() => match 响应.结果 {
                     Ok(值) => (Ok(值), false, 响应.事件水位),
                     Err(连接错误::远端(_)) => (
                         Err((目标失败代码::失败, "上游拒绝请求".into())),
@@ -1494,7 +1502,7 @@ fn 派发请求(
                     true,
                     0,
                 ),
-                Some(Err(_)) | None => (
+                _ => (
                     Err((目标失败代码::结果未知, "上游请求超时，执行结果未知".into())),
                     true,
                     0,
