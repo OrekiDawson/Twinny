@@ -652,11 +652,7 @@ fn 原子目标运行快速终态后释放租约并可再次运行() {
             assert_ne!(帧["type"], "goal/rejected", "{帧}");
             if 帧["type"] == "goal/event" && 帧["operationId"] == 操作 && 帧["event"]["type"] == "result" { break; }
         }
-        let 截止 = std::time::Instant::now() + Duration::from_secs(5);
-        while twinny_core::codex::goal_unknown_store::is_blocked(&dir, "t").unwrap() {
-            assert!(std::time::Instant::now() < 截止, "正常终态后持久标记未结算");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&dir, "t").unwrap(), "终态交付前必须结算持久标记");
     }
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
