@@ -416,6 +416,18 @@ struct 运行租约 {
     准备完成: bool,
 }
 
+struct 租约检查引用 {
+    守卫: Option<Arc<RunningGuard>>,
+    已释放: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for 租约检查引用 {
+    fn drop(&mut self) {
+        drop(self.守卫.take());
+        self.已释放.notify_one();
+    }
+}
+
 fn 尝试结算租约(租约: &mut HashMap<String, 运行租约>, 线程: &str) {
     let 可结算 = 租约.get(线程).is_some_and(|项| 项.已终态 && 项.准备完成
         && Arc::strong_count(&项.守卫) == 1 && 项.守卫.check().is_ok());
@@ -507,6 +519,7 @@ async fn 运行(
     let (停止发送, mut 停止接收) = mpsc::channel::<(String, String, Option<u64>, Result<bool, String>)>(64);
     let mut 准备任务 = HashMap::<String, 目标准备任务>::new();
     let mut 运行租约表 = HashMap::<String, 运行租约>::new();
+    let 租约引用已释放 = Arc::new(tokio::sync::Notify::new());
     let (失权发送, mut 失权接收) = mpsc::channel::<(String, String, u64)>(64);
     let mut 准备字节 = 0_usize;
     let (准备发送, mut 准备接收) = mpsc::channel::<(String, String, u64, Result<u64, String>)>(8);
@@ -580,6 +593,10 @@ async fn 运行(
             continue;
         }
         tokio::select! {
+            _ = 租约引用已释放.notified() => {
+                let 线程: Vec<_> = 运行租约表.keys().cloned().collect();
+                for 线程 in 线程 { 尝试结算租约(&mut 运行租约表, &线程); }
+            },
             _ = async { tokio::time::sleep_until(创建.as_ref().expect("reservation").截止).await }, if 创建.is_some() => {
                 let 预留 = 创建.take().expect("creation reservation");
                 原始隔离.创建预留 = false;
@@ -886,8 +903,8 @@ async fn 运行(
                                 continue;
                             }
                         };
-                        let 检查守卫 = Arc::clone(&守卫);
-                        let 检查: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || 检查守卫.check().is_ok());
+                        let 检查守卫 = 租约检查引用 { 守卫: Some(Arc::clone(&守卫)), 已释放: 租约引用已释放.clone() };
+                        let 检查: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || 检查守卫.守卫.as_ref().is_some_and(|守卫| 守卫.check().is_ok()));
                         let 请求模型 = 参数.模型.clone();
                         let 请求供应商 = 参数.供应商.clone();
                         let (登记, 接收登记) = oneshot::channel();
@@ -1079,7 +1096,7 @@ async fn 运行(
                             || 准备任务.get(&线程).is_some_and(|当前| 当前.操作 != 操作) {
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"operation does not match thread"})
                         } else {
-                            if let Some(项) = 准备任务.remove(&线程) {
+                            if !运行租约表.get(&线程).is_some_and(|项| 项.已终态) && let Some(项) = 准备任务.remove(&线程) {
                                 准备字节 -= 项.字节;
                                 项.句柄.abort();
                                 原始隔离.标记未知(Some(线程.clone()));
@@ -1186,6 +1203,30 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 租约结算等待准备终态及最后检查引用() {
+        let 目录 = std::env::temp_dir().join(format!("twinny-lease-settle-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&目录).unwrap();
+        for 终态先到 in [true, false] {
+            let 守卫 = Arc::new(RunningGuard::acquire(&目录, "t").unwrap());
+            let 通知 = Arc::new(tokio::sync::Notify::new());
+            let 引用 = 租约检查引用 { 守卫: Some(守卫.clone()), 已释放: 通知.clone() };
+            let 监督 = tokio::spawn(std::future::pending());
+            let mut 表 = HashMap::from([("t".to_owned(), 运行租约 { 守卫, 监督, 已终态: 终态先到, 准备完成: !终态先到 })]);
+            尝试结算租约(&mut 表, "t");
+            assert!(twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
+            { let 项 = 表.get_mut("t").unwrap(); 项.已终态 = true; 项.准备完成 = true; }
+            尝试结算租约(&mut 表, "t");
+            assert!(表.contains_key("t"));
+            drop(引用);
+            tokio::time::timeout(Duration::from_secs(1), 通知.notified()).await.unwrap();
+            尝试结算租约(&mut 表, "t");
+            assert!(!表.contains_key("t"));
+            assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
+        }
+        std::fs::remove_dir_all(目录).unwrap();
+    }
 
     #[test]
     fn 监控器失效不能冒充输出停滞() {

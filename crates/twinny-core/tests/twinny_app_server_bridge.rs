@@ -117,6 +117,8 @@ fn main() {
    if line.contains("recover-thread") {
     let status = if line.contains("paused") { "paused" } else { "active" };
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
+   } else if line.contains("instant terminal") {
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
    } else {
     if !line.contains("my objective") || !line.contains("\"status\":\"active\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(8); }
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
@@ -621,6 +623,32 @@ fn 握手多路请求审批与顺序() {
             .unwrap()
             .success()
     );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原子目标运行快速终态后释放租约并可再次运行() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    for 操作 in ["instant-1", "instant-2"] {
+        桥.send(json!({"type":"goal/run","operationId":操作,"threadId":"t","action":{"type":"set","objective":"instant terminal"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+        loop {
+            let 帧 = 桥.next();
+            assert_ne!(帧["type"], "goal/rejected", "{帧}");
+            if 帧["type"] == "goal/event" && 帧["operationId"] == 操作 && 帧["event"]["type"] == "result" { break; }
+        }
+        let 截止 = std::time::Instant::now() + Duration::from_secs(5);
+        while twinny_core::codex::goal_unknown_store::is_blocked(&dir, "t").unwrap() {
+            assert!(std::time::Instant::now() < 截止, "正常终态后持久标记未结算");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
