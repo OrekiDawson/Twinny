@@ -874,7 +874,9 @@ impl 目标控制器 {
     /// 更新正在跟踪的 Goal，绑定操作代次、租约和事件消费屏障。
     pub async fn 运行目标更新绑定(
         &self,
-        目标身份 { 操作, 线程, 代次 }: 目标身份,
+        目标身份 {
+            操作, 线程, 代次
+        }: 目标身份,
         objective: String,
         超时: Duration,
         租约检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
@@ -882,19 +884,22 @@ impl 目标控制器 {
     ) -> Result<Value, 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
         let 参数 = json!({"threadId":线程,"objective":objective});
-        self.命令.send(命令::恢复请求 {
-            线程,
-            绑定: Some((操作, 代次)),
-            准备: false,
-            运行暂停: false,
-            运行更新: true,
-            租约检查: Some(租约检查),
-            屏障: Some(屏障),
-            方法: "thread/goal/set".into(),
-            参数,
-            超时,
-            回复: 发送,
-        }).await.map_err(|_| 恢复请求错误::已关闭)?;
+        self.命令
+            .send(命令::恢复请求 {
+                线程,
+                绑定: Some((操作, 代次)),
+                准备: false,
+                运行暂停: false,
+                运行更新: true,
+                租约检查: Some(租约检查),
+                屏障: Some(屏障),
+                方法: "thread/goal/set".into(),
+                参数,
+                超时,
+                回复: 发送,
+            })
+            .await
+            .map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
     }
 
@@ -4197,25 +4202,79 @@ mod tests {
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
         let 已见事件 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let 消费标记 = 已见事件.clone();
-        let 消费 = tokio::spawn(async move { while let Some(事件) = 事件.recv().await {
-            if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
-                && 值["method"] == "fixture/before-update-response" {
-                消费标记.store(true, std::sync::atomic::Ordering::SeqCst);
+        let 消费 = tokio::spawn(async move {
+            while let Some(事件) = 事件.recv().await {
+                if let 目标控制事件::上游 {
+                    事件: AppServerEvent::Notification(值),
+                    ..
+                } = 事件
+                    && 值["method"] == "fixture/before-update-response"
+                {
+                    消费标记.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
-        }});
-        let 代次 = 控制.开始带代次(参数("a", "op", Duration::from_secs(5))).await.unwrap();
-        let 身份 = || 目标身份 { 操作: "op".into(), 线程: "a".into(), 代次 };
+        });
+        let 代次 = 控制
+            .开始带代次(参数("a", "op", Duration::from_secs(5)))
+            .await
+            .unwrap();
+        let 身份 = || 目标身份 {
+            操作: "op".into(),
+            线程: "a".into(),
+            代次,
+        };
         控制.等待运行暂停就绪(身份()).await.unwrap();
         let 检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::new(|| true);
         let (屏障, _) = oneshot::channel();
-        assert_eq!(控制.运行暂停请求绑定(身份(), "thread/goal/set".into(), json!({"threadId":"a","status":"paused","objective":"new"}), Duration::from_secs(5), 检查.clone(), 屏障).await, Err(恢复请求错误::不可用));
+        assert_eq!(
+            控制
+                .运行暂停请求绑定(
+                    身份(),
+                    "thread/goal/set".into(),
+                    json!({"threadId":"a","status":"paused","objective":"new"}),
+                    Duration::from_secs(5),
+                    检查.clone(),
+                    屏障
+                )
+                .await,
+            Err(恢复请求错误::不可用)
+        );
         let (屏障, _) = oneshot::channel();
-        let 错误身份 = 目标身份 { 操作: "op".into(), 线程: "a".into(), 代次: 代次 + 1 };
-        assert_eq!(控制.运行目标更新绑定(错误身份, "new".into(), Duration::from_secs(5), 检查.clone(), 屏障).await, Err(恢复请求错误::不可用));
+        let 错误身份 = 目标身份 {
+            操作: "op".into(),
+            线程: "a".into(),
+            代次: 代次 + 1,
+        };
+        assert_eq!(
+            控制
+                .运行目标更新绑定(
+                    错误身份,
+                    "new".into(),
+                    Duration::from_secs(5),
+                    检查.clone(),
+                    屏障
+                )
+                .await,
+            Err(恢复请求错误::不可用)
+        );
         let (屏障, _) = oneshot::channel();
-        assert_eq!(控制.运行目标更新绑定(身份(), "new".into(), Duration::from_secs(5), std::sync::Arc::new(|| false), 屏障).await, Err(恢复请求错误::租约失权));
+        assert_eq!(
+            控制
+                .运行目标更新绑定(
+                    身份(),
+                    "new".into(),
+                    Duration::from_secs(5),
+                    std::sync::Arc::new(|| false),
+                    屏障
+                )
+                .await,
+            Err(恢复请求错误::租约失权)
+        );
         let (屏障, 确认) = oneshot::channel();
-        let 响应 = 控制.运行目标更新绑定(身份(), "new".into(), Duration::from_secs(5), 检查, 屏障).await.unwrap();
+        let 响应 = 控制
+            .运行目标更新绑定(身份(), "new".into(), Duration::from_secs(5), 检查, 屏障)
+            .await
+            .unwrap();
         确认.await.unwrap();
         assert!(已见事件.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(响应["goal"]["objective"], "new");
