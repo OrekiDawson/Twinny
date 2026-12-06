@@ -528,6 +528,12 @@ async fn 运行(
             && let Some((编号, 值)) = 待输出恢复响应.pop_front()
         {
             恢复请求编号.remove(&编号);
+            if 值["type"] == "goal/turnResponse"
+                && 值["error"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+                && let Some(线程) = 值["threadId"].as_str()
+            {
+                原始隔离.标记未知(Some(线程.to_owned()));
+            }
             if 值["command"] == "goal/recoveryLeaseLost"
                 && 值["result"]["tracked"] == true
                 && let (Some(线程), Some(操作)) =
@@ -614,6 +620,9 @@ async fn 运行(
                     let (线程, 操作, 已结束, mut 内容) = 转换目标事件(事件, 用时);
                     let Some(跟踪) = 活动.get(&线程).filter(|项| 项.操作 == 操作) else { continue; };
                     let 代次 = 跟踪.代次;
+                    if 内容["outcomeUnknown"] == true {
+                        原始隔离.标记未知(Some(线程.clone()));
+                    }
                     if 内容["type"] == "shortTurnDiagnostic" {
                         内容["diagnostic"] = 跟踪.诊断.报告();
                     }
@@ -868,6 +877,53 @@ async fn 运行(
                             Err(错误) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":错误}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
+                    },
+                    Some("goal/turnRequest") => {
+                        let 字符串 = |键: &str| 消息.get(键).and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 操作 = 字符串("operationId");
+                        let 线程 = 字符串("threadId");
+                        let 编号 = 字符串("requestId");
+                        let 代次文本 = 字符串("generation");
+                        let 轮次 = 字符串("turnId");
+                        let 方法 = 字符串("method");
+                        if 编号.is_empty() || 编号.len() > 1024 { break Err("invalid turn requestId".into()); }
+                        if 恢复请求编号.contains(&编号) { break Err("duplicate requestId".into()); }
+                        let 代次 = 代次文本.parse::<u64>().ok().filter(|值| *值 > 0 && 值.to_string() == 代次文本);
+                        let 参数 = &消息["params"];
+                        let 有效参数 = match 方法.as_str() {
+                            "turn/steer" => 参数.as_object().is_some_and(|值| 值.len() == 3)
+                                && 参数["threadId"] == 线程 && 参数["expectedTurnId"] == 轮次 && 参数["input"].is_array(),
+                            "turn/interrupt" => 参数.as_object().is_some_and(|值| 值.len() == 2)
+                                && 参数["threadId"] == 线程 && 参数["turnId"] == 轮次,
+                            _ => false,
+                        };
+                        let 超时 = 消息.get("requestTimeoutMs").and_then(Value::as_u64).filter(|值| *值 > 0);
+                        let 有效 = 消息.as_object().is_some_and(|值| 值.len() == 9)
+                            && !操作.is_empty() && !线程.is_empty() && !轮次.is_empty()
+                            && 代次.is_some() && 超时.is_some() && 有效参数
+                            && 恢复请求编号.len() < 64
+                            && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
+                        let mut 帧 = json!({"type":"goal/turnResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本,"turnId":轮次,"command":方法});
+                        if !有效 {
+                            帧["error"] = json!({"code":"GOAL_TURN_UNAVAILABLE","message":"Invalid or unavailable turn request"});
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                        } else {
+                            恢复请求编号.insert(编号.clone());
+                            let 控制 = 控制.clone();
+                            let 发送 = 恢复发送.clone();
+                            let 参数 = 参数.clone();
+                            tokio::spawn(async move {
+                                let (屏障, 确认) = oneshot::channel();
+                                let 结果 = 控制.轮次请求绑定(操作, 线程, 代次.unwrap(), 轮次, 方法, 参数, Duration::from_millis(超时.unwrap()), 屏障).await;
+                                let 屏障结果 = 确认.await;
+                                match 结果 {
+                                    Ok(值) if 屏障结果.is_ok() => 帧["result"] = 值,
+                                    Ok(_) | Err(恢复请求错误::已关闭) => 帧["error"] = 恢复错误(恢复请求错误::结果未知),
+                                    Err(错误) => 帧["error"] = 恢复错误(错误),
+                                }
+                                let _ = 发送.send((编号, 帧)).await;
+                            });
+                        }
                     },
                     Some(种类 @ ("goal/prepareRequest" | "goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady" | "goal/recoveryLeaseLost")) => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
