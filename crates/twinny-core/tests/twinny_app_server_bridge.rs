@@ -200,7 +200,7 @@ fn 轮次请求验证绑定并按屏障透传审批() {
     let 帧 = 桥.next();
     assert_eq!(帧["type"], "goal/turnResponse");
     assert_eq!(帧["requestId"], "invalid");
-    assert!(帧["error"].is_object());
+    assert_eq!(帧["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
     错误["requestId"] = json!("bad-generation");
     错误["generation"] = json!("01");
     桥.send(错误);

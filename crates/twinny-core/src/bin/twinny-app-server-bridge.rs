@@ -922,7 +922,7 @@ async fn 运行(
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
                         let mut 帧 = json!({"type":"goal/turnResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本,"turnId":轮次,"command":方法});
                         if !有效 {
-                            帧["error"] = json!({"code":"GOAL_TURN_UNAVAILABLE","message":"Invalid or unavailable turn request"});
+                            帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Invalid or unavailable turn request"});
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                         } else {
                             恢复请求编号.insert(编号.clone());
