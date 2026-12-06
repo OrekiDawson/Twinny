@@ -253,6 +253,7 @@ struct 运行中 {
     恢复回复: Option<oneshot::Sender<Result<Value, 恢复请求错误>>>,
     恢复屏障: Option<oneshot::Sender<()>>,
     恢复取消: Option<tokio::sync::watch::Sender<bool>>,
+    请求取消: Option<tokio::sync::watch::Sender<bool>>,
     激活周期已开始: bool,
     激活写入已发: bool,
 }
@@ -533,7 +534,7 @@ async fn 运行(
     '控制循环: loop {
         while let Some(位置) = 待恢复响应
             .iter()
-            .position(|响应| 响应.事件水位 <= 已应用水位)
+            .position(|响应| 响应.事件水位 <= 已应用水位 || 活动.get(&响应.线程).is_none_or(|项| 项.代次 != 响应.代次))
         {
             let 响应 = 待恢复响应.swap_remove(位置);
             未完成请求 -= 1;
@@ -626,13 +627,14 @@ async fn 运行(
         }
         while let Some(位置) = 待应用响应
             .iter()
-            .position(|响应| 响应.事件水位 <= 已应用水位)
+            .position(|响应| 响应.事件水位 <= 已应用水位 || 活动.get(&响应.线程).is_none_or(|项| 项.代次 != 响应.代次))
         {
             let 响应 = 待应用响应.swap_remove(位置);
             未完成请求 -= 1;
             if 活动.get(&响应.线程).is_none_or(|项| 项.代次 != 响应.代次) {
                 continue;
             }
+            活动.get_mut(&响应.线程).unwrap().请求取消.take();
             let mut 结果未知 = 响应.结果未知;
             let 错误 = match 响应.结果 {
                 Ok(值) => match 值.get("goal").filter(|值| !值.is_null()) {
@@ -676,6 +678,8 @@ async fn 运行(
                                 } else {
                                     项.已响应 = false;
                                     未完成请求 += 1;
+                                    let (取消, 取消接收) = tokio::sync::watch::channel(false);
+                                    项.请求取消 = Some(取消);
                                     派发请求(
                                         连接.clone(),
                                         请求发送.clone(),
@@ -684,6 +688,7 @@ async fn 运行(
                                         项.请求超时,
                                         "thread/goal/get",
                                         json!({"threadId":响应.线程}),
+                                        取消接收,
                                     );
                                     None
                                 }
@@ -744,8 +749,9 @@ async fn 运行(
                         目标操作::获取 => (Some("thread/goal/get"), json!({"threadId":参数.线程})),
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 激活周期已开始: false, 激活写入已发: false });
-                    if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程.clone(), 下个代次, 参数.请求超时, 方法, 请求参数); }
+                    let (取消, 取消接收) = tokio::sync::watch::channel(false);
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
+                    if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程.clone(), 下个代次, 参数.请求超时, 方法, 请求参数, 取消接收); }
                     if 回复.send(Ok(下个代次)).is_err() {
                         不确定线程.insert(参数.线程.clone());
                         活动.remove(&参数.线程);
@@ -1013,11 +1019,17 @@ fn 派发请求(
     超时: Duration,
     方法: &'static str,
     参数: Value,
+    mut 取消: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
+        let 响应 = tokio::select! {
+            biased;
+            _ = 取消.changed() => None,
+            响应 = tokio::time::timeout(超时, 连接.请求带事件水位(方法, 参数)) => Some(响应),
+        };
         let (结果, 结果未知, 事件水位) =
-            match tokio::time::timeout(超时, 连接.请求带事件水位(方法, 参数)).await {
-                Ok(Ok(响应)) => match 响应.结果 {
+            match 响应 {
+                Some(Ok(Ok(响应))) => match 响应.结果 {
                     Ok(值) => (Ok(值), false, 响应.事件水位),
                     Err(连接错误::远端(_)) => (
                         Err((目标失败代码::失败, "上游拒绝请求".into())),
@@ -1030,12 +1042,12 @@ fn 派发请求(
                         响应.事件水位,
                     ),
                 },
-                Ok(Err(_)) => (
+                Some(Ok(Err(_))) => (
                     Err((目标失败代码::结果未知, "上游请求结果未知".into())),
                     true,
                     0,
                 ),
-                Err(_) => (
+                Some(Err(_)) | None => (
                     Err((目标失败代码::结果未知, "上游请求超时，执行结果未知".into())),
                     true,
                     0,
@@ -2144,6 +2156,7 @@ mod tests {
         ).await;
         let (连接, _事件) = Codex连接::启动(进程);
         let (发送, mut 接收) = mpsc::channel(1);
+        let (_取消, 取消接收) = tokio::sync::watch::channel(false);
         派发请求(
             连接.clone(),
             发送,
@@ -2152,6 +2165,7 @@ mod tests {
             Duration::from_secs(5),
             "thread/goal/get",
             json!({"threadId":"a"}),
+            取消接收,
         );
         let 响应 = tokio::time::timeout(Duration::from_secs(5), 接收.recv())
             .await
@@ -2730,6 +2744,52 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    async fn 验证挂起请求槽回收(主动停止: bool) {
+        let 进程 = test_app_server(
+            r#"while($null -ne [Console]::In.ReadLine()) {}"#,
+            r#"while IFS= read -r line; do :; done"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        for 索引 in 0..64 {
+            let 线程 = format!("slot-{索引}");
+            let 完成超时 = if !主动停止 && 索引 == 0 { Duration::from_secs(2) } else { Duration::ZERO };
+            let mut 启动 = 参数(&线程, &线程, 完成超时);
+            启动.请求超时 = Duration::from_secs(60);
+            控制.开始(启动).await.unwrap();
+        }
+        assert!(控制.开始(参数("extra", "extra", Duration::ZERO)).await.is_err());
+        if 主动停止 {
+            assert!(控制.结束跟踪("slot-0".into()).await.unwrap());
+        } else {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(事件) = 事件.recv().await {
+                    if matches!(事件, 目标控制事件::失败 { 代码: 目标失败代码::超时, .. }) { return; }
+                }
+                panic!("控制器提前关闭");
+            }).await.unwrap();
+        }
+        assert!(控制.开始(参数("slot-0", "retry", Duration::ZERO)).await.is_err());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if 控制.开始(参数("extra", "extra", Duration::ZERO)).await.is_ok() { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(控制.开始(参数("overflow", "overflow", Duration::ZERO)).await.is_err());
+        let _ = 控制.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 停止跟踪回收挂起请求槽() {
+        验证挂起请求槽回收(true).await;
+    }
+
+    #[tokio::test]
+    async fn 完成超时回收挂起请求槽() {
+        验证挂起请求槽回收(false).await;
     }
 
     #[tokio::test]
