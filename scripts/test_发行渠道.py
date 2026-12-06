@@ -20,13 +20,14 @@ from unittest.mock import patch
 import 发行渠道 as 发行
 
 
-def 构造归档(版本):
+def 构造归档(版本, 额外=None):
     数据 = io.BytesIO()
     内容 = {
         "package/package.json": json.dumps({"version": 版本}).encode(),
         "package/dist/version.json": json.dumps({"version": 版本}).encode(),
         "package/dist/version.js": f'export const TWINNY_VERSION = {json.dumps(版本)};\n'.encode(),
     }
+    内容.update(额外 or {})
     with tarfile.open(fileobj=数据, mode="w:gz") as 归档:
         for 名称, 正文 in 内容.items():
             条目 = tarfile.TarInfo(名称)
@@ -121,6 +122,144 @@ class 发行测试(unittest.TestCase):
             (路径 / 名称).write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 发行.读取归档("1.0.0-alpha.1", 路径)
+
+    def test_Git索引与工作树换行(self):
+        with tempfile.TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            源 = Path(__file__).resolve().parents[1]
+            shutil.copyfile(源 / ".gitattributes", 根 / ".gitattributes")
+            def 执行Git(*参数, 输入=None):
+                return subprocess.run(["git", *参数], cwd=根, input=输入,
+                                      capture_output=True, check=True).stdout
+            def 检查():
+                return subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
+                                      cwd=根, capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252"}).returncode
+            执行Git("init", "-q")
+            执行Git("config", "core.autocrlf", "true")
+            (根 / "source.txt").write_bytes(b"one\ntwo\n")
+            (根 / "setup.CMD").write_bytes(b"@echo off\n")
+            (根 / "setup.ps1").write_bytes(b"Write-Output ok\n")
+            (根 / "image.png").write_bytes(b"\x89PNG\r\n\0")
+            执行Git("add", ".")
+            for 名称 in ("source.txt", "setup.CMD", "setup.ps1", "image.png"):
+                (根 / 名称).unlink()
+            执行Git("checkout-index", "-a")
+            self.assertEqual((根 / "source.txt").read_bytes(), b"one\ntwo\n")
+            self.assertEqual((根 / "setup.CMD").read_bytes(), b"@echo off\r\n")
+            self.assertEqual((根 / "setup.ps1").read_bytes(), b"Write-Output ok\r\n")
+            self.assertEqual((根 / "image.png").read_bytes(), b"\x89PNG\r\n\0")
+            self.assertEqual(检查(), 0)
+            本地属性 = 根 / ".git/info/attributes"
+            本地属性.parent.mkdir(parents=True, exist_ok=True)
+            本地属性.write_bytes(b"\xef\xbb\xbf# local comment\r\n  # another comment\n\n")
+            self.assertEqual(检查(), 0)
+            本地属性.write_bytes(b"setup.CMD -text !eol\n")
+            self.assertNotEqual(检查(), 0)
+            本地属性.unlink()
+            (根 / "source.txt").write_bytes(b"one\r\ntwo\n")
+            self.assertNotEqual(检查(), 0)
+            (根 / "source.txt").write_bytes(b"one\ntwo\n")
+            (根 / "setup.CMD").write_bytes(b"@echo off\n")
+            self.assertNotEqual(检查(), 0)
+            (根 / "setup.CMD").write_bytes(b"@echo off\r\n")
+            摘要 = 执行Git("hash-object", "-w", "--stdin", 输入=b"bad\r\n").strip().decode("ascii")
+            执行Git("update-index", "--cacheinfo", f"100644,{摘要},source.txt")
+            self.assertNotEqual(检查(), 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux 支持非 UTF-8 文件名")
+    def test_非UTF8文件名保留换行错误诊断(self):
+        with tempfile.TemporaryDirectory() as 目录:
+            根 = Path(目录)
+            源 = Path(__file__).resolve().parents[1]
+            shutil.copyfile(源 / ".gitattributes", 根 / ".gitattributes")
+            subprocess.run(["git", "init", "-q"], cwd=根, check=True)
+            文件 = 根 / os.fsdecode(b"invalid-\xff.txt")
+            文件.write_bytes(b"good\n")
+            subprocess.run(["git", "add", "."], cwd=根, check=True, capture_output=True)
+            文件.write_bytes(b"bad\r\n")
+            结果 = subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
+                                 cwd=根, capture_output=True,
+                                 env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "1"})
+            self.assertEqual(结果.returncode, 1)
+            诊断 = 结果.stderr.decode("utf-8")
+            self.assertIn("必须使用 LF", 诊断)
+            self.assertIn(r"invalid-\udcff.txt", 诊断)
+            self.assertNotIn("UnicodeEncodeError", 诊断)
+
+    def test_发行换行规则(self):
+        版本 = "1.0.0-alpha.1"
+        发行.校验归档内容(构造归档(版本, {
+            "package/README.md": b"one\ntwo\n",
+            "package/dist/setup.cmd": b"@echo off\r\nexit /b 0\r\n",
+            "package/dist/setup.ps1": b"Write-Output ok\r\n",
+            "package/configs/logo.png": b"\x89PNG\r\n\0",
+            "package/node_modules/example/README.md": b"third-party\r\n",
+        }), 版本)
+        for 名称, 内容 in [
+            ("package/README.md", b"bad\r\n"),
+            ("package/dist/setup.cmd", b"bad\n"),
+            ("package/dist/setup.PS1", b"mixed\r\nbad\n"),
+            ("package/dist/setup.ps1", b"bare\r"),
+            ("package/dist/hidden.js", b"\0bad\r\n"),
+        ]:
+            with self.subTest(名称=名称), self.assertRaises(ValueError):
+                发行.校验归档内容(构造归档(版本, {名称: 内容}), 版本)
+
+    def test_发行精确路径例外保留文件原始字节(self):
+        from 检查换行 import 准备发行
+        with tempfile.TemporaryDirectory() as 目录:
+            仓库 = Path(目录)
+            属性 = Path(__file__).resolve().parents[1] / ".gitattributes"
+            (仓库 / ".gitattributes").write_bytes(属性.read_bytes() + b"\n/configs/fixture.cmd -text !eol\n/configs/asset.bin -text !eol\n")
+            subprocess.run(["git", "init", "-q"], cwd=仓库, check=True)
+            subprocess.run(["git", "add", ".gitattributes"], cwd=仓库, check=True)
+            暂存 = 仓库 / "stage"
+            (暂存 / "configs").mkdir(parents=True)
+            夹具 = b"fixture\nbinary\0\r\n"
+            二进制 = b"\x89BIN\0\r\n"
+            (暂存 / "configs/fixture.cmd").write_bytes(夹具)
+            (暂存 / "configs/asset.bin").write_bytes(二进制)
+            (暂存 / "configs/setup.ps1").write_bytes(b"Write-Output ok\n")
+            准备发行(仓库, 暂存)
+            self.assertEqual((暂存 / "configs/fixture.cmd").read_bytes(), 夹具)
+            self.assertEqual((暂存 / "configs/asset.bin").read_bytes(), 二进制)
+            子脚本 = (暂存 / "configs/setup.ps1").read_bytes()
+            self.assertEqual(子脚本, b"Write-Output ok\r\n")
+            版本 = "1.0.0-alpha.1"
+            发行.校验归档内容(构造归档(版本, {
+                "package/configs/fixture.cmd": 夹具,
+                "package/configs/asset.bin": 二进制,
+                "package/configs/setup.ps1": 子脚本,
+            }), 版本, 仓库=仓库)
+            with self.assertRaises(ValueError):
+                发行.校验归档内容(构造归档(版本, {
+                    "package/configs/other.bin": 二进制,
+                }), 版本, 仓库=仓库)
+
+    def test_不含Windows脚本类文件的源码快照无需Git元数据(self):
+        from 检查换行 import 准备发行
+        with tempfile.TemporaryDirectory() as 目录:
+            仓库 = Path(目录)
+            暂存 = 仓库 / "stage"
+            暂存.mkdir()
+            (暂存 / "README.md").write_bytes(b"hello\n")
+            准备发行(仓库, 暂存)
+            self.assertEqual((暂存 / "README.md").read_bytes(), b"hello\n")
+
+    def test_嵌套源码快照不得使用外层Git属性(self):
+        from 检查换行 import 准备发行
+        with tempfile.TemporaryDirectory() as 目录:
+            外层 = Path(目录)
+            subprocess.run(["git", "init", "-q"], cwd=外层, check=True)
+            (外层 / ".gitattributes").write_bytes(b"*.cmd -text\n")
+            subprocess.run(["git", "add", ".gitattributes"], cwd=外层, check=True)
+            快照 = 外层 / "snapshot"
+            暂存 = 快照 / "stage"
+            暂存.mkdir(parents=True)
+            (暂存 / "setup.cmd").write_bytes(b"@echo off\n")
+            with self.assertRaisesRegex(ValueError, "Git 根目录"):
+                准备发行(快照, 暂存)
+            self.assertEqual((暂存 / "setup.cmd").read_bytes(), b"@echo off\n")
 
     def test_归档拒绝错误版本及损坏条目头(self):
         内容 = 构造归档("1.0.0-alpha.1")
@@ -268,10 +407,13 @@ class 发行测试(unittest.TestCase):
             with tempfile.TemporaryDirectory() as 目录:
                 根 = Path(目录)
                 (根 / "scripts").mkdir()
-                for 配置 in ("pyproject.toml", "uv.lock", ".python-version"):
+                for 配置 in ("pyproject.toml", "uv.lock", ".python-version", ".gitattributes"):
                     shutil.copy(Path(__file__).resolve().parent.parent / 配置, 根 / 配置)
                 shutil.copy(Path(发行.__file__), 根 / "scripts/发行渠道.py")
                 shutil.copy(Path(发行.__file__).with_name("发行网络.py"), 根 / "scripts/发行网络.py")
+                shutil.copy(Path(发行.__file__).with_name("检查换行.py"), 根 / "scripts/检查换行.py")
+                subprocess.run(["git", "init", "-q"], cwd=根, check=True)
+                subprocess.run(["git", "add", ".gitattributes"], cwd=根, check=True)
                 (根 / "artifacts").mkdir()
                 名称 = f"codex-twinny-bridge-{版本}.tgz"
                 内容 = 构造归档(版本)
@@ -308,6 +450,13 @@ def 校验并创建进程(*位置参数, **关键字参数):
     选项 = 进程签名.bind(*位置参数, **关键字参数).arguments
     参数 = 选项["args"]
     子进程环境 = 选项.get("env") if 选项.get("env") is not None else os.environ
+    # 仅允许在隔离仓库查询已暂存的本地换行属性，不访问网络。
+    if (参数 == ["git", "-c", f"core.attributesFile={os.devnull}", "check-attr", "--cached", "-z", "--stdin", "text", "eol"]
+            and 子进程环境.get("GIT_ATTR_NOSYSTEM") == "1"
+            and os.path.realpath(选项.get("cwd", "")) == os.path.dirname(__file__)
+            and 选项.get("stdin") == subprocess.PIPE and 选项.get("stdout") == subprocess.PIPE
+            and not 选项.get("shell", False) and 选项.get("executable") is None):
+        return 原进程创建(*位置参数, **关键字参数)
     if (not isinstance(参数, (list, tuple)) or len(参数) != 4 or 参数[0] != sys.executable
             or 参数[1] != "-B" or os.path.realpath(参数[2]) != 工作进程路径 or 参数[3] != "--worker"
             or 选项.get("shell", False) or 选项.get("executable") not in (None, sys.executable)
@@ -317,6 +466,14 @@ def 校验并创建进程(*位置参数, **关键字参数):
     return 原进程创建(*位置参数, **关键字参数)
 subprocess.Popen = 校验并创建进程
 def fake_git(args, **kwargs):
+    if (args in (["git", "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"],
+                 ["git", "rev-parse", "--show-toplevel"])
+            and os.path.realpath(kwargs.get("cwd", "")) == os.path.dirname(__file__)):
+        with 原进程创建(args, cwd=kwargs["cwd"], stdout=subprocess.PIPE) as 进程:
+            内容, _ = 进程.communicate()
+            if 进程.returncode:
+                raise RuntimeError("无法查询隔离仓库属性路径")
+            return types.SimpleNamespace(stdout=内容)
     if args[:4] != ["git", "ls-remote", "--tags", "--refs"]:
         raise RuntimeError("隔离演练禁止其他子进程")
     import http.client
