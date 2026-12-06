@@ -405,10 +405,15 @@ impl Codex连接 {
         if !self.空位模式 {
             return Err(连接错误::客户端消息无效);
         }
+        let mut 注册表 = self.有序注册表.lock().expect("ordered requests");
+        if 注册表.len() >= 待回复上限 {
+            return Err(连接错误::请求过多);
+        }
         let 标识 = self.有序编号.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |值| 值.checked_add(1))
             .map_err(|_| 连接错误::请求过多)?;
         let 状态 = Arc::new(AtomicU8::new(0));
-        self.有序注册表.lock().expect("ordered requests").insert(标识, 状态.clone());
+        注册表.insert(标识, 状态.clone());
+        drop(注册表);
         let (响应, 屏障) = self.发起内部请求实现(方法, 参数, Some((标识, 状态)));
         Ok((标识, 响应, 屏障))
     }
@@ -1461,6 +1466,21 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), 连接.关闭()).await.expect("关闭等待了响应确认").ok();
         drop(确认);
         assert!(完成.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn 有序请求入队前注册受限且取消释放名额() {
+        let (命令, _接收) = mpsc::channel(1);
+        let (关闭请求, _) = mpsc::channel(1);
+        let (_清理发送, 清理结果) = watch::channel(None);
+        let 连接 = Codex连接 { 命令, 关闭请求, 清理结果, 有序编号: Arc::new(AtomicU64::new(1)), 空位模式: true, 有序注册表: Arc::new(Mutex::new(HashMap::new())) };
+        let mut 请求 = Vec::new();
+        for _ in 0..待回复上限 {
+            请求.push(连接.发起有序内部请求("probe", json!({})).unwrap().1);
+        }
+        assert!(matches!(连接.发起有序内部请求("probe", json!({})), Err(连接错误::请求过多)));
+        请求.pop().unwrap().取消();
+        assert!(连接.发起有序内部请求("probe", json!({})).is_ok());
     }
 
     #[tokio::test]
