@@ -21,6 +21,8 @@ pub enum 恢复错误 {
     设置未确认,
     #[error("Recovery parameters are invalid")]
     参数无效,
+    #[error("Recovery request failed")]
+    请求(super::goal_controller::恢复请求错误),
 }
 
 /// WIP：在每次恢复 RPC、状态读写及配置操作的前后检查两把租约，等待时监听失权。
@@ -94,6 +96,136 @@ async fn 等待失权(通知: &mut tokio::sync::watch::Receiver<bool>) {
         if 通知.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// 真实租约和状态存储的 WIP 适配器；调用方仍须接入完整恢复编排。
+pub struct 恢复资源 {
+    目录: std::path::PathBuf,
+    线程: String,
+    操作: String,
+    代次: u64,
+    控制器: super::goal_controller::目标控制器,
+    运行锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+    恢复锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+}
+
+impl 恢复资源 {
+    pub fn 获取(
+        目录: std::path::PathBuf,
+        线程: String,
+        操作: String,
+        代次: u64,
+        控制器: super::goal_controller::目标控制器,
+    ) -> Result<Self, 恢复错误> {
+        use super::goal_resume_lock::{目标租约, 锁范围};
+        let 运行锁 = std::sync::Arc::new(
+            目标租约::获取(&目录, 锁范围::运行, &线程).map_err(|_| 恢复错误::基础设施)?,
+        );
+        let 恢复锁 = std::sync::Arc::new(
+            目标租约::获取(&目录, 锁范围::恢复, &线程).map_err(|_| 恢复错误::基础设施)?,
+        );
+        Ok(Self {
+            目录,
+            线程,
+            操作,
+            代次,
+            控制器,
+            运行锁,
+            恢复锁,
+        })
+    }
+
+    pub async fn 写入标记(&self, 标记: Option<f64>) -> Result<(), 恢复错误> {
+        let 目录 = self.目录.clone();
+        let 线程 = self.线程.clone();
+        let 运行锁 = self.运行锁.clone();
+        let 恢复锁 = self.恢复锁.clone();
+        let 控制器 = self.控制器.clone();
+        let 操作 = self.操作.clone();
+        let 控制线程 = self.线程.clone();
+        let 代次 = self.代次;
+        持租约执行状态写入(
+            self.运行锁.clone(),
+            self.恢复锁.clone(),
+            |锁| 锁.检查().is_ok(),
+            self.运行锁.订阅失权(),
+            self.恢复锁.订阅失权(),
+            async move {
+                super::goal_resume_store::带租约检查更新标记(&目录, &线程, 标记, move || {
+                    运行锁.检查().is_ok() && 恢复锁.检查().is_ok()
+                })
+                .await
+                .map_err(|错误| match 错误 {
+                    super::goal_resume_store::状态错误::租约失权 => {
+                        恢复错误::租约失权
+                    }
+                    _ => 恢复错误::基础设施,
+                })
+            },
+            move || async move {
+                let _ = 控制器.恢复租约失权绑定(操作, 控制线程, 代次).await;
+            },
+        )
+        .await
+        .map_err(|_| 恢复错误::基础设施)?
+    }
+
+    /// 调用方取消或失权时封存绑定的操作，已发送的 RPC 仍可能执行。
+    pub fn 发起请求(
+        self: &std::sync::Arc<Self>,
+        方法: String,
+        参数: Value,
+        超时: std::time::Duration,
+    ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
+        let 资源 = self.clone();
+        let (mut 发送, 接收) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let 运行检查 = || 资源.运行锁.检查().is_ok();
+            let 恢复检查 = || 资源.恢复锁.检查().is_ok();
+            let 运行锁 = 资源.运行锁.clone();
+            let 恢复锁 = 资源.恢复锁.clone();
+            let 检查 = std::sync::Arc::new(move || 运行锁.检查().is_ok() && 恢复锁.检查().is_ok());
+            let mut 保护 = 双租约保护::新建(
+                &运行检查,
+                &恢复检查,
+                资源.运行锁.订阅失权(),
+                资源.恢复锁.订阅失权(),
+            );
+            let 封存 = || async {
+                let _ = 资源
+                    .控制器
+                    .恢复租约失权绑定(资源.操作.clone(), 资源.线程.clone(), 资源.代次)
+                    .await;
+            };
+            let 等待 = 保护.执行(
+                async {
+                    资源
+                        .控制器
+                        .恢复请求绑定(
+                            资源.操作.clone(),
+                            资源.线程.clone(),
+                            资源.代次,
+                            方法,
+                            参数,
+                            超时,
+                            检查,
+                        )
+                        .await
+                        .map_err(恢复错误::请求)
+                },
+                封存,
+            );
+            tokio::select! {
+                biased;
+                _ = 发送.closed() => { 封存().await; },
+                结果 = 等待 => {
+                    if matches!(结果, Err(恢复错误::请求(super::goal_controller::恢复请求错误::租约失权))) { 封存().await; }
+                    if 发送.send(结果).is_err() { 封存().await; }
+                }
+            }
+        });
+        接收
     }
 }
 

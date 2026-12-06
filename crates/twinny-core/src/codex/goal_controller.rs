@@ -149,9 +149,11 @@ pub enum 恢复请求错误 {
 }
 
 enum 命令 {
-    启动(目标启动参数, oneshot::Sender<Result<(), String>>),
+    启动(目标启动参数, oneshot::Sender<Result<u64, String>>),
     恢复请求 {
         线程: String,
+        绑定: Option<(String, u64)>,
+        租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
         方法: String,
         参数: Value,
         超时: Duration,
@@ -160,6 +162,7 @@ enum 命令 {
     新激活周期(String, oneshot::Sender<Result<(), String>>),
     恢复就绪(String, oneshot::Sender<Result<(), String>>),
     租约失权(String, oneshot::Sender<bool>),
+    租约失权绑定(String, String, u64, oneshot::Sender<bool>),
     停止(String, oneshot::Sender<bool>),
     关闭(oneshot::Sender<Result<(), 连接错误>>),
 }
@@ -234,6 +237,10 @@ impl 目标控制器 {
 
     /// 确认跟踪已建立；上游请求和最终结果通过事件异步返回。
     pub async fn 开始(&self, 参数: 目标启动参数) -> Result<(), String> {
+        self.开始带代次(参数).await.map(|_| ())
+    }
+
+    pub async fn 开始带代次(&self, 参数: 目标启动参数) -> Result<u64, String> {
         let (发送, 接收) = oneshot::channel();
         self.命令
             .send(命令::启动(参数, 发送))
@@ -255,6 +262,34 @@ impl 目标控制器 {
         self.命令
             .send(命令::恢复请求 {
                 线程,
+                绑定: None,
+                租约检查: None,
+                方法,
+                参数,
+                超时,
+                回复: 发送,
+            })
+            .await
+            .map_err(|_| 恢复请求错误::已关闭)?;
+        接收.await.map_err(|_| 恢复请求错误::已关闭)?
+    }
+
+    pub async fn 恢复请求绑定(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        租约检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Value, 恢复请求错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::恢复请求 {
+                线程,
+                绑定: Some((操作, 代次)),
+                租约检查: Some(租约检查),
                 方法,
                 参数,
                 超时,
@@ -292,6 +327,21 @@ impl 目标控制器 {
         let (发送, 接收) = oneshot::channel();
         self.命令
             .send(命令::租约失权(线程, 发送))
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())
+    }
+
+    /// 只封存仍匹配操作和代次的跟踪；远端执行状态仍需核对。
+    pub async fn 恢复租约失权绑定(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+    ) -> Result<bool, String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::租约失权绑定(操作, 线程, 代次, 发送))
             .await
             .map_err(|_| "控制器已关闭".to_owned())?;
         接收.await.map_err(|_| "控制器已关闭".to_owned())
@@ -565,12 +615,14 @@ async fn 运行(
                     };
                     活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 激活周期已开始: false, 激活写入已发: false });
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程, 下个代次, 参数.请求超时, 方法, 请求参数); }
-                    let _ = 回复.send(Ok(()));
+                    let _ = 回复.send(Ok(下个代次));
                 }
-                Some(命令::恢复请求 { 线程, 方法, 参数, 超时, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 租约检查, 方法, 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
+                    if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
                     let Some(项) = 活动.get_mut(&线程).filter(|项| 项.恢复准备中) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
+                    if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
                         || !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update")
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
@@ -607,6 +659,18 @@ async fn 运行(
                     let 成功 = 结果.is_ok();
                     let _ = 回复.send(结果);
                     if 成功 && !输出(&mut 活动, &mut 不确定线程, &mut 路由, &事件, &线程) { break; }
+                }
+                Some(命令::租约失权绑定(操作, 线程, 代次, 回复)) => {
+                    if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                        let _ = 回复.send(false);
+                        continue;
+                    }
+                    if let Some(mut 项) = 活动.remove(&线程) {
+                        不确定线程.insert(线程.clone());
+                        if let Some(等待) = 项.恢复回复.take() { let _ = 等待.send(Err(恢复请求错误::租约失权)); }
+                    }
+                    路由.结束跟踪(&线程);
+                    let _ = 回复.send(true);
                 }
                 Some(命令::租约失权(线程, 回复)) | Some(命令::停止(线程, 回复)) => {
                     let 项 = 活动.remove(&线程);
@@ -932,6 +996,45 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 恢复失权只封存匹配操作和代次() {
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        let mut a = 参数("a", "op-a", Duration::ZERO);
+        a.动作 = 目标操作::恢复跟踪;
+        let 代次 = 控制.开始带代次(a).await.unwrap();
+        let mut b = 参数("b", "op-b", Duration::ZERO);
+        b.动作 = 目标操作::恢复跟踪;
+        let 另一代次 = 控制.开始带代次(b).await.unwrap();
+        assert!(
+            !控制
+                .恢复租约失权绑定("wrong".into(), "a".into(), 代次)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !控制
+                .恢复租约失权绑定("op-a".into(), "a".into(), 另一代次)
+                .await
+                .unwrap()
+        );
+        assert!(
+            控制
+                .恢复租约失权绑定("op-a".into(), "a".into(), 代次)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !控制
+                .恢复租约失权绑定("op-a".into(), "a".into(), 代次)
+                .await
+                .unwrap()
+        );
+        assert!(控制.结束跟踪("b".into()).await.unwrap());
+        let _ = 控制.关闭().await;
+    }
 
     #[tokio::test]
     async fn 自然退出先交付真实事件且清理报告可重复读取() {
