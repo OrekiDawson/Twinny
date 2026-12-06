@@ -909,20 +909,31 @@ impl 恢复环境 for 真实恢复环境 {
             if 绑定线程 != 线程 {
                 return Err(恢复错误::参数无效);
             }
-            运行.检查().map_err(|_| 恢复错误::租约失权)?;
-            恢复.检查().map_err(|_| 恢复错误::租约失权)?;
             let 锁 = 运行.clone();
+            let 恢复 = 恢复.clone();
+            let 检查锁 = 锁.clone();
+            tokio::task::spawn_blocking(move || {
+                检查锁.检查().map_err(|_| 恢复错误::租约失权)?;
+                恢复.检查().map_err(|_| 恢复错误::租约失权)
+            })
+            .await
+            .map_err(|_| 恢复错误::基础设施)??;
             self.运行锁 = Some(锁.clone());
             return Ok(锁);
         }
-        let 锁 = std::sync::Arc::new(
+        let 目录 = self.目录.clone();
+        let 线程 = 线程.to_owned();
+        let 锁 = tokio::task::spawn_blocking(move || {
             super::goal_resume_lock::目标租约::获取(
-                &self.目录,
+                &目录,
                 super::goal_resume_lock::锁范围::运行,
-                线程,
+                &线程,
             )
-            .map_err(|_| 恢复错误::基础设施)?,
-        );
+            .map(std::sync::Arc::new)
+            .map_err(|_| 恢复错误::基础设施)
+        })
+        .await
+        .map_err(|_| 恢复错误::基础设施)??;
         self.运行锁 = Some(锁.clone());
         Ok(锁)
     }
@@ -931,20 +942,31 @@ impl 恢复环境 for 真实恢复环境 {
             if 绑定线程 != 线程 {
                 return Err(恢复错误::参数无效);
             }
-            运行.检查().map_err(|_| 恢复错误::租约失权)?;
-            恢复.检查().map_err(|_| 恢复错误::租约失权)?;
             let 锁 = 恢复.clone();
+            let 运行 = 运行.clone();
+            let 检查锁 = 锁.clone();
+            tokio::task::spawn_blocking(move || {
+                运行.检查().map_err(|_| 恢复错误::租约失权)?;
+                检查锁.检查().map_err(|_| 恢复错误::租约失权)
+            })
+            .await
+            .map_err(|_| 恢复错误::基础设施)??;
             self.恢复锁 = Some(锁.clone());
             return Ok(锁);
         }
-        let 锁 = std::sync::Arc::new(
+        let 目录 = self.目录.clone();
+        let 线程 = 线程.to_owned();
+        let 锁 = tokio::task::spawn_blocking(move || {
             super::goal_resume_lock::目标租约::获取(
-                &self.目录,
+                &目录,
                 super::goal_resume_lock::锁范围::恢复,
-                线程,
+                &线程,
             )
-            .map_err(|_| 恢复错误::基础设施)?,
-        );
+            .map(std::sync::Arc::new)
+            .map_err(|_| 恢复错误::基础设施)
+        })
+        .await
+        .map_err(|_| 恢复错误::基础设施)??;
         self.恢复锁 = Some(锁.clone());
         Ok(锁)
     }
