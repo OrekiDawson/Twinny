@@ -66,6 +66,13 @@ struct 配置 {
     cwd: PathBuf,
     home: Option<PathBuf>,
     hook: Option<String>,
+    #[cfg(test)]
+    测试闸门: Option<Arc<测试闸门>>,
+}
+
+#[cfg(test)]
+struct 测试闸门 {
+    引用: Mutex<Option<租约检查引用>>,
 }
 
 fn 解析参数() -> Result<配置, String> {
@@ -88,6 +95,8 @@ fn 解析参数() -> Result<配置, String> {
         cwd: cwd.ok_or("missing --cwd")?,
         home,
         hook,
+        #[cfg(test)]
+        测试闸门: None,
     })
 }
 
@@ -726,6 +735,10 @@ async fn 运行(
                         let Some(项) = 运行租约表.get_mut(&线程) else { break Err("Goal terminal without running lease".into()); };
                         项.已终态 = true;
                         项.待交付 = Some(json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容}));
+                        #[cfg(test)]
+                        if 线程 == "t" && 配置.测试闸门.is_some() {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"test/pending"})) { break Err(e.into()); }
+                        }
                         if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
                         continue;
                     }
@@ -784,6 +797,10 @@ async fn 运行(
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                 Some(Err(错误)) => break Err(错误.into()),
                 Some(Ok(消息)) => match 消息.get("type").and_then(Value::as_str) {
+                    #[cfg(test)]
+                    Some("test/release") if 配置.测试闸门.is_some() => {
+                        drop(配置.测试闸门.as_ref().unwrap().引用.lock().unwrap().take());
+                    },
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
                         let 原始 = 消息["message"].clone();
@@ -955,6 +972,10 @@ async fn 运行(
                             }
                         };
                         let 检查守卫 = 租约检查引用 { 守卫: Some(Arc::clone(&守卫)), 已释放: 租约引用已释放.clone() };
+                        #[cfg(test)]
+                        if 线程 == "t" && let Some(闸门) = &配置.测试闸门 {
+                            *闸门.引用.lock().unwrap() = Some(租约检查引用 { 守卫: Some(Arc::clone(&守卫)), 已释放: 租约引用已释放.clone() });
+                        }
                         let 检查: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || 检查守卫.守卫.as_ref().is_some_and(|守卫| 守卫.check().is_ok()));
                         let 请求模型 = 参数.模型.clone();
                         let 请求供应商 = 参数.供应商.clone();
@@ -1236,6 +1257,134 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 桥子进程入口() {
+        let Some(程序) = std::env::var_os("TWINNY_BRIDGE_TEST_FIXTURE") else { return; };
+        let 目录 = PathBuf::from(std::env::var_os("TWINNY_BRIDGE_TEST_HOME").unwrap());
+        let 闸门 = Arc::new(测试闸门 { 引用: Mutex::new(None) });
+        let 配置 = 配置 { codex: 程序.into(), cwd: 目录.clone(), home: Some(目录), hook: None, 测试闸门: Some(闸门) };
+        println!();
+        let (输入发送, 输入) = mpsc::channel(队列上限);
+        输入线程(输入发送);
+        let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
+        let 字节 = Arc::new(AtomicUsize::new(0));
+        let (完成发送, mut 完成) = oneshot::channel();
+        输出线程(输出接收, 完成发送, 字节.clone(), Arc::new(Mutex::new(None)));
+        let (_停滞发送, mut 停滞) = oneshot::channel();
+        let 结果 = 运行(配置, 输入, &输出发送, &字节, &mut 完成, &mut 停滞, &mut 输出状态::default()).await;
+        drop(输出发送);
+        tokio::time::timeout(Duration::from_secs(15), 完成).await.unwrap().unwrap().unwrap();
+        结果.unwrap();
+    }
+
+    struct 测试桥进程 {
+        子进程: std::process::Child,
+        输入: std::process::ChildStdin,
+        输出: std::sync::mpsc::Receiver<Value>,
+    }
+
+    impl Drop for 测试桥进程 {
+        fn drop(&mut self) {
+            let _ = self.子进程.kill();
+            let _ = self.子进程.wait();
+        }
+    }
+
+    impl 测试桥进程 {
+        fn 发送(&mut self, 帧: Value) {
+            writeln!(self.输入, "{帧}").unwrap();
+            self.输入.flush().unwrap();
+        }
+        fn 读取(&self) -> Value {
+            self.输出.recv_timeout(Duration::from_secs(15)).expect("bridge frame timed out")
+        }
+    }
+
+    #[test]
+    fn 跨进程暂存终态期间处理审批屏障及失权关闭() {
+        use sha2::{Digest, Sha256};
+        let 源码 = include_str!("../../tests/twinny_app_server_bridge.rs");
+        let 夹具 = 源码.split("const 夹具: &str = r##\"").nth(1).unwrap().split("\"##;").next().unwrap();
+        let 目录 = std::env::temp_dir().join(format!("twinny-pending-pipes-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&目录).unwrap();
+        let 源 = 目录.join("fixture.rs");
+        let 程序 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&源, 夹具).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&源).arg("-o").arg(&程序).status().unwrap().success());
+        for 场景 in ["settle", "loss", "close"] {
+            let home = 目录.join(场景);
+            std::fs::create_dir(&home).unwrap();
+            let mut 子进程 = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::桥子进程入口", "--nocapture"])
+                .env("TWINNY_BRIDGE_TEST_FIXTURE", &程序).env("TWINNY_BRIDGE_TEST_HOME", &home)
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let 输入 = 子进程.stdin.take().unwrap();
+            let stdout = 子进程.stdout.take().unwrap();
+            let (发送, 输出) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for 行 in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Ok(帧) = serde_json::from_str::<Value>(&行) && 发送.send(帧).is_err() { break; }
+                }
+            });
+            let mut 桥 = 测试桥进程 { 子进程, 输入, 输出 };
+            桥.发送(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+            assert_eq!(桥.读取()["message"]["id"], 1);
+            桥.发送(json!({"type":"send","message":{"method":"initialized"}}));
+            桥.读取(); 桥.读取();
+            let 目标 = |操作: &str, 线程: &str, objective: &str| json!({"type":"goal/run","operationId":操作,"threadId":线程,"action":{"type":"set","objective":objective},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":线程,"model":"m","modelProvider":"p"},"settingsParams":{"threadId":线程,"collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null});
+            桥.发送(目标("held", "t", "instant complete"));
+            loop {
+                let 帧 = 桥.读取();
+                assert!(!(帧["operationId"] == "held" && 帧["event"]["type"] == "result"), "{帧}");
+                if 帧["type"] == "test/pending" { break; }
+            }
+            assert!(goal_unknown_store::is_blocked(&home, "t").unwrap());
+            if 场景 == "settle" {
+                桥.发送(json!({"type":"send","message":{"id":3,"method":"test/second","params":{"threadId":"s"}}}));
+                loop {
+                    let 帧 = 桥.读取();
+                    assert!(!(帧["operationId"] == "held" && 帧["event"]["type"] == "result"), "{帧}");
+                    if 帧["message"]["id"] == "approval-7" { 桥.发送(json!({"type":"send","message":{"id":"approval-7","result":{"decision":"accept"}}})); }
+                    if 帧["message"]["method"] == "test/approval-received" { break; }
+                }
+                桥.发送(目标("other", "s", "my objective"));
+                loop {
+                    let 帧 = 桥.读取();
+                    assert!(!(帧["operationId"] == "held" && 帧["event"]["type"] == "result"), "{帧}");
+                    assert_ne!(帧["type"], "goal/rejected", "{帧}");
+                    if 帧["operationId"] == "other" && 帧["event"]["type"] == "result" { break; }
+                }
+                assert!(goal_unknown_store::is_blocked(&home, "t").unwrap());
+                桥.发送(json!({"type":"test/release"}));
+                loop {
+                    let 帧 = 桥.读取();
+                    if 帧["operationId"] == "held" && 帧["event"]["type"] == "result" { assert_eq!(帧["event"]["result"]["status"], "completed"); break; }
+                }
+                assert!(!goal_unknown_store::is_blocked(&home, "t").unwrap());
+            } else if 场景 == "loss" {
+                let 锁 = home.join(format!("twinny-goal-running-{:x}.locktarget.lock", Sha256::digest(b"t")));
+                std::fs::set_times(锁, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+                loop {
+                    let 帧 = 桥.读取();
+                    assert!(!(帧["operationId"] == "held" && 帧["event"]["type"] == "result"), "{帧}");
+                    if 帧["operationId"] == "held" && 帧["event"]["outcomeUnknown"] == true { break; }
+                }
+                桥.发送(json!({"type":"test/release"}));
+            }
+            桥.发送(json!({"type":"close"}));
+            loop {
+                match 桥.输出.recv_timeout(Duration::from_secs(30)) {
+                    Ok(帧) => assert!(!(场景 != "settle" && 帧["operationId"] == "held" && 帧["event"]["type"] == "result"), "{帧}"),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(_) => panic!("bridge did not close"),
+                }
+            }
+            assert!(桥.子进程.wait().unwrap().success());
+            if 场景 != "settle" { assert!(goal_unknown_store::is_blocked(&home, "t").unwrap()); }
+        }
+        std::fs::remove_dir_all(目录).unwrap();
+    }
 
     #[tokio::test]
     async fn 终态交付等待结算且失效跟踪不会交付() {

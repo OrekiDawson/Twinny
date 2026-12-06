@@ -124,8 +124,9 @@ fn main() {
    if line.contains("recover-thread") {
     let status = if line.contains("paused") { "paused" } else { "active" };
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
-   } else if line.contains("instant terminal") {
-    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
+   } else if line.contains("instant terminal") || line.contains("instant complete") {
+    let status = if line.contains("instant complete") { "complete" } else { "blocked" };
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
    } else {
     if !line.contains("my objective") || !line.contains("\"status\":\"active\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(8); }
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
@@ -142,7 +143,7 @@ fn main() {
    writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"goal-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"complete\"}}}}}}").unwrap();
    writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"goal-turn\",\"status\":\"completed\",\"items\":[]}}}}}}").unwrap();
   } else if line.contains("test/second") {
-   writeln!(out, "{{\"id\":3,\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":{},\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}", request_id(&line)).unwrap();
    writeln!(out, "{{\"id\":\"approval-7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\"}}}}").unwrap();
   } else if line.contains("approval-7") && line.contains("accept") {
    writeln!(out, "{{\"method\":\"test/approval-received\"}}").unwrap();
