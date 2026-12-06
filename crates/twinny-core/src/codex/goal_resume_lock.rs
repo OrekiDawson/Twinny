@@ -127,8 +127,16 @@ impl 目标租约 {
         }
         fs::create_dir_all(根)?;
         let 目录 = 锁目录(根, 范围, 线程);
-        let 候选 = 临时目录(&目录);
-        fs::create_dir(&候选)?;
+        let mut 候选 = None;
+        for _ in 0..100 {
+            let 路径 = 临时目录(&目录);
+            match fs::create_dir(&路径) {
+                Ok(()) => { 候选 = Some(路径); break; }
+                Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(错误) => return Err(错误.into()),
+            }
+        }
+        let 候选 = 候选.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "无法创建唯一 Goal 锁候选目录"))?;
         let 初始化 = (|| -> io::Result<(i64, bool)> {
             fs::write(候选.join(标记名), b"twinny goal lease")?;
             let 当前 = 毫秒(SystemTime::now())?;
