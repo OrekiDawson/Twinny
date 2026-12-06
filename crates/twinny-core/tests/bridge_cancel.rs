@@ -30,6 +30,8 @@ fn 取消回收名额并隔离复用编号的迟到响应() {
             exe.to_str().unwrap(),
             "--cwd",
             path.to_str().unwrap(),
+            "--codex-home",
+            path.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -55,7 +57,7 @@ fn 取消回收名额并隔离复用编号的迟到响应() {
     for n in 0..40 {
         send(
             &mut input,
-            json!({"type":"sendCancelable","ticket":n+1,"message":{"id":"same","method":"test/hold"}}),
+            json!({"type":"sendCancelable","ticket":n+1,"message":{"id":"same","method":"test/hold","params":{"threadId":format!("old-{n}")}}}),
         );
         send(&mut input, json!({"type":"cancelRequest","ticket":n+1}));
         loop {
@@ -66,12 +68,19 @@ fn 取消回收名额并隔离复用编号的迟到响应() {
     }
     send(
         &mut input,
-        json!({"type":"sendCancelable","ticket":41,"message":{"id":"same","method":"test/new"}}),
+        json!({"type":"sendCancelable","ticket":41,"message":{"id":"blocked","method":"test/new","params":{"threadId":"old-0"}}}),
+    );
+    let blocked = next();
+    assert_eq!(blocked["ticket"], 41);
+    assert!(blocked["message"]["error"].is_object());
+    send(
+        &mut input,
+        json!({"type":"sendCancelable","ticket":42,"message":{"id":"same","method":"test/new","params":{"threadId":"new"}}}),
     );
     send(&mut input, json!({"type":"cancelRequest","ticket":1}));
     send(
         &mut input,
-        json!({"type":"send","message":{"method":"test/release"}}),
+        json!({"type":"send","message":{"method":"test/release","params":{"threadId":"new"}}}),
     );
     let mut received = false;
     loop {
@@ -116,6 +125,8 @@ fn 写入未完成时取消等待令牌并隔离迟到响应() {
             exe.to_str().unwrap(),
             "--cwd",
             path.to_str().unwrap(),
+            "--codex-home",
+            path.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -132,11 +143,11 @@ fn 写入未完成时取消等待令牌并隔离迟到响应() {
     let (written_tx, written_rx) = mpsc::channel();
     let writer = std::thread::spawn(move || {
         for frame in [
-            json!({"type":"sendCancelable","ticket":1,"message":{"id":"same","method":"test/hold","params":{"padding":"x".repeat(2 * 1024 * 1024)}}}),
+            json!({"type":"sendCancelable","ticket":1,"message":{"id":"same","method":"test/hold","params":{"threadId":"old","padding":"x".repeat(2 * 1024 * 1024)}}}),
             json!({"type":"cancelRequest","ticket":1}),
-            json!({"type":"sendCancelable","ticket":2,"message":{"id":"same","method":"test/new"}}),
+            json!({"type":"sendCancelable","ticket":2,"message":{"id":"same","method":"test/new","params":{"threadId":"new"}}}),
             json!({"type":"cancelRequest","ticket":1}),
-            json!({"type":"send","message":{"method":"test/release"}}),
+            json!({"type":"send","message":{"method":"test/release","params":{"threadId":"new"}}}),
         ] {
             writeln!(input, "{frame}").unwrap();
         }
