@@ -15,6 +15,7 @@ type 运行 = {
   积压字节: number;
   已收到结果: boolean;
   准备?: { resolve: (generation: string) => void; reject: (error: Error) => void };
+  停止延后?: boolean;
 };
 
 const 回调积压上限 = 8 * 1024 * 1024;
@@ -75,6 +76,9 @@ export class 原生目标调用 {
           generation = await Promise.race([已准备, new Promise<never>((_, reject) => {
             定时器 = setTimeout(() => reject(new TwinnyError("Goal preparation timed out", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN")), 请求超时毫秒数);
           })]);
+        } catch (错误) {
+          this.不确定线程.add(运行选项.threadId);
+          throw 错误;
         } finally { if (定时器) clearTimeout(定时器); }
         if (this.运行中.get(operationId) !== 项) return await 结果;
         this.准备中.add(运行选项.threadId);
@@ -85,6 +89,9 @@ export class 原生目标调用 {
           throw 错误;
         } finally {
           this.准备中.delete(运行选项.threadId);
+          if (项.停止延后) {
+            void this.传输.发送控制({ type: "goal/stop", operationId, threadId: 运行选项.threadId }).catch(() => undefined);
+          }
         }
         if (this.运行中.get(operationId) !== 项) return await 结果;
         await this.传输.发送控制({ type: "goal/dispatch", operationId, threadId: 运行选项.threadId, generation,
@@ -98,6 +105,7 @@ export class 原生目标调用 {
       });
     } catch (错误) {
       if (this.运行中.get(operationId) === 项) {
+        if (准备线程) this.不确定线程.add(运行选项.threadId);
         this.运行中.delete(operationId);
         void this.传输.发送控制({ type: "goal/stop", operationId, threadId: 运行选项.threadId }).catch(() => undefined);
       }
@@ -162,9 +170,13 @@ export class 原生目标调用 {
     const 操作 = 值.operationId;
     if (事件.type === "failure" || 事件.type === "upstreamError") {
       if (事件.type === "upstreamError") {
-        const 错误 = parseCodexErrorNotification(事件.params);
+        const 错误 = parseCodexErrorNotification(事件.params ?? { threadId: 项.options.threadId, message: 事件.message });
         void Promise.resolve().then(() => 项.options.onCodexError?.(错误)).catch(() => undefined);
-        return this.失败(操作, new TwinnyError(错误.message, "CODEX_THREAD_GOAL_FAILED", 事件.params));
+        return this.失败(操作, new TwinnyError(
+          typeof 事件.message === "string" ? 事件.message : 错误.message,
+          typeof 事件.code === "string" ? 事件.code : "CODEX_THREAD_GOAL_FAILED",
+          事件.params
+        ));
       }
       return this.失败(操作, new TwinnyError("Codex Goal tracking failed", typeof 事件.code === "string" ? 事件.code : "CODEX_THREAD_GOAL_FAILED"));
     }
@@ -276,7 +288,8 @@ export class 原生目标调用 {
       恢复.关闭();
     }
     项.拒绝(错误);
-    void this.传输.发送控制({ type: "goal/stop", operationId: 操作, threadId: 项.options.threadId }).catch(() => undefined);
+    if (this.准备中.has(项.options.threadId)) 项.停止延后 = true;
+    else void this.传输.发送控制({ type: "goal/stop", operationId: 操作, threadId: 项.options.threadId }).catch(() => undefined);
   }
 
   关闭(): void {

@@ -64,11 +64,36 @@ describe("原生目标调用", () => {
     输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "failure", code: "CODEX_THREAD_GOAL_FAILED" } })}\n`);
     await new Promise((resolve) => setImmediate(resolve));
     expect(已结束).toBe(false);
+    expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
     放行();
     await 断言;
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
+    协议.close();
+    输出.end();
+  });
+
+  it("准备确认超时后拒绝同线程的新跟踪", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 准备 = vi.fn(async () => undefined);
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." }, 20, 准备))
+      .rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    expect(准备).not.toHaveBeenCalled();
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." }))
+      .rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
     协议.close();
     输出.end();
@@ -286,6 +311,29 @@ describe("原生目标调用", () => {
     expect(await 结果).toMatchObject({ status: "completed" });
     expect(错误).toHaveLength(1);
     expect(命令).toHaveLength(1);
+    协议.close();
+    输出.end();
+  });
+
+  it("保留 Rust 报告的结果未知错误", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 错误: unknown[] = [];
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onCodexError: (事件) => { 错误.push(事件); } });
+    await new Promise((完成) => setImmediate(完成));
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "upstreamError", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" } })}\n`);
+    await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" });
+    await new Promise((完成) => setImmediate(完成));
+    expect(错误).toMatchObject([{ threadId: "thread", message: "Goal preparation failed; outcome is unknown" }]);
     协议.close();
     输出.end();
   });
