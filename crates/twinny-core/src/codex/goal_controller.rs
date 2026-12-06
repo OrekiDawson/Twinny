@@ -1469,6 +1469,17 @@ fn 派发请求(
     mut 取消: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
+        if *取消.borrow() || 取消.has_changed().is_err() {
+            let _ = 发送.send(请求结果 {
+                线程,
+                代次,
+                结果: Err((目标失败代码::结果未知, "上游请求已取消".into())),
+                方法,
+                结果未知: true,
+                事件水位: 0,
+            }).await;
+            return;
+        }
         let (mut 请求, 屏障) = 连接.发起内部请求(方法, 参数);
         let 响应 = tokio::select! {
             biased;
