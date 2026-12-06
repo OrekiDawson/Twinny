@@ -10923,12 +10923,15 @@ export class ConversationManager {
         profile: active.profile,
         threadId: activeRuntimeThreadId(active)
       });
+      if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
       if (goal && active.kind !== "side") await this.refreshThreadGoalStatusBestEffort(goal);
     }
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (!options.confirmTerminal && !active.turnId && active.completedStatus === undefined) {
       throw new Error("任务尚未返回 turn ID，无法确认中断；请重试。");
     }
     const interruptResult = options.confirmTerminal ? "interrupted" : active.turnId ? await this.interruptActiveTurnBestEffort(active) : "missing";
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (interruptResult === "failed") {
       throw new Error("中断任务失败，无法确认任务已停止；请重试。");
     }
@@ -10965,6 +10968,7 @@ export class ConversationManager {
     if (activeHasGoal(active)) {
       if (!this.options.codex.pauseThreadGoal) throw new Error("无法暂停 Goal：当前 Codex 不支持暂停操作。");
       const goal = await this.options.codex.pauseThreadGoal({ profile: active.profile, threadId: activeRuntimeThreadId(active) });
+      if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
       if (!goal) throw new Error("尚未找到原生 Goal，无法确认暂停；请稍后重试。");
       if (goal.status === "active") throw new Error("原生 Goal 仍处于运行状态，无法确认暂停。");
       if (active.goal) active.goal.status = goal.status;
@@ -10977,6 +10981,7 @@ export class ConversationManager {
     if (!active.turnId) throw new Error("任务尚未返回 turn ID，无法确认中断；请重试。");
     const targetTurnId = active.turnId;
     const interruptResult = await this.interruptActiveTurnBestEffort(active);
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (interruptResult === "failed") throw new Error("中断任务失败，无法确认任务已停止；请重试。");
     if (active.completedStatus !== undefined) {
       if (active.turnId === targetTurnId && active.completedTurnId === targetTurnId && active.completedStatus === "interrupted") return;

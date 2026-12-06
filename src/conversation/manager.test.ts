@@ -7103,6 +7103,27 @@ describe("ConversationManager", () => {
     expect(codex.startThread).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps queued work when a Goal becomes unknown during /next pause", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const pause = deferred<Awaited<ReturnType<NonNullable<CodexBridge["pauseThreadGoal"]>>>>();
+    vi.mocked(codex.pauseThreadGoal!).mockImplementationOnce(() => pause.promise);
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark });
+    manager.submitIncoming(message("race_goal", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("race_queue", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("race_next", "/next"));
+    await waitForExpect(() => expect(codex.pauseThreadGoal).toHaveBeenCalledTimes(1));
+    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("race_goal", expect.stringContaining("执行结果未知")));
+    pause.resolve({ threadId: "thread_1", objective: "keep", status: "paused", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 });
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("race_next", expect.stringContaining("执行结果未知")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.interruptTurn).not.toHaveBeenCalled();
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
   it("does not create a new thread when a Goal has not appeared and has no turn ID", async () => {
     const pending = deferred<CodexTurnResult>();
     const codex = createCodex({ runGoal: vi.fn(() => pending.promise), pauseThreadGoal: vi.fn(async () => null) });
