@@ -252,7 +252,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       let ready!: () => void;
       const snapshot = new Promise<void>((resolve) => { ready = resolve; });
       const result = server.runGoal({ threadId: "t", cwd: dir, onGoalUpdated: ready });
-      const rejected = expect(result).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+      const rejected = expect(result).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
       await Promise.race([snapshot, result.then(() => { throw new Error("Goal ended before snapshot"); })]);
       await server.stop();
       await rejected;
