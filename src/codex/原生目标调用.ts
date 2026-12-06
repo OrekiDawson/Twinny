@@ -121,7 +121,7 @@ export class 原生目标调用 {
       });
     } catch (错误) {
       if (this.运行中.get(operationId) === 项) {
-        if (准备线程) this.不确定线程.add(运行选项.threadId);
+        if (准备线程 || 原生准备) this.不确定线程.add(运行选项.threadId);
         this.运行中.delete(operationId);
         void this.传输.发送控制({ type: "goal/stop", operationId, threadId: 运行选项.threadId }).catch(() => undefined);
       }
@@ -190,6 +190,7 @@ export class 原生目标调用 {
     }
     if (事件.type === "failure" || 事件.type === "upstreamError") {
       if (事件.type === "upstreamError") {
+        if (事件.code === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") this.不确定线程.add(项.options.threadId);
         const 错误 = parseCodexErrorNotification(事件.params ?? { threadId: 项.options.threadId, message: 事件.message });
         void Promise.resolve().then(() => 项.options.onCodexError?.(错误)).catch(() => undefined);
         return this.失败(操作, new TwinnyError(
