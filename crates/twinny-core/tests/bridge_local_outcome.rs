@@ -483,6 +483,103 @@ fn 恢复未知保留请求编号并在满额时拒绝新请求() {
 }
 
 #[test]
+fn 未决恢复请求占用字节预算并拒绝超额请求() {
+    let dir = std::env::temp_dir().join(format!(
+        "twinny-recovery-bytes-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("quota-mode"), "yes").unwrap();
+    let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        Command::new("rustc")
+            .args(["tests/fixtures/bridge_recovery_unknown_upstream.rs", "-o"])
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .args([
+            "--codex",
+            exe.to_str().unwrap(),
+            "--cwd",
+            dir.to_str().unwrap(),
+            "--codex-home",
+            dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx
+                .send(serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let send = |input: &mut std::process::ChildStdin, value: Value| {
+        writeln!(input, "{value}").unwrap();
+        input.flush().unwrap();
+    };
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("bridge output timeout")
+    };
+    send(
+        &mut input,
+        json!({"type":"send","message":{"id":"init","method":"initialize","params":{}}}),
+    );
+    assert_eq!(next()["message"]["id"], "init");
+    send(
+        &mut input,
+        json!({"type":"send","message":{"method":"initialized"}}),
+    );
+    send(
+        &mut input,
+        json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"recover"},"requestTimeoutMs":1000,"completionTimeoutMs":0}),
+    );
+    assert_eq!(next()["type"], "goal/started");
+    send(
+        &mut input,
+        json!({"type":"goal/recoveryRequest","requestId":"first","operationId":"op","threadId":"t","method":"thread/goal/get","params":{"threadId":"t","padding":"x".repeat(7 * 1024 * 1024)},"requestTimeoutMs":300}),
+    );
+    let unknown = next();
+    assert_eq!(
+        unknown["type"], "goal/recoveryLocalOutcomeUnknown",
+        "{unknown}"
+    );
+    assert_eq!(unknown["requestId"], "first");
+    send(
+        &mut input,
+        json!({"type":"goal/recoveryRequest","requestId":"overflow","operationId":"op","threadId":"t","method":"thread/goal/get","params":{"threadId":"t","padding":"x".repeat(2 * 1024 * 1024)},"requestTimeoutMs":300}),
+    );
+    let rejected = next();
+    assert_eq!(rejected["type"], "goal/recoveryResponse", "{rejected}");
+    assert_eq!(rejected["requestId"], "overflow");
+    assert_eq!(
+        rejected["error"]["message"],
+        "recovery command byte budget exceeded"
+    );
+    send(&mut input, json!({"type":"close"}));
+    assert!(!child.wait().unwrap().success());
+    drop(input);
+    reader.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 恢复写阻塞时失权仍持锁且审批在放行后继续() {
     let dir = std::env::temp_dir().join(format!(
         "twinny-recovery-blocked-{}-{}",
