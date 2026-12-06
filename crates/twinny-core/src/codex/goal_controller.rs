@@ -184,6 +184,7 @@ pub struct 目标准备参数 {
 
 struct 准备守卫 {
     控制: 目标控制器,
+    运行时: tokio::runtime::Handle,
     操作: String,
     线程: String,
     代次: u64,
@@ -197,11 +198,9 @@ impl Drop for 准备守卫 {
             let 操作 = self.操作.clone();
             let 线程 = self.线程.clone();
             let 代次 = self.代次;
-            if let Ok(运行时) = tokio::runtime::Handle::try_current() {
-                运行时.spawn(async move {
-                    let _ = 控制.恢复租约失权绑定(操作, 线程, 代次).await;
-                });
-            }
+            self.运行时.spawn(async move {
+                let _ = 控制.恢复租约失权绑定(操作, 线程, 代次).await;
+            });
         }
     }
 }
@@ -322,6 +321,21 @@ pub struct 目标控制器 {
 }
 
 impl 目标控制器 {
+    fn 启动准备守卫(&self, 参数: 目标启动参数) -> (oneshot::Receiver<Result<准备守卫, String>>, tokio::task::JoinHandle<()>) {
+        let (发送, 接收) = oneshot::channel();
+        let 控制 = self.clone();
+        let 运行时 = tokio::runtime::Handle::current();
+        let 任务 = 运行时.clone().spawn(async move {
+            let 操作 = 参数.操作.clone();
+            let 线程 = 参数.线程.clone();
+            let 结果 = 控制.开始带代次(参数).await.map(|代次| 准备守卫 {
+                控制, 运行时, 操作, 线程, 代次, 已派发: false,
+            });
+            let _ = 发送.send(结果);
+        });
+        (接收, 任务)
+    }
+
     /// 调用方必须持续消费事件及处理审批。取消准备会封存该代次的线程。
     pub async fn 准备并派发(&self, 参数: 目标准备参数) -> Result<u64, String> {
         let 目标准备参数 { 启动, 恢复参数, 设置参数, 模型, 供应商, 强度 } = 参数;
@@ -340,11 +354,12 @@ impl 目标控制器 {
         let 线程 = 启动.线程.clone();
         let 超时 = 启动.请求超时;
         let 动作 = 启动.动作;
-        let 代次 = self.开始带代次(目标启动参数 {
+        let (确认, _任务) = self.启动准备守卫(目标启动参数 {
             操作: 操作.clone(), 线程: 线程.clone(), 动作: 目标操作::准备,
             请求超时: 超时, 完成超时: 启动.完成超时,
-        }).await?;
-        let mut 守卫 = 准备守卫 { 控制: self.clone(), 操作: 操作.clone(), 线程: 线程.clone(), 代次, 已派发: false };
+        });
+        let mut 守卫 = 确认.await.map_err(|_| "准备启动任务已关闭".to_owned())??;
+        let 代次 = 守卫.代次;
         let (屏障, 确认) = oneshot::channel();
         let 响应 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/resume".into(), 恢复参数, 超时, 屏障).await.map_err(|错误| 错误.to_string())?;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
@@ -1342,6 +1357,32 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 启动确认已送达但未读取时取消仍封存线程() {
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::准备;
+        let (确认, 任务) = 控制.启动准备守卫(启动);
+        任务.await.unwrap();
+        drop(确认);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut 再次启动 = 参数("a", "next", Duration::ZERO);
+                再次启动.动作 = 目标操作::准备;
+                match 控制.开始带代次(再次启动).await {
+                    Err(错误) if 错误.contains("上游执行结果未知") => break,
+                    Err(_) => tokio::task::yield_now().await,
+                    Ok(_) => panic!("被取消的准备不得允许新跟踪"),
+                }
+            }
+        }).await.unwrap();
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
+    }
 
     #[tokio::test]
     async fn 编排先恢复并设置再读取目标() {
