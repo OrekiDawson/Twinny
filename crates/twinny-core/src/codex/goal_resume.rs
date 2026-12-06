@@ -1349,7 +1349,7 @@ mod tests {
                     .starts_with("twinny-goal-resume-")
             })
             .unwrap();
-        std::fs::remove_dir(锁目录).unwrap();
+        std::fs::set_times(锁目录, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
         assert!(服务.内部.恢复锁.检查().is_err());
         assert_eq!(暂停.await.unwrap(), Err(恢复错误::租约失权));
         assert_eq!(服务.暂停().await.unwrap(), Err(恢复错误::协调已封存));
