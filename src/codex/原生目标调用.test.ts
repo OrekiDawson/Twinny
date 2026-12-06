@@ -5,6 +5,62 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it.each(["valid", "mismatch"])("暂停响应关联代次并等待写入结算 (%s)", async (场景) => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, {
+      resumeParams: {}, settingsParams: {}, model: "model", modelProvider: "provider", reasoningEffort: null
+    }, true);
+    const operationId = 命令[0]!.operationId;
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    const 暂停 = 调用.暂停目标("thread", 1000);
+    const requestId = 命令[1]!.requestId;
+    expect(命令[1]).toMatchObject({ type: "goal/pause", operationId, threadId: "thread", generation: "7" });
+    let 已交付 = false;
+    void 结果.then(() => { 已交付 = true; }, () => undefined);
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+    await Promise.resolve();
+    expect(已交付).toBe(false);
+    调用.处理事件({ type: "goal/pauseResponse", requestId, operationId, threadId: "thread", generation: 场景 === "valid" ? "7" : "8", result: { goal: null } });
+    if (场景 === "valid") {
+      await expect(暂停).resolves.toBeNull();
+      await expect(结果).resolves.toMatchObject({ status: "completed" });
+    } else {
+      await expect(暂停).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await expect(调用.暂停目标("thread")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    }
+    协议.close();
+    输出.end();
+  });
+
+  it("恢复使用原生登记协议并验证代次", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, {
+      resumeParams: { cwd: ".", config: {} }, settingsParams: {},
+      model: "model", modelProvider: "provider", reasoningEffort: "high"
+    }, true);
+    const operationId = 命令[0]!.operationId;
+    expect(命令[0]).toMatchObject({ type: "goal/resume", threadId: "thread", model: "model", modelProvider: "provider", reasoningEffort: "high", resumeParams: { cwd: ".", config: {} } });
+    expect(命令[0]).not.toHaveProperty("settingsParams");
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+    await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
+    协议.close();
+    输出.end();
+  });
+
   it("无效终态隔离线程直到结果得到核对", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
