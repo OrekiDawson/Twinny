@@ -835,8 +835,10 @@ mod tests {
             let mut 完成发送 = Some(完成发送);
             let mut 失败发送 = Some(失败发送);
             let mut 轮次 = None::<String>;
-            let mut 条目 =
-                std::collections::HashMap::<String, (std::collections::VecDeque<u8>, bool)>::new();
+            let mut 条目 = std::collections::HashMap::<
+                (String, String),
+                (std::collections::VecDeque<u8>, bool),
+            >::new();
             const 标记: &[u8] = b"TWINNY_STEER_OK";
             while let Some(事件) = 事件.recv().await {
                 if matches!(事件, AppServerEvent::ServerRequest(_)) {
@@ -858,22 +860,32 @@ mod tests {
                     && 编号.len() <= 1024
                 {
                     轮次 = Some(编号.to_owned());
+                    条目.retain(|(条目轮次, _), _| 条目轮次 == 编号);
                     if let Some(发送) = 开始发送.take() {
                         let _ = 发送.send(编号.to_owned());
                     }
                 }
                 if 消息["method"] == "item/agentMessage/delta"
-                    && 参数["turnId"].as_str() == 轮次.as_deref()
-                    && 轮次.is_some()
-                    && let (Some(编号), Some(片段)) =
-                        (参数["itemId"].as_str(), 参数["delta"].as_str())
+                    && let (Some(条目轮次), Some(编号), Some(片段)) = (
+                        参数["turnId"].as_str(),
+                        参数["itemId"].as_str(),
+                        参数["delta"].as_str(),
+                    )
+                    && 轮次.as_deref().is_none_or(|当前| 当前 == 条目轮次)
                 {
-                    if 编号.len() > 1024 || (条目.len() >= 64 && !条目.contains_key(编号)) {
+                    if 条目轮次.len() > 1024 || 编号.len() > 1024 {
                         if let Some(发送) = 失败发送.take() {
                             let _ = 发送.send(());
                         }
                     } else {
-                        let (窗口, 匹配) = 条目.entry(编号.to_owned()).or_default();
+                        let 键 = (条目轮次.to_owned(), 编号.to_owned());
+                        if 条目.len() >= 64 && !条目.contains_key(&键) {
+                            if let Some(发送) = 失败发送.take() {
+                                let _ = 发送.send(());
+                            }
+                            continue;
+                        }
+                        let (窗口, 匹配) = 条目.entry(键).or_default();
                         for 字节 in 片段.bytes() {
                             窗口.push_back(字节);
                             if 窗口.len() > 标记.len() {
@@ -922,8 +934,8 @@ mod tests {
     #[tokio::test]
     async fn 引导观察接收目标条目的分段标记() {
         let 进程 = test_app_server(
-            r#"[Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
-            r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'; exec sleep 60"#,
+            r#"[Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 事件) = Codex连接::启动(进程);
         let (开始, 完成, _失败, 消费者) = 观察引导轮次(事件, "a".into());
@@ -975,7 +987,7 @@ mod tests {
         if 启动结果.is_err() {
             启动.abort();
         }
-        if 结果.is_err()
+        if !matches!(结果, Ok(Some(_)))
             && let Some(编号) = &轮次
         {
             let _ = tokio::time::timeout(Duration::from_secs(10), 会话.取消轮次(编号)).await;
