@@ -25,6 +25,9 @@ fn main() {
  let mut resume_gets = 0;
  for line in input.lock().lines() {
   let line = line.unwrap();
+  if line.contains("budget-rejected-marker") {
+   std::fs::write("budget-rejected-dispatched", "unexpected").unwrap();
+  }
   if line.contains("raw-resume") || line.contains("raw-turn-probe") || line.contains("legacy-only-probe") {
    let mut log = std::fs::OpenOptions::new().create(true).append(true).open("unexpected-goal-request.log").unwrap();
    writeln!(log, "{line}").unwrap();

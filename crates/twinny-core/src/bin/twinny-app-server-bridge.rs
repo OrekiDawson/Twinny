@@ -34,6 +34,31 @@ const 行上限: usize = 8 * 1024 * 1024;
 const 队列上限: usize = 8;
 const 输出条数上限: usize = 128;
 const 输出字节上限: usize = 16 * 1024 * 1024;
+const 在途命令字节上限: usize = 16 * 1024 * 1024;
+
+struct 在途命令预算 {
+    字节: usize,
+    上限: usize,
+    预留: HashMap<String, usize>,
+}
+
+impl Default for 在途命令预算 {
+    fn default() -> Self { Self { 字节: 0, 上限: 在途命令字节上限, 预留: HashMap::new() } }
+}
+
+impl 在途命令预算 {
+    fn 预留(&mut self, 编号: &str, 大小: usize) -> bool {
+        let Some(总计) = self.字节.checked_add(大小).filter(|值| *值 <= self.上限) else { return false; };
+        if self.预留.contains_key(编号) { return false; }
+        self.预留.insert(编号.to_owned(), 大小);
+        self.字节 = 总计;
+        true
+    }
+
+    fn 释放(&mut self, 编号: &str) {
+        if let Some(大小) = self.预留.remove(编号) { self.字节 -= 大小; }
+    }
+}
 const 写入超时: Duration = Duration::from_secs(10);
 // 仅在运行循环观察到 stdout 停滞时使用；其他失败保留通用非零退出码。
 const 输出停滞退出码: i32 = 2;
@@ -631,6 +656,11 @@ async fn 运行(
     let mut 事件已结束 = false;
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
+    let mut 命令预算 = 在途命令预算::default();
+    #[cfg(test)]
+    if 配置.测试闸门.is_some() && let Ok(值) = std::env::var("TWINNY_TEST_COMMAND_BUDGET") {
+        命令预算.上限 = 值.parse().expect("test command budget");
+    }
     let mut 暂停守卫表 = HashMap::<String, (目标协调服务, Arc<RunningGuard>)>::new();
     let (协调失败发送, mut 协调失败接收) = mpsc::channel::<()>(64);
     let mut 轮次帧 = HashMap::<String, Value>::new();
@@ -666,6 +696,7 @@ async fn 运行(
             && let Some((编号, 值)) = 待输出恢复响应.pop_front()
         {
             恢复请求编号.remove(&编号);
+            命令预算.释放(&编号);
             if 值["type"] == "goal/turnResponse" { 轮次帧.remove(&编号); }
             if 值["type"] == "goal/turnResponse"
                 && 值["error"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
@@ -739,7 +770,7 @@ async fn 运行(
                     退出成功 = Some(status.success());
                 },
                 Some(目标控制事件::协调响应 { 帧 }) => {
-                    if let Some(编号) = 帧["requestId"].as_str() { 恢复请求编号.remove(编号); }
+                    if let Some(编号) = 帧["requestId"].as_str() { 恢复请求编号.remove(编号); 命令预算.释放(编号); }
                     if 帧["type"] == "goal/pauseResponse" && 帧["error"]["outcomeUnknown"] == true
                         && let Some(线程) = 帧["threadId"].as_str() {
                         原始隔离.标记未知(Some(线程.to_owned()));
@@ -752,6 +783,7 @@ async fn 运行(
                 Some(目标控制事件::轮次响应 { 编号, 结果 }) => {
                     let Some(mut 帧) = 轮次帧.remove(&编号) else { break Err("unknown turn response".into()); };
                     恢复请求编号.remove(&编号);
+                    命令预算.释放(&编号);
                     match 结果 {
                         Ok(值) => 帧["result"] = 值,
                         Err(错误) => {
@@ -1288,7 +1320,8 @@ async fn 运行(
                             && 代次.is_some() && 恢复请求编号.len() < 64
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
                         let mut 帧 = json!({"type":"goal/pauseResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本});
-                        if let (true, Some(服务), Some(守卫)) = (有效, 服务, 守卫) {
+                        if let (true, Some(服务), Some(守卫)) = (有效, 服务, 守卫)
+                            && 命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len())) {
                             暂停守卫表.insert(编号.clone(), (服务.clone(), 守卫));
                             恢复请求编号.insert(编号);
                             let 控制 = 控制.clone();
@@ -1339,7 +1372,7 @@ async fn 运行(
                             && 恢复请求编号.len() < 64
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
                         let mut 帧 = json!({"type":"goal/turnResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本,"turnId":轮次,"command":方法});
-                        if !有效 {
+                        if !有效 || !命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len())) {
                             帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Invalid or unavailable turn request"});
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                         } else {
@@ -1371,6 +1404,7 @@ async fn 运行(
                             else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
                             else if 种类 == "goal/prepareRequest" && !活动.get(&线程).is_some_and(|项| Some(项.代次) == 代次) { Some("generation does not match") }
                             else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") } else { None };
+                        let 错误 = 错误.or_else(|| (!命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len()))).then_some("recovery command byte budget exhausted"));
                         if let Some(错误) = 错误 {
                             let 值 = json!({"type":if 种类 == "goal/prepareRequest" {"goal/preparationResponse"} else {"goal/recoveryResponse"},"requestId":编号,"operationId":操作,"threadId":线程,"command":种类,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":错误}});
                             if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
@@ -1522,6 +1556,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 在途命令预算拒绝超额并释放一次() {
+        let mut 预算 = 在途命令预算 { 上限: 10, ..Default::default() };
+        assert!(预算.预留("turn", 6));
+        assert!(!预算.预留("recovery", 5));
+        assert!(!预算.预留("turn", 1));
+        assert!(!预算.预留("overflow", usize::MAX));
+        预算.释放("turn");
+        预算.释放("turn");
+        assert!(预算.预留("recovery", 10));
+        预算.释放("recovery");
+        assert_eq!(预算.字节, 0);
+    }
+
+    #[test]
     fn 主目录遵循上游默认值及相对工作目录() {
         let cwd = std::env::current_dir().unwrap();
         let 用户 = cwd.join("example-user");
@@ -1591,6 +1639,62 @@ mod tests {
         fn 读取(&self) -> Value {
             self.输出.recv_timeout(Duration::from_secs(15)).expect("bridge frame timed out")
         }
+    }
+
+    #[test]
+    fn 轮次请求共享额度拒绝未派发并在响应后释放() {
+        let 源码 = include_str!("../../tests/twinny_app_server_bridge.rs");
+        let 夹具 = 源码.split("const 夹具: &str = r##\"").nth(1).unwrap().split("\"##;").next().unwrap();
+        let 目录 = std::env::temp_dir().join(format!("twinny-command-budget-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&目录).unwrap();
+        let 源 = 目录.join("fixture.rs");
+        let 程序 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&源, 夹具).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&源).arg("-o").arg(&程序).status().unwrap().success());
+        let mut 子进程 = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::桥子进程入口", "--nocapture"])
+            .env("TWINNY_BRIDGE_TEST_FIXTURE", &程序).env("TWINNY_BRIDGE_TEST_HOME", &目录)
+            .env("TWINNY_TEST_COMMAND_BUDGET", "1200")
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let 输入 = 子进程.stdin.take().unwrap();
+        let stdout = 子进程.stdout.take().unwrap();
+        let (发送, 输出) = std::sync::mpsc::channel();
+        std::thread::spawn(move || for 行 in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(帧) = serde_json::from_str::<Value>(&行) && 发送.send(帧).is_err() { break; }
+        });
+        let mut 桥 = 测试桥进程 { 子进程, 输入, 输出 };
+        桥.发送(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+        assert_eq!(桥.读取()["message"]["id"], 1);
+        桥.发送(json!({"type":"send","message":{"method":"initialized"}}));
+        桥.读取(); 桥.读取();
+        桥.发送(json!({"type":"goal/run","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+        let 开始 = 桥.读取();
+        assert_eq!(开始["type"], "goal/started");
+        loop {
+            let 帧 = 桥.读取();
+            if 帧["message"]["id"] == "goal-approval" { 桥.发送(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"start-turn-control"}}})); }
+            if 帧["event"]["type"] == "turnStarted" { break; }
+        }
+        let 请求 = |编号: &str, 文本: String| json!({"type":"goal/turnRequest","requestId":编号,"operationId":"op","threadId":"t","generation":开始["generation"],"turnId":"control-turn","method":"turn/steer","params":{"threadId":"t","expectedTurnId":"control-turn","input":[{"type":"text","text":文本}]},"requestTimeoutMs":10000});
+        桥.发送(请求("first", "x".repeat(700)));
+        loop { if 桥.读取()["message"]["id"] == "turn-approval" { break; } }
+        桥.发送(请求("rejected", format!("budget-rejected-marker{}", "x".repeat(700))));
+        let 拒绝 = 桥.读取();
+        assert_eq!(拒绝["requestId"], "rejected");
+        assert_eq!(拒绝["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
+        桥.发送(json!({"type":"send","message":{"id":"turn-approval","result":{"decision":"accept"}}}));
+        loop { let 帧 = 桥.读取(); if 帧["requestId"] == "first" { assert_eq!(帧["result"]["accepted"], true); break; } }
+        桥.发送(请求("after-release", "x".repeat(700)));
+        loop {
+            let 帧 = 桥.读取();
+            if 帧["message"]["id"] == "turn-approval" { 桥.发送(json!({"type":"send","message":{"id":"turn-approval","result":{"decision":"accept"}}})); }
+            if 帧["requestId"] == "after-release" { assert_eq!(帧["result"]["accepted"], true); break; }
+        }
+        assert!(!目录.join("budget-rejected-dispatched").exists());
+        桥.发送(json!({"type":"close"}));
+        let _ = 桥.子进程.wait();
+        drop(桥);
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[test]
