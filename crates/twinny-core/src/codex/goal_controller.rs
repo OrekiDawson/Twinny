@@ -2341,9 +2341,16 @@ mod tests {
 
     #[tokio::test]
     async fn 已加载线程须核对身份配置和空闲状态后才派发() {
-        for (状态, 应成功) in [("idle", true), ("active", false)] {
-            let win = format!(r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/read'){{exit 2}}; [Console]::Out.WriteLine((@{{id=$a.id;result=@{{thread=@{{id='a';model='m';modelProvider='p';reasoningEffort='high';cwd='work';status=@{{type='{状态}'}}}}}}}}|ConvertTo-Json -Compress -Depth 10)); while($b=[Console]::In.ReadLine()|ConvertFrom-Json) {{ if($b.method -eq 'thread/goal/get'){{$r=@{{goal=@{{threadId='a';status='blocked'}}}}}} else {{$r=@{{}}}}; [Console]::Out.WriteLine((@{{id=$b.id;result=$r}}|ConvertTo-Json -Compress -Depth 10)) }}"#);
-            let unix = format!(r#"IFS= read -r a; case "$a" in *thread/read*) ;; *) exit 2 ;; esac; printf '%s\n' '{{"id":1,"result":{{"thread":{{"id":"a","model":"m","modelProvider":"p","reasoningEffort":"high","cwd":"work","status":{{"type":"{状态}"}}}}}}}}'; IFS= read -r b; printf '%s\n' '{{"id":2,"result":{{}}}}'; IFS= read -r c; printf '%s\n' '{{"id":3,"result":{{}}}}'; IFS= read -r d; printf '%s\n' '{{"id":4,"result":{{"goal":{{"threadId":"a","status":"blocked"}}}}}}'; exec sleep 60"#);
+        for (状态, 模型, 供应商, 强度, 工作目录, 应成功) in [
+            ("idle", "m", "p", "high", "work", true),
+            ("active", "m", "p", "high", "work", false),
+            ("idle", "other", "p", "high", "work", false),
+            ("idle", "m", "other", "high", "work", false),
+            ("idle", "m", "p", "low", "work", false),
+            ("idle", "m", "p", "high", "other", false),
+        ] {
+            let win = format!(r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/read'){{exit 2}}; [Console]::Out.WriteLine((@{{id=$a.id;result=@{{thread=@{{id='a';model='{模型}';modelProvider='{供应商}';reasoningEffort='{强度}';cwd='{工作目录}';status=@{{type='{状态}'}}}}}}}}|ConvertTo-Json -Compress -Depth 10)); while($b=[Console]::In.ReadLine()|ConvertFrom-Json) {{ if($b.method -eq 'thread/goal/get'){{$r=@{{goal=@{{threadId='a';status='blocked'}}}}}} else {{$r=@{{}}}}; [Console]::Out.WriteLine((@{{id=$b.id;result=$r}}|ConvertTo-Json -Compress -Depth 10)) }}"#);
+            let unix = format!(r#"IFS= read -r a; case "$a" in *thread/read*) ;; *) exit 2 ;; esac; printf '%s\n' '{{"id":1,"result":{{"thread":{{"id":"a","model":"{模型}","modelProvider":"{供应商}","reasoningEffort":"{强度}","cwd":"{工作目录}","status":{{"type":"{状态}"}}}}}}}}'; IFS= read -r b; printf '%s\n' '{{"id":2,"result":{{}}}}'; IFS= read -r c; printf '%s\n' '{{"id":3,"result":{{}}}}'; IFS= read -r d; printf '%s\n' '{{"id":4,"result":{{"goal":{{"threadId":"a","status":"blocked"}}}}}}'; exec sleep 60"#);
             let 进程 = test_app_server(&win, &unix).await;
             let (连接, 上游) = Codex连接::启动(进程);
             let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
@@ -2356,7 +2363,7 @@ mod tests {
                 模型: "m".into(), 供应商: "p".into(), 强度: Some("high".into()), 复用已加载: true,
             };
             let 结果 = tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(参数)).await.unwrap();
-            assert_eq!(结果.is_ok(), 应成功, "{状态}: {结果:?}");
+            assert_eq!(结果.is_ok(), 应成功, "{状态}/{模型}/{供应商}/{强度}/{工作目录}: {结果:?}");
             let _ = 控制.关闭().await;
             let _ = 消费.await;
         }
