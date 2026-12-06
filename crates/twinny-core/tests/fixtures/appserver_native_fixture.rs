@@ -48,6 +48,8 @@ fn main() {
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"test-model\",\"modelProvider\":\"test-provider\",\"reasoningEffort\":\"high\"}}}}").unwrap();
             } else if line.contains("collaborationMode") && std::env::var_os("TWINNY_FIXTURE_FAIL_DEFAULT").is_some() {
                 writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32603,\"message\":\"settings rejected\"}}}}").unwrap();
+            } else if line.contains("thread/settings/update") && !line.contains("collaborationMode") && std::env::var_os("TWINNY_FIXTURE_FAIL_MODEL").is_some() {
+                writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32603,\"message\":\"model settings rejected\"}}}}").unwrap();
             } else {
                 writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
             }

@@ -116,8 +116,8 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       const requests = recorded.split("\n").filter((line) => line.startsWith("RPC="))
         .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
       const methods = requests.map((request) => request.method);
-      expect(methods.slice(0, 5)).toEqual(["initialize", "initialized", "hooks/list", "thread/resume", "thread/settings/update"]);
-      const snapshots = methods.slice(5, -2);
+      expect(methods.slice(0, 6)).toEqual(["initialize", "initialized", "hooks/list", "thread/resume", "thread/settings/update", "thread/settings/update"]);
+      const snapshots = methods.slice(6, -2);
       expect(snapshots.length).toBeGreaterThanOrEqual(1);
       expect(snapshots.length).toBeLessThanOrEqual(2);
       expect(snapshots.every((method) => method === "thread/goal/get")).toBe(true);
@@ -129,6 +129,8 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
         model_provider: "test-provider", model_reasoning_effort: "high", "hooks.state": { context: { trusted_hash: "sha256:context" } }
       } });
       const defaultMode = requests.filter((request) => request.method === "thread/settings/update").at(-1);
+      const modelUpdate = requests.find((request) => request.method === "thread/settings/update");
+      expect(modelUpdate?.params).toMatchObject({ threadId: "t", model: "test-model", effort: "high" });
       expect(defaultMode?.params).toMatchObject({ collaborationMode: { mode: "default", settings: { model: "test-model", reasoning_effort: "high" } } });
       expect(recorded).toContain('"id":"approval-id"');
       expect(recorded).toContain('"code":-32603');
@@ -246,6 +248,26 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toMatchObject({
         code: "CODEX_THREAD_GOAL_UNAVAILABLE"
       });
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("does not dispatch a Goal when model settings are rejected", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-model-fail-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_FAIL_MODEL: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toThrow();
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).toContain('"method":"thread/settings/update"');
+      expect(recorded).not.toContain('"method":"thread/goal/get"');
+      expect(recorded).not.toContain('"method":"thread/goal/set"');
+      expect(recorded).not.toContain('"collaborationMode"');
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
