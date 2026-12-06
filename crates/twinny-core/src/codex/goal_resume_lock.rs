@@ -37,6 +37,7 @@ pub enum 锁范围 {
 
 struct 锁状态 {
     目录: PathBuf,
+    句柄: fs::File,
     毫秒: i64,
     秒精度: bool,
     有效: bool,
@@ -57,6 +58,7 @@ fn 修改时间(目录: &Path) -> io::Result<i64> {
     毫秒(fs::metadata(目录)?.modified()?)
 }
 
+#[cfg(test)]
 fn 设定时间(目录: &Path, 毫秒数: i64) -> io::Result<()> {
     let 时间 = UNIX_EPOCH + Duration::from_millis(u64::try_from(毫秒数).map_err(io::Error::other)?);
     fs::set_times(目录, fs::FileTimes::new().set_modified(时间))
@@ -71,6 +73,27 @@ fn 临时目录(目录: &Path) -> PathBuf {
 fn 删除候选(目录: &Path) {
     let _ = fs::remove_file(目录.join(标记名));
     let _ = fs::remove_dir(目录);
+}
+
+fn 打开目录(目录: &Path) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+        fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(目录)
+    }
+    #[cfg(unix)]
+    {
+        fs::File::open(目录)
+    }
+}
+
+fn 相同目录(甲: &fs::File, 乙: &fs::File) -> io::Result<bool> {
+    Ok(same_file::Handle::from_file(甲.try_clone()?)? == same_file::Handle::from_file(乙.try_clone()?)?)
+}
+
+fn 路径仍属租约(状态: &锁状态) -> io::Result<bool> {
+    相同目录(&状态.句柄, &打开目录(&状态.目录)?)
 }
 
 fn 创建锁目录<C, M>(mut 创建: C, mut 读取: M) -> Result<(), 锁错误>
@@ -137,15 +160,17 @@ impl 目标租约 {
             }
         }
         let 候选 = 候选.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "无法创建唯一 Goal 锁候选目录"))?;
-        let 初始化 = (|| -> io::Result<(i64, bool)> {
+        let 初始化 = (|| -> io::Result<(fs::File, i64, bool)> {
             fs::write(候选.join(标记名), b"twinny goal lease")?;
+            let 句柄 = 打开目录(&候选)?;
             let 当前 = 毫秒(SystemTime::now())?;
             let 探测 = (当前.div_euclid(1000) + 1) * 1000 + 5;
-            设定时间(&候选, 探测)?;
-            let 实际 = 修改时间(&候选)?;
-            Ok((实际, 实际 % 1000 == 0))
+            let 时间 = UNIX_EPOCH + Duration::from_millis(u64::try_from(探测).map_err(io::Error::other)?);
+            句柄.set_times(fs::FileTimes::new().set_modified(时间))?;
+            let 实际 = 毫秒(句柄.metadata()?.modified()?)?;
+            Ok((句柄, 实际, 实际 % 1000 == 0))
         })();
-        let (时间, 秒精度) = match 初始化 {
+        let (句柄, 时间, 秒精度) = match 初始化 {
             Ok(值) => 值,
             Err(错误) => {
                 删除候选(&候选);
@@ -158,6 +183,7 @@ impl 目标租约 {
         }
         let 状态 = Arc::new(Mutex::new(锁状态 {
             目录,
+            句柄,
             毫秒: 时间,
             秒精度,
             有效: true,
@@ -190,6 +216,7 @@ impl 目标租约 {
     pub fn 检查(&self) -> Result<(), 锁错误> {
         let mut 状态 = self.状态.lock().map_err(|_| 锁错误::失权)?;
         if !状态.有效
+            || !路径仍属租约(&状态).unwrap_or(false)
             || 修改时间(&状态.目录).ok() != Some(状态.毫秒)
             || 毫秒(SystemTime::now()).map_or(true, |现在| 现在 - 状态.毫秒 > 过期毫秒)
         {
@@ -207,7 +234,11 @@ impl 目标租约 {
 }
 
 fn 刷新锁(状态: &mut 锁状态) -> Result<(), 锁错误> {
-    if 修改时间(&状态.目录)? != 状态.毫秒 {
+    刷新锁内部(状态, || {})
+}
+
+fn 刷新锁内部(状态: &mut 锁状态, 检查后: impl FnOnce()) -> Result<(), 锁错误> {
+    if !路径仍属租约(状态)? || 毫秒(状态.句柄.metadata()?.modified()?)? != 状态.毫秒 {
         return Err(锁错误::失权);
     }
     let 当前 = 毫秒(SystemTime::now())?;
@@ -219,8 +250,13 @@ fn 刷新锁(状态: &mut 锁状态) -> Result<(), 锁错误> {
     } else {
         当前
     };
-    设定时间(&状态.目录, 时间)?;
-    状态.毫秒 = 修改时间(&状态.目录)?;
+    检查后();
+    let 时间 = UNIX_EPOCH + Duration::from_millis(u64::try_from(时间).map_err(io::Error::other)?);
+    状态.句柄.set_times(fs::FileTimes::new().set_modified(时间))?;
+    if !路径仍属租约(状态)? {
+        return Err(锁错误::失权);
+    }
+    状态.毫秒 = 毫秒(状态.句柄.metadata()?.modified()?)?;
     Ok(())
 }
 
@@ -229,6 +265,7 @@ impl Drop for 目标租约 {
         self.刷新.abort();
         if let Ok(mut 状态) = self.状态.lock() {
             if 状态.有效
+                && 路径仍属租约(&状态).unwrap_or(false)
                 && 修改时间(&状态.目录).ok() == Some(状态.毫秒)
                 && 毫秒(SystemTime::now()).is_ok_and(|现在| 现在 - 状态.毫秒 <= 过期毫秒)
             {
@@ -326,6 +363,46 @@ mod tests {
         assert!(matches!(锁.检查(), Err(锁错误::失权)));
         通知.changed().await.unwrap();
         assert!(*通知.borrow());
+        drop(锁);
+        assert!(路径.is_dir());
+    }
+
+    #[tokio::test]
+    async fn 心跳检查后目录被替换不得续约新目录() {
+        let 目录 = 测试目录::新建();
+        let 锁 = 目标租约::获取(&目录.0, 锁范围::恢复, "a").unwrap();
+        let 路径 = 锁目录(&目录.0, 锁范围::恢复, "a");
+        let 原目录 = 目录.0.join("original");
+        let 原时间 = 修改时间(&路径).unwrap();
+        let mut 通知 = 锁.订阅失权();
+        {
+            let mut 状态 = 锁.状态.lock().unwrap();
+            let 结果 = 刷新锁内部(&mut 状态, || {
+                fs::rename(&路径, &原目录).unwrap();
+                fs::create_dir(&路径).unwrap();
+                设定时间(&路径, 原时间).unwrap();
+            });
+            assert!(结果.is_err());
+        }
+        assert_eq!(修改时间(&路径).unwrap(), 原时间);
+        assert!(matches!(锁.检查(), Err(锁错误::失权)));
+        通知.changed().await.unwrap();
+        assert!(*通知.borrow());
+        drop(锁);
+        assert!(路径.is_dir());
+        assert_eq!(修改时间(&路径).unwrap(), 原时间);
+    }
+
+    #[tokio::test]
+    async fn 同时间戳的替换目录不能冒充原租约() {
+        let 目录 = 测试目录::新建();
+        let 锁 = 目标租约::获取(&目录.0, 锁范围::恢复, "a").unwrap();
+        let 路径 = 锁目录(&目录.0, 锁范围::恢复, "a");
+        let 原时间 = 修改时间(&路径).unwrap();
+        fs::rename(&路径, 目录.0.join("original")).unwrap();
+        fs::create_dir(&路径).unwrap();
+        设定时间(&路径, 原时间).unwrap();
+        assert!(matches!(锁.检查(), Err(锁错误::失权)));
         drop(锁);
         assert!(路径.is_dir());
     }
