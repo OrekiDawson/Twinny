@@ -506,6 +506,17 @@ struct 恢复跟踪 {
     已报告: bool,
 }
 
+fn 失权响应属于当前代次(
+    活动: &HashMap<String, 跟踪>,
+    线程: &str,
+    操作: &str,
+    代次: u64,
+) -> bool {
+    活动
+        .get(线程)
+        .is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次)
+}
+
 fn 恢复屏障匹配(
     跟踪表: &HashMap<u64, 恢复跟踪>,
     操作: &str,
@@ -579,13 +590,14 @@ async fn 运行(
     let mut 延后断连错误: Option<String> = None;
     let mut 断连等待截止: Option<Instant> = None;
     let mut 事件已结束 = false;
-    let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Option<u64>, Value, Option<bool>)>(64);
+    let (恢复发送, mut 恢复接收) =
+        mpsc::channel::<(String, Option<u64>, Value, Option<bool>, u64)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
     let mut 恢复请求额度 = HashMap::<String, usize>::new();
     let mut 恢复已占字节 = 0_usize;
     let mut 恢复跟踪表 = HashMap::<u64, 恢复跟踪>::new();
     let mut 恢复令牌 = 0_u64;
-    let mut 待输出恢复响应 = VecDeque::<(String, Option<u64>, Value, bool)>::new();
+    let mut 待输出恢复响应 = VecDeque::<(String, Option<u64>, Value, bool, u64)>::new();
     let mut 已消费恢复屏障 = HashSet::<u64>::new();
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
@@ -620,16 +632,20 @@ async fn 运行(
         // 有可靠屏障的请求只等自身屏障；其余请求仍保守地等队列排空。
         // 桥接输出不等于调用侧回调已完成。
         if 事件已结束
-            && 待输出恢复响应.front().is_some_and(|(_, 令牌, _, 有屏障)| {
-                *有屏障 && !令牌.is_some_and(|令牌| 已消费恢复屏障.contains(&令牌))
-            })
+            && 待输出恢复响应
+                .front()
+                .is_some_and(|(_, 令牌, _, 有屏障, _)| {
+                    *有屏障 && !令牌.is_some_and(|令牌| 已消费恢复屏障.contains(&令牌))
+                })
         {
             break Err("recovery barrier missing after event stream closed".into());
         }
-        let 响应可交付 = 待输出恢复响应.front().is_some_and(|(_, 令牌, _, 有屏障)| {
-            恢复响应可交付(*令牌, *有屏障, &已消费恢复屏障, 事件流.is_empty())
-        });
-        if 响应可交付 && let Some((编号, 令牌, 值, 有屏障)) = 待输出恢复响应.pop_front()
+        let 响应可交付 = 待输出恢复响应
+            .front()
+            .is_some_and(|(_, 令牌, _, 有屏障, _)| {
+                恢复响应可交付(*令牌, *有屏障, &已消费恢复屏障, 事件流.is_empty())
+            });
+        if 响应可交付 && let Some((编号, 令牌, 值, 有屏障, 代次)) = 待输出恢复响应.pop_front()
         {
             while let Ok(通知) = 恢复本地通知.try_recv() {
                 if let Err(e) = 转发恢复本地通知(通知, &mut 恢复跟踪表, 输出队列, 字节)
@@ -655,7 +671,7 @@ async fn 运行(
                 && 值["result"]["tracked"] == true
                 && let (Some(线程), Some(操作)) =
                     (值["threadId"].as_str(), 值["operationId"].as_str())
-                && 活动.get(线程).is_some_and(|项| 项.操作 == 操作)
+                && 失权响应属于当前代次(&活动, 线程, 操作, 代次)
             {
                 while let Ok(通知) = 运行失权通知.try_recv() {
                     if let Err(e) = 转发运行失权(通知, &mut 活动, 输出队列, 字节) {
@@ -747,9 +763,9 @@ async fn 运行(
 
                 },
             },
-            Some((编号, 令牌, 值, 有屏障)) = 恢复接收.recv() => {
+            Some((编号, 令牌, 值, 有屏障, 代次)) = 恢复接收.recv() => {
                 let Some(有屏障) = 有屏障 else { break Err("invalid recovery response barrier".into()); };
-                待输出恢复响应.push_back((编号, 令牌, 值, 有屏障));
+                待输出恢复响应.push_back((编号, 令牌, 值, 有屏障, 代次));
             },
             消息 = async { match 待处理输入.take() { Some(消息) => 消息, None => 输入.recv().await } }, if 关闭任务.is_none() && 退出成功.is_none() && 延后断连错误.is_none() => match 消息 {
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
@@ -986,7 +1002,7 @@ async fn 运行(
                                 };
                                 let mut 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类});
                                 match 结果 { Ok(结果) => 值["result"] = 结果, Err(错误) => 值["error"] = 错误 }
-                                let _ = 发送.send((编号, 令牌, 值, 有屏障)).await;
+                                let _ = 发送.send((编号, 令牌, 值, 有屏障, 代次)).await;
                             });
                         }
                     },
@@ -1095,6 +1111,24 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 迟到的失权响应不匹配同名新代次() {
+        let mut 活动 = HashMap::new();
+        活动.insert(
+            "t".to_owned(),
+            跟踪 {
+                操作: "op".to_owned(),
+                开始: Instant::now(),
+                代次: 2,
+                本地已报告: false,
+                运行失权已报告: false,
+            },
+        );
+        assert!(!失权响应属于当前代次(&活动, "t", "op", 1));
+        assert!(!失权响应属于当前代次(&活动, "t", "other", 2));
+        assert!(失权响应属于当前代次(&活动, "t", "op", 2));
+    }
 
     #[test]
     fn 恢复参数预算包含节点及复制开销() {
