@@ -11407,6 +11407,25 @@ describe("ConversationManager", () => {
     );
   });
 
+  it("preserves an unknown Goal and queue when group deactivation is requested", async () => {
+    const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
+    const { repository } = createRepository(row);
+    const { codex, goals } = createDeferredGoalCodex();
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
+    manager.submitIncoming(groupMessage("unknown_g1", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(groupMessage("unknown_g2", "/queue queued"));
+    await waitForExpect(() => expect(manager.queueDepth("group_oc_group")).toBe(1));
+    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("unknown_g1", expect.stringContaining("执行结果未知")));
+    manager.submitIncoming(groupMessage("unknown_g3", "/deactivate", { senderOpenId: "ou_owner", senderName: "Owner" }));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("unknown_g3", expect.stringContaining("执行结果未知")));
+    expect(row.responseMode).toBe("all");
+    expect(manager.queueDepth("group_oc_group")).toBe(1);
+    expect(repository.markLarkMessagesCleared).not.toHaveBeenCalledWith(["unknown_g2"]);
+  });
+
   it("deactivates a group and stops active or queued work across that group", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);

@@ -5434,8 +5434,13 @@ export class ConversationManager {
       return;
     }
 
-    await this.options.repository.updateConversationSettings(context.conversationKey, { responseMode: "none" });
+    for (const [stateKey, state] of this.states) {
+      if (stateKey !== context.conversationKey && !stateKey.startsWith(`${context.conversationKey}_thread_`)) continue;
+      const hold = [state.active, ...state.suspendedActiveTurns].find((active) => active?.recoveryGoalHoldReason)?.recoveryGoalHoldReason;
+      if (hold) throw new Error(hold);
+    }
     const cleared = await this.cancelConversationStates(context.conversationKey);
+    await this.options.repository.updateConversationSettings(context.conversationKey, { responseMode: "none" });
     await this.replyControlBestEffort(message.messageId, `已停用该群，清空 ${cleared} 条待处理消息。`);
     await this.markMessagesCompletedBestEffort([message.messageId]);
   }
@@ -5446,11 +5451,11 @@ export class ConversationManager {
       if (stateKey !== conversationKey && !stateKey.startsWith(`${conversationKey}_thread_`)) {
         continue;
       }
+      await this.cancelActiveTurn(state);
+      await this.cancelAllSideTurns(state);
       const clearedMessages = await this.clearPendingMessagesBestEffort(state);
       cleared += clearedMessages.length;
       await this.markPendingMessagesClearedBestEffort(clearedMessages);
-      await this.cancelActiveTurn(state);
-      await this.cancelAllSideTurns(state);
     }
     return cleared;
   }
