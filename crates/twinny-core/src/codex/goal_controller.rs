@@ -252,6 +252,7 @@ struct 运行中 {
     恢复请求中: bool,
     恢复回复: Option<oneshot::Sender<Result<Value, 恢复请求错误>>>,
     恢复屏障: Option<oneshot::Sender<()>>,
+    恢复取消: Option<tokio::sync::watch::Sender<bool>>,
     激活周期已开始: bool,
     激活写入已发: bool,
 }
@@ -543,6 +544,7 @@ async fn 运行(
                 continue;
             };
             项.恢复请求中 = false;
+            项.恢复取消.take();
             let Some(回复) = 项.恢复回复.take() else {
                 continue;
             };
@@ -742,7 +744,7 @@ async fn 运行(
                         目标操作::获取 => (Some("thread/goal/get"), json!({"threadId":参数.线程})),
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 激活周期已开始: false, 激活写入已发: false });
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 激活周期已开始: false, 激活写入已发: false });
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程.clone(), 下个代次, 参数.请求超时, 方法, 请求参数); }
                     if 回复.send(Ok(下个代次)).is_err() {
                         不确定线程.insert(参数.线程.clone());
@@ -800,8 +802,10 @@ async fn 运行(
                     项.恢复请求中 = true;
                     项.恢复回复 = Some(回复);
                     项.恢复屏障 = 屏障;
+                    let (取消, 取消接收) = tokio::sync::watch::channel(false);
+                    项.恢复取消 = Some(取消);
                     未完成请求 += 1;
-                    派发恢复请求(连接.clone(), 恢复发送.clone(), 线程, 项.代次, (方法, 参数), 超时);
+                    派发恢复请求(连接.clone(), 恢复发送.clone(), 线程, 项.代次, (方法, 参数), 超时, 租约检查, 取消接收);
                 }
                 Some(命令::新激活周期(线程, 回复)) => {
                     if 回复.is_closed() { continue; }
@@ -941,13 +945,39 @@ fn 派发恢复请求(
     代次: u64,
     请求: (String, Value),
     超时: Duration,
+    租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    mut 取消: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
         let (方法, 参数) = 请求;
+        if *取消.borrow() || 租约检查.as_ref().is_some_and(|检查| !检查()) {
+            let _ = 发送.send(恢复响应 {
+                线程,
+                代次,
+                方法,
+                结果: Err(恢复请求错误::租约失权),
+                结果未知: false,
+                事件水位: 0,
+            }).await;
+            return;
+        }
+        let (mut 请求, 屏障) = 连接.发起内部请求(&方法, 参数);
+        let 响应 = tokio::select! {
+            biased;
+            _ = 取消.changed() => { 请求.取消(); None },
+            结果 = tokio::time::timeout(超时, 请求.等待()) => Some(结果),
+        };
+        if 响应.is_none() || matches!(响应, Some(Err(_))) {
+            请求.取消();
+        }
+        let 写入结果 = 屏障.等待().await;
+        if 写入结果.is_err() {
+            let _ = 连接.关闭().await;
+        }
+        drop(租约检查);
         let (结果, 结果未知, 事件水位) =
-            match tokio::time::timeout(超时, 连接.请求带事件水位(&方法, 参数)).await
-            {
-                Ok(Ok(响应)) => match 响应.结果 {
+            match 响应 {
+                Some(Ok(Ok(响应))) if 写入结果.is_ok() => match 响应.结果 {
                     Ok(值) => (Ok(值), false, 响应.事件水位),
                     Err(连接错误::远端(错误)) => (
                         Err(if 错误["code"] == -32601 {
@@ -960,8 +990,7 @@ fn 派发恢复请求(
                     ),
                     Err(_) => (Err(恢复请求错误::结果未知), true, 响应.事件水位),
                 },
-                Ok(Err(_)) => (Err(恢复请求错误::结果未知), true, 0),
-                Err(_) => (Err(恢复请求错误::结果未知), true, 0),
+                _ => (Err(恢复请求错误::结果未知), true, 0),
             };
         let _ = 发送
             .send(恢复响应 {
@@ -1163,6 +1192,48 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 恢复失权后租约引用等待已派发写入终结() {
+        let mut 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (进入, 已进入) = oneshot::channel();
+        let (放行, 等待放行) = oneshot::channel();
+        进程.写入等待测试钩子 = Some((进入, 等待放行));
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        let mut 参数 = 参数("a", "op", Duration::ZERO);
+        参数.动作 = 目标操作::恢复跟踪;
+        let 代次 = 控制.开始带代次(参数).await.unwrap();
+        let 租约 = std::sync::Arc::new(());
+        let 弱引用 = std::sync::Arc::downgrade(&租约);
+        let 检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::new(move || {
+            let _ = &租约;
+            true
+        });
+        let (屏障, _确认) = oneshot::channel();
+        let 请求控制 = 控制.clone();
+        let 请求 = tokio::spawn(async move {
+            请求控制.恢复请求绑定(
+                "op".into(), "a".into(), 代次, "thread/resume".into(),
+                json!({"threadId":"a", "config":{"payload":"x".repeat(2 * 1024 * 1024)}}),
+                Duration::from_secs(10), 检查, 屏障,
+            ).await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(控制.恢复租约失权绑定("op".into(), "a".into(), 代次).await.unwrap());
+        assert!(matches!(请求.await.unwrap(), Err(恢复请求错误::租约失权)));
+        let 关闭控制 = 控制.clone();
+        let 关闭 = tokio::spawn(async move { 关闭控制.关闭().await });
+        tokio::time::timeout(Duration::from_secs(5), 已进入).await.unwrap().unwrap();
+        assert!(弱引用.upgrade().is_some());
+        放行.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while 弱引用.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let _ = 关闭.await;
+    }
 
     #[tokio::test]
     async fn 事件屏障等待前序事件被消费() {
