@@ -1824,11 +1824,15 @@ mod tests {
         消费者.abort();
         assert!(matches!(清除, Ok(Ok(_))), "Goal 验收测试清除目标失败或超时");
         assert!(matches!(归档, Ok(Ok(_))), "Goal 验收测试归档线程失败或超时");
-        assert!(matches!(关闭, Ok(Ok(_))), "Goal 验收测试关闭进程失败或超时");
         let (状态, 文本, 轮次) = 结果.expect("Goal event stream timed out");
         assert_eq!(状态.as_deref(), Some("complete"));
         assert!(轮次.is_some());
         assert!(文本.contains("TWINNY_GOAL_OK"));
         assert!(投影.输出文本().contains("TWINNY_GOAL_OK"));
+        match 关闭 {
+            Ok(Ok(())) => {}
+            Ok(Err(错误)) => panic!("Goal 验收测试进程回收未确认: {错误:?}"),
+            Err(_) => panic!("Goal 验收测试关闭进程超时"),
+        }
     }
 }
