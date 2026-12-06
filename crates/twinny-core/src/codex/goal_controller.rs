@@ -213,6 +213,7 @@ enum 命令 {
     恢复请求 {
         线程: String,
         绑定: Option<(String, u64)>,
+        准备: bool,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
         屏障: Option<oneshot::Sender<()>>,
         方法: String,
@@ -394,6 +395,7 @@ impl 目标控制器 {
             .send(命令::恢复请求 {
                 线程,
                 绑定: None,
+                准备: false,
                 租约检查: None,
                 屏障: None,
                 方法,
@@ -422,6 +424,7 @@ impl 目标控制器 {
             .send(命令::恢复请求 {
                 线程,
                 绑定: Some((操作, 代次)),
+                准备: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法,
@@ -431,6 +434,25 @@ impl 目标控制器 {
             })
             .await
             .map_err(|_| 恢复请求错误::已关闭)?;
+        接收.await.map_err(|_| 恢复请求错误::已关闭)?
+    }
+
+    /// 在目标投影建立后执行线程准备，结果按上游事件水位交付。
+    pub async fn 准备请求(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+        方法: String,
+        参数: Value,
+        超时: Duration,
+        屏障: oneshot::Sender<()>,
+    ) -> Result<Value, 恢复请求错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令.send(命令::恢复请求 {
+            线程, 绑定: Some((操作, 代次)), 准备: true, 租约检查: None,
+            屏障: Some(屏障), 方法, 参数, 超时, 回复: 发送,
+        }).await.map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
     }
 
@@ -550,7 +572,7 @@ async fn 运行(
             未完成请求 -= 1;
             let Some(项) = 活动
                 .get_mut(&响应.线程)
-                .filter(|项| 项.代次 == 响应.代次 && 项.恢复准备中)
+                .filter(|项| 项.代次 == 响应.代次 && (项.恢复准备中 || 项.待派发))
             else {
                 continue;
             };
@@ -622,6 +644,9 @@ async fn 运行(
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
+            if 项.待派发 && 结果.is_err() {
+                不确定线程.insert(响应.线程.clone());
+            }
             if let Some(确认) = 项.恢复屏障.take()
                 && 事件.屏障(确认).is_err()
             {
@@ -772,7 +797,8 @@ async fn 运行(
                 }
                 Some(命令::派发目标(操作, 线程, 代次, 动作, 回复)) => {
                     if 回复.is_closed() { continue; }
-                    let Some(项) = 活动.get_mut(&线程).filter(|项| 项.操作 == 操作 && 项.代次 == 代次 && 项.待派发) else { let _ = 回复.send(Err("目标准备已失效".into())); continue; };
+                    let Some(项) = 活动.get_mut(&线程).filter(|项| 项.操作 == 操作 && 项.代次 == 代次 && 项.待派发 && !项.恢复请求中) else { let _ = 回复.send(Err("目标准备已失效或请求尚未完成".into())); continue; };
+                    if 不确定线程.contains(&线程) { let _ = 回复.send(Err("线程结果未知".into())); continue; }
                     if 未完成请求 >= 64 { let _ = 回复.send(Err("等待上游响应的请求过多".into())); continue; }
                     let (方法, 参数) = match 动作 {
                         目标操作::设置 { objective } if !objective.is_empty() => ("thread/goal/set", json!({"threadId":线程,"objective":objective,"status":"active"})),
@@ -822,14 +848,14 @@ async fn 运行(
                     if 事件.屏障(屏障).is_err() { break '控制循环; }
                     let _ = 回复.send(Ok(()));
                 }
-                Some(命令::恢复请求 { 线程, 绑定, 租约检查, 屏障, 方法, 参数, 超时, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 准备, 租约检查, 屏障, 方法, 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
-                    let Some(项) = 活动.get_mut(&线程).filter(|项| 项.恢复准备中) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
+                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
                     if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
-                        || !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update")
+                        || if 准备 { !matches!(方法.as_str(), "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
                         || (方法 == "thread/goal/set" && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active")) || 参数.as_object().is_none_or(|对象| 对象.len() != 2))) {
@@ -1239,8 +1265,8 @@ mod tests {
     #[tokio::test]
     async fn 准备投影后按代次派发目标() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'fixture/resume'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'); [Console]::Out.WriteLine((@{id=$a.id;result=@{}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/get'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; case "$a" in *fixture/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}' '{"id":1,"result":{}}'; IFS= read -r b; case "$b" in *thread/goal/get*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'); Start-Sleep -Seconds 1; [Console]::Out.WriteLine((@{id=$a.id;result=@{}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/get'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'; sleep 1; printf '%s\n' '{"id":1,"result":{}}'; IFS= read -r b; case "$b" in *thread/goal/get*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
@@ -1248,22 +1274,46 @@ mod tests {
         启动.动作 = 目标操作::准备;
         let 代次 = 控制.开始带代次(启动).await.unwrap();
         assert!(控制.派发目标("op".into(), "a".into(), 代次 + 1, 目标操作::获取).await.is_err());
-        连接.请求("fixture/resume", json!({})).await.unwrap();
+        let (屏障, 确认) = oneshot::channel();
+        assert!(控制.准备请求("op".into(), "a".into(), 代次 + 1, "thread/resume".into(), json!({"threadId":"a"}), Duration::from_secs(5), 屏障).await.is_err());
+        drop(确认);
+        let (屏障, 确认) = oneshot::channel();
+        let 准备控制 = 控制.clone();
+        let 请求 = tokio::spawn(async move { 准备控制.准备请求("op".into(), "a".into(), 代次, "thread/resume".into(), json!({"threadId":"a"}), Duration::from_secs(5), 屏障).await });
         tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(事件) = 事件.recv().await {
                 if matches!(事件, 目标控制事件::轮次开始 { 轮次, .. } if 轮次 == "early") { return; }
             }
             panic!("控制器提前关闭");
         }).await.unwrap();
+        assert!(控制.派发目标("op".into(), "a".into(), 代次, 目标操作::获取).await.is_err());
+        assert!(请求.await.unwrap().is_ok());
+        let 消费屏障 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        确认.await.unwrap();
         控制.派发目标("op".into(), "a".into(), 代次, 目标操作::获取).await.unwrap();
         assert!(控制.派发目标("op".into(), "a".into(), 代次, 目标操作::获取).await.is_err());
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Some(事件) = 事件.recv().await {
-                if matches!(事件, 目标控制事件::目标变化 { 目标: Some(目标), .. } if 目标["status"] == "blocked") { return; }
-            }
-            panic!("目标快照未到达");
-        }).await.unwrap();
         let _ = 控制.关闭().await;
+        let _ = 消费屏障.await;
+    }
+
+    #[tokio::test]
+    async fn 准备请求被拒绝后不能派发目标() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;error=@{code=-32603;message='rejected'}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"error":{"code":-32603,"message":"rejected"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::准备;
+        let 代次 = 控制.开始带代次(启动).await.unwrap();
+        let (屏障, 确认) = oneshot::channel();
+        let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        assert!(matches!(控制.准备请求("op".into(), "a".into(), 代次, "thread/resume".into(), json!({"threadId":"a"}), Duration::from_secs(5), 屏障).await, Err(恢复请求错误::拒绝)));
+        确认.await.unwrap();
+        assert!(控制.派发目标("op".into(), "a".into(), 代次, 目标操作::获取).await.is_err());
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
     }
 
     #[tokio::test]

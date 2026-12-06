@@ -279,6 +279,34 @@ fn 握手多路请求审批与顺序() {
 }
 
 #[test]
+fn 目标准备请求校验代次和方法() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/prepare","operationId":"op","threadId":"t","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    let 准备 = 桥.next();
+    assert_eq!(准备["type"], "goal/prepared");
+    let 代次 = 准备["generation"].as_str().unwrap();
+    桥.send(json!({"type":"goal/prepareRequest","requestId":"wrong","operationId":"op","threadId":"t","generation":"999999","method":"thread/resume","params":{"threadId":"t"},"requestTimeoutMs":1000}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["type"], "goal/preparationResponse");
+    assert_eq!(拒绝["requestId"], "wrong");
+    assert!(拒绝.get("error").is_some());
+    桥.send(json!({"type":"goal/prepareRequest","requestId":"method","operationId":"op","threadId":"t","generation":代次,"method":"thread/goal/set","params":{"threadId":"t"},"requestTimeoutMs":1000}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["type"], "goal/preparationResponse");
+    assert_eq!(拒绝["requestId"], "method");
+    assert!(拒绝.get("error").is_some());
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 单连接握手后追踪目标并透传审批() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"goal/start","operationId":"early","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));

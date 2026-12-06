@@ -638,19 +638,21 @@ async fn 运行(
                         };
                         if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
                     },
-                    Some(种类 @ ("goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady" | "goal/recoveryLeaseLost")) => {
+                    Some(种类 @ ("goal/prepareRequest" | "goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady" | "goal/recoveryLeaseLost")) => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
                         if 编号.is_empty() || 编号.len() > 1024 { break Err("invalid recovery requestId".into()); }
                         if 恢复请求编号.contains(&编号) { break Err("duplicate recovery requestId".into()); }
-                        let 长度正确 = 消息.as_object().is_some_and(|对象| 对象.len() == if 种类 == "goal/recoveryRequest" { 7 } else { 4 });
-                        let 请求有效 = 种类 != "goal/recoveryRequest" || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
+                        let 代次 = 消息.get("generation").and_then(Value::as_str).and_then(|值| 值.parse::<u64>().ok());
+                        let 长度正确 = 消息.as_object().is_some_and(|对象| 对象.len() == if 种类 == "goal/prepareRequest" { 8 } else if 种类 == "goal/recoveryRequest" { 7 } else { 4 });
+                        let 请求有效 = !matches!(种类, "goal/prepareRequest" | "goal/recoveryRequest") || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
                         let 错误 = if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
                             else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
+                            else if 种类 == "goal/prepareRequest" && !活动.get(&线程).is_some_and(|项| Some(项.代次) == 代次) { Some("generation does not match") }
                             else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") } else { None };
                         if let Some(错误) = 错误 {
-                            let 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":错误}});
+                            let 值 = json!({"type":if 种类 == "goal/prepareRequest" {"goal/preparationResponse"} else {"goal/recoveryResponse"},"requestId":编号,"operationId":操作,"threadId":线程,"command":种类,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":错误}});
                             if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
                         } else {
                             恢复请求编号.insert(编号.clone());
@@ -659,13 +661,22 @@ async fn 运行(
                             let 种类 = 种类.to_owned();
                             tokio::spawn(async move {
                                 let 结果: Result<Value, Value> = match 种类.as_str() {
+                                    "goal/prepareRequest" => {
+                                        let (屏障, 确认) = tokio::sync::oneshot::channel();
+                                        let 结果 = 控制.准备请求(操作.clone(), 线程.clone(), 代次.unwrap(), 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap()), 屏障).await;
+                                        let 屏障结果 = 确认.await;
+                                        match 结果 {
+                                            Ok(值) => 屏障结果.map(|()| 值).map_err(|_| 恢复错误(恢复请求错误::已关闭)),
+                                            Err(错误) => Err(恢复错误(错误)),
+                                        }
+                                    },
                                     "goal/recoveryRequest" => 控制.恢复请求(线程.clone(), 消息["method"].as_str().unwrap().to_owned(), 消息["params"].clone(), Duration::from_millis(消息["requestTimeoutMs"].as_u64().unwrap())).await.map_err(恢复错误),
                                     "goal/recoveryBegin" => 控制.开始恢复激活周期(线程.clone()).await.map(|()| json!({})).map_err(|_| json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery activation is unavailable"})),
                                     "goal/recoveryReady" => 控制.恢复就绪(线程.clone()).await.map(|()| json!({})).map_err(|_| json!({"code":"GOAL_RECOVERY_UNAVAILABLE","message":"Recovery is not ready"})),
                                     "goal/recoveryLeaseLost" => 控制.恢复租约失权(线程.clone()).await.map(|已跟踪| json!({"tracked":已跟踪})).map_err(|_| json!({"code":"GOAL_RECOVERY_CLOSED","message":"Recovery controller is closed"})),
                                     _ => unreachable!(),
                                 };
-                                let mut 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类});
+                                let mut 值 = json!({"type":if 种类 == "goal/prepareRequest" {"goal/preparationResponse"} else {"goal/recoveryResponse"},"requestId":编号,"operationId":操作,"threadId":线程,"command":种类});
                                 match 结果 { Ok(结果) => 值["result"] = 结果, Err(错误) => 值["error"] = 错误 }
                                 let _ = 发送.send((编号, 值)).await;
                             });
