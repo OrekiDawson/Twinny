@@ -43,7 +43,7 @@ fn main() {
   } else if line.contains("test/flood") {
    let payload = "x".repeat(4096);
    for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
-  } else if line.contains("test/retry-errors") {
+  } else if line.contains("goal-approval") && line.contains("retry-errors") {
    for turn in ["old", "current"] {
     writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
    }
@@ -51,7 +51,7 @@ fn main() {
     writeln!(out, "{{\"method\":\"error\",\"params\":{{\"threadId\":\"{thread}\",\"turnId\":\"{turn}\",\"willRetry\":true,\"error\":{{\"message\":\"{marker}\",\"codexErrorInfo\":{{\"kind\":\"network\"}}}},\"extra\":{{\"attempt\":2}}}}}}").unwrap();
    }
    writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
-  } else if line.contains("test/scenario") {
+  } else if line.contains("goal-approval") && line.contains("scenario") {
    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"scenario-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
    if line.contains("cleared") {
     writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
@@ -559,7 +559,7 @@ fn 单连接握手后追踪目标并透传审批() {
                 开始 = true;
                 std::thread::sleep(Duration::from_millis(250));
                 桥.send(json!({"type":"goal/stop","operationId":"wrong","threadId":"t"}));
-                桥.send(json!({"type":"send","message":{"id":2,"method":"test/first"}}));
+                桥.send(json!({"type":"send","message":{"id":2,"method":"test/first","params":{"threadId":"other"}}}));
             }
             Some("goal/rejected") if 事件["operationId"] == "wrong" => {
                 停止拒绝 = true;
@@ -739,9 +739,7 @@ fn 原始通知先于目标终态且结果符合旧语义() {
             }
             assert_ne!(event["type"], "goal/rejected");
         }
-        桥.send(
-            json!({"type":"send","message":{"method":"test/scenario","params":{"scenario":场景}}}),
-        );
+        桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"scenario":场景}}}));
         let (mut 原始开始, mut 派生开始, mut 原始目标, mut 原始完成) = (false, false, false, false);
         loop {
             let event = 桥.next();
@@ -812,7 +810,7 @@ fn 可重试错误保留参数且仅转发当前线程当前轮次() {
             break;
         }
     }
-    桥.send(json!({"type":"send","message":{"method":"test/retry-errors"}}));
+    桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"scenario":"retry-errors"}}}));
     let mut 原始错误 = Vec::new();
     let mut 回调参数 = Vec::new();
     loop {
@@ -1134,7 +1132,7 @@ fn 活动目标在进程退出或主动关闭时收到失败() {
         if 主动关闭 {
             桥.send(json!({"type":"close"}));
         } else {
-            桥.send(json!({"type":"send","message":{"id":9,"method":"test/exit"}}));
+            桥.send(json!({"type":"send","message":{"id":9,"method":"test/exit","params":{"threadId":"other"}}}));
         }
         let mut 失败 = false;
         let mut 退出码 = None;
