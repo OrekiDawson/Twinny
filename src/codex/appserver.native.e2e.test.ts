@@ -35,6 +35,34 @@ async function probeUnsafeGoalSetup(server: CodexAppServer, options: GoalRunOpti
 }
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it.skipIf(process.platform !== "win32")("starts Windows command shims through the native bridge", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny native shim "));
+    const fixture = join(dir, "fixture.exe");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    try {
+      for (const extension of ["cmd", "bat"]) {
+        const shim = join(dir, `codex entry.${extension}`);
+        const trace = join(dir, `trace-${extension}.txt`);
+        writeFileSync(shim, '@echo off\r\n"%~dp0fixture.exe" %*\r\n');
+        const server = new CodexAppServer({ profile: "host", binary: shim, codexHome: dir, cwd: dir,
+          nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace }, requestTimeoutMs: 5000 });
+        try {
+          await server.start();
+          const hooks = await server.protocol.request<{ data: Array<{ hooks: Array<{ command: string }> }> }>("hooks/list", { cwds: [dir] });
+          const context = (server as unknown as { bashContext: { command: string } }).bashContext;
+          expect(hooks.data[0]?.hooks[0]?.command).toBe(context.command);
+          await expect(server.pauseThreadGoal("t")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
+          expect(readFileSync(trace, "utf8")).toContain("INITIALIZED");
+        } finally {
+          await server.stop();
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it("probes configuration and Goal events over the real bridge with a simulated upstream", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-appserver-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");

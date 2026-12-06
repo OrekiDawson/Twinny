@@ -196,9 +196,6 @@ export class CodexAppServer extends EventEmitter {
   }
 
   private async startFresh(): Promise<InitializeResponse> {
-    if (this.options.nativeBridgeBinary && process.platform === "win32" && /\.(?:cmd|bat)$/i.test(this.options.binary)) {
-      throw new Error("Native bridge requires an executable Codex binary on Windows; command shims are not supported");
-    }
     const codexVersion = this.options.nativeBridgeCodexVersion ??
       (this.options.nativeBridgeBinary && !this.options.masqueradeAsCodexCli
         ? "不可用" : await this.readCodexBinaryVersionBestEffort());
