@@ -5,6 +5,29 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("已确认恢复的停止请求被拒绝时保持结果未知", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
+    const 开始 = 控制.开始(1000);
+    const 发送 = (type: string) => 输出.write(`${JSON.stringify({ type, operationId: 控制.操作, threadId: "thread" })}\n`);
+    发送("goal/started");
+    await 开始;
+    const 停止检查 = expect(控制.停止()).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    const 结果检查 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    发送("goal/rejected");
+    await Promise.all([停止检查, 结果检查]);
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    协议.close();
+    输出.end();
+  });
   it("恢复 IPC 写入失败时结束外层结果并隔离线程", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

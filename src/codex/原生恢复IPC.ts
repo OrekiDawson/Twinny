@@ -24,6 +24,8 @@ export class 原生恢复IPC {
   private 已关闭 = false;
   private readonly 关闭监听 = () => this.关闭();
 
+  get 跟踪已确认(): boolean { return this.已确认; }
+
   constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, readonly 线程: string, private readonly 关闭回调?: () => void) {
     if (!线程) throw new Error("threadId is required");
     协议.on("close", this.关闭监听);
@@ -68,8 +70,9 @@ export class 原生恢复IPC {
     if (value.type === "goal/rejected") {
       const 等待 = this.开始等待 ?? this.停止等待;
       if (!等待) return false;
+      const 结果未知 = value.outcomeUnknown === true || this.停止等待 !== undefined;
       this.开始等待 = undefined; this.停止等待 = undefined; this.已结束 = true;
-      等待.拒绝(new TwinnyError("Recovery tracking was rejected", value.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
+      等待.拒绝(new TwinnyError("Recovery tracking was rejected", 结果未知 ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
       return true;
     }
     if (value.type === "goal/stopped" && this.停止等待 && typeof value.tracked === "boolean") {

@@ -165,10 +165,12 @@ export class 原生目标调用 {
 
   处理事件(值: unknown): void {
     if (!对象(值) || typeof 值.type !== "string") return;
-    if (typeof 值.threadId === "string" && this.恢复中.get(值.threadId)?.处理事件(值)) {
+    const 恢复控制 = typeof 值.threadId === "string" ? this.恢复中.get(值.threadId) : undefined;
+    if (恢复控制?.处理事件(值)) {
       if (值.type === "goal/rejected" && typeof 值.operationId === "string") {
-        if (值.outcomeUnknown === true) this.不确定线程.add(值.threadId);
-        this.失败(值.operationId, new TwinnyError("Recovery tracking was rejected", 值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
+        const 结果未知 = 值.outcomeUnknown === true || 恢复控制.跟踪已确认;
+        if (结果未知) this.不确定线程.add(恢复控制.线程);
+        this.失败(值.operationId, new TwinnyError("Recovery tracking was rejected", 结果未知 ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
       }
       return;
     }
