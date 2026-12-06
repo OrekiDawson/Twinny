@@ -17892,6 +17892,37 @@ describe("ConversationManager", () => {
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
   });
 
+  it("retains a recovered Goal and queued messages when its outcome is unknown", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_recovered" });
+    const record = larkMessageRecord({
+      larkMessageId: "m_goal_unknown", eventId: "e_m_goal_unknown", codexThreadId: "thread_recovered",
+      routeKind: "goal_message", status: "processing", text: "keep goal",
+      rawEventJson: JSON.stringify(rawReceiveEvent("m_goal_unknown", "/goal keep goal"))
+    });
+    const queued = larkMessageRecord({
+      larkMessageId: "m_queued_unknown", eventId: "e_m_queued_unknown", codexThreadId: "thread_recovered",
+      status: "queued", text: "keep queued",
+      rawEventJson: JSON.stringify(rawReceiveEvent("m_queued_unknown", "keep queued"))
+    });
+    const { repository } = createRepository(row, {
+      larkMessages: [record, queued],
+      codexThreads: [codexThreadRecord({ codexThreadId: "thread_recovered", conversationKey: "p2p_ou_guest", profile: "guest", goalStatus: "active" })]
+    });
+    const goal = { threadId: "thread_recovered", objective: "keep goal", status: "active" as const,
+      tokenBudget: 200, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 2 };
+    const codex = createCodex({ getThreadGoal: vi.fn(async () => goal),
+      resumeGoal: vi.fn(async () => { throw new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"); }) });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    await manager.recoverUnfinishedMessages();
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_goal_unknown", expect.stringContaining("执行结果未知")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(codex.runGoal).not.toHaveBeenCalled();
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalledWith(["m_goal_unknown"]);
+  });
+
   it("does not start a normal recovery turn when a persisted Goal cannot be read", async () => {
     const row = conversationRecord({ codexThreadId: "thread_recovered" });
     const record = larkMessageRecord({

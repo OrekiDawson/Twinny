@@ -8624,6 +8624,14 @@ export class ConversationManager {
         );
       } catch (error) {
         if (state.active === active && !active.cancelRequested) {
+          if (errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") {
+            active.stopPending = true;
+            active.recoveryGoalHoldReason = "Goal 的执行结果未知；任务和队列已保留，须核对后再继续。";
+            this.stopAgentCardTimer(active);
+            await this.replyControlBestEffort(active.replyMessageId, active.recoveryGoalHoldReason);
+            this.log.warn({ threadId: active.threadId }, "goal outcome unknown; retaining task and queue");
+            return;
+          }
           if (params.recovering && errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_PAUSED") {
             active.stopPending = true;
             active.recoveryGoalHoldReason = "Goal 已暂停，但重启后无法确认原 turn 的最终状态；任务和队列已保留。";
@@ -12999,6 +13007,14 @@ export class ConversationManager {
         active.resultError = result.error;
       } catch (error) {
         if (isActiveTurnCurrent(state, active) && !active.cancelRequested) {
+          if (errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") {
+            active.stopPending = true;
+            active.recoveryGoalHoldReason = "Goal 的执行结果未知；任务和队列已保留，须核对后再继续。";
+            this.stopAgentCardTimer(active);
+            await this.replyControlBestEffort(active.replyMessageId, active.recoveryGoalHoldReason);
+            this.log.warn({ threadId: active.threadId }, "goal outcome unknown; retaining task and queue");
+            return;
+          }
           // The preceding turn completed; a native pause detected before resume is not a failed turn.
           if (error instanceof TwinnyError && error.code === "CODEX_THREAD_GOAL_PAUSED" &&
               isThreadGoal(error.cause) && error.cause.status === "paused" &&
