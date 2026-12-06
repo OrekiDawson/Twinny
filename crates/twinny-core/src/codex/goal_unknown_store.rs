@@ -25,6 +25,8 @@ pub struct RunningGuard {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GuardError {
+    #[error("a previous Goal outcome is unknown")]
+    OutcomeUnknown,
     #[error("running lease unavailable: {0}")]
     Lease(#[from] 锁错误),
     #[error("unknown outcome marker unavailable: {0}")]
@@ -33,9 +35,18 @@ pub enum GuardError {
 
 impl RunningGuard {
     pub fn acquire(root: &Path, thread: &str) -> Result<Self, GuardError> {
+        if is_blocked(root, thread)? {
+            return Err(GuardError::OutcomeUnknown);
+        }
         let lease = 目标租约::获取(root, 锁范围::运行, thread)?;
         lease.检查()?;
-        begin(root, thread)?;
+        if let Err(error) = begin(root, thread) {
+            return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+                GuardError::OutcomeUnknown
+            } else {
+                GuardError::Store(error)
+            });
+        }
         lease.检查()?;
         Ok(Self {
             root: root.to_owned(),
@@ -75,7 +86,11 @@ fn marker(root: &Path, thread: &str) -> io::Result<PathBuf> {
 /// Any existing directory entry, including a damaged or incomplete marker, blocks.
 pub fn is_blocked(root: &Path, thread: &str) -> io::Result<bool> {
     let path = marker(root, thread)?;
-    let root_meta = fs::metadata(root)?;
+    let root_meta = match fs::metadata(root) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
     if !root_meta.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -103,7 +118,7 @@ pub fn is_blocked(root: &Path, thread: &str) -> io::Result<bool> {
 /// Persist before dispatch. Failure is never permission to dispatch: a partial
 /// marker is intentionally retained. The caller must already own the thread's
 /// running lease and retain it throughout the upstream operation.
-pub fn begin(root: &Path, thread: &str) -> io::Result<()> {
+fn begin(root: &Path, thread: &str) -> io::Result<()> {
     let path = marker(root, thread)?;
     fs::create_dir_all(root.join(DIRECTORY))?;
     let mut options = fs::OpenOptions::new();
@@ -124,7 +139,7 @@ pub fn begin(root: &Path, thread: &str) -> io::Result<()> {
 /// Call only while holding the same running lease, after authoritative evidence
 /// proves that the operation can no longer execute and its outcome is known.
 /// A successful RPC cancellation alone does not prove a turn has stopped.
-pub fn resolve(root: &Path, thread: &str) -> io::Result<()> {
+fn resolve(root: &Path, thread: &str) -> io::Result<()> {
     fs::remove_file(marker(root, thread)?)?;
     sync_directory(&root.join(DIRECTORY))
 }
@@ -153,13 +168,13 @@ mod tests {
         let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
         assert!(matches!(
             RunningGuard::acquire(&root.0, "thread"),
-            Err(GuardError::Lease(_))
+            Err(GuardError::OutcomeUnknown)
         ));
         drop(guard);
         assert!(is_blocked(&root.0, "thread").unwrap());
         assert!(matches!(
             RunningGuard::acquire(&root.0, "thread"),
-            Err(GuardError::Store(_))
+            Err(GuardError::OutcomeUnknown)
         ));
         resolve(&root.0, "thread").unwrap();
         let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
@@ -182,6 +197,20 @@ mod tests {
         .unwrap();
         assert!(guard.resolve().is_err());
         assert!(is_blocked(&root.0, "thread").unwrap());
+    }
+
+    #[tokio::test]
+    async fn pending_marker_takes_precedence_over_stale_lock() {
+        let root = Temp::new();
+        let guard = RunningGuard::acquire(&root.0, "thread").unwrap();
+        let lock = root.0.join(format!(
+            "twinny-goal-running-{:x}.locktarget.lock",
+            Sha256::digest(b"thread")
+        ));
+        fs::set_times(&lock, fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+        assert!(matches!(RunningGuard::acquire(&root.0, "thread"), Err(GuardError::OutcomeUnknown)));
+        drop(guard);
+        assert!(matches!(RunningGuard::acquire(&root.0, "thread"), Err(GuardError::OutcomeUnknown)));
     }
     struct Temp(PathBuf);
     impl Temp {
