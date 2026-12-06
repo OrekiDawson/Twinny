@@ -644,7 +644,9 @@ async fn 运行(
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
-            if 项.待派发 && 结果.is_err() {
+            if 项.待派发 && 结果.is_err()
+                && !(响应.方法 == "thread/settings/update" && matches!(结果, Err(恢复请求错误::不支持)))
+            {
                 不确定线程.insert(响应.线程.clone());
             }
             if let Some(确认) = 项.恢复屏障.take()
@@ -1294,6 +1296,29 @@ mod tests {
         assert!(控制.派发目标("op".into(), "a".into(), 代次, 目标操作::获取).await.is_err());
         let _ = 控制.关闭().await;
         let _ = 消费屏障.await;
+    }
+
+    #[tokio::test]
+    async fn 设置方法不支持后允许恢复核验() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/settings/update'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;error=@{code=-32601;message='not found'}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/resume'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{model='expected'}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *thread/settings/update*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"error":{"code":-32601,"message":"not found"}}'; IFS= read -r b; case "$b" in *thread/resume*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"model":"expected"}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::准备;
+        let 代次 = 控制.开始带代次(启动).await.unwrap();
+        let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        let (屏障, 确认) = oneshot::channel();
+        assert!(matches!(控制.准备请求("op".into(), "a".into(), 代次, "thread/settings/update".into(), json!({"threadId":"a"}), Duration::from_secs(5), 屏障).await, Err(恢复请求错误::不支持)));
+        确认.await.unwrap();
+        let (屏障, 确认) = oneshot::channel();
+        let 值 = 控制.准备请求("op".into(), "a".into(), 代次, "thread/resume".into(), json!({"threadId":"a"}), Duration::from_secs(5), 屏障).await.unwrap();
+        确认.await.unwrap();
+        assert_eq!(值["model"], "expected");
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
     }
 
     #[tokio::test]
