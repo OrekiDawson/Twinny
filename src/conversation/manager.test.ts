@@ -7160,6 +7160,23 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["confirmed_goal"]);
   });
 
+  it("retains queued work when the requested Goal interruption finishes as completed", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const { repository } = createRepository();
+    const manager = createManager({ codex, repository });
+    manager.submitIncoming(message("not_interrupted_goal", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("not_interrupted_queue", "/queue next"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("not_interrupted_next", "/next"));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["not_interrupted_next"]));
+    goals[0]!.resolve(completed("thread_1", "goal_1", "completed"));
+    await waitForDelay();
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["not_interrupted_goal"]);
+  });
+
   it("does not create a new thread when a Goal has not appeared and has no turn ID", async () => {
     const pending = deferred<CodexTurnResult>();
     const codex = createCodex({ runGoal: vi.fn(() => pending.promise), pauseThreadGoal: vi.fn(async () => null) });

@@ -10680,6 +10680,10 @@ export class ConversationManager {
       this.log.warn({ threadId: active.threadId, turnId: active.turnId, completedTurnId: active.completedTurnId }, "stop outcome remains unconfirmed");
       return;
     }
+    if (active.advanceQueueOnStop && active.stopPending && active.completedStatus !== "interrupted") {
+      this.log.warn({ threadId: active.threadId, turnId: active.turnId }, "goal interruption was not confirmed; retaining queue");
+      return;
+    }
     const stopped = active.stopPending && active.stopTargetTurnId && active.turnId === active.stopTargetTurnId && active.completedTurnId === active.stopTargetTurnId && active.completedStatus === "interrupted";
     if (stopped) {
       active.cancelRequested = true;
@@ -10935,6 +10939,10 @@ export class ConversationManager {
     if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (interruptResult === "failed") {
       throw new Error("中断任务失败，无法确认任务已停止；请重试。");
+    }
+    if (!options.confirmTerminal && options.waitForCompletion && activeHasGoal(active) && active.completedStatus !== undefined &&
+      (active.completedStatus !== "interrupted" || active.completedTurnId !== active.turnId)) {
+      throw new Error("任务已结束，但未确认目标 turn 已中断。");
     }
     if (!options.confirmTerminal && options.waitForCompletion && activeHasGoal(active) && active.turnId && active.completedStatus === undefined) {
       active.stopPending = true;
