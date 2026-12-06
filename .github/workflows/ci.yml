@@ -178,15 +178,21 @@ jobs:
         with:
           name: native-x86_64-pc-windows-msvc
           path: native-artifacts
-      - name: 运行 Windows 命令入口测试
+      - name: 运行 Windows 原生桥接跨语言测试
         shell: pwsh
         run: |
           $env:TWINNY_TEST_BRIDGE = Join-Path $env:GITHUB_WORKSPACE 'native-artifacts/twinny-app-server-bridge.exe'
           if (!(Test-Path -LiteralPath $env:TWINNY_TEST_BRIDGE)) { throw 'Windows 原生桥接产物缺失' }
           $report = Join-Path $env:RUNNER_TEMP 'native-windows-e2e.json'
-          pnpm exec vitest run src/codex/appserver.native.e2e.test.ts -t 'starts Windows command shims through the native bridge' --reporter=default --reporter=json --outputFile.json="$report"
+          pnpm exec vitest run src/codex/appserver.native.e2e.test.ts src/codex/原生目标桥接.e2e.test.ts src/codex/原生恢复桥接.e2e.test.ts --reporter=default --reporter=json --outputFile.json="$report"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $results = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          foreach ($name in @('appserver.native.e2e.test.ts', '原生目标桥接.e2e.test.ts', '原生恢复桥接.e2e.test.ts')) {
+            $suites = @($results.testResults | Where-Object { $_.name.Replace('\', '/').EndsWith('/' + $name) })
+            if ($suites.Count -ne 1 -or @($suites[0].assertionResults).Count -eq 0 -or @($suites[0].assertionResults | Where-Object { $_.status -ne 'passed' }).Count -ne 0) {
+              throw "Windows 原生桥接测试未全部实际通过: $name"
+            }
+          }
           $passed = @($results.testResults | ForEach-Object { $_.assertionResults } | Where-Object {
             $_.title -eq 'starts Windows command shims through the native bridge' -and $_.status -eq 'passed'
           })
