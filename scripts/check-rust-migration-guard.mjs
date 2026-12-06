@@ -1,9 +1,11 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const manifestPath = path.join(repositoryRoot, ".github", "rust-migration-guard.json");
 
 export function checkMigrationGuard(root = repositoryRoot) {
   const errors = [];
@@ -94,6 +96,184 @@ export function checkMigrationGuard(root = repositoryRoot) {
   return errors;
 }
 
+// 扫描 Git 追踪的整个项目，不依赖生产目录名称来认定新代码合法。
+const sourceExtension = /\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|fish|ksh|ps(?:1|d1|m1)|cmd|bat|kt|kts|java|scala|groovy|go|c|cc|cpp|cxx|h|hpp|cs|fs|fsx|rb|php|pl|lua|swift|m|mm|dart|zig|nim|r|jl|exs?|erl|hrl|clj[sc]?|lisp|vue|svelte|html|wasm)$/i;
+const 既有无扩展名资源 = {
+  ".gitignore": "7fd3c3182f6c45fcf8b00917be3298b8ec35ed3e8dbc4f743a8daf58c8e6755a",
+  ".python-version": "4f4c88910b6d485ae689143880e5e81b595a48a51ecb391b2f14feaec106d180",
+  LICENSE: "d708fac2c71873b82795fa5f5bfc9d5c28ee4534d11f3a7a245fcb65022d9935",
+};
+
+function 含解释器声明(file) {
+  const fd = openSync(file, "r");
+  try {
+    const header = Buffer.alloc(2);
+    return readSync(fd, header, 0, 2, 0) === 2 && header[0] === 35 && header[1] === 33;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function 计算资源摘要(file, 类型) {
+  const fd = openSync(file, "r");
+  const 哈希 = createHash("sha256");
+  const 缓冲区 = Buffer.alloc(64 * 1024);
+  let 待处理回车 = "";
+  try {
+    for (;;) {
+      const 长度 = readSync(fd, 缓冲区, 0, 缓冲区.length, null);
+      if (!长度) break;
+      if (类型 !== "text") {
+        哈希.update(缓冲区.subarray(0, 长度));
+        continue;
+      }
+      let 分块 = 待处理回车 + 缓冲区.toString("latin1", 0, 长度);
+      待处理回车 = 分块.endsWith("\r") ? "\r" : "";
+      if (待处理回车) 分块 = 分块.slice(0, -1);
+      哈希.update(分块.replaceAll("\r\n", "\n"), "latin1");
+    }
+    if (待处理回车) 哈希.update(待处理回车, "latin1");
+    return 哈希.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function 读取快照文本属性(仓库根目录, 文件) {
+  const 路径 = (Git内部路径) => path.resolve(仓库根目录, execFileSync("git", ["rev-parse", "--git-path", Git内部路径], { cwd: 仓库根目录, encoding: "utf8" }).trim());
+  const 索引路径 = 路径("index");
+  const 对象路径 = 路径("objects");
+  const 对象格式 = execFileSync("git", ["rev-parse", "--show-object-format=storage"], { cwd: 仓库根目录, encoding: "utf8" }).trim();
+  const 共享索引 = execFileSync("git", ["rev-parse", "--shared-index-path"], { cwd: 仓库根目录, encoding: "utf8" }).trim();
+  const 临时仓库 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-attributes-"));
+  const 环境 = Object.fromEntries(Object.entries(process.env).filter(([键]) => !键.toUpperCase().startsWith("GIT_")));
+  Object.assign(环境, { GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(临时仓库, "no-global-config"),
+    GIT_INDEX_FILE: 索引路径, GIT_OBJECT_DIRECTORY: 对象路径, GIT_TEMPLATE_DIR: "" });
+  if (process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES !== undefined) {
+    环境.GIT_ALTERNATE_OBJECT_DIRECTORIES = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  }
+  try {
+    execFileSync("git", ["init", "--bare", "--template=", `--object-format=${对象格式}`, "-q", 临时仓库], { env: 环境 });
+    if (共享索引) {
+      const 共享索引名称 = path.basename(共享索引);
+      copyFileSync(路径(共享索引名称), path.join(临时仓库, 共享索引名称));
+    }
+    const 属性 = execFileSync("git", ["--git-dir", 临时仓库, "--work-tree", 仓库根目录, "-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", 文件], {
+      cwd: 仓库根目录, env: 环境,
+    }).toString("utf8").split("\0");
+    return 属性[2];
+  } finally {
+    rmSync(临时仓库, { recursive: true, force: true });
+  }
+}
+
+function safeSourcePath(file) {
+  return typeof file === "string" && file !== "" &&
+    !/[\\:\0*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
+}
+
+function plainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
+  let policy;
+  try {
+    policy = JSON.parse(readFileSync(path.join(root, ".github", "rust-language-boundary.policy"), "utf8"));
+    trackedFiles ??= execFileSync("git", ["ls-files", "-z"], {
+      cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+    }).split("\0").filter(Boolean);
+  } catch (error) {
+    return [`无法读取 Rust 语言边界或 Git 文件清单：${error.message}`];
+  }
+
+  if (policy?.schemaVersion !== 1 || !plainRecord(policy.frozenLegacy) || !plainRecord(policy.allowedFiles) ||
+      (policy.nonCodeResources !== undefined && !plainRecord(policy.nonCodeResources))) {
+    return ["Rust 语言边界必须包含 schemaVersion 1、frozenLegacy 和 allowedFiles 对象"];
+  }
+
+  const files = new Set(trackedFiles);
+  const errors = [];
+  const { frozenLegacy, allowedFiles } = policy;
+  const 非代码资源 = policy.nonCodeResources ?? {};
+  for (const [file, hash] of Object.entries(frozenLegacy)) {
+    if (!safeSourcePath(file) || !file.startsWith("src/") || !sourceExtension.test(file) ||
+        typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+      errors.push(`无效的存量冻结项：${file}`);
+    } else if (!files.has(file)) {
+      errors.push(`冻结项已删除，请同步移除登记：${file}`);
+    }
+    if (Object.hasOwn(allowedFiles, file)) errors.push(`重复分类：${file}`);
+  }
+  for (const [file, purpose] of Object.entries(allowedFiles)) {
+    if (!safeSourcePath(file) || typeof purpose !== "string" || !purpose.trim()) {
+      errors.push(`无效的非 Rust 例外项：${file}`);
+    } else if (!files.has(file)) {
+      errors.push(`例外文件已删除，请同步移除登记：${file}`);
+    }
+  }
+
+  for (const [file, 资源登记项] of Object.entries(非代码资源)) {
+    if (!safeSourcePath(file) || path.extname(file) !== "" || !plainRecord(资源登记项) ||
+        typeof 资源登记项.purpose !== "string" || !资源登记项.purpose.trim() ||
+        !["text", "binary"].includes(资源登记项.kind) ||
+        typeof 资源登记项.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(资源登记项.sha256)) {
+      errors.push(`无效的非代码资源项：${file}`);
+    } else if (!files.has(file)) {
+      errors.push(`资源文件已删除，请同步移除登记：${file}`);
+    }
+    if (Object.hasOwn(allowedFiles, file) || Object.hasOwn(frozenLegacy, file)) errors.push(`重复分类：${file}`);
+  }
+
+  for (const file of files) {
+    if (!safeSourcePath(file)) {
+      errors.push(`无效 Git 文件路径：${file}`);
+      continue;
+    }
+    const absolute = path.join(root, file);
+    // 无扩展名文件可能由解释器直接执行，无法仅凭 shebang 判定。
+    const extensionless = path.extname(file) === "";
+    let bytes;
+    try {
+      let source = sourceExtension.test(file) || extensionless;
+      if (extensionless && (Object.hasOwn(既有无扩展名资源, file) || Object.hasOwn(非代码资源, file))) {
+        if (!lstatSync(absolute).isFile()) {
+          errors.push(`非代码资源必须是普通文件：${file}`);
+          continue;
+        }
+        source = 含解释器声明(absolute);
+        if (!source) {
+          const 登记类型 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.kind : "text";
+          if (登记类型 === "binary") {
+            if (读取快照文本属性(root, file) !== "unset") errors.push(`二进制资源须在 Git 属性中禁用换行转换：${file}`);
+          }
+          const 摘要 = 计算资源摘要(absolute, 登记类型);
+          const 登记摘要 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.sha256 : 既有无扩展名资源[file];
+          if (摘要 !== 登记摘要) errors.push(`非代码资源内容已修改，请重新审核登记：${file}`);
+        }
+      }
+      if (!source) continue;
+      if (!lstatSync(absolute).isFile()) {
+        errors.push(`非 Rust 源文件必须是普通文件：${file}`);
+        continue;
+      }
+      if (Object.hasOwn(allowedFiles, file)) continue;
+      if (!Object.hasOwn(frozenLegacy, file)) {
+        errors.push(`未用 Rust 违规：${file}（新增非 Rust 代码未登记合法职责）`);
+        continue;
+      }
+      bytes ??= readFileSync(absolute);
+      const hash = createHash("sha256").update(bytes.toString("utf8").replaceAll("\r\n", "\n")).digest("hex");
+      if (hash !== frozenLegacy[file]) {
+        errors.push(`未用 Rust 违规：${file}（冻结的旧实现已修改；请迁移至 Rust）`);
+      }
+    } catch (error) {
+      errors.push(`无法检查 ${file}：${error.message}`);
+    }
+  }
+  return errors;
+}
+
 function listSourceFiles(directory) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -118,11 +298,11 @@ function isValidJsonPointer(pointer) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const errors = checkMigrationGuard();
+  const errors = [...checkMigrationGuard(), ...checkLanguageBoundary()];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exitCode = 1;
   } else {
-    console.log("Rust migration anti-regression check passed.");
+    console.log("Rust 迁移防回归及项目语言边界检查通过。");
   }
 }
