@@ -216,17 +216,32 @@ pub struct AppServerProcess {
     )>,
 }
 
-async fn read_stream_event_parts(
-    child: &mut ManagedProcess,
-    stdout: &mut BufReader<ChildStdout>,
-    stderr: &mut BufReader<ChildStderr>,
-    stdout_line_buffer: &mut Vec<u8>,
-    stderr_line_buffer: &mut Vec<u8>,
-    stdout_open: &mut bool,
-    stderr_open: &mut bool,
-    exit_drain: &mut Option<(ExitStatus, tokio::time::Instant)>,
-    #[cfg(test)] delay_reads_until_exit: bool,
-) -> Result<StreamEvent, AppServerError> {
+struct StreamReadParts<'a> {
+    child: &'a mut ManagedProcess,
+    stdout: &'a mut BufReader<ChildStdout>,
+    stderr: &'a mut BufReader<ChildStderr>,
+    stdout_line_buffer: &'a mut Vec<u8>,
+    stderr_line_buffer: &'a mut Vec<u8>,
+    stdout_open: &'a mut bool,
+    stderr_open: &'a mut bool,
+    exit_drain: &'a mut Option<(ExitStatus, tokio::time::Instant)>,
+    #[cfg(test)]
+    delay_reads_until_exit: bool,
+}
+
+async fn read_stream_event_parts(parts: StreamReadParts<'_>) -> Result<StreamEvent, AppServerError> {
+    let StreamReadParts {
+        child,
+        stdout,
+        stderr,
+        stdout_line_buffer,
+        stderr_line_buffer,
+        stdout_open,
+        stderr_open,
+        exit_drain,
+        #[cfg(test)]
+        delay_reads_until_exit,
+    } = parts;
     loop {
         if let Some((status, deadline)) = *exit_drain
             && tokio::time::Instant::now() >= deadline {
@@ -556,17 +571,17 @@ impl AppServerProcess {
                     tokio::select! {
                         biased;
                         result = &mut write, if !written => SendResult::Written(result),
-                        event = read_stream_event_parts(
+                        event = read_stream_event_parts(StreamReadParts {
                             child,
-                            &mut self.stdout,
-                            &mut self.stderr,
-                            &mut self.stdout_line_buffer,
-                            &mut self.stderr_line_buffer,
-                            &mut self.stdout_open,
-                            &mut self.stderr_open,
-                            &mut self.exit_drain,
-                            #[cfg(test)] self.delay_reads_until_exit,
-                        ), if pending.is_none() && !written => match event {
+                            stdout: &mut self.stdout,
+                            stderr: &mut self.stderr,
+                            stdout_line_buffer: &mut self.stdout_line_buffer,
+                            stderr_line_buffer: &mut self.stderr_line_buffer,
+                            stdout_open: &mut self.stdout_open,
+                            stderr_open: &mut self.stderr_open,
+                            exit_drain: &mut self.exit_drain,
+                            #[cfg(test)] delay_reads_until_exit: self.delay_reads_until_exit,
+                        }), if pending.is_none() && !written => match event {
                             Err(error) => SendResult::StreamError(error),
                             Ok(StreamEvent { event: AppServerEvent::Exited(status), .. }) => SendResult::Exited(status),
                             Ok(StreamEvent { event: AppServerEvent::StdoutClosed, .. }) => SendResult::StdoutClosed,
@@ -1041,18 +1056,18 @@ impl AppServerProcess {
     /// Reads the model catalog exposed by the official Codex App Server.
     /// Codex selects and refreshes the catalog for its active provider.
     async fn read_stream_event(&mut self) -> Result<StreamEvent, AppServerError> {
-        let event = match read_stream_event_parts(
-            &mut self.child,
-            &mut self.stdout,
-            &mut self.stderr,
-            &mut self.stdout_line_buffer,
-            &mut self.stderr_line_buffer,
-            &mut self.stdout_open,
-            &mut self.stderr_open,
-            &mut self.exit_drain,
+        let event = match read_stream_event_parts(StreamReadParts {
+            child: &mut self.child,
+            stdout: &mut self.stdout,
+            stderr: &mut self.stderr,
+            stdout_line_buffer: &mut self.stdout_line_buffer,
+            stderr_line_buffer: &mut self.stderr_line_buffer,
+            stdout_open: &mut self.stdout_open,
+            stderr_open: &mut self.stderr_open,
+            exit_drain: &mut self.exit_drain,
             #[cfg(test)]
-            self.delay_reads_until_exit,
-        )
+            delay_reads_until_exit: self.delay_reads_until_exit,
+        })
         .await
         {
             Ok(event) => event,
