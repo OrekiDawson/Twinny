@@ -150,6 +150,12 @@ pub enum 恢复请求错误 {
 
 enum 命令 {
     启动(目标启动参数, oneshot::Sender<Result<u64, String>>),
+    预留状态写入(
+        String,
+        String,
+        u64,
+        oneshot::Sender<Result<状态写入许可, String>>,
+    ),
     恢复请求 {
         线程: String,
         绑定: Option<(String, u64)>,
@@ -165,6 +171,20 @@ enum 命令 {
     租约失权绑定(String, String, u64, oneshot::Sender<bool>),
     停止(String, oneshot::Sender<bool>),
     关闭(oneshot::Sender<Result<(), 连接错误>>),
+}
+
+/// 许可直到实际状态写入结束才释放，防止同一线程的新代次越过旧写入。
+pub(crate) struct 状态写入许可 {
+    线程: String,
+    写入中: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
+}
+
+impl Drop for 状态写入许可 {
+    fn drop(&mut self) {
+        if let Ok(mut 写入中) = self.写入中.lock() {
+            写入中.remove(&self.线程);
+        }
+    }
 }
 
 struct 运行中 {
@@ -225,7 +245,15 @@ impl 目标控制器 {
     ) -> (Self, mpsc::Receiver<目标控制事件>) {
         let (命令发送, 命令接收) = mpsc::channel(64);
         let (事件发送, 事件接收) = mpsc::channel(128);
-        tokio::spawn(运行(连接.clone(), 上游, 命令接收, 事件发送, 已应用水位));
+        let 写入中 = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
+        tokio::spawn(运行(
+            连接.clone(),
+            上游,
+            命令接收,
+            事件发送,
+            已应用水位,
+            写入中,
+        ));
         (
             Self {
                 命令: 命令发送,
@@ -244,6 +272,20 @@ impl 目标控制器 {
         let (发送, 接收) = oneshot::channel();
         self.命令
             .send(命令::启动(参数, 发送))
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())?
+    }
+
+    pub(crate) async fn 预留状态写入(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+    ) -> Result<状态写入许可, String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::预留状态写入(操作, 线程, 代次, 发送))
             .await
             .map_err(|_| "控制器已关闭".to_owned())?;
         接收.await.map_err(|_| "控制器已关闭".to_owned())?
@@ -394,6 +436,7 @@ async fn 运行(
     mut 命令: mpsc::Receiver<命令>,
     事件: mpsc::Sender<目标控制事件>,
     mut 已应用水位: u64,
+    写入中: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
 ) {
     let mut 路由 = 目标事件路由::default();
     let mut 活动 = HashMap::<String, 运行中>::new();
@@ -592,6 +635,7 @@ async fn 运行(
             命令值 = 命令.recv() => match 命令值 {
                 Some(命令::启动(参数, 回复)) => {
                     if 回复.is_closed() { continue; }
+                    if 写入中.lock().map_or(true, |写入| 写入.contains(&参数.线程)) { let _ = 回复.send(Err("此线程仍有状态写入未结束".into())); continue; }
                     if 不确定线程.len() >= 128 { let _ = 回复.send(Err("待核对线程过多".into())); continue; }
                     if 不确定线程.contains(&参数.线程) { let _ = 回复.send(Err("此线程的上游执行结果未知，必须先重新核对".into())); continue; }
                     if 参数.操作.is_empty() || 参数.操作.len() > 1024 || 活动.values().any(|项| 项.操作 == 参数.操作) || 参数.请求超时.is_zero() {
@@ -616,6 +660,16 @@ async fn 运行(
                     活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 激活周期已开始: false, 激活写入已发: false });
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程, 下个代次, 参数.请求超时, 方法, 请求参数); }
                     let _ = 回复.send(Ok(下个代次));
+                }
+                Some(命令::预留状态写入(操作, 线程, 代次, 回复)) => {
+                    if 回复.is_closed() { continue; }
+                    if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次 && 项.恢复准备中) {
+                        let _ = 回复.send(Err("恢复操作已失效".into())); continue;
+                    }
+                    let Ok(mut 写入) = 写入中.lock() else { let _ = 回复.send(Err("状态写入许可不可用".into())); continue; };
+                    if !写入.insert(线程.clone()) { let _ = 回复.send(Err("状态写入进行中".into())); continue; }
+                    drop(写入);
+                    let _ = 回复.send(Ok(状态写入许可 { 线程, 写入中: 写入中.clone() }));
                 }
                 Some(命令::恢复请求 { 线程, 绑定, 租约检查, 方法, 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
@@ -996,6 +1050,83 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 真实恢复资源拒绝已停止操作的状态写入() {
+        use crate::codex::{goal_resume::恢复资源, goal_resume_store::读取状态};
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-resume-permit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::恢复跟踪;
+        let 代次 = 控制.开始带代次(启动).await.unwrap();
+        let 资源 =
+            恢复资源::获取(目录.clone(), "a".into(), "op".into(), 代次, 控制.clone()).unwrap();
+        资源.写入标记(Some(42.0)).await.unwrap();
+        assert_eq!(读取状态(&目录).unwrap().标记("a").unwrap(), Some(42.0));
+        assert!(控制.结束跟踪("a".into()).await.unwrap());
+        assert!(资源.写入标记(Some(43.0)).await.is_err());
+        assert_eq!(读取状态(&目录).unwrap().标记("a").unwrap(), Some(42.0));
+        drop(资源);
+        let _ = 控制.关闭().await;
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 状态写入许可拒绝旧代次并阻止跟踪越过未结束写入() {
+        let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        let mut 参数a = 参数("a", "op", Duration::ZERO);
+        参数a.动作 = 目标操作::恢复跟踪;
+        let 代次 = 控制.开始带代次(参数a).await.unwrap();
+        assert!(
+            控制
+                .预留状态写入("old".into(), "a".into(), 代次)
+                .await
+                .is_err()
+        );
+        assert!(
+            控制
+                .预留状态写入("op".into(), "a".into(), 代次 + 1)
+                .await
+                .is_err()
+        );
+        let 许可 = 控制
+            .预留状态写入("op".into(), "a".into(), 代次)
+            .await
+            .unwrap();
+        assert!(
+            控制
+                .预留状态写入("op".into(), "a".into(), 代次)
+                .await
+                .is_err()
+        );
+        assert!(控制.结束跟踪("a".into()).await.unwrap());
+        let mut 下个 = 参数("a", "next", Duration::ZERO);
+        下个.动作 = 目标操作::恢复跟踪;
+        assert_eq!(
+            控制.开始带代次(下个).await.unwrap_err(),
+            "此线程仍有状态写入未结束"
+        );
+        drop(许可);
+        assert!(
+            控制
+                .预留状态写入("op".into(), "a".into(), 代次)
+                .await
+                .is_err()
+        );
+        let _ = 控制.关闭().await;
+    }
 
     #[tokio::test]
     async fn 恢复失权只封存匹配操作和代次() {

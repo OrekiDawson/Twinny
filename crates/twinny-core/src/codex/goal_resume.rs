@@ -137,6 +137,11 @@ impl 恢复资源 {
     }
 
     pub async fn 写入标记(&self, 标记: Option<f64>) -> Result<(), 恢复错误> {
+        let 许可 = self
+            .控制器
+            .预留状态写入(self.操作.clone(), self.线程.clone(), self.代次)
+            .await
+            .map_err(|_| 恢复错误::基础设施)?;
         let 目录 = self.目录.clone();
         let 线程 = self.线程.clone();
         let 运行锁 = self.运行锁.clone();
@@ -152,6 +157,7 @@ impl 恢复资源 {
             self.运行锁.订阅失权(),
             self.恢复锁.订阅失权(),
             async move {
+                let _许可 = 许可;
                 super::goal_resume_store::带租约检查更新标记(&目录, &线程, 标记, move || {
                     运行锁.检查().is_ok() && 恢复锁.检查().is_ok()
                 })
