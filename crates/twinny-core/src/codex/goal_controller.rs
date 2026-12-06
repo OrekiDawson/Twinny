@@ -338,6 +338,23 @@ impl 目标控制器 {
 
     /// 调用方必须持续消费事件及处理审批。取消准备会封存该代次的线程。
     pub async fn 准备并派发(&self, 参数: 目标准备参数) -> Result<u64, String> {
+        self.准备并派发内(参数, None).await
+    }
+
+    /// 登记确认前不发起上游准备请求；调用方丢弃确认将封存已建立的跟踪。
+    pub async fn 准备并派发已登记(
+        &self,
+        参数: 目标准备参数,
+        登记: oneshot::Sender<(u64, oneshot::Sender<()>)>,
+    ) -> Result<u64, String> {
+        self.准备并派发内(参数, Some(登记)).await
+    }
+
+    async fn 准备并派发内(
+        &self,
+        参数: 目标准备参数,
+        登记: Option<oneshot::Sender<(u64, oneshot::Sender<()>)>>,
+    ) -> Result<u64, String> {
         let 目标准备参数 { 启动, 恢复参数, 设置参数, 模型, 供应商, 强度 } = 参数;
         if 模型.is_empty() || 供应商.is_empty()
             || 恢复参数.get("threadId").and_then(Value::as_str) != Some(&启动.线程)
@@ -360,6 +377,11 @@ impl 目标控制器 {
         });
         let mut 守卫 = 确认.await.map_err(|_| "准备启动任务已关闭".to_owned())??;
         let 代次 = 守卫.代次;
+        if let Some(登记) = 登记 {
+            let (确认, 等待) = oneshot::channel();
+            登记.send((代次, 确认)).map_err(|_| "Goal 登记接收方已关闭".to_owned())?;
+            等待.await.map_err(|_| "Goal 登记未确认".to_owned())?;
+        }
         let (屏障, 确认) = oneshot::channel();
         let 响应 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/resume".into(), 恢复参数, 超时, 屏障).await.map_err(|错误| 错误.to_string())?;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
@@ -1357,6 +1379,44 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 登记确认前不发请求且取消后封存线程() {
+        let 进程 = test_app_server(
+            r#"$null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"test/request-received"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"method":"test/request-received"}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::获取;
+        let 准备参数 = 目标准备参数 {
+            启动,
+            恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
+            设置参数: json!({"threadId":"a","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}}),
+            模型: "m".into(), 供应商: "p".into(), 强度: None,
+        };
+        let (登记, 等待登记) = oneshot::channel();
+        let 准备控制 = 控制.clone();
+        let 任务 = tokio::spawn(async move { 准备控制.准备并派发已登记(准备参数, 登记).await });
+        let (代次, 确认) = tokio::time::timeout(Duration::from_secs(5), 等待登记).await.unwrap().unwrap();
+        assert!(代次 > 0);
+        assert!(tokio::time::timeout(Duration::from_millis(200), 事件.recv()).await.is_err());
+        drop(确认);
+        assert!(任务.await.unwrap().is_err());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut 再次启动 = 参数("a", "next", Duration::ZERO);
+                再次启动.动作 = 目标操作::准备;
+                match 控制.开始带代次(再次启动).await {
+                    Err(错误) if 错误.contains("上游执行结果未知") => break,
+                    Err(_) => tokio::task::yield_now().await,
+                    Ok(_) => panic!("取消登记后不得允许新跟踪"),
+                }
+            }
+        }).await.unwrap();
+        let _ = 控制.关闭().await;
+    }
 
     #[tokio::test]
     async fn 启动确认已送达但未读取时取消仍封存线程() {
