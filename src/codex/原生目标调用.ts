@@ -42,6 +42,7 @@ export interface 原生目标准备 {
   model: string;
   modelProvider: string;
   reasoningEffort: string | null;
+  reuseLoaded?: boolean;
 }
 
 export type 桥接清理状态 =

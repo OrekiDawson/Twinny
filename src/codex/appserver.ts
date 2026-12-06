@@ -159,6 +159,7 @@ export class CodexAppServer extends EventEmitter {
   private bashContext: CodexBashContext | undefined;
   private nativeGoal: 原生目标调用 | undefined;
   private readonly appliedThreadModelSettings = new Map<string, string>();
+  private readonly freshThreads = new Set<string>();
   private threadSettingsUpdateSupported: boolean | undefined;
 
   constructor(private readonly options: CodexAppServerOptions) {
@@ -383,6 +384,7 @@ export class CodexAppServer extends EventEmitter {
       config
     });
     this.rememberThreadModelSettings(response.thread.id, modelSettings, config);
+    this.freshThreads.add(response.thread.id);
     return response;
   }
 
@@ -391,6 +393,7 @@ export class CodexAppServer extends EventEmitter {
     cwd: string,
     options: { model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadResumeResponse> {
+    this.freshThreads.delete(threadId);
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
@@ -499,6 +502,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async startTurn(options: TurnStartOptions): Promise<import("../types.js").CodexTurnResult> {
+    this.freshThreads.delete(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
@@ -514,6 +518,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async compactThread(options: ThreadCompactStartOptions & { cwd?: string }): Promise<import("../types.js").CodexTurnResult> {
+    this.freshThreads.delete(options.threadId);
     const threadCwd = options.cwd ?? (await this.readThread(options.threadId, { includeTurns: false })).thread.cwd;
     if (!threadCwd) {
       throw new TwinnyError("Cannot compact this Codex thread because its workspace is unavailable.", "CODEX_THREAD_CWD_MISSING");
@@ -586,6 +591,8 @@ export class CodexAppServer extends EventEmitter {
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
+    const reuseLoaded = this.freshThreads.delete(options.threadId) &&
+      this.appliedThreadModelSettings.get(options.threadId) === JSON.stringify({ ...modelSettings, config });
     return this.requireBashContext().run({ ...options, ...modelSettings }, async (tracked) => {
       if (this.options.nativeBridgeBinary) {
         if (!this.nativeGoal) {
@@ -606,7 +613,8 @@ export class CodexAppServer extends EventEmitter {
           },
           model: modelSettings.model,
           modelProvider: modelSettings.modelProvider,
-          reasoningEffort: modelSettings.effort
+          reasoningEffort: modelSettings.effort,
+          ...(reuseLoaded ? { reuseLoaded: true } : {})
         });
       }
       return runCodexThreadGoal(this.protocol, {
@@ -676,6 +684,7 @@ export class CodexAppServer extends EventEmitter {
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
     this.appliedThreadModelSettings.clear();
+    this.freshThreads.clear();
     this.threadSettingsUpdateSupported = undefined;
     const child = this.child;
     const processTree = this.processTree;

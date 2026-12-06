@@ -232,8 +232,13 @@ fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
 
 fn 解析目标运行参数(消息: &Value) -> Result<目标准备参数, String> {
     let 对象 = 消息.as_object().ok_or("invalid goal run command")?;
-    if 对象.len() != 11 { return Err("invalid goal run command".into()); }
+    if 对象.len() != 11 && 对象.len() != 12 { return Err("invalid goal run command".into()); }
     let mut 基础 = 对象.clone();
+    let 复用已加载 = match 基础.remove("reuseLoaded") {
+        None => false,
+        Some(Value::Bool(值)) => 值,
+        _ => return Err("invalid reuseLoaded".into()),
+    };
     for 键 in ["resumeParams", "settingsParams", "model", "modelProvider", "reasoningEffort"] {
         基础.remove(键).ok_or("missing goal run parameter")?;
     }
@@ -255,6 +260,7 @@ fn 解析目标运行参数(消息: &Value) -> Result<目标准备参数, String
         模型: 字符串("model")?,
         供应商: 字符串("modelProvider")?,
         强度,
+        复用已加载,
     })
 }
 

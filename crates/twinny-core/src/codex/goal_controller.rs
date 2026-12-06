@@ -196,6 +196,7 @@ pub struct 目标准备参数 {
     pub 模型: String,
     pub 供应商: String,
     pub 强度: Option<String>,
+    pub 复用已加载: bool,
 }
 
 struct 准备守卫 {
@@ -408,7 +409,7 @@ impl 目标控制器 {
         登记: Option<oneshot::Sender<(u64, oneshot::Sender<()>)>>,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Result<u64, String> {
-        let 目标准备参数 { 启动, 恢复参数, 设置参数, 模型, 供应商, 强度 } = 参数;
+        let 目标准备参数 { 启动, 恢复参数, 设置参数, 模型, 供应商, 强度, 复用已加载 } = 参数;
         if 模型.is_empty() || 供应商.is_empty()
             || 恢复参数.get("threadId").and_then(Value::as_str) != Some(&启动.线程)
             || 恢复参数.get("model").and_then(Value::as_str) != Some(&模型)
@@ -436,11 +437,20 @@ impl 目标控制器 {
             登记.send((代次, 确认)).map_err(|_| "Goal 登记接收方已关闭".to_owned())?;
             等待.await.map_err(|_| "Goal 登记未确认".to_owned())?;
         }
+        let (方法, 请求参数) = if 复用已加载 {
+            ("thread/read", json!({"threadId":线程,"includeTurns":false}))
+        } else { ("thread/resume", 恢复参数.clone()) };
         let (屏障, 确认) = oneshot::channel();
-        let 响应 = self.准备请求持租约(操作.clone(), 线程.clone(), 代次, "thread/resume".into(), 恢复参数, 超时, 屏障, 租约检查.clone()).await.map_err(|错误| 错误.to_string())?;
+        let 响应 = self.准备请求持租约(操作.clone(), 线程.clone(), 代次, 方法.into(), 请求参数, 超时, 屏障, 租约检查.clone()).await.map_err(|错误| 错误.to_string())?;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
+        let provider = if 复用已加载 { 响应.pointer("/thread/modelProvider") } else { 响应.get("modelProvider") };
         if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(&线程)
-            || 响应.get("modelProvider").and_then(Value::as_str) != Some(&供应商)
+            || provider.and_then(Value::as_str) != Some(&供应商)
+            || (复用已加载 && (响应.pointer("/thread/status/type").and_then(Value::as_str) != Some("idle")
+                || 响应.pointer("/thread/model").and_then(Value::as_str) != Some(&模型)
+                || 响应.pointer("/thread/reasoningEffort").and_then(Value::as_str) != 强度.as_deref()
+                || 恢复参数.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).is_none()
+                || 响应.pointer("/thread/cwd") != 恢复参数.get("cwd")))
         {
             return Err("恢复的线程或供应商不匹配".into());
         }
@@ -1205,7 +1215,7 @@ async fn 运行(
                     if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
                         || (运行暂停 && (!matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set") || (方法 == "thread/goal/set" && 参数["status"] != "paused")))
-                        || if 准备 { !matches!(方法.as_str(), "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
+                        || if 准备 { !matches!(方法.as_str(), "thread/read" | "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
                         || (方法 == "thread/goal/set" && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active")) || 参数.as_object().is_none_or(|对象| 对象.len() != 2))) {
@@ -2279,7 +2289,7 @@ mod tests {
             启动,
             恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
             设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}}),
-            模型: "m".into(), 供应商: "p".into(), 强度: None,
+            模型: "m".into(), 供应商: "p".into(), 强度: None, 复用已加载: false,
         };
         let (登记, 等待登记) = oneshot::channel();
         let 准备控制 = 控制.clone();
@@ -2330,6 +2340,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 已加载线程须核对身份配置和空闲状态后才派发() {
+        for (状态, 应成功) in [("idle", true), ("active", false)] {
+            let win = format!(r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/read'){{exit 2}}; [Console]::Out.WriteLine((@{{id=$a.id;result=@{{thread=@{{id='a';model='m';modelProvider='p';reasoningEffort='high';cwd='work';status=@{{type='{状态}'}}}}}}}}|ConvertTo-Json -Compress -Depth 10)); while($b=[Console]::In.ReadLine()|ConvertFrom-Json) {{ if($b.method -eq 'thread/goal/get'){{$r=@{{goal=@{{threadId='a';status='blocked'}}}}}} else {{$r=@{{}}}}; [Console]::Out.WriteLine((@{{id=$b.id;result=$r}}|ConvertTo-Json -Compress -Depth 10)) }}"#);
+            let unix = format!(r#"IFS= read -r a; case "$a" in *thread/read*) ;; *) exit 2 ;; esac; printf '%s\n' '{{"id":1,"result":{{"thread":{{"id":"a","model":"m","modelProvider":"p","reasoningEffort":"high","cwd":"work","status":{{"type":"{状态}"}}}}}}}}'; IFS= read -r b; printf '%s\n' '{{"id":2,"result":{{}}}}'; IFS= read -r c; printf '%s\n' '{{"id":3,"result":{{}}}}'; IFS= read -r d; printf '%s\n' '{{"id":4,"result":{{"goal":{{"threadId":"a","status":"blocked"}}}}}}'; exec sleep 60"#);
+            let 进程 = test_app_server(&win, &unix).await;
+            let (连接, 上游) = Codex连接::启动(进程);
+            let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+            let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+            let mut 启动 = 参数("a", "op", Duration::ZERO);
+            启动.动作 = 目标操作::获取;
+            let 参数 = 目标准备参数 {
+                启动, 恢复参数: json!({"threadId":"a","cwd":"work","model":"m","modelProvider":"p"}),
+                设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":"high"}}}),
+                模型: "m".into(), 供应商: "p".into(), 强度: Some("high".into()), 复用已加载: true,
+            };
+            let 结果 = tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(参数)).await.unwrap();
+            assert_eq!(结果.is_ok(), 应成功, "{状态}: {结果:?}");
+            let _ = 控制.关闭().await;
+            let _ = 消费.await;
+        }
+    }
+
+    #[tokio::test]
     async fn 编排先恢复并设置再读取目标() {
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;result=@{thread=@{id='a'};model='m';modelProvider='p'}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/settings/update' -or $b.params.model -ne 'm'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.method -ne 'thread/settings/update' -or $c.params.collaborationMode.mode -ne 'default'){exit 4}; [Console]::Out.WriteLine((@{id=$c.id;result=@{}}|ConvertTo-Json -Compress)); $d=[Console]::In.ReadLine()|ConvertFrom-Json; if($d.method -ne 'thread/goal/get'){exit 5}; [Console]::Out.WriteLine((@{id=$d.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
@@ -2344,7 +2377,7 @@ mod tests {
             启动,
             恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
             设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}}),
-            模型: "m".into(), 供应商: "p".into(), 强度: None,
+            模型: "m".into(), 供应商: "p".into(), 强度: None, 复用已加载: false,
         };
         tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(参数)).await.unwrap().unwrap();
         let _ = 控制.关闭().await;
@@ -2365,7 +2398,7 @@ mod tests {
             启动,
             恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
             设置参数: json!({"threadId":"a","collaborationMode":{"mode":"plan","settings":{"model":"m","reasoning_effort":null}}}),
-            模型: "m".into(), 供应商: "p".into(), 强度: None,
+            模型: "m".into(), 供应商: "p".into(), 强度: None, 复用已加载: false,
         };
         assert!(控制.准备并派发(参数).await.is_err());
         assert!(tokio::time::timeout(Duration::from_millis(200), 事件.recv()).await.is_err());
@@ -2394,7 +2427,7 @@ mod tests {
             启动,
             恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
             设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}}),
-            模型: "m".into(), 供应商: "p".into(), 强度: None,
+            模型: "m".into(), 供应商: "p".into(), 强度: None, 复用已加载: false,
         };
         let 错误 = tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(准备参数)).await.unwrap().unwrap_err();
         assert!(错误.contains("not supported"), "{错误}");
