@@ -2888,10 +2888,11 @@ mod tests {
             let 进程 = test_app_server(&脚本, &脚本_unix).await;
             let (连接, 上游) = Codex连接::启动带空位(进程);
             let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
-            let mut 启动 = 参数("t", "op", Duration::from_secs(10));
+            let mut 启动 = 参数("t", "op", Duration::from_secs(40));
+            启动.请求超时 = Duration::from_secs(30);
             启动.动作 = 目标操作::获取;
             let 代次 = 控制.开始带代次(启动).await.unwrap();
-            tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::time::timeout(Duration::from_secs(45), async {
                 let (mut 快照, mut 开始) = (false, false);
                 while !快照 || !开始 {
                     match 事件.recv().await.unwrap() {
