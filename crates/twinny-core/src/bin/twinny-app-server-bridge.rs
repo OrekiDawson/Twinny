@@ -1601,6 +1601,7 @@ async fn 运行(
                                     let 结果 = if 更新 { 服务.更新目标(objective.expect("validated objective")).await.map(|值| 值.map(Some)) } else { 服务.暂停().await };
                                     match 结果 {
                                         Ok(Ok(目标)) => 帧["result"] = json!({"goal":目标}),
+                                        Ok(Err(编排错误::请求(恢复请求错误::不可用))) => 帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal command was not dispatched"}),
                                         _ => 帧["error"] = json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal command outcome is unknown"}),
                                     }
                                 }

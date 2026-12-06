@@ -1141,6 +1141,49 @@ fn 初始目标终态取消暂停等待() {
 }
 
 #[test]
+fn 已暂停目标拒绝更新但不报告未知结果() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(运行目标("run", "pause-prep", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    loop {
+        if 桥.next()["message"]["id"] == "pause-prep-approval" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-prep","generation":开始["generation"]}));
+    桥.send(json!({"type":"send","message":{"id":"pause-prep-approval","result":{"decision":"accept"}}}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/pauseResponse" {
+            assert_eq!(帧["result"]["goal"]["status"], "paused", "{帧}");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/update","requestId":"update","operationId":"run","threadId":"pause-prep","generation":开始["generation"],"objective":"new objective"}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/updateResponse" {
+            assert_eq!(帧["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE", "{帧}");
+            assert_eq!(帧["error"]["outcomeUnknown"], false, "{帧}");
+            assert_eq!(
+                帧["error"]["message"], "Goal command was not dispatched",
+                "{帧}"
+            );
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 运行准备期间更新目标等待审批和响应前事件() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
