@@ -49,6 +49,27 @@ describe("原生目标调用", () => {
     输出.end();
   });
 
+  it("控制器报告未知结果后拒绝同线程重试", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    await new Promise((完成) => setImmediate(完成));
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", event: { type: "failure", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" } })}\n`);
+    await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    协议.close();
+    输出.end();
+  });
+
   it("并发目标忽略线程和操作不匹配的事件", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

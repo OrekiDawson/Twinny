@@ -192,8 +192,8 @@ export class 原生目标调用 {
       return;
     }
     if (事件.type === "failure" || 事件.type === "upstreamError") {
+      if (事件.code === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" || 事件.outcomeUnknown === true) this.不确定线程.add(项.options.threadId);
       if (事件.type === "upstreamError") {
-        if (事件.code === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") this.不确定线程.add(项.options.threadId);
         const 错误 = parseCodexErrorNotification(事件.params ?? { threadId: 项.options.threadId, message: 事件.message });
         void Promise.resolve().then(() => 项.options.onCodexError?.(错误)).catch(() => undefined);
         return this.失败(操作, new TwinnyError(
