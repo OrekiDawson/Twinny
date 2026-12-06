@@ -1207,7 +1207,7 @@ async fn 运行(
                     if 事件.屏障(屏障).is_err() { break '控制循环; }
                     let _ = 回复.send(Ok(()));
                 }
-                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 租约检查, 屏障, 方法, 参数, 超时, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 租约检查, 屏障, 方法, mut 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
@@ -1218,8 +1218,13 @@ async fn 运行(
                         || if 准备 { !matches!(方法.as_str(), "thread/read" | "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
-                        || (方法 == "thread/goal/set" && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active")) || 参数.as_object().is_none_or(|对象| 对象.len() != 2))) {
+                        || (方法 == "thread/goal/set" && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active"))
+                            || 参数.as_object().is_none_or(|对象| 对象.keys().any(|键| !matches!(键.as_str(), "threadId" | "status" | "origin")))
+                            || 参数.get("origin").is_some_and(|来源| 来源.as_str() != Some(if 运行暂停 { "user" } else { "automatic" })))) {
                         let _ = 回复.send(Err(恢复请求错误::不可用)); continue;
+                    }
+                    if 方法 == "thread/goal/set" {
+                        参数["origin"] = json!(if 运行暂停 { "user" } else { "automatic" });
                     }
                     if 方法 == "thread/goal/set" && 参数["status"] == "active" { 项.激活写入已发 = true; }
                     项.恢复请求中 = true;
@@ -3036,6 +3041,11 @@ mod tests {
         assert_eq!(请求.await.unwrap().unwrap()["goal"]["updatedAt"], 42);
         assert!(控制.恢复就绪("a".into()).await.is_err());
         控制.开始恢复激活周期("a".into()).await.unwrap();
+        assert!(matches!(
+            控制.恢复请求("a".into(), "thread/goal/set".into(),
+                json!({"threadId":"a","status":"active","origin":"user"}), Duration::from_secs(5)).await,
+            Err(恢复请求错误::不可用)
+        ));
         let 响应 = 控制
             .恢复请求(
                 "a".into(),
@@ -3058,6 +3068,26 @@ mod tests {
             Err(恢复请求错误::不可用)
         ));
         控制.恢复就绪("a".into()).await.unwrap();
+        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+    }
+
+    #[tokio::test]
+    async fn 恢复状态写入携带自动来源且拒绝伪造来源() {
+        let 进程 = test_app_server(
+            r#"$q=[Console]::In.ReadLine()|ConvertFrom-Json; if($q.method -ne 'thread/goal/set' -or $q.params.origin -ne 'automatic'){exit 2}; [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=@{threadId='a';status='paused'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r q; case "$q" in *'"method":"thread/goal/set"'*'"origin":"automatic"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"paused"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, _事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("a", "resume", Duration::from_secs(5));
+        启动.动作 = 目标操作::恢复跟踪;
+        控制.开始(启动).await.unwrap();
+        for 参数 in [json!({"threadId":"a","status":"paused","origin":"user"}),
+                     json!({"threadId":"a","status":"paused","unexpected":true})] {
+            assert!(matches!(控制.恢复请求("a".into(), "thread/goal/set".into(), 参数, Duration::from_secs(5)).await, Err(恢复请求错误::不可用)));
+        }
+        let 响应 = 控制.恢复请求("a".into(), "thread/goal/set".into(), json!({"threadId":"a","status":"paused"}), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(响应["goal"]["status"], "paused");
         assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
     }
 

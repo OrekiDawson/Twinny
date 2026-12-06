@@ -283,7 +283,7 @@ impl 目标协调服务 {
                 let 响应 = 资源
                     .发起运行暂停请求(
                         "thread/goal/set".into(),
-                        json!({"threadId":线程,"status":"paused"}),
+                        json!({"threadId":线程,"status":"paused","origin":"user"}),
                         超时,
                     )
                     .await
@@ -1000,7 +1000,7 @@ pub async fn 用户暂停目标<E: 恢复环境>(
     let 响应 = 环境
         .请求(
             "thread/goal/set",
-            json!({"threadId":线程,"status":"paused"}),
+            json!({"threadId":线程,"status":"paused","origin":"user"}),
         )
         .await?;
     let 目标 = 校验目标(&响应, 线程)?;
@@ -1063,7 +1063,7 @@ pub async fn 恢复目标<E: 恢复环境>(
         let 暂停 = 环境
             .请求(
                 "thread/goal/set",
-                json!({"threadId":参数.线程,"status":"paused"}),
+                json!({"threadId":参数.线程,"status":"paused","origin":"automatic"}),
             )
             .await?;
         let 暂停目标 = 校验目标(&暂停, &参数.线程)?;
@@ -1113,7 +1113,7 @@ pub async fn 恢复目标<E: 恢复环境>(
         let 激活 = 环境
             .请求(
                 "thread/goal/set",
-                json!({"threadId":参数.线程,"status":"active"}),
+                json!({"threadId":参数.线程,"status":"active","origin":"automatic"}),
             )
             .await?;
         let 目标 = 校验目标(&激活, &参数.线程)?.clone();
@@ -1773,6 +1773,7 @@ mod tests {
         修改暂停时间: bool,
         暂停失败: bool,
         恢复配置: Option<Value>,
+        写入来源: Vec<Value>,
         暂停时间: i64,
     }
     impl 环境 {
@@ -1789,6 +1790,7 @@ mod tests {
                 修改暂停时间: false,
                 暂停失败: false,
                 恢复配置: None,
+                写入来源: Vec::new(),
                 暂停时间: 42,
             }
         }
@@ -1851,6 +1853,7 @@ mod tests {
                     json!({"goal":{"threadId":"t","status":self.状态,"updatedAt":self.暂停时间}}),
                 ),
                 "thread/goal/set" => {
+                    self.写入来源.push(参数["origin"].clone());
                     if self.暂停失败 && 参数["status"] == "paused" {
                         return Err(恢复错误::基础设施);
                     }
@@ -1885,6 +1888,7 @@ mod tests {
         let mut 环境 = 环境::新建("active", None);
         let 结果 = 恢复目标(&mut 环境, 参数()).await.unwrap();
         assert_eq!(结果.目标["status"], "active");
+        assert_eq!(环境.写入来源, [json!("automatic"), json!("automatic")]);
         assert_eq!(环境.标记, None);
         assert_eq!(
             环境.恢复配置.as_ref().unwrap()["model_reasoning_effort"],
@@ -1923,6 +1927,7 @@ mod tests {
         let mut 环境 = 环境::新建("active", Some(42.0));
         环境.暂停失败 = true;
         assert_eq!(用户暂停目标(&mut 环境, "t").await, Err(恢复错误::基础设施));
+        assert_eq!(环境.写入来源, [json!("user")]);
         assert_eq!(环境.标记, None);
         assert_eq!(
             *环境.操作.lock().unwrap(),
