@@ -1,6 +1,7 @@
 use std::io::{self, BufRead, Write};
 fn main() {
     let mut out = io::stdout().lock();
+    let mut requested = false;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         if line.contains("\"method\":\"initialize\"")
@@ -17,7 +18,10 @@ fn main() {
                 writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
             } else {
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
-                writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
+                if !requested {
+                    requested = true;
+                    writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
+                }
             }
         } else if line.contains("\"id\":\"finish-id\"") {
             for turn in ["old", "current"] {
