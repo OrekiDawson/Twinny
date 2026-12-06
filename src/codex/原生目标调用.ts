@@ -14,6 +14,7 @@ type 运行 = {
   拒绝: (error: Error) => void;
   积压字节: number;
   已收到结果: boolean;
+  要求登记?: boolean;
   代次?: string;
   准备?: { resolve: (generation: string) => void; reject: (error: Error) => void };
   停止延后?: boolean;
@@ -132,7 +133,7 @@ export class 原生目标调用 {
     const 结果 = new Promise<CodexTurnResult>((resolve, reject) => { 完成 = resolve; 拒绝 = reject; });
     // 发送确认之前连接也可能关闭；结果仍会在确认后返回给调用方。
     void 结果.catch(() => undefined);
-    const 项: 运行 = { options: 运行选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false };
+    const 项: 运行 = { options: 运行选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false, 要求登记: !!原生准备 };
     this.运行中.set(operationId, 项);
     try {
       if (原生准备) {
@@ -281,7 +282,7 @@ export class 原生目标调用 {
       return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", 值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "CODEX_THREAD_GOAL_FAILED"));
     }
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;
-    if (项.代次 && 值.generation !== 项.代次) {
+    if ((项.要求登记 && !项.代次) || (项.代次 && 值.generation !== 项.代次)) {
       this.不确定线程.add(项.options.threadId);
       return this.失败(值.operationId, new TwinnyError("Goal event generation does not match", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
     }

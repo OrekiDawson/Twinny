@@ -5,6 +5,24 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("原生运行在登记确认前不得接受终态", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, {
+      resumeParams: { threadId: "thread" }, settingsParams: { threadId: "thread" },
+      model: "model", modelProvider: "provider", reasoningEffort: null
+    });
+    调用.处理事件({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "wrong" } } });
+    await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    协议.close();
+    输出.end();
+  });
+
   it.each([undefined, "8"])("拒绝已登记 Goal 的缺失或错误代次 (%s)", async (generation) => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
@@ -326,7 +344,8 @@ describe("原生目标调用", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令).toHaveLength(1);
     expect(命令[0]).toMatchObject({ type: "goal/run", threadId: "thread", action: { type: "set", objective: "goal" }, ...准备 });
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
+    输出.write(`${JSON.stringify({ type: "goal/started", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7" })}\n`);
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
     await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
     协议.close();
     输出.end();
