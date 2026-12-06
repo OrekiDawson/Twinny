@@ -170,6 +170,12 @@ fn main() {
   } else if line.contains("thread/goal/get") && line.contains("pause-prep") {
    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"{pause_prepare_status}\"}}}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/set") && line.contains("pause-prep") {
+   if line.contains("\"objective\":\"new objective\"") {
+    if line.contains("\"status\"") || line.contains("\"origin\"") { std::process::exit(13); }
+    writeln!(out, "{{\"method\":\"fixture/before-objective-response\"}}").unwrap();
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"active\",\"objective\":\"new objective\"}}}}}}", request_id(&line)).unwrap();
+    continue;
+   }
    if !line.contains("\"status\":\"paused\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(12); }
    pause_prepare_status = "paused";
    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"paused\"}}}}}}", request_id(&line)).unwrap();
@@ -1079,6 +1085,48 @@ fn 初始目标终态取消暂停等待() {
         if 帧["type"] == "goal/pauseResponse" {
             assert_eq!(帧["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE", "{帧}");
             assert_eq!(帧["error"]["outcomeUnknown"], false, "{帧}");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 运行准备期间更新目标等待审批和响应前事件() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(运行目标("run", "pause-prep", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    loop {
+        if 桥.next()["message"]["id"] == "pause-prep-approval" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/update","requestId":"wrong-generation","operationId":"run","threadId":"pause-prep","generation":"999999","objective":"new objective"}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["type"], "goal/updateResponse", "{拒绝}");
+    assert_eq!(拒绝["error"]["outcomeUnknown"], false, "{拒绝}");
+    桥.send(json!({"type":"goal/update","requestId":"update","operationId":"run","threadId":"pause-prep","generation":开始["generation"],"objective":"new objective"}));
+    桥.send(json!({"type":"send","message":{"id":"pause-prep-approval","result":{"decision":"accept"}}}));
+    let mut 已见通知 = false;
+    loop {
+        let 帧 = 桥.next();
+        assert_ne!(帧["event"]["type"], "upstreamError", "{帧}");
+        if 帧["message"]["method"] == "fixture/before-objective-response" {
+            已见通知 = true;
+        }
+        if 帧["type"] == "goal/updateResponse" {
+            assert!(已见通知);
+            assert_eq!(帧["result"]["goal"]["objective"], "new objective", "{帧}");
+            assert_eq!(帧["generation"], 开始["generation"]);
             break;
         }
     }
