@@ -5,6 +5,87 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("确定拒绝轮次请求后仍允许当前 Goal 继续", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    const operationId = 命令[0]!.operationId;
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    const 控制 = 调用.中断轮次({ threadId: "thread", turnId: "old" }, 1000);
+    const requestId = 命令[1]!.requestId;
+    调用.处理事件({ type: "goal/turnResponse", requestId, operationId, threadId: "thread", generation: "7", turnId: "old", command: "turn/interrupt", error: { code: "GOAL_RECOVERY_UNAVAILABLE" } });
+    await expect(控制).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+    await expect(结果).resolves.toMatchObject({ status: "completed" });
+    协议.close();
+    输出.end();
+  });
+
+  it("轮次控制携带活动操作和代次并关联响应", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
+    const operationId = 命令[0]!.operationId;
+    await expect(调用.引导轮次({ threadId: "thread", turnId: "turn", text: "hello" }, 1000)).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    const 控制 = 调用.引导轮次({ threadId: "thread", turnId: "turn", text: "hello" }, 1000);
+    const 请求 = 命令[1]!;
+    expect(请求).toMatchObject({ type: "goal/turnRequest", operationId, threadId: "thread", generation: "7", turnId: "turn", method: "turn/steer", params: { threadId: "thread", expectedTurnId: "turn", input: [{ type: "text", text: "hello" }] } });
+    await expect(调用.中断轮次({ threadId: "thread", turnId: "turn" }, 1000)).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    let 结果已交付 = false;
+    void 结果.then(() => { 结果已交付 = true; });
+    调用.处理事件({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(结果已交付).toBe(false);
+    调用.处理事件({ type: "goal/turnResponse", requestId: 请求.requestId, operationId, threadId: "thread", generation: "7", turnId: "turn", command: "turn/steer", result: {} });
+    await expect(控制).resolves.toBeUndefined();
+    await expect(结果).resolves.toMatchObject({ status: "completed" });
+    协议.close();
+    输出.end();
+  });
+
+  it.each(["mismatch", "timeout"] as const)("轮次请求%s时隔离未知结果", async (场景) => {
+    vi.useFakeTimers();
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    try {
+      const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
+      const 结果检查 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      const operationId = 命令[0]!.operationId;
+      调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+      const 控制 = 调用.中断轮次({ threadId: "thread", turnId: "turn" }, 1000);
+      const 检查 = expect(控制).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      const 请求 = 命令[1]!;
+      调用.处理事件({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+      await Promise.resolve();
+      if (场景 === "mismatch") 调用.处理事件({ type: "goal/turnResponse", requestId: 请求.requestId, operationId, threadId: "thread", generation: "8", turnId: "turn", command: "turn/interrupt", result: {} });
+      else await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all([检查, 结果检查]);
+      await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    } finally {
+      调用.关闭();
+      协议.close();
+      输出.end();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["start", "stop"] as const)("恢复 %s 确认超时后结束结果并隔离线程", async (阶段) => {
     vi.useFakeTimers();
     const 输出 = new PassThrough();

@@ -533,10 +533,16 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
+    if (this.nativeGoal?.是否跟踪(options.threadId)) {
+      return this.nativeGoal.引导轮次(options, this.options.requestTimeoutMs);
+    }
     await steerCodexTurn(this.protocol, options);
   }
 
   async interruptTurn(options: { threadId: string; turnId: string }): Promise<void> {
+    if (this.nativeGoal?.是否跟踪(options.threadId)) {
+      return this.nativeGoal.中断轮次(options, this.options.requestTimeoutMs);
+    }
     await interruptCodexTurn(this.protocol, options);
   }
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { TwinnyError } from "../errors.js";
 import type { CodexTurnResult } from "../types.js";
 import type { GoalRunOptions, ThreadGoal } from "./goal.js";
-import { extractTotalTokens, handleTurnServerRequest, parseCodexErrorNotification } from "./turn.js";
+import { buildTurnInterruptParams, buildTurnSteerParams, extractTotalTokens, handleTurnServerRequest, parseCodexErrorNotification, type TurnInterruptOptions, type TurnSteerOptions } from "./turn.js";
 import type { CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
 import type { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生恢复IPC } from "./原生恢复IPC.js";
@@ -14,11 +14,19 @@ type 运行 = {
   拒绝: (error: Error) => void;
   积压字节: number;
   已收到结果: boolean;
+  代次?: string;
   准备?: { resolve: (generation: string) => void; reject: (error: Error) => void };
   停止延后?: boolean;
 };
 
 const 回调积压上限 = 8 * 1024 * 1024;
+
+type 轮次等待 = {
+  操作: string; 线程: string; 代次: string; 轮次: string; 方法: string;
+  定时器: ReturnType<typeof setTimeout>;
+  完成: () => void; 拒绝: (error: Error) => void;
+  结算: Promise<void>; 通知结算: () => void;
+};
 
 export interface 原生目标准备 {
   resumeParams: Record<string, unknown>;
@@ -38,6 +46,7 @@ export class 原生目标调用 {
   private readonly 恢复中 = new Map<string, 原生恢复IPC>();
   private readonly 准备中 = new Set<string>();
   private readonly 不确定线程 = new Set<string>();
+  private readonly 轮次等待 = new Map<string, 轮次等待>();
   private 清理状态?: 桥接清理状态;
 
   constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, private readonly 短轮次诊断?: (threadId: string, report: unknown) => void) {
@@ -57,11 +66,60 @@ export class 原生目标调用 {
     协议.on("close", () => this.关闭());
   }
 
+  是否跟踪(线程: string): boolean {
+    return this.不确定线程.has(线程) || this.恢复中.has(线程) || this.准备中.has(线程)
+      || [...this.运行中.values()].some((项) => 项.options.threadId === 线程)
+      || [...this.轮次等待.values()].some((项) => 项.线程 === 线程);
+  }
+
+  引导轮次(选项: TurnSteerOptions, 超时 = 120_000): Promise<void> {
+    return this.发送轮次请求(选项.threadId, 选项.turnId, "turn/steer", buildTurnSteerParams(选项), 超时);
+  }
+
+  中断轮次(选项: TurnInterruptOptions, 超时 = 120_000): Promise<void> {
+    return this.发送轮次请求(选项.threadId, 选项.turnId, "turn/interrupt", buildTurnInterruptParams(选项), 超时);
+  }
+
+  private 发送轮次请求(线程: string, 轮次: string, 方法: string, 参数: object, 超时: number): Promise<void> {
+    if (this.不确定线程.has(线程)) return Promise.reject(new TwinnyError("Goal outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    const 跟踪 = [...this.运行中].find(([, 项]) => 项.options.threadId === 线程 && !项.已收到结果);
+    if (!跟踪 || !跟踪[1].代次 || !轮次 || !Number.isSafeInteger(超时) || 超时 <= 0 || 超时 > 2_147_483_647 ||
+        [...this.轮次等待.values()].some((项) => 项.线程 === 线程) || this.轮次等待.size >= 64) {
+      return Promise.reject(new TwinnyError("Goal turn control is unavailable", "GOAL_RECOVERY_UNAVAILABLE"));
+    }
+    const [操作, 项] = 跟踪;
+    const 代次 = 项.代次!;
+    const requestId = randomUUID();
+    return new Promise<void>((完成, 拒绝) => {
+      let 通知结算!: () => void;
+      const 结算 = new Promise<void>((resolve) => { 通知结算 = resolve; });
+      const 定时器 = setTimeout(() => this.结束轮次请求(requestId, true), 超时);
+      this.轮次等待.set(requestId, { 操作, 线程, 代次, 轮次, 方法, 定时器, 完成, 拒绝, 结算, 通知结算 });
+      void this.传输.发送控制({ type: "goal/turnRequest", requestId, operationId: 操作, threadId: 线程, generation: 代次, turnId: 轮次, method: 方法, params: 参数, requestTimeoutMs: 超时 })
+        .catch(() => this.结束轮次请求(requestId, true));
+    });
+  }
+
+  private 结束轮次请求(requestId: string, 未知: boolean, 错误代码?: string): void {
+    const 项 = this.轮次等待.get(requestId);
+    if (!项) return;
+    this.轮次等待.delete(requestId);
+    clearTimeout(项.定时器);
+    if (未知) {
+      this.不确定线程.add(项.线程);
+      const 错误 = new TwinnyError("Goal turn request outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+      项.拒绝(错误);
+      this.失败(项.操作, 错误);
+    } else if (错误代码) 项.拒绝(new TwinnyError("Goal turn request failed", 错误代码));
+    else 项.完成();
+    项.通知结算();
+  }
+
   async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000, 准备线程?: () => Promise<void>, 原生准备?: 原生目标准备): Promise<CodexTurnResult> {
     if (this.不确定线程.has(运行选项.threadId)) {
       throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
     }
-    if (this.准备中.has(运行选项.threadId) || this.恢复中.has(运行选项.threadId) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 运行选项.threadId)) {
+    if (this.是否跟踪(运行选项.threadId)) {
       throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
     }
     const operationId = randomUUID();
@@ -165,6 +223,19 @@ export class 原生目标调用 {
 
   处理事件(值: unknown): void {
     if (!对象(值) || typeof 值.type !== "string") return;
+    if (值.type === "goal/turnResponse" && typeof 值.requestId === "string") {
+      const 等待 = this.轮次等待.get(值.requestId);
+      if (!等待) return;
+      if (值.operationId !== 等待.操作 || 值.threadId !== 等待.线程 || 值.generation !== 等待.代次 ||
+          值.turnId !== 等待.轮次 || 值.command !== 等待.方法 ||
+          Object.hasOwn(值, "result") === Object.hasOwn(值, "error")) {
+        this.结束轮次请求(值.requestId, true);
+      } else if (Object.hasOwn(值, "error")) {
+        const code = 对象(值.error) && typeof 值.error.code === "string" ? 值.error.code : "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN";
+        this.结束轮次请求(值.requestId, code === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" || !["CODEX_THREAD_GOAL_FAILED", "GOAL_RECOVERY_UNAVAILABLE"].includes(code), code);
+      } else this.结束轮次请求(值.requestId, false);
+      return;
+    }
     const 恢复控制 = typeof 值.threadId === "string" ? this.恢复中.get(值.threadId) : undefined;
     if (恢复控制?.处理事件(值)) {
       if (值.type === "goal/rejected" && typeof 值.operationId === "string") {
@@ -185,10 +256,19 @@ export class 原生目标调用 {
     if (typeof 值.operationId !== "string") return;
     const 项 = this.运行中.get(值.operationId);
     if (!项 || 值.threadId !== 项.options.threadId) return;
+    if (值.type === "goal/started") {
+      if (typeof 值.generation !== "string" || !/^[1-9][0-9]*$/.test(值.generation) || (项.代次 && 项.代次 !== 值.generation)) {
+        this.不确定线程.add(项.options.threadId);
+        return this.失败(值.operationId, new TwinnyError("Invalid goal registration", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+      }
+      项.代次 = 值.generation;
+      return;
+    }
     if (值.type === "goal/prepared") {
       if (typeof 值.generation !== "string" || !/^[1-9][0-9]*$/.test(值.generation) || !项.准备) return this.失败(值.operationId, new Error("invalid goal preparation"));
       const 准备 = 项.准备;
       项.准备 = undefined;
+      项.代次 = 值.generation;
       准备.resolve(值.generation);
       return;
     }
@@ -251,6 +331,8 @@ export class 原生目标调用 {
               !["completed", "failed", "interrupted"].includes(String(事件.result.status)) || typeof 事件.result.text !== "string") {
             throw new Error("invalid goal result");
           }
+          await Promise.all([...this.轮次等待.values()].filter((等待) => 等待.操作 === 操作).map((等待) => 等待.结算));
+          if (this.运行中.get(操作) !== 项) return;
           this.运行中.delete(操作);
           const 恢复 = this.恢复中.get(项.options.threadId);
           if (恢复?.操作 === 操作) {
@@ -319,6 +401,9 @@ export class 原生目标调用 {
   }
 
   private 失败(操作: string, 错误: Error): void {
+    for (const [requestId, 等待] of this.轮次等待) {
+      if (等待.操作 === 操作) this.结束轮次请求(requestId, true);
+    }
     const 项 = this.运行中.get(操作);
     if (!项) return;
     if (this.准备中.has(项.options.threadId)) this.不确定线程.add(项.options.threadId);
@@ -335,6 +420,7 @@ export class 原生目标调用 {
   }
 
   关闭(): void {
+    for (const requestId of this.轮次等待.keys()) this.结束轮次请求(requestId, true);
     const 恢复项 = [...this.恢复中.values()];
     this.恢复中.clear();
     for (const 恢复 of 恢复项) 恢复.关闭();

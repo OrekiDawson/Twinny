@@ -184,6 +184,42 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     }
   }, 30000);
 
+  it("routes active Goal turn controls through the native production bridge", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-turn-control-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const trace = join(dir, "trace.txt");
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_AUTORUN: "1" }, requestTimeoutMs: 5000 });
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    try {
+      await server.start();
+      const result = server.runGoal({ threadId: "t", cwd: dir,
+        onTurnStarted: (turn) => { if (turn === "current") started(); },
+        onRequestUserInput: async (_request, responder) => { await gate; responder.respond({ answers: {} }); } });
+      await Promise.race([ready, result.then(() => { throw new Error("Goal ended before turn started"); })]);
+      await server.steerTurn({ threadId: "t", turnId: "current", text: "continue" });
+      await server.interruptTurn({ threadId: "t", turnId: "current" });
+      finish();
+      expect(await result).toMatchObject({ threadId: "t", status: "interrupted" });
+      const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
+        .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: unknown });
+      expect(requests.find((request) => request.method === "turn/steer")?.params)
+        .toMatchObject({ threadId: "t", expectedTurnId: "current", input: [{ type: "text", text: "continue" }] });
+      expect(requests.find((request) => request.method === "turn/interrupt")?.params)
+        .toMatchObject({ threadId: "t", turnId: "current" });
+    } finally {
+      finish();
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it("settles an active Goal when stopped", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-stop-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");

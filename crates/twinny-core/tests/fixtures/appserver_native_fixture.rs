@@ -33,6 +33,10 @@ fn main() {
             } else {
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
             }
+        } else if line.contains("\"method\":\"turn/steer\"") || line.contains("\"method\":\"turn/interrupt\"") {
+            let id = line.split("\"id\":").nth(1).unwrap()
+                .split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
         } else if line.contains("\"method\":\"hooks/list\"")
             || line.contains("\"method\":\"thread/settings/update\"")
             || line.contains("\"method\":\"thread/resume\"") {
