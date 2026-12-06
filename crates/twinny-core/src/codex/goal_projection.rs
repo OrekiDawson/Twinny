@@ -370,10 +370,11 @@ impl 目标投影 {
                 if self.退役轮次.contains(轮次) {
                     return Ok(());
                 }
-                if 参数
-                    .pointer("/turn/status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|状态| 状态.len() > 轮次状态字节上限)
+                if !self.已完成.contains_key(轮次)
+                    && 参数
+                        .pointer("/turn/status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|状态| 状态.len() > 轮次状态字节上限)
                 {
                     return Err(目标投影错误::轮次记录超限);
                 }
@@ -705,6 +706,28 @@ mod tests {
             .处理通知(&轮次事件("turn/completed", "thread", "turn", &状态))
             .unwrap();
         assert_eq!(投影.已完成.get("turn"), Some(&状态));
+    }
+
+    #[test]
+    fn 迟到的重复完成通知忽略超长状态并保留条目() {
+        let mut 投影 = 目标投影::新建("thread".into());
+        for 事件 in [
+            轮次事件("turn/started", "thread", "old", "inProgress"),
+            轮次事件("turn/completed", "thread", "old", "completed"),
+            轮次事件("turn/started", "thread", "new", "inProgress"),
+        ] {
+            投影.处理通知(&事件).unwrap();
+        }
+        let 事件 = json!({"method":"turn/completed", "params":{"threadId":"thread",
+            "turn":{"id":"old", "status":"x".repeat(轮次状态字节上限 + 1),
+                "items":[{"id":"old-item","type":"agentMessage","text":"旧消息","phase":"final_answer"}]}}});
+        投影.处理通知(&事件).unwrap();
+        assert_eq!(
+            投影.已完成.get("old").map(String::as_str),
+            Some("completed")
+        );
+        assert_eq!(投影.当前轮次.as_deref(), Some("new"));
+        assert_eq!(投影.输出文本(), "旧消息");
     }
 
     #[test]
