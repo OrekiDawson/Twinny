@@ -63,6 +63,12 @@ fn main() {
     writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"scenario-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"{status}\"}}}}}}").unwrap();
     writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"scenario-turn\",\"status\":\"{turn_status}\",\"items\":[]}}}}}}").unwrap();
    }
+  } else if line.contains("thread/resume") && line.contains("lease-thread") {
+   writeln!(out, "{{\"method\":\"test/recovery-pending\"}}").unwrap();
+  } else if line.contains("thread/resume") && line.contains("\"threadId\":\"t\"") {
+   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
+  } else if line.contains("thread/settings/update") && line.contains("\"threadId\":\"t\"") {
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
    if line.contains("recover-thread") {
@@ -274,6 +280,60 @@ fn 握手多路请求审批与顺序() {
             .unwrap()
             .success()
     );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原子目标运行准备中取消后封存线程() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+    assert_eq!(桥.next()["type"], "goal/started");
+    assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
+    桥.send(json!({"type":"goal/stop","operationId":"run","threadId":"lease-thread"}));
+    assert_eq!(桥.next()["type"], "goal/stopped");
+    桥.send(json!({"type":"send","message":{"id":8,"method":"thread/resume","params":{"threadId":"lease-thread"}}}));
+    assert_eq!(桥.next()["message"]["error"]["code"], -32000);
+    桥.send(json!({"type":"goal/prepare","operationId":"next","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原子目标运行准备并透传审批() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started");
+    let 代次 = 开始["generation"].clone();
+    let mut 审批 = false;
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "upstream" && 帧["message"]["id"] == "goal-approval" {
+            审批 = true;
+            桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"accept"}}}));
+        }
+        if 帧["type"] == "goal/event" {
+            assert_eq!(帧["generation"], 代次);
+            if 帧["event"]["type"] == "result" { assert!(审批); break; }
+            assert_ne!(帧["event"]["type"], "upstreamError");
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }

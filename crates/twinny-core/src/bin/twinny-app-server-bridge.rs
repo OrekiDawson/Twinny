@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
-    恢复请求错误, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
+    恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
@@ -228,6 +228,34 @@ fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
     })
 }
 
+fn 解析目标运行参数(消息: &Value) -> Result<目标准备参数, String> {
+    let 对象 = 消息.as_object().ok_or("invalid goal run command")?;
+    if 对象.len() != 11 { return Err("invalid goal run command".into()); }
+    let mut 基础 = 对象.clone();
+    for 键 in ["resumeParams", "settingsParams", "model", "modelProvider", "reasoningEffort"] {
+        基础.remove(键).ok_or("missing goal run parameter")?;
+    }
+    let 启动 = 解析目标参数(&Value::Object(基础))?;
+    if !matches!(启动.动作, 目标操作::获取 | 目标操作::设置 { .. }) {
+        return Err("invalid goal run action".into());
+    }
+    let 字符串 = |键: &str| 对象.get(键).and_then(Value::as_str)
+        .filter(|值| !值.is_empty()).map(str::to_owned).ok_or_else(|| format!("invalid {键}"));
+    let 强度 = match 对象.get("reasoningEffort") {
+        Some(Value::Null) => None,
+        Some(Value::String(值)) if !值.is_empty() => Some(值.clone()),
+        _ => return Err("invalid reasoningEffort".into()),
+    };
+    Ok(目标准备参数 {
+        启动,
+        恢复参数: 对象["resumeParams"].clone(),
+        设置参数: 对象["settingsParams"].clone(),
+        模型: 字符串("model")?,
+        供应商: 字符串("modelProvider")?,
+        强度,
+    })
+}
+
 fn 转换目标事件(
     事件: 目标控制事件, 用时: Option<Duration>
 ) -> (String, String, bool, Value) {
@@ -364,6 +392,13 @@ struct 跟踪 {
     开始: Instant,
 }
 
+struct 目标准备任务 {
+    操作: String,
+    代次: u64,
+    字节: usize,
+    句柄: tokio::task::JoinHandle<()>,
+}
+
 #[derive(Default)]
 struct 原始隔离 {
     待确认: Vec<(Value, Option<String>)>,
@@ -436,6 +471,9 @@ async fn 运行(
     let mut 初始化成功 = false;
     let mut 已初始化 = false;
     let mut 活动 = HashMap::<String, 跟踪>::new();
+    let mut 准备任务 = HashMap::<String, 目标准备任务>::new();
+    let mut 准备字节 = 0_usize;
+    let (准备发送, mut 准备接收) = mpsc::channel::<(String, String, u64, Result<u64, String>)>(8);
     let mut 已用目标操作 = HashSet::<String>::new();
     let mut 上游已结束 = false;
     let mut 关闭任务 = None;
@@ -535,6 +573,18 @@ async fn 运行(
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
             },
+            Some((线程, 操作, 代次, 结果)) = 准备接收.recv() => {
+                if 准备任务.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                    if let Some(项) = 准备任务.remove(&线程) { 准备字节 -= 项.字节; }
+                    if let Err(_) = 结果 {
+                        原始隔离.标记未知(Some(线程.clone()));
+                        if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                            活动.remove(&线程);
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","message":"Goal preparation failed; outcome is unknown"}})) { break Err(e.into()); }
+                        }
+                    }
+                }
+            },
             消息 = async { match 待处理输入.take() { Some(消息) => 消息, None => 输入.recv().await } }, if 关闭任务.is_none() && 退出成功.is_none() => match 消息 {
                 None => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                 Some(Err(错误)) => break Err(错误.into()),
@@ -553,7 +603,9 @@ async fn 运行(
                         } else { None };
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
-                        if 方法.is_some() && !活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)) {
+                        if 方法.is_some() && ((!活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)))
+                            || (!准备任务.is_empty() && 目标线程.as_ref().is_none_or(|线程| 准备任务.contains_key(线程)))
+                            || 原始隔离.全局不确定 || 目标线程.as_ref().map_or(!原始隔离.不确定.is_empty(), |线程| 原始隔离.不确定.contains(线程))) {
                             let Some(编号) = 原始.get("id") else { break Err("untracked notification conflicts with active Goal".into()); };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Thread is owned by an active Goal"}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
@@ -634,6 +686,48 @@ async fn 运行(
                             }
                         }
                     },
+                    Some("goal/run") => {
+                        let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
+                        let 参数 = 解析目标运行参数(&消息);
+                        let 错误 = if !已初始化 { Some("connection is not initialized") }
+                            else if !原始隔离.可跟踪(&线程) { Some("thread has a pending request or unknown outcome") }
+                            else if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) { Some("operation id is already used or session limit reached") }
+                            else if 活动.contains_key(&线程) || 准备任务.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) { Some("operation or thread is already tracked") }
+                            else if 准备任务.len() >= 8 || 准备字节.checked_add(大小).is_none_or(|值| 值 > 16 * 1024 * 1024) { Some("goal preparation backlog is full") }
+                            else { None };
+                        if let Some(错误) = 错误.or_else(|| 参数.as_ref().err().map(String::as_str)) {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":错误})) { break Err(e.into()); }
+                            continue;
+                        }
+                        let 参数 = 参数.expect("validated goal parameters");
+                        let (登记, 接收登记) = oneshot::channel();
+                        let 控制副本 = 控制.clone();
+                        let 发送 = 准备发送.clone();
+                        let 任务线程 = 线程.clone();
+                        let 任务操作 = 操作.clone();
+                        let (代次发送, 代次接收) = oneshot::channel::<u64>();
+                        let 句柄 = tokio::spawn(async move {
+                            let 结果 = 控制副本.准备并派发已登记(参数, 登记).await;
+                            let 代次 = 代次接收.await.unwrap_or(0);
+                            let _ = 发送.send((任务线程, 任务操作, 代次, 结果)).await;
+                        });
+                        let 登记结果 = tokio::time::timeout(写入超时, 接收登记).await;
+                        let Ok(Ok((代次, 确认))) = 登记结果 else {
+                            句柄.abort();
+                            原始隔离.标记未知(Some(线程.clone()));
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
+                            continue;
+                        };
+                        已用目标操作.insert(操作.clone());
+                        活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now() });
+                        准备字节 += 大小;
+                        准备任务.insert(线程.clone(), 目标准备任务 { 操作: 操作.clone(), 代次, 字节: 大小, 句柄 });
+                        let _ = 代次发送.send(代次);
+                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/started","operationId":操作,"threadId":线程,"generation":代次.to_string()})) { break Err(e.into()); }
+                        if 确认.send(()).is_err() { break Err("goal registration acknowledgement failed".into()); }
+                    },
                     Some("goal/start" | "goal/prepare") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -644,7 +738,7 @@ async fn 运行(
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
                             Ok(_) if !原始隔离.可跟踪(&线程) => Err("thread has a pending request or unknown outcome".into()),
                             Ok(_) if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) => Err("operation id is already used or session limit reached".into()),
-                            Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
+                            Ok(_) if 活动.contains_key(&线程) || 准备任务.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
                             Ok(参数) if matches!(参数.动作, 目标操作::恢复跟踪) => Err("recovery is unavailable until migration ownership is established".into()),
                             Ok(参数) if 消息["type"] == "goal/prepare" && !matches!(参数.动作, 目标操作::准备) => Err("invalid prepare action".into()),
                             Ok(参数) if 消息["type"] == "goal/start" && matches!(参数.动作, 目标操作::准备) => Err("invalid start action".into()),
@@ -732,9 +826,15 @@ async fn 运行(
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 值 = if 操作.is_empty() || 线程.is_empty() || 消息.as_object().is_none_or(|o| o.len() != 3) {
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"invalid stop command"})
-                        } else if 活动.get(&线程).is_some_and(|当前| 当前.操作 != 操作) {
+                        } else if 活动.get(&线程).is_some_and(|当前| 当前.操作 != 操作)
+                            || 准备任务.get(&线程).is_some_and(|当前| 当前.操作 != 操作) {
                             json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"operation does not match thread"})
                         } else {
+                            if let Some(项) = 准备任务.remove(&线程) {
+                                准备字节 -= 项.字节;
+                                项.句柄.abort();
+                                原始隔离.标记未知(Some(线程.clone()));
+                            }
                             let 已跟踪 = if 活动.contains_key(&线程) { match tokio::select! {
                                 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
                                 值 = 控制.结束跟踪(线程.clone()) => 值,
@@ -750,6 +850,7 @@ async fn 运行(
 
         }
     };
+    for (_, 项) in 准备任务.drain() { 项.句柄.abort(); }
     // 先保留原操作错误；清理报告是独立事实，不能改写 Goal 或 Exited。
     let 原错误输出 = if let Err(错误) = &结果 {
         输出(输出队列, 字节, json!({"type":"error","message":错误}))
