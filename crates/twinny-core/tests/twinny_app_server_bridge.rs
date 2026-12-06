@@ -202,6 +202,32 @@ fn 创建预留取消后连接保持封存() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn 创建预留期间取消原始请求后拒绝创建并封存() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    let _ = 桥.next();
+    let _ = 桥.next();
+    桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":3,"method":"thread/goal/get","params":{"threadId":"recover-thread"}}}));
+    assert_eq!(桥.next()["message"]["method"], "turn/started");
+    assert_eq!(桥.next()["message"]["id"], "recover-approval");
+    桥.send(json!({"type":"goal/create","operationId":"new","requestTimeoutMs":10000}));
+    assert_eq!(桥.next()["type"], "goal/reserving");
+    桥.send(json!({"type":"cancelRequest","ticket":1}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["type"], "goal/rejected");
+    assert_eq!(拒绝["message"], "raw request outcome is unknown");
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
+    assert!(桥.next()["message"]["error"].is_object());
+    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}-{}",

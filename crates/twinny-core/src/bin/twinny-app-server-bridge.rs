@@ -498,11 +498,19 @@ async fn 运行(
     let 结果 = '运行: loop {
         if 创建.is_some() && 原始隔离.待确认.is_empty() {
             let 预留 = 创建.take().expect("creation reservation");
+            let 原因 = if 原始隔离.全局不确定 || !原始隔离.不确定.is_empty() {
+                "raw request outcome is unknown"
+            } else if tokio::time::Instant::now() >= 预留.截止 {
+                "thread creation reservation timed out"
+            } else if 关闭任务.is_some() || 退出成功.is_some() || 事件已结束 || 上游已结束 {
+                "connection is closing"
+            } else {
+                // Creation remains disabled until exclusive ownership is established.
+                "thread creation is unavailable"
+            };
             原始隔离.创建预留 = false;
-            // The controller's creation interface is not yet available here.
-            // No upstream create request has been sent.
             原始隔离.标记未知(None);
-            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":"thread creation is unavailable"})) { break Err(e.into()); }
+            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":原因})) { break Err(e.into()); }
             continue;
         }
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
