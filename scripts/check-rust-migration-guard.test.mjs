@@ -226,6 +226,16 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
   execFileSync("git", ["update-index", "--split-index"], { cwd: 仓库根目录 });
   assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  const 原Git目录 = process.env.GIT_DIR;
+  const 原工作目录 = process.env.GIT_WORK_TREE;
+  process.env.GIT_DIR = path.join(仓库根目录, ".git");
+  process.env.GIT_WORK_TREE = 仓库根目录;
+  try {
+    assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
+  } finally {
+    if (原Git目录 === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = 原Git目录;
+    if (原工作目录 === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = 原工作目录;
+  }
 });
 
 test("二进制属性支持 SHA-256 格式仓库", (t) => {
