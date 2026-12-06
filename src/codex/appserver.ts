@@ -24,6 +24,8 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
+import { 原生桥接传输 } from "./原生桥接传输.js";
+import { 原生目标调用 } from "./原生目标调用.js";
 import {
   clearCodexThreadGoal,
   getCodexThreadGoal,
@@ -78,6 +80,9 @@ export interface CodexAppServerOptions {
   clientVersion?: string;
   masqueradeAsCodexCli?: boolean;
   stopTimeoutMs?: number;
+  /** Experimental: use one Rust bridge and its single App Server connection. */
+  nativeBridgeBinary?: string;
+  nativeBridgeCodexVersion?: string;
 }
 
 export interface CodexAppServerProcessTreeTarget {
@@ -107,6 +112,8 @@ export interface ProfileCodexAppServerPoolOptions {
   clientVersion?: string;
   masqueradeAsCodexCli?: boolean;
   env?: NodeJS.ProcessEnv;
+  nativeBridgeBinary?: string;
+  nativeBridgeCodexVersion?: string;
 }
 
 export interface CodexAppServerEvents {
@@ -149,6 +156,7 @@ export class CodexAppServer extends EventEmitter {
   private startPromise: Promise<InitializeResponse> | undefined;
   private codexVersion: string | undefined;
   private bashContext: CodexBashContext | undefined;
+  private nativeGoal: 原生目标调用 | undefined;
   private readonly appliedThreadModelSettings = new Map<string, string>();
   private threadSettingsUpdateSupported: boolean | undefined;
 
@@ -188,7 +196,15 @@ export class CodexAppServer extends EventEmitter {
   }
 
   private async startFresh(): Promise<InitializeResponse> {
-    const codexVersion = await this.readCodexBinaryVersionBestEffort();
+    if (this.options.nativeBridgeBinary && this.options.masqueradeAsCodexCli && !this.options.nativeBridgeCodexVersion) {
+      throw new Error("Native bridge requires an explicit Codex version when masquerading as the CLI");
+    }
+    if (this.options.nativeBridgeBinary && process.platform === "win32" && /\.(?:cmd|bat)$/i.test(this.options.binary)) {
+      throw new Error("Native bridge requires an executable Codex binary on Windows; command shims are not supported");
+    }
+    const codexVersion = this.options.nativeBridgeBinary
+      ? (this.options.nativeBridgeCodexVersion ?? "不可用")
+      : await this.readCodexBinaryVersionBestEffort();
 
     if (this.protocolClient) {
       this.initializeResponse = await this.protocolClient.initialize(this.createInitializeParams(codexVersion));
@@ -198,7 +214,13 @@ export class CodexAppServer extends EventEmitter {
 
     const bashContext = new CodexBashContext();
     this.bashContext = bashContext;
-    const invocation = commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
+    const cwd = this.options.cwd ?? process.cwd();
+    const invocation = this.options.nativeBridgeBinary
+      ? commandForPlatform(this.options.nativeBridgeBinary, [
+          "--codex", this.options.binary, "--cwd", cwd,
+          "--codex-home", path.resolve(this.options.codexHome), "--bash-hook", bashContext.command
+        ])
+      : commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
     const spawnOptions = {
       ...buildCodexAppServerSpawnOptions({
         cwd: this.options.cwd ?? process.cwd(),
@@ -211,13 +233,28 @@ export class CodexAppServer extends EventEmitter {
 
     child.stderr.setEncoding("utf8");
     const stderr = createSafeStderrLogger((line) => this.emit("stderr", line));
+    const upstreamStderr = createSafeStderrLogger((line) => this.emit("stderr", line));
     child.stderr.on("data", (chunk: string) => stderr.write(chunk));
     child.stderr.on("end", () => stderr.end());
 
-    const protocol = new CodexProtocolClient(child.stdout, child.stdin, {
+    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin) : undefined;
+    let nativeGoal: 原生目标调用 | undefined;
+    const protocol = new CodexProtocolClient(transport?.协议输入 ?? child.stdout, transport?.协议输出 ?? child.stdin, {
       requestTimeoutMs: this.options.requestTimeoutMs,
-      requestIdPrefix: `twinny-${this.profileName()}`
+      requestIdPrefix: `twinny-${this.profileName()}`,
+      bridgeControl: transport ? { method: transport.控制方法, onEvent: (event) => {
+        if (typeof event !== "object" || event === null) return;
+        const frame = event as { type?: unknown; message?: unknown; code?: unknown };
+        if (frame.type === "stderr" && typeof frame.message === "string") upstreamStderr.write(`${frame.message}\n`);
+        else if (frame.type === "exit") {
+          upstreamStderr.end();
+          nativeGoal?.关闭();
+          protocol.close();
+        } else nativeGoal?.处理事件(event);
+      } } : undefined
     });
+    if (transport) nativeGoal = new 原生目标调用(transport, protocol);
+    this.nativeGoal = nativeGoal;
     this.attachProtocolNotifications(protocol);
     this.child = child;
     this.processTree = processTree;
@@ -225,6 +262,8 @@ export class CodexAppServer extends EventEmitter {
     this.initializeResponse = undefined;
     this.attachProtocolHealth(protocol, child, processTree);
     child.on("exit", (code, signal) => {
+      upstreamStderr.end();
+      nativeGoal?.关闭();
       bashContext.close();
       if (this.bashContext === bashContext) this.bashContext = undefined;
       const isCurrent = this.child === child && this.processTree === processTree;
@@ -235,6 +274,7 @@ export class CodexAppServer extends EventEmitter {
       }
       this.child = undefined;
       this.protocolClient = undefined;
+      this.nativeGoal = undefined;
       this.initializeResponse = undefined;
       this.appliedThreadModelSettings.clear();
       this.threadSettingsUpdateSupported = undefined;
@@ -253,6 +293,7 @@ export class CodexAppServer extends EventEmitter {
       return this.initializeResponse;
     } catch (error) {
       bashContext.close();
+      nativeGoal?.关闭();
       protocol.close();
       await this.terminateProcessTreeBestEffort(processTree, "SIGTERM", "start failure");
       await this.terminateProcessTreeBestEffort(processTree, "SIGKILL", "start failure");
@@ -264,6 +305,7 @@ export class CodexAppServer extends EventEmitter {
       }
       if (this.protocolClient === protocol) {
         this.protocolClient = undefined;
+        this.nativeGoal = undefined;
         this.initializeResponse = undefined;
         this.appliedThreadModelSettings.clear();
       }
@@ -501,14 +543,17 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
+    this.requireLegacyGoalApi();
     return setCodexThreadGoal(this.protocol, { threadId, objective }, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
 
   async getThreadGoal(threadId: string): Promise<ThreadGoal | null> {
+    this.requireLegacyGoalApi();
     return getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
 
   async pauseThreadGoal(threadId: string): Promise<ThreadGoal | null> {
+    this.requireLegacyGoalApi();
     return this.withGoalResumeLock(threadId, async () => {
       const goal = await getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
       // Remove recovery intent before pausing so a lost response cannot reactivate it.
@@ -519,17 +564,24 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async clearThreadGoal(threadId: string): Promise<void> {
+    this.requireLegacyGoalApi();
     await clearCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
 
   async runGoal(options: GoalRunOptions): Promise<import("../types.js").CodexTurnResult> {
+    this.requireLegacyGoalApi();
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
-    return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
-      runCodexThreadGoal(this.protocol, {
+    return this.requireBashContext().run({ ...options, ...modelSettings }, async (tracked) => {
+      if (this.nativeGoal) {
+        await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
+        await this.setGoalDefaultMode(options.threadId, modelSettings);
+        return this.nativeGoal.运行目标(tracked, this.options.requestTimeoutMs);
+      }
+      return runCodexThreadGoal(this.protocol, {
         ...tracked,
         beforeRun: async () => {
           await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
@@ -537,10 +589,20 @@ export class CodexAppServer extends EventEmitter {
         },
         sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
         sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
-      }, { requestTimeoutMs: this.options.requestTimeoutMs }));
+      }, { requestTimeoutMs: this.options.requestTimeoutMs });
+    });
+  }
+
+  private requireLegacyGoalApi(): void {
+    if (this.options.nativeBridgeBinary) {
+      throw new TwinnyError("Native Goal setup is unavailable until tracking precedes thread resume.", "CODEX_THREAD_GOAL_UNAVAILABLE");
+    }
   }
 
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
+    if (this.options.nativeBridgeBinary) {
+      throw new TwinnyError("Native Goal recovery is not connected yet.", "GOAL_RECOVERY_UNAVAILABLE");
+    }
     return this.withGoalResumeLock(options.threadId, () =>
       this.withGoalResumeLock(options.threadId, (release) => this.resumeGoalLocked(options, release)), "running");
   }
@@ -589,8 +651,10 @@ export class CodexAppServer extends EventEmitter {
     this.threadSettingsUpdateSupported = undefined;
     const child = this.child;
     const processTree = this.processTree;
+    this.nativeGoal?.关闭();
     this.protocolClient?.close();
     this.protocolClient = undefined;
+    this.nativeGoal = undefined;
     this.initializeResponse = undefined;
 
     if (!child || !processTree) {
@@ -977,7 +1041,9 @@ export class ProfileCodexAppServerPool {
           env: options.env,
           requestTimeoutMs: options.requestTimeoutMs,
           clientVersion: options.clientVersion,
-          masqueradeAsCodexCli: options.masqueradeAsCodexCli
+          masqueradeAsCodexCli: options.masqueradeAsCodexCli,
+          nativeBridgeBinary: options.nativeBridgeBinary,
+          nativeBridgeCodexVersion: options.nativeBridgeCodexVersion
         })
       );
     }
@@ -1010,7 +1076,9 @@ export class ProfileCodexAppServerPool {
       env: this.options.env,
       requestTimeoutMs: this.options.requestTimeoutMs,
       clientVersion: this.options.clientVersion,
-      masqueradeAsCodexCli: this.options.masqueradeAsCodexCli
+      masqueradeAsCodexCli: this.options.masqueradeAsCodexCli,
+      nativeBridgeBinary: this.options.nativeBridgeBinary,
+      nativeBridgeCodexVersion: this.options.nativeBridgeCodexVersion
     });
     this.servers.set(profile, server);
     return server;

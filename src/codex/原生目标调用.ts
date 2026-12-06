@@ -5,6 +5,7 @@ import type { GoalRunOptions, ThreadGoal } from "./goal.js";
 import { extractTotalTokens, handleTurnServerRequest, parseCodexErrorNotification } from "./turn.js";
 import type { CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
 import type { 原生桥接传输 } from "./原生桥接传输.js";
+import { 原生恢复IPC } from "./原生恢复IPC.js";
 
 type 运行 = {
   options: GoalRunOptions;
@@ -24,6 +25,7 @@ export type 桥接清理状态 =
 /** 只负责传递事件和执行回调；目标状态与终态由 Rust 确定。 */
 export class 原生目标调用 {
   private readonly 运行中 = new Map<string, 运行>();
+  private readonly 恢复中 = new Map<string, 原生恢复IPC>();
   private 清理状态?: 桥接清理状态;
 
   constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient) {
@@ -44,7 +46,7 @@ export class 原生目标调用 {
   }
 
   async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000): Promise<CodexTurnResult> {
-    if ([...this.运行中.values()].some((运行) => 运行.options.threadId === 运行选项.threadId)) {
+    if (this.恢复中.has(运行选项.threadId) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 运行选项.threadId)) {
       throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
     }
     const operationId = randomUUID();
@@ -67,8 +69,24 @@ export class 原生目标调用 {
     return 结果;
   }
 
+  创建恢复(线程: string): 原生恢复IPC {
+    if (this.恢复中.has(线程) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 线程)) {
+      throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
+    }
+    const 恢复 = new 原生恢复IPC(this.传输, this.协议, 线程);
+    this.恢复中.set(线程, 恢复);
+    return 恢复;
+  }
+
+  释放恢复(恢复: 原生恢复IPC): void {
+    if (this.恢复中.get(恢复.线程) !== 恢复) return;
+    this.恢复中.delete(恢复.线程);
+    恢复.关闭();
+  }
+
   处理事件(值: unknown): void {
     if (!对象(值) || typeof 值.type !== "string") return;
+    if (typeof 值.threadId === "string" && this.恢复中.get(值.threadId)?.处理事件(值)) return;
     if (值.type === "cleanup") {
       if (值.status === "unknown" && 值.code === "PROCESS_CLEANUP_UNKNOWN") {
         this.清理状态 = { status: 值.status, code: 值.code };
@@ -188,7 +206,9 @@ export class 原生目标调用 {
     void this.传输.发送控制({ type: "goal/stop", operationId: 操作, threadId: 项.options.threadId }).catch(() => undefined);
   }
 
-  private 关闭(): void {
+  关闭(): void {
+    for (const 恢复 of this.恢复中.values()) 恢复.关闭();
+    this.恢复中.clear();
     for (const [操作, 项] of this.运行中) {
       if (!项.已收到结果) this.失败(操作, new TwinnyError("Codex bridge closed", "CODEX_PROTOCOL_CLOSED"));
     }

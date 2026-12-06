@@ -14,6 +14,9 @@ fn main() {
         };
         if line.contains("\"method\":\"initialize\"") {
             writeln!(out, "{{\"id\":{},\"result\":{{}}}}", id()).unwrap();
+        } else if line.contains("thread/resume") {
+            writeln!(out,"{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"resume-turn\",\"status\":\"inProgress\"}}}}}}").unwrap();
+            writeln!(out,"{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"t\"}}}}}}",id()).unwrap();
         } else if line.contains("thread/goal/get") {
             pending = id().to_owned();
             writeln!(out,"{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"turn\",\"status\":\"inProgress\"}}}}}}").unwrap();

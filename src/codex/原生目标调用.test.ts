@@ -5,6 +5,35 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("按线程分发恢复响应并在关闭时解除等待", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 恢复 = 调用.创建恢复("thread");
+    expect(() => 调用.创建恢复("thread")).toThrow();
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_BUSY" });
+    const 开始 = 恢复.开始(1000);
+    await new Promise((完成) => setImmediate(完成));
+    输出.write(`${JSON.stringify({ type: "goal/started", operationId: 恢复.操作, threadId: "thread" })}\n`);
+    await 开始;
+    const 请求 = 恢复.请求("thread/resume", { threadId: "thread" }, 1000);
+    const 断言 = expect(请求).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    await new Promise((完成) => setImmediate(完成));
+    expect(命令.map((值) => 值.type)).toEqual(["goal/start", "goal/recoveryRequest"]);
+    调用.关闭();
+    协议.close();
+    await 断言;
+    输出.end();
+  });
+
   it("发送确认前连接结束时，仍向调用方返回关闭错误", async () => {
     const 输出 = new PassThrough();
     const 传输 = new 原生桥接传输(输出, new PassThrough());

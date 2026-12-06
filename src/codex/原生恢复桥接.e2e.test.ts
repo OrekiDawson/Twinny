@@ -53,6 +53,11 @@ describe.skipIf(!bridge)("recovery over the actual TS transport and Rust bridge"
         await protocol.initialize({ clientInfo: { name: "test", title: null, version: "1" }, capabilities: { experimentalApi: true } });
         await control({ type: "goal/start", operationId: "op", threadId: "t", action: { type: "recover" }, requestTimeoutMs: 10000, completionTimeoutMs: 0 });
         await wait((frame) => frame.type === "goal/started");
+        await control({ type: "goal/recoveryRequest", requestId: "resume", operationId: "op", threadId: "t", method: "thread/resume", params: { threadId: "t" }, requestTimeoutMs: 10000 });
+        expect(await response("resume")).toMatchObject({ result: { thread: { id: "t" } } });
+        const resumeStarted = frames.findIndex((frame) => frame.type === "goal/event" && (frame.event as Frame)?.type === "turnStarted" && (frame.event as Frame)?.turnId === "resume-turn");
+        expect(resumeStarted).toBeGreaterThanOrEqual(0);
+        expect(frames.findIndex((frame) => frame.requestId === "resume")).toBeGreaterThan(resumeStarted);
         await control({ type: "goal/recoveryRequest", requestId: "pending", operationId: "op", threadId: "t", method: "thread/goal/get", params: { threadId: "t" }, requestTimeoutMs: 10000 });
         await wait((frame) => frame.method === "test/pending");
         await wait((frame) => frame.method === "test/approval-received");

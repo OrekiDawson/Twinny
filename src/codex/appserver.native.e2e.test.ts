@@ -1,0 +1,212 @@
+import { execFileSync } from "node:child_process";
+import { execa } from "execa";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import { CodexAppServer } from "./appserver.js";
+import type { GoalRunOptions } from "./goal.js";
+import type { 原生目标调用 } from "./原生目标调用.js";
+import type { CodexBashContext } from "./bash-context.js";
+
+const bridge = process.env.TWINNY_TEST_BRIDGE;
+
+// Exercise the existing staging primitives in isolation. This is not a safe
+// production Goal entry: thread/resume can start a turn before tracking.
+async function probeUnsafeGoalSetup(server: CodexAppServer, options: GoalRunOptions) {
+  const internals = server as unknown as {
+    prepareThreadWorkspace: (cwd: string) => Promise<void>;
+    currentModelSettings: (cwd: string) => Promise<{ model: string; effort: string | null; modelProvider: string }>;
+    threadModelConfig: (cwd: string, settings: unknown) => Promise<Record<string, unknown>>;
+    ensureThreadModelSettings: (threadId: string, cwd: string, settings: unknown, config: unknown) => Promise<void>;
+    setGoalDefaultMode: (threadId: string, settings: unknown) => Promise<void>;
+    bashContext: CodexBashContext;
+    nativeGoal: 原生目标调用;
+  };
+  await internals.prepareThreadWorkspace(options.cwd);
+  const settings = await internals.currentModelSettings(options.cwd);
+  const config = await internals.threadModelConfig(options.cwd, settings);
+  return internals.bashContext.run({ ...options, ...settings }, async (tracked) => {
+    await internals.ensureThreadModelSettings(options.threadId, options.cwd, settings, config);
+    await internals.setGoalDefaultMode(options.threadId, settings);
+    return internals.nativeGoal.运行目标(tracked, 5000);
+  });
+}
+
+describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it("probes configuration and Goal events over the real bridge with a simulated upstream", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-appserver-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace }, requestTimeoutMs: 5000 });
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const diagnostics: string[] = [];
+    server.on("stderr", (line) => diagnostics.push(line));
+    try {
+      await server.start();
+      const events: string[] = [];
+      server.on("notification", (message) => { if (message.method === "turn/started") events.push("raw"); });
+      let release!: () => void;
+      let started!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const turnStarted = new Promise<void>((resolve) => { started = resolve; });
+      const result = probeUnsafeGoalSetup(server, { threadId: "t", cwd: dir, triggerOpenId: "ou_boundary",
+        onGoalUpdated: () => { server.protocol.notify("test/errors"); },
+        onTurnStarted: async () => { events.push("derived"); started(); await gate; }
+      });
+      await turnStarted;
+      const context = (server as unknown as { bashContext: { directory: string } }).bashContext;
+      let hookFinished = false;
+      const hookResult = execa(process.execPath, [join(context.directory, "hook.cjs")], {
+        input: JSON.stringify({ tool_name: "Bash", session_id: "t", turn_id: "old", tool_input: { command: "echo ok" } })
+      }).then((value) => { hookFinished = true; return value; });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(hookFinished).toBe(false);
+      release();
+      const hookOutput = JSON.parse((await hookResult).stdout).hookSpecificOutput;
+      expect(hookOutput.permissionDecision).toBe("allow");
+      expect(hookOutput.updatedInput.command).toContain("ou_boundary");
+      server.protocol.notify("test/finish");
+      expect(await result).toMatchObject({ threadId: "t", status: "interrupted" });
+      expect(events.indexOf("raw")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("derived")).toBeGreaterThan(events.indexOf("raw"));
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded.match(/START\n/g)).toHaveLength(1);
+      expect(recorded).toContain("INITIALIZED");
+      const requests = recorded.split("\n").filter((line) => line.startsWith("RPC="))
+        .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
+      const methods = requests.map((request) => request.method);
+      expect(methods).toEqual(["initialize", "initialized", "hooks/list", "thread/settings/update", "thread/resume",
+        "thread/settings/update", "thread/settings/update", "thread/goal/get", "test/errors", undefined, "test/finish"]);
+      expect(methods.indexOf("hooks/list")).toBeLessThan(methods.indexOf("thread/resume"));
+      expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("thread/goal/get"));
+      const resume = requests.find((request) => request.method === "thread/resume");
+      expect(resume?.params).toMatchObject({ threadId: "t", model: "test-model", modelProvider: "test-provider", config: {
+        model_provider: "test-provider", model_reasoning_effort: "high", "hooks.state": { context: { trusted_hash: "sha256:context" } }
+      } });
+      const defaultMode = requests.filter((request) => request.method === "thread/settings/update").at(-1);
+      expect(defaultMode?.params).toMatchObject({ collaborationMode: { mode: "default", settings: { model: "test-model", reasoning_effort: "high" } } });
+      expect(recorded).toContain('"id":"approval-id"');
+      expect(recorded).toContain('"code":-32603');
+      expect(recorded).toContain('"twinnyCode":"TWINNY_UNSUPPORTED_SERVER_REQUEST"');
+      expect(recorded).toContain(`HOME=${dir}`);
+      await server.stop();
+      expect(diagnostics.join("\n")).toContain("[REDACTED]");
+      expect(diagnostics.join("\n")).not.toContain("fixture-secret");
+      expect(recorded).toContain("features.hooks=true");
+      expect(recorded).toContain("hooks.PreToolUse=");
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("settles an active Goal when stopped", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-stop-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
+    const internal = server as unknown as { prepareThreadWorkspace: () => Promise<void>; currentModelSettings: () => Promise<unknown>;
+      threadModelConfig: () => Promise<unknown>; ensureThreadModelSettings: () => Promise<void>; setGoalDefaultMode: () => Promise<void> };
+    vi.spyOn(internal, "prepareThreadWorkspace").mockResolvedValue();
+    vi.spyOn(internal, "currentModelSettings").mockResolvedValue({ model: "test", effort: null, modelProvider: "test" });
+    vi.spyOn(internal, "threadModelConfig").mockResolvedValue({});
+    vi.spyOn(internal, "ensureThreadModelSettings").mockResolvedValue();
+    vi.spyOn(internal, "setGoalDefaultMode").mockResolvedValue();
+    try {
+      await server.start();
+      let ready!: () => void;
+      const snapshot = new Promise<void>((resolve) => { ready = resolve; });
+      const result = probeUnsafeGoalSetup(server, { threadId: "t", cwd: dir, onGoalUpdated: ready });
+      const rejected = expect(result).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+      await snapshot;
+      await server.stop();
+      await rejected;
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("does not start a Goal when default mode is rejected", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-config-fail-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_FAIL_DEFAULT: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      await expect(probeUnsafeGoalSetup(server, { threadId: "t", cwd: dir })).rejects.toMatchObject({ code: "CODEX_REQUEST_FAILED" });
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).toContain('"method":"thread/resume"');
+      expect(recorded).not.toContain('"method":"thread/goal/get"');
+      expect(recorded).not.toContain('"method":"thread/goal/set"');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("blocks native Goal entry before any configuration or upstream writes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-goal-blocked-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      for (const objective of [undefined, "new objective"]) {
+        await expect(server.runGoal({ threadId: "t", cwd: dir, objective }))
+          .rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
+      }
+      for (const call of [() => server.getThreadGoal("t"), () => server.setThreadGoal("t", "objective"),
+        () => server.pauseThreadGoal("t"), () => server.clearThreadGoal("t")]) {
+        await expect(call()).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
+      }
+      await server.stop();
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).not.toContain('"method":"thread/resume"');
+      expect(recorded).not.toContain('"method":"hooks/list"');
+      expect(recorded).not.toContain('"method":"thread/goal/');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("does not use legacy recovery when the native bridge is selected", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-recovery-"));
+    const server = new CodexAppServer({ profile: "host", binary: "unused", codexHome: dir, nativeBridgeBinary: bridge! });
+    try {
+      await expect(server.resumeGoal({ threadId: "t", cwd: dir })).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+      expect(() => server.protocol).toThrow("not started");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("cleans up when the upstream rejects initialize without starting another upstream", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-init-fail-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_FAIL_INITIALIZE: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await expect(server.start()).rejects.toMatchObject({ code: "CODEX_REQUEST_FAILED" });
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded.match(/START\n/g)).toHaveLength(1);
+      expect(recorded).not.toContain("INITIALIZED");
+      expect(() => server.protocol).toThrow("not started");
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("fails without falling back when the bridge binary is missing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-missing-"));
+    const server = new CodexAppServer({ profile: "host", binary: join(dir, "must-not-run"), codexHome: dir,
+      nativeBridgeBinary: join(dir, "missing-bridge"), requestTimeoutMs: 1000 });
+    try { await expect(server.start()).rejects.toThrow(); }
+    finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 15000);
+});

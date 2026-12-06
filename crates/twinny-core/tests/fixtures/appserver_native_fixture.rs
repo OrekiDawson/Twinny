@@ -1,0 +1,68 @@
+use std::io::{self, BufRead, Write};
+fn main() {
+    let trace = std::env::var("TWINNY_FIXTURE_TRACE").unwrap();
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(trace).unwrap();
+    writeln!(file, "START\nHOME={}", std::env::var("CODEX_HOME").unwrap()).unwrap();
+    let args: Vec<_> = std::env::args().collect();
+    for arg in &args { writeln!(file, "ARG={arg}").unwrap(); }
+    let hook = args.iter().find(|arg| arg.starts_with("hooks.PreToolUse="))
+        .and_then(|arg| arg.split("command=").nth(1))
+        .and_then(|arg| arg.split(",timeout=").next())
+        .expect("hook argument").to_owned();
+    eprintln!("api_key=fixture-secret");
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        writeln!(file, "RPC={line}").unwrap();
+        if line.contains("\"method\":\"initialized\"") { writeln!(file, "INITIALIZED").unwrap(); }
+        if line.contains("\"method\":\"initialize\"")
+            || line.contains("\"method\":\"thread/goal/get\"")
+        {
+            let id = line
+                .split("\"id\":")
+                .nth(1)
+                .unwrap()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap();
+            if line.contains("initialize") && std::env::var_os("TWINNY_FIXTURE_FAIL_INITIALIZE").is_some() {
+                writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32603,\"message\":\"initialize rejected\"}}}}").unwrap();
+            } else if line.contains("initialize") {
+                writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
+            } else {
+                writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
+            }
+        } else if line.contains("\"method\":\"hooks/list\"")
+            || line.contains("\"method\":\"thread/settings/update\"")
+            || line.contains("\"method\":\"thread/resume\"") {
+            let id = line.split("\"id\":").nth(1).unwrap()
+                .split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            if line.contains("hooks/list") {
+                writeln!(out, "{{\"id\":{id},\"result\":{{\"data\":[{{\"hooks\":[{{\"key\":\"context\",\"currentHash\":\"sha256:context\",\"command\":{hook},\"source\":\"sessionFlags\",\"matcher\":\"^Bash$\",\"enabled\":true}}]}}]}}}}").unwrap();
+            } else if line.contains("thread/resume") {
+                writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"test-model\",\"modelProvider\":\"test-provider\",\"reasoningEffort\":\"high\"}}}}").unwrap();
+            } else if line.contains("collaborationMode") && std::env::var_os("TWINNY_FIXTURE_FAIL_DEFAULT").is_some() {
+                writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32603,\"message\":\"settings rejected\"}}}}").unwrap();
+            } else {
+                writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
+            }
+        } else if line.contains("test/errors") {
+            for turn in ["old", "current"] {
+                writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
+            }
+            for (thread, turn, message) in [
+                ("other", "current", "other-thread"),
+                ("t", "old", "old-turn"),
+                ("t", "current", "accepted"),
+            ] {
+                writeln!(out, "{{\"method\":\"error\",\"params\":{{\"threadId\":\"{thread}\",\"turnId\":\"{turn}\",\"willRetry\":true,\"error\":{{\"message\":\"{message}\",\"codexErrorInfo\":{{\"kind\":\"network\"}}}},\"extra\":{{\"attempt\":2}}}}}}").unwrap();
+            }
+            writeln!(out, "{{\"id\":\"approval-id\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+        } else if line.contains("\"id\":\"approval-id\"") {
+            writeln!(file, "APPROVAL_REPLY={line}").unwrap();
+        } else if line.contains("\"method\":\"test/finish\"") {
+            writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+        }
+        out.flush().unwrap();
+    }
+}

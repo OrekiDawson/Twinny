@@ -42,6 +42,12 @@ export class 原生桥接传输 {
             this.票据.set(消息.id, ticket);
             return this.写入({ type: "sendCancelable", ticket, message: 消息 }, 完成);
           }
+          // Existing TS server-request handlers use symbolic error codes; JSON-RPC
+          // requires an integer on the wire. Keep the original code in data.
+          if (typeof 消息.method !== "string" && 是对象(消息.error) && typeof 消息.error.code === "string") {
+            消息.error = { ...消息.error, code: -32603,
+              data: { twinnyCode: 消息.error.code, originalData: 消息.error.data } };
+          }
           this.写入({ type: "send", message: 消息 }, 完成);
         } catch {
           完成(new Error("invalid protocol message"));
