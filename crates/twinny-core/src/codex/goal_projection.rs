@@ -93,6 +93,7 @@ pub struct 目标投影 {
     已开始: HashSet<String>,
     轮次最终消息: HashMap<String, usize>,
     已完成: HashMap<String, String>,
+    已收到完成: HashSet<String>,
     暂停前已完成: HashSet<String>,
     暂停轮次: Option<String>,
     终态轮次: Option<String>,
@@ -130,6 +131,7 @@ impl 目标投影 {
             已开始: HashSet::new(),
             轮次最终消息: HashMap::new(),
             已完成: HashMap::new(),
+            已收到完成: HashSet::new(),
             暂停前已完成: HashSet::new(),
             暂停轮次: None,
             终态轮次: None,
@@ -162,6 +164,13 @@ impl 目标投影 {
 
     pub fn 轮次已开始(&self, 轮次: &str) -> bool {
         self.已开始.contains(轮次) && !self.退役轮次.contains(轮次)
+    }
+
+    /// 已按序观察到开始且未观察到完成的当前轮次；不能证明远端仍在运行。
+    pub fn 可操作轮次(&self) -> Option<&str> {
+        self.当前轮次().filter(|轮次| {
+            self.轮次已开始(轮次) && !self.已收到完成.contains(*轮次)
+        })
     }
 
     pub fn 目标状态(&self) -> Option<&str> {
@@ -398,6 +407,7 @@ impl 目标投影 {
                     return Err(目标投影错误::轮次记录超限);
                 }
                 self.检查容量(轮次)?;
+                self.已收到完成.insert(轮次.to_owned());
                 if self.目标状态.as_deref() == Some("paused")
                     && (self.当前轮次.is_none()
                         || (self.目标状态.as_deref() == Some("paused")
@@ -773,6 +783,43 @@ mod tests {
             投影.处理通知(&轮次事件("turn/completed", "thread", 轮次, "completed")).unwrap();
         }
         assert!(!投影.取出短轮次诊断());
+    }
+
+    #[test]
+    fn 可操作轮次在完成后失效且迟到开始不能恢复() {
+        let mut 投影 = 目标投影::新建("a".into());
+        assert_eq!(投影.可操作轮次(), None);
+        投影.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
+        assert_eq!(投影.可操作轮次(), Some("t"));
+        投影.处理通知(&json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t"}}})).unwrap();
+        assert_eq!(投影.可操作轮次(), None);
+        投影.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
+        assert_eq!(投影.可操作轮次(), None);
+
+        let mut 先完成 = 目标投影::新建("a".into());
+        先完成.处理通知(&轮次事件("turn/completed", "a", "t", "completed")).unwrap();
+        先完成.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
+        assert_eq!(先完成.可操作轮次(), None);
+    }
+
+    #[test]
+    fn 可操作轮次隔离重叠轮次和旧周期事件() {
+        let mut 投影 = 目标投影::新建("a".into());
+        投影.处理通知(&轮次事件("turn/started", "a", "old", "inProgress")).unwrap();
+        投影.处理通知(&轮次事件("turn/started", "a", "new", "inProgress")).unwrap();
+        assert_eq!(投影.可操作轮次(), Some("new"));
+        投影.处理通知(&轮次事件("turn/completed", "a", "old", "completed")).unwrap();
+        assert_eq!(投影.可操作轮次(), Some("new"));
+        投影.处理通知(&轮次事件("turn/completed", "other", "new", "completed")).unwrap();
+        assert_eq!(投影.可操作轮次(), Some("new"));
+        投影.处理通知(&轮次事件("turn/completed", "a", "new", "completed")).unwrap();
+        assert_eq!(投影.可操作轮次(), None);
+        投影.开始新激活周期();
+        投影.处理通知(&轮次事件("turn/started", "a", "old", "inProgress")).unwrap();
+        assert_eq!(投影.可操作轮次(), None);
+        投影.处理通知(&轮次事件("turn/started", "a", "fresh", "inProgress")).unwrap();
+        投影.处理通知(&轮次事件("turn/completed", "a", "new", "completed")).unwrap();
+        assert_eq!(投影.可操作轮次(), Some("fresh"));
     }
 
     #[test]
