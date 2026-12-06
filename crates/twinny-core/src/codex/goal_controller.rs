@@ -434,6 +434,13 @@ impl 目标控制器 {
             return Err("恢复的线程或供应商不匹配".into());
         }
         let (屏障, 确认) = oneshot::channel();
+        let 更新模型 = self.准备请求(
+            操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(),
+            json!({"threadId":线程,"model":模型,"effort":强度}), 超时, 屏障,
+        ).await;
+        确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
+        更新模型.map_err(|错误| 错误.to_string())?;
+        let (屏障, 确认) = oneshot::channel();
         let 更新 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(), 设置参数, 超时, 屏障).await;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
         更新.map_err(|错误| 错误.to_string())?;
@@ -2094,8 +2101,8 @@ mod tests {
     #[tokio::test]
     async fn 编排先恢复并设置再读取目标() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;result=@{thread=@{id='a'};model='m';modelProvider='p'}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/settings/update'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.method -ne 'thread/goal/get'){exit 4}; [Console]::Out.WriteLine((@{id=$c.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"a"},"model":"m","modelProvider":"p"}}'; IFS= read -r b; case "$b" in *thread/settings/update*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{}}'; IFS= read -r c; case "$c" in *thread/goal/get*) ;; *) exit 4 ;; esac; printf '%s\n' '{"id":3,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;result=@{thread=@{id='a'};model='m';modelProvider='p'}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/settings/update' -or $b.params.model -ne 'm'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.method -ne 'thread/settings/update' -or $c.params.collaborationMode.mode -ne 'default'){exit 4}; [Console]::Out.WriteLine((@{id=$c.id;result=@{}}|ConvertTo-Json -Compress)); $d=[Console]::In.ReadLine()|ConvertFrom-Json; if($d.method -ne 'thread/goal/get'){exit 5}; [Console]::Out.WriteLine((@{id=$d.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"a"},"model":"m","modelProvider":"p"}}'; IFS= read -r b; case "$b" in *thread/settings/update*'"model":"m"'*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{}}'; IFS= read -r c; case "$c" in *thread/settings/update*collaborationMode*) ;; *) exit 4 ;; esac; printf '%s\n' '{"id":3,"result":{}}'; IFS= read -r d; case "$d" in *thread/goal/get*) ;; *) exit 5 ;; esac; printf '%s\n' '{"id":4,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
