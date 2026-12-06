@@ -414,6 +414,7 @@ describe("原生目标调用", () => {
     await new Promise((完成) => setImmediate(完成));
     输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "upstreamError", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" } })}\n`);
     await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" });
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     await new Promise((完成) => setImmediate(完成));
     expect(错误).toMatchObject([{ threadId: "thread", message: "Goal preparation failed; outcome is unknown" }]);
     协议.close();
