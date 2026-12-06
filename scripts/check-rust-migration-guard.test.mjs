@@ -215,3 +215,12 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   writeFileSync(path.join(root, ".gitattributes"), "");
   assert.match(checkLanguageBoundary(root, [...files, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
 });
+
+test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  const 内容 = "a".repeat(65535) + "\r\nb\r";
+  writeFileSync(path.join(root, "NOTICE"), 内容);
+  policy.nonCodeResources = { NOTICE: { purpose: "许可证声明", kind: "text", sha256: createHash("sha256").update(内容.replaceAll("\r\n", "\n")).digest("hex") } };
+  save();
+  assert.deepEqual(checkLanguageBoundary(root, [...files, "NOTICE"]), []);
+});

@@ -113,6 +113,31 @@ function 含解释器声明(file) {
   }
 }
 
+function 计算资源摘要(file, 类型) {
+  const fd = openSync(file, "r");
+  const 哈希 = createHash("sha256");
+  const 缓冲区 = Buffer.alloc(64 * 1024);
+  let 待处理回车 = "";
+  try {
+    for (;;) {
+      const 长度 = readSync(fd, 缓冲区, 0, 缓冲区.length, null);
+      if (!长度) break;
+      if (类型 !== "text") {
+        哈希.update(缓冲区.subarray(0, 长度));
+        continue;
+      }
+      let 分块 = 待处理回车 + 缓冲区.toString("latin1", 0, 长度);
+      待处理回车 = 分块.endsWith("\r") ? "\r" : "";
+      if (待处理回车) 分块 = 分块.slice(0, -1);
+      哈希.update(分块.replaceAll("\r\n", "\n"), "latin1");
+    }
+    if (待处理回车) 哈希.update(待处理回车, "latin1");
+    return 哈希.digest("hex");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function safeSourcePath(file) {
   return typeof file === "string" && file !== "" &&
     !/[\\:\0*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
@@ -189,14 +214,12 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         }
         source = 含解释器声明(absolute);
         if (!source) {
-          const 原始内容 = readFileSync(absolute);
           const 登记类型 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.kind : "text";
           if (登记类型 === "binary") {
             const 属性 = execFileSync("git", ["check-attr", "-z", "text", "--", file], { cwd: root }).toString("utf8").split("\0");
             if (属性[2] !== "unset") errors.push(`二进制资源须在 Git 属性中禁用换行转换：${file}`);
           }
-          const 内容 = 登记类型 === "text" ? Buffer.from(原始内容.toString("latin1").replaceAll("\r\n", "\n"), "latin1") : 原始内容;
-          const 摘要 = createHash("sha256").update(内容).digest("hex");
+          const 摘要 = 计算资源摘要(absolute, 登记类型);
           const 登记摘要 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.sha256 : 既有无扩展名资源[file];
           if (摘要 !== 登记摘要) errors.push(`非代码资源内容已修改，请重新审核登记：${file}`);
         }
