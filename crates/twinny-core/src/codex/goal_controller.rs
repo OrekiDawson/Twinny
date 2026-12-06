@@ -79,6 +79,48 @@ pub enum 目标控制事件 {
     },
 }
 
+enum 事件队列项 {
+    事件(目标控制事件),
+    屏障(oneshot::Sender<()>),
+}
+
+struct 事件发送器(mpsc::Sender<事件队列项>);
+
+impl 事件发送器 {
+    fn try_send(&self, 事件: 目标控制事件) -> Result<(), ()> {
+        self.0.try_send(事件队列项::事件(事件)).map_err(|_| ())
+    }
+
+    fn 屏障(&self, 确认: oneshot::Sender<()>) -> Result<(), ()> {
+        self.0.try_send(事件队列项::屏障(确认)).map_err(|_| ())
+    }
+
+    async fn closed(&self) {
+        self.0.closed().await;
+    }
+}
+
+/// 消费者必须处理完上一次返回的事件后才能再次调用 `recv`。
+/// 屏障确认表示先前事件已由该消费者处理，不代表远端执行结束。
+pub struct 目标事件接收器(mpsc::Receiver<事件队列项>);
+
+impl 目标事件接收器 {
+    pub async fn recv(&mut self) -> Option<目标控制事件> {
+        loop {
+            match self.0.recv().await? {
+                事件队列项::事件(事件) => return Some(事件),
+                事件队列项::屏障(确认) => {
+                    let _ = 确认.send(());
+                }
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// 稳定错误码由结构化失败原因决定；远端错误内容不进入通用失败事件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum 目标失败代码 {
@@ -156,10 +198,20 @@ enum 命令 {
         u64,
         oneshot::Sender<Result<状态写入许可, String>>,
     ),
+    恢复本地绑定 {
+        操作: String,
+        线程: String,
+        代次: u64,
+        就绪: bool,
+        检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        屏障: oneshot::Sender<()>,
+        回复: oneshot::Sender<Result<(), String>>,
+    },
     恢复请求 {
         线程: String,
         绑定: Option<(String, u64)>,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+        屏障: Option<oneshot::Sender<()>>,
         方法: String,
         参数: Value,
         超时: Duration,
@@ -199,6 +251,7 @@ struct 运行中 {
     完成超时: Duration,
     恢复请求中: bool,
     恢复回复: Option<oneshot::Sender<Result<Value, 恢复请求错误>>>,
+    恢复屏障: Option<oneshot::Sender<()>>,
     激活周期已开始: bool,
     激活写入已发: bool,
 }
@@ -230,9 +283,8 @@ pub struct 目标控制器 {
 impl 目标控制器 {
     /// 接收已初始化连接的唯一事件接收器；不得再由其他任务读取该接收器。
     pub fn 启动(
-        连接: Codex连接,
-        上游: Codex事件接收器,
-    ) -> (Self, mpsc::Receiver<目标控制事件>) {
+        连接: Codex连接, 上游: Codex事件接收器
+    ) -> (Self, 目标事件接收器) {
         Self::启动于水位(连接, 上游, 0)
     }
 
@@ -242,7 +294,7 @@ impl 目标控制器 {
         连接: Codex连接,
         上游: Codex事件接收器,
         已应用水位: u64,
-    ) -> (Self, mpsc::Receiver<目标控制事件>) {
+    ) -> (Self, 目标事件接收器) {
         let (命令发送, 命令接收) = mpsc::channel(64);
         let (事件发送, 事件接收) = mpsc::channel(128);
         let 写入中 = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
@@ -250,7 +302,7 @@ impl 目标控制器 {
             连接.clone(),
             上游,
             命令接收,
-            事件发送,
+            事件发送器(事件发送),
             已应用水位,
             写入中,
         ));
@@ -259,7 +311,7 @@ impl 目标控制器 {
                 命令: 命令发送,
                 连接,
             },
-            事件接收,
+            目标事件接收器(事件接收),
         )
     }
 
@@ -291,6 +343,31 @@ impl 目标控制器 {
         接收.await.map_err(|_| "控制器已关闭".to_owned())?
     }
 
+    pub(crate) async fn 恢复本地绑定(
+        &self,
+        操作: String,
+        线程: String,
+        代次: u64,
+        就绪: bool,
+        检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        屏障: oneshot::Sender<()>,
+    ) -> Result<(), String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::恢复本地绑定 {
+                操作,
+                线程,
+                代次,
+                就绪,
+                检查,
+                屏障,
+                回复: 发送,
+            })
+            .await
+            .map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())?
+    }
+
     /// 恢复期间仅允许指定线程的官方恢复方法；必须持续消费事件并回复审批。
     /// 只有处理完响应水位之前的所有事件后才返回；远端错误文本不会被转发。
     pub async fn 恢复请求(
@@ -306,6 +383,7 @@ impl 目标控制器 {
                 线程,
                 绑定: None,
                 租约检查: None,
+                屏障: None,
                 方法,
                 参数,
                 超时,
@@ -325,6 +403,7 @@ impl 目标控制器 {
         参数: Value,
         超时: Duration,
         租约检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        屏障: oneshot::Sender<()>,
     ) -> Result<Value, 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
         self.命令
@@ -332,6 +411,7 @@ impl 目标控制器 {
                 线程,
                 绑定: Some((操作, 代次)),
                 租约检查: Some(租约检查),
+                屏障: Some(屏障),
                 方法,
                 参数,
                 超时,
@@ -434,7 +514,7 @@ async fn 运行(
     连接: Codex连接,
     mut 上游: Codex事件接收器,
     mut 命令: mpsc::Receiver<命令>,
-    事件: mpsc::Sender<目标控制事件>,
+    事件: 事件发送器,
     mut 已应用水位: u64,
     写入中: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
 ) {
@@ -529,6 +609,11 @@ async fn 运行(
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
+            if let Some(确认) = 项.恢复屏障.take()
+                && 事件.屏障(确认).is_err()
+            {
+                break '控制循环;
+            }
             if 回复.send(结果).is_err() {
                 不确定线程.insert(响应.线程.clone());
             }
@@ -657,9 +742,13 @@ async fn 运行(
                         目标操作::获取 => (Some("thread/goal/get"), json!({"threadId":参数.线程})),
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
-                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 激活周期已开始: false, 激活写入已发: false });
-                    if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程, 下个代次, 参数.请求超时, 方法, 请求参数); }
-                    let _ = 回复.send(Ok(下个代次));
+                    活动.insert(参数.线程.clone(), 运行中 { 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 激活周期已开始: false, 激活写入已发: false });
+                    if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(), 参数.线程.clone(), 下个代次, 参数.请求超时, 方法, 请求参数); }
+                    if 回复.send(Ok(下个代次)).is_err() {
+                        不确定线程.insert(参数.线程.clone());
+                        活动.remove(&参数.线程);
+                        路由.结束跟踪(&参数.线程);
+                    }
                 }
                 Some(命令::预留状态写入(操作, 线程, 代次, 回复)) => {
                     if 回复.is_closed() { continue; }
@@ -671,7 +760,30 @@ async fn 运行(
                     drop(写入);
                     let _ = 回复.send(Ok(状态写入许可 { 线程, 写入中: 写入中.clone() }));
                 }
-                Some(命令::恢复请求 { 线程, 绑定, 租约检查, 方法, 参数, 超时, 回复 }) => {
+                Some(命令::恢复本地绑定 { 操作, 线程, 代次, 就绪, 检查, 屏障, 回复 }) => {
+                    if 回复.is_closed() { continue; }
+                    if !检查() || 不确定线程.contains(&线程) || !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次 && 项.恢复准备中 && !项.恢复请求中) {
+                        let _ = 回复.send(Err("恢复操作不可用".into())); continue;
+                    }
+                    let 结果 = if 就绪 {
+                        if 路由.获取(&线程).is_none_or(|投影| 投影.当前目标().is_none() || 投影.目标状态() == Some("paused")) { Err("尚未确认可恢复的目标") }
+                        else {
+                            let 项 = 活动.get_mut(&线程).expect("活动跟踪必须存在");
+                            let 截止 = if 项.完成超时.is_zero() { None } else { Instant::now().checked_add(项.完成超时) };
+                            if !项.完成超时.is_zero() && 截止.is_none() { Err("完成超时无效") }
+                            else { 项.截止 = 截止; 项.已响应 = true; 项.恢复准备中 = false; Ok(()) }
+                        }
+                    } else if 活动.get(&线程).is_some_and(|项| !项.激活周期已开始) && 路由.获取(&线程).is_some_and(|投影| 投影.目标状态() == Some("paused")) {
+                        路由.获取(&线程).expect("活动跟踪必须有投影").开始新激活周期();
+                        活动.get_mut(&线程).expect("活动跟踪必须存在").激活周期已开始 = true;
+                        Ok(())
+                    } else { Err("线程未处于可切换周期的恢复阶段") };
+                    if let Err(原因) = 结果 { let _ = 回复.send(Err(原因.into())); continue; }
+                    if 就绪 && !输出(&mut 活动, &mut 不确定线程, &mut 路由, &事件, &线程) { break '控制循环; }
+                    if 事件.屏障(屏障).is_err() { break '控制循环; }
+                    let _ = 回复.send(Ok(()));
+                }
+                Some(命令::恢复请求 { 线程, 绑定, 租约检查, 屏障, 方法, 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
@@ -687,6 +799,7 @@ async fn 运行(
                     if 方法 == "thread/goal/set" && 参数["status"] == "active" { 项.激活写入已发 = true; }
                     项.恢复请求中 = true;
                     项.恢复回复 = Some(回复);
+                    项.恢复屏障 = 屏障;
                     未完成请求 += 1;
                     派发恢复请求(连接.clone(), 恢复发送.clone(), 线程, 项.代次, (方法, 参数), 超时);
                 }
@@ -941,7 +1054,7 @@ fn 应用有序快照(
 fn 失败(
     活动: &mut HashMap<String, 运行中>,
     路由: &mut 目标事件路由,
-    事件: &mpsc::Sender<目标控制事件>,
+    事件: &事件发送器,
     线程: &str,
     代码: 目标失败代码,
     原因: String,
@@ -963,7 +1076,7 @@ fn 输出(
     活动: &mut HashMap<String, 运行中>,
     不确定线程: &mut HashSet<String>,
     路由: &mut 目标事件路由,
-    事件: &mpsc::Sender<目标控制事件>,
+    事件: &事件发送器,
     线程: &str,
 ) -> bool {
     let Some(项) = 活动.get(线程) else {
@@ -1050,6 +1163,36 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 事件屏障等待前序事件被消费() {
+        let (发送, 接收) = mpsc::channel(4);
+        let 发送 = 事件发送器(发送);
+        let mut 接收 = 目标事件接收器(接收);
+        发送
+            .try_send(目标控制事件::轮次开始 {
+                操作: "op".into(),
+                线程: "a".into(),
+                轮次: "turn".into(),
+            })
+            .unwrap();
+        let (确认, mut 等待) = oneshot::channel();
+        发送.屏障(确认).unwrap();
+        assert!(matches!(
+            接收.recv().await,
+            Some(目标控制事件::轮次开始 { .. })
+        ));
+        assert!(matches!(
+            等待.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), 接收.recv())
+                .await
+                .is_err()
+        );
+        assert!(等待.await.is_ok());
+    }
 
     #[tokio::test]
     async fn 真实恢复资源拒绝已停止操作的状态写入() {

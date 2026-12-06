@@ -111,6 +111,57 @@ pub struct 恢复资源 {
 }
 
 impl 恢复资源 {
+    fn 检查租约(&self) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
+        let 运行 = self.运行锁.clone();
+        let 恢复 = self.恢复锁.clone();
+        std::sync::Arc::new(move || 运行.检查().is_ok() && 恢复.检查().is_ok())
+    }
+
+    async fn 本地操作(self: &std::sync::Arc<Self>, 就绪: bool) -> Result<(), 恢复错误> {
+        let 资源 = self.clone();
+        let (mut 发送, 接收) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let 检查运行 = || 资源.运行锁.检查().is_ok();
+            let 检查恢复 = || 资源.恢复锁.检查().is_ok();
+            let mut 保护 = 双租约保护::新建(
+                &检查运行,
+                &检查恢复,
+                资源.运行锁.订阅失权(),
+                资源.恢复锁.订阅失权(),
+            );
+            let 封存 = || async {
+                let _ = 资源
+                    .控制器
+                    .恢复租约失权绑定(资源.操作.clone(), 资源.线程.clone(), 资源.代次)
+                    .await;
+            };
+            let (屏障, 确认) = tokio::sync::oneshot::channel();
+            let 等待 = 保护.执行(
+                async {
+                    资源
+                        .控制器
+                        .恢复本地绑定(
+                            资源.操作.clone(),
+                            资源.线程.clone(),
+                            资源.代次,
+                            就绪,
+                            资源.检查租约(),
+                            屏障,
+                        )
+                        .await
+                        .map_err(|_| 恢复错误::基础设施)?;
+                    确认.await.map_err(|_| 恢复错误::基础设施)
+                },
+                封存,
+            );
+            tokio::select! {
+                biased;
+                _ = 发送.closed() => 封存().await,
+                结果 = 等待 => if 发送.send(结果).is_err() { 封存().await; },
+            }
+        });
+        接收.await.map_err(|_| 恢复错误::基础设施)?
+    }
     pub fn 获取(
         目录: std::path::PathBuf,
         线程: String,
@@ -192,6 +243,7 @@ impl 恢复资源 {
             let 运行锁 = 资源.运行锁.clone();
             let 恢复锁 = 资源.恢复锁.clone();
             let 检查 = std::sync::Arc::new(move || 运行锁.检查().is_ok() && 恢复锁.检查().is_ok());
+            let (屏障发送, 屏障接收) = tokio::sync::oneshot::channel();
             let mut 保护 = 双租约保护::新建(
                 &运行检查,
                 &恢复检查,
@@ -206,7 +258,7 @@ impl 恢复资源 {
             };
             let 等待 = 保护.执行(
                 async {
-                    资源
+                    let 结果 = 资源
                         .控制器
                         .恢复请求绑定(
                             资源.操作.clone(),
@@ -216,9 +268,16 @@ impl 恢复资源 {
                             参数,
                             超时,
                             检查,
+                            屏障发送,
                         )
                         .await
-                        .map_err(恢复错误::请求)
+                        .map_err(恢复错误::请求);
+                    let 屏障结果 = 屏障接收.await;
+                    match (结果, 屏障结果) {
+                        (Ok(值), Ok(())) => Ok(值),
+                        (Ok(_), Err(_)) => Err(恢复错误::基础设施),
+                        (Err(错误), _) => Err(错误),
+                    }
                 },
                 封存,
             );
@@ -358,6 +417,13 @@ pub trait 恢复环境: Send {
         模型: &str,
         强度: Option<&str>,
     ) -> impl Future<Output = Result<bool, 恢复错误>> + Send;
+
+    fn 恢复就绪(
+        &mut self,
+        _线程: &str,
+    ) -> impl Future<Output = Result<(), 恢复错误>> + Send {
+        async { Ok(()) }
+    }
 }
 
 pub struct 恢复参数 {
@@ -374,6 +440,227 @@ pub struct 恢复结果<锁, 跟踪> {
     pub 目标: Value,
     pub 运行锁: 锁,
     pub 跟踪: 跟踪,
+}
+
+/// 与单一控制器及真实目录租约绑定的恢复编排环境。
+pub struct 真实恢复环境 {
+    目录: std::path::PathBuf,
+    操作: String,
+    控制器: super::goal_controller::目标控制器,
+    请求超时: std::time::Duration,
+    完成超时: std::time::Duration,
+    运行锁: Option<std::sync::Arc<super::goal_resume_lock::目标租约>>,
+    恢复锁: Option<std::sync::Arc<super::goal_resume_lock::目标租约>>,
+    资源: Option<std::sync::Arc<恢复资源>>,
+    跟踪恢复锁:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<super::goal_resume_lock::目标租约>>>>,
+}
+
+pub struct 真实跟踪守卫 {
+    控制器: super::goal_controller::目标控制器,
+    操作: String,
+    线程: String,
+    代次: u64,
+    运行锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+    恢复锁:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<super::goal_resume_lock::目标租约>>>>,
+}
+
+impl Drop for 真实跟踪守卫 {
+    fn drop(&mut self) {
+        let 控制器 = self.控制器.clone();
+        let 操作 = self.操作.clone();
+        let 线程 = self.线程.clone();
+        let 代次 = self.代次;
+        let 运行锁 = self.运行锁.clone();
+        let 恢复锁 = self
+            .恢复锁
+            .lock()
+            .unwrap_or_else(|错误| 错误.into_inner())
+            .take();
+        if let Ok(运行时) = tokio::runtime::Handle::try_current() {
+            运行时.spawn(async move {
+                let _ = 控制器.恢复租约失权绑定(操作, 线程, 代次).await;
+                drop((运行锁, 恢复锁));
+            });
+        }
+    }
+}
+
+impl 真实恢复环境 {
+    pub fn 新建(
+        目录: std::path::PathBuf,
+        操作: String,
+        控制器: super::goal_controller::目标控制器,
+        请求超时: std::time::Duration,
+        完成超时: std::time::Duration,
+    ) -> Self {
+        Self {
+            目录,
+            操作,
+            控制器,
+            请求超时,
+            完成超时,
+            运行锁: None,
+            恢复锁: None,
+            资源: None,
+            跟踪恢复锁: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn 资源(&self, 线程: &str) -> Result<std::sync::Arc<恢复资源>, 恢复错误> {
+        self.资源
+            .as_ref()
+            .filter(|资源| 资源.线程 == 线程)
+            .cloned()
+            .ok_or(恢复错误::基础设施)
+    }
+}
+
+impl 恢复环境 for 真实恢复环境 {
+    type 锁 = std::sync::Arc<super::goal_resume_lock::目标租约>;
+    type 跟踪守卫 = 真实跟踪守卫;
+
+    async fn 获取运行锁(&mut self, 线程: &str) -> Result<Self::锁, 恢复错误> {
+        let 锁 = std::sync::Arc::new(
+            super::goal_resume_lock::目标租约::获取(
+                &self.目录,
+                super::goal_resume_lock::锁范围::运行,
+                线程,
+            )
+            .map_err(|_| 恢复错误::基础设施)?,
+        );
+        self.运行锁 = Some(锁.clone());
+        Ok(锁)
+    }
+    async fn 获取恢复锁(&mut self, 线程: &str) -> Result<Self::锁, 恢复错误> {
+        let 锁 = std::sync::Arc::new(
+            super::goal_resume_lock::目标租约::获取(
+                &self.目录,
+                super::goal_resume_lock::锁范围::恢复,
+                线程,
+            )
+            .map_err(|_| 恢复错误::基础设施)?,
+        );
+        self.恢复锁 = Some(锁.clone());
+        Ok(锁)
+    }
+    async fn 开始跟踪(&mut self, 线程: &str) -> Result<Self::跟踪守卫, 恢复错误> {
+        let 运行锁 = self.运行锁.take().ok_or(恢复错误::基础设施)?;
+        let 恢复锁 = self.恢复锁.take().ok_or(恢复错误::基础设施)?;
+        let 代次 = self
+            .控制器
+            .开始带代次(super::goal_controller::目标启动参数 {
+                操作: self.操作.clone(),
+                线程: 线程.into(),
+                动作: super::goal_controller::目标操作::恢复跟踪,
+                请求超时: self.请求超时,
+                完成超时: self.完成超时,
+            })
+            .await
+            .map_err(|_| 恢复错误::基础设施)?;
+        *self
+            .跟踪恢复锁
+            .lock()
+            .unwrap_or_else(|错误| 错误.into_inner()) = Some(恢复锁.clone());
+        self.资源 = Some(std::sync::Arc::new(恢复资源 {
+            目录: self.目录.clone(),
+            线程: 线程.into(),
+            操作: self.操作.clone(),
+            代次,
+            控制器: self.控制器.clone(),
+            运行锁: 运行锁.clone(),
+            恢复锁,
+        }));
+        Ok(真实跟踪守卫 {
+            控制器: self.控制器.clone(),
+            操作: self.操作.clone(),
+            线程: 线程.into(),
+            代次,
+            运行锁,
+            恢复锁: self.跟踪恢复锁.clone(),
+        })
+    }
+    async fn 读取标记(&mut self, 线程: &str) -> Result<Option<f64>, 恢复错误> {
+        let 资源 = self.资源(线程)?;
+        let 目录 = 资源.目录.clone();
+        let 线程 = 线程.to_owned();
+        let 检查运行 = || 资源.运行锁.检查().is_ok();
+        let 检查恢复 = || 资源.恢复锁.检查().is_ok();
+        let mut 保护 = 双租约保护::新建(
+            &检查运行,
+            &检查恢复,
+            资源.运行锁.订阅失权(),
+            资源.恢复锁.订阅失权(),
+        );
+        保护
+            .执行(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        super::goal_resume_store::读取状态(&目录)
+                            .and_then(|状态| 状态.标记(&线程))
+                    })
+                    .await
+                    .map_err(|_| 恢复错误::基础设施)?
+                    .map_err(|_| 恢复错误::基础设施)
+                },
+                || async {
+                    let _ = 资源
+                        .控制器
+                        .恢复租约失权绑定(资源.操作.clone(), 资源.线程.clone(), 资源.代次)
+                        .await;
+                },
+            )
+            .await
+    }
+    async fn 写入标记(&mut self, 线程: &str, 值: f64) -> Result<(), 恢复错误> {
+        self.资源(线程)?.写入标记(Some(值)).await
+    }
+    async fn 清除标记(&mut self, 线程: &str) -> Result<(), 恢复错误> {
+        self.资源(线程)?.写入标记(None).await
+    }
+    async fn 确认新激活周期(&mut self, 线程: &str) -> Result<(), 恢复错误> {
+        self.资源(线程)?.本地操作(false).await
+    }
+    async fn 请求(&mut self, 方法: &str, 参数: Value) -> Result<Value, 恢复错误> {
+        let 线程 = 参数
+            .get("threadId")
+            .and_then(Value::as_str)
+            .ok_or(恢复错误::参数无效)?;
+        self.资源(线程)?
+            .发起请求(方法.into(), 参数.clone(), self.请求超时)
+            .await
+            .map_err(|_| 恢复错误::基础设施)?
+    }
+    async fn 更新设置(
+        &mut self,
+        线程: &str,
+        模型: &str,
+        强度: Option<&str>,
+    ) -> Result<bool, 恢复错误> {
+        match self
+            .请求(
+                "thread/settings/update",
+                json!({"threadId":线程,"model":模型,"effort":强度}),
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(恢复错误::请求(super::goal_controller::恢复请求错误::不支持)) => {
+                Ok(false)
+            }
+            Err(错误) => Err(错误),
+        }
+    }
+    async fn 恢复就绪(&mut self, 线程: &str) -> Result<(), 恢复错误> {
+        self.资源(线程)?.本地操作(true).await?;
+        self.资源 = None;
+        self.跟踪恢复锁
+            .lock()
+            .unwrap_or_else(|错误| 错误.into_inner())
+            .take();
+        Ok(())
+    }
 }
 
 /// WIP：调用方须提供与生产暂停操作共用的恢复锁及持久状态适配器。
@@ -411,7 +698,15 @@ pub async fn 用户暂停目标<E: 恢复环境>(
     Ok(Some(目标.clone()))
 }
 
-/// WIP：仅表达编排顺序；不能使用与现有 TS 锁不兼容的存储适配器。
+/// 消费环境以确保失败或取消时释放环境持有的租约。
+pub async fn 恢复真实目标(
+    mut 环境: 真实恢复环境,
+    参数: 恢复参数,
+) -> Result<恢复结果<std::sync::Arc<super::goal_resume_lock::目标租约>, 真实跟踪守卫>, 恢复错误> {
+    恢复目标(&mut 环境, 参数).await
+}
+
+/// 恢复编排；调用方必须持续处理控制器事件。
 pub async fn 恢复目标<E: 恢复环境>(
     环境: &mut E,
     mut 参数: 恢复参数,
@@ -521,6 +816,7 @@ pub async fn 恢复目标<E: 恢复环境>(
             .await?;
         校验目标(&回读, &参数.线程)?.clone()
     };
+    环境.恢复就绪(&参数.线程).await?;
     drop(恢复锁);
     Ok(恢复结果 {
         目标, 运行锁, 跟踪
