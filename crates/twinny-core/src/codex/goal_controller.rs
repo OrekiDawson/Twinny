@@ -1211,14 +1211,18 @@ async fn 运行(
                         let _ = 回复.send(false);
                         continue;
                     }
+                    for 请求 in 轮次请求.values_mut().filter(|请求| 请求.线程 == 线程 && 请求.操作 == 操作 && 请求.代次 == 代次) { 请求.请求.取消(); }
                     if let Some(mut 项) = 活动.remove(&线程) {
                         不确定线程.insert(线程.clone());
                         if let Some(等待) = 项.恢复回复.take() { let _ = 等待.send(Err(恢复请求错误::租约失权)); }
                     }
                     路由.结束跟踪(&线程);
                     let _ = 回复.send(true);
+                    #[cfg(test)]
+                    tests::等待停止测试闸门(&线程).await;
                 }
                 Some(命令::租约失权(线程, 回复)) | Some(命令::停止(线程, 回复)) => {
+                    for 请求 in 轮次请求.values_mut().filter(|请求| 请求.线程 == 线程) { 请求.请求.取消(); }
                     let 项 = 活动.remove(&线程);
                     let 已存在 = 项.is_some();
                     if let Some(mut 项) = 项 {
@@ -1227,6 +1231,8 @@ async fn 运行(
                     }
                     路由.结束跟踪(&线程);
                     let _ = 回复.send(已存在);
+                    #[cfg(test)]
+                    tests::等待停止测试闸门(&线程).await;
                 }
                 Some(命令::关闭(回复)) => { 关闭回复 = Some(回复); break; }
                 None => break,
@@ -1692,6 +1698,12 @@ mod tests {
 
     type 测试闸门 = (oneshot::Sender<()>, oneshot::Receiver<()>);
     static 空快照闸门: std::sync::OnceLock<std::sync::Mutex<HashMap<String, 测试闸门>>> = std::sync::OnceLock::new();
+    static 停止闸门: std::sync::OnceLock<std::sync::Mutex<HashMap<String, 测试闸门>>> = std::sync::OnceLock::new();
+
+    pub(super) async fn 等待停止测试闸门(线程: &str) {
+        let 闸门 = 停止闸门.get_or_init(Default::default).lock().unwrap().remove(线程);
+        if let Some((到达, 放行)) = 闸门 { let _ = 到达.send(()); let _ = 放行.await; }
+    }
 
     fn 注册空快照闸门(线程: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (已到达, 等待到达) = oneshot::channel();
@@ -1899,6 +1911,63 @@ mod tests {
             assert!(控制.开始带代次(参数("t", "again", Duration::from_secs(5))).await.is_err());
         }).await.unwrap();
         let _ = 控制.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 停止或失权撤销排队轮次写入() {
+        for 绑定失权 in [false, true] {
+            struct 临时目录(std::path::PathBuf);
+            impl Drop for 临时目录 { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+            let 名称 = format!("twinny-stop-turn-{}-{}-{绑定失权}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+            let 目录 = 临时目录(std::env::temp_dir().join(名称));
+            std::fs::create_dir(&目录.0).unwrap();
+            let 放行 = 目录.0.join("release");
+            let 已读 = 目录.0.join("next");
+            let 路径 = 放行.to_string_lossy();
+            let 脚本 = r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $stream=[Console]::OpenStandardInput(); $buf=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$stream.Read($buf,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"method":"fixture/blocked"}'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); $next=$reader.ReadLine()|ConvertFrom-Json; [IO.File]::WriteAllText('SEEN',$next.method); Start-Sleep -Seconds 60"#.replace("RELEASE", &路径.replace("'", "''")).replace("SEEN", &已读.to_string_lossy().replace("'", "''"));
+            let 脚本_unix = r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/blocked"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; IFS= read -r next; case "$next" in *fixture/probe*) printf 'fixture/probe' > 'SEEN';; *) printf 'unexpected' > 'SEEN';; esac; exec sleep 60"#.replace("RELEASE", &路径.replace("'", "'\\''")).replace("SEEN", &已读.to_string_lossy().replace("'", "'\\''"));
+            let 进程 = test_app_server(&脚本, &脚本_unix).await;
+            let (连接, 上游) = Codex连接::启动带空位(进程);
+            let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
+            let mut 启动 = 参数("t", "op", Duration::from_secs(10));
+            启动.动作 = 目标操作::获取;
+            let 代次 = 控制.开始带代次(启动).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(15), async {
+                let (mut 快照, mut 开始) = (false, false);
+                while !快照 || !开始 {
+                    match 事件.recv().await.unwrap() {
+                        目标控制事件::目标变化 { 来源: 目标更新来源::快照, .. } => 快照 = true,
+                        目标控制事件::轮次开始 { .. } => 开始 = true,
+                        目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                        _ => {}
+                    }
+                }
+                let 副本 = 连接.clone();
+                let 大帧 = tokio::spawn(async move { 副本.发送原始(json!({"id":"block","method":"fixture/block","params":{"payload":"x".repeat(2*1024*1024)}})).await });
+                loop {
+                    if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(v), .. } = 事件.recv().await.unwrap() && v["method"] == "fixture/blocked" { break; }
+                }
+                assert!(!大帧.is_finished());
+                let (屏障, _确认) = oneshot::channel();
+                let (回复, 轮次结果) = oneshot::channel();
+                控制.命令.send(命令::轮次请求 { 操作: "op".into(), 线程: "t".into(), 代次, 轮次: "turn".into(), 方法: "turn/interrupt".into(), 参数: json!({"threadId":"t","turnId":"turn"}), 超时: Duration::from_secs(5), 屏障, 回复 }).await.unwrap();
+                let (到达, 等待到达) = oneshot::channel();
+                let (闸门放行, 等待放行) = oneshot::channel();
+                停止闸门.get_or_init(Default::default).lock().unwrap().insert("t".into(), (到达, 等待放行));
+                if 绑定失权 { assert!(控制.恢复租约失权绑定("op".into(), "t".into(), 代次).await.unwrap()); }
+                else { assert!(控制.结束跟踪("t".into()).await.unwrap()); }
+                等待到达.await.unwrap();
+                std::fs::write(&放行, "release").unwrap();
+                大帧.await.unwrap().unwrap();
+                连接.发送原始(json!({"method":"fixture/probe"})).await.unwrap();
+                while !已读.exists() { tokio::time::sleep(Duration::from_millis(10)).await; }
+                assert_eq!(std::fs::read_to_string(&已读).unwrap(), "fixture/probe");
+                闸门放行.send(()).unwrap();
+                assert!(matches!(轮次结果.await.unwrap(), Err(恢复请求错误::不可用 | 恢复请求错误::结果未知)));
+                assert!(控制.开始带代次(参数("t", "again", Duration::from_secs(5))).await.is_err());
+            }).await.unwrap();
+            let _ = 控制.关闭().await;
+        }
     }
 
     #[tokio::test]
