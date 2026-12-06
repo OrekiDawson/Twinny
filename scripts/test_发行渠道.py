@@ -128,22 +128,22 @@ class 发行测试(unittest.TestCase):
             根 = Path(临时目录)
             源 = Path(__file__).resolve().parents[1]
             shutil.copyfile(源 / ".gitattributes", 根 / ".gitattributes")
-            def git(*参数, 输入=None):
+            def 执行Git(*参数, 输入=None):
                 return subprocess.run(["git", *参数], cwd=根, input=输入,
                                       capture_output=True, check=True).stdout
             def 检查():
                 return subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
                                       cwd=根, capture_output=True).returncode
-            git("init", "-q")
-            git("config", "core.autocrlf", "true")
+            执行Git("init", "-q")
+            执行Git("config", "core.autocrlf", "true")
             (根 / "source.txt").write_bytes(b"one\ntwo\n")
             (根 / "setup.CMD").write_bytes(b"@echo off\n")
             (根 / "setup.ps1").write_bytes(b"Write-Output ok\n")
             (根 / "image.png").write_bytes(b"\x89PNG\r\n\0")
-            git("add", ".")
+            执行Git("add", ".")
             for 名称 in ("source.txt", "setup.CMD", "setup.ps1", "image.png"):
                 (根 / 名称).unlink()
-            git("checkout-index", "-a")
+            执行Git("checkout-index", "-a")
             self.assertEqual((根 / "source.txt").read_bytes(), b"one\ntwo\n")
             self.assertEqual((根 / "setup.CMD").read_bytes(), b"@echo off\r\n")
             self.assertEqual((根 / "setup.ps1").read_bytes(), b"Write-Output ok\r\n")
@@ -155,8 +155,8 @@ class 发行测试(unittest.TestCase):
             (根 / "setup.CMD").write_bytes(b"@echo off\n")
             self.assertNotEqual(检查(), 0)
             (根 / "setup.CMD").write_bytes(b"@echo off\r\n")
-            blob = git("hash-object", "-w", "--stdin", 输入=b"bad\r\n").strip().decode("ascii")
-            git("update-index", "--cacheinfo", f"100644,{blob},source.txt")
+            摘要 = 执行Git("hash-object", "-w", "--stdin", 输入=b"bad\r\n").strip().decode("ascii")
+            执行Git("update-index", "--cacheinfo", f"100644,{摘要},source.txt")
             self.assertNotEqual(检查(), 0)
 
     def test_发行换行规则(self):
@@ -177,6 +177,37 @@ class 发行测试(unittest.TestCase):
         ]:
             with self.subTest(名称=名称), self.assertRaises(ValueError):
                 发行.校验归档内容(构造归档(版本, {名称: 内容}), 版本)
+
+    def test_发行保留精确路径字节(self):
+        from 检查换行 import 准备发行
+        with tempfile.TemporaryDirectory() as 目录:
+            仓库 = Path(目录)
+            属性 = Path(__file__).resolve().parents[1] / ".gitattributes"
+            (仓库 / ".gitattributes").write_bytes(属性.read_bytes() + b"\n/configs/fixture.cmd -text !eol\n/configs/asset.bin -text !eol\n")
+            subprocess.run(["git", "init", "-q"], cwd=仓库, check=True)
+            subprocess.run(["git", "add", ".gitattributes"], cwd=仓库, check=True)
+            暂存 = 仓库 / "stage"
+            (暂存 / "configs").mkdir(parents=True)
+            夹具 = b"fixture\nbinary\0\r\n"
+            二进制 = b"\x89BIN\0\r\n"
+            (暂存 / "configs/fixture.cmd").write_bytes(夹具)
+            (暂存 / "configs/asset.bin").write_bytes(二进制)
+            (暂存 / "configs/setup.ps1").write_bytes(b"Write-Output ok\n")
+            准备发行(仓库, 暂存)
+            self.assertEqual((暂存 / "configs/fixture.cmd").read_bytes(), 夹具)
+            self.assertEqual((暂存 / "configs/asset.bin").read_bytes(), 二进制)
+            子脚本 = (暂存 / "configs/setup.ps1").read_bytes()
+            self.assertEqual(子脚本, b"Write-Output ok\r\n")
+            版本 = "1.0.0-alpha.1"
+            发行.校验归档内容(构造归档(版本, {
+                "package/configs/fixture.cmd": 夹具,
+                "package/configs/asset.bin": 二进制,
+                "package/configs/setup.ps1": 子脚本,
+            }), 版本, 仓库=仓库)
+            with self.assertRaises(ValueError):
+                发行.校验归档内容(构造归档(版本, {
+                    "package/configs/other.bin": 二进制,
+                }), 版本, 仓库=仓库)
 
     def test_归档拒绝错误版本及损坏条目头(self):
         内容 = 构造归档("1.0.0-alpha.1")
@@ -324,10 +355,13 @@ class 发行测试(unittest.TestCase):
             with tempfile.TemporaryDirectory() as 目录:
                 根 = Path(目录)
                 (根 / "scripts").mkdir()
-                for 配置 in ("pyproject.toml", "uv.lock", ".python-version"):
+                for 配置 in ("pyproject.toml", "uv.lock", ".python-version", ".gitattributes"):
                     shutil.copy(Path(__file__).resolve().parent.parent / 配置, 根 / 配置)
                 shutil.copy(Path(发行.__file__), 根 / "scripts/发行渠道.py")
                 shutil.copy(Path(发行.__file__).with_name("发行网络.py"), 根 / "scripts/发行网络.py")
+                shutil.copy(Path(发行.__file__).with_name("检查换行.py"), 根 / "scripts/检查换行.py")
+                subprocess.run(["git", "init", "-q"], cwd=根, check=True)
+                subprocess.run(["git", "add", ".gitattributes"], cwd=根, check=True)
                 (根 / "artifacts").mkdir()
                 名称 = f"codex-twinny-bridge-{版本}.tgz"
                 内容 = 构造归档(版本)
@@ -364,6 +398,12 @@ def 校验并创建进程(*位置参数, **关键字参数):
     选项 = 进程签名.bind(*位置参数, **关键字参数).arguments
     参数 = 选项["args"]
     子进程环境 = 选项.get("env") if 选项.get("env") is not None else os.environ
+    # 仅允许在隔离仓库查询已暂存的本地换行属性，不访问网络。
+    if (参数 == ["git", "check-attr", "--cached", "-z", "--stdin", "text", "eol"]
+            and os.path.realpath(选项.get("cwd", "")) == os.path.dirname(__file__)
+            and 选项.get("stdin") == subprocess.PIPE and 选项.get("stdout") == subprocess.PIPE
+            and not 选项.get("shell", False) and 选项.get("executable") is None):
+        return 原进程创建(*位置参数, **关键字参数)
     if (not isinstance(参数, (list, tuple)) or len(参数) != 4 or 参数[0] != sys.executable
             or 参数[1] != "-B" or os.path.realpath(参数[2]) != 工作进程路径 or 参数[3] != "--worker"
             or 选项.get("shell", False) or 选项.get("executable") not in (None, sys.executable)

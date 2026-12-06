@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +24,9 @@ try {
   for (const entry of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "dist", "migrations", "configs", "README.md", "LICENSE"]) {
     cpSync(path.join(root, entry), path.join(stage, entry), { recursive: true });
   }
-  prepareWindowsScripts(stage);
+  const 换行检查 = spawnSync("uv", ["run", "--locked", "python", "-B", "scripts/检查换行.py", "--prepare-release", stage], { cwd: root, stdio: "inherit", windowsHide: process.platform === "win32" });
+  if (换行检查.error) throw 换行检查.error;
+  if (换行检查.status !== 0) throw new Error("发行暂存区换行转换失败");
   run("pnpm", ["install", "--prod", "--frozen-lockfile", "--config.node-linker=hoisted", "--package-import-method=copy", "--ignore-scripts"], stage);
   manifest.bundleDependencies = true;
   writeFileSync(path.join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -49,20 +51,4 @@ function run(command, args, cwd) {
   const result = spawnSync(executable, args, { cwd, stdio: "inherit", windowsHide: process.platform === "win32" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed with status ${result.status}`);
-}
-
-// Only first-party staged files; bundled dependencies are installed afterwards.
-function prepareWindowsScripts(directory) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) prepareWindowsScripts(file);
-    else if (entry.isFile() && /\.(?:cmd|bat|ps1|psm1|psd1)$/i.test(entry.name)) {
-      const original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
-      const lf = original.replaceAll("\r\n", "\n");
-      if (lf.includes("\r") || (original.includes("\r\n") && original.replaceAll("\r\n", "").includes("\n")) || lf.includes("\0")) {
-        throw new Error("Invalid Windows script line endings: " + file);
-      }
-      writeFileSync(file, lf.replaceAll("\n", "\r\n"), "utf8");
-    }
-  }
 }

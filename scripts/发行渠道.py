@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
-from 检查换行 import 兼容脚本, 校验文本
+from 检查换行 import 查询换行策略, 校验文本
 from 发行网络 import 网络执行错误, 网络时限错误, 执行网络操作
 
 
@@ -355,7 +355,7 @@ def 读取归档(版本, 目录):
     return {名称: 归档, "SHA256SUMS": 摘要文件}
 
 
-def 校验归档内容(归档, 版本):
+def 校验归档内容(归档, 版本, *, 仓库=Path(__file__).resolve().parents[1]):
     class 受限条目(tarfile.TarInfo):
         def _proc_member(self, 归档流):
             if self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
@@ -384,7 +384,7 @@ def 校验归档内容(归档, 版本):
     必需 = {"package/package.json", "package/dist/version.json", "package/dist/version.js"}
     已读取 = {}
     try:
-        with gzip.GzipFile(fileobj=io.BytesIO(归档)) as 解压:
+        with 查询换行策略(仓库) as 查询, gzip.GzipFile(fileobj=io.BytesIO(归档)) as 解压:
             流 = 限制流(解压)
             with tarfile.open(fileobj=流, mode="r|", tarinfo=受限条目) as 归档流:
                 for 数量, 条目 in enumerate(归档流, 1):
@@ -396,12 +396,17 @@ def 校验归档内容(归档, 版本):
                         已读取[条目.name] = 归档流.extractfile(条目).read()
                     名称 = 条目.name
                     if (条目.isfile() and 名称.startswith("package/")
-                            and not 名称.startswith("package/node_modules/")
-                            and Path(名称).suffix.lower() != ".png"):
+                            and not 名称.startswith("package/node_modules/")):
+                        相对名称 = 名称.removeprefix("package/")
+                        if any(片段 in ("", ".", "..") for 片段 in 相对名称.split("/")) or "\\" in 相对名称:
+                            raise ValueError("发行归档路径无效")
+                        兼容 = 查询(相对名称)
+                        if 兼容 is None and 名称 not in 必需:
+                            continue
                         if 条目.size > 64 * 1024 * 1024:
                             raise ValueError("自有发行文本超过大小限制")
                         内容 = 已读取[名称] if 名称 in 已读取 else 归档流.extractfile(条目).read()
-                        校验文本(名称, 内容, crlf=兼容脚本(名称))
+                        校验文本(名称, 内容, 兼容=bool(兼容))
             while 流.read(1024 * 1024):
                 pass
         if set(已读取) != 必需:
