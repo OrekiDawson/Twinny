@@ -1940,9 +1940,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(10), async {
                 到达.await.unwrap();
                 loop {
-                    if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件.recv().await.expect("事件流提前关闭") {
-                        if 值["method"] == 通知解析方法(后续) { break; }
-                    }
+                    if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件.recv().await.expect("事件流提前关闭")
+                        && 值["method"] == 通知解析方法(后续) { break; }
                 }
                 放行.send(()).unwrap();
                 let 结果 = 请求.await.unwrap();
