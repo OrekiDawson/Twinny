@@ -393,6 +393,7 @@ describe("原生目标调用", () => {
     输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "turnStarted", turnId: "turn" } })}\n`);
     await expect(结果).rejects.toThrow("callback failed");
     expect(命令[1]).toMatchObject({ type: "goal/stop", threadId: "thread" });
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     协议.close();
     输出.end();
   });

@@ -282,15 +282,21 @@ export class 原生目标调用 {
 
   private 排队(操作: string, 项: 运行, 数据: unknown, 回调: () => Promise<void>): void {
     let 字节: number;
-    try { 字节 = Buffer.byteLength(JSON.stringify(数据)); } catch { return this.失败(操作, new Error("invalid goal event")); }
+    try { 字节 = Buffer.byteLength(JSON.stringify(数据)); } catch { return this.回调失败(操作, 项, new Error("invalid goal event")); }
     if (项.积压字节 + 字节 > 回调积压上限) {
-      return this.失败(操作, new TwinnyError("Goal callback backlog exceeded", "CODEX_THREAD_GOAL_BACKLOG"));
+      return this.回调失败(操作, 项, new TwinnyError("Goal callback backlog exceeded", "CODEX_THREAD_GOAL_BACKLOG"));
     }
     项.积压字节 += 字节;
     项.串行 = 项.串行.then(async () => {
       if (this.运行中.get(操作) === 项) await 回调();
-    }).catch((错误: unknown) => this.失败(操作, 错误 instanceof Error ? 错误 : new Error("goal callback failed")))
+    }).catch((错误: unknown) => this.回调失败(操作, 项, 错误 instanceof Error ? 错误 : new Error("goal callback failed")))
       .finally(() => { 项.积压字节 -= 字节; });
+  }
+
+  private 回调失败(操作: string, 项: 运行, 错误: Error): void {
+    if (this.运行中.get(操作) !== 项) return;
+    if (!项.已收到结果) this.不确定线程.add(项.options.threadId);
+    this.失败(操作, 错误);
   }
 
   private 处理审批(请求: CodexRequestMessage): void {
