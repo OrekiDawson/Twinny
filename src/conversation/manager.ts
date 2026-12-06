@@ -1160,6 +1160,7 @@ interface ActiveTurn {
   stopPending?: boolean;
   stopTargetTurnId?: string;
   preserveQueueOnStop?: boolean;
+  advanceQueueOnStop?: boolean;
   recoveryGoalHoldReason?: string;
   goalPausedBeforeTurnCompleted?: boolean;
   resultText?: string;
@@ -10682,7 +10683,7 @@ export class ConversationManager {
     const stopped = active.stopPending && active.stopTargetTurnId && active.turnId === active.stopTargetTurnId && active.completedTurnId === active.stopTargetTurnId && active.completedStatus === "interrupted";
     if (stopped) {
       active.cancelRequested = true;
-      if (!active.preserveQueueOnStop) {
+      if (!active.preserveQueueOnStop && !active.advanceQueueOnStop) {
         state.queueNextMessage = false;
         await this.markPendingMessagesClearedBestEffort(await this.clearPendingMessagesBestEffort(state));
       }
@@ -10934,6 +10935,13 @@ export class ConversationManager {
     if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (interruptResult === "failed") {
       throw new Error("中断任务失败，无法确认任务已停止；请重试。");
+    }
+    if (!options.confirmTerminal && options.waitForCompletion && activeHasGoal(active) && active.turnId && active.completedStatus === undefined) {
+      active.stopPending = true;
+      active.stopTargetTurnId = active.turnId;
+      active.advanceQueueOnStop = true;
+      if (interruptResult === "missing") throw new Error("Codex 未找到活动 turn，尚未确认最终状态；请稍后重试。");
+      return true;
     }
     const noCompletionExpected = active.completedStatus !== undefined || interruptResult === "missing";
     if (!options.waitForCompletion || noCompletionExpected) {

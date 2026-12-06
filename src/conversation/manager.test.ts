@@ -7124,6 +7124,42 @@ describe("ConversationManager", () => {
     expect(codex.startTurn).not.toHaveBeenCalled();
   });
 
+  it("keeps queued work when a Goal becomes unknown after /next interrupt", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const { repository } = createRepository();
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark, repository });
+    manager.submitIncoming(message("late_goal", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("late_queue", "/queue keep"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("late_next", "/next"));
+    await waitForExpect(() => expect(codex.interruptTurn).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["late_next"]));
+    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("late_goal", expect.stringContaining("执行结果未知")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["late_goal"]);
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
+  it("starts queued work only after the interrupted Goal turn is confirmed", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const { repository } = createRepository();
+    const manager = createManager({ codex, repository });
+    manager.submitIncoming(message("confirmed_goal", "/goal keep"));
+    await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("confirmed_queue", "/queue next"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    manager.submitIncoming(message("confirmed_next", "/next"));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["confirmed_next"]));
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["confirmed_goal"]);
+    goals[0]!.resolve(completed("thread_1", "goal_1", "interrupted"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["confirmed_goal"]);
+  });
+
   it("does not create a new thread when a Goal has not appeared and has no turn ID", async () => {
     const pending = deferred<CodexTurnResult>();
     const codex = createCodex({ runGoal: vi.fn(() => pending.promise), pauseThreadGoal: vi.fn(async () => null) });
