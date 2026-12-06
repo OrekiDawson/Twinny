@@ -211,11 +211,13 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   writeFileSync(path.join(仓库根目录, "RESOURCE"), 内容);
   边界清单.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
   保存清单();
+  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE -text\n");
   assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
   execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
+  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "OTHER -text\n");
   assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
-  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE -text\n");
-  assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]).join("\n"), /本地 Git 属性覆盖.*RESOURCE/);
+  writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "RESOURCE text\n");
+  assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "RESOURCE"]), []);
 });
 
 test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {

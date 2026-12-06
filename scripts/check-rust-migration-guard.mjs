@@ -1,7 +1,8 @@
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -138,6 +139,22 @@ function 计算资源摘要(file, 类型) {
   }
 }
 
+function 读取快照文本属性(root, file) {
+  const 路径 = (name) => path.resolve(root, execFileSync("git", ["rev-parse", "--git-path", name], { cwd: root, encoding: "utf8" }).trim());
+  const 临时仓库 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-attributes-"));
+  const 环境 = { ...process.env, GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(临时仓库, "no-global-config"),
+    GIT_INDEX_FILE: 路径("index"), GIT_OBJECT_DIRECTORY: 路径("objects") };
+  try {
+    execFileSync("git", ["init", "--bare", "-q", 临时仓库], { env: 环境 });
+    const 属性 = execFileSync("git", ["--git-dir", 临时仓库, "--work-tree", root, "-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", file], {
+      cwd: root, env: 环境,
+    }).toString("utf8").split("\0");
+    return 属性[2];
+  } finally {
+    rmSync(临时仓库, { recursive: true, force: true });
+  }
+}
+
 function safeSourcePath(file) {
   return typeof file === "string" && file !== "" &&
     !/[\\:\0*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
@@ -216,15 +233,7 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         if (!source) {
           const 登记类型 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.kind : "text";
           if (登记类型 === "binary") {
-            const 本地属性文件 = execFileSync("git", ["rev-parse", "--git-path", "info/attributes"], { cwd: root, encoding: "utf8" }).trim();
-            if (existsSync(path.resolve(root, 本地属性文件))) {
-              errors.push(`二进制资源不能依赖本地 Git 属性覆盖：${file}`);
-              continue;
-            }
-            const 属性 = execFileSync("git", ["-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", file], {
-              cwd: root, env: { ...process.env, GIT_ATTR_NOSYSTEM: "1" },
-            }).toString("utf8").split("\0");
-            if (属性[2] !== "unset") errors.push(`二进制资源须在 Git 属性中禁用换行转换：${file}`);
+            if (读取快照文本属性(root, file) !== "unset") errors.push(`二进制资源须在 Git 属性中禁用换行转换：${file}`);
           }
           const 摘要 = 计算资源摘要(absolute, 登记类型);
           const 登记摘要 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.sha256 : 既有无扩展名资源[file];
