@@ -574,9 +574,10 @@ export class CodexAppServer extends EventEmitter {
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     return this.requireBashContext().run({ ...options, ...modelSettings }, async (tracked) => {
       if (this.nativeGoal) {
-        await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
-        await this.setGoalDefaultMode(options.threadId, modelSettings);
-        return this.nativeGoal.运行目标(tracked, this.options.requestTimeoutMs);
+        return this.nativeGoal.运行目标(tracked, this.options.requestTimeoutMs, async () => {
+          await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
+          await this.setGoalDefaultMode(options.threadId, modelSettings);
+        });
       }
       return runCodexThreadGoal(this.protocol, {
         ...tracked,

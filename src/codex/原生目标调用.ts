@@ -14,6 +14,7 @@ type 运行 = {
   拒绝: (error: Error) => void;
   积压字节: number;
   已收到结果: boolean;
+  准备?: { resolve: (generation: string) => void; reject: (error: Error) => void };
 };
 
 const 回调积压上限 = 8 * 1024 * 1024;
@@ -26,6 +27,8 @@ export type 桥接清理状态 =
 export class 原生目标调用 {
   private readonly 运行中 = new Map<string, 运行>();
   private readonly 恢复中 = new Map<string, 原生恢复IPC>();
+  private readonly 准备中 = new Set<string>();
+  private readonly 不确定线程 = new Set<string>();
   private 清理状态?: 桥接清理状态;
 
   constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient) {
@@ -45,8 +48,11 @@ export class 原生目标调用 {
     协议.on("close", () => this.关闭());
   }
 
-  async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000): Promise<CodexTurnResult> {
-    if (this.恢复中.has(运行选项.threadId) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 运行选项.threadId)) {
+  async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000, 准备线程?: () => Promise<void>): Promise<CodexTurnResult> {
+    if (this.不确定线程.has(运行选项.threadId)) {
+      throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+    }
+    if (this.准备中.has(运行选项.threadId) || this.恢复中.has(运行选项.threadId) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 运行选项.threadId)) {
       throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
     }
     const operationId = randomUUID();
@@ -55,15 +61,46 @@ export class 原生目标调用 {
     const 结果 = new Promise<CodexTurnResult>((resolve, reject) => { 完成 = resolve; 拒绝 = reject; });
     // 发送确认之前连接也可能关闭；结果仍会在确认后返回给调用方。
     void 结果.catch(() => undefined);
-    this.运行中.set(operationId, { options: 运行选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false });
+    const 项: 运行 = { options: 运行选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false };
+    this.运行中.set(operationId, 项);
     try {
+      if (准备线程) {
+        const 已准备 = new Promise<string>((resolve, reject) => { 项.准备 = { resolve, reject }; });
+        void 已准备.catch(() => undefined);
+        await this.传输.发送控制({ type: "goal/prepare", operationId, threadId: 运行选项.threadId,
+          action: { type: "prepare" }, requestTimeoutMs: 请求超时毫秒数, completionTimeoutMs: 0 });
+        let 定时器: ReturnType<typeof setTimeout> | undefined;
+        let generation: string;
+        try {
+          generation = await Promise.race([已准备, new Promise<never>((_, reject) => {
+            定时器 = setTimeout(() => reject(new TwinnyError("Goal preparation timed out", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN")), 请求超时毫秒数);
+          })]);
+        } finally { if (定时器) clearTimeout(定时器); }
+        if (this.运行中.get(operationId) !== 项) return await 结果;
+        this.准备中.add(运行选项.threadId);
+        try {
+          await 准备线程();
+        } catch (错误) {
+          this.不确定线程.add(运行选项.threadId);
+          throw 错误;
+        } finally {
+          this.准备中.delete(运行选项.threadId);
+        }
+        if (this.运行中.get(operationId) !== 项) return await 结果;
+        await this.传输.发送控制({ type: "goal/dispatch", operationId, threadId: 运行选项.threadId, generation,
+          action: 运行选项.objective === undefined ? { type: "get" } : { type: "set", objective: 运行选项.objective } });
+        return await 结果;
+      }
       await this.传输.发送控制({
         type: "goal/start", operationId, threadId: 运行选项.threadId,
         action: 运行选项.objective === undefined ? { type: "get" } : { type: "set", objective: 运行选项.objective },
         requestTimeoutMs: 请求超时毫秒数, completionTimeoutMs: 0
       });
     } catch (错误) {
-      this.运行中.delete(operationId);
+      if (this.运行中.get(operationId) === 项) {
+        this.运行中.delete(operationId);
+        void this.传输.发送控制({ type: "goal/stop", operationId, threadId: 运行选项.threadId }).catch(() => undefined);
+      }
       throw 错误;
     }
     return 结果;
@@ -71,7 +108,8 @@ export class 原生目标调用 {
 
   创建恢复(选项: GoalRunOptions): { 控制: 原生恢复IPC; 结果: Promise<CodexTurnResult> } {
     const 线程 = 选项.threadId;
-    if (this.恢复中.has(线程) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 线程)) {
+    if (this.不确定线程.has(线程)) throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+    if (this.准备中.has(线程) || this.恢复中.has(线程) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 线程)) {
       throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
     }
     const 恢复 = new 原生恢复IPC(this.传输, this.协议, 线程);
@@ -111,6 +149,13 @@ export class 原生目标调用 {
     if (typeof 值.operationId !== "string") return;
     const 项 = this.运行中.get(值.operationId);
     if (!项 || 值.threadId !== 项.options.threadId) return;
+    if (值.type === "goal/prepared") {
+      if (typeof 值.generation !== "string" || !/^[1-9][0-9]*$/.test(值.generation) || !项.准备) return this.失败(值.operationId, new Error("invalid goal preparation"));
+      const 准备 = 项.准备;
+      项.准备 = undefined;
+      准备.resolve(值.generation);
+      return;
+    }
     if (值.type === "goal/rejected") return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", "CODEX_THREAD_GOAL_FAILED"));
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;
     const 事件 = 值.event;
@@ -124,6 +169,9 @@ export class 原生目标调用 {
       return this.失败(操作, new TwinnyError("Codex Goal tracking failed", typeof 事件.code === "string" ? 事件.code : "CODEX_THREAD_GOAL_FAILED"));
     }
     if (事件.type === "result") {
+      if (this.准备中.has(项.options.threadId)) {
+        return this.失败(操作, new TwinnyError("Goal finished during thread preparation", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+      }
       if (!对象(事件.result) || 事件.result.threadId !== 项.options.threadId ||
           !["completed", "failed", "interrupted"].includes(String(事件.result.status)) || typeof 事件.result.text !== "string") {
         return this.失败(操作, new Error("invalid goal result"));
@@ -219,7 +267,9 @@ export class 原生目标调用 {
   private 失败(操作: string, 错误: Error): void {
     const 项 = this.运行中.get(操作);
     if (!项) return;
+    if (this.准备中.has(项.options.threadId)) this.不确定线程.add(项.options.threadId);
     this.运行中.delete(操作);
+    项.准备?.reject(错误);
     const 恢复 = this.恢复中.get(项.options.threadId);
     if (恢复?.操作 === 操作) {
       this.恢复中.delete(项.options.threadId);

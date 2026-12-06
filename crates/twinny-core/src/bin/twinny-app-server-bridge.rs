@@ -195,6 +195,7 @@ fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
         .ok_or("invalid action")?;
     let 动作 = match 动作.get("type").and_then(Value::as_str) {
         Some("get") if 动作.len() == 1 => 目标操作::获取,
+        Some("prepare") if 动作.len() == 1 => 目标操作::准备,
         Some("recover") if 动作.len() == 1 => 目标操作::恢复跟踪,
         Some("set") if 动作.len() == 2 => 目标操作::设置 {
             objective: 动作
@@ -359,6 +360,7 @@ fn 转换目标事件(
 
 struct 跟踪 {
     操作: String,
+    代次: u64,
     开始: Instant,
 }
 
@@ -591,7 +593,7 @@ async fn 运行(
                             }
                         }
                     },
-                    Some("goal/start") => {
+                    Some("goal/start" | "goal/prepare") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 参数 = 解析目标参数(&消息);
@@ -600,16 +602,41 @@ async fn 运行(
                             Err(e) => Err(e),
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
+                            Ok(参数) if 消息["type"] == "goal/prepare" && !matches!(参数.动作, 目标操作::准备) => Err("invalid prepare action".into()),
+                            Ok(参数) if 消息["type"] == "goal/start" && matches!(参数.动作, 目标操作::准备) => Err("invalid start action".into()),
                             Ok(参数) => tokio::select! {
                                 通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
-                                值 = 控制.开始(参数) => 值,
+                                值 = 控制.开始带代次(参数) => 值,
                             },
                         };
                         let 输出值 = match 回应 {
-                            Ok(()) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 开始 }); json!({"type":"goal/started","operationId":操作,"threadId":线程}) },
+                            Ok(代次) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始 }); json!({"type":if 消息["type"] == "goal/prepare" {"goal/prepared"} else {"goal/started"},"operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
                             Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
+                    },
+                    Some("goal/dispatch") => {
+                        let 操作 = 消息["operationId"].as_str().unwrap_or("").to_owned();
+                        let 线程 = 消息["threadId"].as_str().unwrap_or("").to_owned();
+                        let 代次 = 消息["generation"].as_str().and_then(|值| 值.parse::<u64>().ok());
+                        let 动作 = 消息["action"].as_object().and_then(|动作| match 动作.get("type").and_then(Value::as_str) {
+                            Some("get") if 动作.len() == 1 => Some(目标操作::获取),
+                            Some("set") if 动作.len() == 2 => 动作.get("objective").and_then(Value::as_str).filter(|值| !值.is_empty()).map(|objective| 目标操作::设置 { objective: objective.to_owned() }),
+                            _ => None,
+                        });
+                        let 回应 = if 消息.as_object().is_none_or(|对象| 对象.len() != 5) || !活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次) {
+                            Err("operation or generation does not match".to_owned())
+                        } else if let (Some(代次), Some(动作)) = (代次, 动作) {
+                            tokio::select! {
+                                通知 = &mut *输出停滞 => break '运行 Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
+                                值 = 控制.派发目标(操作.clone(), 线程.clone(), 代次, 动作) => 值,
+                            }
+                        } else { Err("invalid dispatch action".to_owned()) };
+                        let 值 = match 回应 {
+                            Ok(()) => json!({"type":"goal/dispatched","operationId":操作,"threadId":线程}),
+                            Err(错误) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":错误}),
+                        };
+                        if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
                     },
                     Some(种类 @ ("goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady" | "goal/recoveryLeaseLost")) => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();

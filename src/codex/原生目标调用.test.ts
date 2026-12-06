@@ -5,6 +5,99 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("准备完成后才运行线程准备并派发绑定代次的目标", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    let 完成准备!: () => void;
+    const 准备 = vi.fn(() => new Promise<void>((resolve) => { 完成准备 = resolve; }));
+    const 轮次: string[] = [];
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", objective: "goal", onTurnStarted: (id) => { 轮次.push(id); } }, 1000, 准备);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
+    const operationId = 命令[0]!.operationId;
+    输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "42" })}\n`);
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "turnStarted", turnId: "early" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(准备).toHaveBeenCalledOnce();
+    expect(轮次).toEqual(["early"]);
+    expect(命令).toHaveLength(1);
+    完成准备();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(命令[1]).toMatchObject({ type: "goal/dispatch", operationId, generation: "42", action: { type: "set", objective: "goal" } });
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
+    await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
+    协议.close();
+    输出.end();
+  });
+
+  it("准备期间跟踪失败时等待准备结束并封存线程", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    let 放行!: () => void;
+    let 已结束 = false;
+    const 等待 = new Promise<void>((resolve) => { 放行 = resolve; });
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, () => 等待);
+    void 结果.finally(() => { 已结束 = true; }).catch(() => undefined);
+    const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_FAILED" });
+    await new Promise((resolve) => setImmediate(resolve));
+    const operationId = 命令[0]!.operationId;
+    输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "7" })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event: { type: "failure", code: "CODEX_THREAD_GOAL_FAILED" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(已结束).toBe(false);
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
+    放行();
+    await 断言;
+    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
+    协议.close();
+    输出.end();
+  });
+
+  it("线程准备失败时停止对应跟踪且不派发目标", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, async () => { throw new Error("resume failed"); });
+    const 断言 = expect(结果).rejects.toThrow("resume failed");
+    await new Promise((resolve) => setImmediate(resolve));
+    const operationId = 命令[0]!.operationId;
+    输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "7" })}\n`);
+    await 断言;
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
+    协议.close();
+    输出.end();
+  });
+
   it("按线程分发恢复响应并在关闭时解除等待", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
