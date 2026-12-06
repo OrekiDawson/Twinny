@@ -109,7 +109,7 @@ function languageFixture(t) {
     frozenLegacy: { "src/old.ts": createHash("sha256").update(old).digest("hex") },
     allowedFiles: { "scripts/build.py": "CI 构建工具" },
   };
-  const save = () => writeFileSync(path.join(root, ".github", "rust-language-boundary.jsonc"), JSON.stringify(policy));
+  const save = () => writeFileSync(path.join(root, ".github", "rust-language-boundary.policy"), JSON.stringify(policy));
   save();
   return { root, policy, save, files: ["src/old.ts", "scripts/build.py"] };
 }
@@ -160,7 +160,7 @@ test("语言边界配置错误时拒绝通过", (t) => {
   policy.frozenLegacy["../outside.ts"] = "bad";
   save();
   assert.match(checkLanguageBoundary(root, files).join("\n"), /无效的存量冻结项/);
-  writeFileSync(path.join(root, ".github", "rust-language-boundary.jsonc"), "null");
+  writeFileSync(path.join(root, ".github", "rust-language-boundary.policy"), "null");
   assert.match(checkLanguageBoundary(root, files).join("\n"), /必须包含/);
 });
 
@@ -180,4 +180,19 @@ test("含方括号的真实路径按完整路径登记", (t) => {
   policy.allowedFiles["web/routes/[id].tsx"] = "Desktop UI";
   save();
   assert.deepEqual(checkLanguageBoundary(root, [...files, "web/routes/[id].tsx"]), []);
+});
+
+test("无扩展名资源须独立登记，脚本仍需代码例外", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  writeFileSync(path.join(root, "NOTICE"), "License notice\n");
+  writeFileSync(path.join(root, "LICENSE"), "#!/bin/sh\necho script\n");
+  policy.nonCodeResources = { NOTICE: "许可证声明" };
+  save();
+  assert.deepEqual(checkLanguageBoundary(root, [...files, "NOTICE"]), []);
+  assert.match(checkLanguageBoundary(root, [...files, "NOTICE", "LICENSE"]).join("\n"), /未用 Rust 违规.*LICENSE/);
+  writeFileSync(path.join(root, "NOTICE"), "#!/bin/sh\necho script\n");
+  assert.match(checkLanguageBoundary(root, [...files, "NOTICE"]).join("\n"), /未用 Rust 违规.*NOTICE/);
+  policy.nonCodeResources.NOTICE = "";
+  save();
+  assert.match(checkLanguageBoundary(root, [...files, "NOTICE"]).join("\n"), /无效的非代码资源项/);
 });

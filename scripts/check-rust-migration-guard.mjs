@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -97,7 +97,17 @@ export function checkMigrationGuard(root = repositoryRoot) {
 
 // 扫描 Git 追踪的整个项目，不依赖生产目录名称来认定新代码合法。
 const sourceExtension = /\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|fish|ksh|ps(?:1|d1|m1)|cmd|bat|kt|kts|java|scala|groovy|go|c|cc|cpp|cxx|h|hpp|cs|fs|fsx|rb|php|pl|lua|swift|m|mm|dart|zig|nim|r|jl|exs?|erl|hrl|clj[sc]?|lisp|vue|svelte|html|wasm)$/i;
-const extensionlessResources = new Set([".gitignore", ".python-version", "LICENSE"]);
+const 既有无扩展名资源 = new Set([".gitignore", ".python-version", "LICENSE"]);
+
+function 含解释器声明(file) {
+  const fd = openSync(file, "r");
+  try {
+    const header = Buffer.alloc(2);
+    return readSync(fd, header, 0, 2, 0) === 2 && header[0] === 35 && header[1] === 33;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function safeSourcePath(file) {
   return typeof file === "string" && file !== "" &&
@@ -111,7 +121,7 @@ function plainRecord(value) {
 export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
   let policy;
   try {
-    policy = JSON.parse(readFileSync(path.join(root, ".github", "rust-language-boundary.jsonc"), "utf8"));
+    policy = JSON.parse(readFileSync(path.join(root, ".github", "rust-language-boundary.policy"), "utf8"));
     trackedFiles ??= execFileSync("git", ["ls-files", "-z"], {
       cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
     }).split("\0").filter(Boolean);
@@ -119,13 +129,15 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
     return [`无法读取 Rust 语言边界或 Git 文件清单：${error.message}`];
   }
 
-  if (policy?.schemaVersion !== 1 || !plainRecord(policy.frozenLegacy) || !plainRecord(policy.allowedFiles)) {
+  if (policy?.schemaVersion !== 1 || !plainRecord(policy.frozenLegacy) || !plainRecord(policy.allowedFiles) ||
+      (policy.nonCodeResources !== undefined && !plainRecord(policy.nonCodeResources))) {
     return ["Rust 语言边界必须包含 schemaVersion 1、frozenLegacy 和 allowedFiles 对象"];
   }
 
   const files = new Set(trackedFiles);
   const errors = [];
   const { frozenLegacy, allowedFiles } = policy;
+  const nonCodeResources = policy.nonCodeResources ?? {};
   for (const [file, hash] of Object.entries(frozenLegacy)) {
     if (!safeSourcePath(file) || !file.startsWith("src/") || !sourceExtension.test(file) ||
         typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
@@ -143,6 +155,15 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
     }
   }
 
+  for (const [file, purpose] of Object.entries(nonCodeResources)) {
+    if (!safeSourcePath(file) || path.extname(file) !== "" || typeof purpose !== "string" || !purpose.trim()) {
+      errors.push(`无效的非代码资源项：${file}`);
+    } else if (!files.has(file)) {
+      errors.push(`资源文件已删除，请同步移除登记：${file}`);
+    }
+    if (Object.hasOwn(allowedFiles, file) || Object.hasOwn(frozenLegacy, file)) errors.push(`重复分类：${file}`);
+  }
+
   for (const file of files) {
     if (!safeSourcePath(file)) {
       errors.push(`无效 Git 文件路径：${file}`);
@@ -150,9 +171,17 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
     }
     const absolute = path.join(root, file);
     // 无扩展名文件可能由解释器直接执行，无法仅凭 shebang 判定。
-    const source = sourceExtension.test(file) || (path.extname(file) === "" && !extensionlessResources.has(file));
+    const extensionless = path.extname(file) === "";
     let bytes;
     try {
+      let source = sourceExtension.test(file) || extensionless;
+      if (extensionless && (既有无扩展名资源.has(file) || Object.hasOwn(nonCodeResources, file))) {
+        if (!lstatSync(absolute).isFile()) {
+          errors.push(`非代码资源必须是普通文件：${file}`);
+          continue;
+        }
+        source = 含解释器声明(absolute);
+      }
       if (!source) continue;
       if (!lstatSync(absolute).isFile()) {
         errors.push(`非 Rust 源文件必须是普通文件：${file}`);
