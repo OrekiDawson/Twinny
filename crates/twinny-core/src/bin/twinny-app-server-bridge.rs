@@ -420,6 +420,7 @@ struct 运行租约 {
     监督: tokio::task::JoinHandle<()>,
     已终态: bool,
     准备完成: bool,
+    待交付: Option<Value>,
 }
 
 struct 租约检查引用 {
@@ -434,14 +435,34 @@ impl Drop for 租约检查引用 {
     }
 }
 
-fn 尝试结算租约(租约: &mut HashMap<String, 运行租约>, 线程: &str) -> Result<(), &'static str> {
-    let 可结算 = 租约.get(线程).is_some_and(|项| 项.已终态 && 项.准备完成
-        && Arc::strong_count(&项.守卫) == 1 && 项.守卫.check().is_ok());
-    if !可结算 { return Ok(()); }
+fn 尝试结算租约(租约: &mut HashMap<String, 运行租约>, 线程: &str) -> Result<Option<Value>, &'static str> {
+    let Some(项) = 租约.get(线程) else { return Ok(None); };
+    if !项.已终态 || !项.准备完成 { return Ok(None); }
+    项.守卫.check().map_err(|_| "Goal running lease lost")?;
+    if Arc::strong_count(&项.守卫) != 1 { return Ok(None); }
     let 项 = 租约.remove(线程).expect("lease must exist");
     项.监督.abort();
     let 守卫 = Arc::try_unwrap(项.守卫).map_err(|_| "Goal lease settlement lost exclusive ownership")?;
-    守卫.resolve().map_err(|_| "Goal lease settlement failed")
+    守卫.resolve().map_err(|_| "Goal lease settlement failed")?;
+    Ok(项.待交付)
+}
+
+fn 交付已结算租约(
+    租约: &mut HashMap<String, 运行租约>, 线程: &str,
+    活动: &mut HashMap<String, 跟踪>, 发送: &mpsc::Sender<Vec<u8>>, 字节: &AtomicUsize,
+) -> Result<(), &'static str> {
+    if let Some(项) = 租约.get_mut(线程)
+        && let Some(帧) = &项.待交付
+        && !活动.get(线程).is_some_and(|跟踪| 帧["operationId"] == 跟踪.操作 && 帧["generation"] == 跟踪.代次.to_string())
+    {
+        项.待交付 = None;
+        项.已终态 = false;
+    }
+    if let Some(帧) = 尝试结算租约(租约, 线程)? {
+        活动.remove(线程);
+        输出(发送, 字节, 帧)?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -603,7 +624,7 @@ async fn 运行(
             _ = 租约引用已释放.notified() => {
                 let 线程: Vec<_> = 运行租约表.keys().cloned().collect();
                 for 线程 in 线程 {
-                    if let Err(e) = 尝试结算租约(&mut 运行租约表, &线程) { break '运行 Err(e.into()); }
+                    if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break '运行 Err(e.into()); }
                 }
             },
             _ = async { tokio::time::sleep_until(创建.as_ref().expect("reservation").截止).await }, if 创建.is_some() => {
@@ -701,11 +722,14 @@ async fn 运行(
                     if 内容["type"] == "shortTurnDiagnostic" {
                         内容["diagnostic"] = 跟踪.诊断.报告();
                     }
-                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
                     if 官方终态 {
-                        if let Some(项) = 运行租约表.get_mut(&线程) { 项.已终态 = true; }
-                        if let Err(e) = 尝试结算租约(&mut 运行租约表, &线程) { break Err(e.into()); }
+                        let Some(项) = 运行租约表.get_mut(&线程) else { break Err("Goal terminal without running lease".into()); };
+                        项.已终态 = true;
+                        项.待交付 = Some(json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容}));
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
+                        continue;
                     }
+                    if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容})) { break Err(e.into()); }
                 },
                 None => {
@@ -725,6 +749,7 @@ async fn 运行(
             },
             Some((线程, 操作, 代次)) = 失权接收.recv() => {
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                    if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                     原始隔离.标记未知(Some(线程.clone()));
                     活动.remove(&线程);
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal running lease lost; outcome unknown"}})) { break Err(e.into()); }
@@ -743,9 +768,10 @@ async fn 运行(
                     if let Some(项) = 准备任务.remove(&线程) { 准备字节 -= 项.字节; }
                     if 结果.is_ok() {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
-                        if let Err(e) = 尝试结算租约(&mut 运行租约表, &线程) { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
                     }
                     if let Err(_) = 结果 {
+                        if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                         原始隔离.标记未知(Some(线程.clone()));
                         if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
                             活动.remove(&线程);
@@ -962,7 +988,7 @@ async fn 运行(
                                 let _ = 监督发送.send((监督线程, 监督操作, 代次)).await;
                             }
                         });
-                        运行租约表.insert(线程.clone(), 运行租约 { 守卫, 监督, 已终态: false, 准备完成: false });
+                        运行租约表.insert(线程.clone(), 运行租约 { 守卫, 监督, 已终态: false, 准备完成: false, 待交付: None });
                         已用目标操作.insert(操作.clone());
                         let mut 诊断 = 短轮次诊断::default();
                         诊断.记录请求配置(&请求模型, &请求供应商);
@@ -1212,6 +1238,37 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn 终态交付等待结算且失效跟踪不会交付() {
+        let 目录 = std::env::temp_dir().join(format!("twinny-delivery-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&目录).unwrap();
+        for 有效 in [true, false] {
+            let 线程 = if 有效 { "valid" } else { "stale" };
+            let 守卫 = Arc::new(RunningGuard::acquire(&目录, 线程).unwrap());
+            let 引用 = 守卫.clone();
+            let 监督 = tokio::spawn(std::future::pending());
+            let 帧 = json!({"type":"goal/event","operationId":"op","threadId":线程,"generation":"1","event":{"type":"result"}});
+            let mut 表 = HashMap::from([(线程.to_owned(), 运行租约 { 守卫, 监督, 已终态: true, 准备完成: true, 待交付: Some(帧.clone()) })]);
+            let mut 活动 = HashMap::from([(线程.to_owned(), 跟踪 { 操作: "op".into(), 代次: 1, 开始: Instant::now(), 诊断: 短轮次诊断::default() })]);
+            let (发送, mut 接收) = mpsc::channel(4);
+            let 字节 = AtomicUsize::new(0);
+            交付已结算租约(&mut 表, 线程, &mut 活动, &发送, &字节).unwrap();
+            assert!(接收.try_recv().is_err());
+            assert!(goal_unknown_store::is_blocked(&目录, 线程).unwrap());
+            if !有效 { 活动.remove(线程); }
+            drop(引用);
+            交付已结算租约(&mut 表, 线程, &mut 活动, &发送, &字节).unwrap();
+            if 有效 {
+                assert_eq!(serde_json::from_slice::<Value>(&接收.try_recv().unwrap()).unwrap(), 帧);
+                assert!(!goal_unknown_store::is_blocked(&目录, 线程).unwrap());
+            } else {
+                assert!(接收.try_recv().is_err());
+                assert!(goal_unknown_store::is_blocked(&目录, 线程).unwrap());
+            }
+        }
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
     async fn 租约结算等待准备终态及最后检查引用() {
         let 目录 = std::env::temp_dir().join(format!("twinny-lease-settle-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&目录).unwrap();
@@ -1220,15 +1277,15 @@ mod tests {
             let 通知 = Arc::new(tokio::sync::Notify::new());
             let 引用 = 租约检查引用 { 守卫: Some(守卫.clone()), 已释放: 通知.clone() };
             let 监督 = tokio::spawn(std::future::pending());
-            let mut 表 = HashMap::from([("t".to_owned(), 运行租约 { 守卫, 监督, 已终态: 终态先到, 准备完成: !终态先到 })]);
-            尝试结算租约(&mut 表, "t").unwrap();
+            let mut 表 = HashMap::from([("t".to_owned(), 运行租约 { 守卫, 监督, 已终态: 终态先到, 准备完成: !终态先到, 待交付: Some(json!({"type":"result"})) })]);
+            assert_eq!(尝试结算租约(&mut 表, "t").unwrap(), None);
             assert!(twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
             { let 项 = 表.get_mut("t").unwrap(); 项.已终态 = true; 项.准备完成 = true; }
-            尝试结算租约(&mut 表, "t").unwrap();
+            assert_eq!(尝试结算租约(&mut 表, "t").unwrap(), None);
             assert!(表.contains_key("t"));
             drop(引用);
             tokio::time::timeout(Duration::from_secs(1), 通知.notified()).await.unwrap();
-            尝试结算租约(&mut 表, "t").unwrap();
+            assert_eq!(尝试结算租约(&mut 表, "t").unwrap(), Some(json!({"type":"result"})));
             assert!(!表.contains_key("t"));
             assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
         }
@@ -1244,7 +1301,7 @@ mod tests {
         std::fs::remove_file(&标记).unwrap();
         std::fs::create_dir(&标记).unwrap();
         let 监督 = tokio::spawn(std::future::pending());
-        let mut 表 = HashMap::from([("t".to_owned(), 运行租约 { 守卫, 监督, 已终态: true, 准备完成: true })]);
+        let mut 表 = HashMap::from([("t".to_owned(), 运行租约 { 守卫, 监督, 已终态: true, 准备完成: true, 待交付: Some(json!({"type":"result"})) })]);
         assert_eq!(尝试结算租约(&mut 表, "t"), Err("Goal lease settlement failed"));
         assert!(twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
         std::fs::remove_dir_all(目录).unwrap();
