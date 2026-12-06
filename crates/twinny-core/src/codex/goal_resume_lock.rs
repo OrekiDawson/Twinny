@@ -59,6 +59,32 @@ fn 设定时间(目录: &Path, 毫秒数: i64) -> io::Result<()> {
     fs::set_times(目录, fs::FileTimes::new().set_modified(时间))
 }
 
+fn 创建锁目录<C, M>(mut 创建: C, mut 读取: M) -> Result<(), 锁错误>
+where
+    C: FnMut() -> io::Result<()>,
+    M: FnMut() -> io::Result<i64>,
+{
+    for _ in 0..8 {
+        match 创建() {
+            Ok(()) => return Ok(()),
+            Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => match 读取() {
+                Ok(时间) => {
+                    // 读取与删除之间可能出现新的持有者，过期目录不能安全自动回收。
+                    return if 时间 >= 毫秒(SystemTime::now())? - 过期毫秒 {
+                        Err(锁错误::忙碌)
+                    } else {
+                        Err(锁错误::过期待处理)
+                    };
+                }
+                Err(错误) if 错误.kind() == io::ErrorKind::NotFound => continue,
+                Err(错误) => return Err(错误.into()),
+            },
+            Err(错误) => return Err(错误.into()),
+        }
+    }
+    Err(锁错误::忙碌)
+}
+
 fn 锁目录(根: &Path, 范围: 锁范围, 线程: &str) -> PathBuf {
     let 名称 = match 范围 {
         锁范围::状态 => "twinny-goal-resume-state.locktarget.lock".to_owned(),
@@ -87,18 +113,7 @@ impl 目标租约 {
         }
         fs::create_dir_all(根)?;
         let 目录 = 锁目录(根, 范围, 线程);
-        match fs::create_dir(&目录) {
-            Ok(()) => (),
-            Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => {
-                let 旧时间 = 修改时间(&目录)?;
-                if 旧时间 >= 毫秒(SystemTime::now())? - 过期毫秒 {
-                    return Err(锁错误::忙碌);
-                }
-                // 读取 mtime 与删除目录之间可能已出现新的持有者，不能安全自动回收。
-                return Err(锁错误::过期待处理);
-            }
-            Err(错误) => return Err(错误.into()),
-        }
+        创建锁目录(|| fs::create_dir(&目录), || 修改时间(&目录))?;
         let 初始化 = (|| -> io::Result<(i64, bool)> {
             let 当前 = 毫秒(SystemTime::now())?;
             let 探测 = (当前.div_euclid(1000) + 1) * 1000 + 5;
@@ -218,6 +233,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn 锁目录读取时消失可重试且其他错误不隐藏() {
+        let 次数 = std::cell::Cell::new(0);
+        创建锁目录(
+            || {
+                let 当前 = 次数.get();
+                次数.set(当前 + 1);
+                if 当前 == 0 {
+                    Err(io::ErrorKind::AlreadyExists.into())
+                } else {
+                    Ok(())
+                }
+            },
+            || Err(io::ErrorKind::NotFound.into()),
+        )
+        .unwrap();
+        assert_eq!(次数.get(), 2);
+        assert!(matches!(
+            创建锁目录(
+                || Err(io::ErrorKind::AlreadyExists.into()),
+                || Err(io::ErrorKind::NotFound.into())
+            ),
+            Err(锁错误::忙碌)
+        ));
+        assert!(matches!(
+            创建锁目录(|| Err(io::ErrorKind::AlreadyExists.into()), || Err(io::ErrorKind::PermissionDenied.into())),
+            Err(锁错误::文件(错误)) if 错误.kind() == io::ErrorKind::PermissionDenied
+        ));
     }
 
     #[tokio::test]
