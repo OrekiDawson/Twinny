@@ -941,19 +941,6 @@ impl 目标控制器 {
         接收.await.map_err(|_| "控制器已关闭".to_owned())
     }
 
-    pub(crate) async fn 恢复租约失权按代次(
-        &self,
-        线程: String,
-        代次: u64,
-    ) -> Result<bool, String> {
-        let (发送, 接收) = oneshot::channel();
-        self.命令
-            .send(命令::租约失权按代次(None, 线程, 代次, 发送))
-            .await
-            .map_err(|_| "控制器已关闭".to_owned())?;
-        接收.await.map_err(|_| "控制器已关闭".to_owned())
-    }
-
     /// 仅封存匹配代次；提示不表示上游停止，也不解除调用侧关联或写入守卫。
     pub async fn 运行租约失权(&self, 线程: String, 代次: u64) -> Result<bool, String> {
         let (发送, 接收) = oneshot::channel();

@@ -267,12 +267,19 @@ impl 恢复资源 {
         .await
     }
 
-    pub async fn 写入标记(&self, 标记: Option<f64>) -> Result<(), 恢复错误> {
+    pub async fn 写入标记(
+        &self,
+        操作: String,
+        代次: u64,
+        标记: Option<f64>,
+    ) -> Result<(), 恢复错误> {
         let 目录 = self.目录.clone();
         let 线程 = self.线程.clone();
         let 运行锁 = self.运行锁.clone();
         let 恢复锁 = self.恢复锁.clone();
-        持租约执行控制器状态写入(
+        let 控制器 = self.控制器.clone();
+        let 控制线程 = self.线程.clone();
+        持租约执行状态写入(
             self.运行锁.clone(),
             self.恢复锁.clone(),
             |锁| 锁.检查().is_ok(),
@@ -292,7 +299,9 @@ impl 恢复资源 {
                     _ => 恢复错误::基础设施,
                 })
             },
-            (self.控制器.clone(), self.线程.clone()),
+            move || async move {
+                let _ = 控制器.恢复租约失权绑定(操作, 控制线程, 代次).await;
+            },
         )
         .await
         .map_err(|_| 恢复错误::基础设施)?
@@ -417,7 +426,7 @@ impl 恢复资源 {
                 超时,
                 请求令牌,
                 (Some(self.租约检查()), 标记.clone()),
-                (操作, 代次),
+                (操作.clone(), 代次),
             )
             .map_err(恢复错误::请求)?;
         let 资源 = self.clone();
@@ -428,17 +437,17 @@ impl 恢复资源 {
             let mut 保护 = 双租约保护::新建(&运行检查, &恢复检查, 资源.运行锁.订阅失权(), 资源.恢复锁.订阅失权());
             let 等待响应 = 保护.执行(async move {
                 接收.await.map_err(|_| 恢复错误::基础设施)?.map_err(恢复错误::请求)
-            }, || async { let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await; });
+            }, || async { let _ = 资源.控制器.恢复租约失权绑定(操作.clone(), 资源.线程.clone(), 代次).await; });
             tokio::select! {
                 biased;
-                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await; },
+                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权绑定(操作.clone(), 资源.线程.clone(), 代次).await; },
                 结果 = 等待响应 => {
                     let 无可靠结果 = matches!(结果, Err(恢复错误::租约失权 | 恢复错误::基础设施 | 恢复错误::请求(恢复请求错误::租约失权 | 恢复请求错误::结果未知 | 恢复请求错误::已关闭)));
                     let 顺序 = if !无可靠结果 && 标记.load(Ordering::Acquire) {
                         恢复响应顺序::已入队 { 请求令牌 }
                     } else { 恢复响应顺序::无可靠屏障 };
                     if 发送.send(带屏障恢复结果 { 结果, 顺序 }).is_err() {
-                        let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await;
+                        let _ = 资源.控制器.恢复租约失权绑定(操作.clone(), 资源.线程.clone(), 代次).await;
                     }
                 }
             }
@@ -459,7 +468,7 @@ impl 恢复资源 {
         let 接收 = self
             .控制器
             .发起带屏障恢复本地操作(
-                操作,
+                操作.clone(),
                 self.线程.clone(),
                 代次,
                 请求令牌,
@@ -479,11 +488,11 @@ impl 恢复资源 {
                     .map_err(|_| 恢复错误::基础设施)?
                     .map_err(|_| 恢复错误::基础设施)
             }, || async {
-                let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await;
+                let _ = 资源.控制器.恢复租约失权绑定(操作.clone(), 资源.线程.clone(), 代次).await;
             });
             tokio::select! {
                 biased;
-                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await; },
+                _ = 发送.closed() => { let _ = 资源.控制器.恢复租约失权绑定(操作.clone(), 资源.线程.clone(), 代次).await; },
                 结果 = 执行 => {
                     let 顺序 = if 结果.is_ok() { 恢复响应顺序::已入队 { 请求令牌 } }
                         else { 恢复响应顺序::无可靠屏障 };
@@ -491,7 +500,7 @@ impl 恢复资源 {
                         资源.已就绪.store(true, std::sync::atomic::Ordering::Release);
                     }
                     if 发送.send(带屏障恢复结果 { 结果: 结果.map(|()| json!({})), 顺序 }).is_err() {
-                        let _ = 资源.控制器.恢复租约失权按代次(资源.线程.clone(), 代次).await;
+                        let _ = 资源.控制器.恢复租约失权绑定(操作.clone(), 资源.线程.clone(), 代次).await;
                     }
                 }
             }
@@ -1180,6 +1189,20 @@ mod tests {
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
+        let 错误操作 = 资源
+            .发起代次绑定请求带有序屏障(
+                "other".into(),
+                新代次,
+                "thread/resume".into(),
+                json!({"threadId":"t"}),
+                Duration::from_secs(5),
+                4,
+            )
+            .unwrap();
+        drop(错误操作);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
         let 匹配 = 资源
             .发起代次绑定请求带有序屏障(
                 "op".into(),
@@ -1187,14 +1210,14 @@ mod tests {
                 "thread/goal/get".into(),
                 json!({"threadId":"t"}),
                 Duration::from_secs(5),
-                4,
+                5,
             )
             .unwrap();
         let 结果 = tokio::time::timeout(Duration::from_secs(5), 匹配)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(结果.顺序, 恢复响应顺序::已入队 { 请求令牌: 4 });
+        assert_eq!(结果.顺序, 恢复响应顺序::已入队 { 请求令牌: 5 });
         assert_eq!(结果.结果.unwrap()["goal"]["status"], "active");
         drop(资源);
         assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
@@ -2554,8 +2577,8 @@ mod tests {
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
-        控制
-            .开始(目标启动参数 {
+        let 代次 = 控制
+            .开始带代次(目标启动参数 {
                 操作: "op".into(),
                 线程: "t".into(),
                 动作: 目标操作::恢复跟踪,
@@ -2565,7 +2588,7 @@ mod tests {
             .await
             .unwrap();
         let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
-        资源.写入标记(Some(42.0)).await.unwrap();
+        资源.写入标记("op".into(), 代次, Some(42.0)).await.unwrap();
         let 请求资源 = 资源.clone();
         let 请求 = tokio::spawn(async move {
             请求资源
@@ -2720,8 +2743,8 @@ mod tests {
         let 进程 = test_app_server("Start-Sleep -Seconds 60", "exec sleep 60").await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, _事件) = 目标控制器::启动(连接, 上游);
-        控制
-            .开始(目标启动参数 {
+        let 代次 = 控制
+            .开始带代次(目标启动参数 {
                 操作: "op".into(),
                 线程: "t".into(),
                 动作: 目标操作::恢复跟踪,
@@ -2731,11 +2754,12 @@ mod tests {
             .await
             .unwrap();
         let 资源 = Arc::new(恢复资源::获取(目录.0.clone(), "t".into(), 控制.clone()).unwrap());
-        资源.写入标记(Some(42.0)).await.unwrap();
+        资源.写入标记("op".into(), 代次, Some(42.0)).await.unwrap();
         assert_eq!(资源.读取标记().await.unwrap(), Some(42.0));
         let 状态锁 = 目标租约::获取(&目录.0, 锁范围::状态, "").unwrap();
         let 写资源 = 资源.clone();
-        let mut 写入 = tokio::spawn(async move { 写资源.写入标记(Some(43.0)).await });
+        let mut 写入 =
+            tokio::spawn(async move { 写资源.写入标记("op".into(), 代次, Some(43.0)).await });
         assert!(
             tokio::time::timeout(Duration::from_millis(150), &mut 写入)
                 .await
