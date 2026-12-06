@@ -53,6 +53,10 @@ def 读取字段(输出):
 
 
 def 属性查询配置(仓库):
+    Git根 = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=仓库,
+                           stdout=subprocess.PIPE, check=True).stdout
+    if not Path(os.fsdecode(Git根.rstrip(b"\r\n"))).samefile(仓库):
+        raise ValueError("发行换行策略必须使用当前仓库的 Git 根目录")
     # --cached 仍受 info/attributes 影响；拒绝本地覆盖，并禁止系统/用户属性。
     本地属性 = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"],

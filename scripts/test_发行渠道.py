@@ -179,7 +179,7 @@ class 发行测试(unittest.TestCase):
             文件.write_bytes(b"bad\r\n")
             结果 = subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
                                  cwd=根, capture_output=True,
-                                 env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+                                 env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "1"})
             self.assertEqual(结果.returncode, 1)
             诊断 = 结果.stderr.decode("utf-8")
             self.assertIn("必须使用 LF", 诊断)
@@ -245,6 +245,21 @@ class 发行测试(unittest.TestCase):
             (暂存 / "README.md").write_bytes(b"hello\n")
             准备发行(仓库, 暂存)
             self.assertEqual((暂存 / "README.md").read_bytes(), b"hello\n")
+
+    def test_嵌套源码快照不得使用外层Git属性(self):
+        from 检查换行 import 准备发行
+        with tempfile.TemporaryDirectory() as 目录:
+            外层 = Path(目录)
+            subprocess.run(["git", "init", "-q"], cwd=外层, check=True)
+            (外层 / ".gitattributes").write_bytes(b"*.cmd -text\n")
+            subprocess.run(["git", "add", ".gitattributes"], cwd=外层, check=True)
+            快照 = 外层 / "snapshot"
+            暂存 = 快照 / "stage"
+            暂存.mkdir(parents=True)
+            (暂存 / "setup.cmd").write_bytes(b"@echo off\n")
+            with self.assertRaisesRegex(ValueError, "Git 根目录"):
+                准备发行(快照, 暂存)
+            self.assertEqual((暂存 / "setup.cmd").read_bytes(), b"@echo off\n")
 
     def test_归档拒绝错误版本及损坏条目头(self):
         内容 = 构造归档("1.0.0-alpha.1")
@@ -451,7 +466,8 @@ def 校验并创建进程(*位置参数, **关键字参数):
     return 原进程创建(*位置参数, **关键字参数)
 subprocess.Popen = 校验并创建进程
 def fake_git(args, **kwargs):
-    if (args == ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"]
+    if (args in (["git", "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"],
+                 ["git", "rev-parse", "--show-toplevel"])
             and os.path.realpath(kwargs.get("cwd", "")) == os.path.dirname(__file__)):
         with 原进程创建(args, cwd=kwargs["cwd"], stdout=subprocess.PIPE) as 进程:
             内容, _ = 进程.communicate()
