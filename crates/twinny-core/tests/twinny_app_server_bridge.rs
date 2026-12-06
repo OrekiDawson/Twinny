@@ -129,6 +129,12 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"resume-target\"}},\"model\":\"m\",\"modelProvider\":\"p\",\"reasoningEffort\":\"high\"}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/settings/update") && line.contains("resume-target") {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+  } else if line.contains("test/resume-short") {
+   for turn in ["resume-short-one", "resume-short-two", "resume-short-three"] {
+    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"resume-target\",\"turn\":{{\"id\":\"{turn}\"}}}}}}").unwrap();
+    writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"resume-target\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"completed\"}}}}}}").unwrap();
+   }
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("test/resume-finish") {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
    writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"resume-target\"}}}}").unwrap();
@@ -1269,6 +1275,20 @@ fn 原子恢复登记后透传审批并在终态结算租约() {
         }
         assert_ne!(帧["event"]["type"], "upstreamError", "{帧}");
         if 帧["message"]["method"] == "fixture/resumed" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"id":8,"method":"test/resume-short","params":{"threadId":"other"}}}));
+    loop {
+        let 帧 = 桥.next();
+        assert_ne!(帧["event"]["type"], "result", "{帧}");
+        if 帧["event"]["type"] == "shortTurnDiagnostic" {
+            let 诊断 = &帧["event"]["diagnostic"];
+            assert_eq!(诊断["requestedModel"], "m");
+            assert_eq!(诊断["requestedProvider"], "p");
+            assert_eq!(诊断["confirmedModel"], "m");
+            assert_eq!(诊断["confirmedProvider"], "p");
+            assert_eq!(诊断["turns"].as_array().unwrap().len(), 3);
             break;
         }
     }

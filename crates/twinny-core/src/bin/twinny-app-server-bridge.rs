@@ -1261,6 +1261,8 @@ async fn 运行(
                             continue;
                         }
                         let (_, 参数, 请求超时, 完成超时) = 参数.expect("validated recovery parameters");
+                        let mut 诊断 = 短轮次诊断::default();
+                        诊断.记录请求配置(&参数.模型, &参数.供应商);
                         let 根 = codex主目录(&配置);
                         let Some(根) = 根 else {
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
@@ -1315,7 +1317,7 @@ async fn 运行(
                         运行租约表.insert(线程.clone(), 运行租约 { 守卫, 监督, 已终态: false, 准备完成: false, 待交付: None });
                         恢复跟踪表.insert(线程.clone(), 恢复跟踪 { 服务, 结果: None, 已终态: false });
                         已用目标操作.insert(操作.clone());
-                        活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now(), 诊断: 短轮次诊断::default() });
+                        活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now(), 诊断 });
                         准备字节 += 大小;
                         准备任务.insert(线程.clone(), 目标准备任务 { 操作: 操作.clone(), 代次, 字节: 大小, 句柄, 暂停就绪: None });
                         let _ = 代次发送.send(代次);
