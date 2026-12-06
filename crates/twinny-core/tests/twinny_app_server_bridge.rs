@@ -292,7 +292,7 @@ fn 原子目标运行准备中取消后封存线程() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"lease-thread","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"lease-thread","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"lease-thread","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
     assert_eq!(桥.next()["type"], "goal/started");
     assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
     桥.send(json!({"type":"goal/stop","operationId":"run","threadId":"lease-thread"}));
@@ -315,7 +315,7 @@ fn 原子目标运行准备并透传审批() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
+    桥.send(json!({"type":"goal/run","operationId":"run","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
     let 开始 = 桥.next();
     assert_eq!(开始["type"], "goal/started");
     let 代次 = 开始["generation"].clone();

@@ -361,6 +361,7 @@ impl 目标控制器 {
             || 恢复参数.get("model").and_then(Value::as_str) != Some(&模型)
             || 恢复参数.get("modelProvider").and_then(Value::as_str) != Some(&供应商)
             || 设置参数.get("threadId").and_then(Value::as_str) != Some(&启动.线程)
+            || 设置参数.pointer("/collaborationMode/mode").and_then(Value::as_str) != Some("default")
             || 设置参数.pointer("/collaborationMode/settings/model").and_then(Value::as_str) != Some(&模型)
             || 设置参数.pointer("/collaborationMode/settings/reasoning_effort").and_then(Value::as_str) != 强度.as_deref()
             || !matches!(&启动.动作, 目标操作::获取 | 目标操作::设置 { .. })
@@ -393,12 +394,7 @@ impl 目标控制器 {
         let (屏障, 确认) = oneshot::channel();
         let 更新 = self.准备请求(操作.clone(), 线程.clone(), 代次, "thread/settings/update".into(), 设置参数, 超时, 屏障).await;
         确认.await.map_err(|_| "事件屏障已关闭".to_owned())?;
-        match 更新 {
-            Ok(_) => (),
-            Err(恢复请求错误::不支持) if 响应.get("model").and_then(Value::as_str) == Some(&模型)
-                && 响应.get("reasoningEffort").and_then(Value::as_str) == 强度.as_deref() => (),
-            Err(错误) => return Err(错误.to_string()),
-        }
+        更新.map_err(|错误| 错误.to_string())?;
         self.派发目标(操作, 线程, 代次, 动作).await?;
         守卫.已派发 = true;
         Ok(代次)
@@ -1393,7 +1389,7 @@ mod tests {
         let 准备参数 = 目标准备参数 {
             启动,
             恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
-            设置参数: json!({"threadId":"a","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}}),
+            设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}}),
             模型: "m".into(), 供应商: "p".into(), 强度: None,
         };
         let (登记, 等待登记) = oneshot::channel();
@@ -1458,10 +1454,73 @@ mod tests {
         let 参数 = 目标准备参数 {
             启动,
             恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
-            设置参数: json!({"threadId":"a","collaborationMode":{"settings":{"model":"m","reasoning_effort":null}}}),
+            设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}}),
             模型: "m".into(), 供应商: "p".into(), 强度: None,
         };
         tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(参数)).await.unwrap().unwrap();
+        let _ = 控制.关闭().await;
+        let _ = 消费.await;
+    }
+
+    #[tokio::test]
+    async fn 非默认模式不得开始目标准备() {
+        let 进程 = test_app_server(
+            r#"$null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"test/request-received"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"method":"test/request-received"}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::获取;
+        let 参数 = 目标准备参数 {
+            启动,
+            恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
+            设置参数: json!({"threadId":"a","collaborationMode":{"mode":"plan","settings":{"model":"m","reasoning_effort":null}}}),
+            模型: "m".into(), 供应商: "p".into(), 强度: None,
+        };
+        assert!(控制.准备并派发(参数).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(200), 事件.recv()).await.is_err());
+        let _ = 控制.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 设置不支持时不得派发目标() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{thread=@{id='a'};model='m';modelProvider='p';reasoningEffort=$null}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;error=@{code=-32601;message='not found'}}|ConvertTo-Json -Compress)); $c=[Console]::In.ReadLine(); if($null -ne $c){[Console]::Out.WriteLine('{"method":"test/unexpected"}')}; Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"thread":{"id":"a"},"model":"m","modelProvider":"p","reasoningEffort":null}}'; IFS= read -r b; printf '%s\n' '{"id":2,"error":{"code":-32601,"message":"not found"}}'; if IFS= read -r c; then printf '%s\n' '{"method":"test/unexpected"}'; fi; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let (通知发送, mut 通知接收) = mpsc::channel(1);
+        let 消费 = tokio::spawn(async move {
+            while let Some(事件) = 事件.recv().await {
+                if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件 {
+                    if 值["method"] == "test/unexpected" { let _ = 通知发送.send(()).await; }
+                }
+            }
+        });
+        let mut 启动 = 参数("a", "op", Duration::ZERO);
+        启动.动作 = 目标操作::获取;
+        let 准备参数 = 目标准备参数 {
+            启动,
+            恢复参数: json!({"threadId":"a","model":"m","modelProvider":"p"}),
+            设置参数: json!({"threadId":"a","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}}),
+            模型: "m".into(), 供应商: "p".into(), 强度: None,
+        };
+        let 错误 = tokio::time::timeout(Duration::from_secs(5), 控制.准备并派发(准备参数)).await.unwrap().unwrap_err();
+        assert!(错误.contains("not supported"), "{错误}");
+        assert!(tokio::time::timeout(Duration::from_millis(250), 通知接收.recv()).await.is_err());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut 再次启动 = 参数("a", "next", Duration::ZERO);
+                再次启动.动作 = 目标操作::准备;
+                match 控制.开始带代次(再次启动).await {
+                    Err(错误) if 错误.contains("上游执行结果未知") => break,
+                    Err(_) => tokio::task::yield_now().await,
+                    Ok(_) => panic!("设置失败后不得允许新跟踪"),
+                }
+            }
+        }).await.unwrap();
         let _ = 控制.关闭().await;
         let _ = 消费.await;
     }
