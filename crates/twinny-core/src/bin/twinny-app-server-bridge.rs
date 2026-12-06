@@ -500,7 +500,7 @@ fn 交付已结算租约(
 ) -> Result<(), &'static str> {
     if let Some(项) = 租约.get_mut(线程)
         && let Some(帧) = &项.待交付
-        && !活动.get(线程).is_some_and(|跟踪| 帧["operationId"] == 跟踪.操作 && 帧["generation"] == 跟踪.代次.to_string())
+        && !活动.get(线程).is_some_and(|跟踪| 帧["operationId"] == 跟踪.操作 && 帧["generation"] == 跟踪.代次)
     {
         项.待交付 = None;
         项.已终态 = false;
@@ -793,9 +793,8 @@ async fn 运行(
                         项.已终态 = true;
                         项.待交付 = Some(json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容}));
                         #[cfg(test)]
-                        if 线程 == "t" && 配置.测试闸门.is_some() {
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"test/pending"})) { break Err(e.into()); }
-                        }
+                        if 线程 == "t" && 配置.测试闸门.is_some()
+                            && let Err(e) = 输出(输出队列, 字节, json!({"type":"test/pending"})) { break Err(e.into()); }
                         if let Some(项) = 恢复跟踪表.get_mut(&线程) { 项.已终态 = true; }
                         if 恢复跟踪表.get(&线程).is_some_and(|项| 项.结果.is_some()) {
                             let 项 = 恢复跟踪表.remove(&线程).expect("recovery exists");
@@ -882,7 +881,7 @@ async fn 运行(
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
                         if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
                     }
-                    if let Err(_) = 结果 {
+                    if 结果.is_err() {
                         运行协调表.remove(&线程);
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                         原始隔离.标记未知(Some(线程.clone()));
@@ -1266,12 +1265,8 @@ async fn 运行(
                             && 代次.is_some() && 恢复请求编号.len() < 64
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
                         let mut 帧 = json!({"type":"goal/pauseResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本});
-                        if !有效 || 服务.is_none() || 守卫.is_none() {
-                            帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal pause is unavailable"});
-                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
-                        } else {
-                            let 服务 = 服务.unwrap();
-                            暂停守卫表.insert(编号.clone(), (服务.clone(), 守卫.unwrap()));
+                        if let (true, Some(服务), Some(守卫)) = (有效, 服务, 守卫) {
+                            暂停守卫表.insert(编号.clone(), (服务.clone(), 守卫));
                             恢复请求编号.insert(编号);
                             let 控制 = 控制.clone();
                             let 失败发送 = 协调失败发送.clone();
@@ -1290,6 +1285,9 @@ async fn 运行(
                                 }
                                 if 控制.输出协调响应(帧).await.is_err() { let _ = 失败发送.send(()).await; }
                             });
+                        } else {
+                            帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal pause is unavailable"});
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                         }
                     },
                     Some("goal/turnRequest") => {

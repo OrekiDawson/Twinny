@@ -1133,8 +1133,8 @@ mod tests {
                         }
                     } else {
                         let 键 = (条目轮次.to_owned(), 编号.to_owned());
-                        if 条目.len() >= 64 && !条目.contains_key(&键) {
-                            if let Some(旧键) = 条目顺序.pop_front() {
+                        if 条目.len() >= 64 && !条目.contains_key(&键)
+                            && let Some(旧键) = 条目顺序.pop_front() {
                                 条目.remove(&旧键);
                                 if 丢失轮次.len() < 64 || 丢失轮次.contains(&旧键.0) {
                                     丢失轮次.insert(旧键.0);
@@ -1142,7 +1142,6 @@ mod tests {
                                     丢失轮次超限 = true;
                                 }
                             }
-                        }
                         if !条目.contains_key(&键) {
                             条目顺序.push_back(键.clone());
                         }

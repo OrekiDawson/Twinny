@@ -134,12 +134,21 @@ const 写入完成: u8 = 2;
 const 已应用: u8 = 4;
 const 写入开始: u8 = 8;
 
+fn 更新状态(状态: &AtomicU8, 禁止位: u8, 设置位: u8) -> bool {
+    let mut 当前 = 状态.load(Ordering::Acquire);
+    loop {
+        if 当前 & 禁止位 != 0 { return false; }
+        match 状态.compare_exchange_weak(当前, 当前 | 设置位, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(实际) => 当前 = 实际,
+        }
+    }
+}
+
 impl 内部请求响应 {
     pub fn 取消(&mut self) {
         if let Some((标识, 状态, 注册表)) = &self.有序状态 {
-            let _ = 状态.fetch_update(Ordering::AcqRel, Ordering::Acquire, |当前| {
-                (当前 & 已应用 == 0).then_some(当前 | 有序已取消)
-            });
+            更新状态(状态, 已应用, 有序已取消);
             注册表.lock().expect("ordered requests").remove(标识);
         }
         self.接收.close();
@@ -409,8 +418,9 @@ impl Codex连接 {
         if 注册表.len() >= 待回复上限 {
             return Err(连接错误::请求过多);
         }
-        let 标识 = self.有序编号.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |值| 值.checked_add(1))
-            .map_err(|_| 连接错误::请求过多)?;
+        let 标识 = self.有序编号.load(Ordering::Relaxed);
+        let 后续 = 标识.checked_add(1).ok_or(连接错误::请求过多)?;
+        self.有序编号.store(后续, Ordering::Relaxed);
         let 状态 = Arc::new(AtomicU8::new(0));
         注册表.insert(标识, 状态.clone());
         drop(注册表);
@@ -1059,9 +1069,7 @@ async fn 运行连接(
                     if let Some((_, 状态)) = &有序标识 {
                         #[cfg(test)]
                         tests::等待写入竞争闸门(&方法, false).await;
-                        if 状态.fetch_update(Ordering::AcqRel, Ordering::Acquire, |当前| {
-                            (当前 & 有序已取消 == 0).then_some(当前 | 写入开始)
-                        }).is_err() {
+                        if !更新状态(状态, 有序已取消, 写入开始) {
                             if let Some(跟踪) = 写入跟踪 { let _ = 跟踪.终结.send(写入终结::未发送); }
                             let _ = 回复.send(Err(连接错误::已断开));
                             continue;
@@ -1516,7 +1524,7 @@ mod tests {
         assert_eq!(收到标识, 标识);
         assert_eq!(响应.尝试应用().unwrap()["result"], json!({"ok":true}));
         确认.send(true).unwrap();
-        assert_eq!(完成.await.unwrap(), true);
+        assert!(完成.await.unwrap());
         assert!(matches!(流.recv有序项().await, Some((3, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "after"));
         let _ = 连接.关闭().await;
     }
@@ -1586,7 +1594,7 @@ mod tests {
         assert_eq!(标识, 新标识);
         assert_eq!(响应.尝试应用().unwrap()["result"], json!({"new":true}));
         确认.send(false).unwrap();
-        assert_eq!(完成.await.unwrap(), false);
+        assert!(!完成.await.unwrap());
         let _ = 连接.关闭().await;
     }
 
@@ -1670,9 +1678,8 @@ mod tests {
         let 关闭 = tokio::spawn(async move { 关闭连接.关闭().await });
         let 通知 = tokio::time::timeout(Duration::from_secs(20), async {
             while let Some((_, 项)) = 事件.recv有序项().await {
-                if let 连接流项::事件(AppServerEvent::Notification(v)) = 项 {
-                    if v["method"] == "test/staged-before-close" { return true; }
-                }
+                if let 连接流项::事件(AppServerEvent::Notification(v)) = 项
+                    && v["method"] == "test/staged-before-close" { return true; }
             }
             false
         }).await.unwrap();

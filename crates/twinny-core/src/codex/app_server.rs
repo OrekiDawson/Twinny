@@ -228,14 +228,13 @@ async fn read_stream_event_parts(
     #[cfg(test)] delay_reads_until_exit: bool,
 ) -> Result<StreamEvent, AppServerError> {
     loop {
-        if let Some((status, deadline)) = *exit_drain {
-            if tokio::time::Instant::now() >= deadline {
+        if let Some((status, deadline)) = *exit_drain
+            && tokio::time::Instant::now() >= deadline {
                 return Ok(StreamEvent {
                     event: AppServerEvent::Exited(status),
                     encoded_bytes: 0,
                 });
             }
-        }
         if !*stdout_open && !*stderr_open {
             if let Some((status, _)) = *exit_drain {
                 return Ok(StreamEvent {

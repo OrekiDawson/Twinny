@@ -945,7 +945,7 @@ fn 原子目标运行桥接重启后拒绝未知结果() {
     let stdout = child.stdout.take().unwrap();
     let (tx, lines) = mpsc::channel();
     std::thread::spawn(move || for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        if let Ok(value) = serde_json::from_str(&line) { if tx.send(value).is_err() { break; } }
+        if let Ok(value) = serde_json::from_str(&line) && tx.send(value).is_err() { break; }
     });
     let mut second = 桥接 { child, input, lines };
     initialize(&mut second);

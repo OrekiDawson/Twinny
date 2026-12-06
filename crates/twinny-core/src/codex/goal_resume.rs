@@ -1270,11 +1270,9 @@ mod tests {
                     ..
                 } = 事件
                     && 值["method"] == "fixture/recovery-held"
-                {
-                    if let Some(到达) = 到达.take() {
+                    && let Some(到达) = 到达.take() {
                         let _ = 到达.send(());
                     }
-                }
             }
         });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
@@ -1383,13 +1381,10 @@ mod tests {
                     事件: crate::codex::app_server::AppServerEvent::Notification(值),
                     ..
                 } = 事件
-                {
-                    if 值["method"] == "fixture/pause-held" {
-                        if let Some(发送) = 到达.take() {
+                    && 值["method"] == "fixture/pause-held"
+                        && let Some(发送) = 到达.take() {
                             let _ = 发送.send(());
                         }
-                    }
-                }
             }
         });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();

@@ -1321,9 +1321,8 @@ async fn 运行(
                     写入终结未知.insert(线程.clone());
                     不确定线程.insert(线程);
                 }
-                if let Some((_, 等待者)) = 停止等待.remove(&标识) {
-                    if 结果.is_ok() { for (回复, 已存在) in 等待者 { let _ = 回复.send(已存在); } }
-                }
+                if let Some((_, 等待者)) = 停止等待.remove(&标识)
+                    && 结果.is_ok() { for (回复, 已存在) in 等待者 { let _ = 回复.send(已存在); } }
                 if let Some(请求) = 轮次请求.get_mut(&标识) { 请求.写入 = Some(结果); }
             },
             Some(响应) = 请求接收.recv() => {
@@ -2444,9 +2443,8 @@ mod tests {
         let (通知发送, mut 通知接收) = mpsc::channel(1);
         let 消费 = tokio::spawn(async move {
             while let Some(事件) = 事件.recv().await {
-                if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件 {
-                    if 值["method"] == "test/unexpected" { let _ = 通知发送.send(()).await; }
-                }
+                if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
+                    && 值["method"] == "test/unexpected" { let _ = 通知发送.send(()).await; }
             }
         });
         let mut 启动 = 参数("a", "op", Duration::ZERO);
