@@ -1177,6 +1177,18 @@ fn 已暂停目标拒绝更新但不报告未知结果() {
             break;
         }
     }
+    桥.send(json!({"type":"goal/pause","requestId":"pause-again","operationId":"run","threadId":"pause-prep","generation":开始["generation"]}));
+    loop {
+        let 帧 = 桥.next();
+        assert_ne!(
+            帧["event"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN",
+            "{帧}"
+        );
+        if 帧["type"] == "goal/pauseResponse" && 帧["requestId"] == "pause-again" {
+            assert_eq!(帧["result"]["goal"]["status"], "paused", "{帧}");
+            break;
+        }
+    }
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);

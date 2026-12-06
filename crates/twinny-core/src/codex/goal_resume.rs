@@ -244,6 +244,23 @@ impl 目标协调服务 {
             > + Send
             + 'static,
     {
+        self.执行内部(操作, false)
+    }
+
+    fn 执行内部<T, F>(
+        &self,
+        操作: F,
+        允许未派发: bool,
+    ) -> tokio::sync::oneshot::Receiver<Result<T, 恢复错误>>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(
+                &'a 目标协调会话<'a>,
+            ) -> std::pin::Pin<
+                Box<dyn Future<Output = Result<T, 恢复错误>> + Send + 'a>,
+            > + Send
+            + 'static,
+    {
         let 内部 = self.内部.clone();
         let (发送, 接收) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -265,17 +282,24 @@ impl 目标协调服务 {
                 Ok(()) => 结果,
                 Err(错误) => Err(错误),
             };
-            let 成功 = 结果.is_ok();
-            if !成功 {
+            let 可继续 = 结果.is_ok()
+                || (允许未派发
+                    && matches!(
+                        结果,
+                        Err(恢复错误::请求(
+                            super::goal_controller::恢复请求错误::不可用
+                        ))
+                    ));
+            if !可继续 {
                 let 绑定 = 内部.绑定.lock().ok().and_then(|绑定| 绑定.clone());
                 if let Some((控制器, 操作, 代次, _)) = 绑定 {
                     let _ = 控制器.恢复租约失权绑定(操作, 内部.线程.clone(), 代次).await;
                 }
             }
             let 已交付 = 发送.send(结果).is_ok();
-            if 已交付 && 成功 {
+            if 已交付 && 可继续 {
                 *封存 = false;
-            } else if 成功 {
+            } else if 可继续 {
                 let 绑定 = 内部.绑定.lock().ok().and_then(|绑定| 绑定.clone());
                 if let Some((控制器, 操作, 代次, _)) = 绑定 {
                     let _ = 控制器.恢复租约失权绑定(操作, 内部.线程.clone(), 代次).await;
@@ -379,40 +403,43 @@ impl 目标协调服务 {
         &self,
         objective: String,
     ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
-        self.执行(move |会话| {
-            Box::pin(async move {
-                if objective.is_empty() {
-                    return Err(恢复错误::参数无效);
-                }
-                let (控制器, 操作, 代次, 超时) = 会话
-                    .内部
-                    .绑定
-                    .lock()
-                    .map_err(|_| 恢复错误::基础设施)?
-                    .clone()
-                    .ok_or(恢复错误::基础设施)?;
-                let 资源 = std::sync::Arc::new(恢复资源 {
-                    目录: 会话.内部.目录.clone(),
-                    线程: 会话.内部.线程.clone(),
-                    操作,
-                    代次,
-                    控制器,
-                    运行锁: 会话.内部.运行锁.clone(),
-                    恢复锁: 会话.内部.恢复锁.clone(),
-                });
-                let 响应 = 资源
-                    .发起请求内部(
-                        "thread/goal/set".into(),
-                        json!({"threadId":会话.线程(),"objective":objective}),
-                        超时,
-                        false,
-                        true,
-                    )
-                    .await
-                    .map_err(|_| 恢复错误::基础设施)??;
-                Ok(校验目标(&响应, 会话.线程())?.clone())
-            })
-        })
+        self.执行内部(
+            move |会话| {
+                Box::pin(async move {
+                    if objective.is_empty() {
+                        return Err(恢复错误::参数无效);
+                    }
+                    let (控制器, 操作, 代次, 超时) = 会话
+                        .内部
+                        .绑定
+                        .lock()
+                        .map_err(|_| 恢复错误::基础设施)?
+                        .clone()
+                        .ok_or(恢复错误::基础设施)?;
+                    let 资源 = std::sync::Arc::new(恢复资源 {
+                        目录: 会话.内部.目录.clone(),
+                        线程: 会话.内部.线程.clone(),
+                        操作,
+                        代次,
+                        控制器,
+                        运行锁: 会话.内部.运行锁.clone(),
+                        恢复锁: 会话.内部.恢复锁.clone(),
+                    });
+                    let 响应 = 资源
+                        .发起请求内部(
+                            "thread/goal/set".into(),
+                            json!({"threadId":会话.线程(),"objective":objective}),
+                            超时,
+                            false,
+                            true,
+                        )
+                        .await
+                        .map_err(|_| 恢复错误::基础设施)??;
+                    Ok(校验目标(&响应, 会话.线程())?.clone())
+                })
+            },
+            true,
+        )
     }
 }
 
