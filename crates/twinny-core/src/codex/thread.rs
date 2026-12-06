@@ -1196,8 +1196,10 @@ mod tests {
         })
         .await
         .expect("观察器未持续消费事件");
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
-        消费者.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+            消费者.await.unwrap();
+        }).await.expect("引导观察器清理超时");
     }
 
     #[tokio::test]
@@ -1214,8 +1216,10 @@ mod tests {
         })
         .await
         .expect("未收到目标轮次结果");
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
-        消费者.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+            消费者.await.unwrap();
+        }).await.expect("引导观察器清理超时");
     }
 
     #[tokio::test]
