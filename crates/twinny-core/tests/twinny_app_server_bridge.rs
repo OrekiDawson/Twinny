@@ -287,6 +287,10 @@ fn 独立读取经过事件屏障且不绕过未知标记() {
         }
         if 帧["message"]["id"] == "recover-approval" {
             审批 = true;
+            桥.send(json!({"type":"goal/read","requestId":"duplicate","threadId":"recover-thread","requestTimeoutMs":10000}));
+            let 拒绝 = 桥.next();
+            assert_eq!(拒绝["requestId"], "duplicate", "{拒绝}");
+            assert_eq!(拒绝["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE", "{拒绝}");
             桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
         }
         if 帧["type"] == "goal/readResponse" {

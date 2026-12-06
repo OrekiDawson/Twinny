@@ -716,6 +716,7 @@ async fn 交付已结算租约(
 struct 原始隔离 {
     待确认: Vec<(Value, Option<String>, bool)>,
     不确定: HashSet<String>,
+    只读中: HashSet<String>,
     全局不确定: bool,
     创建预留: bool,
 }
@@ -725,6 +726,7 @@ impl 原始隔离 {
         !self.创建预留
             && !self.全局不确定
             && !self.不确定.contains(线程)
+            && !self.只读中.contains(线程)
             && !self
                 .待确认
                 .iter()
@@ -901,6 +903,11 @@ async fn 运行(
         {
             恢复请求编号.remove(&编号);
             命令预算.释放(&编号);
+            if 值["type"] == "goal/readResponse"
+                && let Some(线程) = 值["threadId"].as_str()
+            {
+                原始隔离.只读中.remove(线程);
+            }
             if 值["type"] == "goal/turnResponse" {
                 轮次帧.remove(&编号);
             }
@@ -1239,6 +1246,7 @@ async fn 运行(
                             continue;
                         }
                         if 方法.is_some() && (原始隔离.创建预留 || (!活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)))
+                            || (!原始隔离.只读中.is_empty() && 目标线程.as_ref().is_none_or(|线程| 原始隔离.只读中.contains(线程)))
                             || (!停止中.is_empty() && 目标线程.as_ref().is_none_or(|线程| 停止中.contains(线程)))
                             || (!准备任务.is_empty() && 目标线程.as_ref().is_none_or(|线程| 准备任务.contains_key(线程)))
                             || 原始隔离.全局不确定 || 目标线程.as_ref().map_or(!原始隔离.不确定.is_empty(), |线程| 原始隔离.不确定.contains(线程))) {
@@ -1340,27 +1348,23 @@ async fn 运行(
                             && 已初始化 && 原始隔离.可跟踪(&线程) && !活动.contains_key(&线程)
                             && !停止中.contains(&线程) && !准备任务.contains_key(&线程)
                             && 恢复请求编号.len() < 64 && 根.is_some();
-                        let 额度 = if 有效 { 独立读取额度.clone().try_acquire_owned().ok() } else { None };
-                        if let Some(额度) = 额度.filter(|_| 命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len()))) {
+                        if 有效 && 命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len())) {
                             恢复请求编号.insert(编号.clone());
+                            原始隔离.只读中.insert(线程.clone());
                             let 控制 = 控制.clone();
                             let 发送 = 恢复发送.clone();
+                            let 额度 = 独立读取额度.clone();
                             tokio::spawn(async move {
                                 let 根 = 根.expect("validated home");
                                 let 截止 = tokio::time::Instant::now() + Duration::from_millis(超时.unwrap());
-                                let 锁根 = 根.clone();
-                                let 锁线程 = 线程.clone();
-                                let 获取 = tokio::task::spawn_blocking(move || {
-                                    let _额度 = 额度;
-                                    RunningGuard::acquire(&锁根, &锁线程)
-                                });
-                                let 结果 = match tokio::time::timeout_at(截止, 获取).await {
-                                    Ok(Ok(Ok(守卫))) => {
+                                let 获取 = goal_unknown_store::acquire_bounded(根.clone(), 线程.clone(), 额度, Duration::from_millis(超时.unwrap())).await;
+                                let 结果 = match 获取 {
+                                    Ok(守卫) => {
                                         let 剩余 = 截止.saturating_duration_since(tokio::time::Instant::now());
-                                        if 剩余.is_zero() { Err(恢复错误(恢复请求错误::结果未知)) }
+                                        if 剩余.is_zero() { Err(恢复错误(if 守卫.resolve().is_ok() { 恢复请求错误::不可用 } else { 恢复请求错误::结果未知 })) }
                                         else { tokio::time::timeout_at(截止, 控制.独立读取目标(&根, 线程.clone(), 守卫, 剩余)).await.unwrap_or(Err(恢复请求错误::结果未知)).map_err(恢复错误) }
                                     },
-                                    Ok(Ok(Err(GuardError::OutcomeUnknown))) => Err(json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Previous Goal outcome is unknown"})),
+                                    Err(GuardError::OutcomeUnknown) => Err(json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Previous Goal outcome is unknown"})),
                                     _ => Err(json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":true,"message":"Goal ownership unavailable or timed out"})),
                                 };
                                 let mut 帧 = json!({"type":"goal/readResponse","requestId":编号,"threadId":线程});
