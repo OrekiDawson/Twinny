@@ -144,18 +144,53 @@ pub struct 目标协调会话<'a> {
 }
 
 impl 目标协调服务 {
-    pub fn 持守卫获取(目录: std::path::PathBuf, 线程: String, 守卫: std::sync::Arc<super::goal_unknown_store::RunningGuard>, 已释放: std::sync::Arc<tokio::sync::Notify>) -> Result<Self, 恢复错误> {
+    pub fn 持守卫获取(
+        目录: std::path::PathBuf,
+        线程: String,
+        守卫: std::sync::Arc<super::goal_unknown_store::RunningGuard>,
+        已释放: std::sync::Arc<tokio::sync::Notify>,
+    ) -> Result<Self, 恢复错误> {
         use super::goal_resume_lock::{目标租约, 锁范围};
         let 运行锁 = 守卫.lease_for(&目录, &线程).ok_or(恢复错误::参数无效)?;
         守卫.check().map_err(|_| 恢复错误::租约失权)?;
-        let 恢复锁 = std::sync::Arc::new(目标租约::获取(&目录, 锁范围::恢复, &线程).map_err(|_| 恢复错误::基础设施)?);
-        Ok(Self { 内部: std::sync::Arc::new(协调内部 { 目录, 线程, 运行锁, 恢复锁, _运行守卫: Some(共享运行守卫 { 守卫: Some(守卫), 已释放 }), 封存: tokio::sync::Mutex::new(false), 绑定: std::sync::Mutex::new(None) }) })
+        let 恢复锁 = std::sync::Arc::new(
+            目标租约::获取(&目录, 锁范围::恢复, &线程).map_err(|_| 恢复错误::基础设施)?,
+        );
+        Ok(Self {
+            内部: std::sync::Arc::new(协调内部 {
+                目录,
+                线程,
+                运行锁,
+                恢复锁,
+                _运行守卫: Some(共享运行守卫 {
+                    守卫: Some(守卫),
+                    已释放,
+                }),
+                封存: tokio::sync::Mutex::new(false),
+                绑定: std::sync::Mutex::new(None),
+            }),
+        })
     }
 
-    pub fn 绑定运行(&self, 控制器: super::goal_controller::目标控制器, 操作: String, 代次: u64, 超时: std::time::Duration) -> Result<(), 恢复错误> {
-        if 操作.is_empty() || 代次 == 0 || 超时.is_zero() || self.内部.运行锁.检查().is_err() || self.内部.恢复锁.检查().is_err() { return Err(恢复错误::参数无效); }
+    pub fn 绑定运行(
+        &self,
+        控制器: super::goal_controller::目标控制器,
+        操作: String,
+        代次: u64,
+        超时: std::time::Duration,
+    ) -> Result<(), 恢复错误> {
+        if 操作.is_empty()
+            || 代次 == 0
+            || 超时.is_zero()
+            || self.内部.运行锁.检查().is_err()
+            || self.内部.恢复锁.检查().is_err()
+        {
+            return Err(恢复错误::参数无效);
+        }
         let mut 绑定 = self.内部.绑定.lock().map_err(|_| 恢复错误::基础设施)?;
-        if 绑定.is_some() { return Err(恢复错误::参数无效); }
+        if 绑定.is_some() {
+            return Err(恢复错误::参数无效);
+        }
         *绑定 = Some((控制器, 操作, 代次, 超时));
         Ok(())
     }
@@ -553,7 +588,12 @@ impl 恢复资源 {
                     let 结果 = if 运行暂停 {
                         资源
                             .控制器
-                            .运行暂停请求绑定(super::goal_controller::目标身份 { 操作: 资源.操作.clone(), 线程: 资源.线程.clone(), 代次: 资源.代次 },
+                            .运行暂停请求绑定(
+                                super::goal_controller::目标身份 {
+                                    操作: 资源.操作.clone(),
+                                    线程: 资源.线程.clone(),
+                                    代次: 资源.代次,
+                                },
                                 方法,
                                 参数,
                                 超时,
@@ -564,7 +604,12 @@ impl 恢复资源 {
                     } else {
                         资源
                             .控制器
-                            .恢复请求绑定(super::goal_controller::目标身份 { 操作: 资源.操作.clone(), 线程: 资源.线程.clone(), 代次: 资源.代次 },
+                            .恢复请求绑定(
+                                super::goal_controller::目标身份 {
+                                    操作: 资源.操作.clone(),
+                                    线程: 资源.线程.clone(),
+                                    代次: 资源.代次,
+                                },
                                 方法,
                                 参数,
                                 超时,
@@ -578,7 +623,8 @@ impl 恢复资源 {
                             Ok(json!({"goal": null}))
                         }
                         其他 => 其他,
-                    }.map_err(恢复错误::请求);
+                    }
+                    .map_err(恢复错误::请求);
                     let 屏障结果 = 屏障接收.await;
                     match (结果, 屏障结果) {
                         (Ok(值), Ok(())) => Ok(值),
@@ -787,12 +833,16 @@ pub struct 真实跟踪守卫 {
 }
 
 impl 真实跟踪守卫 {
-    pub fn 确认终结(mut self) { self.已终结 = true; }
+    pub fn 确认终结(mut self) {
+        self.已终结 = true;
+    }
 }
 
 impl Drop for 真实跟踪守卫 {
     fn drop(&mut self) {
-        if self.已终结 { return; }
+        if self.已终结 {
+            return;
+        }
         let 控制器 = self.控制器.clone();
         let 操作 = self.操作.clone();
         let 线程 = self.线程.clone();
@@ -813,7 +863,12 @@ impl Drop for 真实跟踪守卫 {
 }
 
 impl 真实恢复环境 {
-    pub fn 设置登记(&mut self, 登记: tokio::sync::oneshot::Sender<(u64, tokio::sync::oneshot::Sender<()>)>) { self.登记 = Some(登记); }
+    pub fn 设置登记(
+        &mut self,
+        登记: tokio::sync::oneshot::Sender<(u64, tokio::sync::oneshot::Sender<()>)>,
+    ) {
+        self.登记 = Some(登记);
+    }
     pub fn 新建(
         目录: std::path::PathBuf,
         操作: String,
@@ -910,7 +965,10 @@ impl 恢复环境 for 真实恢复环境 {
         if let Some(登记) = self.登记.take() {
             let (确认, 等待) = tokio::sync::oneshot::channel();
             if 登记.send((代次, 确认)).is_err() || 等待.await.is_err() {
-                let _ = self.控制器.恢复租约失权绑定(self.操作.clone(), 线程.into(), 代次).await;
+                let _ = self
+                    .控制器
+                    .恢复租约失权绑定(self.操作.clone(), 线程.into(), 代次)
+                    .await;
                 return Err(恢复错误::基础设施);
             }
         }
@@ -1187,7 +1245,9 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
     Ok(目标)
 }
 
-fn 校验可选目标<'a>(响应: &'a Value, 线程: &str) -> Result<Option<&'a Value>, 恢复错误> {
+fn 校验可选目标<'a>(
+    响应: &'a Value, 线程: &str
+) -> Result<Option<&'a Value>, 恢复错误> {
     match 响应.get("goal") {
         Some(Value::Null) => Ok(None),
         Some(_) => 校验目标(响应, 线程).map(Some),
@@ -1204,7 +1264,13 @@ mod tests {
     fn 暂停快照区分空目标与无效响应() {
         assert_eq!(校验可选目标(&json!({"goal": null}), "t"), Ok(None));
         assert_eq!(校验可选目标(&json!({}), "t"), Err(恢复错误::目标无效));
-        assert_eq!(校验可选目标(&json!({"goal": {"threadId": "other", "status": "active"}}), "t"), Err(恢复错误::目标无效));
+        assert_eq!(
+            校验可选目标(
+                &json!({"goal": {"threadId": "other", "status": "active"}}),
+                "t"
+            ),
+            Err(恢复错误::目标无效)
+        );
     }
 
     struct 协调测试目录(std::path::PathBuf);
@@ -1233,12 +1299,36 @@ mod tests {
         let 另一目录 = 协调测试目录::新建();
         let 运行守卫 = Arc::new(RunningGuard::acquire(&目录.0, "t").unwrap());
         let 通知 = Arc::new(tokio::sync::Notify::new());
-        assert!(matches!(目标协调服务::持守卫获取(目录.0.clone(), "other".into(), 运行守卫.clone(), 通知.clone()), Err(恢复错误::参数无效)));
-        assert!(matches!(目标协调服务::持守卫获取(另一目录.0.clone(), "t".into(), 运行守卫.clone(), 通知.clone()), Err(恢复错误::参数无效)));
-        let 服务 = 目标协调服务::持守卫获取(目录.0.clone(), "t".into(), 运行守卫.clone(), 通知.clone()).unwrap();
+        assert!(matches!(
+            目标协调服务::持守卫获取(
+                目录.0.clone(),
+                "other".into(),
+                运行守卫.clone(),
+                通知.clone()
+            ),
+            Err(恢复错误::参数无效)
+        ));
+        assert!(matches!(
+            目标协调服务::持守卫获取(
+                另一目录.0.clone(),
+                "t".into(),
+                运行守卫.clone(),
+                通知.clone()
+            ),
+            Err(恢复错误::参数无效)
+        ));
+        let 服务 = 目标协调服务::持守卫获取(
+            目录.0.clone(),
+            "t".into(),
+            运行守卫.clone(),
+            通知.clone(),
+        )
+        .unwrap();
         assert!(is_blocked(&目录.0, "t").unwrap());
         drop(服务);
-        tokio::time::timeout(std::time::Duration::from_secs(1), 通知.notified()).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), 通知.notified())
+            .await
+            .unwrap();
         Arc::try_unwrap(运行守卫).ok().unwrap().resolve().unwrap();
         assert!(!is_blocked(&目录.0, "t").unwrap());
     }
@@ -1264,9 +1354,10 @@ mod tests {
                     ..
                 } = 事件
                     && 值["method"] == "fixture/recovery-held"
-                    && let Some(到达) = 到达.take() {
-                        let _ = 到达.send(());
-                    }
+                    && let Some(到达) = 到达.take()
+                {
+                    let _ = 到达.send(());
+                }
             }
         });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
@@ -1280,8 +1371,15 @@ mod tests {
         let (登记, 等待登记) = tokio::sync::oneshot::channel();
         环境.设置登记(登记);
         let 恢复 = 服务.恢复(环境, 参数());
-        let (_, 确认) = tokio::time::timeout(std::time::Duration::from_secs(5), 等待登记).await.unwrap().unwrap();
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut 等待到达).await.is_err());
+        let (_, 确认) = tokio::time::timeout(std::time::Duration::from_secs(5), 等待登记)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut 等待到达)
+                .await
+                .is_err()
+        );
         确认.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(8), 等待到达)
             .await
@@ -1341,10 +1439,19 @@ mod tests {
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
         let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
-        let 环境 = 真实恢复环境::新建(目录.0.clone(), "op".into(), 控制.clone(), std::time::Duration::from_secs(5), std::time::Duration::ZERO);
+        let 环境 = 真实恢复环境::新建(
+            目录.0.clone(),
+            "op".into(),
+            控制.clone(),
+            std::time::Duration::from_secs(5),
+            std::time::Duration::ZERO,
+        );
         let 结果 = 服务.恢复(环境, 参数()).await.unwrap().unwrap();
         assert_eq!(服务.暂停().await.unwrap(), Ok(None));
-        assert_eq!(服务.执行(|_| Box::pin(async { Ok(()) })).await.unwrap(), Ok(()));
+        assert_eq!(
+            服务.执行(|_| Box::pin(async { Ok(()) })).await.unwrap(),
+            Ok(())
+        );
         drop(结果);
         drop(服务);
         let _ = 控制.关闭().await;
@@ -1376,9 +1483,10 @@ mod tests {
                     ..
                 } = 事件
                     && 值["method"] == "fixture/pause-held"
-                        && let Some(发送) = 到达.take() {
-                            let _ = 发送.send(());
-                        }
+                    && let Some(发送) = 到达.take()
+                {
+                    let _ = 发送.send(());
+                }
             }
         });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
@@ -1406,7 +1514,11 @@ mod tests {
                     .starts_with("twinny-goal-resume-")
             })
             .unwrap();
-        std::fs::set_times(锁目录, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+        std::fs::set_times(
+            锁目录,
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
         assert!(服务.内部.恢复锁.检查().is_err());
         assert_eq!(暂停.await.unwrap(), Err(恢复错误::租约失权));
         assert_eq!(服务.暂停().await.unwrap(), Err(恢复错误::协调已封存));

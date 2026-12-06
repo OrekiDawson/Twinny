@@ -2640,13 +2640,21 @@ mod tests {
         .await
         .expect("background process-tree fallback did not publish its result");
         assert!(回退.错误.is_none(), "fallback failed: {:?}", 回退.错误);
-        assert!(子进程.清理流程已推进.load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            子进程
+                .清理流程已推进
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
         let 状态 = tokio::time::timeout(Duration::from_secs(10), 子进程.wait())
             .await
             .expect("root process was not reaped after fallback")
             .unwrap();
         assert!(!状态.success());
-        assert!(子进程.cleanup_error().is_none(), "cleanup error: {:?}", 子进程.cleanup_error());
+        assert!(
+            子进程.cleanup_error().is_none(),
+            "cleanup error: {:?}",
+            子进程.cleanup_error()
+        );
         assert_windows_process_exits(descendant_id).await;
     }
 
@@ -2656,13 +2664,21 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"])
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "exit 0",
+            ])
             .spawn()
             .unwrap();
         // Simulate a queued fallback whose worker has not yet published.
         进程.清理回退已排队.store(true, Ordering::Release);
         let 状态 = tokio::time::timeout(Duration::from_secs(10), 进程.wait())
-            .await.expect("root wait timed out").unwrap();
+            .await
+            .expect("root wait timed out")
+            .unwrap();
         assert!(状态.success());
         assert!(!进程.清理流程已推进.load(Ordering::Acquire));
         assert!(进程.回退完成.lock().unwrap().is_none());

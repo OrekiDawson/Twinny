@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -536,7 +536,12 @@ impl 轮次聚合 {
         }
     }
 
-    fn 应用(&mut self, 序号: u64, 通知: &Value, 事件: &mut Vec<Value>) -> Result<(), 轮次聚合错误> {
+    fn 应用(
+        &mut self,
+        序号: u64,
+        通知: &Value,
+        事件: &mut Vec<Value>,
+    ) -> Result<(), 轮次聚合错误> {
         if self.完成.is_some() || self.失败.is_some() {
             return Ok(());
         }
@@ -589,7 +594,10 @@ impl 轮次聚合 {
                 }
             }
             "turn/completed" if 参数["turn"].is_object() => {
-                if !matches!(参数["turn"]["status"].as_str(), Some("completed" | "failed" | "interrupted")) {
+                if !matches!(
+                    参数["turn"]["status"].as_str(),
+                    Some("completed" | "failed" | "interrupted")
+                ) {
                     return Err(轮次聚合错误::轮次终态无效);
                 }
                 self.绑定通知轮次(轮次, 事件);
@@ -611,7 +619,11 @@ impl 轮次聚合 {
     }
 
     fn 记录条目(
-        &mut self, 项: &Value, 轮次: Option<&str>, 通知: bool, 事件: &mut Vec<Value>
+        &mut self,
+        项: &Value,
+        轮次: Option<&str>,
+        通知: bool,
+        事件: &mut Vec<Value>,
     ) -> Result<(), 轮次聚合错误> {
         let 种类 = 项.get("type").and_then(Value::as_str).unwrap_or("");
         if 种类 == "plan" && 通知 {
@@ -634,7 +646,11 @@ impl 轮次聚合 {
             };
             let 索引 = self.消息索引.get(编号).copied();
             let 旧字节 = 索引.map_or(0, |i| self.消息[i].1.len());
-            let 新字节 = 文本.len().saturating_add(if 索引.is_none() { 编号.len().saturating_mul(2) } else { 0 });
+            let 新字节 = 文本.len().saturating_add(if 索引.is_none() {
+                编号.len().saturating_mul(2)
+            } else {
+                0
+            });
             self.预留输出(索引.is_none(), 旧字节, 新字节)?;
             if let Some(索引) = 索引 {
                 self.消息[索引].1 = 文本.to_owned();
@@ -674,9 +690,16 @@ impl 轮次聚合 {
                 }
             }
             let 索引 = self.图片索引.get(编号).copied();
-            let 旧字节 = 索引.map_or(0, |i| serde_json::to_vec(&self.图片[i].1).map_or(输出字节上限, |v| v.len()));
-            let 新字节 = serde_json::to_vec(&图片).map_or(输出字节上限 + 1, |v| v.len())
-                .saturating_add(if 索引.is_none() { 编号.len().saturating_mul(2) } else { 0 });
+            let 旧字节 = 索引.map_or(0, |i| {
+                serde_json::to_vec(&self.图片[i].1).map_or(输出字节上限, |v| v.len())
+            });
+            let 新字节 = serde_json::to_vec(&图片)
+                .map_or(输出字节上限 + 1, |v| v.len())
+                .saturating_add(if 索引.is_none() {
+                    编号.len().saturating_mul(2)
+                } else {
+                    0
+                });
             self.预留输出(索引.is_none(), 旧字节, 新字节)?;
             if let Some(索引) = 索引 {
                 self.图片[索引].1 = 图片.clone();
@@ -691,9 +714,16 @@ impl 轮次聚合 {
         Ok(())
     }
 
-    fn 预留输出(&mut self, 新条目: bool, 旧字节: usize, 新字节: usize) -> Result<(), 轮次聚合错误> {
+    fn 预留输出(
+        &mut self,
+        新条目: bool,
+        旧字节: usize,
+        新字节: usize,
+    ) -> Result<(), 轮次聚合错误> {
         let 总字节 = self.输出字节.saturating_sub(旧字节).saturating_add(新字节);
-        if (新条目 && self.消息.len() + self.图片.len() >= 输出条目上限) || 总字节 > 输出字节上限 {
+        if (新条目 && self.消息.len() + self.图片.len() >= 输出条目上限)
+            || 总字节 > 输出字节上限
+        {
             self.输出已超限 = true;
             return Err(轮次聚合错误::输出超限);
         }
@@ -964,7 +994,10 @@ mod tests {
         聚合.记录通知(通知("m", "x")).unwrap();
         assert_eq!(聚合.消息.len(), 1);
         assert_eq!(聚合.输出字节, 3);
-        assert!(matches!(聚合.记录通知(通知("m", &"x".repeat(输出字节上限))), Err(轮次聚合错误::输出超限)));
+        assert!(matches!(
+            聚合.记录通知(通知("m", &"x".repeat(输出字节上限))),
+            Err(轮次聚合错误::输出超限)
+        ));
         assert!(matches!(聚合.记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}})), Err(轮次聚合错误::输出超限)));
         assert!(聚合.结果().is_none());
 
@@ -973,7 +1006,10 @@ mod tests {
         for 编号 in 0..输出条目上限 {
             聚合.记录通知(通知(&编号.to_string(), "x")).unwrap();
         }
-        assert!(matches!(聚合.记录通知(通知("extra", "x")), Err(轮次聚合错误::输出超限)));
+        assert!(matches!(
+            聚合.记录通知(通知("extra", "x")),
+            Err(轮次聚合错误::输出超限)
+        ));
 
         let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
         聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
@@ -982,7 +1018,10 @@ mod tests {
         聚合.记录通知(图片("replacement")).unwrap();
         assert_eq!(聚合.图片.len(), 1);
         assert_eq!(聚合.图片[0].1["result"], "replacement");
-        assert!(matches!(聚合.记录通知(图片(&"x".repeat(输出字节上限))), Err(轮次聚合错误::输出超限)));
+        assert!(matches!(
+            聚合.记录通知(图片(&"x".repeat(输出字节上限))),
+            Err(轮次聚合错误::输出超限)
+        ));
     }
 
     #[test]

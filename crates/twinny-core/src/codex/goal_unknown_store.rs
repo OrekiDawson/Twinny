@@ -64,7 +64,11 @@ impl RunningGuard {
     }
 
     /// Share only with a coordinator for the same storage root and thread.
-    pub(crate) fn lease_for(&self, root: &Path, thread: &str) -> Option<std::sync::Arc<目标租约>> {
+    pub(crate) fn lease_for(
+        &self,
+        root: &Path,
+        thread: &str,
+    ) -> Option<std::sync::Arc<目标租约>> {
         (self.root == root && self.thread == thread).then(|| self.lease.clone())
     }
 
@@ -72,7 +76,9 @@ impl RunningGuard {
     pub fn resolve(self) -> Result<(), GuardError> {
         self.lease.检查()?;
         if std::sync::Arc::strong_count(&self.lease) != 1 {
-            return Err(GuardError::Store(io::Error::other("running lease still in use")));
+            return Err(GuardError::Store(io::Error::other(
+                "running lease still in use",
+            )));
         }
         resolve(&self.root, &self.thread)?;
         Ok(())
@@ -215,10 +221,20 @@ mod tests {
             "twinny-goal-running-{:x}.locktarget.lock",
             Sha256::digest(b"thread")
         ));
-        fs::set_times(&lock, fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
-        assert!(matches!(RunningGuard::acquire(&root.0, "thread"), Err(GuardError::OutcomeUnknown)));
+        fs::set_times(
+            &lock,
+            fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
+        assert!(matches!(
+            RunningGuard::acquire(&root.0, "thread"),
+            Err(GuardError::OutcomeUnknown)
+        ));
         drop(guard);
-        assert!(matches!(RunningGuard::acquire(&root.0, "thread"), Err(GuardError::OutcomeUnknown)));
+        assert!(matches!(
+            RunningGuard::acquire(&root.0, "thread"),
+            Err(GuardError::OutcomeUnknown)
+        ));
     }
     struct Temp(PathBuf);
     impl Temp {

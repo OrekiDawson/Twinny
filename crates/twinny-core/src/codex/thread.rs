@@ -86,15 +86,34 @@ pub fn 构造轮次启动(
             .replace('>', "&gt;");
         let 前缀 = format!("<current_thread_name>{名称}</current_thread_name>\n");
         if let Some(文本) = 输入.iter_mut().find(|项| 项["type"] == "text") {
-            let 原文 = 文本.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+            let 原文 = 文本
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             let 新文本 = format!("{前缀}{原文}");
             if let Some(元素) = 文本.get_mut("text_elements") {
                 let 元素 = 元素.as_array_mut().ok_or(会话错误::文本范围无效)?;
                 for 项 in 元素 {
-                    let 范围 = 项.get_mut("byteRange").and_then(Value::as_object_mut).ok_or(会话错误::文本范围无效)?;
-                    let 起点 = 范围.get("start").and_then(Value::as_u64).and_then(|值| usize::try_from(值).ok()).ok_or(会话错误::文本范围无效)?;
-                    let 终点 = 范围.get("end").and_then(Value::as_u64).and_then(|值| usize::try_from(值).ok()).ok_or(会话错误::文本范围无效)?;
-                    if 起点 > 终点 || 终点 > 原文.len() || !原文.is_char_boundary(起点) || !原文.is_char_boundary(终点) {
+                    let 范围 = 项
+                        .get_mut("byteRange")
+                        .and_then(Value::as_object_mut)
+                        .ok_or(会话错误::文本范围无效)?;
+                    let 起点 = 范围
+                        .get("start")
+                        .and_then(Value::as_u64)
+                        .and_then(|值| usize::try_from(值).ok())
+                        .ok_or(会话错误::文本范围无效)?;
+                    let 终点 = 范围
+                        .get("end")
+                        .and_then(Value::as_u64)
+                        .and_then(|值| usize::try_from(值).ok())
+                        .ok_or(会话错误::文本范围无效)?;
+                    if 起点 > 终点
+                        || 终点 > 原文.len()
+                        || !原文.is_char_boundary(起点)
+                        || !原文.is_char_boundary(终点)
+                    {
                         return Err(会话错误::文本范围无效);
                     }
                     let 新起点 = 起点.checked_add(前缀.len()).ok_or(会话错误::文本范围无效)?;
@@ -415,7 +434,9 @@ mod tests {
     #[test]
     fn 会话名前缀平移文本元素的字节范围() {
         let 选项 = |范围: Value| 轮次启动选项 {
-            输入: 轮次输入::条目(vec![json!({"type":"text","text":"你好 @abc!","text_elements":范围})]),
+            输入: 轮次输入::条目(vec![
+                json!({"type":"text","text":"你好 @abc!","text_elements":范围}),
+            ]),
             工作目录: ".".into(),
             当前会话名称: Some("项目 &".into()),
             沙箱策略: None,
@@ -423,10 +444,14 @@ mod tests {
             模式: None,
             推理强度: None,
         };
-        let 请求 = 构造轮次启动("t", 选项(json!([
-            {"byteRange":{"start":0,"end":6},"placeholder":"你好"},
-            {"byteRange":{"start":7,"end":11},"placeholder":"@abc"}
-        ]))).unwrap();
+        let 请求 = 构造轮次启动(
+            "t",
+            选项(json!([
+                {"byteRange":{"start":0,"end":6},"placeholder":"你好"},
+                {"byteRange":{"start":7,"end":11},"placeholder":"@abc"}
+            ])),
+        )
+        .unwrap();
         let 文本 = &请求.参数["input"][0];
         let 内容 = 文本["text"].as_str().unwrap();
         let 元素 = 文本["text_elements"].as_array().unwrap();
@@ -435,8 +460,15 @@ mod tests {
             let 终点 = 项["byteRange"]["end"].as_u64().unwrap() as usize;
             assert_eq!(&内容[起点..终点], 项["placeholder"].as_str().unwrap());
         }
-        for 范围 in [json!({"start":1,"end":6}), json!({"start":7,"end":99}), json!({"start":8,"end":7})] {
-            assert!(matches!(构造轮次启动("t", 选项(json!([{"byteRange":范围}]))), Err(会话错误::文本范围无效)));
+        for 范围 in [
+            json!({"start":1,"end":6}),
+            json!({"start":7,"end":99}),
+            json!({"start":8,"end":7}),
+        ] {
+            assert!(matches!(
+                构造轮次启动("t", 选项(json!([{"byteRange":范围}]))),
+                Err(会话错误::文本范围无效)
+            ));
         }
     }
 
@@ -1178,15 +1210,17 @@ mod tests {
                         }
                     } else {
                         let 键 = (条目轮次.to_owned(), 编号.to_owned());
-                        if 条目.len() >= 64 && !条目.contains_key(&键)
-                            && let Some(旧键) = 条目顺序.pop_front() {
-                                条目.remove(&旧键);
-                                if 丢失轮次.len() < 64 || 丢失轮次.contains(&旧键.0) {
-                                    丢失轮次.insert(旧键.0);
-                                } else {
-                                    丢失轮次超限 = true;
-                                }
+                        if 条目.len() >= 64
+                            && !条目.contains_key(&键)
+                            && let Some(旧键) = 条目顺序.pop_front()
+                        {
+                            条目.remove(&旧键);
+                            if 丢失轮次.len() < 64 || 丢失轮次.contains(&旧键.0) {
+                                丢失轮次.insert(旧键.0);
+                            } else {
+                                丢失轮次超限 = true;
                             }
+                        }
                         if !条目.contains_key(&键) {
                             条目顺序.push_back(键.clone());
                         }
@@ -1243,7 +1277,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), async {
             assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
             消费者.await.unwrap();
-        }).await.expect("引导观察器清理超时");
+        })
+        .await
+        .expect("引导观察器清理超时");
     }
 
     #[tokio::test]
@@ -1263,7 +1299,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), async {
             assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
             消费者.await.unwrap();
-        }).await.expect("引导观察器清理超时");
+        })
+        .await
+        .expect("引导观察器清理超时");
     }
 
     #[tokio::test]

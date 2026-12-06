@@ -229,7 +229,9 @@ struct StreamReadParts<'a> {
     delay_reads_until_exit: bool,
 }
 
-async fn read_stream_event_parts(parts: StreamReadParts<'_>) -> Result<StreamEvent, AppServerError> {
+async fn read_stream_event_parts(
+    parts: StreamReadParts<'_>,
+) -> Result<StreamEvent, AppServerError> {
     let StreamReadParts {
         child,
         stdout,
@@ -244,12 +246,13 @@ async fn read_stream_event_parts(parts: StreamReadParts<'_>) -> Result<StreamEve
     } = parts;
     loop {
         if let Some((status, deadline)) = *exit_drain
-            && tokio::time::Instant::now() >= deadline {
-                return Ok(StreamEvent {
-                    event: AppServerEvent::Exited(status),
-                    encoded_bytes: 0,
-                });
-            }
+            && tokio::time::Instant::now() >= deadline
+        {
+            return Ok(StreamEvent {
+                event: AppServerEvent::Exited(status),
+                encoded_bytes: 0,
+            });
+        }
         if !*stdout_open && !*stderr_open {
             if let Some((status, _)) = *exit_drain {
                 return Ok(StreamEvent {

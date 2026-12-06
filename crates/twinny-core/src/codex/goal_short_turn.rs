@@ -31,7 +31,8 @@ impl 短轮次监测 {
             return;
         }
         if self.已结束.iter().any(|编号| 编号 == 轮次)
-            || self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次) {
+            || self.当前.as_ref().is_some_and(|(编号, _)| 编号 == 轮次)
+        {
             return;
         }
         if let Some((编号, _)) = self.当前.take() {
@@ -61,7 +62,8 @@ impl 短轮次监测 {
                 状态: match 状态 {
                     "completed" | "failed" | "interrupted" => 状态,
                     _ => "unknown",
-                }.to_owned(),
+                }
+                .to_owned(),
             });
         }
         if 状态 != "completed" || 时长.is_none_or(|值| 值 >= 短轮次阈值) {
@@ -160,7 +162,10 @@ mod tests {
         for (索引, 秒数) in [120, 300, 899].into_iter().enumerate() {
             let 轮次 = 索引.to_string();
             监测.开始(&轮次, 时间);
-            assert_eq!(监测.完成(&轮次, 时间 + Duration::from_secs(秒数), "completed"), 索引 == 2);
+            assert_eq!(
+                监测.完成(&轮次, 时间 + Duration::from_secs(秒数), "completed"),
+                索引 == 2
+            );
         }
         监测.开始("long", 时间);
         assert!(!监测.完成("long", 时间 + Duration::from_secs(900), "completed"));
