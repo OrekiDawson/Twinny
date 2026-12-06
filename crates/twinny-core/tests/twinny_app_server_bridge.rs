@@ -1608,6 +1608,28 @@ fn 桥接票据满载在写入上游前拒绝请求() {
 }
 
 #[test]
+fn 无效或重复票据在写入上游前拒绝() {
+    for 票据 in [json!(1), json!(0), json!(9007199254740992_u64)] {
+        let (mut 桥, 目录) = 启动();
+        桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":1,"method":"model/list","params":{}}}));
+        assert_eq!(桥.next()["message"]["method"], "test/readonly-pending");
+        桥.send(json!({"type":"sendCancelable","ticket":票据,"message":{"id":2,"method":"model/list","params":{"marker":"budget-rejected-marker"}}}));
+        let 错误 = 桥.next();
+        assert_eq!(错误["type"], "error");
+        assert!(
+            错误["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid or reused request ticket")
+        );
+        let _ = 桥.child.wait();
+        assert!(!目录.join("budget-rejected-dispatched").exists());
+        drop(桥);
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+}
+
+#[test]
 fn 取消全局只读请求不封存连接() {
     let (mut 桥, 目录) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
