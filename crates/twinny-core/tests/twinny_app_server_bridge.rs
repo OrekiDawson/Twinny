@@ -1311,6 +1311,196 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
 }
 
 #[test]
+#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
+fn 恢复请求期间透传审批并先输出水位内事件() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"recover-op","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
+        if 事件["type"] == "goal/started" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"get","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/get","params":{"threadId":"recover-thread"},"requestTimeoutMs":10000}));
+    let (mut 原始开始, mut 派生开始, mut 审批, mut 暂停快照) = (false, false, false, false);
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "upstream"
+            && 事件["message"]["method"] == "turn/started"
+            && 事件["message"]["params"]["threadId"] == "recover-thread"
+        {
+            原始开始 = true;
+        }
+        if 事件["type"] == "goal/event" && 事件["event"]["type"] == "turnStarted" {
+            assert!(原始开始);
+            派生开始 = true;
+        }
+        if 事件["type"] == "upstream" && 事件["message"]["id"] == "recover-approval" {
+            审批 = true;
+            桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+        }
+        if 事件["type"] == "goal/event"
+            && 事件["event"]["type"] == "changed"
+            && 事件["event"]["goal"]["status"] == "paused"
+        {
+            暂停快照 = true;
+        }
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "get" {
+            assert!(原始开始 && 派生开始 && 审批 && 暂停快照);
+            assert_eq!(事件["result"]["goal"]["status"], "paused");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryBegin","requestId":"begin","operationId":"recover-op","threadId":"recover-thread"}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "begin" {
+            assert!(事件.get("error").is_none());
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"activate","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/set","params":{"threadId":"recover-thread","status":"active"},"requestTimeoutMs":10000}));
+    let mut 活动快照 = false;
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/event"
+            && 事件["event"]["type"] == "changed"
+            && 事件["event"]["goal"]["status"] == "active"
+        {
+            活动快照 = true;
+        }
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "activate" {
+            assert!(活动快照);
+            assert_eq!(事件["result"]["goal"]["status"], "active");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryReady","requestId":"ready","operationId":"recover-op","threadId":"recover-thread"}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "ready" {
+            assert!(事件.get("error").is_none());
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
+fn 恢复租约失权中断等待并隔离迟到响应() {
+    恢复中断并隔离迟到响应(false);
+}
+
+#[test]
+#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
+fn 停止恢复跟踪中断等待并隔离迟到响应() {
+    恢复中断并隔离迟到响应(true);
+}
+
+fn 恢复中断并隔离迟到响应(停止: bool) {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"lease-op","threadId":"lease-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
+        if 事件["type"] == "goal/started" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"pending","operationId":"lease-op","threadId":"lease-thread","method":"thread/goal/get","params":{"threadId":"lease-thread"},"requestTimeoutMs":10000}));
+    loop {
+        if 桥.next()["message"]["method"] == "test/recovery-pending" {
+            break;
+        }
+    }
+    if 停止 {
+        桥.send(json!({"type":"goal/stop","operationId":"lease-op","threadId":"lease-thread"}));
+    } else {
+        桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"lease-op","threadId":"lease-thread"}));
+    }
+    let (mut 失权, mut 等待失败) = (false, false);
+    while !失权 || !等待失败 {
+        let 事件 = 桥.next();
+        if 停止 && 事件["type"] == "goal/stopped" {
+            assert_eq!(事件["tracked"], true);
+            失权 = true;
+        } else if !停止 && 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "lost"
+        {
+            assert_eq!(事件["result"]["tracked"], true);
+            失权 = true;
+        }
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "pending" {
+            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_LEASE_LOST");
+            等待失败 = true;
+        }
+    }
+    桥.send(json!({"type":"send","message":{"method":"test/release-recovery"}}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/recoveryResponse");
+        assert!(
+            !(事件["type"] == "goal/event" && 事件["operationId"] == "lease-op"),
+            "已停止或失权的操作收到迟到的派生事件: {事件}"
+        );
+        if 事件["message"]["method"] == "test/recovery-released" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "恢复桥接入口在迁移所有权建立前禁用；控制器成功路径另有可运行测试"]
+fn 恢复命令拒绝错误操作并返回稳定缺失码() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"missing-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    loop {
+        let 事件 = 桥.next();
+        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
+        if 事件["type"] == "goal/started" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"invalid","operationId":"other","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "invalid" {
+            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/recoveryRequest","requestId":"missing","operationId":"op","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
+    loop {
+        let 事件 = 桥.next();
+        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "missing" {
+            assert_eq!(事件["error"]["code"], "CODEX_THREAD_GOAL_MISSING");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 恢复控制命令在迁移前均被拒绝() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
@@ -1597,14 +1787,16 @@ fn 官方服务隔离握手() {
     桥.send(
         json!({"type":"send","message":{"id":3,"method":"thread/start","params":{"cwd":dir}}}),
     );
-    let 线程 = loop {
+    let (线程, 模型, 供应商) = loop {
         let event = 桥.next();
         assert_ne!(event["type"], "error");
         if event["message"]["id"] == 3 {
-            break event["message"]["result"]["thread"]["id"]
-                .as_str()
-                .expect("thread ID")
-                .to_owned();
+            let result = &event["message"]["result"];
+            break (
+                result["thread"]["id"].as_str().expect("thread ID").to_owned(),
+                result["model"].as_str().expect("thread model").to_owned(),
+                result["modelProvider"].as_str().expect("thread model provider").to_owned(),
+            );
         }
     };
     桥.send(json!({"type":"send","message":{"id":4,"method":"thread/goal/get","params":{"threadId":线程}}}));
@@ -1624,7 +1816,19 @@ fn 官方服务隔离握手() {
             break;
         }
     }
-    桥.send(json!({"type":"goal/start","operationId":"live-get","threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    桥.send(json!({"type":"send","message":{"id":5,"method":"thread/resume","params":{"threadId":线程,"model":模型,"modelProvider":供应商}}}));
+    let 可恢复 = loop {
+        let event = 桥.next();
+        if event["message"]["id"] == 5 {
+            if let Some(error) = event["message"].get("error") {
+                assert_eq!(error["code"], -32600, "unexpected resume error: {error}");
+                assert!(error["message"].as_str().unwrap_or("").contains("no rollout found"));
+                break false;
+            }
+            break true;
+        }
+    };
+    桥.send(json!({"type":"goal/run","operationId":"live-get","threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000,"resumeParams":{"threadId":线程,"model":模型,"modelProvider":供应商},"settingsParams":{"threadId":线程,"collaborationMode":{"mode":"default","settings":{"model":模型,"reasoning_effort":null}}},"model":模型,"modelProvider":供应商,"reasoningEffort":null}));
     let mut 已启动 = false;
     loop {
         let event = 桥.next();
@@ -1633,8 +1837,14 @@ fn 官方服务隔离握手() {
         if event["type"] == "goal/started" {
             已启动 = true;
         }
+        if event["type"] == "goal/event" && event["event"]["type"] == "upstreamError" {
+            assert!(已启动 && !可恢复, "unexpected Goal preparation failure: {event}");
+            assert_eq!(event["event"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+            assert!(twinny_core::codex::goal_unknown_store::is_blocked(&home, &线程).unwrap());
+            break;
+        }
         if event["type"] == "goal/event" && event["event"]["type"] == "failure" {
-            assert!(已启动);
+            assert!(已启动 && 可恢复);
             assert_eq!(event["operationId"], "live-get");
             assert_eq!(
                 event["event"]["code"], "CODEX_THREAD_GOAL_MISSING",
