@@ -404,11 +404,12 @@ struct 原始隔离 {
     待确认: Vec<(Value, Option<String>)>,
     不确定: HashSet<String>,
     全局不确定: bool,
+    创建预留: bool,
 }
 
 impl 原始隔离 {
     fn 可跟踪(&self, 线程: &str) -> bool {
-        !self.全局不确定 && !self.不确定.contains(线程)
+        !self.创建预留 && !self.全局不确定 && !self.不确定.contains(线程)
             && !self.待确认.iter().any(|(_, 目标)| 目标.as_deref().is_none_or(|目标| 目标 == 线程))
     }
 
@@ -419,6 +420,11 @@ impl 原始隔离 {
     fn 标记未知(&mut self, 线程: Option<String>) {
         if let Some(线程) = 线程 { self.不确定.insert(线程); } else { self.全局不确定 = true; }
     }
+}
+
+struct 创建预留 {
+    操作: String,
+    截止: tokio::time::Instant,
 }
 
 fn 恢复错误(错误: 恢复请求错误) -> Value {
@@ -485,10 +491,20 @@ async fn 运行(
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 原始隔离 = 原始隔离::default();
+    let mut 创建 = None::<创建预留>;
     let mut 最大票据 = 0_u64;
     let mut 取消待交付 = HashSet::<u64>::new();
     let mut 待处理输入 = None;
     let 结果 = '运行: loop {
+        if 创建.is_some() && 原始隔离.待确认.is_empty() {
+            let 预留 = 创建.take().expect("creation reservation");
+            原始隔离.创建预留 = false;
+            // The controller's creation interface is not yet available here.
+            // No upstream create request has been sent.
+            原始隔离.标记未知(None);
+            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":"thread creation is unavailable"})) { break Err(e.into()); }
+            continue;
+        }
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
         // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
         if 事件流.is_empty()
@@ -517,6 +533,12 @@ async fn 运行(
             continue;
         }
         tokio::select! {
+            _ = async { tokio::time::sleep_until(创建.as_ref().expect("reservation").截止).await }, if 创建.is_some() => {
+                let 预留 = 创建.take().expect("creation reservation");
+                原始隔离.创建预留 = false;
+                原始隔离.标记未知(None);
+                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":"thread creation reservation timed out; outcome unknown"})) { break Err(e.into()); }
+            },
             _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
@@ -603,7 +625,7 @@ async fn 运行(
                         } else { None };
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
-                        if 方法.is_some() && ((!活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)))
+                        if 方法.is_some() && (原始隔离.创建预留 || (!活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)))
                             || (!准备任务.is_empty() && 目标线程.as_ref().is_none_or(|线程| 准备任务.contains_key(线程)))
                             || 原始隔离.全局不确定 || 目标线程.as_ref().map_or(!原始隔离.不确定.is_empty(), |线程| 原始隔离.不确定.contains(线程))) {
                             let Some(编号) = 原始.get("id") else { break Err("untracked notification conflicts with active Goal".into()); };
@@ -685,6 +707,33 @@ async fn 运行(
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
                             }
                         }
+                    },
+                    Some("goal/create") => {
+                        let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 超时 = 消息.get("requestTimeoutMs").and_then(Value::as_u64).filter(|值| *值 > 0 && *值 <= 600_000);
+                        let 错误 = if 消息.as_object().is_none_or(|对象| 对象.len() != 3) || 操作.is_empty() || 操作.len() > 1024 || 超时.is_none() { Some("invalid thread creation command") }
+                            else if !已初始化 { Some("connection is not initialized") }
+                            else if 创建.is_some() || !活动.is_empty() || !准备任务.is_empty() || !恢复请求编号.is_empty() { Some("connection is already in use") }
+                            else if 原始隔离.全局不确定 || !原始隔离.不确定.is_empty() { Some("connection outcome is unknown") }
+                            else { None };
+                        if let Some(错误) = 错误 {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"message":错误})) { break Err(e.into()); }
+                            continue;
+                        }
+                        原始隔离.创建预留 = true;
+                        创建 = Some(创建预留 { 操作: 操作.clone(), 截止: tokio::time::Instant::now() + Duration::from_millis(超时.unwrap()) });
+                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/reserving","operationId":操作})) { break Err(e.into()); }
+                    },
+                    Some("goal/cancelCreate") => {
+                        let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("");
+                        if 消息.as_object().is_none_or(|对象| 对象.len() != 2) || 创建.as_ref().is_none_or(|预留| 预留.操作 != 操作) {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"message":"creation reservation does not match"})) { break Err(e.into()); }
+                            continue;
+                        }
+                        创建 = None;
+                        原始隔离.创建预留 = false;
+                        原始隔离.标记未知(None);
+                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"message":"thread creation cancelled; outcome unknown"})) { break Err(e.into()); }
                     },
                     Some("goal/run") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();

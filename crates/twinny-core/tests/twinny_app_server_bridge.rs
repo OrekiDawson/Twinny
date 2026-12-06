@@ -147,6 +147,61 @@ fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO)
 }
 
+#[test]
+fn 创建预留等待原始请求并允许审批回复() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    let _ = 桥.next();
+    let _ = 桥.next();
+    桥.send(json!({"type":"send","message":{"id":3,"method":"thread/goal/get","params":{"threadId":"recover-thread"}}}));
+    assert_eq!(桥.next()["message"]["method"], "turn/started");
+    assert_eq!(桥.next()["message"]["id"], "recover-approval");
+    桥.send(json!({"type":"goal/create","operationId":"new","requestTimeoutMs":10000}));
+    assert_eq!(桥.next()["type"], "goal/reserving");
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["message"]["id"], 4);
+    assert!(拒绝["message"]["error"].is_object());
+    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    assert_eq!(桥.next()["message"]["id"], 3);
+    let 结果 = 桥.next();
+    assert_eq!(结果["type"], "goal/rejected");
+    assert_eq!(结果["operationId"], "new");
+    桥.send(json!({"type":"send","message":{"id":5,"method":"test/stderr"}}));
+    assert!(桥.next()["message"]["error"].is_object());
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 创建预留取消后连接保持封存() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    let _ = 桥.next();
+    let _ = 桥.next();
+    桥.send(json!({"type":"send","message":{"id":3,"method":"thread/goal/get","params":{"threadId":"recover-thread"}}}));
+    let _ = 桥.next();
+    let _ = 桥.next();
+    桥.send(json!({"type":"goal/create","operationId":"new","requestTimeoutMs":10000}));
+    assert_eq!(桥.next()["type"], "goal/reserving");
+    桥.send(json!({"type":"goal/cancelCreate","operationId":"new"}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/stderr"}}));
+    assert!(桥.next()["message"]["error"].is_object());
+    桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
+    assert_eq!(桥.next()["message"]["id"], 3);
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn 启动配置(显式配置: bool, 读取延迟: Duration) -> (桥接, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "twinny-bridge-test-{}-{}-{}",
