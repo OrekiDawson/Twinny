@@ -20,6 +20,7 @@ use super::{
 /// 必须从连接启动起独占并按序消费事件，不得先使用无序号接收接口。
 /// 调用方必须持续消费事件；消费停止或积压时关闭唯一连接。
 pub enum 目标控制事件 {
+    协调响应 { 帧: Value },
     轮次响应 {
         编号: String,
         结果: Result<Value, 恢复请求错误>,
@@ -243,6 +244,7 @@ pub enum 恢复请求错误 {
 }
 
 enum 命令 {
+    协调响应(Value, oneshot::Sender<Result<(), String>>),
     启动(目标启动参数, oneshot::Sender<Result<u64, String>>),
     轮次请求 {
         操作: String, 线程: String, 代次: u64, 轮次: String,
@@ -365,6 +367,11 @@ pub struct 目标控制器 {
 }
 
 impl 目标控制器 {
+    pub async fn 输出协调响应(&self, 帧: Value) -> Result<(), String> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令.send(命令::协调响应(帧, 发送)).await.map_err(|_| "控制器已关闭".to_owned())?;
+        接收.await.map_err(|_| "控制器已关闭".to_owned())?
+    }
     fn 启动准备守卫(&self, 参数: 目标启动参数) -> (oneshot::Receiver<Result<准备守卫, String>>, tokio::task::JoinHandle<()>) {
         let (发送, 接收) = oneshot::channel();
         let 控制 = self.clone();
@@ -1083,6 +1090,13 @@ async fn 运行(
         tokio::select! {
             _ = 事件.closed() => break,
             命令值 = 命令.recv() => match 命令值 {
+                Some(命令::协调响应(帧, 回复)) => {
+                    if 事件.try_send(目标控制事件::协调响应 { 帧 }).is_err() {
+                        let _ = 回复.send(Err("事件队列已关闭".into()));
+                        break '控制循环;
+                    }
+                    let _ = 回复.send(Ok(()));
+                }
                 Some(命令::轮次请求 { 操作, 线程, 代次, 轮次, 方法, 参数, 超时, 屏障, 回复, 事件编号 }) => {
                     let 有效参数 = match 方法.as_str() {
                         "turn/steer" => 参数.as_object().is_some_and(|对象| 对象.len() == 3)
@@ -1190,7 +1204,9 @@ async fn 运行(
                         let _ = 回复.send(Err("恢复操作不可用".into())); continue;
                     }
                     let 结果 = if 就绪 {
-                        if 路由.获取(&线程).is_none_or(|投影| 投影.当前目标().is_none() || 投影.目标状态() == Some("paused")) { Err("尚未确认可恢复的目标") }
+                        let 清除终态 = 活动.get(&线程).is_some_and(|项| 项.激活写入已发)
+                            && 路由.获取(&线程).is_some_and(|投影| 投影.目标已清除());
+                        if !清除终态 && 路由.获取(&线程).is_none_or(|投影| 投影.当前目标().is_none() || 投影.目标状态() == Some("paused")) { Err("尚未确认可恢复的目标") }
                         else {
                             let 项 = 活动.get_mut(&线程).expect("活动跟踪必须存在");
                             let 截止 = if 项.完成超时.is_zero() { None } else { Instant::now().checked_add(项.完成超时) };

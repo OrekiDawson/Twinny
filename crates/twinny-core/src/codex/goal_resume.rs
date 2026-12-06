@@ -114,6 +114,7 @@ struct 协调内部 {
     线程: String,
     运行锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
     恢复锁: std::sync::Arc<super::goal_resume_lock::目标租约>,
+    _运行守卫: Option<共享运行守卫>,
     封存: tokio::sync::Mutex<bool>,
     绑定: std::sync::Mutex<
         Option<(
@@ -125,12 +126,39 @@ struct 协调内部 {
     >,
 }
 
+struct 共享运行守卫 {
+    守卫: Option<std::sync::Arc<super::goal_unknown_store::RunningGuard>>,
+    已释放: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Drop for 共享运行守卫 {
+    fn drop(&mut self) {
+        drop(self.守卫.take());
+        self.已释放.notify_one();
+    }
+}
+
 /// 仅在服务事务闭包内借用；不得将未完成的上游操作分离出去。
 pub struct 目标协调会话<'a> {
     内部: &'a 协调内部,
 }
 
 impl 目标协调服务 {
+    pub fn 持守卫获取(目录: std::path::PathBuf, 线程: String, 守卫: std::sync::Arc<super::goal_unknown_store::RunningGuard>, 已释放: std::sync::Arc<tokio::sync::Notify>) -> Result<Self, 恢复错误> {
+        use super::goal_resume_lock::{目标租约, 锁范围};
+        let 运行锁 = 守卫.lease_for(&目录, &线程).ok_or(恢复错误::参数无效)?;
+        守卫.check().map_err(|_| 恢复错误::租约失权)?;
+        let 恢复锁 = std::sync::Arc::new(目标租约::获取(&目录, 锁范围::恢复, &线程).map_err(|_| 恢复错误::基础设施)?);
+        Ok(Self { 内部: std::sync::Arc::new(协调内部 { 目录, 线程, 运行锁, 恢复锁, _运行守卫: Some(共享运行守卫 { 守卫: Some(守卫), 已释放 }), 封存: tokio::sync::Mutex::new(false), 绑定: std::sync::Mutex::new(None) }) })
+    }
+
+    pub fn 绑定运行(&self, 控制器: super::goal_controller::目标控制器, 操作: String, 代次: u64, 超时: std::time::Duration) -> Result<(), 恢复错误> {
+        if 操作.is_empty() || 代次 == 0 || 超时.is_zero() || self.内部.运行锁.检查().is_err() || self.内部.恢复锁.检查().is_err() { return Err(恢复错误::参数无效); }
+        let mut 绑定 = self.内部.绑定.lock().map_err(|_| 恢复错误::基础设施)?;
+        if 绑定.is_some() { return Err(恢复错误::参数无效); }
+        *绑定 = Some((控制器, 操作, 代次, 超时));
+        Ok(())
+    }
     pub fn 获取(目录: std::path::PathBuf, 线程: String) -> Result<Self, 恢复错误> {
         use super::goal_resume_lock::{目标租约, 锁范围};
         if 线程.is_empty() {
@@ -148,6 +176,7 @@ impl 目标协调服务 {
                 线程,
                 运行锁,
                 恢复锁,
+                _运行守卫: None,
                 封存: tokio::sync::Mutex::new(false),
                 绑定: std::sync::Mutex::new(None),
             }),
@@ -734,6 +763,7 @@ pub struct 恢复结果<锁, 跟踪> {
 
 /// 与单一控制器及真实目录租约绑定的恢复编排环境。
 pub struct 真实恢复环境 {
+    登记: Option<tokio::sync::oneshot::Sender<(u64, tokio::sync::oneshot::Sender<()>)>>,
     目录: std::path::PathBuf,
     操作: String,
     控制器: super::goal_controller::目标控制器,
@@ -752,6 +782,7 @@ pub struct 真实恢复环境 {
 }
 
 pub struct 真实跟踪守卫 {
+    已终结: bool,
     控制器: super::goal_controller::目标控制器,
     操作: String,
     线程: String,
@@ -761,8 +792,13 @@ pub struct 真实跟踪守卫 {
         std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<super::goal_resume_lock::目标租约>>>>,
 }
 
+impl 真实跟踪守卫 {
+    pub fn 确认终结(mut self) { self.已终结 = true; }
+}
+
 impl Drop for 真实跟踪守卫 {
     fn drop(&mut self) {
+        if self.已终结 { return; }
         let 控制器 = self.控制器.clone();
         let 操作 = self.操作.clone();
         let 线程 = self.线程.clone();
@@ -783,6 +819,7 @@ impl Drop for 真实跟踪守卫 {
 }
 
 impl 真实恢复环境 {
+    pub fn 设置登记(&mut self, 登记: tokio::sync::oneshot::Sender<(u64, tokio::sync::oneshot::Sender<()>)>) { self.登记 = Some(登记); }
     pub fn 新建(
         目录: std::path::PathBuf,
         操作: String,
@@ -791,6 +828,7 @@ impl 真实恢复环境 {
         完成超时: std::time::Duration,
     ) -> Self {
         Self {
+            登记: None,
             目录,
             操作,
             控制器,
@@ -875,6 +913,13 @@ impl 恢复环境 for 真实恢复环境 {
             })
             .await
             .map_err(|_| 恢复错误::基础设施)?;
+        if let Some(登记) = self.登记.take() {
+            let (确认, 等待) = tokio::sync::oneshot::channel();
+            if 登记.send((代次, 确认)).is_err() || 等待.await.is_err() {
+                let _ = self.控制器.恢复租约失权绑定(self.操作.clone(), 线程.into(), 代次).await;
+                return Err(恢复错误::基础设施);
+            }
+        }
         *self
             .跟踪恢复锁
             .lock()
@@ -889,6 +934,7 @@ impl 恢复环境 for 真实恢复环境 {
             恢复锁,
         }));
         Ok(真实跟踪守卫 {
+            已终结: false,
             控制器: self.控制器.clone(),
             操作: self.操作.clone(),
             线程: 线程.into(),
@@ -1187,6 +1233,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn 协调服务只接受匹配线程和目录的运行守卫() {
+        use super::super::goal_unknown_store::{RunningGuard, is_blocked};
+        let 目录 = 协调测试目录::新建();
+        let 另一目录 = 协调测试目录::新建();
+        let 运行守卫 = Arc::new(RunningGuard::acquire(&目录.0, "t").unwrap());
+        let 通知 = Arc::new(tokio::sync::Notify::new());
+        assert!(matches!(目标协调服务::持守卫获取(目录.0.clone(), "other".into(), 运行守卫.clone(), 通知.clone()), Err(恢复错误::参数无效)));
+        assert!(matches!(目标协调服务::持守卫获取(另一目录.0.clone(), "t".into(), 运行守卫.clone(), 通知.clone()), Err(恢复错误::参数无效)));
+        let 服务 = 目标协调服务::持守卫获取(目录.0.clone(), "t".into(), 运行守卫.clone(), 通知.clone()).unwrap();
+        assert!(is_blocked(&目录.0, "t").unwrap());
+        drop(服务);
+        tokio::time::timeout(std::time::Duration::from_secs(1), 通知.notified()).await.unwrap();
+        Arc::try_unwrap(运行守卫).ok().unwrap().resolve().unwrap();
+        assert!(!is_blocked(&目录.0, "t").unwrap());
+    }
+
+    #[tokio::test]
     async fn 共享恢复复用真实租约并串行暂停状态写入() {
         use crate::codex::{
             app_server::tests::test_app_server, connection::Codex连接, goal_controller::目标控制器,
@@ -1198,7 +1261,7 @@ mod tests {
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
-        let (到达, 等待到达) = tokio::sync::oneshot::channel();
+        let (到达, mut 等待到达) = tokio::sync::oneshot::channel();
         let 消费 = tokio::spawn(async move {
             let mut 到达 = Some(到达);
             while let Some(事件) = 事件.recv().await {
@@ -1215,14 +1278,19 @@ mod tests {
             }
         });
         let 服务 = 目标协调服务::获取(目录.0.clone(), "t".into()).unwrap();
-        let 环境 = 真实恢复环境::新建(
+        let mut 环境 = 真实恢复环境::新建(
             目录.0.clone(),
             "op".into(),
             控制.clone(),
             std::time::Duration::from_secs(5),
             std::time::Duration::ZERO,
         );
+        let (登记, 等待登记) = tokio::sync::oneshot::channel();
+        环境.设置登记(登记);
         let 恢复 = 服务.恢复(环境, 参数());
+        let (_, 确认) = tokio::time::timeout(std::time::Duration::from_secs(5), 等待登记).await.unwrap().unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut 等待到达).await.is_err());
+        确认.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(8), 等待到达)
             .await
             .unwrap()

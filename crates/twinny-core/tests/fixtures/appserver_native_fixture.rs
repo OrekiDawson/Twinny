@@ -12,11 +12,26 @@ fn main() {
     eprintln!("api_key=fixture-secret");
     let mut out = io::stdout().lock();
     let mut autorun_started = false;
+    let recovery = std::env::var_os("TWINNY_FIXTURE_RECOVERY").is_some();
+    let mut goal_status = "active";
+    let mut goal_updated_at = 1u64;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         writeln!(file, "RPC={line}").unwrap();
         if line.contains("\"method\":\"initialized\"") { writeln!(file, "INITIALIZED").unwrap(); }
-        if line.contains("\"method\":\"initialize\"")
+        if recovery && (line.contains("\"method\":\"thread/goal/get\"") || line.contains("\"method\":\"thread/goal/set\"")) {
+            let id = line.split("\"id\":").nth(1).unwrap()
+                .split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            if line.contains("\"method\":\"thread/goal/set\"") {
+                goal_status = if line.contains("\"status\":\"paused\"") { "paused" } else { "active" };
+                goal_updated_at += 1;
+            }
+            writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"objective\":\"recover\",\"status\":\"{goal_status}\",\"tokenBudget\":null,\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":{goal_updated_at}}}}}}}").unwrap();
+            if line.contains("\"method\":\"thread/goal/set\"") && goal_status == "active" {
+                writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"current\",\"status\":\"inProgress\"}}}}}}").unwrap();
+                writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
+            }
+        } else if line.contains("\"method\":\"initialize\"")
             || line.contains("\"method\":\"thread/goal/get\"")
         {
             let id = line
@@ -84,7 +99,7 @@ fn main() {
                 writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
             }
         } else if line.contains("\"id\":\"finish-id\"") {
-            if std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some() || std::env::var_os("TWINNY_FIXTURE_SHORT_TURNS").is_some() {
+            if recovery || std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some() || std::env::var_os("TWINNY_FIXTURE_SHORT_TURNS").is_some() {
                 writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
             }
         } else if line.contains("\"method\":\"test/finish\"") {

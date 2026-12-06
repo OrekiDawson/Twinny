@@ -566,6 +566,10 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async pauseThreadGoal(threadId: string): Promise<ThreadGoal | null> {
+    if (this.options.nativeBridgeBinary) {
+      if (!this.nativeGoal) throw new TwinnyError("Native Goal pause is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+      return this.nativeGoal.暂停目标(threadId, this.options.requestTimeoutMs);
+    }
     this.requireLegacyGoalApi();
     return this.withGoalResumeLock(threadId, async () => {
       const goal = await getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
@@ -637,7 +641,26 @@ export class CodexAppServer extends EventEmitter {
 
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
     if (this.options.nativeBridgeBinary) {
-      throw new TwinnyError("Native Goal recovery is not connected yet.", "GOAL_RECOVERY_UNAVAILABLE");
+      if (!this.nativeGoal) throw new TwinnyError("Native Goal recovery is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+      this.nativeGoal.确认可运行(options.threadId);
+      if (options.cwd) await this.prepareThreadWorkspace(options.cwd);
+      const modelSettings = await this.currentModelSettings(options.cwd);
+      const config = await this.threadModelConfig(options.cwd, modelSettings);
+      this.freshThreads.delete(options.threadId);
+      this.appliedThreadModelSettings.delete(options.threadId);
+      return this.requireBashContext().run({ ...options, ...modelSettings, config }, (tracked) =>
+        this.nativeGoal!.运行目标(tracked, this.options.requestTimeoutMs, undefined, {
+          resumeParams: {
+            threadId: options.threadId, cwd: options.cwd, model: modelSettings.model,
+            modelProvider: modelSettings.modelProvider, config,
+            ...(this.options.profile === HOST_PROFILE_NAME ? { sandbox: "danger-full-access" } : {})
+          },
+          settingsParams: {
+            threadId: options.threadId,
+            collaborationMode: { mode: "default", settings: { model: modelSettings.model, reasoning_effort: modelSettings.effort, developer_instructions: null } }
+          },
+          model: modelSettings.model, modelProvider: modelSettings.modelProvider, reasoningEffort: modelSettings.effort
+        }, true));
     }
     return this.withGoalResumeLock(options.threadId, () =>
       this.withGoalResumeLock(options.threadId, (release) => this.resumeGoalLocked(options, release)), "running");

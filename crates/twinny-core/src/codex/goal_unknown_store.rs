@@ -20,7 +20,7 @@ const DIRECTORY: &str = "twinny-goal-unknown-v1";
 pub struct RunningGuard {
     root: PathBuf,
     thread: String,
-    lease: 目标租约,
+    lease: std::sync::Arc<目标租约>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +51,7 @@ impl RunningGuard {
         Ok(Self {
             root: root.to_owned(),
             thread: thread.to_owned(),
-            lease,
+            lease: std::sync::Arc::new(lease),
         })
     }
 
@@ -63,9 +63,17 @@ impl RunningGuard {
         self.lease.订阅失权()
     }
 
+    /// Share only with a coordinator for the same storage root and thread.
+    pub(crate) fn lease_for(&self, root: &Path, thread: &str) -> Option<std::sync::Arc<目标租约>> {
+        (self.root == root && self.thread == thread).then(|| self.lease.clone())
+    }
+
     /// Only call after the tracked operation and every related write have settled.
     pub fn resolve(self) -> Result<(), GuardError> {
         self.lease.检查()?;
+        if std::sync::Arc::strong_count(&self.lease) != 1 {
+            return Err(GuardError::Store(io::Error::other("running lease still in use")));
+        }
         resolve(&self.root, &self.thread)?;
         Ok(())
     }

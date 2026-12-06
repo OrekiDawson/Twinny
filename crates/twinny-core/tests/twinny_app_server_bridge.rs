@@ -19,6 +19,10 @@ fn main() {
  let mut out = io::stdout().lock();
  let mut pending_recovery: Option<String> = None;
  let mut pending_turn: Option<String> = None;
+ let mut pending_pause_prepare: Option<String> = None;
+ let mut pause_prepare_status = "active";
+ let mut resume_status = "active";
+ let mut resume_gets = 0;
  for line in input.lock().lines() {
   let line = line.unwrap();
   if line.contains("raw-resume") || line.contains("raw-turn-probe") || line.contains("legacy-only-probe") {
@@ -94,6 +98,42 @@ fn main() {
     writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"scenario-turn\",\"goal\":{{\"threadId\":\"t\",\"status\":\"{status}\"}}}}}}").unwrap();
     writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"scenario-turn\",\"status\":\"{turn_status}\",\"items\":[]}}}}}}").unwrap();
    }
+  } else if line.contains("thread/goal/get") && line.contains("resume-target") {
+   resume_gets += 1;
+   let id = request_id(&line);
+   if resume_gets == 1 {
+    pending_recovery = Some(id.to_owned());
+    writeln!(out, "{{\"id\":\"resume-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"resume-target\"}}}}").unwrap();
+   } else {
+    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"resume-target\",\"status\":\"{resume_status}\",\"updatedAt\":42}}}}}}").unwrap();
+   }
+  } else if line.contains("resume-approval") && line.contains("accept") {
+   let id = pending_recovery.take().unwrap();
+   writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"resume-target\",\"status\":\"active\",\"updatedAt\":42}}}}}}").unwrap();
+  } else if line.contains("thread/goal/set") && line.contains("resume-target") {
+   if !line.contains("\"origin\":\"automatic\"") { std::process::exit(11); }
+   resume_status = if line.contains("\"status\":\"paused\"") { "paused" } else { "active" };
+   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"resume-target\",\"status\":\"{resume_status}\",\"updatedAt\":42}}}}}}", request_id(&line)).unwrap();
+   if resume_status == "active" { writeln!(out, "{{\"method\":\"fixture/resumed\"}}").unwrap(); }
+  } else if line.contains("thread/resume") && line.contains("resume-target") {
+   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"resume-target\"}},\"model\":\"m\",\"modelProvider\":\"p\",\"reasoningEffort\":\"high\"}}}}", request_id(&line)).unwrap();
+  } else if line.contains("thread/settings/update") && line.contains("resume-target") {
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+  } else if line.contains("test/resume-finish") {
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+   writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"resume-target\"}}}}").unwrap();
+  } else if line.contains("thread/resume") && line.contains("pause-prep") {
+   pending_pause_prepare = Some(request_id(&line).to_owned());
+   writeln!(out, "{{\"id\":\"pause-prep-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"pause-prep\"}}}}").unwrap();
+  } else if line.contains("pause-prep-approval") && line.contains("accept") {
+   let id = pending_pause_prepare.take().unwrap();
+   writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"pause-prep\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}").unwrap();
+  } else if line.contains("thread/goal/get") && line.contains("pause-prep") {
+   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"{pause_prepare_status}\"}}}}}}", request_id(&line)).unwrap();
+  } else if line.contains("thread/goal/set") && line.contains("pause-prep") {
+   if !line.contains("\"status\":\"paused\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(12); }
+   pause_prepare_status = "paused";
+   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"paused\"}}}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/resume") && line.contains("lease-thread") {
    writeln!(out, "{{\"method\":\"test/recovery-pending\"}}").unwrap();
   } else if line.contains("thread/resume") && line.contains("\"threadId\":\"t\"") {
@@ -635,6 +675,188 @@ fn 握手多路请求审批与顺序() {
             .unwrap()
             .success()
     );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原子恢复拒绝不匹配的线程参数() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(json!({"type":"goal/resume","operationId":"op","threadId":"resume-target","model":"m","modelProvider":"p","reasoningEffort":"high","resumeParams":{"threadId":"other"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&dir, "resume-target").unwrap());
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 运行准备期间暂停可等待审批并完成() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(运行目标("run", "pause-prep", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "pause-prep-approval" { break; }
+    }
+    桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-prep","generation":开始["generation"]}));
+    桥.send(json!({"type":"send","message":{"id":"pause-prep-approval","result":{"decision":"accept"}}}));
+    loop {
+        let 帧 = 桥.next();
+        assert_ne!(帧["event"]["type"], "upstreamError", "{帧}");
+        if 帧["type"] == "goal/pauseResponse" {
+            assert_eq!(帧["result"]["goal"]["status"], "paused", "{帧}");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 运行准备期间停止会取消排队的暂停() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(运行目标("run", "pause-prep", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "pause-prep-approval" { break; }
+    }
+    桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-prep","generation":开始["generation"]}));
+    桥.send(json!({"type":"goal/stop","operationId":"run","threadId":"pause-prep"}));
+    let (mut 已暂停回应, mut 已停止) = (false, false);
+    while !已暂停回应 || !已停止 {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/pauseResponse" {
+            assert_eq!(帧["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE", "{帧}");
+            assert_eq!(帧["error"]["outcomeUnknown"], false, "{帧}");
+            已暂停回应 = true;
+        }
+        if 帧["type"] == "goal/stopped" { 已停止 = true; }
+    }
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "pause-prep").unwrap());
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 运行准备期间关闭不会让排队暂停阻塞退出() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(运行目标("run", "pause-prep", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "pause-prep-approval" { break; }
+    }
+    桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-prep","generation":开始["generation"]}));
+    桥.send(json!({"type":"close"}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "cleanup" { break; }
+    }
+    let _ = 桥.child.wait();
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "pause-prep").unwrap());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 运行准备期间失权会取消排队的暂停() {
+    use sha2::{Digest, Sha256};
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(运行目标("run", "pause-prep", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "pause-prep-approval" { break; }
+    }
+    桥.send(json!({"type":"goal/pause","requestId":"pause","operationId":"run","threadId":"pause-prep","generation":开始["generation"]}));
+    let lock = dir.join(format!("twinny-goal-running-{:x}.locktarget.lock", Sha256::digest(b"pause-prep")));
+    std::fs::set_times(lock, std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    let (mut 已暂停回应, mut 已失权) = (false, false);
+    while !已暂停回应 || !已失权 {
+        let 帧 = 桥.next();
+        assert_ne!(帧["event"]["type"], "result", "{帧}");
+        if 帧["type"] == "goal/pauseResponse" {
+            assert_eq!(帧["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE", "{帧}");
+            已暂停回应 = true;
+        }
+        if 帧["event"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" { 已失权 = true; }
+    }
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "pause-prep").unwrap());
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原子恢复登记后透传审批并在终态结算租约() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next(); 桥.next();
+    桥.send(json!({"type":"goal/resume","operationId":"resume-op","threadId":"resume-target","model":"m","modelProvider":"p","reasoningEffort":"high","resumeParams":{},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    let 代次 = 开始["generation"].clone();
+    assert!(代次.as_str().is_some());
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/event" { assert_eq!(帧["generation"], 代次); }
+        if 帧["message"]["id"] == "resume-approval" { break; }
+        assert_ne!(帧["type"], "goal/rejected", "{帧}");
+    }
+    assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "resume-target").unwrap());
+    assert!(twinny_core::codex::goal_unknown_store::RunningGuard::acquire(&dir, "resume-target").is_err());
+    桥.send(json!({"type":"send","message":{"id":"resume-approval","result":{"decision":"accept"}}}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/event" { assert_eq!(帧["generation"], 代次); }
+        assert_ne!(帧["event"]["type"], "upstreamError", "{帧}");
+        if 帧["message"]["method"] == "fixture/resumed" { break; }
+    }
+    桥.send(json!({"type":"send","message":{"id":9,"method":"test/resume-finish","params":{"threadId":"other"}}}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/event" && 帧["event"]["type"] == "result" { break; }
+    }
+    assert!(!twinny_core::codex::goal_unknown_store::is_blocked(&dir, "resume-target").unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _entered = runtime.enter();
+    drop(twinny_core::codex::goal_unknown_store::RunningGuard::acquire(&dir, "resume-target").unwrap());
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }

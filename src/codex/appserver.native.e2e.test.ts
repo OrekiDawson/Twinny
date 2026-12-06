@@ -27,7 +27,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
           const hooks = await server.protocol.request<{ data: Array<{ hooks: Array<{ command: string }> }> }>("hooks/list", { cwds: [dir] });
           const context = (server as unknown as { bashContext: { command: string } }).bashContext;
           expect(hooks.data[0]?.hooks[0]?.command).toBe(context.command);
-          await expect(server.pauseThreadGoal("t")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
+          await expect(server.pauseThreadGoal("t")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
           expect(readFileSync(trace, "utf8")).toContain("INITIALIZED");
         } finally {
           await server.stop();
@@ -334,14 +334,105 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     try {
       await server.start();
       for (const call of [() => server.getThreadGoal("t"), () => server.setThreadGoal("t", "objective"),
-        () => server.pauseThreadGoal("t"), () => server.clearThreadGoal("t")]) {
+        () => server.clearThreadGoal("t")]) {
         await expect(call()).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
       }
+      await expect(server.pauseThreadGoal("t")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
       await server.stop();
       const recorded = readFileSync(trace, "utf8");
       expect(recorded).not.toContain('"method":"thread/resume"');
       expect(recorded).not.toContain('"method":"hooks/list"');
       expect(recorded).not.toContain('"method":"thread/goal/');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("recovers a Goal through the native production entry with ordered approval", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-recovery-live-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1" }, requestTimeoutMs: 5000 });
+    const turns: string[] = [];
+    let approvals = 0;
+    try {
+      await server.start();
+      const result = await server.resumeGoal({ threadId: "t", cwd: dir,
+        onTurnStarted: (turn) => { turns.push(turn); },
+        onRequestUserInput: async (_request, responder) => { approvals++; responder.respond({ answers: {} }); }
+      });
+      expect(result).toMatchObject({ threadId: "t", status: "interrupted" });
+      expect(turns).toContain("current");
+      expect(approvals).toBe(1);
+      const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
+        .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
+      const mutations = requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params);
+      expect(mutations).toEqual([
+        expect.objectContaining({ threadId: "t", status: "paused", origin: "automatic" }),
+        expect.objectContaining({ threadId: "t", status: "active", origin: "automatic" })
+      ]);
+      expect(requests.findIndex((request) => request.method === "thread/resume"))
+        .toBeGreaterThan(requests.findIndex((request) => request.method === "thread/goal/set"));
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("serializes a user pause with native recovery and preserves its origin", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-recovery-pause-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1" }, requestTimeoutMs: 5000 });
+    let paused: ReturnType<typeof server.pauseThreadGoal> | undefined;
+    try {
+      await server.start();
+      const result = await server.resumeGoal({ threadId: "t", cwd: dir,
+        onRequestUserInput: async (_request, responder) => {
+          paused = server.pauseThreadGoal("t");
+          try { await paused; } finally { responder.respond({ answers: {} }); }
+        }
+      });
+      expect(result).toMatchObject({ threadId: "t", status: "interrupted" });
+      expect(await paused).toMatchObject({ threadId: "t", status: "paused" });
+      const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
+        .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
+      expect(requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params))
+        .toEqual([
+          expect.objectContaining({ status: "paused", origin: "automatic" }),
+          expect.objectContaining({ status: "active", origin: "automatic" }),
+          expect.objectContaining({ status: "paused", origin: "user" })
+        ]);
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("pauses a running Goal through the native production entry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-run-pause-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1" }, requestTimeoutMs: 5000 });
+    let paused: ReturnType<typeof server.pauseThreadGoal> | undefined;
+    try {
+      await server.start();
+      const result = await server.runGoal({ threadId: "t", cwd: dir, objective: "run",
+        onRequestUserInput: async (_request, responder) => {
+          paused = server.pauseThreadGoal("t");
+          try { await paused; } finally { responder.respond({ answers: {} }); }
+        }
+      });
+      expect(result).toMatchObject({ threadId: "t", status: "interrupted" });
+      expect(await paused).toMatchObject({ threadId: "t", status: "paused" });
+      const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
+        .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
+      expect(requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params))
+        .toEqual([expect.objectContaining({ objective: "run", origin: "user" }), expect.objectContaining({ status: "paused", origin: "user" })]);
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 

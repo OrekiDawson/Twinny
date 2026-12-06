@@ -23,6 +23,8 @@ use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_diagnostic::{Harness证据, 短轮次诊断, 网络证据};
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
+use twinny_core::codex::goal_resume::{恢复参数, 真实恢复环境, 目标协调服务, 恢复结果, 真实跟踪守卫, 恢复错误 as 编排错误};
+use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_controller::{
     恢复请求错误, 目标准备参数, 目标启动参数, 目标控制事件, 目标控制器, 目标操作, 目标更新来源,
 };
@@ -273,6 +275,35 @@ fn 解析目标运行参数(消息: &Value) -> Result<目标准备参数, String
     })
 }
 
+fn 解析恢复参数(消息: &Value) -> Result<(String, 恢复参数, Duration, Duration), String> {
+    let 对象 = 消息.as_object().ok_or("invalid goal resume command")?;
+    if 对象.len() != 9 { return Err("invalid goal resume command".into()); }
+    let 字符串 = |键: &str| 对象.get(键).and_then(Value::as_str)
+        .filter(|值| !值.is_empty() && 值.len() <= 1024).map(str::to_owned)
+        .ok_or_else(|| format!("invalid {键}"));
+    let 操作 = 字符串("operationId")?;
+    let 线程 = 字符串("threadId")?;
+    let 模型 = 字符串("model")?;
+    let 供应商 = 字符串("modelProvider")?;
+    let 强度 = match 对象.get("reasoningEffort") {
+        Some(Value::Null) => None,
+        Some(Value::String(值)) if !值.is_empty() => Some(值.clone()),
+        _ => return Err("invalid reasoningEffort".into()),
+    };
+    let mut 会话参数 = 对象.get("resumeParams").and_then(Value::as_object).cloned()
+        .ok_or("invalid resumeParams")?;
+    for (键, 预期) in [("threadId", &线程), ("model", &模型), ("modelProvider", &供应商)] {
+        if let Some(值) = 会话参数.remove(键) && 值.as_str() != Some(预期.as_str()) {
+            return Err("invalid resumeParams".into());
+        }
+    }
+    let 请求超时 = 对象.get("requestTimeoutMs").and_then(Value::as_u64).filter(|值| *值 > 0)
+        .map(Duration::from_millis).ok_or("invalid requestTimeoutMs")?;
+    let 完成超时 = 对象.get("completionTimeoutMs").and_then(Value::as_u64)
+        .map(Duration::from_millis).ok_or("invalid completionTimeoutMs")?;
+    Ok((操作, 恢复参数 { 线程, 模型, 供应商, 强度, 会话参数 }, 请求超时, 完成超时))
+}
+
 fn 转换目标事件(
     事件: 目标控制事件, 用时: Option<Duration>
 ) -> (String, String, bool, Value) {
@@ -404,7 +435,7 @@ fn 转换目标事件(
                 json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true}),
             )
         }
-        目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } | 目标控制事件::恢复配置 { .. } | 目标控制事件::轮次响应 { .. } => {
+        目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } | 目标控制事件::恢复配置 { .. } | 目标控制事件::轮次响应 { .. } | 目标控制事件::协调响应 { .. } => {
             unreachable!("上游事件单独转发")
         }
     }
@@ -422,6 +453,7 @@ struct 目标准备任务 {
     代次: u64,
     字节: usize,
     句柄: tokio::task::JoinHandle<()>,
+    暂停就绪: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 struct 运行租约 {
@@ -430,6 +462,12 @@ struct 运行租约 {
     已终态: bool,
     准备完成: bool,
     待交付: Option<Value>,
+}
+
+struct 恢复跟踪 {
+    服务: 目标协调服务,
+    结果: Option<恢复结果<Arc<目标租约>, 真实跟踪守卫>>,
+    已终态: bool,
 }
 
 struct 租约检查引用 {
@@ -556,6 +594,9 @@ async fn 运行(
     let (停止发送, mut 停止接收) = mpsc::channel::<(String, String, Option<u64>, Result<bool, String>)>(64);
     let mut 准备任务 = HashMap::<String, 目标准备任务>::new();
     let mut 运行租约表 = HashMap::<String, 运行租约>::new();
+    let mut 恢复跟踪表 = HashMap::<String, 恢复跟踪>::new();
+    let mut 运行协调表 = HashMap::<String, 目标协调服务>::new();
+    let (恢复完成发送, mut 恢复完成接收) = mpsc::channel::<(String, String, u64, Result<恢复结果<Arc<目标租约>, 真实跟踪守卫>, 编排错误>)>(8);
     let 租约引用已释放 = Arc::new(tokio::sync::Notify::new());
     let (失权发送, mut 失权接收) = mpsc::channel::<(String, String, u64)>(64);
     let mut 准备字节 = 0_usize;
@@ -567,6 +608,8 @@ async fn 运行(
     let mut 事件已结束 = false;
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
+    let mut 暂停守卫表 = HashMap::<String, (目标协调服务, Arc<RunningGuard>)>::new();
+    let (协调失败发送, mut 协调失败接收) = mpsc::channel::<()>(64);
     let mut 轮次帧 = HashMap::<String, Value>::new();
     let mut 待输出恢复响应 = VecDeque::<(String, Value)>::new();
     // Tickets distinguish successive uses of the same client ID.
@@ -643,6 +686,7 @@ async fn 运行(
                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":预留.操作,"message":"thread creation reservation timed out; outcome unknown"})) { break Err(e.into()); }
             },
             _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
+            Some(()) = 协调失败接收.recv() => break Err("Goal coordination response could not be delivered; outcome unknown".into()),
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
@@ -672,6 +716,17 @@ async fn 运行(
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
+                },
+                Some(目标控制事件::协调响应 { 帧 }) => {
+                    if let Some(编号) = 帧["requestId"].as_str() { 恢复请求编号.remove(编号); }
+                    if 帧["type"] == "goal/pauseResponse" && 帧["error"]["outcomeUnknown"] == true
+                        && let Some(线程) = 帧["threadId"].as_str() {
+                        原始隔离.标记未知(Some(线程.to_owned()));
+                        if let Some(项) = 运行租约表.get_mut(线程) { 项.待交付 = None; 项.已终态 = false; }
+                        活动.remove(线程);
+                    }
+                    if let Some(编号) = 帧["requestId"].as_str() { 暂停守卫表.remove(编号); 租约引用已释放.notify_one(); }
+                    if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                 },
                 Some(目标控制事件::轮次响应 { 编号, 结果 }) => {
                     let Some(mut 帧) = 轮次帧.remove(&编号) else { break Err("unknown turn response".into()); };
@@ -732,12 +787,19 @@ async fn 运行(
                         内容["diagnostic"] = 跟踪.诊断.报告();
                     }
                     if 官方终态 {
+                        运行协调表.remove(&线程);
+                        if let Some(就绪) = 准备任务.get(&线程).and_then(|项| 项.暂停就绪.as_ref()) { let _ = 就绪.send(false); }
                         let Some(项) = 运行租约表.get_mut(&线程) else { break Err("Goal terminal without running lease".into()); };
                         项.已终态 = true;
                         项.待交付 = Some(json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容}));
                         #[cfg(test)]
                         if 线程 == "t" && 配置.测试闸门.is_some() {
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"test/pending"})) { break Err(e.into()); }
+                        }
+                        if let Some(项) = 恢复跟踪表.get_mut(&线程) { 项.已终态 = true; }
+                        if 恢复跟踪表.get(&线程).is_some_and(|项| 项.结果.is_some()) {
+                            let 项 = 恢复跟踪表.remove(&线程).expect("recovery exists");
+                            if let Some(结果) = 项.结果 { 结果.跟踪.确认终结(); }
                         }
                         if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
                         continue;
@@ -762,28 +824,63 @@ async fn 运行(
             },
             Some((线程, 操作, 代次)) = 失权接收.recv() => {
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                    运行协调表.remove(&线程);
                     if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                     原始隔离.标记未知(Some(线程.clone()));
                     活动.remove(&线程);
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal running lease lost; outcome unknown"}})) { break Err(e.into()); }
                 }
             },
+            Some((线程, 操作, 代次, 结果)) = 恢复完成接收.recv() => {
+                if let Some(项) = 准备任务.remove(&线程) { 准备字节 -= 项.字节; }
+                match 结果 {
+                    Ok(结果) => {
+                        if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
+                        if 恢复跟踪表.get(&线程).is_some_and(|项| 项.已终态) {
+                            恢复跟踪表.remove(&线程);
+                            let 恢复结果 { 跟踪, 运行锁, 目标: _ } = 结果;
+                            跟踪.确认终结();
+                            drop(运行锁);
+                        } else if let Some(项) = 恢复跟踪表.get_mut(&线程) {
+                            项.结果 = Some(结果);
+                        }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
+                    },
+                    Err(_) => {
+                        if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
+                        恢复跟踪表.remove(&线程);
+                        原始隔离.标记未知(Some(线程.clone()));
+                        if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
+                            活动.remove(&线程);
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal recovery failed; outcome unknown"}})) { break Err(e.into()); }
+                        }
+                    }
+                }
+            },
             Some((线程, 操作, 代次, 结果)) = 停止接收.recv() => {
                 停止中.remove(&线程);
                 let 已跟踪 = match 结果 { Ok(值) => 值, Err(错误) => break Err(错误) };
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次) {
+                    运行协调表.remove(&线程);
                     活动.remove(&线程);
                 }
-                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/stopped","operationId":操作,"threadId":线程,"tracked":已跟踪})) { break Err(e.into()); }
+                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/stopped","operationId":操作,"threadId":线程,"tracked":已跟踪 || 代次.is_some()})) { break Err(e.into()); }
             },
             Some((线程, 操作, 代次, 结果)) = 准备接收.recv() => {
                 if 准备任务.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
-                    if let Some(项) = 准备任务.remove(&线程) { 准备字节 -= 项.字节; }
+                    if let Some(项) = 准备任务.remove(&线程) {
+                        准备字节 -= 项.字节;
+                        if let Some(就绪) = 项.暂停就绪 {
+                            let 可暂停 = 结果.is_ok() && !运行租约表.get(&线程).is_some_and(|项| 项.已终态);
+                            let _ = 就绪.send(可暂停);
+                        }
+                    }
                     if 结果.is_ok() {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
                         if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节) { break Err(e.into()); }
                     }
                     if let Err(_) = 结果 {
+                        运行协调表.remove(&线程);
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                         原始隔离.标记未知(Some(线程.clone()));
                         if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
@@ -942,6 +1039,89 @@ async fn 运行(
                         原始隔离.标记未知(None);
                         if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"message":"thread creation cancelled; outcome unknown"})) { break Err(e.into()); }
                     },
+                    Some("goal/resume") => {
+                        let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        // Enable only after the coordinated pause path and recovery races are verified.
+                        let 恢复生产启用 = true;
+                        if !恢复生产启用 {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Goal recovery is unavailable until coordination is verified"})) { break Err(e.into()); }
+                            continue;
+                        }
+                        let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
+                        let 参数 = 解析恢复参数(&消息);
+                        let 错误 = if !已初始化 { Some("connection is not initialized") }
+                            else if !原始隔离.可跟踪(&线程) { Some("thread has a pending request or unknown outcome") }
+                            else if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) { Some("operation id is already used or session limit reached") }
+                            else if 活动.contains_key(&线程) || 停止中.contains(&线程) || 准备任务.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) { Some("operation or thread is already tracked") }
+                            else if 准备任务.len() >= 8 || 准备字节.checked_add(大小).is_none_or(|值| 值 > 16 * 1024 * 1024) { Some("goal preparation backlog is full") }
+                            else { None };
+                        if let Some(错误) = 错误.or_else(|| 参数.as_ref().err().map(String::as_str)) {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":错误})) { break Err(e.into()); }
+                            continue;
+                        }
+                        let (_, 参数, 请求超时, 完成超时) = 参数.expect("validated recovery parameters");
+                        let 根 = 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
+                        let Some(根) = 根 else {
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
+                            continue;
+                        };
+                        let 守卫 = match RunningGuard::acquire(&根, &线程) {
+                            Ok(守卫) => Arc::new(守卫),
+                            Err(错误) => {
+                                let 未知 = matches!(错误, GuardError::OutcomeUnknown);
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":未知,"message":if 未知 { "Previous Goal outcome is unknown" } else { "Goal ownership is unavailable" }})) { break Err(e.into()); }
+                                continue;
+                            }
+                        };
+                        let 服务 = match 目标协调服务::持守卫获取(根.clone(), 线程.clone(), 守卫.clone(), 租约引用已释放.clone()) {
+                            Ok(服务) => 服务,
+                            Err(_) => {
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal recovery ownership unavailable; outcome unknown"})) { break Err(e.into()); }
+                                continue;
+                            }
+                        };
+                        let mut 环境 = 真实恢复环境::新建(根, 操作.clone(), 控制.clone(), 请求超时, 完成超时);
+                        let (登记, 接收登记) = oneshot::channel();
+                        环境.设置登记(登记);
+                        let 接收结果 = 服务.恢复(环境, 参数);
+                        let 发送 = 恢复完成发送.clone();
+                        let 任务线程 = 线程.clone();
+                        let 任务操作 = 操作.clone();
+                        let (代次发送, 代次接收) = oneshot::channel::<u64>();
+                        let 句柄 = tokio::spawn(async move {
+                            let 结果 = 接收结果.await.unwrap_or(Err(编排错误::基础设施));
+                            let 代次 = 代次接收.await.unwrap_or(0);
+                            let _ = 发送.send((任务线程, 任务操作, 代次, 结果)).await;
+                        });
+                        let Ok(Ok((代次, 确认))) = tokio::time::timeout(写入超时, 接收登记).await else {
+                            句柄.abort();
+                            原始隔离.标记未知(Some(线程.clone()));
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal recovery registration failed; outcome unknown"})) { break Err(e.into()); }
+                            continue;
+                        };
+                        let mut 失权 = 守卫.subscribe_loss();
+                        let 监督控制 = 控制.clone();
+                        let 监督发送 = 失权发送.clone();
+                        let 监督线程 = 线程.clone();
+                        let 监督操作 = 操作.clone();
+                        let 监督 = tokio::spawn(async move {
+                            if !*失权.borrow() { let _ = 失权.changed().await; }
+                            if *失权.borrow() {
+                                let _ = 监督控制.恢复租约失权绑定(监督操作.clone(), 监督线程.clone(), 代次).await;
+                                let _ = 监督发送.send((监督线程, 监督操作, 代次)).await;
+                            }
+                        });
+                        运行租约表.insert(线程.clone(), 运行租约 { 守卫, 监督, 已终态: false, 准备完成: false, 待交付: None });
+                        恢复跟踪表.insert(线程.clone(), 恢复跟踪 { 服务, 结果: None, 已终态: false });
+                        已用目标操作.insert(操作.clone());
+                        活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now(), 诊断: 短轮次诊断::default() });
+                        准备字节 += 大小;
+                        准备任务.insert(线程.clone(), 目标准备任务 { 操作: 操作.clone(), 代次, 字节: 大小, 句柄, 暂停就绪: None });
+                        let _ = 代次发送.send(代次);
+                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/started","operationId":操作,"threadId":线程,"generation":代次.to_string()})) { break Err(e.into()); }
+                        if 确认.send(()).is_err() { break Err("goal recovery registration acknowledgement failed".into()); }
+                    },
                     Some("goal/run") => {
                         let 操作 = 消息.get("operationId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 线程 = 消息.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -958,6 +1138,7 @@ async fn 运行(
                             continue;
                         }
                         let 参数 = 参数.expect("validated goal parameters");
+                        let 暂停超时 = 参数.启动.请求超时;
                         let 根 = 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
                         let Some(根) = 根 else {
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
@@ -968,6 +1149,14 @@ async fn 运行(
                             Err(错误) => {
                                 let 未知 = matches!(错误, GuardError::OutcomeUnknown);
                                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":未知,"message":if 未知 { "Previous Goal outcome is unknown" } else { "Goal ownership is unavailable" }})) { break Err(e.into()); }
+                                continue;
+                            }
+                        };
+                        let 服务 = match 目标协调服务::持守卫获取(根, 线程.clone(), 守卫.clone(), 租约引用已释放.clone()) {
+                            Ok(服务) => 服务,
+                            Err(_) => {
+                                原始隔离.标记未知(Some(线程.clone()));
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal coordination unavailable; outcome unknown"})) { break Err(e.into()); }
                                 continue;
                             }
                         };
@@ -997,6 +1186,12 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         };
+                        if 服务.绑定运行(控制.clone(), 操作.clone(), 代次, 暂停超时).is_err() {
+                            句柄.abort();
+                            原始隔离.标记未知(Some(线程.clone()));
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal coordination registration failed; outcome unknown"})) { break Err(e.into()); }
+                            continue;
+                        }
                         let mut 失权 = 守卫.subscribe_loss();
                         let 监督控制 = 控制.clone();
                         let 监督发送 = 失权发送.clone();
@@ -1010,12 +1205,14 @@ async fn 运行(
                             }
                         });
                         运行租约表.insert(线程.clone(), 运行租约 { 守卫, 监督, 已终态: false, 准备完成: false, 待交付: None });
+                        运行协调表.insert(线程.clone(), 服务);
                         已用目标操作.insert(操作.clone());
                         let mut 诊断 = 短轮次诊断::default();
                         诊断.记录请求配置(&请求模型, &请求供应商);
                         活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now(), 诊断 });
                         准备字节 += 大小;
-                        准备任务.insert(线程.clone(), 目标准备任务 { 操作: 操作.clone(), 代次, 字节: 大小, 句柄 });
+                        let (暂停就绪, _) = tokio::sync::watch::channel(false);
+                        准备任务.insert(线程.clone(), 目标准备任务 { 操作: 操作.clone(), 代次, 字节: 大小, 句柄, 暂停就绪: Some(暂停就绪) });
                         let _ = 代次发送.send(代次);
                         if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/started","operationId":操作,"threadId":线程,"generation":代次.to_string()})) { break Err(e.into()); }
                         if 确认.send(()).is_err() { break Err("goal registration acknowledgement failed".into()); }
@@ -1049,6 +1246,48 @@ async fn 运行(
                             Err(错误) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":错误}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
+                    },
+                    Some("goal/pause") => {
+                        let 字符串 = |键: &str| 消息.get(键).and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 操作 = 字符串("operationId");
+                        let 线程 = 字符串("threadId");
+                        let 编号 = 字符串("requestId");
+                        let 代次文本 = 字符串("generation");
+                        if 编号.is_empty() || 编号.len() > 1024 || 恢复请求编号.contains(&编号) { break Err("invalid pause requestId".into()); }
+                        let 代次 = 代次文本.parse::<u64>().ok().filter(|值| *值 > 0 && 值.to_string() == 代次文本);
+                        let 服务 = 恢复跟踪表.get(&线程).filter(|项| !项.已终态).map(|项| 项.服务.clone())
+                            .or_else(|| 运行协调表.get(&线程).cloned());
+                        let 等待准备 = 准备任务.get(&线程).and_then(|项| 项.暂停就绪.as_ref()).map(|就绪| 就绪.subscribe());
+                        let 守卫 = 运行租约表.get(&线程).map(|项| 项.守卫.clone());
+                        let 有效 = 消息.as_object().is_some_and(|值| 值.len() == 5) && !操作.is_empty() && !线程.is_empty()
+                            && 代次.is_some() && 恢复请求编号.len() < 64
+                            && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
+                        let mut 帧 = json!({"type":"goal/pauseResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本});
+                        if !有效 || 服务.is_none() || 守卫.is_none() {
+                            帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal pause is unavailable"});
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                        } else {
+                            let 服务 = 服务.unwrap();
+                            暂停守卫表.insert(编号.clone(), (服务.clone(), 守卫.unwrap()));
+                            恢复请求编号.insert(编号);
+                            let 控制 = 控制.clone();
+                            let 失败发送 = 协调失败发送.clone();
+                            tokio::spawn(async move {
+                                let 就绪 = match 等待准备 {
+                                    Some(mut 等待) => 等待.changed().await.is_ok() && *等待.borrow_and_update(),
+                                    None => true,
+                                };
+                                if !就绪 {
+                                    帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal preparation ended before pause"});
+                                } else {
+                                    match 服务.暂停().await {
+                                        Ok(Ok(目标)) => 帧["result"] = json!({"goal":目标}),
+                                        _ => 帧["error"] = json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal pause outcome is unknown"}),
+                                    }
+                                }
+                                if 控制.输出协调响应(帧).await.is_err() { let _ = 失败发送.send(()).await; }
+                            });
+                        }
                     },
                     Some("goal/turnRequest") => {
                         let 字符串 = |键: &str| 消息.get(键).and_then(Value::as_str).unwrap_or("").to_owned();
@@ -1257,6 +1496,24 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 恢复参数接受一致的准备字段并拒绝冲突() {
+        let mut 消息 = json!({"type":"goal/resume","operationId":"op","threadId":"t",
+            "model":"m","modelProvider":"p","reasoningEffort":null,
+            "resumeParams":{"threadId":"t","model":"m","modelProvider":"p","cwd":"."},
+            "requestTimeoutMs":1000,"completionTimeoutMs":0});
+        let (_, 参数, _, _) = 解析恢复参数(&消息).unwrap();
+        assert_eq!(参数.会话参数, json!({"cwd":"."}).as_object().unwrap().clone());
+        for 键 in ["threadId", "model", "modelProvider"] {
+            let 原值 = 消息["resumeParams"][键].clone();
+            消息["resumeParams"][键] = json!("different");
+            assert!(解析恢复参数(&消息).is_err(), "{键}");
+            消息["resumeParams"][键] = 原值;
+        }
+        消息["resumeParams"] = json!({"cwd":"."});
+        assert!(解析恢复参数(&消息).is_ok());
+    }
 
     #[tokio::test]
     async fn 桥子进程入口() {
