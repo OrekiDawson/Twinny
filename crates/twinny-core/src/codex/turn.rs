@@ -308,6 +308,8 @@ pub enum 轮次聚合错误 {
     已确认启动,
     #[error("Codex returned a missing or invalid turn ID; the start outcome is unknown")]
     轮次标识无效,
+    #[error("Codex returned an invalid turn completion status; outcome is unknown")]
+    轮次终态无效,
 }
 
 /// 单个调用拥有的轮次状态。调用方按连接顺序处理通知及返回的事件。
@@ -483,7 +485,8 @@ impl 轮次聚合 {
         let 状态 = match 完成.get("status").and_then(Value::as_str) {
             Some("failed") => "failed",
             Some("interrupted") => "interrupted",
-            _ => "completed",
+            Some("completed") => "completed",
+            _ => return None,
         };
         let 文本 = self.最终文本.clone().unwrap_or_else(|| {
             self.消息
@@ -586,6 +589,9 @@ impl 轮次聚合 {
                 }
             }
             "turn/completed" if 参数["turn"].is_object() => {
+                if !matches!(参数["turn"]["status"].as_str(), Some("completed" | "failed" | "interrupted")) {
+                    return Err(轮次聚合错误::轮次终态无效);
+                }
                 self.绑定通知轮次(轮次, 事件);
                 if let Some(条目) = 参数["turn"]["items"].as_array() {
                     for 项 in 条目 {
@@ -924,6 +930,16 @@ mod tests {
             let 结果 = 聚合.结果().unwrap();
             assert_eq!(结果["status"], 状态);
             assert_eq!(结果["text"], "answer");
+        }
+    }
+
+    #[test]
+    fn 未知或缺失轮次终态不伪造成功() {
+        for 状态 in [Value::Null, json!("inProgress"), json!("unknown")] {
+            let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
+            聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+            assert!(matches!(聚合.记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":状态}}})), Err(轮次聚合错误::轮次终态无效)));
+            assert!(聚合.结果().is_none());
         }
     }
 
