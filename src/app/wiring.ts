@@ -444,6 +444,9 @@ export class TwinnyRuntime {
     server.on("stderr", (chunk) => {
       this.log.debug({ profile, stream: "stderr", chunk }, "codex app-server stderr");
     });
+    server.on("goalDiagnostic", ({ threadId, report }) => {
+      this.log.warn({ profile, threadId, report }, "codex goal short-turn diagnostic");
+    });
     server.on("versionProbeFailed", (failure) => {
       this.log.warn({ profile, ...failure }, "failed to read Codex binary version; using best-effort fallback");
     });
