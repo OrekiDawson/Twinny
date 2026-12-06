@@ -1605,10 +1605,9 @@ mod tests {
         .await;
         let 关闭 = tokio::time::timeout(Duration::from_secs(10), 连接.关闭()).await;
         消费者.abort();
-        assert!(
-            matches!(清除, Ok(Ok(_))) && matches!(归档, Ok(Ok(_))) && matches!(关闭, Ok(Ok(_))),
-            "Goal 验收测试清理失败"
-        );
+        assert!(matches!(清除, Ok(Ok(_))), "Goal 验收测试清除目标失败或超时");
+        assert!(matches!(归档, Ok(Ok(_))), "Goal 验收测试归档线程失败或超时");
+        assert!(matches!(关闭, Ok(Ok(_))), "Goal 验收测试关闭进程失败或超时");
         let (状态, 文本, 轮次) = 结果.expect("Goal event stream timed out");
         assert_eq!(状态.as_deref(), Some("complete"));
         assert!(轮次.is_some());
