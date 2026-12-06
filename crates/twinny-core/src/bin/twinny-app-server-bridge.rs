@@ -356,11 +356,12 @@ fn 转换目标事件(
             线程,
             代码,
             原因,
+            结果未知,
         } => (
             线程,
             操作,
             true,
-            json!({"type":"failure","code":代码.as_str(),"message":原因}),
+            json!({"type":"failure","code":代码.as_str(),"message":原因,"outcomeUnknown":结果未知}),
         ),
         目标控制事件::可重试错误 {
             操作, 线程, 参数
@@ -384,7 +385,7 @@ fn 转换目标事件(
                 线程,
                 操作,
                 true,
-                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数}),
+                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true}),
             )
         }
         目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } | 目标控制事件::恢复配置 { .. } => {
@@ -1173,6 +1174,7 @@ mod tests {
         assert!(结束);
         assert_eq!(值["type"], "upstreamError");
         assert_eq!(值["code"], "CODEX_THREAD_GOAL_FAILED");
+        assert_eq!(值["outcomeUnknown"], true);
         assert_eq!(值["message"], "failure");
         assert_eq!(值["params"]["error"]["message"], "failure");
         assert!(值.get("result").is_none());
@@ -1191,5 +1193,23 @@ mod tests {
         assert_eq!((线程.as_str(), 操作.as_str(), 结束), ("thread", "op", false));
         assert_eq!(值["code"], "GOAL_SHORT_TURN_DIAGNOSTIC");
         assert!(值.get("turns").is_none());
+    }
+
+    #[test]
+    fn 失败事件保留结果未知标志() {
+        for 未知 in [false, true] {
+            let (_, _, 结束, 值) = 转换目标事件(
+                目标控制事件::失败 {
+                    操作: "op".into(),
+                    线程: "thread".into(),
+                    代码: twinny_core::codex::goal_controller::目标失败代码::超时,
+                    原因: "timeout".into(),
+                    结果未知: 未知,
+                },
+                None,
+            );
+            assert!(结束);
+            assert_eq!(值["outcomeUnknown"], 未知);
+        }
     }
 }
