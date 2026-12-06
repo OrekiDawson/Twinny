@@ -173,6 +173,11 @@ impl 目标投影 {
         })
     }
 
+    /// 按已消费事件校验指定轮次；不证明远端此刻仍在运行。
+    pub fn 可操控轮次(&self, 轮次: &str) -> bool {
+        self.可操作轮次() == Some(轮次)
+    }
+
     pub fn 目标状态(&self) -> Option<&str> {
         self.目标状态.as_deref()
     }
@@ -791,8 +796,11 @@ mod tests {
         assert_eq!(投影.可操作轮次(), None);
         投影.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
         assert_eq!(投影.可操作轮次(), Some("t"));
+        assert!(投影.可操控轮次("t"));
+        assert!(!投影.可操控轮次("other"));
         投影.处理通知(&json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t"}}})).unwrap();
         assert_eq!(投影.可操作轮次(), None);
+        assert!(!投影.可操控轮次("t"));
         投影.处理通知(&轮次事件("turn/started", "a", "t", "inProgress")).unwrap();
         assert_eq!(投影.可操作轮次(), None);
 
@@ -808,6 +816,8 @@ mod tests {
         投影.处理通知(&轮次事件("turn/started", "a", "old", "inProgress")).unwrap();
         投影.处理通知(&轮次事件("turn/started", "a", "new", "inProgress")).unwrap();
         assert_eq!(投影.可操作轮次(), Some("new"));
+        assert!(!投影.可操控轮次("old"));
+        assert!(投影.可操控轮次("new"));
         投影.处理通知(&轮次事件("turn/completed", "a", "old", "completed")).unwrap();
         assert_eq!(投影.可操作轮次(), Some("new"));
         投影.处理通知(&轮次事件("turn/completed", "other", "new", "completed")).unwrap();
@@ -817,6 +827,7 @@ mod tests {
         投影.开始新激活周期();
         投影.处理通知(&轮次事件("turn/started", "a", "old", "inProgress")).unwrap();
         assert_eq!(投影.可操作轮次(), None);
+        assert!(!投影.可操控轮次("old"));
         投影.处理通知(&轮次事件("turn/started", "a", "fresh", "inProgress")).unwrap();
         投影.处理通知(&轮次事件("turn/completed", "a", "new", "completed")).unwrap();
         assert_eq!(投影.可操作轮次(), Some("fresh"));
