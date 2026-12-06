@@ -270,6 +270,29 @@ fn 启动() -> (桥接, std::path::PathBuf) {
 }
 
 #[test]
+fn 旧目标入口拒绝请求且不写入上游() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    for 命令 in ["goal/start", "goal/prepare"] {
+        桥.send(json!({"type":命令,"operationId":命令,"threadId":"legacy-only-probe","action":{"type":"set","objective":"test"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        let 拒绝 = 桥.next();
+        assert_eq!(拒绝["type"], "goal/rejected", "{拒绝}");
+        assert_eq!(拒绝["operationId"], 命令);
+    }
+    桥.send(json!({"type":"send","message":{"id":2,"method":"test/readonly-ping"}}));
+    assert_eq!(桥.next()["message"]["result"], "pong");
+    assert!(!dir.join("unexpected-goal-request.log").exists());
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 独立读取经过事件屏障且不绕过未知标记() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
