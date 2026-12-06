@@ -274,7 +274,9 @@ impl 目标协调服务 {
                     )
                     .await
                     .map_err(|_| 恢复错误::基础设施)??;
-                let 当前 = 校验目标(&快照, 线程)?;
+                let Some(当前) = 校验可选目标(&快照, 线程)? else {
+                    return Ok(None);
+                };
                 if 当前["status"] != "active" {
                     return Ok(Some(当前.clone()));
                 }
@@ -986,11 +988,7 @@ pub async fn 用户暂停目标<E: 恢复环境>(
     let 快照 = 环境
         .请求("thread/goal/get", json!({"threadId":线程}))
         .await?;
-    let 当前 = match 快照.get("goal") {
-        Some(Value::Null) => None,
-        Some(_) => Some(校验目标(&快照, 线程)?.clone()),
-        None => return Err(恢复错误::目标无效),
-    };
+    let 当前 = 校验可选目标(&快照, 线程)?.cloned();
     if 当前.as_ref().is_none_or(|目标| 目标["status"] != "active") {
         return Ok(当前);
     }
@@ -1144,10 +1142,25 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
     Ok(目标)
 }
 
+fn 校验可选目标<'a>(响应: &'a Value, 线程: &str) -> Result<Option<&'a Value>, 恢复错误> {
+    match 响应.get("goal") {
+        Some(Value::Null) => Ok(None),
+        Some(_) => 校验目标(响应, 线程).map(Some),
+        None => Err(恢复错误::目标无效),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn 暂停快照区分空目标与无效响应() {
+        assert_eq!(校验可选目标(&json!({"goal": null}), "t"), Ok(None));
+        assert_eq!(校验可选目标(&json!({}), "t"), Err(恢复错误::目标无效));
+        assert_eq!(校验可选目标(&json!({"goal": {"threadId": "other", "status": "active"}}), "t"), Err(恢复错误::目标无效));
+    }
 
     struct 协调测试目录(std::path::PathBuf);
     impl 协调测试目录 {
