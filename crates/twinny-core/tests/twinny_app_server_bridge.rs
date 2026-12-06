@@ -957,6 +957,52 @@ fn 初始目标响应未到时停止取消暂停等待() {
 }
 
 #[test]
+fn 初始目标响应未到时停止取消目标更新() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(运行目标(
+        "run",
+        "pause-delayed",
+        json!({"type":"get"}),
+        0,
+    ));
+    let 开始 = 桥.next();
+    loop {
+        if 桥.next()["message"]["id"] == "pause-delayed-approval" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/update","requestId":"update","operationId":"run","threadId":"pause-delayed","generation":开始["generation"],"objective":"new objective"}));
+    桥.send(json!({"type":"send","message":{"id":"pause-delayed-approval","result":{"decision":"accept"}}}));
+    loop {
+        if 桥.next()["message"]["id"] == "pause-release" {
+            break;
+        }
+    }
+    桥.send(json!({"type":"goal/stop","operationId":"run","threadId":"pause-delayed"}));
+    let (mut 已响应, mut 已停止) = (false, false);
+    while !已响应 || !已停止 {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/updateResponse" {
+            assert_eq!(帧["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE", "{帧}");
+            assert_eq!(帧["error"]["outcomeUnknown"], false, "{帧}");
+            已响应 = true;
+        }
+        if 帧["type"] == "goal/stopped" {
+            已停止 = true;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 初始目标响应未到时失权取消暂停等待() {
     use sha2::{Digest, Sha256};
     let (mut 桥, dir) = 启动();
