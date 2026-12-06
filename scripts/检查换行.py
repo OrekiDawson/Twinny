@@ -1,6 +1,7 @@
 """统一 Git 索引、工作树和自有发行文件的换行策略。"""
 
 from contextlib import contextmanager
+from itertools import batched
 import os
 from pathlib import Path
 import subprocess
@@ -57,8 +58,11 @@ def 属性查询配置(仓库):
         ["git", "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"],
         cwd=仓库, stdout=subprocess.PIPE, check=True).stdout
     属性文件 = Path(os.fsdecode(本地属性.rstrip(b"\r\n")))
-    if 属性文件.exists() and 属性文件.read_bytes().strip():
-        raise ValueError("发行换行策略不允许本地 info/attributes 覆盖，请使用仓库 .gitattributes")
+    if 属性文件.exists():
+        本地规则 = 属性文件.read_bytes().removeprefix(b"\xef\xbb\xbf")
+        if any(行 and not 行.startswith(b"#")
+               for 行 in (原行.strip(b" \t\r") for 原行 in 本地规则.split(b"\n"))):
+            raise ValueError("发行换行策略不允许本地 info/attributes 覆盖，请使用仓库 .gitattributes")
     环境 = {**os.environ, "GIT_ATTR_NOSYSTEM": "1"}
     参数 = ("-c", f"core.attributesFile={os.devnull}", "check-attr", "--cached", "-z", "--stdin", "text", "eol")
     return 参数, 环境
@@ -90,8 +94,7 @@ def 查询换行策略(仓库):
         yield 查询
 
 
-def 批量查询换行策略(仓库, 路径列表):
-    参数, 环境 = 属性查询配置(仓库)
+def 批量查询换行策略(仓库, 路径列表, 参数, 环境):
     属性响应 = subprocess.run(
         ["git", *参数], cwd=仓库, env=环境, input=b"".join(路径 + b"\0" for 路径 in 路径列表),
         stdout=subprocess.PIPE, check=True).stdout.split(b"\0")
@@ -119,34 +122,36 @@ def 检查仓库(仓库):
             raise ValueError("存在未合并的索引条目")
         if 模式 in (b"100644", b"100755"):
             条目.append((路径, 摘要))
-    策略 = 批量查询换行策略(仓库, [路径 for 路径, _ in 条目])
+    参数, 环境 = 属性查询配置(仓库)
     错误列表 = []
     数量 = 0
     with Git管道(仓库, "cat-file", "--batch") as (输入, 输出):
-        for 路径, 摘要 in 条目:
-            名称 = os.fsdecode(路径)
-            兼容 = 策略[路径]
-            if 兼容 is None:
-                continue
-            # 每次只读取一个索引对象，避免仓库总量决定峰值内存。
-            输入.write(摘要 + b"\n")
-            输入.flush()
-            实际摘要, 对象类型, 对象大小 = 输出.readline().split()
-            if 实际摘要 != 摘要 or 对象类型 != b"blob":
-                raise ValueError(f"{名称}: 索引 blob 不匹配")
-            内容 = 输出.read(int(对象大小))
-            if len(内容) != int(对象大小) or 输出.read(1) != b"\n":
-                raise ValueError(f"{名称}: 索引 blob 不完整")
-            try:
-                校验文本(f"索引 {名称}", 内容)
-            except ValueError as 错误:
-                错误列表.append(str(错误))
-            del 内容
-            try:
-                校验文本(f"工作树 {名称}", (仓库 / 名称).read_bytes(), 兼容=兼容)
-            except ValueError as 错误:
-                错误列表.append(str(错误))
-            数量 += 1
+        for 批次 in batched(条目, 128):
+            策略 = 批量查询换行策略(仓库, [路径 for 路径, _ in 批次], 参数, 环境)
+            for 路径, 摘要 in 批次:
+                名称 = os.fsdecode(路径)
+                兼容 = 策略[路径]
+                if 兼容 is None:
+                    continue
+                # 每次只读取一个索引对象，避免仓库总量决定峰值内存。
+                输入.write(摘要 + b"\n")
+                输入.flush()
+                实际摘要, 对象类型, 对象大小 = 输出.readline().split()
+                if 实际摘要 != 摘要 or 对象类型 != b"blob":
+                    raise ValueError(f"{名称}: 索引 blob 不匹配")
+                内容 = 输出.read(int(对象大小))
+                if len(内容) != int(对象大小) or 输出.read(1) != b"\n":
+                    raise ValueError(f"{名称}: 索引 blob 不完整")
+                try:
+                    校验文本(f"索引 {名称}", 内容)
+                except ValueError as 错误:
+                    错误列表.append(str(错误))
+                del 内容
+                try:
+                    校验文本(f"工作树 {名称}", (仓库 / 名称).read_bytes(), 兼容=兼容)
+                except ValueError as 错误:
+                    错误列表.append(str(错误))
+                数量 += 1
     if 错误列表:
         raise ValueError("\n".join(错误列表))
     print(f"已验证 {数量} 个跟踪文本文件的索引与工作树换行")
@@ -155,7 +160,7 @@ def 检查仓库(仓库):
 def 准备发行(仓库, 暂存目录):
     脚本列表 = [文件 for 文件 in 暂存目录.rglob("*")
                 if not 文件.is_symlink() and 文件.is_file() and 兼容脚本(文件.name)]
-    # 没有 Windows 入口的源码快照无需 Git 元数据；有入口的正式打包须从 Git 检出目录执行。
+    # 暂存目录不含 Windows 脚本类文件时无需 Git 元数据；否则须从 Git 检出目录打包。
     if not 脚本列表:
         return
     with 查询换行策略(仓库) as 查询:
@@ -172,6 +177,9 @@ def 准备发行(仓库, 暂存目录):
 
 
 if __name__ == "__main__":
+    # Windows CI 的重定向标准流可能使用旧代码页，明确输出 UTF-8。
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     try:
         仓库 = Path.cwd()
         if len(sys.argv) == 1:

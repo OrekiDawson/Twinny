@@ -133,7 +133,7 @@ class 发行测试(unittest.TestCase):
                                       capture_output=True, check=True).stdout
             def 检查():
                 return subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
-                                      cwd=根, capture_output=True).returncode
+                                      cwd=根, capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252"}).returncode
             执行Git("init", "-q")
             执行Git("config", "core.autocrlf", "true")
             (根 / "source.txt").write_bytes(b"one\ntwo\n")
@@ -150,6 +150,9 @@ class 发行测试(unittest.TestCase):
             self.assertEqual((根 / "image.png").read_bytes(), b"\x89PNG\r\n\0")
             self.assertEqual(检查(), 0)
             本地属性 = 根 / ".git/info/attributes"
+            本地属性.parent.mkdir(parents=True, exist_ok=True)
+            本地属性.write_bytes(b"\xef\xbb\xbf# local comment\r\n  # another comment\n\n")
+            self.assertEqual(检查(), 0)
             本地属性.write_bytes(b"setup.CMD -text !eol\n")
             self.assertNotEqual(检查(), 0)
             本地属性.unlink()
@@ -213,7 +216,7 @@ class 发行测试(unittest.TestCase):
                     "package/configs/other.bin": 二进制,
                 }), 版本, 仓库=仓库)
 
-    def test_无Windows入口的源码快照无需Git元数据(self):
+    def test_不含Windows脚本类文件的源码快照无需Git元数据(self):
         from 检查换行 import 准备发行
         with tempfile.TemporaryDirectory() as 目录:
             仓库 = Path(目录)
