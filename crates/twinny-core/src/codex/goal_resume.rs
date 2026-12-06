@@ -244,11 +244,11 @@ impl 目标协调服务 {
             }
             *封存 = true;
             let 会话 = 目标协调会话 { 内部: &内部 };
-            let 结果 = match 会话.检查租约() {
+            let 结果 = match 会话.检查租约().await {
                 Ok(()) => 操作(&会话).await,
                 Err(错误) => Err(错误),
             };
-            let 结果 = match 会话.检查租约() {
+            let 结果 = match 会话.检查租约().await {
                 Ok(()) => 结果,
                 Err(错误) => Err(错误),
             };
@@ -367,15 +367,21 @@ impl 目标协调会话<'_> {
         &self.内部.线程
     }
 
-    pub fn 检查租约(&self) -> Result<(), 恢复错误> {
-        if self.内部.运行锁.检查().is_err() || self.内部.恢复锁.检查().is_err() {
-            return Err(恢复错误::租约失权);
-        }
-        Ok(())
+    pub async fn 检查租约(&self) -> Result<(), 恢复错误> {
+        let 运行 = self.内部.运行锁.clone();
+        let 恢复 = self.内部.恢复锁.clone();
+        tokio::task::spawn_blocking(move || {
+            if 运行.检查().is_err() || 恢复.检查().is_err() {
+                return Err(恢复错误::租约失权);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| 恢复错误::基础设施)?
     }
 
     pub async fn 读取标记(&self) -> Result<Option<f64>, 恢复错误> {
-        self.检查租约()?;
+        self.检查租约().await?;
         let 目录 = self.内部.目录.clone();
         let 线程 = self.内部.线程.clone();
         let 结果 = tokio::task::spawn_blocking(move || {
@@ -383,12 +389,12 @@ impl 目标协调会话<'_> {
         })
         .await
         .map_err(|_| 恢复错误::基础设施)?;
-        self.检查租约()?;
+        self.检查租约().await?;
         结果.map_err(|_| 恢复错误::基础设施)
     }
 
     pub async fn 写入标记(&self, 标记: Option<f64>) -> Result<(), 恢复错误> {
-        self.检查租约()?;
+        self.检查租约().await?;
         let 运行 = self.内部.运行锁.clone();
         let 恢复 = self.内部.恢复锁.clone();
         let 结果 = super::goal_resume_store::带租约检查更新标记(
@@ -398,7 +404,7 @@ impl 目标协调会话<'_> {
             move || 运行.检查().is_ok() && 恢复.检查().is_ok(),
         )
         .await;
-        self.检查租约()?;
+        self.检查租约().await?;
         结果.map_err(|错误| match 错误 {
             super::goal_resume_store::状态错误::租约失权 => 恢复错误::租约失权,
             _ => 恢复错误::基础设施,
@@ -1576,7 +1582,7 @@ mod tests {
                 assert_eq!(会话.读取标记().await?, Some(42.0));
                 let _ = 已检查.send(());
                 let _ = 等待放行.await;
-                会话.检查租约()?;
+                会话.检查租约().await?;
                 *恢复状态.lock().unwrap() = "active";
                 Ok(())
             })
