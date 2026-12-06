@@ -7,9 +7,23 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migration-guard.mjs";
 
-// Tests run in their own process and must never target the caller's Git repository.
-for (const 键 of Object.keys(process.env)) {
-  if (键.toUpperCase().startsWith("GIT_")) delete process.env[键];
+function 隔离Git环境(执行) {
+  const 配置目录 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-config-"));
+  const 空配置 = path.join(配置目录, "config");
+  writeFileSync(空配置, "");
+  const 原环境 = Object.fromEntries(Object.entries(process.env).filter(([键]) => 键.toUpperCase().startsWith("GIT_")));
+  for (const 键 of Object.keys(原环境)) delete process.env[键];
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_CONFIG_GLOBAL = 空配置;
+  try {
+    return 执行();
+  } finally {
+    for (const 键 of Object.keys(process.env)) {
+      if (键.toUpperCase().startsWith("GIT_")) delete process.env[键];
+    }
+    Object.assign(process.env, 原环境);
+    rmSync(配置目录, { recursive: true, force: true });
+  }
 }
 
 function fixture(t, module) {
@@ -208,7 +222,7 @@ test("无扩展名资源须独立登记，脚本仍需代码例外", (t) => {
   assert.match(checkLanguageBoundary(root, [...files, "NOTICE"]).join("\n"), /无效的非代码资源项/);
 });
 
-test("二进制资源摘要保留 CRLF 字节", (t) => {
+test("二进制资源摘要保留 CRLF 字节", (t) => 隔离Git环境(() => {
   const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
   const 内容 = Buffer.from([0, 13, 10, 255]);
   execFileSync("git", ["init", "-q", 仓库根目录]);
@@ -219,9 +233,7 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
   const 模板目录 = path.join(仓库根目录, "template");
   mkdirSync(path.join(模板目录, "info"), { recursive: true });
   writeFileSync(path.join(模板目录, "info", "attributes"), "二进制资源 -text\n");
-  const 旧模板 = process.env.GIT_TEMPLATE_DIR;
   process.env.GIT_TEMPLATE_DIR = 模板目录;
-  t.after(() => { if (旧模板 === undefined) delete process.env.GIT_TEMPLATE_DIR; else process.env.GIT_TEMPLATE_DIR = 旧模板; });
   writeFileSync(path.join(仓库根目录, ".git", "info", "attributes"), "二进制资源 -text\n");
   assert.match(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]).join("\n"), /禁用换行转换.*二进制资源/);
   execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
@@ -241,9 +253,9 @@ test("二进制资源摘要保留 CRLF 字节", (t) => {
     if (原Git目录 === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = 原Git目录;
     if (原工作目录 === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = 原工作目录;
   }
-});
+}));
 
-test("二进制属性可从备用对象库读取", (t) => {
+test("二进制属性可从备用对象库读取", (t) => 隔离Git环境(() => {
   const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
   execFileSync("git", ["init", "-q", 仓库根目录]);
   const 备用目录 = path.join(仓库根目录, "备用对象");
@@ -264,9 +276,9 @@ test("二进制属性可从备用对象库读取", (t) => {
   } finally {
     if (旧备用目录 === undefined) delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES; else process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = 旧备用目录;
   }
-});
+}));
 
-test("二进制属性支持 SHA-256 格式仓库", (t) => {
+test("二进制属性支持 SHA-256 格式仓库", (t) => 隔离Git环境(() => {
   const { root: 仓库根目录, policy: 边界清单, save: 保存清单, files: 受跟踪文件 } = languageFixture(t);
   execFileSync("git", ["init", "--object-format=sha256", "-q", 仓库根目录]);
   writeFileSync(path.join(仓库根目录, ".gitattributes"), "二进制资源 -text\n");
@@ -276,7 +288,7 @@ test("二进制属性支持 SHA-256 格式仓库", (t) => {
   保存清单();
   execFileSync("git", ["add", ".gitattributes"], { cwd: 仓库根目录 });
   assert.deepEqual(checkLanguageBoundary(仓库根目录, [...受跟踪文件, "二进制资源"]), []);
-});
+}));
 
 test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {
   const { root, policy, save, files } = languageFixture(t);
