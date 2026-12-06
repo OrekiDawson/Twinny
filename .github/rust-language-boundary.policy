@@ -158,5 +158,12 @@
     "scripts/生成Alpha版本.mjs": "构建、发行及 CI 工具",
     "scripts/生成Alpha版本.test.mjs": "测试基础设施",
     "vitest.config.ts": "测试基础设施"
+  },
+  "nonCodeResources": {
+    ".gitattributes": {
+      "purpose": "Git 文本换行和二进制字节保留策略",
+      "kind": "text",
+      "sha256": "3e1bb8e934f6e2579827de29131e3d7c65f7e0c54c6a3d52606ac5c3c9e440cc"
+    }
   }
 }
