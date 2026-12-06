@@ -13,6 +13,7 @@ use super::{
     app_server::AppServerEvent,
     connection::{Codex事件接收器, Codex连接, 连接流项, 连接错误},
     goal_projection::{目标事件路由, 目标投影, 目标投影错误},
+    goal_short_turn::轮次证据,
 };
 
 /// WIP：尚未接入生产，恢复流程也尚未迁移。
@@ -36,6 +37,11 @@ pub enum 目标控制事件 {
         操作: String,
         线程: String,
         轮次: String,
+    },
+    短轮次诊断 {
+        操作: String,
+        线程: String,
+        最近轮次: Vec<轮次证据>,
     },
     目标变化 {
         操作: String,
@@ -1336,6 +1342,15 @@ fn 输出(
             return false;
         }
     }
+    if 投影.目标状态() == Some("active") && 投影.取出短轮次诊断()
+        && 事件.try_send(目标控制事件::短轮次诊断 {
+            操作: 项.操作.clone(),
+            线程: 线程.into(),
+            最近轮次: 投影.最近轮次证据(),
+        }).is_err()
+    {
+        return false;
+    }
     if !项.已响应 {
         return true;
     }
@@ -1375,6 +1390,34 @@ fn 输出(
 mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
+
+    #[tokio::test]
+    async fn 连续短轮次输出诊断但保留活动目标() {
+        let mut 路由 = 目标事件路由::default();
+        路由.开始跟踪("t").unwrap();
+        路由.处理通知(&json!({"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"active"}}})).unwrap();
+        for 轮次 in ["one", "two", "three"] {
+            路由.处理通知(&json!({"method":"turn/started","params":{"threadId":"t","turn":{"id":轮次}}})).unwrap();
+            路由.处理通知(&json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":轮次,"status":"completed"}}})).unwrap();
+        }
+        let mut 活动 = HashMap::from([("t".into(), 运行中 {
+            操作: "op".into(), 代次: 1, 截止: None, 已响应: true,
+            最近快照相关通知序号: 0, 请求超时: Duration::from_secs(1), 补充回读次数: 0,
+            恢复准备中: false, 待派发: false, 完成超时: Duration::ZERO,
+            恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None,
+            请求取消: None, 激活周期已开始: false, 激活写入已发: false,
+        })]);
+        let (发送, 接收) = mpsc::channel(8);
+        let 发送 = 事件发送器(发送);
+        let mut 接收 = 目标事件接收器(接收);
+        let mut 不确定 = HashSet::new();
+        assert!(输出(&mut 活动, &mut 不确定, &mut 路由, &发送, "t"));
+        assert!(matches!(接收.recv().await, Some(目标控制事件::短轮次诊断 { 操作, 线程, 最近轮次 }) if 操作 == "op" && 线程 == "t" && 最近轮次.len() == 3));
+        assert_eq!(路由.获取("t").unwrap().目标状态(), Some("active"));
+        assert!(活动.contains_key("t"));
+        assert!(输出(&mut 活动, &mut 不确定, &mut 路由, &发送, "t"));
+        assert!(接收.is_empty());
+    }
 
     #[tokio::test]
     async fn 登记确认前不发请求且取消后封存线程() {

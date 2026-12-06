@@ -20,6 +20,14 @@ type 运行 = {
 
 const 回调积压上限 = 8 * 1024 * 1024;
 
+export interface 原生目标准备 {
+  resumeParams: Record<string, unknown>;
+  settingsParams: Record<string, unknown>;
+  model: string;
+  modelProvider: string;
+  reasoningEffort: string | null;
+}
+
 export type 桥接清理状态 =
   | { status: "unknown"; code: "PROCESS_CLEANUP_UNKNOWN" }
   | { status: "failed"; code: "PROCESS_CLEANUP_FAILED" };
@@ -32,7 +40,7 @@ export class 原生目标调用 {
   private readonly 不确定线程 = new Set<string>();
   private 清理状态?: 桥接清理状态;
 
-  constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient) {
+  constructor(private readonly 传输: 原生桥接传输, private readonly 协议: CodexProtocolClient, private readonly 短轮次诊断?: () => void) {
     协议.on("serverRequest", (请求) => this.处理审批(请求));
     协议.on("notification", (通知) => {
       if (通知.method !== "thread/tokenUsage/updated" || !对象(通知.params) || typeof 通知.params.threadId !== "string") return;
@@ -49,7 +57,7 @@ export class 原生目标调用 {
     协议.on("close", () => this.关闭());
   }
 
-  async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000, 准备线程?: () => Promise<void>): Promise<CodexTurnResult> {
+  async 运行目标(运行选项: GoalRunOptions, 请求超时毫秒数 = 120_000, 准备线程?: () => Promise<void>, 原生准备?: 原生目标准备): Promise<CodexTurnResult> {
     if (this.不确定线程.has(运行选项.threadId)) {
       throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
     }
@@ -65,6 +73,14 @@ export class 原生目标调用 {
     const 项: 运行 = { options: 运行选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false };
     this.运行中.set(operationId, 项);
     try {
+      if (原生准备) {
+        await this.传输.发送控制({
+          type: "goal/run", operationId, threadId: 运行选项.threadId,
+          action: 运行选项.objective === undefined ? { type: "get" } : { type: "set", objective: 运行选项.objective },
+          requestTimeoutMs: 请求超时毫秒数, completionTimeoutMs: 0, ...原生准备
+        });
+        return await 结果;
+      }
       if (准备线程) {
         const 已准备 = new Promise<string>((resolve, reject) => { 项.准备 = { resolve, reject }; });
         void 已准备.catch(() => undefined);
@@ -168,6 +184,10 @@ export class 原生目标调用 {
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;
     const 事件 = 值.event;
     const 操作 = 值.operationId;
+    if (事件.type === "shortTurnDiagnostic") {
+      if (!项.已收到结果) this.短轮次诊断?.();
+      return;
+    }
     if (事件.type === "failure" || 事件.type === "upstreamError") {
       if (事件.type === "upstreamError") {
         const 错误 = parseCodexErrorNotification(事件.params ?? { threadId: 项.options.threadId, message: 事件.message });

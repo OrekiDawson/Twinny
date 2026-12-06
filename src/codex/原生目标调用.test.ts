@@ -5,6 +5,69 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("并发目标忽略线程和操作不匹配的事件", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    const 诊断 = vi.fn();
+    调用 = new 原生目标调用(传输, 协议, 诊断);
+    协议.start();
+    const 轮次: string[] = [];
+    const 甲 = 调用.运行目标({ threadId: "a", cwd: ".", onTurnStarted: (id) => { 轮次.push(`a:${id}`); } });
+    const 乙 = 调用.运行目标({ threadId: "b", cwd: ".", onTurnStarted: (id) => { 轮次.push(`b:${id}`); } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const [操作甲, 操作乙] = 命令.map((值) => 值.operationId);
+    const 发送 = (operationId: unknown, threadId: string, event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId, event })}\n`);
+    发送(操作甲, "b", { type: "turnStarted", turnId: "wrong" });
+    发送(操作甲, "b", { type: "shortTurnDiagnostic" });
+    发送(操作甲, "a", { type: "shortTurnDiagnostic" });
+    发送(操作乙, "a", { type: "result", result: { threadId: "a", status: "completed", text: "wrong" } });
+    发送(操作甲, "a", { type: "turnStarted", turnId: "one" });
+    发送(操作乙, "b", { type: "turnStarted", turnId: "two" });
+    发送(操作乙, "b", { type: "result", result: { threadId: "b", status: "completed", text: "B" } });
+    发送(操作甲, "a", { type: "result", result: { threadId: "a", status: "completed", text: "A" } });
+    发送(操作甲, "a", { type: "shortTurnDiagnostic" });
+    await expect(甲).resolves.toMatchObject({ threadId: "a", text: "A" });
+    await expect(乙).resolves.toMatchObject({ threadId: "b", text: "B" });
+    expect(轮次).toEqual(["a:one", "b:two"]);
+    expect(诊断).toHaveBeenCalledOnce();
+    协议.close();
+    输出.end();
+  });
+
+  it("把线程准备和目标派发交给 Rust 控制器", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    let 调用!: 原生目标调用;
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
+    });
+    调用 = new 原生目标调用(传输, 协议);
+    协议.start();
+    const 准备 = {
+      resumeParams: { threadId: "thread", model: "model", modelProvider: "provider" },
+      settingsParams: { threadId: "thread", collaborationMode: { mode: "default" } },
+      model: "model", modelProvider: "provider", reasoningEffort: null
+    };
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", objective: "goal" }, 1000, undefined, 准备);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(命令).toHaveLength(1);
+    expect(命令[0]).toMatchObject({ type: "goal/run", threadId: "thread", action: { type: "set", objective: "goal" }, ...准备 });
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
+    await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
+    协议.close();
+    输出.end();
+  });
+
   it("准备完成后才运行线程准备并派发绑定代次的目标", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

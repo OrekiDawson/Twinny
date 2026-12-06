@@ -46,7 +46,15 @@ fn main() {
             } else {
                 writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
             }
-        } else if line.contains("test/errors") {
+        }
+        if line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_SHORT_TURNS").is_some() {
+            writeln!(out, "{{\"method\":\"thread/goal/updated\",\"params\":{{\"threadId\":\"t\",\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
+            for turn in ["one", "two", "three"] {
+                writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\"}}}}}}").unwrap();
+                writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"completed\"}}}}}}").unwrap();
+            }
+            writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"three\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
+        } else if line.contains("test/errors") || (line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some()) {
             for turn in ["old", "current"] {
                 writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
             }
@@ -60,6 +68,13 @@ fn main() {
             writeln!(out, "{{\"id\":\"approval-id\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
         } else if line.contains("\"id\":\"approval-id\"") {
             writeln!(file, "APPROVAL_REPLY={line}").unwrap();
+            if std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some() {
+                writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
+            }
+        } else if line.contains("\"id\":\"finish-id\"") {
+            if std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some() || std::env::var_os("TWINNY_FIXTURE_SHORT_TURNS").is_some() {
+                writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+            }
         } else if line.contains("\"method\":\"test/finish\"") {
             writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
         }

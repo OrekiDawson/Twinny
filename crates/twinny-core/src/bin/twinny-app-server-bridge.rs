@@ -268,6 +268,12 @@ fn 转换目标事件(
             false,
             json!({"type":"turnStarted","turnId":轮次}),
         ),
+        目标控制事件::短轮次诊断 { 操作, 线程, 最近轮次 } => (
+            线程,
+            操作,
+            false,
+            json!({"type":"shortTurnDiagnostic", "code":"GOAL_SHORT_TURN_DIAGNOSTIC", "turns":最近轮次.into_iter().map(|记录| json!({"durationMs":u64::try_from(记录.时长.as_millis()).unwrap_or(u64::MAX),"status":记录.状态})).collect::<Vec<_>>() }),
+        ),
         目标控制事件::目标变化 {
             操作,
             线程,
@@ -390,6 +396,8 @@ struct 跟踪 {
     操作: String,
     代次: u64,
     开始: Instant,
+    请求模型: Option<String>,
+    请求供应商: Option<String>,
 }
 
 struct 目标准备任务 {
@@ -583,8 +591,15 @@ async fn 运行(
                         目标控制事件::结果 { 线程, 操作, .. } => 活动.get(线程).filter(|项| &项.操作 == 操作).map(|项| 项.开始.elapsed()),
                         _ => None,
                     };
-                    let (线程, 操作, 已结束, 内容) = 转换目标事件(事件, 用时);
-                    let Some(代次) = 活动.get(&线程).filter(|项| 项.操作 == 操作).map(|项| 项.代次) else { continue; };
+                    let (线程, 操作, 已结束, mut 内容) = 转换目标事件(事件, 用时);
+                    let Some(跟踪) = 活动.get(&线程).filter(|项| 项.操作 == 操作) else { continue; };
+                    let 代次 = 跟踪.代次;
+                    if 内容["type"] == "shortTurnDiagnostic" {
+                        内容["requestedModel"] = json!(跟踪.请求模型);
+                        内容["requestedProvider"] = json!(跟踪.请求供应商);
+                        内容["network"] = json!("unknown");
+                        内容["harness"] = json!("unknown");
+                    }
                     if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容})) { break Err(e.into()); }
                 },
@@ -759,6 +774,8 @@ async fn 运行(
                             continue;
                         }
                         let 参数 = 参数.expect("validated goal parameters");
+                        let 请求模型 = 参数.模型.clone();
+                        let 请求供应商 = 参数.供应商.clone();
                         let (登记, 接收登记) = oneshot::channel();
                         let 控制副本 = 控制.clone();
                         let 发送 = 准备发送.clone();
@@ -778,7 +795,7 @@ async fn 运行(
                             continue;
                         };
                         已用目标操作.insert(操作.clone());
-                        活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now() });
+                        活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始: Instant::now(), 请求模型: Some(请求模型), 请求供应商: Some(请求供应商) });
                         准备字节 += 大小;
                         准备任务.insert(线程.clone(), 目标准备任务 { 操作: 操作.clone(), 代次, 字节: 大小, 句柄 });
                         let _ = 代次发送.send(代次);
@@ -805,7 +822,7 @@ async fn 运行(
                             },
                         };
                         let 输出值 = match 回应 {
-                            Ok(代次) => { 已用目标操作.insert(操作.clone()); 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始 }); json!({"type":if 消息["type"] == "goal/prepare" {"goal/prepared"} else {"goal/started"},"operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
+                            Ok(代次) => { 已用目标操作.insert(操作.clone()); 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始, 请求模型: None, 请求供应商: None }); json!({"type":if 消息["type"] == "goal/prepare" {"goal/prepared"} else {"goal/started"},"operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
                             Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
@@ -1141,5 +1158,21 @@ mod tests {
         assert_eq!(值["message"], "failure");
         assert_eq!(值["params"]["error"]["message"], "failure");
         assert!(值.get("result").is_none());
+    }
+
+    #[test]
+    fn 短轮次诊断不会转换成目标终态() {
+        let (线程, 操作, 结束, 值) = 转换目标事件(
+            目标控制事件::短轮次诊断 {
+                操作: "op".into(), 线程: "thread".into(),
+                最近轮次: vec![twinny_core::codex::goal_short_turn::轮次证据 {
+                    时长: Duration::from_millis(123), 状态: "completed".into(),
+                }],
+            }, None,
+        );
+        assert_eq!((线程.as_str(), 操作.as_str(), 结束), ("thread", "op", false));
+        assert_eq!(值["code"], "GOAL_SHORT_TURN_DIAGNOSTIC");
+        assert_eq!(值["turns"][0]["durationMs"], 123);
+        assert_eq!(值["turns"][0]["status"], "completed");
     }
 }

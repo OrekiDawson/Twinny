@@ -243,6 +243,7 @@ export class CodexAppServer extends EventEmitter {
         if (typeof event !== "object" || event === null) return;
         const frame = event as { type?: unknown; message?: unknown; code?: unknown };
         if (frame.type === "stderr" && typeof frame.message === "string") upstreamStderr.write(`${frame.message}\n`);
+        else if (frame.type === "error" && typeof frame.message === "string") upstreamStderr.write(`Native bridge: ${frame.message}\n`);
         else if (frame.type === "exit") {
           upstreamStderr.end();
           nativeGoal?.关闭();
@@ -250,7 +251,9 @@ export class CodexAppServer extends EventEmitter {
         } else nativeGoal?.处理事件(event);
       } } : undefined
     });
-    if (transport) nativeGoal = new 原生目标调用(transport, protocol);
+    if (transport) nativeGoal = new 原生目标调用(transport, protocol, () => {
+      this.emit("stderr", "GOAL_SHORT_TURN_DIAGNOSTIC: inspect model, provider, network, and harness evidence");
+    });
     this.nativeGoal = nativeGoal;
     this.attachProtocolNotifications(protocol);
     this.child = child;
@@ -566,17 +569,35 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async runGoal(options: GoalRunOptions): Promise<import("../types.js").CodexTurnResult> {
-    this.requireLegacyGoalApi();
+    if (this.options.nativeBridgeBinary && !this.nativeGoal) {
+      throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
+    }
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     return this.requireBashContext().run({ ...options, ...modelSettings }, async (tracked) => {
-      if (this.nativeGoal) {
-        return this.nativeGoal.运行目标(tracked, this.options.requestTimeoutMs, async () => {
-          await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
-          await this.setGoalDefaultMode(options.threadId, modelSettings);
+      if (this.options.nativeBridgeBinary) {
+        if (!this.nativeGoal) {
+          throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
+        }
+        return this.nativeGoal.运行目标(tracked, this.options.requestTimeoutMs, undefined, {
+          resumeParams: {
+            threadId: options.threadId, cwd: options.cwd, model: modelSettings.model,
+            modelProvider: modelSettings.modelProvider, config,
+            ...(this.options.profile === HOST_PROFILE_NAME ? { sandbox: "danger-full-access" } : {})
+          },
+          settingsParams: {
+            threadId: options.threadId,
+            collaborationMode: {
+              mode: "default",
+              settings: { model: modelSettings.model, reasoning_effort: modelSettings.effort, developer_instructions: null }
+            }
+          },
+          model: modelSettings.model,
+          modelProvider: modelSettings.modelProvider,
+          reasoningEffort: modelSettings.effort
         });
       }
       return runCodexThreadGoal(this.protocol, {
