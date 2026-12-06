@@ -2299,11 +2299,19 @@ mod tests {
         环境.暂停请求 = true;
         let 操作 = 环境.操作.clone();
         let 任务 = tokio::spawn(async move { 恢复目标(&mut 环境, 参数()).await });
-        loop {
-            if 操作.lock().unwrap().contains(&"thread/goal/get:".into()) {
-                break;
+        let 观察 = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                assert!(!任务.is_finished(), "恢复任务在取消前已退出");
+                if 操作.lock().unwrap().contains(&"thread/goal/get:".into()) {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
+        })
+        .await;
+        if 观察.is_err() {
+            任务.abort();
+            panic!("等待恢复请求超时");
         }
         任务.abort();
         assert!(matches!(任务.await, Err(错误) if 错误.is_cancelled()));
