@@ -549,8 +549,7 @@ impl 恢复资源 {
                                 屏障发送,
                             )
                             .await
-                    }
-                    ;
+                    };
                     let 结果 = match 结果 {
                         Err(super::goal_controller::恢复请求错误::目标缺失) if 运行暂停 => {
                             Ok(json!({"goal": null}))
@@ -1275,8 +1274,8 @@ mod tests {
         };
         let 目录 = 协调测试目录::新建();
         let 进程 = test_app_server(
-            r#"$status='active'; $gets=0; while($line=[Console]::In.ReadLine()) { $q=$line|ConvertFrom-Json; switch($q.method) { 'thread/goal/get' { $gets++; if($gets -ge 3) { $r=@{goal=$null} } else { $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } } 'thread/goal/set' { $status=$q.params.status; $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } 'thread/resume' { $r=@{thread=@{id='t'};model='model';modelProvider='provider';reasoningEffort='high'} } 'thread/settings/update' { $r=@{} } default { exit 3 } }; [Console]::Out.WriteLine((@{id=$q.id;result=$r}|ConvertTo-Json -Depth 10 -Compress)) }"#,
-            r#"status=active; gets=0; while IFS= read -r line; do case "$line" in *'"method":"thread/goal/get"'*) gets=$((gets+1)); if [ "$gets" -ge 3 ]; then result='{"goal":null}'; else result="{\"goal\":{\"threadId\":\"t\",\"status\":\"$status\",\"updatedAt\":42}}"; fi;; *'"method":"thread/goal/set"'*'"status":"paused"'*) status=paused; result='{"goal":{"threadId":"t","status":"paused","updatedAt":42}}';; *'"method":"thread/goal/set"'*'"status":"active"'*) status=active; result='{"goal":{"threadId":"t","status":"active","updatedAt":42}}';; *'"method":"thread/resume"'*) result='{"thread":{"id":"t"},"model":"model","modelProvider":"provider","reasoningEffort":"high"}';; *'"method":"thread/settings/update"'*) result='{}';; *) exit 3;; esac; id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); printf '{"id":%s,"result":%s}\n' "$id" "$result"; done"#,
+            r#"$status='active'; $gets=0; while($line=[Console]::In.ReadLine()) { $q=$line|ConvertFrom-Json; switch($q.method) { 'thread/goal/get' { $gets++; if($gets -ge 3) { $r=@{goal=$null} } else { $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } } 'thread/goal/set' { if($gets -ge 3) { exit 4 }; $status=$q.params.status; $r=@{goal=@{threadId='t';status=$status;updatedAt=42}} } 'thread/resume' { $r=@{thread=@{id='t'};model='model';modelProvider='provider';reasoningEffort='high'} } 'thread/settings/update' { $r=@{} } default { exit 3 } }; [Console]::Out.WriteLine((@{id=$q.id;result=$r}|ConvertTo-Json -Depth 10 -Compress)) }"#,
+            r#"status=active; gets=0; while IFS= read -r line; do case "$line" in *'"method":"thread/goal/get"'*) gets=$((gets+1)); if [ "$gets" -ge 3 ]; then result='{"goal":null}'; else result="{\"goal\":{\"threadId\":\"t\",\"status\":\"$status\",\"updatedAt\":42}}"; fi;; *'"method":"thread/goal/set"'*'"status":"paused"'*) [ "$gets" -lt 3 ] || exit 4; status=paused; result='{"goal":{"threadId":"t","status":"paused","updatedAt":42}}';; *'"method":"thread/goal/set"'*'"status":"active"'*) [ "$gets" -lt 3 ] || exit 4; status=active; result='{"goal":{"threadId":"t","status":"active","updatedAt":42}}';; *'"method":"thread/resume"'*) result='{"thread":{"id":"t"},"model":"model","modelProvider":"provider","reasoningEffort":"high"}';; *'"method":"thread/settings/update"'*) result='{}';; *) exit 3;; esac; id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'); printf '{"id":%s,"result":%s}\n' "$id" "$result"; done"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
