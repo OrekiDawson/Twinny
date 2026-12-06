@@ -98,7 +98,10 @@ fn main() {
    writeln!(out, "{{\"method\":\"test/recovery-pending\"}}").unwrap();
   } else if line.contains("thread/resume") && line.contains("\"threadId\":\"t\"") {
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
-  } else if line.contains("thread/settings/update") && line.contains("\"threadId\":\"t\"") {
+  } else if line.contains("thread/resume") && ["s", "missing-thread", "rejected-thread"].iter().any(|t| line.contains(&format!("\"threadId\":\"{t}\""))) {
+   let thread = ["s", "missing-thread", "rejected-thread"].iter().find(|t| line.contains(&format!("\"threadId\":\"{t}\""))).unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{thread}\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
+  } else if line.contains("thread/settings/update") {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
@@ -180,13 +183,17 @@ fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO, true)
 }
 
+fn 运行目标(操作: &str, 线程: &str, 动作: Value, 完成超时: u64) -> Value {
+    json!({"type":"goal/run","operationId":操作,"threadId":线程,"action":动作,"requestTimeoutMs":10000,"completionTimeoutMs":完成超时,"resumeParams":{"threadId":线程,"model":"m","modelProvider":"p"},"settingsParams":{"threadId":线程,"collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null})
+}
+
 fn 建立可控轮次(桥: &mut 桥接) -> Value {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     let 开始 = 桥.next();
     assert_eq!(开始["type"], "goal/started");
     loop {
@@ -213,7 +220,7 @@ fn 连续短轮次诊断包含真实事件但不包含错误正文() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     loop {
         let 帧 = 桥.next();
         if 帧["message"]["id"] == "goal-approval" {
@@ -845,7 +852,7 @@ fn 目标事件携带启动代次并允许审批回复() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     let 开始 = 桥.next();
     assert_eq!(开始["type"], "goal/started");
     let 代次 = 开始["generation"].clone();
@@ -877,17 +884,17 @@ fn 原始请求与目标跟踪按线程隔离且取消后保持阻断() {
     桥.next();
     桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"thread/goal/get","params":{"threadId":"lease-thread"}}}));
     assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
-    桥.send(json!({"type":"goal/prepare","operationId":"blocked","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("blocked", "lease-thread", json!({"type":"get"}), 0));
     assert_eq!(桥.next()["type"], "goal/rejected");
-    桥.send(json!({"type":"goal/prepare","operationId":"other","threadId":"t","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
-    assert_eq!(桥.next()["type"], "goal/prepared");
+    桥.send(运行目标("other", "t", json!({"type":"get"}), 0));
+    assert_eq!(桥.next()["type"], "goal/started");
     桥.send(json!({"type":"send","message":{"id":3,"method":"thread/resume","params":{"threadId":"t"}}}));
-    let 拒绝 = 桥.next();
+    let 拒绝 = loop { let 帧 = 桥.next(); if 帧["message"]["id"] == 3 { break 帧; } };
     assert_eq!(拒绝["message"]["id"], 3);
     assert_eq!(拒绝["message"]["error"]["code"], -32000);
     桥.send(json!({"type":"cancelRequest","ticket":1}));
-    桥.send(json!({"type":"goal/prepare","operationId":"after-cancel","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
-    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(运行目标("after-cancel", "lease-thread", json!({"type":"get"}), 0));
+    loop { let 帧 = 桥.next(); if 帧["operationId"] == "after-cancel" { assert_eq!(帧["type"], "goal/rejected"); break; } }
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);
@@ -895,23 +902,24 @@ fn 原始请求与目标跟踪按线程隔离且取消后保持阻断() {
 }
 
 #[test]
-fn 目标准备请求校验代次和方法() {
+fn 目标准备请求不能绕过运行租约所有权() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/prepare","operationId":"op","threadId":"t","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "lease-thread", json!({"type":"get"}), 0));
     let 准备 = 桥.next();
-    assert_eq!(准备["type"], "goal/prepared");
+    assert_eq!(准备["type"], "goal/started");
     let 代次 = 准备["generation"].as_str().unwrap();
-    桥.send(json!({"type":"goal/prepareRequest","requestId":"wrong","operationId":"op","threadId":"t","generation":"999999","method":"thread/resume","params":{"threadId":"t"},"requestTimeoutMs":1000}));
+    assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
+    桥.send(json!({"type":"goal/prepareRequest","requestId":"wrong","operationId":"op","threadId":"lease-thread","generation":"999999","method":"thread/resume","params":{"threadId":"lease-thread"},"requestTimeoutMs":1000}));
     let 拒绝 = 桥.next();
     assert_eq!(拒绝["type"], "goal/preparationResponse");
     assert_eq!(拒绝["requestId"], "wrong");
     assert!(拒绝.get("error").is_some());
-    桥.send(json!({"type":"goal/prepareRequest","requestId":"method","operationId":"op","threadId":"t","generation":代次,"method":"thread/goal/set","params":{"threadId":"t"},"requestTimeoutMs":1000}));
+    桥.send(json!({"type":"goal/prepareRequest","requestId":"method","operationId":"op","threadId":"lease-thread","generation":代次,"method":"thread/resume","params":{"threadId":"lease-thread"},"requestTimeoutMs":1000}));
     let 拒绝 = 桥.next();
     assert_eq!(拒绝["type"], "goal/preparationResponse");
     assert_eq!(拒绝["requestId"], "method");
@@ -937,7 +945,7 @@ fn 单连接握手后追踪目标并透传审批() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     assert_eq!(桥.next()["message"]["method"], "turn/started");
     let pid = 桥.next()["message"]["params"]["pid"].as_u64().unwrap();
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     let mut 开始 = false;
     let mut 审批 = false;
     let mut 完成 = false;
@@ -1058,7 +1066,7 @@ fn 目标设置和停止本地跟踪() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
-    桥.send(json!({"type":"goal/start","operationId":"set-op","threadId":"s","action":{"type":"set","objective":"my objective"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    桥.send(运行目标("set-op", "s", json!({"type":"set","objective":"my objective"}), 10000));
     let mut 启动 = false;
     let mut 结果 = false;
     while !启动 || !结果 {
@@ -1081,7 +1089,7 @@ fn 目标设置和停止本地跟踪() {
             _ => {}
         }
     }
-    桥.send(json!({"type":"goal/start","operationId":"stop-op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":10000}));
+    桥.send(运行目标("stop-op", "t", json!({"type":"get"}), 10000));
     loop {
         let event = 桥.next();
         if event["type"] == "goal/started" {
@@ -1133,7 +1141,7 @@ fn 原始通知先于目标终态且结果符合旧语义() {
         桥.send(json!({"type":"send","message":{"method":"initialized"}}));
         桥.next();
         桥.next();
-        桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
         let (mut 启动, mut 审批) = (false, false);
         while !启动 || !审批 {
             let event = 桥.next();
@@ -1208,7 +1216,7 @@ fn 可重试错误保留参数且仅转发当前线程当前轮次() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     loop {
         let 事件 = 桥.next();
         assert_ne!(事件["type"], "goal/rejected");
@@ -1258,7 +1266,7 @@ fn 目标完成超时通过桥接保留稳定错误码() {
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"timeout-op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":300}));
+    桥.send(运行目标("timeout-op", "t", json!({"type":"get"}), 300));
     loop {
         let 事件 = 桥.next();
         assert_ne!(事件["type"], "goal/rejected");
@@ -1284,7 +1292,7 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
         ("missing-thread", "CODEX_THREAD_GOAL_MISSING"),
         ("rejected-thread", "CODEX_THREAD_GOAL_FAILED"),
     ] {
-        桥.send(json!({"type":"goal/start","operationId":线程,"threadId":线程,"action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        桥.send(运行目标(线程, 线程, json!({"type":"get"}), 0));
         loop {
             let 事件 = 桥.next();
             assert_ne!(事件["type"], "goal/rejected");
@@ -1303,187 +1311,31 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
 }
 
 #[test]
-fn 恢复请求期间透传审批并先输出水位内事件() {
+fn 恢复控制命令在迁移前均被拒绝() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
     assert_eq!(桥.next()["message"]["id"], 1);
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"recover-op","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
-    loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
-        if 事件["type"] == "goal/started" {
-            break;
-        }
+    桥.next(); 桥.next();
+    桥.send(json!({"type":"goal/start","operationId":"recover","threadId":"recover-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    for command in [
+        json!({"type":"goal/recoveryRequest","requestId":"get","operationId":"recover","threadId":"recover-thread","method":"thread/goal/get","params":{"threadId":"recover-thread"},"requestTimeoutMs":10000}),
+        json!({"type":"goal/recoveryBegin","requestId":"begin","operationId":"recover","threadId":"recover-thread"}),
+        json!({"type":"goal/recoveryReady","requestId":"ready","operationId":"recover","threadId":"recover-thread"}),
+        json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"recover","threadId":"recover-thread"}),
+    ] {
+        let request_id = command["requestId"].clone();
+        桥.send(command);
+        let response = 桥.next();
+        assert_eq!(response["type"], "goal/recoveryResponse");
+        assert_eq!(response["requestId"], request_id);
+        assert_eq!(response["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
     }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"get","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/get","params":{"threadId":"recover-thread"},"requestTimeoutMs":10000}));
-    let (mut 原始开始, mut 派生开始, mut 审批, mut 暂停快照) = (false, false, false, false);
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "upstream"
-            && 事件["message"]["method"] == "turn/started"
-            && 事件["message"]["params"]["threadId"] == "recover-thread"
-        {
-            原始开始 = true;
-        }
-        if 事件["type"] == "goal/event" && 事件["event"]["type"] == "turnStarted" {
-            assert!(原始开始);
-            派生开始 = true;
-        }
-        if 事件["type"] == "upstream" && 事件["message"]["id"] == "recover-approval" {
-            审批 = true;
-            桥.send(json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}));
-        }
-        if 事件["type"] == "goal/event"
-            && 事件["event"]["type"] == "changed"
-            && 事件["event"]["goal"]["status"] == "paused"
-        {
-            暂停快照 = true;
-        }
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "get" {
-            assert!(原始开始 && 派生开始 && 审批 && 暂停快照);
-            assert_eq!(事件["result"]["goal"]["status"], "paused");
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryBegin","requestId":"begin","operationId":"recover-op","threadId":"recover-thread"}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "begin" {
-            assert!(事件.get("error").is_none());
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"activate","operationId":"recover-op","threadId":"recover-thread","method":"thread/goal/set","params":{"threadId":"recover-thread","status":"active"},"requestTimeoutMs":10000}));
-    let mut 活动快照 = false;
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/event"
-            && 事件["event"]["type"] == "changed"
-            && 事件["event"]["goal"]["status"] == "active"
-        {
-            活动快照 = true;
-        }
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "activate" {
-            assert!(活动快照);
-            assert_eq!(事件["result"]["goal"]["status"], "active");
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryReady","requestId":"ready","operationId":"recover-op","threadId":"recover-thread"}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "ready" {
-            assert!(事件.get("error").is_none());
-            break;
-        }
-    }
+    桥.send(json!({"type":"send","message":{"id":44,"method":"thread/resume","params":{"threadId":"t"}}}));
+    assert_eq!(桥.next()["message"]["result"]["thread"]["id"], "t");
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
-    drop(桥);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn 恢复租约失权中断等待并隔离迟到响应() {
-    恢复中断并隔离迟到响应(false);
-}
-
-#[test]
-fn 停止恢复跟踪中断等待并隔离迟到响应() {
-    恢复中断并隔离迟到响应(true);
-}
-
-fn 恢复中断并隔离迟到响应(停止: bool) {
-    let (mut 桥, dir) = 启动();
-    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
-    assert_eq!(桥.next()["message"]["id"], 1);
-    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"lease-op","threadId":"lease-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
-    loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
-        if 事件["type"] == "goal/started" {
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"pending","operationId":"lease-op","threadId":"lease-thread","method":"thread/goal/get","params":{"threadId":"lease-thread"},"requestTimeoutMs":10000}));
-    loop {
-        if 桥.next()["message"]["method"] == "test/recovery-pending" {
-            break;
-        }
-    }
-    if 停止 {
-        桥.send(json!({"type":"goal/stop","operationId":"lease-op","threadId":"lease-thread"}));
-    } else {
-        桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"lease-op","threadId":"lease-thread"}));
-    }
-    let (mut 失权, mut 等待失败) = (false, false);
-    while !失权 || !等待失败 {
-        let 事件 = 桥.next();
-        if 停止 && 事件["type"] == "goal/stopped" {
-            assert_eq!(事件["tracked"], true);
-            失权 = true;
-        } else if !停止 && 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "lost"
-        {
-            assert_eq!(事件["result"]["tracked"], true);
-            失权 = true;
-        }
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "pending" {
-            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_LEASE_LOST");
-            等待失败 = true;
-        }
-    }
-    桥.send(json!({"type":"send","message":{"method":"test/release-recovery"}}));
-    loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/recoveryResponse");
-        assert!(
-            !(事件["type"] == "goal/event" && 事件["operationId"] == "lease-op"),
-            "已停止或失权的操作收到迟到的派生事件: {事件}"
-        );
-        if 事件["message"]["method"] == "test/recovery-released" {
-            break;
-        }
-    }
-    桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
-    drop(桥);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn 恢复命令拒绝错误操作并返回稳定缺失码() {
-    let (mut 桥, dir) = 启动();
-    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
-    assert_eq!(桥.next()["message"]["id"], 1);
-    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"missing-thread","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
-    loop {
-        let 事件 = 桥.next();
-        assert_ne!(事件["type"], "goal/rejected", "恢复启动被拒绝: {事件}");
-        if 事件["type"] == "goal/started" {
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"invalid","operationId":"other","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "invalid" {
-            assert_eq!(事件["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
-            break;
-        }
-    }
-    桥.send(json!({"type":"goal/recoveryRequest","requestId":"missing","operationId":"op","threadId":"missing-thread","method":"thread/goal/get","params":{"threadId":"missing-thread"},"requestTimeoutMs":10000}));
-    loop {
-        let 事件 = 桥.next();
-        if 事件["type"] == "goal/recoveryResponse" && 事件["requestId"] == "missing" {
-            assert_eq!(事件["error"]["code"], "CODEX_THREAD_GOAL_MISSING");
-            break;
-        }
-    }
-    桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1513,7 +1365,7 @@ fn 初始化失败保留原始错误并拒绝目标() {
     assert_eq!(回应["message"]["id"], "client-init");
     assert_eq!(回应["message"]["error"]["message"], "init failed");
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":1000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     loop {
         let 事件 = 桥.next();
         if 事件["type"] == "goal/rejected" {
@@ -1534,7 +1386,7 @@ fn 活动目标在进程退出或主动关闭时收到失败() {
         桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
         assert_eq!(桥.next()["message"]["id"], 1);
         桥.send(json!({"type":"send","message":{"method":"initialized"}}));
-        桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+        桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
         loop {
             let 事件 = 桥.next();
             if 事件["type"] == "goal/event" && 事件["event"]["type"] == "changed" {
@@ -1624,7 +1476,7 @@ fn 目标完成后自然退出保留结果与真实退出再报告清理() {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     assert_eq!(桥.next()["message"]["method"], "turn/started");
     assert_eq!(桥.next()["message"]["method"], "test/pid");
-    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    桥.send(运行目标("op", "t", json!({"type":"get"}), 0));
     loop {
         let 帧 = 桥.next();
         if 帧["message"]["id"] == "goal-approval" {
