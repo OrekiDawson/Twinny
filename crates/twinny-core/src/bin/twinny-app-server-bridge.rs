@@ -500,7 +500,7 @@ fn 交付已结算租约(
 ) -> Result<(), &'static str> {
     if let Some(项) = 租约.get_mut(线程)
         && let Some(帧) = &项.待交付
-        && !活动.get(线程).is_some_and(|跟踪| 帧["operationId"] == 跟踪.操作 && 帧["generation"] == 跟踪.代次)
+        && !活动.get(线程).is_some_and(|跟踪| 帧["operationId"] == 跟踪.操作 && 帧["generation"].as_str().and_then(|值| 值.parse::<u64>().ok()) == Some(跟踪.代次))
     {
         项.待交付 = None;
         项.已终态 = false;
