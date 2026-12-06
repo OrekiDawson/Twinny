@@ -388,7 +388,7 @@ fn 转换目标事件(
                 json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true}),
             )
         }
-        目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } | 目标控制事件::恢复配置 { .. } => {
+        目标控制事件::上游 { .. } | 目标控制事件::服务端请求 { .. } | 目标控制事件::恢复配置 { .. } | 目标控制事件::轮次响应 { .. } => {
             unreachable!("上游事件单独转发")
         }
     }
@@ -496,6 +496,7 @@ async fn 运行(
     let mut 事件已结束 = false;
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
+    let mut 轮次帧 = HashMap::<String, Value>::new();
     let mut 待输出恢复响应 = VecDeque::<(String, Value)>::new();
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
@@ -525,9 +526,11 @@ async fn 运行(
         // 控制器在完成请求前已将水位内事件加入同一队列。先消费队列，
         // 不能把入队当作调用侧已处理；输入仍需公平调度以便回复审批。
         if 事件流.is_empty()
+            && 待输出恢复响应.front().is_none_or(|(_, 值)| 值["type"] != "goal/turnResponse" || 事件已结束)
             && let Some((编号, 值)) = 待输出恢复响应.pop_front()
         {
             恢复请求编号.remove(&编号);
+            if 值["type"] == "goal/turnResponse" { 轮次帧.remove(&编号); }
             if 值["type"] == "goal/turnResponse"
                 && 值["error"]["code"] == "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
                 && let Some(线程) = 值["threadId"].as_str()
@@ -592,6 +595,20 @@ async fn 运行(
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
+                },
+                Some(目标控制事件::轮次响应 { 编号, 结果 }) => {
+                    let Some(mut 帧) = 轮次帧.remove(&编号) else { break Err("unknown turn response".into()); };
+                    恢复请求编号.remove(&编号);
+                    match 结果 {
+                        Ok(值) => 帧["result"] = 值,
+                        Err(错误) => {
+                            if 错误 == 恢复请求错误::结果未知 && let Some(线程) = 帧["threadId"].as_str() {
+                                原始隔离.标记未知(Some(线程.to_owned()));
+                            }
+                            帧["error"] = 恢复错误(错误);
+                        }
+                    }
+                    if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                 },
                 Some(目标控制事件::恢复配置 { 操作, 线程, 配置 }) => {
                     if let Some(项) = 活动.get_mut(&线程).filter(|项| 项.操作 == 操作) {
@@ -909,19 +926,15 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                         } else {
                             恢复请求编号.insert(编号.clone());
+                            轮次帧.insert(编号.clone(), 帧.clone());
                             let 控制 = 控制.clone();
                             let 发送 = 恢复发送.clone();
                             let 参数 = 参数.clone();
                             tokio::spawn(async move {
-                                let (屏障, 确认) = oneshot::channel();
-                                let 结果 = 控制.轮次请求绑定(操作, 线程, 代次.unwrap(), 轮次, 方法, 参数, Duration::from_millis(超时.unwrap()), 屏障).await;
-                                let 屏障结果 = 确认.await;
-                                match 结果 {
-                                    Ok(值) if 屏障结果.is_ok() => 帧["result"] = 值,
-                                    Ok(_) | Err(恢复请求错误::已关闭) => 帧["error"] = 恢复错误(恢复请求错误::结果未知),
-                                    Err(错误) => 帧["error"] = 恢复错误(错误),
+                                if 控制.轮次请求有序(编号.clone(), 操作, 线程, 代次.unwrap(), 轮次, 方法, 参数, Duration::from_millis(超时.unwrap())).await.is_err() {
+                                    帧["error"] = 恢复错误(恢复请求错误::结果未知);
+                                    let _ = 发送.send((编号, 帧)).await;
                                 }
-                                let _ = 发送.send((编号, 帧)).await;
                             });
                         }
                     },

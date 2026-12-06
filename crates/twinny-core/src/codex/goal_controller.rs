@@ -20,6 +20,10 @@ use super::{
 /// 必须从连接启动起独占并按序消费事件，不得先使用无序号接收接口。
 /// 调用方必须持续消费事件；消费停止或积压时关闭唯一连接。
 pub enum 目标控制事件 {
+    轮次响应 {
+        编号: String,
+        结果: Result<Value, 恢复请求错误>,
+    },
     上游 {
         序号: u64,
         操作: Option<String>,
@@ -217,7 +221,7 @@ impl Drop for 准备守卫 {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum 恢复请求错误 {
     #[error("Recovery ownership was lost; the request outcome may be unknown")]
     租约失权,
@@ -243,6 +247,7 @@ enum 命令 {
         操作: String, 线程: String, 代次: u64, 轮次: String,
         方法: String, 参数: Value, 超时: Duration, 屏障: oneshot::Sender<()>,
         回复: oneshot::Sender<Result<Value, 恢复请求错误>>,
+        事件编号: Option<String>,
     },
     派发目标(String, String, u64, 目标操作, oneshot::Sender<Result<(), String>>),
     预留状态写入(
@@ -341,6 +346,7 @@ struct 轮次待回复 {
     写入: Option<Result<写入终结, 连接错误>>,
     屏障: oneshot::Sender<()>,
     回复: oneshot::Sender<Result<Value, 恢复请求错误>>,
+    事件编号: Option<String>,
 }
 
 struct 待应用轮次响应 {
@@ -491,9 +497,21 @@ impl 目标控制器 {
         方法: String, 参数: Value, 超时: Duration, 屏障: oneshot::Sender<()>,
     ) -> Result<Value, 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
-        self.命令.send(命令::轮次请求 { 操作, 线程, 代次, 轮次, 方法, 参数, 超时, 屏障, 回复: 发送 })
+        self.命令.send(命令::轮次请求 { 操作, 线程, 代次, 轮次, 方法, 参数, 超时, 屏障, 回复: 发送, 事件编号: None })
             .await.map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
+    }
+
+    /// The response is delivered at its ordered position in the event stream.
+    pub async fn 轮次请求有序(
+        &self, 编号: String, 操作: String, 线程: String, 代次: u64, 轮次: String,
+        方法: String, 参数: Value, 超时: Duration,
+    ) -> Result<(), 恢复请求错误> {
+        let (屏障, _) = oneshot::channel();
+        let (回复, 接收) = oneshot::channel();
+        self.命令.send(命令::轮次请求 { 操作, 线程, 代次, 轮次, 方法, 参数, 超时, 屏障, 回复, 事件编号: Some(编号) })
+            .await.map_err(|_| 恢复请求错误::已关闭)?;
+        接收.await.map(|_| ()).map_err(|_| 恢复请求错误::已关闭)
     }
 
     pub async fn 派发目标(&self, 操作: String, 线程: String, 代次: u64, 动作: 目标操作) -> Result<(), String> {
@@ -764,7 +782,9 @@ async fn 运行(
                 };
                 let 未知 = matches!(结果, Err(恢复请求错误::结果未知));
                 let _ = 响应.确认.send(!未知);
-                if 事件.屏障(请求.屏障).is_err() { break; }
+                if let Some(编号) = 请求.事件编号.take() {
+                    if 事件.try_send(目标控制事件::轮次响应 { 编号, 结果: 结果.clone() }).is_err() { break; }
+                } else if 事件.屏障(请求.屏障).is_err() { break; }
                 let 已交付 = 请求.回复.send(结果).is_ok();
                 if 未知 || !已交付 {
                     请求.请求.取消();
@@ -1012,7 +1032,7 @@ async fn 运行(
         tokio::select! {
             _ = 事件.closed() => break,
             命令值 = 命令.recv() => match 命令值 {
-                Some(命令::轮次请求 { 操作, 线程, 代次, 轮次, 方法, 参数, 超时, 屏障, 回复 }) => {
+                Some(命令::轮次请求 { 操作, 线程, 代次, 轮次, 方法, 参数, 超时, 屏障, 回复, 事件编号 }) => {
                     let 有效参数 = match 方法.as_str() {
                         "turn/steer" => 参数.as_object().is_some_and(|对象| 对象.len() == 3)
                             && 参数["threadId"] == 线程 && 参数["expectedTurnId"] == 轮次 && 参数["input"].is_array(),
@@ -1028,16 +1048,20 @@ async fn 运行(
                         || 超时.is_zero() || 截止.is_none() || 轮次请求.len() >= 64
                         || 轮次请求.values().any(|请求| 请求.线程 == 线程)
                     {
+                        if let Some(编号) = 事件编号 && 事件.try_send(目标控制事件::轮次响应 { 编号, 结果: Err(恢复请求错误::不可用) }).is_err() { break '控制循环; }
                         let _ = 回复.send(Err(恢复请求错误::不可用));
                         continue;
                     }
                     match 连接.发起有序内部请求(&方法, 参数) {
                         Ok((标识, 请求, 写入)) => {
-                            轮次请求.insert(标识, 轮次待回复 { 线程, 操作, 代次, 截止: 截止.unwrap(), 请求, 写入: None, 屏障, 回复 });
+                            轮次请求.insert(标识, 轮次待回复 { 线程, 操作, 代次, 截止: 截止.unwrap(), 请求, 写入: None, 屏障, 回复, 事件编号 });
                             let 发送 = 写入发送.clone();
                             tokio::spawn(async move { let _ = 发送.send((标识, 写入.等待().await)).await; });
                         }
-                        Err(_) => { let _ = 回复.send(Err(恢复请求错误::不可用)); }
+                        Err(_) => {
+                            if let Some(编号) = 事件编号 && 事件.try_send(目标控制事件::轮次响应 { 编号, 结果: Err(恢复请求错误::不可用) }).is_err() { break '控制循环; }
+                            let _ = 回复.send(Err(恢复请求错误::不可用));
+                        }
                     }
                 }
                 Some(命令::启动(参数, 回复)) => {
@@ -1267,8 +1291,11 @@ async fn 运行(
                     let mut 请求 = 轮次请求.remove(&标识).unwrap();
                     请求.请求.取消();
                     let 未发送 = matches!(请求.写入, Some(Ok(写入终结::未发送)));
-                    if 事件.屏障(请求.屏障).is_err() { break '控制循环; }
-                    let _ = 请求.回复.send(Err(if 未发送 { 恢复请求错误::不可用 } else { 恢复请求错误::结果未知 }));
+                    let 错误 = if 未发送 { 恢复请求错误::不可用 } else { 恢复请求错误::结果未知 };
+                    if let Some(编号) = 请求.事件编号.take() {
+                        if 事件.try_send(目标控制事件::轮次响应 { 编号, 结果: Err(错误.clone()) }).is_err() { break '控制循环; }
+                    } else if 事件.屏障(请求.屏障).is_err() { break '控制循环; }
+                    let _ = 请求.回复.send(Err(错误));
                     if !未发送 {
                         不确定线程.insert(请求.线程.clone());
                         if !失败(&mut 活动, &mut 路由, &事件, &请求.线程, 目标失败代码::结果未知, "轮次请求结果未知".into(), true) { break '控制循环; }
@@ -1282,6 +1309,18 @@ async fn 运行(
                 for 线程 in 过期 { 不确定线程.insert(线程.clone()); if !失败(&mut 活动, &mut 路由, &事件, &线程, 目标失败代码::超时, "Goal 等待超时，执行结果未知".into(), true) { break '控制循环; } }
             }
         }
+    }
+    for (_, mut 请求) in 轮次请求.drain() {
+        请求.请求.取消();
+        let 错误 = 恢复请求错误::结果未知;
+        if let Some(编号) = 请求.事件编号.take() {
+            if 事件.try_send(目标控制事件::轮次响应 { 编号, 结果: Err(错误.clone()) }).is_err() {
+                continue;
+            }
+        } else if 事件.屏障(请求.屏障).is_err() {
+            continue;
+        }
+        let _ = 请求.回复.send(Err(错误));
     }
     for 线程 in 活动.keys().cloned().collect::<Vec<_>>() {
         if !失败(

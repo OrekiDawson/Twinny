@@ -58,6 +58,10 @@ fn main() {
   } else if line.contains("turn-approval") && line.contains("accept") {
    let id = pending_turn.take().unwrap();
    writeln!(out, "{{\"id\":{id},\"result\":{{\"accepted\":true}}}}").unwrap();
+   writeln!(out, "{{\"method\":\"test/turn-after-response\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+   if line.contains("accept-terminal") {
+    writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+   }
   } else if line.contains("goal-approval") && line.contains("retry-errors") {
    for turn in ["old", "current"] {
     writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
@@ -215,6 +219,7 @@ fn 轮次请求验证绑定并按屏障透传审批() {
     let mut 审批 = false;
     loop {
         let 帧 = 桥.next();
+        assert_ne!(帧["message"]["method"], "test/turn-after-response", "响应之后的上游通知不得先于桥接响应");
         if 帧["type"] == "upstream" && 帧["message"]["method"] == "test/turn-before-response" { 通知 = true; }
         if 帧["type"] == "upstream" && 帧["message"]["id"] == "turn-approval" {
             审批 = true;
@@ -231,6 +236,11 @@ fn 轮次请求验证绑定并按屏障透传审批() {
             assert_eq!(帧["result"]["accepted"], true);
             break;
         }
+    }
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["method"] == "test/turn-after-response" { break; }
+        assert_ne!(帧["type"], "goal/turnResponse");
     }
     桥.send(轮次命令(代次.clone(), "interrupt", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000));
     loop {
@@ -276,6 +286,61 @@ fn 轮次请求超时不把交错终态伪装为成功() {
     let 帧 = 桥.next();
     assert!(帧["message"]["error"].is_object());
     桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 轮次请求响应先于后续终态() {
+    let (mut 桥, dir) = 启动();
+    let 代次 = 建立可控轮次(&mut 桥);
+    桥.send(轮次命令(代次, "terminal", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000));
+    let mut 已响应 = false;
+    let mut 已通知 = false;
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "turn-approval" {
+            桥.send(json!({"type":"send","message":{"id":"turn-approval","result":{"decision":"accept-terminal"}}}));
+        }
+        if 帧["type"] == "goal/turnResponse" {
+            assert_eq!(帧["result"]["accepted"], true);
+            assert!(!已通知);
+            已响应 = true;
+        }
+        if 帧["message"]["method"] == "test/turn-after-response" {
+            assert!(已响应);
+            已通知 = true;
+        }
+        if 帧["type"] == "goal/event" && 帧["event"]["type"] == "result" {
+            assert!(已响应 && 已通知);
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 轮次请求关闭时返回未知() {
+    let (mut 桥, dir) = 启动();
+    let 代次 = 建立可控轮次(&mut 桥);
+    桥.send(轮次命令(代次, "closing", "turn/interrupt", json!({"threadId":"t","turnId":"control-turn"}), 10000));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == "turn-approval" { break; }
+    }
+    桥.send(json!({"type":"close"}));
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/turnResponse" {
+            assert_eq!(帧["requestId"], "closing");
+            assert_eq!(帧["error"]["code"], "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+            break;
+        }
+    }
     let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
