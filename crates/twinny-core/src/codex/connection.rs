@@ -17,7 +17,8 @@ const 外部待回复上限: usize = 32;
 const 客户端编号字节上限: usize = 4096;
 const 已取消请求上限: usize = 256;
 const 事件积压上限: usize = 64;
-const 事件积压字节上限: usize = 8 * 1024 * 1024;
+// The ordered response can replace a one-digit upstream ID with a u64 ID.
+const 事件积压字节上限: usize = 8 * 1024 * 1024 + 32;
 const 整帧写入期限: Duration = Duration::from_secs(30);
 const 消费等待期限: Duration = Duration::from_secs(30);
 
@@ -101,6 +102,9 @@ enum 命令 {
     取消外部请求 {
         令牌: u64,
         回复: oneshot::Sender<Result<bool, 连接错误>>,
+    },
+    本地屏障 {
+        回复: oneshot::Sender<Result<u64, 连接错误>>,
     },
 }
 
@@ -345,6 +349,17 @@ impl Codex连接 {
 
     pub async fn 请求(&self, 方法: &str, 参数: Value) -> Result<Value, 连接错误> {
         self.请求带事件水位(方法, 参数).await?.结果
+    }
+
+    /// Returns the sequence of a slot after all events already numbered by the connection.
+    /// The sole consumer must apply that exact slot before changing attribution.
+    pub async fn 本地屏障(&self) -> Result<u64, 连接错误> {
+        if !self.空位模式 {
+            return Err(连接错误::客户端消息无效);
+        }
+        let (发送, 接收) = oneshot::channel();
+        self.命令.send(命令::本地屏障 { 回复: 发送 }).await.map_err(|_| 连接错误::已断开)?;
+        接收.await.map_err(|_| 连接错误::已断开)?
     }
 
     /// 响应可先返回；控制器须在已应用水位达到响应水位后再应用响应。
@@ -1109,6 +1124,19 @@ async fn 运行连接(
                     }
                     let _ = 回复.send(Ok(true));
                 }
+                Some(命令::本地屏障 { 回复 }) => {
+                    if 回复.is_closed() { continue; }
+                    if !空位模式 || 待入队事件.is_some() || 待发送事件.len() >= 事件积压上限 {
+                        let _ = 回复.send(Err(连接错误::事件积压));
+                        continue;
+                    }
+                    if !加入事件(&mut 待发送事件, &事件额度, &mut 事件序号, AppServerEvent::Message(Value::Null)) {
+                        let _ = 回复.send(Err(连接错误::事件积压));
+                        continue;
+                    }
+                    空位.lock().expect("event slots").insert(事件序号);
+                    let _ = 回复.send(Ok(事件序号));
+                }
                 Some(命令::回复服务端 { 编号, 内容, 回复 }) => {
                     if 流已结束 {
                         let _ = 回复.send(Err(连接错误::已断开));
@@ -1333,6 +1361,57 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn 本地屏障位于已编号通知之后() {
+        let 进程 = test_app_server(
+            r#"for($i=0;$i -lt 10;$i++){[Console]::Out.WriteLine('{"method":"old"}')}; $r=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$r.id+',"result":{}}'); Start-Sleep -Seconds 60"#,
+            r#"i=0; while [ "$i" -lt 10 ]; do printf '%s\n' '{"method":"old"}'; i=$((i+1)); done; IFS= read -r r; printf '%s\n' '{"id":1,"result":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 流) = Codex连接::启动带空位(进程);
+        let 响应 = 连接.请求带事件水位("probe", json!({})).await.unwrap();
+        assert_eq!(响应.事件水位, 10);
+        let 屏障 = 连接.本地屏障().await.unwrap();
+        assert_eq!(屏障, 11);
+        for 序号 in 1..=10 {
+            assert!(matches!(流.recv有序项().await, Some((n, 连接流项::事件(AppServerEvent::Notification(_)))) if n == 序号));
+        }
+        assert!(matches!(流.recv有序项().await, Some((11, 连接流项::空位))));
+        let _ = 连接.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 有序响应接近上游大小上限仍可交付() {
+        let 进程 = test_app_server(
+            r#"$r=[Console]::In.ReadLine()|ConvertFrom-Json; $data='x' * 8388583; [Console]::Out.WriteLine('{"id":'+$r.id+',"result":"'+$data+'"}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r r; printf '{"id":1,"result":"'; head -c 8388583 /dev/zero | tr '\0' x; printf '"}\n'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 流) = Codex连接::启动带空位(进程);
+        连接.有序编号.store(u64::MAX - 1, Ordering::Relaxed);
+        let (标识, _请求, 屏障) = 连接.发起有序内部请求("large", json!({})).unwrap();
+        assert_eq!(屏障.等待().await.unwrap(), 写入终结::已写完整帧);
+        let Some((1, 连接流项::有序响应 { 标识: 实际, mut 响应, 确认, .. })) = tokio::time::timeout(Duration::from_secs(30), 流.recv有序项()).await.unwrap() else { panic!("large response missing") };
+        assert_eq!(实际, 标识);
+        assert_eq!(响应.尝试应用().unwrap()["result"].as_str().unwrap().len(), 8388583);
+        let _ = 确认.send(true);
+        let _ = 连接.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 有序提前响应遇关闭写入失败不可应用() {
+        let 进程 = test_app_server(
+            r#"$s=[Console]::OpenStandardInput(); $b=New-Object byte[] 4096; $n=$s.Read($b,0,$b.Length); if($n -le 0){exit 2}; [Console]::Out.WriteLine('{"id":1,"result":{}}'); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":1,"result":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 流) = Codex连接::启动带空位(进程);
+        let (_, _请求, 屏障) = 连接.发起有序内部请求("large", json!({"payload":"x".repeat(2 * 1024 * 1024)})).unwrap();
+        let Some((1, 连接流项::有序响应 { mut 响应, 确认, .. })) = tokio::time::timeout(Duration::from_secs(10), 流.recv有序项()).await.unwrap() else { panic!("early response missing") };
+        assert!(响应.尝试应用().is_none());
+        let _ = tokio::time::timeout(Duration::from_secs(20), 连接.关闭()).await.expect("close blocked");
+        assert!(!matches!(屏障.等待().await, Ok(写入终结::已写完整帧)));
+        assert!(响应.尝试应用().is_none());
+        let _ = 确认.send(false);
+    }
 
     #[tokio::test]
     async fn 有序内部响应在通知之间交付并支持一次确认() {
