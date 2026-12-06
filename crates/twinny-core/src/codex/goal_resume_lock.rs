@@ -226,16 +226,12 @@ impl 目标租约 {
         let 刷新 = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(刷新间隔).await;
-                let Ok(mut 状态) = 后台状态.lock() else {
-                    break;
-                };
-                if !状态.有效 {
-                    break;
-                }
-                if 刷新锁(&mut 状态).is_err() {
-                    状态.有效 = false;
-                    后台通知.send_replace(true);
-                    break;
+                match 异步刷新锁(后台状态.clone()).await {
+                    Some(true) => {}
+                    Some(false) | None => {
+                        后台通知.send_replace(true);
+                        break;
+                    }
                 }
             }
         });
@@ -263,6 +259,23 @@ impl 目标租约 {
     pub fn 订阅失权(&self) -> watch::Receiver<bool> {
         self.失权.subscribe()
     }
+}
+
+async fn 异步刷新锁(状态: Arc<Mutex<锁状态>>) -> Option<bool> {
+    tokio::task::spawn_blocking(move || {
+        let mut 状态 = 状态.lock().ok()?;
+        if !状态.有效 {
+            return None;
+        }
+        if 刷新锁(&mut 状态).is_err() {
+            状态.有效 = false;
+            return Some(false);
+        }
+        Some(true)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn 刷新锁(状态: &mut 锁状态) -> Result<(), 锁错误> {
@@ -336,6 +349,29 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn 心跳等待文件锁时不阻塞运行时() {
+        let 目录 = 测试目录::新建();
+        let 租约 = 目标租约::获取(&目录.0, 锁范围::恢复, "heartbeat").unwrap();
+        let 状态 = 租约.状态.clone();
+        let (已锁定, 等待锁定) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let 持锁线程 = std::thread::spawn(move || {
+            let _守卫 = 状态.lock().unwrap();
+            let _ = 已锁定.send(());
+            等待放行.recv_timeout(Duration::from_secs(5)).is_ok()
+        });
+        等待锁定.await.unwrap();
+        let mut 刷新 = tokio::spawn(异步刷新锁(租约.状态.clone()));
+        let 运行时可推进 = tokio::time::timeout(Duration::from_millis(100), &mut 刷新)
+            .await
+            .is_err();
+        let _ = 放行.send(());
+        assert!(持锁线程.join().unwrap(), "刷新阻塞了运行时");
+        assert!(运行时可推进, "刷新在持锁期间意外完成");
+        assert_eq!(刷新.await.unwrap(), Some(true));
     }
 
     #[test]
