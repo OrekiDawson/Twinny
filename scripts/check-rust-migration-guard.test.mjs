@@ -109,7 +109,7 @@ function languageFixture(t) {
     frozenLegacy: { "src/old.ts": createHash("sha256").update(old).digest("hex") },
     allowedFiles: { "scripts/build.py": "CI 构建工具" },
   };
-  const save = () => writeFileSync(path.join(root, ".github", "rust-language-boundary.json"), JSON.stringify(policy));
+  const save = () => writeFileSync(path.join(root, ".github", "rust-language-boundary.jsonc"), JSON.stringify(policy));
   save();
   return { root, policy, save, files: ["src/old.ts", "scripts/build.py"] };
 }
@@ -160,7 +160,7 @@ test("语言边界配置错误时拒绝通过", (t) => {
   policy.frozenLegacy["../outside.ts"] = "bad";
   save();
   assert.match(checkLanguageBoundary(root, files).join("\n"), /无效的存量冻结项/);
-  writeFileSync(path.join(root, ".github", "rust-language-boundary.json"), "null");
+  writeFileSync(path.join(root, ".github", "rust-language-boundary.jsonc"), "null");
   assert.match(checkLanguageBoundary(root, files).join("\n"), /必须包含/);
 });
 

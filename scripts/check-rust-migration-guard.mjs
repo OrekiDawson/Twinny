@@ -111,7 +111,7 @@ function plainRecord(value) {
 export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
   let policy;
   try {
-    policy = JSON.parse(readFileSync(path.join(root, ".github", "rust-language-boundary.json"), "utf8"));
+    policy = JSON.parse(readFileSync(path.join(root, ".github", "rust-language-boundary.jsonc"), "utf8"));
     trackedFiles ??= execFileSync("git", ["ls-files", "-z"], {
       cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
     }).split("\0").filter(Boolean);
