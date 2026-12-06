@@ -106,14 +106,47 @@ fn 路径仍属租约(状态: &锁状态) -> io::Result<bool> {
     相同目录(&状态.句柄, &打开目录(&状态.目录)?)
 }
 
-fn 确认已发布租约(句柄: &fs::File, 目录: &Path, 时间: i64) -> Result<(), 锁错误> {
+fn 确认已发布租约(
+    句柄: &fs::File,
+    目录: &Path,
+    时间: i64,
+    秒精度: bool,
+) -> Result<i64, 锁错误> {
+    确认已发布租约内部(句柄, 目录, 时间, 秒精度, || {})
+}
+
+fn 确认已发布租约内部(
+    句柄: &fs::File,
+    目录: &Path,
+    时间: i64,
+    秒精度: bool,
+    检查后: impl FnOnce(),
+) -> Result<i64, 锁错误> {
+    if !相同目录(句柄, &打开目录(目录)?)? || 修改时间(目录)? != 时间 {
+        return Err(锁错误::失权);
+    }
+    let 当前 = 毫秒(SystemTime::now())?;
+    if 当前 - 时间 <= 过期毫秒 {
+        return Ok(时间);
+    }
+    // 租约尚未交付；只通过原目录句柄刷新，并在交付前再次核对路径身份。
+    检查后();
+    let 新时间 = if 秒精度 {
+        ((当前 + 999) / 1000) * 1000
+    } else {
+        当前
+    };
+    let 新时间 =
+        UNIX_EPOCH + Duration::from_millis(u64::try_from(新时间).map_err(io::Error::other)?);
+    句柄.set_times(fs::FileTimes::new().set_modified(新时间))?;
+    let 实际 = 毫秒(句柄.metadata()?.modified()?)?;
     if !相同目录(句柄, &打开目录(目录)?)?
-        || 修改时间(目录)? != 时间
-        || 毫秒(SystemTime::now())? - 时间 > 过期毫秒
+        || 修改时间(目录)? != 实际
+        || 毫秒(SystemTime::now())? - 实际 > 过期毫秒
     {
         return Err(锁错误::失权);
     }
-    Ok(())
+    Ok(实际)
 }
 
 fn 创建锁目录<C, M>(mut 创建: C, mut 读取: M) -> Result<(), 锁错误>
@@ -163,6 +196,15 @@ fn 锁目录(根: &Path, 范围: 锁范围, 线程: &str) -> PathBuf {
 impl 目标租约 {
     /// 与 proper-lockfile 使用相同的目录名、10 秒失效和 5 秒心跳。
     pub fn 获取(根: &Path, 范围: 锁范围, 线程: &str) -> Result<Self, 锁错误> {
+        Self::获取内部(根, 范围, 线程, || 毫秒(SystemTime::now()))
+    }
+
+    fn 获取内部(
+        根: &Path,
+        范围: 锁范围,
+        线程: &str,
+        候选时间: impl FnOnce() -> io::Result<i64>,
+    ) -> Result<Self, 锁错误> {
         tokio::runtime::Handle::try_current()
             .map_err(|_| io::Error::other("Goal 锁需要 Tokio 运行时"))?;
         if !matches!(范围, 锁范围::状态) && 线程.is_empty() {
@@ -188,7 +230,7 @@ impl 目标租约 {
         let 初始化 = (|| -> io::Result<(fs::File, i64, bool)> {
             fs::write(候选.join(标记名), b"twinny goal lease")?;
             let 句柄 = 打开目录(&候选)?;
-            let 当前 = 毫秒(SystemTime::now())?;
+            let 当前 = 候选时间()?;
             let 探测 = (当前.div_euclid(1000) + 1) * 1000 + 5;
             let 时间 =
                 UNIX_EPOCH + Duration::from_millis(u64::try_from(探测).map_err(io::Error::other)?);
@@ -210,9 +252,7 @@ impl 目标租约 {
             删除候选(&候选);
             return Err(错误);
         }
-        // A slow publish may leave a stale or replaced directory. Preserve it
-        // for reconciliation rather than deleting a possible new owner's lock.
-        确认已发布租约(&句柄, &目录, 时间)?;
+        let 时间 = 确认已发布租约(&句柄, &目录, 时间, 秒精度)?;
         let 状态 = Arc::new(Mutex::new(锁状态 {
             目录,
             句柄,
@@ -405,27 +445,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 发布后过期或替换的候选不能成为有效租约() {
+    async fn 发布后过期的候选刷新后可安全交付() {
         let 目录 = 测试目录::新建();
         let 路径 = 目录.0.join("published");
         fs::create_dir(&路径).unwrap();
         let 句柄 = 打开目录(&路径).unwrap();
         let 过期 = 毫秒(SystemTime::now()).unwrap() - 20_000;
         设定时间(&路径, 过期).unwrap();
+        let 刷新后 = 确认已发布租约(&句柄, &路径, 过期, false).unwrap();
+        assert_eq!(修改时间(&路径).unwrap(), 刷新后);
+        assert!(毫秒(SystemTime::now()).unwrap() - 刷新后 <= 过期毫秒);
+    }
+
+    #[tokio::test]
+    async fn 过期候选发布后交付并释放可再次获取() {
+        let 目录 = 测试目录::新建();
+        let 路径 = 锁目录(&目录.0, 锁范围::运行, "delayed");
+        let 锁 = 目标租约::获取内部(&目录.0, 锁范围::运行, "delayed", || {
+            Ok(毫秒(SystemTime::now())? - 20_000)
+        })
+        .unwrap();
+        锁.检查().unwrap();
+        assert!(路径.join(标记名).is_file());
         assert!(matches!(
-            确认已发布租约(&句柄, &路径, 过期),
-            Err(锁错误::失权)
+            目标租约::获取(&目录.0, 锁范围::运行, "delayed"),
+            Err(锁错误::忙碌)
         ));
+        drop(锁);
+        assert!(!路径.exists());
+        目标租约::获取(&目录.0, 锁范围::运行, "delayed")
+            .unwrap()
+            .检查()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn 发布后替换的候选不能成为有效租约() {
+        let 目录 = 测试目录::新建();
+        let 路径 = 目录.0.join("published");
+        fs::create_dir(&路径).unwrap();
+        let 句柄 = 打开目录(&路径).unwrap();
         设定时间(&路径, 毫秒(SystemTime::now()).unwrap()).unwrap();
         let 当前 = 修改时间(&路径).unwrap();
         fs::rename(&路径, 目录.0.join("old")).unwrap();
         fs::create_dir(&路径).unwrap();
         设定时间(&路径, 当前).unwrap();
         assert!(matches!(
-            确认已发布租约(&句柄, &路径, 当前),
+            确认已发布租约(&句柄, &路径, 当前, false),
             Err(锁错误::失权)
         ));
         assert!(路径.is_dir());
+    }
+
+    #[tokio::test]
+    async fn 发布校验后替换目录不会被刷新或删除() {
+        let 目录 = 测试目录::新建();
+        let 路径 = 目录.0.join("published");
+        fs::create_dir(&路径).unwrap();
+        let 句柄 = 打开目录(&路径).unwrap();
+        let 过期 = 毫秒(SystemTime::now()).unwrap() - 20_000;
+        设定时间(&路径, 过期).unwrap();
+        let 结果 = 确认已发布租约内部(&句柄, &路径, 过期, false, || {
+            fs::rename(&路径, 目录.0.join("original")).unwrap();
+            fs::create_dir(&路径).unwrap();
+            fs::write(路径.join(标记名), b"replacement").unwrap();
+            设定时间(&路径, 过期).unwrap();
+        });
+        assert!(matches!(结果, Err(锁错误::失权)));
+        assert_eq!(修改时间(&路径).unwrap(), 过期);
+        assert_eq!(fs::read(路径.join(标记名)).unwrap(), b"replacement");
     }
 
     #[tokio::test]
