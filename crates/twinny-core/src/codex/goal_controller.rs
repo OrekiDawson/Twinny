@@ -1591,6 +1591,59 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
 
+    #[tokio::test]
+    async fn 终态等待在途轮次请求成功后交付() {
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}'); [Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.id -ne 'approval'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'; IFS= read -r c; case "$c" in *approval*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动带空位(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let mut 启动 = 参数("t", "op", Duration::from_secs(10));
+        启动.动作 = 目标操作::获取;
+        let 代次 = 控制.开始带代次(启动).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut 快照, mut 开始) = (false, false);
+            while !快照 || !开始 {
+                match 事件.recv().await.unwrap() {
+                    目标控制事件::目标变化 { 来源: 目标更新来源::快照, .. } => 快照 = true,
+                    目标控制事件::轮次开始 { .. } => 开始 = true,
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+            let (屏障, 确认) = oneshot::channel();
+            let 副本 = 控制.clone();
+            let 请求 = tokio::spawn(async move {
+                副本.轮次请求绑定("op".into(), "t".into(), 代次, "turn".into(), "turn/interrupt".into(), json!({"threadId":"t","turnId":"turn"}), Duration::from_secs(5), 屏障).await
+            });
+            let mut 已见完成 = false;
+            loop {
+                match 事件.recv().await.unwrap() {
+                    目标控制事件::上游 { 事件: AppServerEvent::Notification(通知), .. } if 通知["method"] == "turn/completed" => 已见完成 = true,
+                    目标控制事件::服务端请求 { 请求, .. } => {
+                        assert!(已见完成);
+                        控制.回复服务端(请求["id"].clone(), json!({"decision":"accept"})).await.unwrap();
+                        break;
+                    }
+                    目标控制事件::结果 { .. } => panic!("轮次请求结算前不能报告 Goal 结果"),
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+            loop {
+                match 事件.recv().await.unwrap() {
+                    目标控制事件::结果 { 状态, .. } => { assert_eq!(状态, "paused"); break; }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+            assert!(请求.await.unwrap().is_ok());
+            确认.await.unwrap();
+        }).await.unwrap();
+        let _ = 控制.关闭().await;
+    }
+
     type 测试闸门 = (oneshot::Sender<()>, oneshot::Receiver<()>);
     static 空快照闸门: std::sync::OnceLock<std::sync::Mutex<HashMap<String, 测试闸门>>> = std::sync::OnceLock::new();
 
