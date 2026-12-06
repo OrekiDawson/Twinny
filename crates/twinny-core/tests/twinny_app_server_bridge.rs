@@ -279,6 +279,63 @@ fn 握手多路请求审批与顺序() {
 }
 
 #[test]
+fn 目标事件携带启动代次并允许审批回复() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started");
+    let 代次 = 开始["generation"].clone();
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "upstream" && 帧["message"]["id"] == "goal-approval" {
+            桥.send(json!({"type":"send","message":{"id":"goal-approval","result":{"decision":"accept"}}}));
+        }
+        if 帧["type"] == "goal/event" {
+            assert_eq!(帧["operationId"], "op");
+            assert_eq!(帧["threadId"], "t");
+            assert_eq!(帧["generation"], 代次);
+            if 帧["event"]["type"] == "result" { break; }
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 原始请求与目标跟踪按线程隔离且取消后保持阻断() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"thread/goal/get","params":{"threadId":"lease-thread"}}}));
+    assert_eq!(桥.next()["message"]["method"], "test/recovery-pending");
+    桥.send(json!({"type":"goal/prepare","operationId":"blocked","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(json!({"type":"goal/prepare","operationId":"other","threadId":"t","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/prepared");
+    桥.send(json!({"type":"send","message":{"id":3,"method":"thread/resume","params":{"threadId":"t"}}}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["message"]["id"], 3);
+    assert_eq!(拒绝["message"]["error"]["code"], -32000);
+    桥.send(json!({"type":"cancelRequest","ticket":1}));
+    桥.send(json!({"type":"goal/prepare","operationId":"after-cancel","threadId":"lease-thread","action":{"type":"prepare"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 目标准备请求校验代次和方法() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));

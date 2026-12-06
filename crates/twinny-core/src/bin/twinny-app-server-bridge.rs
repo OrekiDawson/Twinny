@@ -364,6 +364,28 @@ struct 跟踪 {
     开始: Instant,
 }
 
+#[derive(Default)]
+struct 原始隔离 {
+    待确认: Vec<(Value, Option<String>)>,
+    不确定: HashSet<String>,
+    全局不确定: bool,
+}
+
+impl 原始隔离 {
+    fn 可跟踪(&self, 线程: &str) -> bool {
+        !self.全局不确定 && !self.不确定.contains(线程)
+            && !self.待确认.iter().any(|(_, 目标)| 目标.as_deref().is_none_or(|目标| 目标 == 线程))
+    }
+
+    fn 结束(&mut self, 编号: &Value) -> Option<Option<String>> {
+        self.待确认.iter().position(|(id, _)| id == 编号).map(|位置| self.待确认.swap_remove(位置).1)
+    }
+
+    fn 标记未知(&mut self, 线程: Option<String>) {
+        if let Some(线程) = 线程 { self.不确定.insert(线程); } else { self.全局不确定 = true; }
+    }
+}
+
 fn 恢复错误(错误: 恢复请求错误) -> Value {
     let 代码 = match 错误 {
         恢复请求错误::租约失权 => "GOAL_RECOVERY_LEASE_LOST",
@@ -414,6 +436,7 @@ async fn 运行(
     let mut 初始化成功 = false;
     let mut 已初始化 = false;
     let mut 活动 = HashMap::<String, 跟踪>::new();
+    let mut 已用目标操作 = HashSet::<String>::new();
     let mut 上游已结束 = false;
     let mut 关闭任务 = None;
     let mut 退出成功 = None;
@@ -423,6 +446,7 @@ async fn 运行(
     let mut 待输出恢复响应 = VecDeque::<(String, Value)>::new();
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
+    let mut 原始隔离 = 原始隔离::default();
     let mut 最大票据 = 0_u64;
     let mut 取消待交付 = HashSet::<u64>::new();
     let mut 待处理输入 = None;
@@ -459,6 +483,7 @@ async fn 运行(
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
+                    if let Some(id) = v.get("id") { 原始隔离.结束(id); }
                     let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 票据.is_some_and(|ticket| 取消待交付.remove(&ticket)) {
@@ -491,8 +516,9 @@ async fn 运行(
                         _ => None,
                     };
                     let (线程, 操作, 已结束, 内容) = 转换目标事件(事件, 用时);
+                    let Some(代次) = 活动.get(&线程).filter(|项| 项.操作 == 操作).map(|项| 项.代次) else { continue; };
                     if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"event":内容})) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容})) { break Err(e.into()); }
                 },
                 None => {
                     上游已结束 = true;
@@ -516,7 +542,7 @@ async fn 运行(
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
                         let 原始 = 消息["message"].clone();
-                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始请求.values().any(|(旧编号, _)| 旧编号 == 编号)) {
+                        if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始隔离.待确认.iter().any(|(旧编号, _)| 旧编号 == 编号)) {
                             break Err("client request id still pending delivery".into());
                         }
                         let 票据 = if 种类 == "sendCancelable" {
@@ -526,6 +552,15 @@ async fn 运行(
                             Some(票据)
                         } else { None };
                         let 方法 = 原始.get("method").and_then(Value::as_str);
+                        let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
+                        if 方法.is_some() && !活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)) {
+                            let Some(编号) = 原始.get("id") else { break Err("untracked notification conflicts with active Goal".into()); };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Thread is owned by an active Goal"}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        if 方法.is_some() && 原始.get("id").is_some() && 原始隔离.待确认.len() >= 128 { break Err("too many pending raw requests".into()); }
                         let 初始化编号 = if 方法 == Some("initialize") { 原始.get("id").cloned() } else { None };
                         let 完成初始化 = 方法 == Some("initialized") && 初始化成功;
                         let 写入任务 = tokio::time::timeout(写入超时, async {
@@ -553,9 +588,14 @@ async fn 运行(
                         };
                         match 写入 {
                             Ok(Ok(令牌)) => {
+                                if 方法.is_some() {
+                                    if let Some(编号) = 原始.get("id") { 原始隔离.待确认.push((编号.clone(), 目标线程.clone())); }
+                                    else if 方法 != Some("initialized") { 原始隔离.标记未知(目标线程); }
+                                }
                                 if let (Some(票据), Some(令牌), Some(编号)) = (票据, 令牌, 原始.get("id")) {
                                     原始请求.insert(票据, (编号.clone(), 令牌));
                                     if 写入中已取消 {
+                                        if let Some(线程) = 原始隔离.结束(编号) { 原始隔离.标记未知(线程); }
                                         match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
                                             Ok(Ok(true)) => { 原始请求.remove(&票据); },
                                             Ok(Ok(false)) => { 取消待交付.insert(票据); },
@@ -578,6 +618,7 @@ async fn 运行(
                     Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
                         let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 0)) else { break Err("invalid request ticket".into()); };
                         if let Some((编号, 令牌)) = 原始请求.get(&票据).cloned() {
+                            if let Some(线程) = 原始隔离.结束(&编号) { 原始隔离.标记未知(线程); }
                             match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
                                 Ok(Ok(已取消)) => {
                                     if 初始化请求.as_ref() == Some(&编号) {
@@ -601,6 +642,8 @@ async fn 运行(
                         let 回应 = match 参数 {
                             Err(e) => Err(e),
                             Ok(_) if !已初始化 => Err("connection is not initialized".into()),
+                            Ok(_) if !原始隔离.可跟踪(&线程) => Err("thread has a pending request or unknown outcome".into()),
+                            Ok(_) if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) => Err("operation id is already used or session limit reached".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
                             Ok(参数) if 消息["type"] == "goal/prepare" && !matches!(参数.动作, 目标操作::准备) => Err("invalid prepare action".into()),
                             Ok(参数) if 消息["type"] == "goal/start" && matches!(参数.动作, 目标操作::准备) => Err("invalid start action".into()),
@@ -610,7 +653,7 @@ async fn 运行(
                             },
                         };
                         let 输出值 = match 回应 {
-                            Ok(代次) => { 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始 }); json!({"type":if 消息["type"] == "goal/prepare" {"goal/prepared"} else {"goal/started"},"operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
+                            Ok(代次) => { 已用目标操作.insert(操作.clone()); 活动.insert(线程.clone(), 跟踪 { 操作: 操作.clone(), 代次, 开始 }); json!({"type":if 消息["type"] == "goal/prepare" {"goal/prepared"} else {"goal/started"},"operationId":操作,"threadId":线程,"generation":代次.to_string()}) },
                             Err(e) => json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":e}),
                         };
                         if let Err(e) = 输出(输出队列, 字节, 输出值) { break Err(e.into()); }
