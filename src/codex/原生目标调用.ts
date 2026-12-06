@@ -69,18 +69,31 @@ export class 原生目标调用 {
     return 结果;
   }
 
-  创建恢复(线程: string): 原生恢复IPC {
+  创建恢复(选项: GoalRunOptions): { 控制: 原生恢复IPC; 结果: Promise<CodexTurnResult> } {
+    const 线程 = 选项.threadId;
     if (this.恢复中.has(线程) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 线程)) {
       throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
     }
     const 恢复 = new 原生恢复IPC(this.传输, this.协议, 线程);
+    let 完成!: (result: CodexTurnResult) => void;
+    let 拒绝!: (error: Error) => void;
+    const 结果 = new Promise<CodexTurnResult>((resolve, reject) => { 完成 = resolve; 拒绝 = reject; });
+    void 结果.catch(() => undefined);
     this.恢复中.set(线程, 恢复);
-    return 恢复;
+    this.运行中.set(恢复.操作, { options: 选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false });
+    return { 控制: 恢复, 结果 };
   }
 
-  释放恢复(恢复: 原生恢复IPC): void {
+  async 释放恢复(恢复: 原生恢复IPC): Promise<void> {
+    if (this.恢复中.get(恢复.线程) !== 恢复) return;
+    await 恢复.停止();
     if (this.恢复中.get(恢复.线程) !== 恢复) return;
     this.恢复中.delete(恢复.线程);
+    const 项 = this.运行中.get(恢复.操作);
+    if (项) {
+      this.运行中.delete(恢复.操作);
+      项.拒绝(new TwinnyError("Recovery tracking ended", "GOAL_RECOVERY_CLOSED"));
+    }
     恢复.关闭();
   }
 
@@ -143,6 +156,11 @@ export class 原生目标调用 {
             throw new Error("invalid goal result");
           }
           this.运行中.delete(操作);
+          const 恢复 = this.恢复中.get(项.options.threadId);
+          if (恢复?.操作 === 操作) {
+            this.恢复中.delete(项.options.threadId);
+            恢复.关闭();
+          }
           项.完成(事件.result as unknown as CodexTurnResult);
           break;
       }
@@ -202,6 +220,11 @@ export class 原生目标调用 {
     const 项 = this.运行中.get(操作);
     if (!项) return;
     this.运行中.delete(操作);
+    const 恢复 = this.恢复中.get(项.options.threadId);
+    if (恢复?.操作 === 操作) {
+      this.恢复中.delete(项.options.threadId);
+      恢复.关闭();
+    }
     项.拒绝(错误);
     void this.传输.发送控制({ type: "goal/stop", operationId: 操作, threadId: 项.options.threadId }).catch(() => undefined);
   }

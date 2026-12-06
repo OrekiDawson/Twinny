@@ -17,13 +17,18 @@ describe("原生目标调用", () => {
     });
     调用 = new 原生目标调用(传输, 协议);
     协议.start();
-    const 恢复 = 调用.创建恢复("thread");
-    expect(() => 调用.创建恢复("thread")).toThrow();
+    const 轮次: string[] = [];
+    const { 控制: 恢复, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: ".", onTurnStarted: (id) => { 轮次.push(id); } });
+    const 结果断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_BUSY" });
     const 开始 = 恢复.开始(1000);
     await new Promise((完成) => setImmediate(完成));
     输出.write(`${JSON.stringify({ type: "goal/started", operationId: 恢复.操作, threadId: "thread" })}\n`);
     await 开始;
+    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 恢复.操作, threadId: "thread", event: { type: "turnStarted", turnId: "early" } })}\n`);
+    await new Promise((完成) => setImmediate(完成));
+    expect(轮次).toEqual(["early"]);
     const 请求 = 恢复.请求("thread/resume", { threadId: "thread" }, 1000);
     const 断言 = expect(请求).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     await new Promise((完成) => setImmediate(完成));
@@ -31,6 +36,7 @@ describe("原生目标调用", () => {
     调用.关闭();
     协议.close();
     await 断言;
+    await 结果断言;
     输出.end();
   });
 
