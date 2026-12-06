@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::connection::{
@@ -41,37 +42,57 @@ enum 操作 {
 /// 请求等待可取消；丢弃将关闭本地等待，但不意味着远端未执行。
 pub struct 轮次操作 {
     编号: u64,
-    操作: 操作,
+    操作: Option<操作>,
     响应: 内部请求响应,
+    结果未知: Arc<AtomicBool>,
 }
 
 pub struct 轮次响应 {
     编号: u64,
-    操作: 操作,
-    响应: 带事件水位的响应,
+    操作: Option<操作>,
+    响应: Option<带事件水位的响应>,
+    结果未知: Arc<AtomicBool>,
 }
 
 impl 轮次操作 {
     pub fn 取消等待(&mut self) {
+        self.结果未知.store(true, Ordering::Release);
         self.响应.取消();
     }
     pub async fn 等待(mut self) -> Result<轮次响应, 连接错误> {
         let 响应 = self.响应.等待().await?;
         Ok(轮次响应 {
             编号: self.编号,
-            操作: self.操作,
-            响应,
+            操作: self.操作.take(),
+            响应: Some(响应),
+            结果未知: self.结果未知.clone(),
         })
+    }
+}
+
+impl Drop for 轮次操作 {
+    fn drop(&mut self) {
+        if self.操作.is_some() {
+            self.结果未知.store(true, Ordering::Release);
+        }
     }
 }
 
 impl 轮次响应 {
     pub fn 事件水位(&self) -> u64 {
-        self.响应.事件水位
+        self.响应.as_ref().expect("response pending").事件水位
     }
 }
 
-/// 连接事件由桥独占消费，并在处理响应前消费其事件屏障。
+impl Drop for 轮次响应 {
+    fn drop(&mut self) {
+        if self.操作.is_some() {
+            self.结果未知.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// 桥独占消费连接事件；响应必须在其精确事件水位处应用。
 pub struct 轮次执行 {
     编号: u64,
     操作标识: String,
@@ -82,6 +103,7 @@ pub struct 轮次执行 {
     终止: bool,
     最后序号: u64,
     引导中: bool,
+    结果未知: Arc<AtomicBool>,
 }
 
 impl 轮次执行 {
@@ -104,6 +126,7 @@ impl 轮次执行 {
             终止: false,
             最后序号: 0,
             引导中: false,
+            结果未知: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -116,8 +139,9 @@ impl 轮次执行 {
         (
             轮次操作 {
                 编号: self.编号,
-                操作,
+                操作: Some(操作),
                 响应,
+                结果未知: self.结果未知.clone(),
             },
             屏障,
         )
@@ -127,7 +151,7 @@ impl 轮次执行 {
         &mut self,
         选项: 轮次启动选项,
     ) -> Result<(轮次操作, 写入终结屏障), 轮次执行错误> {
-        if self.启动已发送 || self.终止 {
+        if self.启动已发送 || self.已封存() {
             return Err(轮次执行错误::状态无效);
         }
         let 请求 = 构造轮次启动(&self.聚合.会话, 选项)?;
@@ -155,7 +179,7 @@ impl 轮次执行 {
     }
 
     fn 活动轮次(&self) -> Result<&str, 轮次执行错误> {
-        if self.终止 || self.聚合.结果().is_some() || self.聚合.错误().is_some() {
+        if self.已封存() || self.聚合.结果().is_some() || self.聚合.错误().is_some() {
             return Err(轮次执行错误::状态无效);
         }
         self.聚合.轮次.as_deref().ok_or(轮次执行错误::状态无效)
@@ -166,7 +190,7 @@ impl 轮次执行 {
         序号: u64,
         通知: Value,
     ) -> Result<Vec<Value>, 轮次执行错误> {
-        if !self.启动已发送 || self.终止 {
+        if !self.启动已发送 || self.已封存() {
             return Err(轮次执行错误::状态无效);
         }
         if 序号 <= self.最后序号 {
@@ -185,21 +209,23 @@ impl 轮次执行 {
 
     pub fn 应用响应(
         &mut self,
-        响应: 轮次响应,
+        mut 响应: 轮次响应,
         已应用水位: u64,
     ) -> Result<Vec<Value>, 轮次执行错误> {
         if 响应.编号 != self.编号 {
             return Err(轮次执行错误::响应归属无效);
         }
-        if 响应.响应.事件水位 > 已应用水位 || self.最后序号 > 已应用水位 {
+        if 响应.事件水位() != 已应用水位 || self.最后序号 > 已应用水位 {
             self.终止 = true;
             return Err(轮次执行错误::水位不匹配);
         }
-        if self.终止 {
+        if self.已封存() {
             return Err(轮次执行错误::状态无效);
         }
-        match 响应.操作 {
-            操作::启动 => match 响应.响应.结果 {
+        let 操作 = 响应.操作.take().expect("response pending");
+        let 结果 = 响应.响应.take().expect("response pending");
+        match 操作 {
+            操作::启动 => match 结果.结果 {
                 Ok(值) => match self.聚合.确认启动(&值) {
                     Ok(事件) => Ok(self.标记事件(事件)),
                     Err(错误) => {
@@ -214,12 +240,12 @@ impl 轮次执行 {
             },
             操作::引导(轮次) => {
                 self.引导中 = false;
-                响应.响应.结果?;
-                self.聚合.引导成功截至(&轮次, 响应.响应.事件水位);
+                结果.结果?;
+                self.聚合.引导成功截至(&轮次, 结果.事件水位);
                 Ok(Vec::new())
             }
             操作::中断 => {
-                响应.响应.结果?;
+                结果.结果?;
                 Ok(Vec::new())
             }
         }
@@ -241,18 +267,21 @@ impl 轮次执行 {
         self.终止 = true;
         json!({"type":"outcomeUnknown","operationId":self.操作标识,"threadId":self.聚合.会话,"generation":self.代次.to_string()})
     }
+    fn 已封存(&self) -> bool {
+        self.终止 || self.结果未知.load(Ordering::Acquire)
+    }
     pub fn 检查回退(&mut self, 当前: Instant) -> bool {
-        !self.终止 && !self.引导中 && self.聚合.检查回退(当前)
+        !self.已封存() && !self.引导中 && self.聚合.检查回退(当前)
     }
     pub fn 结果(&self) -> Option<Value> {
-        if self.终止 {
+        if self.已封存() {
             None
         } else {
             self.聚合.结果()
         }
     }
     pub fn 错误(&self) -> Option<&Value> {
-        if self.终止 {
+        if self.已封存() {
             None
         } else {
             self.聚合.错误()
@@ -505,11 +534,7 @@ impl 轮次聚合 {
         } else {
             参数.get("turnId").and_then(Value::as_str)
         };
-        if !matches!(
-            方法,
-            "thread/tokenUsage/updated" | "thread/goal/updated" | "thread/goal/cleared"
-        ) && !self.匹配轮次(轮次)
-        {
+        if !self.匹配轮次(轮次) {
             return;
         }
         match 方法 {
@@ -617,6 +642,50 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn 越过水位和取消等待必须封存() {
+        use crate::codex::app_server::tests::test_app_server;
+        for 越过 in [true, false] {
+            let 进程 = test_app_server(
+                r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$a.id+',"result":{"turn":{"id":"t"}}}'); $null=[Console]::In.ReadLine(); Start-Sleep -Seconds 60"#,
+                r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"turn":{"id":"t"}}}'; IFS= read -r b; exec sleep 60"#,
+            ).await;
+            let (连接, _接收) = Codex连接::启动带空位(进程);
+            let mut 执行 = 轮次执行::新建(连接.clone(), "a".into(), "op".into(), 1).unwrap();
+            let (启动, 屏障) = 执行
+                .启动(轮次启动选项 {
+                    输入: 轮次输入::文本("hello".into()),
+                    工作目录: ".".into(),
+                    当前会话名称: None,
+                    沙箱策略: None,
+                    模型: None,
+                    模式: None,
+                    推理强度: None,
+                })
+                .unwrap();
+            let 响应 = tokio::time::timeout(Duration::from_secs(10), 启动.等待())
+                .await
+                .unwrap()
+                .unwrap();
+            let 水位 = 响应.事件水位();
+            if 越过 {
+                assert!(matches!(
+                    执行.应用响应(响应, 水位 + 1),
+                    Err(轮次执行错误::水位不匹配)
+                ));
+            } else {
+                执行.应用响应(响应, 水位).unwrap();
+                let (mut 引导, _) = 执行.引导(轮次输入::文本("continue".into())).unwrap();
+                引导.取消等待();
+                assert!(matches!(执行.中断(), Err(轮次执行错误::状态无效)));
+            }
+            assert!(matches!(执行.中断(), Err(轮次执行错误::状态无效)));
+            assert_eq!(执行.封存()["type"], "outcomeUnknown");
+            屏障.等待().await.unwrap();
+            let _ = 连接.关闭().await;
+        }
+    }
+
+    #[tokio::test]
     async fn 真实连接编排启动引导中断与事件水位() {
         use crate::codex::{
             app_server::{AppServerEvent, tests::test_app_server},
@@ -654,13 +723,14 @@ mod tests {
             屏障.等待().await.unwrap();
             let (引导, 屏障) = 执行.引导(轮次输入::文本("continue".into())).unwrap();
             let 响应 = 引导.等待().await.unwrap();
+            let 水位 = 响应.事件水位();
+            执行.应用响应(响应, 水位).unwrap();
             let (序号, 连接流项::事件(AppServerEvent::Notification(通知))) =
                 接收.recv有序项().await.unwrap()
             else {
                 panic!("missing final notification")
             };
             执行.记录通知(序号, 通知).unwrap();
-            执行.应用响应(响应, 序号).unwrap();
             assert!(执行.回退期限().is_some());
             屏障.等待().await.unwrap();
             let (中断, 屏障) = 执行.中断().unwrap();
@@ -804,5 +874,17 @@ mod tests {
         assert!(聚合.记录通知(json!({"method":"turn/completed","params":{"threadId":"b","turn":{"status":"completed"}}})).unwrap().is_empty());
         聚合.记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"status":"completed"}}})).unwrap();
         assert!(聚合.结果().is_none());
+        for 方法 in [
+            "thread/tokenUsage/updated",
+            "thread/goal/updated",
+            "thread/goal/cleared",
+        ] {
+            assert!(
+                聚合
+                    .记录通知(json!({"method":方法,"params":{"threadId":"a"}}))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 }
