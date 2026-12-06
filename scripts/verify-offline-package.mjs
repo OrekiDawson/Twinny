@@ -39,10 +39,13 @@ function run(command, args, runEnv = env) {
 }
 
 function installedCommandVersion() {
-  const bin = path.join(prefix, process.platform === "win32" ? "codex-twinny-bridge.cmd" : "bin/codex-twinny-bridge");
-  return process.platform === "win32"
-    ? run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: bin })
-    : run(bin, ["--version"]);
+  if (process.platform !== "win32") return run(path.join(prefix, "bin/codex-twinny-bridge"), ["--version"]);
+  const cmd = path.join(prefix, "codex-twinny-bridge.cmd");
+  const ps1 = path.join(prefix, "codex-twinny-bridge.ps1");
+  const cmdVersion = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: cmd });
+  const psVersion = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "& $env:TWINNY_TEST_BIN --version; exit $LASTEXITCODE"], { ...env, TWINNY_TEST_BIN: ps1 });
+  if (cmdVersion !== psVersion) throw new Error("CMD and PowerShell entry points returned different versions");
+  return cmdVersion;
 }
 
 try {

@@ -20,13 +20,14 @@ from unittest.mock import patch
 import 发行渠道 as 发行
 
 
-def 构造归档(版本):
+def 构造归档(版本, 额外=None):
     数据 = io.BytesIO()
     内容 = {
         "package/package.json": json.dumps({"version": 版本}).encode(),
         "package/dist/version.json": json.dumps({"version": 版本}).encode(),
         "package/dist/version.js": f'export const TWINNY_VERSION = {json.dumps(版本)};\n'.encode(),
     }
+    内容.update(额外 or {})
     with tarfile.open(fileobj=数据, mode="w:gz") as 归档:
         for 名称, 正文 in 内容.items():
             条目 = tarfile.TarInfo(名称)
@@ -121,6 +122,61 @@ class 发行测试(unittest.TestCase):
             (路径 / 名称).write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 发行.读取归档("1.0.0-alpha.1", 路径)
+
+    def test_Git索引与工作树换行(self):
+        with tempfile.TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            源 = Path(__file__).resolve().parents[1]
+            shutil.copyfile(源 / ".gitattributes", 根 / ".gitattributes")
+            def git(*参数, 输入=None):
+                return subprocess.run(["git", *参数], cwd=根, input=输入,
+                                      capture_output=True, check=True).stdout
+            def 检查():
+                return subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
+                                      cwd=根, capture_output=True).returncode
+            git("init", "-q")
+            git("config", "core.autocrlf", "true")
+            (根 / "source.txt").write_bytes(b"one\ntwo\n")
+            (根 / "setup.CMD").write_bytes(b"@echo off\n")
+            (根 / "setup.ps1").write_bytes(b"Write-Output ok\n")
+            (根 / "image.png").write_bytes(b"\x89PNG\r\n\0")
+            git("add", ".")
+            for 名称 in ("source.txt", "setup.CMD", "setup.ps1", "image.png"):
+                (根 / 名称).unlink()
+            git("checkout-index", "-a")
+            self.assertEqual((根 / "source.txt").read_bytes(), b"one\ntwo\n")
+            self.assertEqual((根 / "setup.CMD").read_bytes(), b"@echo off\r\n")
+            self.assertEqual((根 / "setup.ps1").read_bytes(), b"Write-Output ok\r\n")
+            self.assertEqual((根 / "image.png").read_bytes(), b"\x89PNG\r\n\0")
+            self.assertEqual(检查(), 0)
+            (根 / "source.txt").write_bytes(b"one\r\ntwo\n")
+            self.assertNotEqual(检查(), 0)
+            (根 / "source.txt").write_bytes(b"one\ntwo\n")
+            (根 / "setup.CMD").write_bytes(b"@echo off\n")
+            self.assertNotEqual(检查(), 0)
+            (根 / "setup.CMD").write_bytes(b"@echo off\r\n")
+            blob = git("hash-object", "-w", "--stdin", 输入=b"bad\r\n").strip().decode("ascii")
+            git("update-index", "--cacheinfo", f"100644,{blob},source.txt")
+            self.assertNotEqual(检查(), 0)
+
+    def test_发行换行规则(self):
+        版本 = "1.0.0-alpha.1"
+        发行.校验归档内容(构造归档(版本, {
+            "package/README.md": b"one\ntwo\n",
+            "package/dist/setup.cmd": b"@echo off\r\nexit /b 0\r\n",
+            "package/dist/setup.ps1": b"Write-Output ok\r\n",
+            "package/configs/logo.png": b"\x89PNG\r\n\0",
+            "package/node_modules/example/README.md": b"third-party\r\n",
+        }), 版本)
+        for 名称, 内容 in [
+            ("package/README.md", b"bad\r\n"),
+            ("package/dist/setup.cmd", b"bad\n"),
+            ("package/dist/setup.PS1", b"mixed\r\nbad\n"),
+            ("package/dist/setup.ps1", b"bare\r"),
+            ("package/dist/hidden.js", b"\0bad\r\n"),
+        ]:
+            with self.subTest(名称=名称), self.assertRaises(ValueError):
+                发行.校验归档内容(构造归档(版本, {名称: 内容}), 版本)
 
     def test_归档拒绝错误版本及损坏条目头(self):
         内容 = 构造归档("1.0.0-alpha.1")

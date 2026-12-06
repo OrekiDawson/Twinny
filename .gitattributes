@@ -1,2 +1,12 @@
-* text=auto eol=lf
-*.png -text
+# Store all source text as LF, regardless of core.autocrlf.
+* text eol=lf
+
+# Windows-native script compatibility: LF in Git, CRLF on checkout.
+*.[cC][mM][dD] text eol=crlf
+*.[bB][aA][tT] text eol=crlf
+*.[pP][sS]1 text eol=crlf
+*.[pP][sS][mM]1 text eol=crlf
+*.[pP][sS][dD]1 text eol=crlf
+
+# Preserve actual binary assets byte-for-byte.
+*.[pP][nN][gG] -text !eol

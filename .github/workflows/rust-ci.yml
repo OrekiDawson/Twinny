@@ -71,7 +71,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: 验证 Windows LF 批处理入口
+      - name: 验证 Windows CRLF 批处理入口
         if: runner.os == 'Windows'
         shell: cmd
         run: call scripts\cargo-msvc.cmd --version

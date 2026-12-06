@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
+from 检查换行 import 兼容脚本, 校验文本
 from 发行网络 import 网络执行错误, 网络时限错误, 执行网络操作
 
 
@@ -393,6 +394,14 @@ def 校验归档内容(归档, 版本):
                         if 条目.name in 已读取 or not 条目.isfile() or 条目.size > 1024 * 1024:
                             raise ValueError("发行归档版本文件无效或重复")
                         已读取[条目.name] = 归档流.extractfile(条目).read()
+                    名称 = 条目.name
+                    if (条目.isfile() and 名称.startswith("package/")
+                            and not 名称.startswith("package/node_modules/")
+                            and Path(名称).suffix.lower() != ".png"):
+                        if 条目.size > 64 * 1024 * 1024:
+                            raise ValueError("自有发行文本超过大小限制")
+                        内容 = 已读取[名称] if 名称 in 已读取 else 归档流.extractfile(条目).read()
+                        校验文本(名称, 内容, crlf=兼容脚本(名称))
             while 流.read(1024 * 1024):
                 pass
         if set(已读取) != 必需:

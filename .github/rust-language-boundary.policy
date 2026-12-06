@@ -142,6 +142,7 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
+    "scripts/检查换行.py": "构建、发行及 CI 工具",
     "scripts/build.mjs": "构建、发行及 CI 工具",
     "scripts/cargo-msvc.cmd": "构建、发行及 CI 工具",
     "scripts/check-rust-migration-guard.mjs": "构建、发行及 CI 工具",
