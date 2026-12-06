@@ -290,6 +290,25 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
+  it("does not dispatch a Goal when native default mode is rejected", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-mode-fail-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_FAIL_DEFAULT: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      await expect(server.runGoal({ threadId: "t", cwd: dir })).rejects.toThrow();
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).toContain('"collaborationMode"');
+      expect(recorded).not.toContain('"method":"thread/goal/get"');
+      expect(recorded).not.toContain('"method":"thread/goal/set"');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
   it("blocks unconnected native Goal control operations before upstream writes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-goal-blocked-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
