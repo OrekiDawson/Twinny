@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,8 @@ use thiserror::Error;
 
 const 待确认事件上限: usize = 4096;
 const 待确认字节上限: usize = 8 * 1024 * 1024;
+const 输出条目上限: usize = 4096;
+const 输出字节上限: usize = 8 * 1024 * 1024;
 const 最终消息回退时间: Duration = Duration::from_secs(30);
 static 执行编号: AtomicU64 = AtomicU64::new(1);
 
@@ -299,6 +302,8 @@ pub enum 轮次聚合错误 {
     会话标识无效,
     #[error("Turn notification buffer exceeded its limit")]
     待确认事件超限,
+    #[error("Turn output exceeded its limit; outcome is unknown")]
+    输出超限,
     #[error("Turn start was already confirmed")]
     已确认启动,
     #[error("Codex returned a missing or invalid turn ID; the start outcome is unknown")]
@@ -314,7 +319,11 @@ pub struct 轮次聚合 {
     等待: Vec<(u64, Value)>,
     等待字节: usize,
     消息: Vec<(String, String)>,
+    消息索引: HashMap<String, usize>,
     图片: Vec<(String, Value)>,
+    图片索引: HashMap<String, usize>,
+    输出字节: usize,
+    输出已超限: bool,
     最终文本: Option<String>,
     完成: Option<Value>,
     失败: Option<Value>,
@@ -336,7 +345,11 @@ impl 轮次聚合 {
             等待: Vec::new(),
             等待字节: 0,
             消息: Vec::new(),
+            消息索引: HashMap::new(),
             图片: Vec::new(),
+            图片索引: HashMap::new(),
+            输出字节: 0,
+            输出已超限: false,
             最终文本: None,
             完成: None,
             失败: None,
@@ -367,7 +380,7 @@ impl 轮次聚合 {
         let mut 事件 = vec![json!({"type":"turnStarted","turnId":轮次})];
         self.等待字节 = 0;
         for (序号, 通知) in std::mem::take(&mut self.等待) {
-            self.应用(序号, &通知, &mut 事件);
+            self.应用(序号, &通知, &mut 事件)?;
         }
         Ok(事件)
     }
@@ -381,6 +394,9 @@ impl 轮次聚合 {
         序号: u64,
         通知: Value,
     ) -> Result<Vec<Value>, 轮次聚合错误> {
+        if self.输出已超限 {
+            return Err(轮次聚合错误::输出超限);
+        }
         if self.启动失败 {
             return Err(轮次聚合错误::轮次标识无效);
         }
@@ -422,7 +438,7 @@ impl 轮次聚合 {
             return Ok(Vec::new());
         }
         let mut 事件 = Vec::new();
-        self.应用(序号, &通知, &mut 事件);
+        self.应用(序号, &通知, &mut 事件)?;
         Ok(事件)
     }
 
@@ -460,6 +476,9 @@ impl 轮次聚合 {
     }
 
     pub fn 结果(&self) -> Option<Value> {
+        if self.输出已超限 {
+            return None;
+        }
         let 完成 = self.完成.as_ref()?;
         let 状态 = match 完成.get("status").and_then(Value::as_str) {
             Some("failed") => "failed",
@@ -514,9 +533,9 @@ impl 轮次聚合 {
         }
     }
 
-    fn 应用(&mut self, 序号: u64, 通知: &Value, 事件: &mut Vec<Value>) {
+    fn 应用(&mut self, 序号: u64, 通知: &Value, 事件: &mut Vec<Value>) -> Result<(), 轮次聚合错误> {
         if self.完成.is_some() || self.失败.is_some() {
-            return;
+            return Ok(());
         }
         let 方法 = 通知.get("method").and_then(Value::as_str).unwrap_or("");
         let 参数 = &通知["params"];
@@ -534,17 +553,17 @@ impl 轮次聚合 {
                         .and_then(Value::as_str),
                 )
             {
-                return;
+                return Ok(());
             }
             事件.push(json!({"type":"error","params":参数}));
             if 参数.get("willRetry") != Some(&Value::Bool(true)) {
                 self.失败 = Some(参数.clone());
                 self.回退期限 = None;
             }
-            return;
+            return Ok(());
         }
         if 线程 != Some(self.会话.as_str()) {
-            return;
+            return Ok(());
         }
         let 轮次 = if 方法 == "turn/started" || 方法 == "turn/completed" {
             参数.pointer("/turn/id").and_then(Value::as_str)
@@ -552,13 +571,13 @@ impl 轮次聚合 {
             参数.get("turnId").and_then(Value::as_str)
         };
         if !self.匹配轮次(轮次) {
-            return;
+            return Ok(());
         }
         match 方法 {
             "turn/started" => self.绑定通知轮次(轮次, 事件),
             "item/completed" => {
                 self.绑定通知轮次(轮次, 事件);
-                self.记录条目(&参数["item"], 轮次, true, 事件);
+                self.记录条目(&参数["item"], 轮次, true, 事件)?;
                 if 参数["item"]["type"] == "agentMessage"
                     && 参数["item"]["phase"] == "final_answer"
                     && self.回退期限.is_some()
@@ -570,7 +589,7 @@ impl 轮次聚合 {
                 self.绑定通知轮次(轮次, 事件);
                 if let Some(条目) = 参数["turn"]["items"].as_array() {
                     for 项 in 条目 {
-                        self.记录条目(项, 轮次, false, 事件);
+                        self.记录条目(项, 轮次, false, 事件)?;
                     }
                 }
                 self.回退期限 = None;
@@ -582,33 +601,39 @@ impl 轮次聚合 {
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn 记录条目(
         &mut self, 项: &Value, 轮次: Option<&str>, 通知: bool, 事件: &mut Vec<Value>
-    ) {
+    ) -> Result<(), 轮次聚合错误> {
         let 种类 = 项.get("type").and_then(Value::as_str).unwrap_or("");
         if 种类 == "plan" && 通知 {
             if let (Some(轮次), Some(文本)) = (轮次, 项.get("text").and_then(Value::as_str))
             {
                 事件.push(json!({"type":"plan","plan":{"threadId":self.会话,"turnId":轮次,"explanation":文本,"plan":[]}}));
             }
-            return;
+            return Ok(());
         }
         let Some(编号) = 项
             .get("id")
             .and_then(Value::as_str)
             .filter(|v| !v.is_empty())
         else {
-            return;
+            return Ok(());
         };
         if 种类 == "agentMessage" {
             let Some(文本) = 项.get("text").and_then(Value::as_str) else {
-                return;
+                return Ok(());
             };
-            if let Some((_, 旧)) = self.消息.iter_mut().find(|(v, _)| v == 编号) {
-                *旧 = 文本.to_owned();
+            let 索引 = self.消息索引.get(编号).copied();
+            let 旧字节 = 索引.map_or(0, |i| self.消息[i].1.len());
+            let 新字节 = 文本.len().saturating_add(if 索引.is_none() { 编号.len().saturating_mul(2) } else { 0 });
+            self.预留输出(索引.is_none(), 旧字节, 新字节)?;
+            if let Some(索引) = 索引 {
+                self.消息[索引].1 = 文本.to_owned();
             } else {
+                self.消息索引.insert(编号.to_owned(), self.消息.len());
                 self.消息.push((编号.to_owned(), 文本.to_owned()));
             }
             let 阶段 = 项.get("phase");
@@ -642,15 +667,32 @@ impl 轮次聚合 {
                     图片[目标] = json!(值);
                 }
             }
-            if let Some((_, 旧)) = self.图片.iter_mut().find(|(v, _)| v == 编号) {
-                *旧 = 图片.clone();
+            let 索引 = self.图片索引.get(编号).copied();
+            let 旧字节 = 索引.map_or(0, |i| serde_json::to_vec(&self.图片[i].1).map_or(输出字节上限, |v| v.len()));
+            let 新字节 = serde_json::to_vec(&图片).map_or(输出字节上限 + 1, |v| v.len())
+                .saturating_add(if 索引.is_none() { 编号.len().saturating_mul(2) } else { 0 });
+            self.预留输出(索引.is_none(), 旧字节, 新字节)?;
+            if let Some(索引) = 索引 {
+                self.图片[索引].1 = 图片.clone();
             } else {
+                self.图片索引.insert(编号.to_owned(), self.图片.len());
                 self.图片.push((编号.to_owned(), 图片.clone()));
             }
             if 通知 {
                 事件.push(json!({"type":"imageGeneration","image":图片}));
             }
         }
+        Ok(())
+    }
+
+    fn 预留输出(&mut self, 新条目: bool, 旧字节: usize, 新字节: usize) -> Result<(), 轮次聚合错误> {
+        let 总字节 = self.输出字节.saturating_sub(旧字节).saturating_add(新字节);
+        if (新条目 && self.消息.len() + self.图片.len() >= 输出条目上限) || 总字节 > 输出字节上限 {
+            self.输出已超限 = true;
+            return Err(轮次聚合错误::输出超限);
+        }
+        self.输出字节 = 总字节;
+        Ok(())
     }
 }
 
@@ -895,6 +937,36 @@ mod tests {
         assert_eq!(聚合.回退期限(), Some(期限));
         聚合.引导成功截至("t", 12);
         assert_eq!(聚合.回退期限(), None);
+    }
+
+    #[test]
+    fn 输出预算限制条目和字节并隔离超限结果() {
+        let 通知 = |编号: &str, 文本: &str| json!({"method":"item/completed","params":{"threadId":"a","turnId":"t","item":{"type":"agentMessage","id":编号,"text":文本}}});
+        let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
+        聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        聚合.记录通知(通知("m", "long text")).unwrap();
+        聚合.记录通知(通知("m", "x")).unwrap();
+        assert_eq!(聚合.消息.len(), 1);
+        assert_eq!(聚合.输出字节, 3);
+        assert!(matches!(聚合.记录通知(通知("m", &"x".repeat(输出字节上限))), Err(轮次聚合错误::输出超限)));
+        assert!(matches!(聚合.记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}})), Err(轮次聚合错误::输出超限)));
+        assert!(聚合.结果().is_none());
+
+        let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
+        聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        for 编号 in 0..输出条目上限 {
+            聚合.记录通知(通知(&编号.to_string(), "x")).unwrap();
+        }
+        assert!(matches!(聚合.记录通知(通知("extra", "x")), Err(轮次聚合错误::输出超限)));
+
+        let mut 聚合 = 轮次聚合::新建("a".into()).unwrap();
+        聚合.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        let 图片 = |结果: &str| json!({"method":"item/completed","params":{"threadId":"a","turnId":"t","item":{"type":"imageGeneration","id":"i","result":结果}}});
+        聚合.记录通知(图片("first")).unwrap();
+        聚合.记录通知(图片("replacement")).unwrap();
+        assert_eq!(聚合.图片.len(), 1);
+        assert_eq!(聚合.图片[0].1["result"], "replacement");
+        assert!(matches!(聚合.记录通知(图片(&"x".repeat(输出字节上限))), Err(轮次聚合错误::输出超限)));
     }
 
     #[test]
