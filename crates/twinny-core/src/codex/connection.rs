@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -86,7 +86,7 @@ enum 命令 {
         参数: Value,
         回复: oneshot::Sender<Result<带事件水位的响应, 连接错误>>,
         写入跟踪: Option<写入跟踪>,
-        有序标识: Option<u64>,
+        有序标识: Option<(u64, Arc<AtomicU8>)>,
     },
     回复服务端 {
         编号: Value,
@@ -121,14 +121,29 @@ pub enum 写入终结 {
 pub struct 内部请求响应 {
     接收: oneshot::Receiver<Result<带事件水位的响应, 连接错误>>,
     取消: watch::Sender<bool>,
+    有序状态: Option<(u64, Arc<AtomicU8>, 有序注册表)>,
 }
+
+type 有序注册表 = Arc<Mutex<HashMap<u64, Arc<AtomicU8>>>>;
+const 有序已取消: u8 = 1;
+const 写入完成: u8 = 2;
+const 已应用: u8 = 4;
 
 impl 内部请求响应 {
     pub fn 取消(&mut self) {
+        if let Some((标识, 状态, 注册表)) = &self.有序状态 {
+            let _ = 状态.fetch_update(Ordering::AcqRel, Ordering::Acquire, |当前| {
+                (当前 & 已应用 == 0).then_some(当前 | 有序已取消)
+            });
+            注册表.lock().expect("ordered requests").remove(标识);
+        }
         self.接收.close();
         self.取消.send_replace(true);
     }
     pub async fn 等待(&mut self) -> Result<带事件水位的响应, 连接错误> {
+        if self.有序状态.is_some() {
+            return Err(连接错误::客户端消息无效);
+        }
         if *self.取消.borrow() {
             return Err(连接错误::已断开);
         }
@@ -176,6 +191,7 @@ pub struct Codex连接 {
     清理结果: watch::Receiver<Option<CleanupReport>>,
     有序编号: Arc<AtomicU64>,
     空位模式: bool,
+    有序注册表: 有序注册表,
 }
 
 struct 关闭通道 {
@@ -188,13 +204,27 @@ pub struct Codex事件接收器(
     mpsc::Receiver<(u64, AppServerEvent, OwnedSemaphorePermit)>,
     Arc<Mutex<HashSet<String>>>,
     Arc<Mutex<HashSet<u64>>>,
+    有序注册表,
 );
+
+pub struct 有序响应内容 {
+    消息: Option<Value>,
+    状态: Arc<AtomicU8>,
+}
+
+impl 有序响应内容 {
+    /// 仅在完整写入且未取消时原子取得响应；写入尚未完成时可重试。
+    pub fn 尝试应用(&mut self) -> Option<Value> {
+        self.状态.compare_exchange(写入完成, 写入完成 | 已应用, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        self.消息.take()
+    }
+}
 
 /// 连接有序流中的空位只推进水位，不代表上游消息。
 pub enum 连接流项 {
     事件(AppServerEvent),
     空位,
-    有序响应 { 标识: u64, 响应: Value, 确认: oneshot::Sender<bool>, 完成: oneshot::Receiver<bool> },
+    有序响应 { 标识: u64, 响应: 有序响应内容, 确认: oneshot::Sender<bool>, 完成: oneshot::Receiver<bool> },
 }
 
 /// 水位覆盖连接自启动以来、读取此响应之前已读取的全部事件。
@@ -225,12 +255,13 @@ impl Codex事件接收器 {
     pub async fn recv有序项(&mut self) -> Option<(u64, 连接流项)> {
         self.0.recv().await.map(|(序号, 事件, _额度)| {
             if self.2.lock().expect("event slots").remove(&序号) {
-                if let AppServerEvent::Message(标记) = &事件
-                    && let Some(标识) = 标记.get("orderedRequestId").and_then(Value::as_u64)
-                    && let Some(响应) = 标记.get("response")
+                if let AppServerEvent::Message(响应) = 事件
+                    && let Some(标识) = 响应.get("id").and_then(Value::as_u64)
                 {
+                    let 状态 = self.3.lock().expect("ordered requests").remove(&标识)
+                        .unwrap_or_else(|| Arc::new(AtomicU8::new(有序已取消)));
                     let (确认, 完成) = oneshot::channel();
-                    return (序号, 连接流项::有序响应 { 标识, 响应: 响应.clone(), 确认, 完成 });
+                    return (序号, 连接流项::有序响应 { 标识, 响应: 有序响应内容 { 消息: Some(响应), 状态 }, 确认, 完成 });
                 }
                 return (序号, 连接流项::空位);
             }
@@ -282,6 +313,7 @@ impl Codex连接 {
         let (清理发送, 清理接收) = watch::channel(None);
         let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
         let 空位 = Arc::new(Mutex::new(HashSet::new()));
+        let 有序注册表 = Arc::new(Mutex::new(HashMap::new()));
         tokio::spawn(运行连接(
             进程,
             命令接收,
@@ -305,8 +337,9 @@ impl Codex连接 {
                 清理结果: 清理接收,
                 有序编号: Arc::new(AtomicU64::new(1)),
                 空位模式,
+                有序注册表: 有序注册表.clone(),
             },
-            Codex事件接收器(事件接收, 客户端编号, 空位),
+            Codex事件接收器(事件接收, 客户端编号, 空位, 有序注册表),
         )
     }
 
@@ -358,7 +391,9 @@ impl Codex连接 {
         }
         let 标识 = self.有序编号.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |值| 值.checked_add(1))
             .map_err(|_| 连接错误::请求过多)?;
-        let (响应, 屏障) = self.发起内部请求实现(方法, 参数, Some(标识));
+        let 状态 = Arc::new(AtomicU8::new(0));
+        self.有序注册表.lock().expect("ordered requests").insert(标识, 状态.clone());
+        let (响应, 屏障) = self.发起内部请求实现(方法, 参数, Some((标识, 状态)));
         Ok((标识, 响应, 屏障))
     }
 
@@ -366,13 +401,14 @@ impl Codex连接 {
         &self,
         方法: &str,
         参数: Value,
-        有序标识: Option<u64>,
+        有序标识: Option<(u64, Arc<AtomicU8>)>,
     ) -> (内部请求响应, 写入终结屏障) {
         let (回复, 接收) = oneshot::channel();
         let (终结, 屏障) = oneshot::channel();
         let (取消, mut 取消接收) = watch::channel(false);
         let 命令发送 = self.命令.clone();
         let 方法 = 方法.to_owned();
+        let 有序状态 = 有序标识.as_ref().map(|(标识, 状态)| (*标识, 状态.clone(), self.有序注册表.clone()));
         tokio::spawn(async move {
             let 许可 = tokio::select! {
                 biased;
@@ -397,7 +433,7 @@ impl Codex连接 {
                 }
             }
         });
-        (内部请求响应 { 接收, 取消 }, 写入终结屏障(屏障))
+        (内部请求响应 { 接收, 取消, 有序状态 }, 写入终结屏障(屏障))
     }
 
     pub async fn 回复服务端(&self, 编号: Value, 结果: Value) -> Result<(), 连接错误> {
@@ -637,6 +673,7 @@ impl 事件处理<'_> {
                     .待回复
                     .remove(&编号)
                     .ok_or(AppServerError::SessionUnusable)?;
+                let 原消息 = 消息.clone();
                 let 对象 = 消息
                     .as_object_mut()
                     .ok_or(AppServerError::SessionUnusable)?;
@@ -652,7 +689,11 @@ impl 事件处理<'_> {
                     待处理回复::有序(标识, 回复) => (Some(标识), 回复),
                     待处理回复::客户端(_) => unreachable!(),
                 };
-                let 有序响应 = 有序标识.map(|标识| json!({"orderedRequestId": 标识, "response": 对象}));
+                let 有序响应 = 有序标识.map(|标识| {
+                    let mut 原消息 = 原消息;
+                    原消息["id"] = json!(标识);
+                    原消息
+                });
                 let 结果 = match (对象.remove("result"), 对象.remove("error")) {
                     (Some(结果), None) => Ok(结果),
                     (None, Some(错误)) if 错误.is_object() => Err(连接错误::远端(错误)),
@@ -992,13 +1033,15 @@ async fn 运行连接(
                     let Some(后续编号) = 下一编号.checked_add(1) else { break };
                     下一编号 = 后续编号;
                     let 消息 = json!({ "id": 编号, "method": 方法, "params": 参数 });
+                    let 有序写入状态 = 有序标识.as_ref().map(|(_, 状态)| 状态.clone());
                     待回复.insert(编号, match 有序标识 {
-                        Some(标识) => 待处理回复::有序(标识, 回复),
+                        Some((标识, _)) => 待处理回复::有序(标识, 回复),
                         None => 待处理回复::内部(回复),
                     });
                     活动写入屏障 = 写入跟踪.map(|跟踪| 跟踪.终结);
                     let 结果 = 写入并处理!(&消息, '连接循环, None);
                     if 结果.is_err() { break; }
+                    if let Some(状态) = 有序写入状态 { 状态.fetch_or(写入完成, Ordering::Release); }
                     if let Some(屏障) = 活动写入屏障.take() { let _ = 屏障.send(写入终结::已写完整帧); }
                 }
                 Some(命令::原始发送 { mut 消息, 需要令牌, 回复 }) => {
@@ -1298,15 +1341,12 @@ mod tests {
             r#"IFS= read -r req; printf '%s\n' '{"method":"before"}' '{"id":1,"result":{"ok":true}}' '{"method":"after"}'; exec sleep 60"#,
         ).await;
         let (连接, mut 流) = Codex连接::启动带空位(进程);
-        let (标识, mut 请求, 屏障) = 连接.发起有序内部请求("probe", json!({})).unwrap();
+        let (标识, _请求, 屏障) = 连接.发起有序内部请求("probe", json!({})).unwrap();
         assert!(matches!(屏障.等待().await.unwrap(), 写入终结::已写完整帧));
-        let 响应 = 请求.等待().await.unwrap();
-        assert_eq!(响应.事件水位, 1);
-        assert_eq!(响应.结果.unwrap(), json!({"ok":true}));
         assert!(matches!(流.recv有序项().await, Some((1, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "before"));
-        let Some((2, 连接流项::有序响应 { 标识: 收到标识, 响应, 确认, 完成 })) = 流.recv有序项().await else { panic!("ordered response missing") };
+        let Some((2, 连接流项::有序响应 { 标识: 收到标识, mut 响应, 确认, 完成 })) = 流.recv有序项().await else { panic!("ordered response missing") };
         assert_eq!(收到标识, 标识);
-        assert_eq!(响应["result"], json!({"ok":true}));
+        assert_eq!(响应.尝试应用().unwrap()["result"], json!({"ok":true}));
         确认.send(true).unwrap();
         assert_eq!(完成.await.unwrap(), true);
         assert!(matches!(流.recv有序项().await, Some((3, 连接流项::事件(AppServerEvent::Notification(v)))) if v["method"] == "after"));
@@ -1320,9 +1360,8 @@ mod tests {
             r#"IFS= read -r req; printf '%s\n' '{"id":1,"result":{}}'; exec sleep 60"#,
         ).await;
         let (连接, mut 流) = Codex连接::启动带空位(进程);
-        let (_, mut 请求, 屏障) = 连接.发起有序内部请求("probe", json!({})).unwrap();
+        let (_, _请求, 屏障) = 连接.发起有序内部请求("probe", json!({})).unwrap();
         assert_eq!(屏障.等待().await.unwrap(), 写入终结::已写完整帧);
-        assert!(请求.等待().await.unwrap().结果.is_ok());
         let Some((1, 连接流项::有序响应 { 确认, 完成, .. })) = 流.recv有序项().await else { panic!("ordered response missing") };
         tokio::time::timeout(Duration::from_secs(10), 连接.关闭()).await.expect("关闭等待了响应确认").ok();
         drop(确认);
@@ -1336,7 +1375,7 @@ mod tests {
         let (_清理发送, 清理结果) = watch::channel(None);
         let (占位回复, _占位接收) = oneshot::channel();
         命令.try_send(命令::请求 { 方法: "placeholder".into(), 参数: json!({}), 回复: 占位回复, 写入跟踪: None, 有序标识: None }).unwrap_or_else(|_| panic!("queue"));
-        let 连接 = Codex连接 { 命令, 关闭请求, 清理结果, 有序编号: Arc::new(AtomicU64::new(1)), 空位模式: true };
+        let 连接 = Codex连接 { 命令, 关闭请求, 清理结果, 有序编号: Arc::new(AtomicU64::new(1)), 空位模式: true, 有序注册表: Arc::new(Mutex::new(HashMap::new())) };
         let (首个, mut 响应, 屏障) = 连接.发起有序内部请求("cancelled", json!({})).unwrap();
         响应.取消();
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), 屏障.等待()).await.unwrap().unwrap(), 写入终结::未发送);
@@ -1358,16 +1397,49 @@ mod tests {
         let (_, mut 旧请求, 旧屏障) = 连接.发起有序内部请求("old", json!({})).unwrap();
         assert_eq!(旧屏障.等待().await.unwrap(), 写入终结::已写完整帧);
         旧请求.取消();
-        let (新标识, mut 新请求, 新屏障) = 连接.发起有序内部请求("new", json!({})).unwrap();
+        let (新标识, _新请求, 新屏障) = 连接.发起有序内部请求("new", json!({})).unwrap();
         assert_eq!(新屏障.等待().await.unwrap(), 写入终结::已写完整帧);
-        let 响应 = tokio::time::timeout(Duration::from_secs(10), 新请求.等待()).await.unwrap().unwrap();
-        assert_eq!(响应.事件水位, 0);
-        assert_eq!(响应.结果.unwrap(), json!({"new":true}));
-        let Some((1, 连接流项::有序响应 { 标识, 响应, 确认, 完成 })) = 流.recv有序项().await else { panic!("ordered response missing") };
+        let Some((1, 连接流项::有序响应 { 标识, mut 响应, 确认, 完成 })) = 流.recv有序项().await else { panic!("ordered response missing") };
         assert_eq!(标识, 新标识);
-        assert_eq!(响应["result"], json!({"new":true}));
+        assert_eq!(响应.尝试应用().unwrap()["result"], json!({"new":true}));
         确认.send(false).unwrap();
         assert_eq!(完成.await.unwrap(), false);
+        let _ = 连接.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 有序请求取消后无新命令的迟到响应不可应用() {
+        let 进程 = test_app_server(
+            r#"$req=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"ready"}'); Start-Sleep -Seconds 1; [Console]::Out.WriteLine('{"id":'+$req.id+',"result":{"late":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r req; printf '%s\n' '{"method":"ready"}'; sleep 1; printf '%s\n' '{"id":1,"result":{"late":true}}'; exec sleep 60"#,
+        ).await;
+        let (连接, mut 流) = Codex连接::启动带空位(进程);
+        let (_, mut 请求, 屏障) = 连接.发起有序内部请求("probe", json!({})).unwrap();
+        assert_eq!(屏障.等待().await.unwrap(), 写入终结::已写完整帧);
+        assert!(matches!(流.recv有序项().await, Some((1, 连接流项::事件(AppServerEvent::Notification(_))))));
+        请求.取消();
+        let Some((2, 连接流项::有序响应 { mut 响应, 确认, 完成, .. })) = tokio::time::timeout(Duration::from_secs(10), 流.recv有序项()).await.unwrap() else { panic!("late ordered response missing") };
+        assert!(响应.尝试应用().is_none());
+        确认.send(false).unwrap();
+        assert!(!完成.await.unwrap());
+        let _ = 连接.关闭().await;
+    }
+
+    #[tokio::test]
+    async fn 有序响应写入未终结前不可应用且取消后仍不可应用() {
+        let 进程 = test_app_server(
+            r#"$stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $n=$stream.Read($buffer,0,$buffer.Length); if ($n -le 0) { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"early":true}}'); Start-Sleep -Seconds 2; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); Start-Sleep -Seconds 60"#,
+            r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":1,"result":{"early":true}}'; sleep 2; IFS= read -r rest; exec sleep 60"#,
+        ).await;
+        let (连接, mut 流) = Codex连接::启动带空位(进程);
+        let (_, mut 请求, 屏障) = 连接.发起有序内部请求("large", json!({"payload":"x".repeat(2 * 1024 * 1024)})).unwrap();
+        let Some((1, 连接流项::有序响应 { mut 响应, 确认, 完成, .. })) = tokio::time::timeout(Duration::from_secs(10), 流.recv有序项()).await.unwrap() else { panic!("early response missing") };
+        assert!(响应.尝试应用().is_none());
+        请求.取消();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(15), 屏障.等待()).await.unwrap().unwrap(), 写入终结::已写完整帧);
+        assert!(响应.尝试应用().is_none());
+        确认.send(false).unwrap();
+        assert!(!完成.await.unwrap());
         let _ = 连接.关闭().await;
     }
 
@@ -2193,6 +2265,7 @@ mod tests {
             清理结果,
             有序编号: Arc::new(AtomicU64::new(1)),
             空位模式: false,
+            有序注册表: Arc::new(Mutex::new(HashMap::new())),
         };
         assert!(matches!(连接.清理报告().await, Err(连接错误::回收未知)));
         assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
@@ -2257,7 +2330,7 @@ mod tests {
     async fn 取消后不得读取已入槽的内部响应() {
         let (发送, 接收) = oneshot::channel();
         let (取消, _) = watch::channel(false);
-        let mut 响应 = 内部请求响应 { 接收, 取消 };
+        let mut 响应 = 内部请求响应 { 接收, 取消, 有序状态: None };
         assert!(
             发送
                 .send(Ok(带事件水位的响应 {
@@ -2468,7 +2541,7 @@ mod tests {
             )
             .unwrap();
         let (发送, 接收) = mpsc::channel(2);
-        let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位);
+        let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位, Arc::new(Mutex::new(HashMap::new())));
         for 事件 in 队列 {
             发送.send(事件).await.unwrap();
         }
@@ -2555,7 +2628,7 @@ mod tests {
                 assert!(matches!(接收.await, Ok(Ok(Some(1)))));
             }
             let (发送, 接收) = mpsc::channel(4);
-            let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位);
+            let mut 接收 = Codex事件接收器(接收, 客户端编号, 空位, Arc::new(Mutex::new(HashMap::new())));
             for 事件 in 队列 {
                 发送.send(事件).await.unwrap();
             }
@@ -2765,6 +2838,7 @@ mod tests {
             接收,
             Arc::new(Mutex::new(HashSet::new())),
             Arc::new(Mutex::new(HashSet::new())),
+            Arc::new(Mutex::new(HashMap::new())),
         );
         let 大事件 = || AppServerEvent::Stderr("x".repeat(5 * 1024 * 1024));
         assert!(加入事件(&mut 队列, &额度, &mut 序号, 大事件()));
@@ -3696,6 +3770,7 @@ mod tests {
             清理结果,
             有序编号: Arc::new(AtomicU64::new(1)),
             空位模式: false,
+            有序注册表: Arc::new(Mutex::new(HashMap::new())),
         };
         let (mut 响应, 屏障) = 连接.发起内部请求("cancelled", json!({}));
         响应.取消();
@@ -3737,7 +3812,7 @@ mod tests {
                 }),
             })
             .unwrap_or_else(|_| panic!("queue"));
-        let mut 响应 = 内部请求响应 { 接收, 取消 };
+        let mut 响应 = 内部请求响应 { 接收, 取消, 有序状态: None };
         响应.取消();
         let 客户端编号 = Arc::new(Mutex::new(HashSet::new()));
         let (清理发送, 清理接收) = watch::channel(None);
@@ -3763,6 +3838,7 @@ mod tests {
             清理结果: 清理接收,
             有序编号: Arc::new(AtomicU64::new(1)),
             空位模式: false,
+            有序注册表: Arc::new(Mutex::new(HashMap::new())),
         };
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(10), 写入终结屏障(屏障).等待())
@@ -4193,6 +4269,7 @@ mod tests {
             清理结果: 清理接收,
             有序编号: Arc::new(AtomicU64::new(1)),
             空位模式: false,
+            有序注册表: Arc::new(Mutex::new(HashMap::new())),
         };
         let 结果 = tokio::time::timeout(Duration::from_secs(10), 连接.请求("safe", json!({})))
             .await
