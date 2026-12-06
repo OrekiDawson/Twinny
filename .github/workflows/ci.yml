@@ -90,6 +90,34 @@ jobs:
       - name: 类型检查
         run: pnpm typecheck
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native-artifacts
+
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 运行原生桥接跨语言测试
+        shell: bash
+        env:
+          TWINNY_TEST_BRIDGE: ${{ github.workspace }}/native-artifacts/native-x86_64-unknown-linux-gnu/twinny-app-server-bridge
+        run: |
+          test -f "$TWINNY_TEST_BRIDGE"
+          chmod +x "$TWINNY_TEST_BRIDGE"
+          pnpm exec vitest run src/codex/appserver.native.e2e.test.ts src/codex/原生目标桥接.e2e.test.ts src/codex/原生恢复桥接.e2e.test.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/native-e2e.json"
+          node - "$RUNNER_TEMP/native-e2e.json" <<'NODE'
+          const report = require(process.argv[2]);
+          const names = ['appserver.native.e2e.test.ts', '原生目标桥接.e2e.test.ts', '原生恢复桥接.e2e.test.ts'];
+          for (const name of names) {
+            const suite = report.testResults.find(result => result.name.endsWith('/' + name));
+            const unexpected = suite?.assertionResults.filter(test =>
+              test.status !== 'passed' &&
+              !(name === 'appserver.native.e2e.test.ts' && test.title === 'starts Windows command shims through the native bridge' && test.status === 'pending'));
+            if (!suite || suite.assertionResults.length === 0 || unexpected.length !== 0) {
+              throw new Error(`原生桥接测试未全部实际通过: ${name}`);
+            }
+          }
+          NODE
+
       - name: 运行测试
         run: |
           pnpm test
@@ -97,10 +125,6 @@ jobs:
           uv run --locked python -B -m unittest discover -s scripts -p 'test_*.py'
           node scripts/check-rust-migration-guard.mjs
 
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: native-*
-          path: native-artifacts
       - name: Dry Run 构建并校验发行归档
         uses: ./.github/actions/build-release
         with:
@@ -130,6 +154,43 @@ jobs:
             artifacts/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+
+  native-windows-e2e:
+    name: 原生桥接 Windows 测试
+    needs: native
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 10.17.1
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-x86_64-pc-windows-msvc
+          path: native-artifacts
+      - name: 运行 Windows 命令入口测试
+        shell: pwsh
+        run: |
+          $env:TWINNY_TEST_BRIDGE = Join-Path $env:GITHUB_WORKSPACE 'native-artifacts/twinny-app-server-bridge.exe'
+          if (!(Test-Path -LiteralPath $env:TWINNY_TEST_BRIDGE)) { throw 'Windows 原生桥接产物缺失' }
+          $report = Join-Path $env:RUNNER_TEMP 'native-windows-e2e.json'
+          pnpm exec vitest run src/codex/appserver.native.e2e.test.ts -t 'starts Windows command shims through the native bridge' --reporter=default --reporter=json --outputFile.json="$report"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $results = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          $passed = @($results.testResults | ForEach-Object { $_.assertionResults } | Where-Object {
+            $_.title -eq 'starts Windows command shims through the native bridge' -and $_.status -eq 'passed'
+          })
+          if ($passed.Count -ne 1) { throw 'Windows 原生桥接测试没有实际通过' }
 
   package-intel-acceptance:
     name: 候选包安装检查 (macos-15-intel)
@@ -166,7 +227,7 @@ jobs:
 
   package-acceptance:
     name: 候选包安装检查 (${{ matrix.os }})
-    needs: [verify, package-intel-acceptance]
+    needs: [verify, package-intel-acceptance, native-windows-e2e]
     if: always()
     strategy:
       fail-fast: false
@@ -176,7 +237,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: 核验候选包及 Intel 验收状态
-        if: needs.verify.result != 'success' || needs.package-intel-acceptance.result != 'success'
+        if: needs.verify.result != 'success' || needs.package-intel-acceptance.result != 'success' || needs.native-windows-e2e.result != 'success'
         shell: pwsh
         run: exit 1
       - uses: actions/checkout@v7
