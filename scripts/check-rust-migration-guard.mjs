@@ -96,11 +96,12 @@ export function checkMigrationGuard(root = repositoryRoot) {
 }
 
 // 扫描 Git 追踪的整个项目，不依赖生产目录名称来认定新代码合法。
-const sourceExtension = /\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|fish|ksh|ps[1d]m?1?|cmd|bat|kt|kts|java|scala|groovy|go|c|cc|cpp|cxx|h|hpp|cs|fs|fsx|rb|php|pl|lua|swift|m|mm|dart|zig|nim|r|jl|exs?|erl|hrl|clj[sc]?|lisp|vue|svelte|html|wasm)$/i;
+const sourceExtension = /\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|fish|ksh|ps(?:1|d1|m1)|cmd|bat|kt|kts|java|scala|groovy|go|c|cc|cpp|cxx|h|hpp|cs|fs|fsx|rb|php|pl|lua|swift|m|mm|dart|zig|nim|r|jl|exs?|erl|hrl|clj[sc]?|lisp|vue|svelte|html|wasm)$/i;
+const extensionlessResources = new Set([".gitignore", ".python-version", "LICENSE"]);
 
 function safeSourcePath(file) {
   return typeof file === "string" && file !== "" &&
-    !/[\\:\0*?\[\]]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
+    !/[\\:\0*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
 }
 
 function plainRecord(value) {
@@ -148,14 +149,10 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
       continue;
     }
     const absolute = path.join(root, file);
-    let source = sourceExtension.test(file);
-    // 同时检查无扩展名的可执行脚本，防止仅通过改名绕开检查。
+    // 无扩展名文件可能由解释器直接执行，无法仅凭 shebang 判定。
+    const source = sourceExtension.test(file) || (path.extname(file) === "" && !extensionlessResources.has(file));
     let bytes;
     try {
-      if (!source && path.extname(file) === "" && lstatSync(absolute).isFile()) {
-        bytes = readFileSync(absolute);
-        source = bytes[0] === 35 && bytes[1] === 33;
-      }
       if (!source) continue;
       if (!lstatSync(absolute).isFile()) {
         errors.push(`非 Rust 源文件必须是普通文件：${file}`);

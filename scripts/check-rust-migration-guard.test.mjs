@@ -163,3 +163,21 @@ test("语言边界配置错误时拒绝通过", (t) => {
   writeFileSync(path.join(root, ".github", "rust-language-boundary.json"), "null");
   assert.match(checkLanguageBoundary(root, files).join("\n"), /必须包含/);
 });
+
+test("无 shebang 脚本和 PowerShell 模块需要登记", (t) => {
+  const { root, files } = languageFixture(t);
+  writeFileSync(path.join(root, "scripts", "task"), "echo task\n");
+  writeFileSync(path.join(root, "scripts", "module.psm1"), "function task {}\n");
+  const errors = checkLanguageBoundary(root, [...files, "scripts/task", "scripts/module.psm1"]);
+  assert.match(errors.join("\n"), /未用 Rust 违规.*scripts\/task/);
+  assert.match(errors.join("\n"), /未用 Rust 违规.*scripts\/module\.psm1/);
+});
+
+test("含方括号的真实路径按完整路径登记", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  mkdirSync(path.join(root, "web", "routes"), { recursive: true });
+  writeFileSync(path.join(root, "web", "routes", "[id].tsx"), "export {};\n");
+  policy.allowedFiles["web/routes/[id].tsx"] = "Desktop UI";
+  save();
+  assert.deepEqual(checkLanguageBoundary(root, [...files, "web/routes/[id].tsx"]), []);
+});
