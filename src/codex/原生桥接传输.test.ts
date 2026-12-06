@@ -41,6 +41,40 @@ describe("原生桥接传输", () => {
     expect(消息.map((项) => 项.id)).toEqual(Array.from({ length: 512 }, (_, id) => id));
   });
 
+  it("按块接收大帧并保留同一块后续消息", async () => {
+    const 上游输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(上游输出, new PassThrough());
+    const 消息: unknown[] = [];
+    传输.协议输入.on("data", (块) => 消息.push(JSON.parse(块.toString())));
+    const 内容 = "x".repeat(7 * 1024 * 1024);
+    const 帧 = Buffer.from(JSON.stringify({ type: "upstream", message: { method: "large", params: { 内容 } } }) + "\n" + JSON.stringify({ type: "upstream", message: { method: "next" } }) + "\n");
+    for (let 位置 = 0; 位置 < 帧.length; 位置 += 64 * 1024) 上游输出.write(帧.subarray(位置, 位置 + 64 * 1024));
+    上游输出.end();
+    expect(消息).toEqual([{ method: "large", params: { 内容 } }, { method: "next" }]);
+  });
+
+  it("跨块的未完成帧超限时关闭传输", async () => {
+    const 上游输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(上游输出, new PassThrough());
+    const 失败 = new Promise<Error>((完成) => 传输.协议输入.once("error", 完成));
+    传输.协议输出.on("error", () => undefined);
+    const 块 = Buffer.alloc(64 * 1024, 120);
+    for (let 计数 = 0; 计数 < 129; 计数++) 上游输出.write(块);
+    expect((await 失败).message).toBe("invalid or unavailable bridge stream");
+  });
+
+  it("未完成帧不受上游缓冲区复用影响", () => {
+    const 上游输出 = new PassThrough();
+    const 传输 = new 原生桥接传输(上游输出, new PassThrough());
+    const 消息: unknown[] = [];
+    传输.协议输入.on("data", (块) => 消息.push(JSON.parse(块.toString())));
+    const 前半 = Buffer.from('{"type":"upstream","message":{"method":"');
+    上游输出.write(前半);
+    前半.fill(120);
+    上游输出.end('ready"}}\n');
+    expect(消息).toEqual([{ method: "ready" }]);
+  });
+
   it("拒绝不完整的信封而不把原文写入错误", async () => {
     const 上游输出 = new PassThrough();
     const 上游输入 = new PassThrough();

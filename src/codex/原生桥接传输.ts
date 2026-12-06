@@ -8,7 +8,12 @@ export class 原生桥接传输 {
   readonly 协议输入 = new PassThrough();
   readonly 协议输出: Writable;
   readonly 控制方法 = `$/twinny-bridge/${randomUUID()}`;
-  private 缓冲 = Buffer.alloc(0);
+  private 输入块: Buffer[] = [];
+  private 块位置 = 0;
+  private 帧片段: Buffer[] = [];
+  private 帧字节 = 0;
+  private 缓存页: Buffer | undefined;
+  private 缓存页已用 = 0;
   private 结束 = false;
   private 上游已结束 = false;
   private 等待排空 = false;
@@ -98,7 +103,7 @@ export class 原生桥接传输 {
     this.协议输出.once("close", () => this.排队请求.clear());
     上游输出.on("data", (块: Buffer) => {
       if (this.结束) return;
-      this.缓冲 = Buffer.concat([this.缓冲, 块]);
+      this.输入块.push(块);
       this.消费();
     });
     上游输出.on("end", () => {
@@ -130,18 +135,34 @@ export class 原生桥接传输 {
 
   private 消费(): void {
     while (!this.等待排空 && !this.结束) {
-      const 末尾 = this.缓冲.indexOf(10);
-      if (末尾 < 0) {
-        if (this.缓冲.length > 消息上限 || (this.上游已结束 && this.缓冲.length !== 0)) this.失败();
+      const 块 = this.输入块[0];
+      if (!块) {
+        if (this.上游已结束 && this.帧字节 !== 0) this.失败();
         else if (this.上游已结束) {
           this.结束 = true;
           this.协议输入.end();
         }
         return;
       }
-      if (末尾 + 1 > 消息上限) return this.失败();
-      const 行 = this.缓冲.subarray(0, 末尾);
-      this.缓冲 = this.缓冲.subarray(末尾 + 1);
+      const 末尾 = 块.indexOf(10, this.块位置);
+      const 片段末尾 = 末尾 < 0 ? 块.length : 末尾;
+      const 片段 = 块.subarray(this.块位置, 片段末尾);
+      const 完整帧 = 末尾 >= 0 && this.帧字节 === 0 ? 片段 : undefined;
+      this.帧字节 += 片段.length;
+      if (this.帧字节 + (末尾 < 0 ? 0 : 1) > 消息上限) return this.失败();
+      if (!完整帧) this.缓存帧片段(片段);
+      this.块位置 = 末尾 < 0 ? 块.length : 末尾 + 1;
+      if (this.块位置 === 块.length) {
+        this.输入块.shift();
+        this.块位置 = 0;
+      }
+      if (末尾 < 0) continue;
+      if (this.缓存页) this.帧片段.push(this.缓存页.subarray(0, this.缓存页已用));
+      const 行 = 完整帧 ?? Buffer.concat(this.帧片段, this.帧字节);
+      this.帧片段 = [];
+      this.帧字节 = 0;
+      this.缓存页 = undefined;
+      this.缓存页已用 = 0;
       try {
         const 事件: unknown = JSON.parse(行.toString("utf8"));
         if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
@@ -166,9 +187,30 @@ export class 原生桥接传输 {
     }
   }
 
+  private 缓存帧片段(片段: Buffer): void {
+    let 位置 = 0;
+    while (位置 < 片段.length) {
+      this.缓存页 ??= Buffer.allocUnsafe(64 * 1024);
+      const 长度 = Math.min(片段.length - 位置, this.缓存页.length - this.缓存页已用);
+      片段.copy(this.缓存页, this.缓存页已用, 位置, 位置 + 长度);
+      this.缓存页已用 += 长度;
+      位置 += 长度;
+      if (this.缓存页已用 === this.缓存页.length) {
+        this.帧片段.push(this.缓存页);
+        this.缓存页 = undefined;
+        this.缓存页已用 = 0;
+      }
+    }
+  }
+
   private 失败(): void {
     if (this.结束) return;
     this.结束 = true;
+    this.输入块 = [];
+    this.帧片段 = [];
+    this.帧字节 = 0;
+    this.缓存页 = undefined;
+    this.缓存页已用 = 0;
     this.票据.clear();
     this.排队请求.clear();
     const 错误 = new Error("invalid or unavailable bridge stream");
