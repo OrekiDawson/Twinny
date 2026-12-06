@@ -1959,7 +1959,7 @@ pub(super) mod tests {
             output.contains("TWINNY_OK"),
             "expected streamed model response"
         );
-        connection.关闭().await.unwrap();
+        let 首次清理 = connection.关闭().await;
         consumer.await.unwrap();
 
         let mut process = AppServerProcess::spawn(&binary, &cwd, Some(std::path::Path::new(&home)))
@@ -1989,8 +1989,12 @@ pub(super) mod tests {
             .请求("thread/archive", json!({"threadId":thread_id}))
             .await
             .unwrap();
-        connection.关闭().await.unwrap();
+        let 恢复后清理 = connection.关闭().await;
         consumer.await.unwrap();
+        assert!(
+            首次清理.is_ok() && 恢复后清理.is_ok(),
+            "connection cleanup unconfirmed: first={首次清理:?}, resumed={恢复后清理:?}"
+        );
     }
 
     #[tokio::test]
