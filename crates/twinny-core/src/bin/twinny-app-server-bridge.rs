@@ -1449,6 +1449,7 @@ async fn 运行(
                         let 服务 = 恢复跟踪表.get(&线程).filter(|项| !项.已终态).map(|项| 项.服务.clone())
                             .or_else(|| 运行协调表.get(&线程).cloned());
                         let 等待准备 = 准备任务.get(&线程).and_then(|项| 项.暂停就绪.as_ref()).map(|就绪| 就绪.subscribe());
+                        let 等待初始响应 = 运行协调表.contains_key(&线程);
                         let 守卫 = 运行租约表.get(&线程).map(|项| 项.守卫.clone());
                         let 有效 = 消息.as_object().is_some_and(|值| 值.len() == 5) && !操作.is_empty() && !线程.is_empty()
                             && 代次.is_some() && 恢复请求编号.len() < 64
@@ -1461,10 +1462,17 @@ async fn 运行(
                             let 控制 = 控制.clone();
                             let 失败发送 = 协调失败发送.clone();
                             tokio::spawn(async move {
-                                let 就绪 = match 等待准备 {
-                                    Some(mut 等待) => 等待.changed().await.is_ok() && *等待.borrow_and_update(),
-                                    None => true,
-                                };
+                                let 就绪 = tokio::time::timeout(写入超时, async {
+                                    let 准备完成 = match 等待准备 {
+                                        Some(mut 等待) => 等待.changed().await.is_ok() && *等待.borrow_and_update(),
+                                        None => true,
+                                    };
+                                    if !准备完成 { return false; }
+                                    if !等待初始响应 { return true; }
+                                    控制.等待运行暂停就绪(twinny_core::codex::goal_controller::目标身份 {
+                                        操作: 操作.clone(), 线程: 线程.clone(), 代次: 代次.expect("validated generation"),
+                                    }).await.is_ok()
+                                }).await.unwrap_or(false);
                                 if !就绪 {
                                     帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal preparation ended before pause"});
                                 } else {

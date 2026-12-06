@@ -254,6 +254,7 @@ pub struct 目标身份 {
 }
 
 enum 命令 {
+    订阅暂停就绪(目标身份, oneshot::Sender<Result<tokio::sync::watch::Receiver<bool>, 恢复请求错误>>),
     #[cfg(test)]
     测试设定截止(String, oneshot::Sender<()>),
     协调响应(Value, oneshot::Sender<Result<(), String>>),
@@ -328,6 +329,7 @@ impl Drop for 状态写入许可 {
 }
 
 struct 运行中 {
+    暂停就绪: tokio::sync::watch::Sender<bool>,
     租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     操作: String,
     代次: u64,
@@ -862,6 +864,17 @@ impl 目标控制器 {
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
     }
 
+    /// 等待指定代次的初始 Goal 响应被应用；跟踪结束会关闭通知。
+    pub async fn 等待运行暂停就绪(&self, 身份: 目标身份) -> Result<(), 恢复请求错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令.send(命令::订阅暂停就绪(身份, 发送)).await.map_err(|_| 恢复请求错误::已关闭)?;
+        let mut 就绪 = 接收.await.map_err(|_| 恢复请求错误::已关闭)??;
+        loop {
+            if *就绪.borrow_and_update() { return Ok(()); }
+            就绪.changed().await.map_err(|_| 恢复请求错误::不可用)?;
+        }
+    }
+
     /// 在目标投影建立后执行线程准备，结果按上游事件水位交付。
     pub async fn 准备请求(
         &self,
@@ -1380,10 +1393,20 @@ async fn 运行(
             ) {
                 break '控制循环;
             }
+            if let Some(项) = 活动.get(&响应.线程).filter(|项| 项.代次 == 响应.代次 && 项.已响应 && !项.待派发 && !项.恢复准备中) {
+                项.暂停就绪.send_replace(true);
+            }
         }
         tokio::select! {
             _ = 事件.closed() => break,
             命令值 = 命令.recv() => match 命令值 {
+                Some(命令::订阅暂停就绪(身份, 回复)) => {
+                    let 结果 = 活动.get(&身份.线程)
+                        .filter(|项| 项.操作 == 身份.操作 && 项.代次 == 身份.代次 && !项.恢复准备中)
+                        .map(|项| 项.暂停就绪.subscribe())
+                        .ok_or(恢复请求错误::不可用);
+                    let _ = 回复.send(结果);
+                }
                 #[cfg(test)]
                 Some(命令::测试设定截止(线程, 回复)) => {
                     if let Some(项) = 活动.get_mut(&线程) {
@@ -1459,7 +1482,7 @@ async fn 运行(
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
                     let (取消, 取消接收) = tokio::sync::watch::channel(false);
-                    活动.insert(参数.线程.clone(), 运行中 { 租约检查: None, 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 最近目标通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 待派发, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
+                    活动.insert(参数.线程.clone(), 运行中 { 暂停就绪: tokio::sync::watch::channel(false).0, 租约检查: None, 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 最近目标通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 待派发, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(),(参数.线程.clone(), 下个代次), (参数.请求超时, 方法), 请求参数, 取消接收, None); }
                     if 回复.send(Ok(下个代次)).is_err() {
                         不确定线程.insert(参数.线程.clone());
@@ -3105,6 +3128,7 @@ mod tests {
         let mut 活动 = HashMap::from([(
             "t".into(),
             运行中 {
+                暂停就绪: tokio::sync::watch::channel(true).0,
                 租约检查: None,
                 操作: "op".into(),
                 代次: 1,
