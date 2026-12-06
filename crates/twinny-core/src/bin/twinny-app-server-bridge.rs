@@ -40,7 +40,35 @@ const 写入超时: Duration = Duration::from_secs(10);
 const 输出停滞退出码: i32 = 2;
 const 清理等待上限: Duration = Duration::from_secs(25);
 const 原始请求上限: usize = 32;
+// 对已提交恢复参数的两份 JSON 对象及容器开销保守计量。
+const 恢复请求字节上限: usize = 16 * 1024 * 1024;
 const 最大安全票据: u64 = 9_007_199_254_740_991;
+
+// serde_json::Value 的节点开销可能远大于序列化字节数；包括容器冗余容量。
+fn 恢复值占用(值: &Value) -> usize {
+    let 基础 = std::mem::size_of::<Value>() + 64;
+    match 值 {
+        Value::String(s) => 基础.saturating_add(s.capacity()),
+        Value::Array(a) => a.iter().fold(
+            基础.saturating_add(
+                a.capacity()
+                    .saturating_sub(a.len())
+                    .saturating_mul(std::mem::size_of::<Value>()),
+            ),
+            |总, 值| 总.saturating_add(恢复值占用(值)),
+        ),
+        Value::Object(o) => o.iter().fold(基础, |总, (键, 值)| {
+            总.saturating_add(键.capacity())
+                .saturating_add(64)
+                .saturating_add(恢复值占用(值))
+        }),
+        _ => 基础,
+    }
+}
+
+fn 恢复请求占用(消息: &Value) -> usize {
+    恢复值占用(消息).saturating_mul(2)
+}
 
 fn 新票据(值: &Value, 最大已用: u64) -> Option<u64> {
     值.as_u64().filter(|n| *n > 最大已用 && *n <= 最大安全票据)
@@ -553,6 +581,8 @@ async fn 运行(
     let mut 事件已结束 = false;
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Option<u64>, Value, Option<bool>)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
+    let mut 恢复请求额度 = HashMap::<String, usize>::new();
+    let mut 恢复已占字节 = 0_usize;
     let mut 恢复跟踪表 = HashMap::<u64, 恢复跟踪>::new();
     let mut 恢复令牌 = 0_u64;
     let mut 待输出恢复响应 = VecDeque::<(String, Option<u64>, Value, bool)>::new();
@@ -599,7 +629,7 @@ async fn 运行(
         let 响应可交付 = 待输出恢复响应.front().is_some_and(|(_, 令牌, _, 有屏障)| {
             恢复响应可交付(*令牌, *有屏障, &已消费恢复屏障, 事件流.is_empty())
         });
-        if 响应可交付 && let Some((编号, 令牌, 值, _)) = 待输出恢复响应.pop_front()
+        if 响应可交付 && let Some((编号, 令牌, 值, 有屏障)) = 待输出恢复响应.pop_front()
         {
             while let Ok(通知) = 恢复本地通知.try_recv() {
                 if let Err(e) = 转发恢复本地通知(通知, &mut 恢复跟踪表, 输出队列, 字节)
@@ -615,6 +645,12 @@ async fn 运行(
                 恢复跟踪表.remove(&令牌);
             }
             恢复请求编号.remove(&编号);
+            // 无可靠屏障时控制器/写入任务可能仍持有参数；保留额度直到进程结束。
+            if let Some(占用) = 恢复请求额度.remove(&编号)
+                && 有屏障
+            {
+                恢复已占字节 = 恢复已占字节.saturating_sub(占用);
+            }
             if 值["command"] == "goal/recoveryLeaseLost"
                 && 值["result"]["tracked"] == true
                 && let (Some(线程), Some(操作)) =
@@ -895,15 +931,21 @@ async fn 运行(
                         if 恢复请求编号.contains(&编号) { break Err("duplicate recovery requestId".into()); }
                         let 长度正确 = 消息.as_object().is_some_and(|对象| 对象.len() == if 种类 == "goal/recoveryRequest" { 7 } else { 4 });
                         let 请求有效 = 种类 != "goal/recoveryRequest" || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
+                        let 请求占用 = if 种类 == "goal/recoveryRequest" { 恢复请求占用(&消息) } else { 0 };
                         let 错误 = if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
                             else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
                             else if !恢复资源表.get(&线程).is_some_and(|(拥有者, _)| 拥有者 == &操作) { Some("recovery lease is unavailable") }
-                            else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") } else { None };
+                            else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") }
+                            else if 恢复已占字节.checked_add(请求占用).is_none_or(|总| 总 > 恢复请求字节上限) { Some("recovery command byte budget exceeded") } else { None };
                         if let Some(错误) = 错误 {
                             let 值 = json!({"type":"goal/recoveryResponse","requestId":编号,"operationId":操作,"threadId":线程,"command":种类,"error":{"code":"GOAL_RECOVERY_UNAVAILABLE","message":错误}});
                             if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
                         } else {
                             恢复请求编号.insert(编号.clone());
+                            if 请求占用 > 0 {
+                                恢复已占字节 += 请求占用;
+                                恢复请求额度.insert(编号.clone(), 请求占用);
+                            }
                             let (令牌, 已提交) = if matches!(种类, "goal/recoveryRequest" | "goal/recoveryBegin" | "goal/recoveryReady") {
                                 let Some(令牌) = 恢复令牌.checked_add(1) else { break Err("recovery token exhausted".into()); };
                                 恢复令牌 = 令牌;
@@ -1052,6 +1094,16 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 恢复参数预算包含节点及复制开销() {
+        let 小 = json!({"params": {"threadId": "t"}});
+        let 大 = json!({"params": {"threadId": "t", "padding": "x".repeat(8 * 1024 * 1024)}});
+        let 节点 = json!({"params": vec![0; 2000]});
+        assert!(恢复请求占用(&小) < 恢复请求字节上限);
+        assert!(恢复请求占用(&大) > 恢复请求字节上限);
+        assert!(恢复请求占用(&节点) > serde_json::to_vec(&节点).unwrap().len() * 2);
+    }
 
     #[test]
     fn 监控器失效不能冒充输出停滞() {
