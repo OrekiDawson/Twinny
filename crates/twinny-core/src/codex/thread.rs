@@ -23,6 +23,146 @@ pub enum 会话错误 {
     推理强度不匹配 { 会话: String },
 }
 
+/// 可供外部桥接保留原有 JSON-RPC 编号、取消和事件顺序的轮次请求。
+pub struct 轮次请求 {
+    pub 方法: &'static str,
+    pub 参数: Value,
+}
+
+impl 轮次请求 {
+    /// 保留客户端编号和连接的可取消请求语义；取消不代表上游未执行。
+    pub async fn 发送可取消(
+        &self,
+        连接: &Codex连接,
+        编号: Value,
+    ) -> Result<u64, 连接错误> {
+        连接
+            .发送原始可取消(json!({"id": 编号, "method": self.方法, "params": self.参数}))
+            .await
+    }
+}
+
+pub enum 轮次动作 {
+    开始,
+    引导 { 轮次: String },
+    取消 { 轮次: String },
+}
+
+pub enum 轮次输入 {
+    文本(String),
+    条目(Vec<Value>),
+}
+
+impl 轮次输入 {
+    fn 转为条目(self) -> Vec<Value> {
+        match self {
+            Self::文本(文本) => vec![json!({"type":"text", "text":文本, "text_elements":[]})],
+            Self::条目(条目) => 条目,
+        }
+    }
+}
+
+pub struct 轮次启动选项 {
+    pub 输入: 轮次输入,
+    pub 工作目录: String,
+    pub 当前会话名称: Option<String>,
+    pub 沙箱策略: Option<Value>,
+    pub 模型: Option<String>,
+    pub 模式: Option<String>,
+    pub 推理强度: Option<String>,
+}
+
+/// 按现有产品语义构造启动参数，并保留图片等非文本输入的顺序。
+pub fn 构造轮次启动(
+    会话: &str, 选项: 轮次启动选项
+) -> Result<轮次请求, 会话错误> {
+    let mut 输入 = 选项.输入.转为条目();
+    if let Some(名称) = 选项.当前会话名称 {
+        let 名称 = 名称
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let 前缀 = format!("<current_thread_name>{名称}</current_thread_name>\n");
+        if let Some(文本) = 输入.iter_mut().find(|项| 项["type"] == "text") {
+            let 原文 = 文本.get("text").and_then(Value::as_str).unwrap_or("");
+            let 新文本 = format!("{前缀}{原文}");
+            if let Some(对象) = 文本.as_object_mut() {
+                对象.insert("text".into(), Value::String(新文本));
+            }
+        } else {
+            输入.insert(0, json!({"type":"text", "text":前缀, "text_elements":[]}));
+        }
+    }
+    let mut 参数 = Map::new();
+    参数.insert("input".into(), Value::Array(输入));
+    参数.insert("cwd".into(), Value::String(选项.工作目录));
+    参数.insert("approvalPolicy".into(), Value::String("never".into()));
+    if let Some(策略) = 选项.沙箱策略 {
+        参数.insert("sandboxPolicy".into(), 策略);
+    }
+    if let Some(模型) = 选项.模型.filter(|值| !值.is_empty()) {
+        参数.insert("collaborationMode".into(), json!({
+            "mode":选项.模式.unwrap_or_else(|| "default".into()),
+            "settings":{"model":模型, "reasoning_effort":选项.推理强度, "developer_instructions":null}
+        }));
+    }
+    构造轮次请求(会话, 轮次动作::开始, 参数)
+}
+
+pub fn 构造轮次引导(
+    会话: &str,
+    轮次: &str,
+    输入: 轮次输入,
+) -> Result<轮次请求, 会话错误> {
+    let mut 参数 = Map::new();
+    参数.insert("input".into(), Value::Array(输入.转为条目()));
+    构造轮次请求(
+        会话,
+        轮次动作::引导 {
+            轮次: 轮次.into()
+        },
+        参数,
+    )
+}
+
+/// 只绑定调用方指定的会话与轮次；不推断远端状态，也不自动重试。
+pub fn 构造轮次请求(
+    会话: &str,
+    动作: 轮次动作,
+    mut 参数: Map<String, Value>,
+) -> Result<轮次请求, 会话错误> {
+    if 会话.is_empty() {
+        return Err(会话错误::会话标识无效);
+    }
+    let 方法 = match 动作 {
+        轮次动作::开始 => "turn/start",
+        轮次动作::引导 { 轮次 } => {
+            if 轮次.is_empty() {
+                return Err(会话错误::轮次标识无效);
+            }
+            if 参数.contains_key("expectedTurnId") {
+                return Err(会话错误::轮次参数冲突);
+            }
+            参数.insert("expectedTurnId".into(), Value::String(轮次));
+            "turn/steer"
+        }
+        轮次动作::取消 { 轮次 } => {
+            if 轮次.is_empty() {
+                return Err(会话错误::轮次标识无效);
+            }
+            if 参数.contains_key("turnId") {
+                return Err(会话错误::轮次参数冲突);
+            }
+            参数.insert("turnId".into(), Value::String(轮次));
+            "turn/interrupt"
+        }
+    };
+    Ok(轮次请求 {
+        方法,
+        参数: 绑定参数(会话, 参数)?,
+    })
+}
+
 /// 绑定上游确认的 Thread；状态、事件和 Goal 语义仍以上游为准。
 #[derive(Clone)]
 pub struct Codex会话 {
@@ -78,7 +218,7 @@ impl Codex会话 {
     }
 
     pub async fn 开始轮次(&self, 参数: Map<String, Value>) -> Result<Value, 会话错误> {
-        self.会话请求("turn/start", 参数).await
+        self.执行轮次请求(轮次动作::开始, 参数).await
     }
 
     pub async fn 读取(&self, 参数: Map<String, Value>) -> Result<Value, 会话错误> {
@@ -88,29 +228,34 @@ impl Codex会话 {
     pub async fn 引导轮次(
         &self,
         轮次: &str,
-        mut 参数: Map<String, Value>,
+        参数: Map<String, Value>,
     ) -> Result<Value, 会话错误> {
-        if 轮次.is_empty() {
-            return Err(会话错误::轮次标识无效);
-        }
-        if 参数.contains_key("expectedTurnId") {
-            return Err(会话错误::轮次参数冲突);
-        }
-        参数.insert("expectedTurnId".into(), Value::String(轮次.into()));
-        self.会话请求("turn/steer", 参数).await
+        self.执行轮次请求(
+            轮次动作::引导 {
+                轮次: 轮次.into()
+            },
+            参数,
+        )
+        .await
     }
 
     pub async fn 取消轮次(&self, 轮次: &str) -> Result<Value, 会话错误> {
-        if 轮次.is_empty() {
-            return Err(会话错误::轮次标识无效);
-        }
-        self.连接
-            .请求(
-                "turn/interrupt",
-                json!({"threadId": self.标识, "turnId": 轮次}),
-            )
-            .await
-            .map_err(Into::into)
+        self.执行轮次请求(
+            轮次动作::取消 {
+                轮次: 轮次.into()
+            },
+            Map::new(),
+        )
+        .await
+    }
+
+    async fn 执行轮次请求(
+        &self,
+        动作: 轮次动作,
+        参数: Map<String, Value>,
+    ) -> Result<Value, 会话错误> {
+        let 请求 = 构造轮次请求(&self.标识, 动作, 参数)?;
+        Ok(self.连接.请求(请求.方法, 请求.参数).await?)
     }
 
     pub async fn 查询目标(&self) -> Result<Value, 会话错误> {
@@ -220,6 +365,111 @@ mod tests {
         connection::Codex事件接收器,
     };
     use std::time::Duration;
+
+    #[test]
+    fn 启动和引导保留输入及模型设置() {
+        let 启动 = 构造轮次启动(
+            "a",
+            轮次启动选项 {
+                输入: 轮次输入::条目(vec![
+                    json!({"type":"localImage","path":"x","detail":null}),
+                    json!({"type":"text","text":"hello","text_elements":[]}),
+                ]),
+                工作目录: "work".into(),
+                当前会话名称: Some("A & <B> \"C\"".into()),
+                沙箱策略: Some(json!({"type":"dangerFullAccess"})),
+                模型: Some("model".into()),
+                模式: None,
+                推理强度: Some("high".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            启动.参数,
+            json!({"threadId":"a","cwd":"work","approvalPolicy":"never", "input":[{"type":"localImage","path":"x","detail":null},{"type":"text","text":"<current_thread_name>A &amp; &lt;B&gt; \"C\"</current_thread_name>\nhello","text_elements":[]}],"sandboxPolicy":{"type":"dangerFullAccess"},"collaborationMode":{"mode":"default","settings":{"model":"model","reasoning_effort":"high","developer_instructions":null}}})
+        );
+        let 引导 = 构造轮次引导("b", "tb", 轮次输入::文本("next".into())).unwrap();
+        assert_eq!(
+            引导.参数,
+            json!({"threadId":"b","expectedTurnId":"tb","input":[{"type":"text","text":"next","text_elements":[]}]})
+        );
+    }
+
+    #[test]
+    fn 轮次请求绑定会话和轮次并保留其余字段() {
+        let 参数 = json!({"input":[{"type":"text","text":"hello"}],"extra":42})
+            .as_object()
+            .unwrap()
+            .clone();
+        let 开始 = 构造轮次请求("a", 轮次动作::开始, 参数.clone()).unwrap();
+        assert_eq!(开始.方法, "turn/start");
+        assert_eq!(
+            开始.参数,
+            json!({"threadId":"a","input":[{"type":"text","text":"hello"}],"extra":42})
+        );
+        let 引导 = 构造轮次请求(
+            "b",
+            轮次动作::引导 {
+                轮次: "tb".into()
+            },
+            参数,
+        )
+        .unwrap();
+        assert_eq!(引导.方法, "turn/steer");
+        assert_eq!(引导.参数["threadId"], "b");
+        assert_eq!(引导.参数["expectedTurnId"], "tb");
+        assert_eq!(引导.参数["extra"], 42);
+        let 取消 = 构造轮次请求(
+            "a",
+            轮次动作::取消 {
+                轮次: "ta".into()
+            },
+            Map::new(),
+        )
+        .unwrap();
+        assert_eq!(取消.方法, "turn/interrupt");
+        assert_eq!(取消.参数, json!({"threadId":"a","turnId":"ta"}));
+    }
+
+    #[test]
+    fn 轮次请求拒绝空标识和覆盖绑定() {
+        assert!(matches!(
+            构造轮次请求("", 轮次动作::开始, Map::new()),
+            Err(会话错误::会话标识无效)
+        ));
+        assert!(matches!(
+            构造轮次请求("a", 轮次动作::引导 { 轮次: "".into() }, Map::new()),
+            Err(会话错误::轮次标识无效)
+        ));
+        assert!(matches!(
+            构造轮次请求(
+                "a",
+                轮次动作::开始,
+                json!({"threadId":"b"}).as_object().unwrap().clone()
+            ),
+            Err(会话错误::会话参数冲突)
+        ));
+        assert!(matches!(
+            构造轮次请求(
+                "a",
+                轮次动作::引导 {
+                    轮次: "ta".into()
+                },
+                json!({"expectedTurnId":"tb"}).as_object().unwrap().clone()
+            ),
+            Err(会话错误::轮次参数冲突)
+        ));
+        assert!(matches!(
+            构造轮次请求(
+                "a",
+                轮次动作::取消 {
+                    轮次: "ta".into()
+                },
+                json!({"turnId":"tb"}).as_object().unwrap().clone()
+            ),
+            Err(会话错误::轮次参数冲突)
+        ));
+    }
 
     async fn 等待并消费<F: std::future::Future>(
         事件: &mut Codex事件接收器,

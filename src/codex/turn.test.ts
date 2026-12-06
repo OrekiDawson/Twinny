@@ -9,10 +9,52 @@ import {
   dynamicToolTextResponse,
   FINAL_ANSWER_COMPLETION_FALLBACK_MS,
   handleTurnServerRequest,
+  interruptCodexTurn,
   startCodexTurn,
   steerCodexTurn,
   TurnOutputAccumulator
 } from "./turn.js";
+
+describe("native turn adapter", () => {
+  it("dispatches start, steer and interrupt without issuing legacy requests", async () => {
+    const request = vi.fn();
+    const protocol = Object.assign(new EventEmitter(), { request }) as unknown as CodexProtocolClient;
+    const result = { threadId: "thread", turnId: "turn", text: "done", status: "completed" as const, durationMs: 1 };
+    const adapter = { start: vi.fn().mockResolvedValue(result), steer: vi.fn().mockResolvedValue(undefined), interrupt: vi.fn().mockResolvedValue(undefined) };
+    const options = { threadId: "thread", cwd: "/work", text: "hello" };
+    await expect(startCodexTurn(protocol, options, { nativeAdapter: adapter, completionTimeoutMs: 123 })).resolves.toEqual(result);
+    await steerCodexTurn(protocol, { threadId: "thread", turnId: "turn", text: "continue" }, adapter);
+    await interruptCodexTurn(protocol, { threadId: "thread", turnId: "turn" }, adapter);
+    expect(adapter.start).toHaveBeenCalledWith(options, { requestTimeoutMs: undefined, completionTimeoutMs: 123 });
+    expect(adapter.steer).toHaveBeenCalledOnce();
+    expect(adapter.interrupt).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("routes only matching server requests while tracking and cleans up after failure", async () => {
+    const protocol = new FakeProtocol();
+    const onDynamicToolCall = vi.fn(async () => dynamicToolTextResponse(true, "ok"));
+    const onRequestUserInput = vi.fn((_request, responder) => responder.respond({ answers: {} }));
+    const failure = new Error("callback failed");
+    const adapter = {
+      start: vi.fn(async () => {
+        for (const threadId of ["other", "thread"]) {
+          protocol.emit("serverRequest", { id: `input-${threadId}`, method: "item/tool/requestUserInput", params: { threadId, turnId: "turn", itemId: "item", questions: [] } });
+          protocol.emit("serverRequest", { id: `tool-${threadId}`, method: "item/tool/call", params: { threadId, turnId: "turn", callId: "call", namespace: "twinny", tool: "list_threads", arguments: {} } });
+        }
+        await Promise.resolve();
+        throw failure;
+      }),
+      steer: vi.fn(), interrupt: vi.fn()
+    };
+    await expect(startCodexTurn(protocol as unknown as CodexProtocolClient, { threadId: "thread", cwd: "/work", onDynamicToolCall, onRequestUserInput }, { nativeAdapter: adapter })).rejects.toBe(failure);
+    expect(onRequestUserInput).toHaveBeenCalledOnce();
+    expect(onDynamicToolCall).toHaveBeenCalledOnce();
+    expect(protocol.respondMock).toHaveBeenCalledWith("input-thread", { answers: {} });
+    expect(protocol.respondMock).toHaveBeenCalledWith("tool-thread", dynamicToolTextResponse(true, "ok"));
+    expect(protocol.listenerCount("serverRequest")).toBe(0);
+  });
+});
 
 describe("codex turn payloads", () => {
   it("builds turn/start text input with minimal Twinny runtime overrides", () => {
