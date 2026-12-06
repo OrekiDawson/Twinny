@@ -159,10 +159,11 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
     }
   }
 
-  for (const [file, resource] of Object.entries(非代码资源)) {
-    if (!safeSourcePath(file) || path.extname(file) !== "" || !plainRecord(resource) ||
-        typeof resource.purpose !== "string" || !resource.purpose.trim() ||
-        typeof resource.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(resource.sha256)) {
+  for (const [file, 资源登记项] of Object.entries(非代码资源)) {
+    if (!safeSourcePath(file) || path.extname(file) !== "" || !plainRecord(资源登记项) ||
+        typeof 资源登记项.purpose !== "string" || !资源登记项.purpose.trim() ||
+        !["text", "binary"].includes(资源登记项.kind) ||
+        typeof 资源登记项.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(资源登记项.sha256)) {
       errors.push(`无效的非代码资源项：${file}`);
     } else if (!files.has(file)) {
       errors.push(`资源文件已删除，请同步移除登记：${file}`);
@@ -188,8 +189,14 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         }
         source = 含解释器声明(absolute);
         if (!source) {
-          const 内容 = readFileSync(absolute).toString("latin1").replaceAll("\r\n", "\n");
-          const 摘要 = createHash("sha256").update(内容, "latin1").digest("hex");
+          const 原始内容 = readFileSync(absolute);
+          const 登记类型 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.kind : "text";
+          if (登记类型 === "binary") {
+            const 属性 = execFileSync("git", ["check-attr", "-z", "text", "--", file], { cwd: root }).toString("utf8").split("\0");
+            if (属性[2] !== "unset") errors.push(`二进制资源须在 Git 属性中禁用换行转换：${file}`);
+          }
+          const 内容 = 登记类型 === "text" ? Buffer.from(原始内容.toString("latin1").replaceAll("\r\n", "\n"), "latin1") : 原始内容;
+          const 摘要 = createHash("sha256").update(内容).digest("hex");
           const 登记摘要 = Object.hasOwn(非代码资源, file) ? 非代码资源[file]?.sha256 : 既有无扩展名资源[file];
           if (摘要 !== 登记摘要) errors.push(`非代码资源内容已修改，请重新审核登记：${file}`);
         }

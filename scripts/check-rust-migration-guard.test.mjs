@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migration-guard.mjs";
 
 function fixture(t, module) {
@@ -186,7 +187,7 @@ test("无扩展名资源须独立登记，脚本仍需代码例外", (t) => {
   const { root, policy, save, files } = languageFixture(t);
   writeFileSync(path.join(root, "NOTICE"), "License notice\n");
   writeFileSync(path.join(root, "LICENSE"), "#!/bin/sh\necho script\n");
-  policy.nonCodeResources = { NOTICE: { purpose: "许可证声明", sha256: createHash("sha256").update("License notice\n").digest("hex") } };
+  policy.nonCodeResources = { NOTICE: { purpose: "许可证声明", kind: "text", sha256: createHash("sha256").update("License notice\n").digest("hex") } };
   save();
   assert.deepEqual(checkLanguageBoundary(root, [...files, "NOTICE"]), []);
   writeFileSync(path.join(root, "NOTICE"), "echo script\n");
@@ -200,4 +201,17 @@ test("无扩展名资源须独立登记，脚本仍需代码例外", (t) => {
   policy.nonCodeResources.NOTICE.purpose = "";
   save();
   assert.match(checkLanguageBoundary(root, [...files, "NOTICE"]).join("\n"), /无效的非代码资源项/);
+});
+
+test("二进制资源摘要保留 CRLF 字节", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  const 内容 = Buffer.from([0, 13, 10, 255]);
+  execFileSync("git", ["init", "-q", root]);
+  writeFileSync(path.join(root, ".gitattributes"), "RESOURCE -text\n");
+  writeFileSync(path.join(root, "RESOURCE"), 内容);
+  policy.nonCodeResources = { RESOURCE: { purpose: "二进制资源", kind: "binary", sha256: createHash("sha256").update(内容).digest("hex") } };
+  save();
+  assert.deepEqual(checkLanguageBoundary(root, [...files, "RESOURCE"]), []);
+  writeFileSync(path.join(root, ".gitattributes"), "");
+  assert.match(checkLanguageBoundary(root, [...files, "RESOURCE"]).join("\n"), /禁用换行转换.*RESOURCE/);
 });
