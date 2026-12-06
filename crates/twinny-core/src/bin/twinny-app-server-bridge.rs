@@ -825,6 +825,7 @@ async fn 运行(
             Some((线程, 操作, 代次)) = 失权接收.recv() => {
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
                     运行协调表.remove(&线程);
+                    恢复跟踪表.remove(&线程);
                     if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                     原始隔离.标记未知(Some(线程.clone()));
                     活动.remove(&线程);
@@ -863,6 +864,7 @@ async fn 运行(
                 let 已跟踪 = match 结果 { Ok(值) => 值, Err(错误) => break Err(错误) };
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次) {
                     运行协调表.remove(&线程);
+                    恢复跟踪表.remove(&线程);
                     活动.remove(&线程);
                 }
                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/stopped","operationId":操作,"threadId":线程,"tracked":已跟踪 || 代次.is_some()})) { break Err(e.into()); }

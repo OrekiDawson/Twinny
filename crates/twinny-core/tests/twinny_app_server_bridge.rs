@@ -1630,6 +1630,18 @@ fn 恢复中断并隔离迟到响应(停止: bool) {
         assert!(!(帧["type"] == "goal/event" && 帧["operationId"] == "recover-op"), "{帧}");
         if 帧["message"]["id"] == 97 { break; }
     }
+    if 停止 {
+        use twinny_core::codex::goal_resume_lock::{目标租约, 锁范围};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _entered = runtime.enter();
+        let 截止 = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(租约) = 目标租约::获取(&dir, 锁范围::恢复, "resume-target") { drop(租约); break; }
+            assert!(std::time::Instant::now() < 截止, "恢复事务结束后恢复锁仍被持有");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(twinny_core::codex::goal_unknown_store::is_blocked(&dir, "resume-target").unwrap());
+    }
     桥.send(json!({"type":"close"}));
     let _ = 桥.child.wait();
     drop(桥);
