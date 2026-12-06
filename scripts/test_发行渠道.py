@@ -166,6 +166,26 @@ class 发行测试(unittest.TestCase):
             执行Git("update-index", "--cacheinfo", f"100644,{摘要},source.txt")
             self.assertNotEqual(检查(), 0)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux 支持非 UTF-8 文件名")
+    def test_非UTF8文件名保留换行错误诊断(self):
+        with tempfile.TemporaryDirectory() as 目录:
+            根 = Path(目录)
+            源 = Path(__file__).resolve().parents[1]
+            shutil.copyfile(源 / ".gitattributes", 根 / ".gitattributes")
+            subprocess.run(["git", "init", "-q"], cwd=根, check=True)
+            文件 = 根 / os.fsdecode(b"invalid-\xff.txt")
+            文件.write_bytes(b"good\n")
+            subprocess.run(["git", "add", "."], cwd=根, check=True, capture_output=True)
+            文件.write_bytes(b"bad\r\n")
+            结果 = subprocess.run([sys.executable, "-B", str(源 / "scripts/检查换行.py")],
+                                 cwd=根, capture_output=True,
+                                 env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+            self.assertEqual(结果.returncode, 1)
+            诊断 = 结果.stderr.decode("utf-8")
+            self.assertIn("必须使用 LF", 诊断)
+            self.assertIn(r"invalid-\udcff.txt", 诊断)
+            self.assertNotIn("UnicodeEncodeError", 诊断)
+
     def test_发行换行规则(self):
         版本 = "1.0.0-alpha.1"
         发行.校验归档内容(构造归档(版本, {

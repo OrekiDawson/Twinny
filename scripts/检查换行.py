@@ -179,7 +179,7 @@ def 准备发行(仓库, 暂存目录):
 if __name__ == "__main__":
     # Windows CI 的重定向标准流可能使用旧代码页，明确输出 UTF-8。
     sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         仓库 = Path.cwd()
         if len(sys.argv) == 1:
