@@ -598,6 +598,26 @@ struct 租约检查引用 {
     已释放: Arc<tokio::sync::Notify>,
 }
 
+enum 获取协调错误 {
+    运行租约(GuardError),
+    协调服务,
+}
+
+async fn 获取运行协调(
+    根: PathBuf,
+    线程: String,
+    已释放: Arc<tokio::sync::Notify>,
+) -> Result<(Arc<RunningGuard>, 目标协调服务), 获取协调错误> {
+    tokio::task::spawn_blocking(move || {
+        let 守卫 = Arc::new(RunningGuard::acquire(&根, &线程).map_err(获取协调错误::运行租约)?);
+        let 服务 = 目标协调服务::持守卫获取(根, 线程, 守卫.clone(), 已释放)
+            .map_err(|_| 获取协调错误::协调服务)?;
+        Ok((守卫, 服务))
+    })
+    .await
+    .map_err(|_| 获取协调错误::协调服务)?
+}
+
 impl Drop for 租约检查引用 {
     fn drop(&mut self) {
         drop(self.守卫.take());
@@ -1268,17 +1288,14 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
                             continue;
                         };
-                        let 守卫 = match RunningGuard::acquire(&根, &线程) {
-                            Ok(守卫) => Arc::new(守卫),
-                            Err(错误) => {
+                        let (守卫, 服务) = match 获取运行协调(根.clone(), 线程.clone(), 租约引用已释放.clone()).await {
+                            Ok(值) => 值,
+                            Err(获取协调错误::运行租约(错误)) => {
                                 let 未知 = matches!(错误, GuardError::OutcomeUnknown);
                                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":未知,"message":if 未知 { "Previous Goal outcome is unknown" } else { "Goal ownership is unavailable" }})) { break Err(e.into()); }
                                 continue;
-                            }
-                        };
-                        let 服务 = match 目标协调服务::持守卫获取(根.clone(), 线程.clone(), 守卫.clone(), 租约引用已释放.clone()) {
-                            Ok(服务) => 服务,
-                            Err(_) => {
+                            },
+                            Err(获取协调错误::协调服务) => {
                                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal recovery ownership unavailable; outcome unknown"})) { break Err(e.into()); }
                                 continue;
                             }
@@ -1346,17 +1363,14 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
                             continue;
                         };
-                        let 守卫 = match RunningGuard::acquire(&根, &线程) {
-                            Ok(守卫) => Arc::new(守卫),
-                            Err(错误) => {
+                        let (守卫, 服务) = match 获取运行协调(根, 线程.clone(), 租约引用已释放.clone()).await {
+                            Ok(值) => 值,
+                            Err(获取协调错误::运行租约(错误)) => {
                                 let 未知 = matches!(错误, GuardError::OutcomeUnknown);
                                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":未知,"message":if 未知 { "Previous Goal outcome is unknown" } else { "Goal ownership is unavailable" }})) { break Err(e.into()); }
                                 continue;
-                            }
-                        };
-                        let 服务 = match 目标协调服务::持守卫获取(根, 线程.clone(), 守卫.clone(), 租约引用已释放.clone()) {
-                            Ok(服务) => 服务,
-                            Err(_) => {
+                            },
+                            Err(获取协调错误::协调服务) => {
                                 原始隔离.标记未知(Some(线程.clone()));
                                 if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal coordination unavailable; outcome unknown"})) { break Err(e.into()); }
                                 continue;
