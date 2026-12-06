@@ -10990,6 +10990,7 @@ export class ConversationManager {
       if (active.goal) active.goal.status = goal.status;
       if (active.kind !== "side") await this.refreshThreadGoalStatusBestEffort(goal);
     }
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (active.completedStatus !== undefined) {
       if (active.turnId && (!active.stopPending || active.stopTargetTurnId === active.turnId) && active.completedTurnId === active.turnId && active.completedStatus === "interrupted") return;
       throw new Error("任务已结束，但未确认目标 turn 已中断。");
