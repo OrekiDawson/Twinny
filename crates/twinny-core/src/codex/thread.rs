@@ -1089,6 +1089,9 @@ mod tests {
                 (String, String),
                 (std::collections::VecDeque<u8>, bool),
             >::new();
+            let mut 条目顺序 = std::collections::VecDeque::new();
+            let mut 丢失轮次 = std::collections::HashSet::<String>::new();
+            let mut 丢失轮次超限 = false;
             const 标记: &[u8] = b"TWINNY_STEER_OK";
             while let Some(事件) = 事件.recv().await {
                 if matches!(事件, AppServerEvent::ServerRequest(_)) {
@@ -1111,6 +1114,7 @@ mod tests {
                 {
                     轮次 = Some(编号.to_owned());
                     条目.retain(|(条目轮次, _), _| 条目轮次 == 编号);
+                    条目顺序.retain(|(条目轮次, _)| 条目轮次 == 编号);
                     if let Some(发送) = 开始发送.take() {
                         let _ = 发送.send(编号.to_owned());
                     }
@@ -1130,10 +1134,17 @@ mod tests {
                     } else {
                         let 键 = (条目轮次.to_owned(), 编号.to_owned());
                         if 条目.len() >= 64 && !条目.contains_key(&键) {
-                            if let Some(发送) = 失败发送.take() {
-                                let _ = 发送.send(());
+                            if let Some(旧键) = 条目顺序.pop_front() {
+                                条目.remove(&旧键);
+                                if 丢失轮次.len() < 64 || 丢失轮次.contains(&旧键.0) {
+                                    丢失轮次.insert(旧键.0);
+                                } else {
+                                    丢失轮次超限 = true;
+                                }
                             }
-                            continue;
+                        }
+                        if !条目.contains_key(&键) {
+                            条目顺序.push_back(键.clone());
                         }
                         let (窗口, 匹配) = 条目.entry(键).or_default();
                         for 字节 in 片段.bytes() {
@@ -1155,7 +1166,15 @@ mod tests {
                     && let Some(状态) = 参数["turn"]["status"].as_str()
                     && let Some(发送) = 完成发送.take()
                 {
-                    let _ = 发送.send((状态.to_owned(), 条目.values().any(|(_, 匹配)| *匹配)));
+                    let 匹配 = 条目.values().any(|(_, 匹配)| *匹配);
+                    if !匹配 && (丢失轮次超限 || 丢失轮次.contains(轮次.as_ref().unwrap()))
+                    {
+                        if let Some(发送) = 失败发送.take() {
+                            let _ = 发送.send(());
+                        }
+                    } else {
+                        let _ = 发送.send((状态.to_owned(), 匹配));
+                    }
                 }
             }
         });
@@ -1197,6 +1216,57 @@ mod tests {
         .expect("未收到目标轮次结果");
         assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
         消费者.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 引导观察旧轮次占满后仍保留提前到达的目标增量() {
+        let 进程 = test_app_server(
+            r#"for ($i=0; $i -lt 64; $i++) { [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"old","itemId":"'+$i+'","delta":"old"}}') }; [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
+            r#"i=0; while [ "$i" -lt 64 ]; do printf '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"old","itemId":"%s","delta":"old"}}\n' "$i"; i=$((i+1)); done; printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 事件) = Codex连接::启动(进程);
+        let (开始, 完成, mut 失败, 消费者) = 观察引导轮次(事件, "a".into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(开始.await.unwrap(), "t");
+            assert_eq!(完成.await.unwrap(), ("completed".into(), true));
+            assert!(matches!(
+                失败.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+        })
+        .await
+        .expect("未收到目标轮次结果");
+        let _ = tokio::time::timeout(Duration::from_secs(10), 连接.关闭())
+            .await
+            .expect("关闭超时");
+        tokio::time::timeout(Duration::from_secs(10), 消费者)
+            .await
+            .expect("消费者未退出")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn 引导观察目标证据被淘汰时报告无法验证() {
+        let 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'); for ($i=0; $i -lt 64; $i++) { [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"old","itemId":"'+$i+'","delta":"old"}}') }; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}'); [Console]::Out.WriteLine('{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
+            r#"printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"TWINNY_STEER_"}}'; i=0; while [ "$i" -lt 64 ]; do printf '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"old","itemId":"%s","delta":"old"}}\n' "$i"; i=$((i+1)); done; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"t"}}}' '{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"one","delta":"OK"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 事件) = Codex连接::启动(进程);
+        let (开始, 完成, 失败, 消费者) = 观察引导轮次(事件, "a".into());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            assert_eq!(开始.await.unwrap(), "t");
+            assert!(失败.await.is_ok());
+            assert!(完成.await.is_err());
+        })
+        .await
+        .expect("未报告丢失的目标证据");
+        let _ = tokio::time::timeout(Duration::from_secs(10), 连接.关闭())
+            .await
+            .expect("关闭超时");
+        tokio::time::timeout(Duration::from_secs(10), 消费者)
+            .await
+            .expect("消费者未退出")
+            .unwrap();
     }
 
     #[tokio::test]
