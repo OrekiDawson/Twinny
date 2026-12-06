@@ -11,6 +11,7 @@ fn main() {
         .expect("hook argument").to_owned();
     eprintln!("api_key=fixture-secret");
     let mut out = io::stdout().lock();
+    let mut autorun_started = false;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         writeln!(file, "RPC={line}").unwrap();
@@ -54,7 +55,8 @@ fn main() {
                 writeln!(out, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"completed\"}}}}}}").unwrap();
             }
             writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"three\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
-        } else if line.contains("test/errors") || (line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some()) {
+        } else if line.contains("test/errors") || (line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some() && !autorun_started) {
+            autorun_started = true;
             for turn in ["old", "current"] {
                 writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
             }

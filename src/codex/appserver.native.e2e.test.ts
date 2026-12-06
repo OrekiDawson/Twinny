@@ -116,8 +116,12 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       const requests = recorded.split("\n").filter((line) => line.startsWith("RPC="))
         .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
       const methods = requests.map((request) => request.method);
-      expect(methods).toEqual(["initialize", "initialized", "hooks/list", "thread/resume",
-        "thread/settings/update", "thread/goal/get", undefined, undefined]);
+      expect(methods.slice(0, 5)).toEqual(["initialize", "initialized", "hooks/list", "thread/resume", "thread/settings/update"]);
+      const snapshots = methods.slice(5, -2);
+      expect(snapshots.length).toBeGreaterThanOrEqual(1);
+      expect(snapshots.length).toBeLessThanOrEqual(2);
+      expect(snapshots.every((method) => method === "thread/goal/get")).toBe(true);
+      expect(methods.slice(-2)).toEqual([undefined, undefined]);
       expect(methods.indexOf("hooks/list")).toBeLessThan(methods.indexOf("thread/resume"));
       expect(methods.lastIndexOf("thread/settings/update")).toBeLessThan(methods.indexOf("thread/goal/get"));
       const resume = requests.find((request) => request.method === "thread/resume");

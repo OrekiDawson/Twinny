@@ -33,10 +33,12 @@ describe.skipIf(!bridge)("Rust bridge and native Goal adapter", () => {
       await protocol.initialize({ clientInfo: { name: "test", title: null, version: "1" }, capabilities: { experimentalApi: true } });
       let ready!: () => void;
       const snapshot = new Promise<void>((resolve) => { ready = resolve; });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
       const errors: unknown[] = [];
-      const result = goal.运行目标({ threadId: "t", cwd: dir, onGoalUpdated: () => { ready(); }, onCodexError: (error) => { errors.push(error); } });
+      const result = goal.运行目标({ threadId: "t", cwd: dir, onGoalUpdated: () => { ready(); }, onCodexError: (error) => { errors.push(error); }, onRequestUserInput: async (_request, responder) => { await gate; responder.respond({ answers: {} }); } });
       await snapshot;
-      protocol.notify("test/errors");
+      release();
       expect(await result).toMatchObject({ threadId: "t", turnId: "current" });
       expect(errors).toHaveLength(1);
       expect(errors[0]).toMatchObject({ message: "accepted", willRetry: true, raw: { threadId: "t", turnId: "current", willRetry: true, error: { message: "accepted", codexErrorInfo: { kind: "network" } }, extra: { attempt: 2 } } });

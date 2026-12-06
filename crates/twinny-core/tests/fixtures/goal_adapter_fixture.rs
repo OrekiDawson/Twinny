@@ -17,8 +17,9 @@ fn main() {
                 writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
             } else {
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
+                writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
             }
-        } else if line.contains("test/errors") {
+        } else if line.contains("\"id\":\"finish-id\"") {
             for turn in ["old", "current"] {
                 writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
             }
