@@ -1076,6 +1076,7 @@ async fn 运行(
                             }
                             if let Some(项) = 活动.get(&线程) {
                                 let 代次 = 项.代次;
+                                原始隔离.标记未知(Some(线程.clone()));
                                 停止中.insert(线程.clone());
                                 let 控制 = 控制.clone();
                                 let 发送 = 停止发送.clone();

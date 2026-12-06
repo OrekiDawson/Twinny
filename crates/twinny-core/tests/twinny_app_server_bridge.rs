@@ -995,6 +995,14 @@ fn 目标设置和停止本地跟踪() {
         }
         assert_ne!(event["type"], "goal/rejected");
     }
+    桥.send(json!({"type":"send","message":{"id":9,"method":"thread/resume","params":{"threadId":"t"}}}));
+    loop {
+        let event = 桥.next();
+        if event["message"]["id"] == 9 {
+            assert_eq!(event["message"]["error"]["code"], -32000);
+            break;
+        }
+    }
     桥.send(json!({"type":"close"}));
     assert!(!桥.child.wait().unwrap().success());
     drop(桥);
