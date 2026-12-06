@@ -312,6 +312,68 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "需要 Node 和 proper-lockfile 4.1.2；验证旧进程过期锁行为"]
+    async fn 旧版过期回收拒绝非空目录但接受空目录() {
+        use std::process::Command;
+        let 目录 = 测试目录::新建();
+        let 路径 = 锁目录(&目录.0, 锁范围::运行, "a");
+        let 目标 = 路径.to_str().unwrap().strip_suffix(".lock").unwrap();
+        fs::create_dir(&路径).unwrap();
+        let 标记 = 路径.join("quarantine");
+        fs::write(&标记, b"quarantine").unwrap();
+        let 过期 = 毫秒(SystemTime::now()).unwrap() - 60_000;
+        设定时间(&路径, 过期).unwrap();
+        let 脚本 = "require('proper-lockfile').lock(process.argv[1],{realpath:false}).then(r=>r().then(()=>process.exit(2))).catch(e=>process.exit(e.code==='ENOTEMPTY'?0:3))";
+        let 结果 = Command::new("node")
+            .args(["-e", 脚本, 目标])
+            .status()
+            .unwrap();
+        assert!(结果.success(), "非空目录未阻止旧版过期回收");
+        assert!(标记.exists());
+        fs::remove_file(标记).unwrap();
+        设定时间(&路径, 过期).unwrap();
+        let 脚本 = "require('proper-lockfile').lock(process.argv[1],{realpath:false}).then(r=>r().then(()=>process.exit(0))).catch(()=>process.exit(3))";
+        let 结果 = Command::new("node")
+            .args(["-e", 脚本, 目标])
+            .status()
+            .unwrap();
+        assert!(结果.success(), "空目录的过期回收行为发生变化");
+    }
+
+    #[tokio::test]
+    #[ignore = "需要 Node 和 proper-lockfile 4.1.2；复现旧版过期回收竞争"]
+    async fn 旧版过期检查后可删除刚替换的空锁目录() {
+        use std::process::Command;
+        let 目录 = 测试目录::新建();
+        let 路径 = 锁目录(&目录.0, 锁范围::运行, "a");
+        let 目标 = 路径.to_str().unwrap().strip_suffix(".lock").unwrap();
+        fs::create_dir(&路径).unwrap();
+        设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 60_000).unwrap();
+        let 脚本 = r#"
+const fs = require('fs');
+const lock = require('proper-lockfile');
+const injected = Object.assign({}, fs);
+let replaced = false;
+injected.rmdir = (p, cb) => {
+  if (!replaced) {
+    replaced = true;
+    fs.rmdirSync(p);
+    fs.mkdirSync(p);
+  }
+  fs.rmdir(p, cb);
+};
+lock.lock(process.argv[1], { realpath: false, fs: injected })
+  .then(release => release().then(() => process.exit(replaced ? 0 : 2)))
+  .catch(() => process.exit(3));
+"#;
+        let 结果 = Command::new("node")
+            .args(["-e", 脚本, 目标])
+            .status()
+            .unwrap();
+        assert!(结果.success(), "未能复现旧版删除新锁目录的竞争");
+    }
+
+    #[tokio::test]
     #[ignore = "需要已安装 Node 和 proper-lockfile；仅用于与旧版本跨进程互斥验收"]
     async fn 与旧进程互斥且心跳跨越过期时间() {
         use std::io::{BufRead, BufReader, Write};
