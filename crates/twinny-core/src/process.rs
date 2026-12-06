@@ -2054,6 +2054,41 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn 作业快照后创建的后代不在已捕获句柄中() {
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::Out.WriteLine('ready'); $null=[Console]::In.ReadLine(); $info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $child=[Diagnostics.Process]::Start($info); [Console]::Out.WriteLine($child.Id); Start-Sleep -Seconds 60"])
+            .spawn().unwrap();
+        let mut 输出 = BufReader::new(进程.take_stdout().unwrap());
+        let mut 就绪 = String::new();
+        tokio::time::timeout(Duration::from_secs(5), 输出.read_line(&mut 就绪))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(就绪.trim(), "ready");
+        let 快照 =
+            twinny_win_process::capture_known_job_processes(进程.job_handle.as_handle()).unwrap();
+        assert_eq!(快照.len(), 1);
+        进程
+            .take_stdin()
+            .unwrap()
+            .write_all(b"start\n")
+            .await
+            .unwrap();
+        let 后代 = DirectProcessHandle::open(read_descendant_pid(&mut 输出).await).unwrap();
+        assert!(后代.is_in_job(进程.job_handle.as_handle()).unwrap());
+        assert!(!后代.has_exited().unwrap());
+        let 新快照 =
+            twinny_win_process::capture_known_job_processes(进程.job_handle.as_handle()).unwrap();
+        assert!(新快照.len() >= 2);
+        let 报告 = 进程.cleanup_report().await;
+        assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
+        assert!(后代.has_exited().unwrap());
+        twinny_win_process::wait_for_known_processes(&快照, Duration::from_secs(2)).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn 清理报告等待捕获的真实后代句柄但不确认整树() {
         let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
