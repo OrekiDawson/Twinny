@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { checkMigrationGuard } from "./check-rust-migration-guard.mjs";
+import { createHash } from "node:crypto";
+import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migration-guard.mjs";
 
 function fixture(t, module) {
   const root = mkdtempSync(path.join(os.tmpdir(), "twinny-migration-guard-"));
@@ -94,4 +95,71 @@ test("empty package entry pointers fail with a validation error", (t) => {
     forbiddenPackageEntries: ["/bin//invalid"],
   });
   assert.ok(checkMigrationGuard(root).some((error) => error.includes("invalid package entry JSON pointer")));
+});
+
+
+function languageFixture(t) {
+  const root = fixture(t);
+  const old = "export const old = 1;\n";
+  mkdirSync(path.join(root, "scripts"), { recursive: true });
+  writeFileSync(path.join(root, "src", "old.ts"), old);
+  writeFileSync(path.join(root, "scripts", "build.py"), "print('build')\n");
+  const policy = {
+    schemaVersion: 1,
+    frozenLegacy: { "src/old.ts": createHash("sha256").update(old).digest("hex") },
+    allowedFiles: { "scripts/build.py": "CI 构建工具" },
+  };
+  const save = () => writeFileSync(path.join(root, ".github", "rust-language-boundary.json"), JSON.stringify(policy));
+  save();
+  return { root, policy, save, files: ["src/old.ts", "scripts/build.py"] };
+}
+
+test("语言边界允许既有冻结文件、明确工具和 Rust，兼容 CRLF", (t) => {
+  const { root, files } = languageFixture(t);
+  writeFileSync(path.join(root, "src", "old.ts"), "export const old = 1;\r\n");
+  writeFileSync(path.join(root, "src", "core.rs"), "fn main() {}\n");
+  assert.deepEqual(checkLanguageBoundary(root, [...files, "src/core.rs"]), []);
+});
+
+test("旧业务修改及任意目录新增非 Rust 实现均失败", (t) => {
+  const { root, files } = languageFixture(t);
+  writeFileSync(path.join(root, "src", "old.ts"), "export const old = 2;\n");
+  writeFileSync(path.join(root, "scripts", "backend.py"), "print('backend')\n");
+  writeFileSync(path.join(root, "src", "新核心.ts"), "export {};\n");
+  writeFileSync(path.join(root, "scripts", "hidden"), "#!/bin/sh\necho backend\n");
+  const errors = checkLanguageBoundary(root, [...files, "scripts/backend.py", "src/新核心.ts", "scripts/hidden"]);
+  assert.equal(errors.filter((error) => error.includes("未用 Rust 违规")).length, 4);
+});
+
+test("迁移删除旧代码时必须同步清除冻结登记；已移除路径不能直接回归", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  rmSync(path.join(root, "src", "old.ts"));
+  assert.match(checkLanguageBoundary(root, files.slice(1)).join("\n"), /冻结项已删除/);
+  delete policy.frozenLegacy["src/old.ts"];
+  save();
+  assert.deepEqual(checkLanguageBoundary(root, files.slice(1)), []);
+  writeFileSync(path.join(root, "src", "old.ts"), "export {};\n");
+  assert.match(checkLanguageBoundary(root, files).join("\n"), /未用 Rust 违规/);
+});
+
+test("明确登记的前端和必要适配边界通过，通配符不能放行其他文件", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  mkdirSync(path.join(root, "ui"), { recursive: true });
+  writeFileSync(path.join(root, "ui", "View.tsx"), "export {};\n");
+  policy.allowedFiles["ui/View.tsx"] = "Desktop UI";
+  save();
+  assert.deepEqual(checkLanguageBoundary(root, [...files, "ui/View.tsx"]), []);
+  writeFileSync(path.join(root, "ui", "backend.js"), "export {};\n");
+  policy.allowedFiles["ui/*"] = "不允许通配";
+  save();
+  assert.match(checkLanguageBoundary(root, [...files, "ui/View.tsx", "ui/backend.js"]).join("\n"), /未用 Rust 违规.*ui\/backend.js/);
+});
+
+test("语言边界配置错误时拒绝通过", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  policy.frozenLegacy["../outside.ts"] = "bad";
+  save();
+  assert.match(checkLanguageBoundary(root, files).join("\n"), /无效的存量冻结项/);
+  writeFileSync(path.join(root, ".github", "rust-language-boundary.json"), "null");
+  assert.match(checkLanguageBoundary(root, files).join("\n"), /必须包含/);
 });

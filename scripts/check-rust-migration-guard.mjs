@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const manifestPath = path.join(repositoryRoot, ".github", "rust-migration-guard.json");
 
 export function checkMigrationGuard(root = repositoryRoot) {
   const errors = [];
@@ -94,6 +95,89 @@ export function checkMigrationGuard(root = repositoryRoot) {
   return errors;
 }
 
+// 扫描 Git 追踪的整个项目，不依赖生产目录名称来认定新代码合法。
+const sourceExtension = /\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|fish|ksh|ps[1d]m?1?|cmd|bat|kt|kts|java|scala|groovy|go|c|cc|cpp|cxx|h|hpp|cs|fs|fsx|rb|php|pl|lua|swift|m|mm|dart|zig|nim|r|jl|exs?|erl|hrl|clj[sc]?|lisp|vue|svelte|html|wasm)$/i;
+
+function safeSourcePath(file) {
+  return typeof file === "string" && file !== "" &&
+    !/[\\:\0*?\[\]]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
+}
+
+function plainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
+  let policy;
+  try {
+    policy = JSON.parse(readFileSync(path.join(root, ".github", "rust-language-boundary.json"), "utf8"));
+    trackedFiles ??= execFileSync("git", ["ls-files", "-z"], {
+      cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+    }).split("\0").filter(Boolean);
+  } catch (error) {
+    return [`无法读取 Rust 语言边界或 Git 文件清单：${error.message}`];
+  }
+
+  if (policy?.schemaVersion !== 1 || !plainRecord(policy.frozenLegacy) || !plainRecord(policy.allowedFiles)) {
+    return ["Rust 语言边界必须包含 schemaVersion 1、frozenLegacy 和 allowedFiles 对象"];
+  }
+
+  const files = new Set(trackedFiles);
+  const errors = [];
+  const { frozenLegacy, allowedFiles } = policy;
+  for (const [file, hash] of Object.entries(frozenLegacy)) {
+    if (!safeSourcePath(file) || !file.startsWith("src/") || !sourceExtension.test(file) ||
+        typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+      errors.push(`无效的存量冻结项：${file}`);
+    } else if (!files.has(file)) {
+      errors.push(`冻结项已删除，请同步移除登记：${file}`);
+    }
+    if (Object.hasOwn(allowedFiles, file)) errors.push(`重复分类：${file}`);
+  }
+  for (const [file, purpose] of Object.entries(allowedFiles)) {
+    if (!safeSourcePath(file) || typeof purpose !== "string" || !purpose.trim()) {
+      errors.push(`无效的非 Rust 例外项：${file}`);
+    } else if (!files.has(file)) {
+      errors.push(`例外文件已删除，请同步移除登记：${file}`);
+    }
+  }
+
+  for (const file of files) {
+    if (!safeSourcePath(file)) {
+      errors.push(`无效 Git 文件路径：${file}`);
+      continue;
+    }
+    const absolute = path.join(root, file);
+    let source = sourceExtension.test(file);
+    // 同时检查无扩展名的可执行脚本，防止仅通过改名绕开检查。
+    let bytes;
+    try {
+      if (!source && path.extname(file) === "" && lstatSync(absolute).isFile()) {
+        bytes = readFileSync(absolute);
+        source = bytes[0] === 35 && bytes[1] === 33;
+      }
+      if (!source) continue;
+      if (!lstatSync(absolute).isFile()) {
+        errors.push(`非 Rust 源文件必须是普通文件：${file}`);
+        continue;
+      }
+      if (Object.hasOwn(allowedFiles, file)) continue;
+      if (!Object.hasOwn(frozenLegacy, file)) {
+        errors.push(`未用 Rust 违规：${file}（新增非 Rust 代码未登记合法职责）`);
+        continue;
+      }
+      bytes ??= readFileSync(absolute);
+      const hash = createHash("sha256").update(bytes.toString("utf8").replaceAll("\r\n", "\n")).digest("hex");
+      if (hash !== frozenLegacy[file]) {
+        errors.push(`未用 Rust 违规：${file}（冻结的旧实现已修改；请迁移至 Rust）`);
+      }
+    } catch (error) {
+      errors.push(`无法检查 ${file}：${error.message}`);
+    }
+  }
+  return errors;
+}
+
 function listSourceFiles(directory) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -118,11 +202,11 @@ function isValidJsonPointer(pointer) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const errors = checkMigrationGuard();
+  const errors = [...checkMigrationGuard(), ...checkLanguageBoundary()];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exitCode = 1;
   } else {
-    console.log("Rust migration anti-regression check passed.");
+    console.log("Rust 迁移防回归及项目语言边界检查通过。");
   }
 }
