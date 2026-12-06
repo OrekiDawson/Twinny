@@ -2,7 +2,7 @@
 
 本文件记录官方 Kodus CLI 当前可读取的 active 规则原文及相关审查配置；规则仍由 Kodus 管理。按其原有仓库、路径、状态和语境适用，不将其他项目专属要求扩展到 Twinny。用户明确指令及项目规范的适用范围不得擅自扩大。
 
-内容 SHA-256：`d8d6cef851d4ecc87df34a82bc7ecf55afec5f108350d5ed9d6467e149772fdf`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
+内容 SHA-256：`e95600fbed784569ac59155d173d1ae91af91a36750d0b1afffe68bbe3b8ae0f`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
 
 数据来源：`kodus rules view --repo-id global --json`、`kodus rules view --repo-id 1475715305 --json`、`kodus config remote show 1475715305 --json`。CLI 返回目录设置为 none；集中配置状态因当前认证不支持该查询，未验证。规则优先级未由本次 CLI 输出明确说明，不能据此推定。空路径按返回值保留，不自行推测 Glob。
 
@@ -110,6 +110,12 @@ README.md 与 README.en.md 必须同步维护产品事实。产品能力、安�
 - UUID：`8b4a5d8e-7042-4a59-90e5-7d3c00613e57`；仓库：`1475715305`；状态：`active`；严重程度：`high`；范围：`pull-request`；路径：`**/*`。
 
 Twinny 全项目的源码、注释、文档、测试、配置、脚本、CI/CD、GUI 和用户文案均须体现当前有效设计与行为。禁止堆积历史补丁、废弃实现、重复逻辑、过期配置、临时兼容分支及无效说明。文档原位更新、合并重复要求、删除失效内容，不按时间追加开发记录；注释解释设计意图、必要约束与边界，不记录修改过程或复述代码；测试围绕当前业务行为及验收标准组织，不堆积失效或重复用例；用户界面和文案不暴露无关开发历史。Git、Issue、PR、CHANGELOG、必要审计日志、测试证据及版权声明保留各自正常职责。修改相关模块时同步清理实际涉及的流水账及历史包袱；仅依据当前 PR 及可核实证据审查，不以此要求无关全仓重构、反复润色、删除有效测试或破坏兼容性。优先实际业务交付，遵守原子 PR 和现有门禁。
+
+## Twinny 未用 Rust 违规检查
+
+- UUID：`44387a32-a772-4974-971a-9abfaa73e01d`；仓库：`1475715305`；状态：`active`；严重程度：`high`；范围：`pull-request`；路径：`**/*`。
+
+Rust 是 Twinny 唯一生产业务核心。审查新增或修改的实际职责，进程管理、协议解析、消息分帧、缓冲区、会话调度、Goal、Steer、状态管理、配置认证、异常恢复和安装更新等核心业务必须由 Rust 实现。禁止修补、优化、重构或扩展应由 Rust 接管的旧 TypeScript 或 Node.js 业务；发现此类问题时要求通过 Rust 迁移并删除被接管的旧实现解决，而不是完善旧实现。允许 TypeScript 前端展示与交互、Kotlin 原生 Android UI、必要薄调用层、跨语言边界测试及 CI/CD 基础设施；依据代码实际职责审查，不得把业务逻辑藏入适配层、测试、脚本或白名单文件。禁止通过修改冻结基线、扩大例外、降低检查标准或恢复旧实现绕过确定性 CI 门禁。仅针对当前变更中有证据的实际违规提出问题，不要求无关全仓重构；此规则适用于常规代码审查，不依赖可选 Business Logic Review。
 
 ## 审查配置中的相关指引原文
 
