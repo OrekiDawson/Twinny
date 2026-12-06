@@ -126,6 +126,9 @@ impl 短轮次诊断 {
         {
             return;
         }
+        if let Some(旧轮次) = self.当前轮次.take() {
+            self.记住结束轮次(旧轮次);
+        }
         self.当前轮次 = Some(轮次.to_owned());
         self.记录_harness(Harness证据::轮次开始);
     }
@@ -142,11 +145,15 @@ impl 短轮次诊断 {
             _ => return,
         };
         self.当前轮次 = None;
+        self.记住结束轮次(轮次.to_owned());
+        self.记录_harness(证据);
+    }
+
+    fn 记住结束轮次(&mut self, 轮次: String) {
         if self.已结束轮次.len() == 证据上限 {
             self.已结束轮次.pop_front();
         }
-        self.已结束轮次.push_back(轮次.to_owned());
-        self.记录_harness(证据);
+        self.已结束轮次.push_back(轮次);
     }
 
     /// 只归集官方结构化错误类别，不读取错误正文或推断网络健康。
@@ -237,6 +244,23 @@ mod tests {
             json!([
                 {"source":"harness","kind":"turn_started"},
                 {"source":"harness","kind":"turn_completed"},
+                {"source":"harness","kind":"turn_started"},
+                {"source":"harness","kind":"turn_completed"}
+            ])
+        );
+    }
+
+    #[test]
+    fn 被后续轮次替换的开始事件不能再次覆盖当前轮次() {
+        let mut 诊断 = 短轮次诊断::default();
+        诊断.开始轮次("old");
+        诊断.开始轮次("current");
+        诊断.开始轮次("old");
+        诊断.结束轮次("current", "completed");
+        assert_eq!(
+            诊断.报告()["evidence"],
+            json!([
+                {"source":"harness","kind":"turn_started"},
                 {"source":"harness","kind":"turn_started"},
                 {"source":"harness","kind":"turn_completed"}
             ])
