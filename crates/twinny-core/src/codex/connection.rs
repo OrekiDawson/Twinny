@@ -394,9 +394,8 @@ impl Codex连接 {
         self.发起内部请求实现(方法, 参数, None)
     }
 
-    // Production use remains blocked until cancellation and write completion
-    // are atomically tied to response application and frame budgets are fixed.
-    #[cfg(test)]
+    /// The consumer must process this response in sequence and retain the request
+    /// guard until application or cancellation has been resolved.
     pub fn 发起有序内部请求(
         &self,
         方法: &str,
