@@ -196,15 +196,15 @@ export class CodexAppServer extends EventEmitter {
   }
 
   private async startFresh(): Promise<InitializeResponse> {
-    if (this.options.nativeBridgeBinary && this.options.masqueradeAsCodexCli && !this.options.nativeBridgeCodexVersion) {
-      throw new Error("Native bridge requires an explicit Codex version when masquerading as the CLI");
-    }
     if (this.options.nativeBridgeBinary && process.platform === "win32" && /\.(?:cmd|bat)$/i.test(this.options.binary)) {
       throw new Error("Native bridge requires an executable Codex binary on Windows; command shims are not supported");
     }
-    const codexVersion = this.options.nativeBridgeBinary
-      ? (this.options.nativeBridgeCodexVersion ?? "不可用")
-      : await this.readCodexBinaryVersionBestEffort();
+    const codexVersion = this.options.nativeBridgeCodexVersion ??
+      (this.options.nativeBridgeBinary && !this.options.masqueradeAsCodexCli
+        ? "不可用" : await this.readCodexBinaryVersionBestEffort());
+    if (this.options.nativeBridgeBinary && this.options.masqueradeAsCodexCli && !resolveCodexTuiClientInfoVersion(codexVersion)) {
+      throw new Error("Native bridge requires a valid Codex version when masquerading as the CLI");
+    }
 
     if (this.protocolClient) {
       this.initializeResponse = await this.protocolClient.initialize(this.createInitializeParams(codexVersion));
