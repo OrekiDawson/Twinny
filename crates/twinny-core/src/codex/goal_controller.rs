@@ -877,7 +877,7 @@ async fn 运行(
                     };
                     代次 = 下个代次;
                     let (方法, 请求参数) = match 参数.动作 {
-                        目标操作::设置 { objective } => (Some("thread/goal/set"), json!({"threadId":参数.线程,"objective":objective,"status":"active"})),
+                        目标操作::设置 { objective } => (Some("thread/goal/set"), json!({"threadId":参数.线程,"objective":objective,"status":"active","origin":"user"})),
                         目标操作::获取 => (Some("thread/goal/get"), json!({"threadId":参数.线程})),
                         目标操作::准备 => (None, Value::Null),
                         目标操作::恢复跟踪 => (None, Value::Null),
@@ -897,7 +897,7 @@ async fn 运行(
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err("线程结果未知".into())); continue; }
                     if 未完成请求 >= 64 { let _ = 回复.send(Err("等待上游响应的请求过多".into())); continue; }
                     let (方法, 参数) = match 动作 {
-                        目标操作::设置 { objective } if !objective.is_empty() => ("thread/goal/set", json!({"threadId":线程,"objective":objective,"status":"active"})),
+                        目标操作::设置 { objective } if !objective.is_empty() => ("thread/goal/set", json!({"threadId":线程,"objective":objective,"status":"active","origin":"user"})),
                         目标操作::获取 => ("thread/goal/get", json!({"threadId":线程})),
                         _ => { let _ = 回复.send(Err("目标动作无效".into())); continue; }
                     };

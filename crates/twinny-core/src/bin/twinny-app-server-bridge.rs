@@ -645,6 +645,7 @@ async fn 运行(
                             Ok(_) if !原始隔离.可跟踪(&线程) => Err("thread has a pending request or unknown outcome".into()),
                             Ok(_) if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) => Err("operation id is already used or session limit reached".into()),
                             Ok(_) if 活动.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) => Err("operation or thread is already tracked".into()),
+                            Ok(参数) if matches!(参数.动作, 目标操作::恢复跟踪) => Err("recovery is unavailable until migration ownership is established".into()),
                             Ok(参数) if 消息["type"] == "goal/prepare" && !matches!(参数.动作, 目标操作::准备) => Err("invalid prepare action".into()),
                             Ok(参数) if 消息["type"] == "goal/start" && matches!(参数.动作, 目标操作::准备) => Err("invalid start action".into()),
                             Ok(参数) => tokio::select! {
@@ -690,7 +691,8 @@ async fn 运行(
                         let 代次 = 消息.get("generation").and_then(Value::as_str).and_then(|值| 值.parse::<u64>().ok());
                         let 长度正确 = 消息.as_object().is_some_and(|对象| 对象.len() == if 种类 == "goal/prepareRequest" { 8 } else if 种类 == "goal/recoveryRequest" { 7 } else { 4 });
                         let 请求有效 = !matches!(种类, "goal/prepareRequest" | "goal/recoveryRequest") || (消息.get("method").and_then(Value::as_str).is_some_and(|方法| !方法.is_empty()) && 消息.get("params").is_some_and(Value::is_object) && 消息.get("requestTimeoutMs").and_then(Value::as_u64).is_some_and(|超时| 超时 > 0));
-                        let 错误 = if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
+                        let 错误 = if 种类 != "goal/prepareRequest" { Some("recovery is unavailable until migration ownership is established") }
+                            else if 操作.is_empty() || 线程.is_empty() || !长度正确 || !请求有效 { Some("invalid recovery command") }
                             else if !活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { Some("operation is not tracked for this thread") }
                             else if 种类 == "goal/prepareRequest" && !活动.get(&线程).is_some_and(|项| Some(项.代次) == 代次) { Some("generation does not match") }
                             else if 恢复请求编号.len() >= 64 { Some("too many recovery commands") } else { None };

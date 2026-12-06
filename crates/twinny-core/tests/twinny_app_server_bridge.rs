@@ -85,7 +85,7 @@ fn main() {
     let status = if line.contains("paused") { "paused" } else { "active" };
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
    } else {
-    if !line.contains("my objective") || !line.contains("\"status\":\"active\"") { std::process::exit(8); }
+    if !line.contains("my objective") || !line.contains("\"status\":\"active\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(8); }
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
    }
   } else if line.contains("recover-approval") && line.contains("accept") {
@@ -274,6 +274,26 @@ fn 握手多路请求审批与顺序() {
             .unwrap()
             .success()
     );
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 恢复入口在迁移边界建立前拒绝() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"goal/start","operationId":"op","threadId":"t","action":{"type":"recover"},"requestTimeoutMs":10000,"completionTimeoutMs":0}));
+    assert_eq!(桥.next()["type"], "goal/rejected");
+    桥.send(json!({"type":"goal/recoveryLeaseLost","requestId":"lost","operationId":"op","threadId":"t"}));
+    let 回复 = 桥.next();
+    assert_eq!(回复["type"], "goal/recoveryResponse");
+    assert_eq!(回复["error"]["code"], "GOAL_RECOVERY_UNAVAILABLE");
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
