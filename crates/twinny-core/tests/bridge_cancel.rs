@@ -95,7 +95,7 @@ fn 取消回收名额并隔离复用编号的迟到响应() {
     }
     assert!(received);
     send(&mut input, json!({"type":"close"}));
-    assert!(!child.wait().unwrap().success());
+    assert!(child.wait().unwrap().success());
     std::fs::remove_dir_all(path).unwrap();
 }
 

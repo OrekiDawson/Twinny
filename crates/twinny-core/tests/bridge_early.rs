@@ -221,7 +221,7 @@ fn 提前响应及后续审批在写入确认后顺序交付() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(!等待桥接退出(&mut child).unwrap().success());
+    assert!(等待桥接退出(&mut child).unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
     断言清理尾帧(&tail);
@@ -322,7 +322,7 @@ fn 写入阻塞时接受取消并保留后续通知和审批顺序() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(!等待桥接退出(&mut child).unwrap().success());
+    assert!(等待桥接退出(&mut child).unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
     断言清理尾帧(&tail);
@@ -475,7 +475,7 @@ fn 初始化取消后封存连接并隔离迟到响应(提前响应: bool, 写�
     assert_eq!(rejected["message"], "connection is not initialized");
     writeln!(桥接输入, "{}", json!({"type":"close"})).unwrap();
     桥接输入.flush().unwrap();
-    assert!(!等待桥接退出(&mut 桥接进程.0).unwrap().success());
+    assert!(等待桥接退出(&mut 桥接进程.0).unwrap().success());
     drop(桥接输入);
     let tail = 读取至关闭(&输出接收端, Duration::from_secs(5)).unwrap();
     输出读取线程.join().unwrap();
@@ -527,7 +527,7 @@ fn 提前响应和取消交错时保留后续通知审批顺序() {
     );
     assert_eq!(next()["message"]["method"], "test/approvalReceived");
     send(&mut input, json!({"type":"close"}));
-    assert!(!等待桥接退出(&mut child).unwrap().success());
+    assert!(等待桥接退出(&mut child).unwrap().success());
     let tail = 读取至关闭(&rx, Duration::from_secs(5)).unwrap();
     reader.join().unwrap();
     断言清理尾帧(&tail);

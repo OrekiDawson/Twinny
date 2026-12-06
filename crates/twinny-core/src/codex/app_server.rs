@@ -1781,10 +1781,7 @@ pub(super) mod tests {
         .unwrap();
         assert_eq!(a.unwrap(), json!({"value": 1}));
         assert_eq!(b.unwrap(), json!({"value": 2}));
-        assert!(matches!(
-            connection.关闭().await,
-            Err(crate::codex::connection::连接错误::回收未知)
-        ));
+        assert!(matches!(connection.关闭().await, Ok(())));
     }
 
     #[tokio::test]

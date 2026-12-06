@@ -151,7 +151,7 @@ fn 清理未知不使用输出停滞退出码() {
     let 截止 = Instant::now() + Duration::from_secs(45);
     loop {
         if let Some(状态) = 桥.0.try_wait().unwrap() {
-            assert_eq!(状态.code(), Some(1), "清理未知必须保留普通失败码");
+            assert_eq!(状态.code(), Some(0), "清理未知不应使正常关闭失败");
             break;
         }
         assert!(Instant::now() < 截止, "bridge did not close");

@@ -3849,7 +3849,7 @@ mod tests {
             crate::process::TreeCleanup::Unknown { .. }
         ));
         assert_eq!(控制.清理报告().await.unwrap(), 报告);
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -3861,14 +3861,14 @@ mod tests {
         .await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
         let 报告 = 控制.清理报告().await.unwrap();
         assert!(matches!(
             报告.tree,
             crate::process::TreeCleanup::Unknown { .. }
         ));
         assert_eq!(控制.清理报告().await.unwrap(), 报告);
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
         assert!(事件.recv().await.is_none());
     }
 
@@ -3933,7 +3933,7 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+            assert!(matches!(控制.关闭().await, Ok(())));
         }
     }
 
@@ -3965,7 +3965,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4050,7 +4050,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4150,7 +4150,7 @@ mod tests {
             Err(恢复请求错误::不可用)
         ));
         控制.恢复就绪("a".into()).await.unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4190,7 +4190,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(响应["goal"]["status"], "paused");
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4300,7 +4300,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4341,7 +4341,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4396,7 +4396,7 @@ mod tests {
         .unwrap();
         assert_eq!(原始, ["old", "old", "new", "old"]);
         assert_eq!(回调, ["old", "new"]);
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4484,7 +4484,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4540,7 +4540,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[test]
@@ -4632,7 +4632,7 @@ mod tests {
         assert_eq!(目标["status"], "blocked");
         assert!(应用有序快照(&mut 投影, 水位, 水位, 目标).unwrap());
         assert_eq!(投影.目标状态(), Some("blocked"));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4699,7 +4699,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4747,7 +4747,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4791,7 +4791,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4831,7 +4831,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4890,7 +4890,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     fn 参数(线程: &str, 操作: &str, 超时: Duration) -> 目标启动参数 {
@@ -4925,7 +4925,7 @@ mod tests {
                 matches!(事件.recv().await, Some(AppServerEvent::Notification(消息)) if 消息["params"]["goal"]["status"] == "active")
             );
         }
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5029,7 +5029,7 @@ mod tests {
                 )
             );
         }
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5094,7 +5094,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5143,7 +5143,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5205,7 +5205,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     async fn 验证挂起请求槽回收(主动停止: bool) {
@@ -5338,7 +5338,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5389,7 +5389,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5515,6 +5515,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(matches!(控制.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(控制.关闭().await, Ok(())));
     }
 }

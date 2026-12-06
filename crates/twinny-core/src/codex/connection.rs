@@ -615,8 +615,9 @@ fn 清理报告结果(报告: &CleanupReport) -> Result<(), 连接错误> {
         return Err(连接错误::回收失败(error.clone()));
     }
     match &报告.tree {
-        TreeCleanup::Unknown { .. } => Err(连接错误::回收未知),
         TreeCleanup::Failed { reason } => Err(连接错误::回收失败(reason.clone())),
+        TreeCleanup::Unknown { .. } if 报告.root_status.is_some() => Ok(()),
+        TreeCleanup::Unknown { .. } => Err(连接错误::回收未知),
     }
 }
 
@@ -2343,7 +2344,7 @@ mod tests {
             assert!(任务.await.unwrap().is_err());
         }
         if let Some(任务) = 关闭任务 {
-            assert!(matches!(任务.await.unwrap(), Err(连接错误::回收未知)));
+            assert!(matches!(任务.await.unwrap(), Ok(())));
         }
         let 报告 = 连接.清理报告().await.unwrap();
         assert!(状态.is_some());
@@ -2363,7 +2364,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(事件, Some(AppServerEvent::Notification(v)) if v["params"]["id"] == 7));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2408,7 +2409,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2442,7 +2443,7 @@ mod tests {
             连接.请求("internal", json!({})).await.unwrap(),
             json!({"ok":true})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2538,7 +2539,7 @@ mod tests {
         assert!(
             matches!(事件.recv().await, Some(AppServerEvent::Response(值)) if 值["id"] == "same")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2569,7 +2570,7 @@ mod tests {
         assert!(
             matches!(事件.recv().await, Some(AppServerEvent::Notification(值)) if 值["method"] == "verified")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2593,7 +2594,7 @@ mod tests {
             连接.请求("internal", json!({})).await.unwrap(),
             json!({"ok":true})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2628,7 +2629,7 @@ mod tests {
             matches!(第二, AppServerEvent::Response(v) if v == json!({"id":1,"error":{"code":-1,"message":"rejected"}}))
         );
         assert!(matches!(第三, AppServerEvent::Notification(v) if v["method"] == "after"));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2660,7 +2661,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(通知, AppServerEvent::Notification(v) if v["method"] == "approved"));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -2700,7 +2701,7 @@ mod tests {
             .unwrap();
         assert_eq!(报告.root_status.and_then(|status| status.code()), Some(7));
         assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -3214,7 +3215,7 @@ mod tests {
                 let _ = (&mut 外部).await;
             }
             if 模式 == "close" {
-                assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+                assert!(matches!(连接.关闭().await, Ok(())));
             } else if 模式 == "timeout" {
                 assert!(
                     tokio::time::timeout(Duration::from_secs(10), 外部)
@@ -3246,7 +3247,7 @@ mod tests {
                 matches!(事件.recv有序项().await, Some((4, 连接流项::事件(AppServerEvent::ServerRequest(v)))) if v["id"] == "approval")
             );
             if 模式 == "success" || 模式 == "cancel" {
-                assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+                assert!(matches!(连接.关闭().await, Ok(())));
             }
             std::fs::remove_dir_all(目录).unwrap();
         }
@@ -3387,7 +3388,7 @@ mod tests {
             assert_eq!(序号, 预期);
             assert!(matches!(项, AppServerEvent::Notification(_)));
         }
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -3433,7 +3434,7 @@ mod tests {
         assert!(
             matches!(事件.recv带序号().await, Some((162, AppServerEvent::Notification(v))) if v["method"] == "approved")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -3489,7 +3490,7 @@ mod tests {
                 matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv有序项()).await.unwrap(), Some((序号, 连接流项::事件(AppServerEvent::Notification(v)))) if 序号 == i+2 && v["params"]["i"] == i)
             );
         }
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3566,7 +3567,7 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3628,7 +3629,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(20), 事件.recv带序号()).await.unwrap(), Some((4, AppServerEvent::Notification(v))) if v["method"] == "approved")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3692,7 +3693,7 @@ mod tests {
         assert!(开始.elapsed() >= Duration::from_secs(2));
         assert!(matches!(结果, Err(连接错误::已断开)));
         drop(保留额度);
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3772,7 +3773,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(20), 事件.recv带序号()).await.unwrap(), Some((4, AppServerEvent::Notification(v))) if v["method"] == "approved")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3794,7 +3795,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(15), 连接.关闭())
                 .await
                 .unwrap(),
-            Err(连接错误::回收未知)
+            Ok(())
         ));
     }
 
@@ -3830,7 +3831,7 @@ mod tests {
             .unwrap();
         assert_eq!(响应.事件水位, 2);
         assert_eq!(响应.结果.unwrap(), json!({"ok":true}));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -3855,7 +3856,7 @@ mod tests {
                 .unwrap(),
             Err(连接错误::已断开)
         ));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -3921,7 +3922,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(15), 事件.recv带序号()).await.unwrap(), Some((162, AppServerEvent::Notification(v))) if v["method"] == "approved")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3987,7 +3988,7 @@ mod tests {
             assert_eq!(实际, 序号);
         }
         assert!(!大请求.is_finished());
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         let _ = 大请求.await;
         std::fs::remove_dir_all(目录).unwrap();
     }
@@ -4070,7 +4071,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv带序号()).await.unwrap(), Some((6, AppServerEvent::Notification(值))) if 值["method"] == "approved")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -4103,7 +4104,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(账户.get("account").is_some());
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         消费者.await.unwrap();
     }
 
@@ -4132,7 +4133,7 @@ mod tests {
             连接.请求("third", json!({})).await.unwrap(),
             json!({"method":"third"})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4159,7 +4160,7 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4197,7 +4198,7 @@ mod tests {
         for 请求 in 请求集 {
             请求.abort();
         }
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4216,7 +4217,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), 连接.关闭())
                 .await
                 .expect("关闭被写入阻塞"),
-            Err(连接错误::回收未知)
+            Ok(())
         ));
         assert!(matches!(请求.await.unwrap(), Err(连接错误::已断开)));
     }
@@ -4369,7 +4370,7 @@ mod tests {
                 .unwrap(),
             json!({"ok":true})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4456,7 +4457,7 @@ mod tests {
                     .unwrap(),
                 Err(连接错误::已断开) | Ok(写入终结::已派发写入结束且写端关闭)
             ));
-            assert!(matches!(关闭.await.unwrap(), Err(连接错误::回收未知)));
+            assert!(matches!(关闭.await.unwrap(), Ok(())));
         } else {
             std::fs::write(&放行, "release").unwrap();
             assert_eq!(
@@ -4477,7 +4478,7 @@ mod tests {
                 事件.0.try_recv(),
                 Err(mpsc::error::TryRecvError::Empty)
             ));
-            assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+            assert!(matches!(连接.关闭().await, Ok(())));
         }
         std::fs::remove_dir_all(目录).unwrap();
     }
@@ -4569,7 +4570,7 @@ mod tests {
         })
         .await
         .expect("关闭未在期限内返回");
-        assert!(matches!(关闭结果, Err(连接错误::回收未知)));
+        assert!(matches!(关闭结果, Ok(())));
     }
 
     #[tokio::test]
@@ -4615,7 +4616,7 @@ mod tests {
         );
         放行发送.send(()).unwrap();
         assert!(matches!(发送.await.unwrap(), Err(连接错误::已断开)));
-        assert!(matches!(关闭.await.unwrap(), Err(连接错误::回收未知)));
+        assert!(matches!(关闭.await.unwrap(), Ok(())));
     }
 
     async fn 验证写入中取消后连接可继续(审批: bool, 原始: bool) {
@@ -4720,7 +4721,7 @@ mod tests {
             matches!(事件.0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
             "迟到外部响应不应交付"
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -4791,7 +4792,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(结果, json!({"ok": true}));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4826,7 +4827,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap().unwrap(),
             AppServerEvent::Notification(value) if value["method"] == "verified"
         ));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4855,7 +4856,7 @@ mod tests {
                 matches!(消息, AppServerEvent::Notification(value) if value["params"]["index"] == 索引)
             );
         }
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4888,7 +4889,7 @@ mod tests {
             连接.请求("probe", json!({})).await.unwrap(),
             json!({"ok":true})
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -4993,7 +4994,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(10), 连接.关闭())
                 .await
                 .unwrap(),
-            Err(连接错误::回收未知)
+            Ok(())
         ));
     }
 
@@ -5025,7 +5026,7 @@ mod tests {
         assert!(
             matches!(tokio::time::timeout(Duration::from_secs(10), 事件.recv()).await.unwrap().unwrap(), AppServerEvent::Notification(value) if value["method"] == "verified")
         );
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 
     #[tokio::test]
@@ -5045,6 +5046,6 @@ mod tests {
         let 清理错误 = 连接错误::回收失败("sensitive-token".into());
         assert!(!清理错误.to_string().contains("sensitive-token"));
         assert!(!format!("{清理错误:?}").contains("sensitive-token"));
-        assert!(matches!(连接.关闭().await, Err(连接错误::回收未知)));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 }

@@ -757,6 +757,15 @@ fn 清理帧(报告: Option<&CleanupReport>) -> Value {
     }
 }
 
+fn 关闭成功(协议成功: bool, 报告: Option<&CleanupReport>) -> bool {
+    协议成功
+        && 报告.is_some_and(|报告| {
+            报告.root_status.is_some()
+                && 报告.root_wait_error.is_none()
+                && !matches!(报告.tree, TreeCleanup::Failed { .. })
+        })
+}
+
 async fn 运行(
     配置: 配置,
     mut 输入: mpsc::Receiver<Result<Value, &'static str>>,
@@ -1669,8 +1678,7 @@ async fn 运行(
         .and_then(Result::ok);
     原错误输出.map_err(str::to_owned)?;
     输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
-    // 当前连接报告只有 Unknown/Failed；非零退出暴露未确认的清理。
-    Ok(false)
+    Ok(关闭成功(结果.is_ok(), 报告.as_ref()))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1844,6 +1852,7 @@ mod tests {
         子进程: std::process::Child,
         输入: std::process::ChildStdin,
         输出: std::sync::mpsc::Receiver<Value>,
+        诊断: Arc<Mutex<Vec<String>>>,
     }
 
     impl Drop for 测试桥进程 {
@@ -1858,10 +1867,16 @@ mod tests {
             writeln!(self.输入, "{帧}").unwrap();
             self.输入.flush().unwrap();
         }
-        fn 读取(&self) -> Value {
-            self.输出
-                .recv_timeout(Duration::from_secs(15))
-                .expect("bridge frame timed out")
+        #[track_caller]
+        fn 读取(&mut self) -> Value {
+            match self.输出.recv_timeout(Duration::from_secs(15)) {
+                Ok(帧) => 帧,
+                Err(错误) => {
+                    let 状态 = self.子进程.try_wait();
+                    let 诊断 = self.诊断.lock().unwrap();
+                    panic!("bridge frame unavailable: {错误}; child={状态:?}; output={诊断:?}")
+                }
+            }
         }
     }
 
@@ -1908,17 +1923,30 @@ mod tests {
         let 输入 = 子进程.stdin.take().unwrap();
         let stdout = 子进程.stdout.take().unwrap();
         let (发送, 输出) = std::sync::mpsc::channel();
+        let 诊断 = Arc::new(Mutex::new(Vec::new()));
+        let 子诊断 = 诊断.clone();
         std::thread::spawn(move || {
             for 行 in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(帧) = serde_json::from_str::<Value>(&行)
-                    && 发送.send(帧).is_err()
-                {
-                    break;
+                match serde_json::from_str::<Value>(&行) {
+                    Ok(帧) => {
+                        if 发送.send(帧).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let mut 诊断 = 子诊断.lock().unwrap();
+                        if 诊断.len() < 20 {
+                            诊断.push(行.chars().take(1024).collect());
+                        }
+                    }
                 }
             }
         });
         let mut 桥 = 测试桥进程 {
-            子进程, 输入, 输出
+            子进程,
+            输入,
+            输出,
+            诊断,
         };
         桥.发送(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
         assert_eq!(桥.读取()["message"]["id"], 1);
@@ -2025,17 +2053,30 @@ mod tests {
             let 输入 = 子进程.stdin.take().unwrap();
             let stdout = 子进程.stdout.take().unwrap();
             let (发送, 输出) = std::sync::mpsc::channel();
+            let 诊断 = Arc::new(Mutex::new(Vec::new()));
+            let 子诊断 = 诊断.clone();
             std::thread::spawn(move || {
                 for 行 in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Ok(帧) = serde_json::from_str::<Value>(&行)
-                        && 发送.send(帧).is_err()
-                    {
-                        break;
+                    match serde_json::from_str::<Value>(&行) {
+                        Ok(帧) => {
+                            if 发送.send(帧).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            let mut 诊断 = 子诊断.lock().unwrap();
+                            if 诊断.len() < 20 {
+                                诊断.push(行.chars().take(1024).collect());
+                            }
+                        }
                     }
                 }
             });
             let mut 桥 = 测试桥进程 {
-                子进程, 输入, 输出
+                子进程,
+                输入,
+                输出,
+                诊断,
             };
             桥.发送(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
             assert_eq!(桥.读取()["message"]["id"], 1);
@@ -2330,6 +2371,36 @@ mod tests {
         };
         报告.root_wait_error = Some("secret-wait".into());
         assert_eq!(清理帧(Some(&报告)), 失败);
+    }
+
+    #[test]
+    fn 正常关闭与清理未知分开且实际失败不成功() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        let mut 报告 = CleanupReport {
+            root_status: Some(std::process::ExitStatus::from_raw(0)),
+            root_wait_error: None,
+            tree: TreeCleanup::Unknown {
+                reason: "unverified".into(),
+            },
+            confirmed_snapshot_processes: None,
+            snapshot_error: Some("snapshot unavailable".into()),
+        };
+        assert!(关闭成功(true, Some(&报告)));
+        assert!(!关闭成功(false, Some(&报告)));
+        assert!(!关闭成功(true, None));
+        报告.root_status = None;
+        assert!(!关闭成功(true, Some(&报告)));
+        报告.root_status = Some(std::process::ExitStatus::from_raw(0));
+        报告.root_wait_error = Some("wait failed".into());
+        assert!(!关闭成功(true, Some(&报告)));
+        报告.root_wait_error = None;
+        报告.tree = TreeCleanup::Failed {
+            reason: "cleanup failed".into(),
+        };
+        assert!(!关闭成功(true, Some(&报告)));
     }
 
     #[test]

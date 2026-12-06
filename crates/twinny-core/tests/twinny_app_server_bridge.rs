@@ -784,7 +784,7 @@ fn 子进程继承或显式覆盖环境并接收_hook() {
         assert_eq!(params["explicit"], 显式配置);
         assert_eq!(params["hook"], 显式配置);
         桥.send(json!({"type":"close"}));
-        assert!(!桥.child.wait().unwrap().success());
+        assert!(桥.child.wait().unwrap().success());
         drop(桥);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -821,7 +821,7 @@ fn 握手多路请求审批与顺序() {
     桥.send(json!({"type":"send","message":{"id":"approval-7","result":{"decision":"accept"}}}));
     assert_eq!(桥.next()["message"]["method"], "test/approval-received");
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     #[cfg(windows)]
     {
         let output = Command::new("tasklist")
@@ -1890,7 +1890,7 @@ fn 单连接握手后追踪目标并透传审批() {
         }
         assert_ne!(帧["event"]["type"], "failure");
     }
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     #[cfg(windows)]
     assert!(
         !String::from_utf8_lossy(
@@ -1977,7 +1977,7 @@ fn 目标设置和停止本地跟踪() {
         }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2067,7 +2067,7 @@ fn 原始通知先于目标终态且结果符合旧语义() {
             }
         }
         桥.send(json!({"type":"close"}));
-        assert!(!桥.child.wait().unwrap().success());
+        assert!(桥.child.wait().unwrap().success());
         drop(桥);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2118,7 +2118,7 @@ fn 可重试错误保留参数且仅转发当前线程当前轮次() {
         json!({"threadId":"t","turnId":"current","willRetry":true,"error":{"message":"accepted","codexErrorInfo":{"kind":"network"}},"extra":{"attempt":2}})
     );
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2140,7 +2140,7 @@ fn 目标完成超时通过桥接保留稳定错误码() {
         }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2168,7 +2168,7 @@ fn 缺失及上游拒绝按稳定错误码报告且不泄露远端错误() {
         }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2425,7 +2425,7 @@ fn 初始化失败保留原始错误并拒绝目标() {
         }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2466,7 +2466,7 @@ fn 活动目标在进程退出或主动关闭时收到失败() {
         if !主动关闭 {
             assert_eq!(退出码, Some(7));
         }
-        assert!(!状态.success());
+        assert_eq!(状态.success(), 主动关闭);
         drop(桥);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2486,7 +2486,7 @@ fn 标准错误与协议响应均被转发() {
         响应 |= 事件["type"] == "upstream" && 事件["message"]["result"] == "stderr-written";
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2567,7 +2567,7 @@ fn 显式关闭报告清理未知且不伪造退出() {
         帧,
         json!({"type":"cleanup","status":"unknown","code":"PROCESS_CLEANUP_UNKNOWN"})
     );
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     assert!(桥.lines.recv_timeout(Duration::from_secs(1)).is_err());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
@@ -2729,7 +2729,7 @@ fn 官方服务隔离握手() {
         }
     }
     桥.send(json!({"type":"close"}));
-    assert!(!桥.child.wait().unwrap().success());
+    assert!(桥.child.wait().unwrap().success());
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
