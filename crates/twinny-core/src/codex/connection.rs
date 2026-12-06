@@ -1051,6 +1051,8 @@ async fn 运行连接(
                         continue;
                     }
                     if let Some((_, 状态)) = &有序标识 {
+                        #[cfg(test)]
+                        tests::等待写入竞争闸门(&方法, false).await;
                         if 状态.fetch_update(Ordering::AcqRel, Ordering::Acquire, |当前| {
                             (当前 & 有序已取消 == 0).then_some(当前 | 写入开始)
                         }).is_err() {
@@ -1058,6 +1060,8 @@ async fn 运行连接(
                             let _ = 回复.send(Err(连接错误::已断开));
                             continue;
                         }
+                        #[cfg(test)]
+                        tests::等待写入竞争闸门(&方法, true).await;
                     }
                     let 编号 = 下一编号;
                     let Some(后续编号) = 下一编号.checked_add(1) else { break };
@@ -1376,6 +1380,48 @@ mod tests {
     use super::*;
     use crate::codex::app_server::tests::test_app_server;
     use std::time::Duration;
+
+    type 竞争闸门 = (bool, oneshot::Sender<()>, oneshot::Receiver<()>);
+    static 写入竞争闸门: std::sync::OnceLock<Mutex<HashMap<String, 竞争闸门>>> = std::sync::OnceLock::new();
+
+    pub(super) async fn 等待写入竞争闸门(方法: &str, 已开始: bool) {
+        let 闸门 = {
+            let mut 表 = 写入竞争闸门.get_or_init(Default::default).lock().unwrap();
+            if 表.get(方法).is_some_and(|项| 项.0 == 已开始) { 表.remove(方法) } else { None }
+        };
+        if let Some((_, 到达, 放行)) = 闸门 { let _ = 到达.send(()); let _ = 放行.await; }
+    }
+
+    #[tokio::test]
+    async fn 有序撤销与写入启动原子竞争() {
+        for 写入先行 in [false, true] {
+            let 方法 = if 写入先行 { "test/race-after" } else { "test/race-before" };
+            let (到达, 等待到达) = oneshot::channel();
+            let (放行, 等待放行) = oneshot::channel();
+            assert!(写入竞争闸门.get_or_init(Default::default).lock().unwrap().insert(方法.into(), (写入先行, 到达, 等待放行)).is_none());
+            let 进程 = test_app_server(
+                r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"fixture/seen"}'); Start-Sleep -Seconds 60"#,
+                r#"IFS= read -r a; printf '%s\n' '{"method":"fixture/seen"}'; exec sleep 60"#,
+            ).await;
+            let (连接, mut 流) = Codex连接::启动带空位(进程);
+            let (_, mut 请求, 屏障) = 连接.发起有序内部请求(方法, json!({})).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), 等待到达).await.unwrap().unwrap();
+            请求.取消();
+            let mut 写入 = Box::pin(屏障.等待());
+            assert!(tokio::time::timeout(Duration::from_millis(100), &mut 写入).await.is_err());
+            放行.send(()).unwrap();
+            let 结果 = tokio::time::timeout(Duration::from_secs(10), 写入).await.unwrap().unwrap();
+            if 写入先行 {
+                assert_eq!(结果, 写入终结::已写完整帧);
+                let (_, 项) = tokio::time::timeout(Duration::from_secs(10), 流.recv有序项()).await.unwrap().unwrap();
+                assert!(matches!(项, 连接流项::事件(AppServerEvent::Notification(v)) if v["method"] == "fixture/seen"));
+            } else {
+                assert_eq!(结果, 写入终结::未发送);
+                assert!(tokio::time::timeout(Duration::from_millis(200), 流.recv有序项()).await.is_err());
+            }
+            let _ = 连接.关闭().await;
+        }
+    }
 
     #[tokio::test]
     async fn 有序响应等待应用期间保留字节额度() {
