@@ -109,7 +109,7 @@ pub async fn 带租约检查更新标记<C>(
     目录: &Path,
     线程: &str,
     标记: Option<f64>,
-    检查租约: C,
+    mut 检查租约: C,
 ) -> Result<(), 状态错误>
 where
     C: Fn() -> bool + Send + 'static,
@@ -120,16 +120,25 @@ where
     let 锁 = {
         let mut 次数 = 0;
         loop {
-            if !检查租约() {
-                return Err(状态错误::租约失权);
-            }
-            match 目标租约::获取(目录, 锁范围::状态, "") {
+            let 路径 = 目录.to_path_buf();
+            let (检查, 结果) = tokio::task::spawn_blocking(move || {
+                let 结果 = if 检查租约() {
+                    目标租约::获取(&路径, 锁范围::状态, "").map_err(状态错误::from)
+                } else {
+                    Err(状态错误::租约失权)
+                };
+                (检查租约, 结果)
+            })
+            .await
+            .map_err(|错误| io::Error::other(format!("恢复状态锁任务失败: {错误}")))?;
+            检查租约 = 检查;
+            match 结果 {
                 Ok(锁) => break 锁,
-                Err(锁错误::忙碌) if 次数 < 100 => {
+                Err(状态错误::锁(锁错误::忙碌)) if 次数 < 100 => {
                     次数 += 1;
                     tokio::time::sleep(Duration::from_millis((20 * 次数).min(100))).await;
                 }
-                Err(错误) => return Err(错误.into()),
+                Err(错误) => return Err(错误),
             }
         }
     };
@@ -326,6 +335,39 @@ mod tests {
         let 状态 = 读取状态(&目录.0).unwrap();
         assert_eq!(状态.标记("a").unwrap(), None);
         assert_eq!(状态.标记("b").unwrap(), Some(34.0));
+    }
+
+    #[tokio::test]
+    async fn 取消阻塞的租约检查不会写入恢复意图() {
+        use std::sync::Mutex;
+
+        let 目录 = 临时目录::新建();
+        let 路径 = 目录.0.clone();
+        let (进入, 等待进入) = tokio::sync::oneshot::channel();
+        let (退出, 等待退出) = tokio::sync::oneshot::channel();
+        let (放行, 等待放行) = std::sync::mpsc::channel();
+        let 进入 = Mutex::new(Some(进入));
+        let 退出 = Mutex::new(Some(退出));
+        let 更新 = tokio::spawn(async move {
+            带租约检查更新标记(&路径, "thread", Some(1.0), move || {
+                if let Some(进入) = 进入.lock().unwrap().take() {
+                    let _ = 进入.send(());
+                    let _ = 等待放行.recv_timeout(Duration::from_secs(5));
+                    let _ = 退出.lock().unwrap().take().unwrap().send(());
+                }
+                false
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), 等待进入)
+            .await
+            .unwrap()
+            .unwrap();
+        更新.abort();
+        assert!(更新.await.unwrap_err().is_cancelled());
+        放行.send(()).unwrap();
+        等待退出.await.unwrap();
+        assert_eq!(读取状态(&目录.0).unwrap().标记("thread").unwrap(), None);
     }
 
     #[tokio::test]
