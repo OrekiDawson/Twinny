@@ -257,105 +257,6 @@ describe("原生目标调用", () => {
     }
   });
 
-  it.each(["start", "stop"] as const)("恢复 %s 确认超时后结束结果并隔离线程", async (阶段) => {
-    vi.useFakeTimers();
-    const 输出 = new PassThrough();
-    const 输入 = new PassThrough();
-    const 传输 = new 原生桥接传输(输出, 输入);
-    let 调用!: 原生目标调用;
-    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
-      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
-    });
-    调用 = new 原生目标调用(传输, 协议);
-    协议.start();
-    try {
-      const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
-      const 开始 = 控制.开始(1000);
-      let 确认 = 开始;
-      if (阶段 === "stop") {
-        调用.处理事件({ type: "goal/started", operationId: 控制.操作, threadId: "thread" });
-        await 开始;
-        确认 = 控制.停止().then(() => undefined);
-      }
-      const 确认检查 = expect(确认).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-      const 结果检查 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-      await vi.advanceTimersByTimeAsync(1000);
-      await Promise.all([确认检查, 结果检查]);
-      await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    } finally {
-      调用.关闭();
-      协议.close();
-      输出.end();
-      vi.useRealTimers();
-    }
-  });
-  it("已确认恢复的停止请求被拒绝时保持结果未知", async () => {
-    const 输出 = new PassThrough();
-    const 输入 = new PassThrough();
-    const 传输 = new 原生桥接传输(输出, 输入);
-    let 调用!: 原生目标调用;
-    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
-      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
-    });
-    调用 = new 原生目标调用(传输, 协议);
-    协议.start();
-    const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
-    const 开始 = 控制.开始(1000);
-    const 发送 = (type: string) => 输出.write(`${JSON.stringify({ type, operationId: 控制.操作, threadId: "thread" })}\n`);
-    发送("goal/started");
-    await 开始;
-    const 停止检查 = expect(控制.停止()).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    const 结果检查 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    发送("goal/rejected");
-    await Promise.all([停止检查, 结果检查]);
-    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    协议.close();
-    输出.end();
-  });
-  it("恢复 IPC 写入失败时结束外层结果并隔离线程", async () => {
-    const 输出 = new PassThrough();
-    const 输入 = new PassThrough();
-    const 传输 = new 原生桥接传输(输出, 输入);
-    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
-    const 调用 = new 原生目标调用(传输, 协议);
-    vi.spyOn(传输, "发送控制").mockRejectedValue(new Error("write failed"));
-    const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
-    const 开始检查 = expect(控制.开始(1000)).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    const 结果检查 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    await Promise.all([开始检查, 结果检查]);
-    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    协议.close();
-    输出.end();
-  });
-  it("恢复注册拒绝会结束外层跟踪并隔离未知结果", async () => {
-    for (const outcomeUnknown of [false, true]) {
-      const 输出 = new PassThrough();
-      const 输入 = new PassThrough();
-      const 传输 = new 原生桥接传输(输出, 输入);
-      let 调用!: 原生目标调用;
-      const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
-        bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
-      });
-      调用 = new 原生目标调用(传输, 协议);
-      协议.start();
-      const { 控制, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: "." });
-      const 开始 = 控制.开始(1000);
-      const code = outcomeUnknown ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE";
-      const 开始检查 = expect(开始).rejects.toMatchObject({ code });
-      const 结果检查 = expect(结果).rejects.toMatchObject({ code });
-      输出.write(`${JSON.stringify({ type: "goal/rejected", operationId: 控制.操作, threadId: "thread", outcomeUnknown })}\n`);
-      await Promise.all([开始检查, 结果检查]);
-      if (outcomeUnknown) {
-        await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code });
-      } else {
-        const 新恢复 = 调用.创建恢复({ threadId: "thread", cwd: "." });
-        void 新恢复.结果.catch(() => undefined);
-      }
-      调用.关闭();
-      协议.close();
-      输出.end();
-    }
-  });
   it("区分明确拒绝和注册结果未知", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
@@ -395,7 +296,6 @@ describe("原生目标调用", () => {
     };
     await expect(调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, 准备)).rejects.toThrow("write failed");
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
     协议.close();
     输出.end();
   });
@@ -547,7 +447,6 @@ describe("原生目标调用", () => {
     expect(已结束).toBe(false);
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
     放行();
     await 断言;
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
@@ -574,7 +473,6 @@ describe("原生目标调用", () => {
     expect(准备).not.toHaveBeenCalled();
     await expect(调用.运行目标({ threadId: "thread", cwd: "." }))
       .rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
     协议.close();
     输出.end();
@@ -601,41 +499,6 @@ describe("原生目标调用", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
     协议.close();
-    输出.end();
-  });
-
-  it("按线程分发恢复响应并在关闭时解除等待", async () => {
-    const 输出 = new PassThrough();
-    const 输入 = new PassThrough();
-    const 命令: Record<string, unknown>[] = [];
-    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
-    const 传输 = new 原生桥接传输(输出, 输入);
-    let 调用!: 原生目标调用;
-    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
-      bridgeControl: { method: 传输.控制方法, onEvent: (事件) => 调用.处理事件(事件) }
-    });
-    调用 = new 原生目标调用(传输, 协议);
-    协议.start();
-    const 轮次: string[] = [];
-    const { 控制: 恢复, 结果 } = 调用.创建恢复({ threadId: "thread", cwd: ".", onTurnStarted: (id) => { 轮次.push(id); } });
-    const 结果断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
-    expect(() => 调用.创建恢复({ threadId: "thread", cwd: "." })).toThrow();
-    await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_BUSY" });
-    const 开始 = 恢复.开始(1000);
-    await new Promise((完成) => setImmediate(完成));
-    输出.write(`${JSON.stringify({ type: "goal/started", operationId: 恢复.操作, threadId: "thread" })}\n`);
-    await 开始;
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 恢复.操作, threadId: "thread", event: { type: "turnStarted", turnId: "early" } })}\n`);
-    await new Promise((完成) => setImmediate(完成));
-    expect(轮次).toEqual(["early"]);
-    const 请求 = 恢复.请求("thread/resume", { threadId: "thread" }, 1000);
-    const 断言 = expect(请求).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
-    await new Promise((完成) => setImmediate(完成));
-    expect(命令.map((值) => 值.type)).toEqual(["goal/start", "goal/recoveryRequest"]);
-    调用.关闭();
-    协议.close();
-    await 断言;
-    await 结果断言;
     输出.end();
   });
 

@@ -5,7 +5,6 @@ import { isThreadGoal, type GoalRunOptions, type ThreadGoal } from "./goal.js";
 import { buildTurnInterruptParams, buildTurnSteerParams, extractTotalTokens, handleTurnServerRequest, parseCodexErrorNotification, type TurnInterruptOptions, type TurnSteerOptions } from "./turn.js";
 import type { CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
 import type { 原生桥接传输 } from "./原生桥接传输.js";
-import { 原生恢复IPC } from "./原生恢复IPC.js";
 
 type 运行 = {
   options: GoalRunOptions;
@@ -53,7 +52,6 @@ export type 桥接清理状态 =
 /** 只负责传递事件和执行回调；目标状态与终态由 Rust 确定。 */
 export class 原生目标调用 {
   private readonly 运行中 = new Map<string, 运行>();
-  private readonly 恢复中 = new Map<string, 原生恢复IPC>();
   private readonly 准备中 = new Set<string>();
   private readonly 不确定线程 = new Set<string>();
   private readonly 轮次等待 = new Map<string, 轮次等待>();
@@ -78,7 +76,7 @@ export class 原生目标调用 {
   }
 
   是否跟踪(线程: string): boolean {
-    return this.不确定线程.has(线程) || this.恢复中.has(线程) || this.准备中.has(线程)
+    return this.不确定线程.has(线程) || this.准备中.has(线程)
       || [...this.运行中.values()].some((项) => 项.options.threadId === 线程)
       || [...this.轮次等待.values()].some((项) => 项.线程 === 线程);
   }
@@ -253,39 +251,6 @@ export class 原生目标调用 {
     return 结果;
   }
 
-  创建恢复(选项: GoalRunOptions): { 控制: 原生恢复IPC; 结果: Promise<CodexTurnResult> } {
-    const 线程 = 选项.threadId;
-    if (this.不确定线程.has(线程)) throw new TwinnyError("Goal preparation outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
-    if (this.准备中.has(线程) || this.恢复中.has(线程) || [...this.运行中.values()].some((运行) => 运行.options.threadId === 线程)) {
-      throw new TwinnyError("This thread already has a tracked Goal", "CODEX_THREAD_GOAL_BUSY");
-    }
-    const 恢复 = new 原生恢复IPC(this.传输, this.协议, 线程, () => {
-      if (this.恢复中.get(线程) !== 恢复) return;
-      this.不确定线程.add(线程);
-      this.失败(恢复.操作, new TwinnyError("Recovery connection closed; outcome may be unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
-    });
-    let 完成!: (result: CodexTurnResult) => void;
-    let 拒绝!: (error: Error) => void;
-    const 结果 = new Promise<CodexTurnResult>((resolve, reject) => { 完成 = resolve; 拒绝 = reject; });
-    void 结果.catch(() => undefined);
-    this.恢复中.set(线程, 恢复);
-    this.运行中.set(恢复.操作, { options: 选项, 串行: Promise.resolve(), 完成, 拒绝, 积压字节: 0, 已收到结果: false });
-    return { 控制: 恢复, 结果 };
-  }
-
-  async 释放恢复(恢复: 原生恢复IPC): Promise<void> {
-    if (this.恢复中.get(恢复.线程) !== 恢复) return;
-    await 恢复.停止();
-    if (this.恢复中.get(恢复.线程) !== 恢复) return;
-    this.恢复中.delete(恢复.线程);
-    const 项 = this.运行中.get(恢复.操作);
-    if (项) {
-      this.运行中.delete(恢复.操作);
-      项.拒绝(new TwinnyError("Recovery tracking ended", "GOAL_RECOVERY_CLOSED"));
-    }
-    恢复.关闭();
-  }
-
   处理事件(值: unknown): void {
     if (!对象(值) || typeof 值.type !== "string") return;
     if (值.type === "goal/pauseResponse" && typeof 值.requestId === "string") {
@@ -314,15 +279,6 @@ export class 原生目标调用 {
         const code = 对象(值.error) && typeof 值.error.code === "string" ? 值.error.code : "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN";
         this.结束轮次请求(值.requestId, code === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" || !["CODEX_THREAD_GOAL_FAILED", "GOAL_RECOVERY_UNAVAILABLE"].includes(code), code);
       } else this.结束轮次请求(值.requestId, false);
-      return;
-    }
-    const 恢复控制 = typeof 值.threadId === "string" ? this.恢复中.get(值.threadId) : undefined;
-    if (恢复控制?.处理事件(值)) {
-      if (值.type === "goal/rejected" && typeof 值.operationId === "string") {
-        const 结果未知 = 值.outcomeUnknown === true || 恢复控制.跟踪已确认;
-        if (结果未知) this.不确定线程.add(恢复控制.线程);
-        this.失败(值.operationId, new TwinnyError("Recovery tracking was rejected", 结果未知 ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "GOAL_RECOVERY_UNAVAILABLE"));
-      }
       return;
     }
     if (值.type === "cleanup") {
@@ -422,11 +378,6 @@ export class 原生目标调用 {
           await Promise.all([...this.暂停等待.values()].filter((等待) => 等待.操作 === 操作).map((等待) => 等待.结算));
           if (this.运行中.get(操作) !== 项) return;
           this.运行中.delete(操作);
-          const 恢复 = this.恢复中.get(项.options.threadId);
-          if (恢复?.操作 === 操作) {
-            this.恢复中.delete(项.options.threadId);
-            恢复.关闭();
-          }
           项.完成(事件.result as unknown as CodexTurnResult);
           break;
       }
@@ -501,11 +452,6 @@ export class 原生目标调用 {
     if (this.准备中.has(项.options.threadId)) this.不确定线程.add(项.options.threadId);
     this.运行中.delete(操作);
     项.准备?.reject(错误);
-    const 恢复 = this.恢复中.get(项.options.threadId);
-    if (恢复?.操作 === 操作) {
-      this.恢复中.delete(项.options.threadId);
-      恢复.关闭();
-    }
     项.拒绝(错误);
     if (this.准备中.has(项.options.threadId)) 项.停止延后 = true;
     else void this.传输.发送控制({ type: "goal/stop", operationId: 操作, threadId: 项.options.threadId }).catch(() => undefined);
@@ -514,9 +460,6 @@ export class 原生目标调用 {
   关闭(): void {
     for (const requestId of this.暂停等待.keys()) this.结束暂停请求(requestId, true);
     for (const requestId of this.轮次等待.keys()) this.结束轮次请求(requestId, true);
-    const 恢复项 = [...this.恢复中.values()];
-    this.恢复中.clear();
-    for (const 恢复 of 恢复项) 恢复.关闭();
     for (const [操作, 项] of this.运行中) {
       if (!项.已收到结果) this.失败(操作, new TwinnyError("Codex bridge closed", "CODEX_PROTOCOL_CLOSED"));
     }
