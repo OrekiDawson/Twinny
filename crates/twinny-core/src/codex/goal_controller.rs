@@ -302,6 +302,7 @@ enum 命令 {
         绑定: Option<(String, u64)>,
         准备: bool,
         运行暂停: bool,
+        运行更新: bool,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
         屏障: Option<oneshot::Sender<()>>,
         方法: String,
@@ -794,6 +795,7 @@ impl 目标控制器 {
                 绑定: None,
                 准备: false,
                 运行暂停: false,
+                运行更新: false,
                 租约检查: None,
                 屏障: None,
                 方法,
@@ -824,6 +826,7 @@ impl 目标控制器 {
                 绑定: Some((操作, 代次)),
                 准备: false,
                 运行暂停: false,
+                运行更新: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法,
@@ -855,6 +858,7 @@ impl 目标控制器 {
                 绑定: Some((操作, 代次)),
                 准备: false,
                 运行暂停: true,
+                运行更新: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法,
@@ -864,6 +868,33 @@ impl 目标控制器 {
             })
             .await
             .map_err(|_| 恢复请求错误::已关闭)?;
+        接收.await.map_err(|_| 恢复请求错误::已关闭)?
+    }
+
+    /// 更新正在跟踪的 Goal，绑定操作代次、租约和事件消费屏障。
+    pub async fn 运行目标更新绑定(
+        &self,
+        目标身份 { 操作, 线程, 代次 }: 目标身份,
+        objective: String,
+        超时: Duration,
+        租约检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        屏障: oneshot::Sender<()>,
+    ) -> Result<Value, 恢复请求错误> {
+        let (发送, 接收) = oneshot::channel();
+        let 参数 = json!({"threadId":线程,"objective":objective});
+        self.命令.send(命令::恢复请求 {
+            线程,
+            绑定: Some((操作, 代次)),
+            准备: false,
+            运行暂停: false,
+            运行更新: true,
+            租约检查: Some(租约检查),
+            屏障: Some(屏障),
+            方法: "thread/goal/set".into(),
+            参数,
+            超时,
+            回复: 发送,
+        }).await.map_err(|_| 恢复请求错误::已关闭)?;
         接收.await.map_err(|_| 恢复请求错误::已关闭)?
     }
 
@@ -916,6 +947,7 @@ impl 目标控制器 {
                 绑定: Some((操作, 代次)),
                 准备: true,
                 运行暂停: false,
+                运行更新: false,
                 租约检查,
                 屏障: Some(屏障),
                 方法,
@@ -1560,23 +1592,24 @@ async fn 运行(
                     if 事件.屏障(屏障).is_err() { break '控制循环; }
                     let _ = 回复.send(Ok(()));
                 }
-                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 租约检查, 屏障, 方法, mut 参数, 超时, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 运行更新, 租约检查, 屏障, 方法, mut 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
-                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 运行暂停 { !项.恢复准备中 && !项.待派发 && 项.已响应 } else if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
+                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 运行暂停 || 运行更新 { !项.恢复准备中 && !项.待派发 && 项.已响应 } else if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
                     if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
                         || (运行暂停 && (!matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set") || (方法 == "thread/goal/set" && 参数["status"] != "paused")))
+                        || (运行更新 && (方法 != "thread/goal/set" || 参数.as_object().is_none_or(|对象| 对象.len() != 2) || 参数["objective"].as_str().is_none_or(str::is_empty) || 路由.获取(&线程).is_none_or(|投影| 投影.目标状态() != Some("active"))))
                         || if 准备 { !matches!(方法.as_str(), "thread/read" | "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
-                        || (方法 == "thread/goal/set" && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active"))
+                        || (方法 == "thread/goal/set" && !运行更新 && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active"))
                             || 参数.as_object().is_none_or(|对象| 对象.keys().any(|键| !matches!(键.as_str(), "threadId" | "status" | "origin")))
                             || 参数.get("origin").is_some_and(|来源| 来源.as_str() != Some(if 运行暂停 { "user" } else { "automatic" })))) {
                         let _ = 回复.send(Err(恢复请求错误::不可用)); continue;
                     }
-                    if 方法 == "thread/goal/set" {
+                    if 方法 == "thread/goal/set" && !运行更新 {
                         参数["origin"] = json!(if 运行暂停 { "user" } else { "automatic" });
                     }
                     if 方法 == "thread/goal/set" && 参数["status"] == "active" { 项.激活写入已发 = true; }
@@ -4152,6 +4185,42 @@ mod tests {
         ));
         控制.恢复就绪("a".into()).await.unwrap();
         assert!(matches!(控制.关闭().await, Ok(())));
+    }
+
+    #[tokio::test]
+    async fn 活动目标更新只发送目标文本并拒绝错误代次和暂停参数() {
+        let 进程 = test_app_server(
+            r#"$q=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=@{threadId='a';status='active';objective='old'}}}|ConvertTo-Json -Compress -Depth 10)); $q=[Console]::In.ReadLine()|ConvertFrom-Json; if($q.method -ne 'thread/goal/set' -or $q.params.objective -ne 'new' -or @($q.params.PSObject.Properties).Count -ne 2){exit 3}; [Console]::Out.WriteLine('{"method":"fixture/before-update-response"}'); [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=@{threadId='a';status='active';objective='new'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r q; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active","objective":"old"}}}'; IFS= read -r q; case "$q" in *'"objective":"new"'*'"threadId":"a"'*) ;; *) exit 3 ;; esac; case "$q" in *'"status"'*|*'"origin"'*) exit 4 ;; esac; printf '%s\n' '{"method":"fixture/before-update-response"}' '{"id":2,"result":{"goal":{"threadId":"a","status":"active","objective":"new"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let 已见事件 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let 消费标记 = 已见事件.clone();
+        let 消费 = tokio::spawn(async move { while let Some(事件) = 事件.recv().await {
+            if let 目标控制事件::上游 { 事件: AppServerEvent::Notification(值), .. } = 事件
+                && 值["method"] == "fixture/before-update-response" {
+                消费标记.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }});
+        let 代次 = 控制.开始带代次(参数("a", "op", Duration::from_secs(5))).await.unwrap();
+        let 身份 = || 目标身份 { 操作: "op".into(), 线程: "a".into(), 代次 };
+        控制.等待运行暂停就绪(身份()).await.unwrap();
+        let 检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = std::sync::Arc::new(|| true);
+        let (屏障, _) = oneshot::channel();
+        assert_eq!(控制.运行暂停请求绑定(身份(), "thread/goal/set".into(), json!({"threadId":"a","status":"paused","objective":"new"}), Duration::from_secs(5), 检查.clone(), 屏障).await, Err(恢复请求错误::不可用));
+        let (屏障, _) = oneshot::channel();
+        let 错误身份 = 目标身份 { 操作: "op".into(), 线程: "a".into(), 代次: 代次 + 1 };
+        assert_eq!(控制.运行目标更新绑定(错误身份, "new".into(), Duration::from_secs(5), 检查.clone(), 屏障).await, Err(恢复请求错误::不可用));
+        let (屏障, _) = oneshot::channel();
+        assert_eq!(控制.运行目标更新绑定(身份(), "new".into(), Duration::from_secs(5), std::sync::Arc::new(|| false), 屏障).await, Err(恢复请求错误::租约失权));
+        let (屏障, 确认) = oneshot::channel();
+        let 响应 = 控制.运行目标更新绑定(身份(), "new".into(), Duration::from_secs(5), 检查, 屏障).await.unwrap();
+        确认.await.unwrap();
+        assert!(已见事件.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(响应["goal"]["objective"], "new");
+        控制.关闭().await.unwrap();
+        消费.await.unwrap();
     }
 
     #[tokio::test]
