@@ -84,6 +84,13 @@ export interface TurnStartOptions {
 export interface TurnRequestOptions {
   requestTimeoutMs?: number;
   completionTimeoutMs?: number;
+  nativeAdapter?: NativeTurnAdapter;
+}
+
+export interface NativeTurnAdapter {
+  start(options: TurnStartOptions, timeouts: { requestTimeoutMs?: number; completionTimeoutMs?: number }): Promise<CodexTurnResult>;
+  steer(options: TurnSteerOptions): Promise<void>;
+  interrupt(options: TurnInterruptOptions): Promise<void>;
 }
 
 const activeTurnAccumulators = new WeakMap<
@@ -376,6 +383,20 @@ export async function startCodexTurn(
   options: TurnStartOptions,
   requestOptions: TurnRequestOptions = {}
 ): Promise<CodexTurnResult> {
+  if (requestOptions.nativeAdapter) {
+    const onServerRequest = (request: CodexRequestMessage): void => {
+      handleTurnServerRequest(protocol, options, request);
+    };
+    protocol.on("serverRequest", onServerRequest);
+    try {
+      return await requestOptions.nativeAdapter.start(options, {
+        requestTimeoutMs: requestOptions.requestTimeoutMs,
+        completionTimeoutMs: requestOptions.completionTimeoutMs
+      });
+    } finally {
+      protocol.off("serverRequest", onServerRequest);
+    }
+  }
   const accumulator = new TurnOutputAccumulator(options.threadId, undefined, {
     onTurnStarted: options.onTurnStarted,
     onAgentMessage: options.onAgentMessage,
@@ -488,14 +509,16 @@ export async function compactCodexThread(
   }
 }
 
-export async function steerCodexTurn(protocol: CodexProtocolClient, options: TurnSteerOptions): Promise<void> {
+export async function steerCodexTurn(protocol: CodexProtocolClient, options: TurnSteerOptions, nativeAdapter?: NativeTurnAdapter): Promise<void> {
+  if (nativeAdapter) return nativeAdapter.steer(options);
   await protocol.request<Record<string, never>, TurnSteerParams>("turn/steer", buildTurnSteerParams(options));
   for (const accumulator of activeTurnAccumulators.get(protocol)?.get(options.threadId) ?? []) {
     accumulator.recordSuccessfulSteer(options.turnId);
   }
 }
 
-export async function interruptCodexTurn(protocol: CodexProtocolClient, options: TurnInterruptOptions): Promise<void> {
+export async function interruptCodexTurn(protocol: CodexProtocolClient, options: TurnInterruptOptions, nativeAdapter?: NativeTurnAdapter): Promise<void> {
+  if (nativeAdapter) return nativeAdapter.interrupt(options);
   await protocol.request<Record<string, never>, TurnInterruptParams>(
     "turn/interrupt",
     buildTurnInterruptParams(options)

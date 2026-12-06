@@ -1,0 +1,356 @@
+import { PassThrough, Writable } from "node:stream";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { CodexProtocolClient } from "./protocol.js";
+import { 原生桥接传输 } from "./原生桥接传输.js";
+
+describe("原生桥接客户端请求取消", () => {
+  it("上游 EOF 后仍交付已缓冲的有效票据响应", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const result = client.request("test");
+    const id = (frames[0].message as { id: string }).id;
+    output.end(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    client.start();
+    await expect(result).resolves.toBe("ok");
+    await client.waitForClose();
+  });
+  it("end 先于末尾响应分发时票据仍有效", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const result = client.request("test");
+    const id = (frames[0].message as { id: string }).id;
+    let ticketAtEnd: number | undefined;
+    transport.协议输入.once("end", () => {
+      ticketAtEnd = (transport as unknown as { 票据: Map<string, number> }).票据.get(id);
+    });
+    const originalIterator = transport.协议输入[Symbol.asyncIterator].bind(transport.协议输入);
+    transport.协议输入[Symbol.asyncIterator] = async function* () {
+      for await (const chunk of { [Symbol.asyncIterator]: originalIterator }) {
+        if (!transport.协议输入.readableEnded) await once(transport.协议输入, "end");
+        yield chunk;
+      }
+    };
+    client.start();
+    output.end(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    await expect(result).resolves.toBe("ok");
+    await client.waitForClose();
+    expect(ticketAtEnd).toBe(frames[0].ticket);
+  });
+
+  it("阻塞期间取消排队请求不会发送，复用 ID 的新请求仍可完成", async () => {
+    const output = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    let release!: () => void;
+    const input = new Writable({ write(chunk, _encoding, done) {
+      frames.push(JSON.parse(chunk.toString()));
+      if (frames.length === 1) release = done; else done();
+    } });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const first = client.request("block");
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    abort.abort();
+    await old;
+    (client as unknown as { nextRequestId: number }).nextRequestId = 2;
+    const next = client.request("new");
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frames.map((frame) => (frame.message as { method?: string })?.method)).toEqual(["block", "new"]);
+    for (const frame of frames) {
+      const message = frame.message as { id: string; method: string };
+      output.write(`${JSON.stringify({ type: "upstream", ticket: frame.ticket, message: { id: message.id, result: message.method } })}\n`);
+    }
+    await expect(first).resolves.toBe("block");
+    await expect(next).resolves.toBe("new");
+    client.close(); output.end();
+  });
+
+  it("阻塞时外层队列超过字节上限即关闭连接", async () => {
+    const output = new PassThrough();
+    const input = new Writable({ write(_chunk, _encoding, _done) {} });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const pending = expect(client.request("block")).rejects.toBeDefined();
+    for (let i = 0; i < 10 && !transport.协议输出.destroyed; i++) {
+      client.notify("fill", { padding: "x".repeat(1024 * 1024) });
+    }
+    await pending;
+    expect(transport.协议输出.destroyed).toBe(true);
+    expect(transport.协议输出.writableLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+  });
+  it("阻塞期间重复排队取消也受外层字节上限约束", async () => {
+    const output = new PassThrough();
+    const input = new Writable({ write(_chunk, _encoding, _done) {} });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const blocked = expect(client.request("block")).rejects.toBeDefined();
+    const cancelled: Promise<unknown>[] = [];
+    for (let i = 0; i < 12 && !transport.协议输出.destroyed; i++) {
+      const abort = new AbortController();
+      cancelled.push(client.request("queued", { padding: "x".repeat(1024 * 1024) }, { signal: abort.signal }).catch(() => undefined));
+      abort.abort();
+    }
+    await Promise.all(cancelled);
+    await blocked;
+    expect(transport.协议输出.destroyed).toBe(true);
+    expect(transport.协议输出.writableLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+  });
+  it("旧响应已进入可读流但未分发时仍不能完成新请求", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    abort.abort();
+    await old;
+    (client as unknown as { nextRequestId: number }).nextRequestId = 1;
+    let settled = false;
+    const next = client.request("new").then((value) => { settled = true; return value; });
+    client.start();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    await expect(next).resolves.toBe("new");
+    client.close();
+    output.end();
+  });
+  it("取消帧等待写入时旧响应也不能完成复用编号的 Promise", async () => {
+    const output = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    let release!: () => void;
+    const input = new Writable({ write(chunk, _encoding, done) {
+      frames.push(JSON.parse(chunk.toString()));
+      if (frames.length === 1) release = done;
+      else done();
+    } });
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    abort.abort();
+    await old;
+    (client as unknown as { nextRequestId: number }).nextRequestId = 1;
+    let settled = false;
+    const next = client.request("new").then((value) => { settled = true; return value; });
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frames[1]).toEqual({ type: "cancelRequest", ticket: frames[0].ticket });
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    await expect(next).resolves.toBe("new");
+    client.close();
+    output.end();
+  });
+  it("旧票据响应不能完成复用同一编号的新 Promise", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
+    client.start();
+    const abort = new AbortController();
+    const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    abort.abort();
+    await old;
+    // Force the otherwise monotonically allocated ID to reproduce transport reuse.
+    (client as unknown as { nextRequestId: number }).nextRequestId = 1;
+    let settled = false;
+    const next = client.request("new").then((value) => { settled = true; return value; });
+    await new Promise((resolve) => setImmediate(resolve));
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    await expect(next).resolves.toBe("new");
+    client.close();
+    output.end();
+  });
+
+  it("序列化期间取消不会发送请求或取消帧", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: unknown[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出);
+    const abort = new AbortController();
+    await expect(client.request("test", { toJSON() { abort.abort(); return {}; } }, { signal: abort.signal }))
+      .rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    expect(frames).toEqual([]);
+    client.close();
+    output.end();
+  });
+
+  it.each(["message", "response"] as const)("%s 回调同步取消不会改变已收到的响应", async (event) => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出);
+    const abort = new AbortController();
+    client.on(event, () => abort.abort());
+    client.start();
+    const request = client.request("test", undefined, { signal: abort.signal });
+    const id = (frames[0].message as { id: string }).id;
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    await expect(request).resolves.toBe("ok");
+    expect(frames).toHaveLength(1);
+    client.close();
+    output.end();
+  });
+
+  it("旧响应晚到时不删除同编号新请求的票据", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    transport.协议输入.resume();
+    const writer = transport.协议输出 as typeof transport.协议输出 & { cancelRequest(id: string): void };
+    writer.write(JSON.stringify({ id: "same", method: "old" }));
+    writer.cancelRequest("same");
+    writer.write(JSON.stringify({ id: "same", method: "new" }));
+    await new Promise((resolve) => setImmediate(resolve));
+    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id: "same", result: "old" } })}\n`);
+    writer.cancelRequest("same");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frames[3]).toEqual({ type: "cancelRequest", ticket: frames[2].ticket });
+    expect(frames[2].ticket).not.toEqual(frames[0].ticket);
+    output.end();
+  });
+  it("超时和显式取消按发送顺序携带各自的唯一票据，通知及审批仍透传", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const frames: Record<string, unknown>[] = [];
+    input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
+    const transport = new 原生桥接传输(output, input);
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 10 });
+    client.start();
+    const timeout = expect(client.request("one")).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
+    await timeout;
+    const controller = new AbortController();
+    const aborted = expect(client.request("two", {}, { signal: controller.signal, timeoutMs: 0 })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+    controller.abort();
+    await aborted;
+    client.notify("test/notification");
+    client.respond("approval-id", { decision: "accept" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frames).toHaveLength(6);
+    expect(frames[0]).toMatchObject({ type: "sendCancelable", message: { method: "one" } });
+    expect(frames[1]).toEqual({ type: "cancelRequest", ticket: frames[0].ticket });
+    expect(frames[2]).toMatchObject({ type: "sendCancelable", message: { method: "two" } });
+    expect(frames[3]).toEqual({ type: "cancelRequest", ticket: frames[2].ticket });
+    expect(frames[0].ticket).not.toEqual(frames[2].ticket);
+    expect(frames[4]).toMatchObject({ type: "send", message: { method: "test/notification" } });
+    expect(frames[5]).toMatchObject({ type: "send", message: { id: "approval-id", result: { decision: "accept" } } });
+    client.close();
+    output.end();
+  });
+});
+
+describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接进程", () => {
+  it("提前响应遇到取消后仍按序交付通知和原始审批", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-early-cancel-"));
+    const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/bridge_early_upstream.rs"), "-o", exe]);
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    const transport = new 原生桥接传输(child.stdout, child.stdin);
+    const cleanup: unknown[] = [];
+    const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      requestTimeoutMs: 0,
+      bridgeControl: { method: transport.控制方法, onEvent: (event) => { cleanup.push(event); } }
+    });
+    const seen: string[] = [];
+    client.on("response", () => seen.push("response"));
+    client.on("notification", (message) => seen.push(message.method));
+    client.on("serverRequest", (message) => { seen.push(`${message.method}:${message.id}`); client.respond(message.id, { decision: "accept" }); });
+    const received = new Promise<void>((resolve) => client.on("notification", (message) => { if (message.method === "test/approvalReceived") resolve(); }));
+    client.start();
+    try {
+      const abort = new AbortController();
+      const result = expect(client.request("test/early", { padding: "x".repeat(2 * 1024 * 1024) }, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(dir, "early"))) {
+        if (Date.now() >= deadline) throw new Error("fixture did not send early response");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      abort.abort();
+      await result;
+      writeFileSync(join(dir, "gate"), "open");
+      await received;
+      expect(seen).toEqual(["test/after", "test/approval:approval-id", "test/approvalReceived"]);
+      client.close();
+      const [code] = await once(child, "exit");
+      await client.waitForDrain();
+      expect(code, stderr).toBe(1);
+      expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
+  it("超时后回收外部名额，迟到响应不影响后续请求", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-rpc-cancel-"));
+    const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/cancel_upstream.rs"), "-o", exe]);
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    const transport = new 原生桥接传输(child.stdout, child.stdin);
+    const cleanup: unknown[] = [];
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      requestTimeoutMs: 30,
+      bridgeControl: { method: transport.控制方法, onEvent: (event) => { cleanup.push(event); } }
+    });
+    protocol.start();
+    try {
+      for (let i = 0; i < 40; i++) {
+        await expect(protocol.request("test/hold")).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
+      }
+      const released = new Promise<void>((resolve) => protocol.on("notification", (message) => { if (message.method === "test/released") resolve(); }));
+      protocol.notify("test/release");
+      await released;
+      await expect(protocol.request("test/new", {}, { timeoutMs: 5000 })).resolves.toBe("new");
+      protocol.close();
+      const [code] = await once(child, "exit");
+      await protocol.waitForDrain();
+      expect(code, stderr).toBe(1);
+      expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+});

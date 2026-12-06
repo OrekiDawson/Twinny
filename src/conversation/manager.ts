@@ -1160,6 +1160,7 @@ interface ActiveTurn {
   stopPending?: boolean;
   stopTargetTurnId?: string;
   preserveQueueOnStop?: boolean;
+  advanceQueueOnStop?: boolean;
   recoveryGoalHoldReason?: string;
   goalPausedBeforeTurnCompleted?: boolean;
   resultText?: string;
@@ -5433,8 +5434,13 @@ export class ConversationManager {
       return;
     }
 
-    await this.options.repository.updateConversationSettings(context.conversationKey, { responseMode: "none" });
+    for (const [stateKey, state] of this.states) {
+      if (stateKey !== context.conversationKey && !stateKey.startsWith(`${context.conversationKey}_thread_`)) continue;
+      const hold = [state.active, ...state.suspendedActiveTurns].find((active) => active?.recoveryGoalHoldReason)?.recoveryGoalHoldReason;
+      if (hold) throw new Error(hold);
+    }
     const cleared = await this.cancelConversationStates(context.conversationKey);
+    await this.options.repository.updateConversationSettings(context.conversationKey, { responseMode: "none" });
     await this.replyControlBestEffort(message.messageId, `已停用该群，清空 ${cleared} 条待处理消息。`);
     await this.markMessagesCompletedBestEffort([message.messageId]);
   }
@@ -5445,11 +5451,11 @@ export class ConversationManager {
       if (stateKey !== conversationKey && !stateKey.startsWith(`${conversationKey}_thread_`)) {
         continue;
       }
+      await this.cancelActiveTurn(state);
+      await this.cancelAllSideTurns(state);
       const clearedMessages = await this.clearPendingMessagesBestEffort(state);
       cleared += clearedMessages.length;
       await this.markPendingMessagesClearedBestEffort(clearedMessages);
-      await this.cancelActiveTurn(state);
-      await this.cancelAllSideTurns(state);
     }
     return cleared;
   }
@@ -8624,6 +8630,14 @@ export class ConversationManager {
         );
       } catch (error) {
         if (state.active === active && !active.cancelRequested) {
+          if (errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") {
+            active.stopPending = true;
+            active.recoveryGoalHoldReason = "Goal 的执行结果未知；任务和队列已保留，须核对后再继续。";
+            this.stopAgentCardTimer(active);
+            await this.replyControlBestEffort(active.replyMessageId, active.recoveryGoalHoldReason);
+            this.log.warn({ threadId: active.threadId }, "goal outcome unknown; retaining task and queue");
+            return;
+          }
           if (params.recovering && errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_PAUSED") {
             active.stopPending = true;
             active.recoveryGoalHoldReason = "Goal 已暂停，但重启后无法确认原 turn 的最终状态；任务和队列已保留。";
@@ -10671,10 +10685,14 @@ export class ConversationManager {
       this.log.warn({ threadId: active.threadId, turnId: active.turnId, completedTurnId: active.completedTurnId }, "stop outcome remains unconfirmed");
       return;
     }
+    if (active.advanceQueueOnStop && active.stopPending && active.completedStatus !== "interrupted") {
+      this.log.warn({ threadId: active.threadId, turnId: active.turnId }, "goal interruption was not confirmed; retaining queue");
+      return;
+    }
     const stopped = active.stopPending && active.stopTargetTurnId && active.turnId === active.stopTargetTurnId && active.completedTurnId === active.stopTargetTurnId && active.completedStatus === "interrupted";
     if (stopped) {
       active.cancelRequested = true;
-      if (!active.preserveQueueOnStop) {
+      if (!active.preserveQueueOnStop && !active.advanceQueueOnStop) {
         state.queueNextMessage = false;
         await this.markPendingMessagesClearedBestEffort(await this.clearPendingMessagesBestEffort(state));
       }
@@ -10900,6 +10918,9 @@ export class ConversationManager {
     if (!active) {
       return false;
     }
+    if (active.recoveryGoalHoldReason) {
+      throw new Error(active.recoveryGoalHoldReason);
+    }
     if (options.confirmTerminal) {
       await this.confirmStopTerminal(active, options.cancelledByOpenId);
     }
@@ -10912,14 +10933,28 @@ export class ConversationManager {
         profile: active.profile,
         threadId: activeRuntimeThreadId(active)
       });
+      if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
       if (goal && active.kind !== "side") await this.refreshThreadGoalStatusBestEffort(goal);
     }
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (!options.confirmTerminal && !active.turnId && active.completedStatus === undefined) {
       throw new Error("任务尚未返回 turn ID，无法确认中断；请重试。");
     }
     const interruptResult = options.confirmTerminal ? "interrupted" : active.turnId ? await this.interruptActiveTurnBestEffort(active) : "missing";
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (interruptResult === "failed") {
       throw new Error("中断任务失败，无法确认任务已停止；请重试。");
+    }
+    if (!options.confirmTerminal && options.waitForCompletion && activeHasGoal(active) && active.completedStatus !== undefined &&
+      (active.completedStatus !== "interrupted" || active.completedTurnId !== active.turnId)) {
+      throw new Error("任务已结束，但未确认目标 turn 已中断。");
+    }
+    if (!options.confirmTerminal && options.waitForCompletion && activeHasGoal(active) && active.turnId && active.completedStatus === undefined) {
+      active.stopPending = true;
+      active.stopTargetTurnId = active.turnId;
+      active.advanceQueueOnStop = true;
+      if (interruptResult === "missing") throw new Error("Codex 未找到活动 turn，尚未确认最终状态；请稍后重试。");
+      return true;
     }
     const noCompletionExpected = active.completedStatus !== undefined || interruptResult === "missing";
     if (!options.waitForCompletion || noCompletionExpected) {
@@ -10954,11 +10989,13 @@ export class ConversationManager {
     if (activeHasGoal(active)) {
       if (!this.options.codex.pauseThreadGoal) throw new Error("无法暂停 Goal：当前 Codex 不支持暂停操作。");
       const goal = await this.options.codex.pauseThreadGoal({ profile: active.profile, threadId: activeRuntimeThreadId(active) });
+      if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
       if (!goal) throw new Error("尚未找到原生 Goal，无法确认暂停；请稍后重试。");
       if (goal.status === "active") throw new Error("原生 Goal 仍处于运行状态，无法确认暂停。");
       if (active.goal) active.goal.status = goal.status;
       if (active.kind !== "side") await this.refreshThreadGoalStatusBestEffort(goal);
     }
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (active.completedStatus !== undefined) {
       if (active.turnId && (!active.stopPending || active.stopTargetTurnId === active.turnId) && active.completedTurnId === active.turnId && active.completedStatus === "interrupted") return;
       throw new Error("任务已结束，但未确认目标 turn 已中断。");
@@ -10966,6 +11003,7 @@ export class ConversationManager {
     if (!active.turnId) throw new Error("任务尚未返回 turn ID，无法确认中断；请重试。");
     const targetTurnId = active.turnId;
     const interruptResult = await this.interruptActiveTurnBestEffort(active);
+    if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
     if (interruptResult === "failed") throw new Error("中断任务失败，无法确认任务已停止；请重试。");
     if (active.completedStatus !== undefined) {
       if (active.turnId === targetTurnId && active.completedTurnId === targetTurnId && active.completedStatus === "interrupted") return;
@@ -12999,6 +13037,14 @@ export class ConversationManager {
         active.resultError = result.error;
       } catch (error) {
         if (isActiveTurnCurrent(state, active) && !active.cancelRequested) {
+          if (errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") {
+            active.stopPending = true;
+            active.recoveryGoalHoldReason = "Goal 的执行结果未知；任务和队列已保留，须核对后再继续。";
+            this.stopAgentCardTimer(active);
+            await this.replyControlBestEffort(active.replyMessageId, active.recoveryGoalHoldReason);
+            this.log.warn({ threadId: active.threadId }, "goal outcome unknown; retaining task and queue");
+            return;
+          }
           // The preceding turn completed; a native pause detected before resume is not a failed turn.
           if (error instanceof TwinnyError && error.code === "CODEX_THREAD_GOAL_PAUSED" &&
               isThreadGoal(error.cause) && error.cause.status === "paused" &&
