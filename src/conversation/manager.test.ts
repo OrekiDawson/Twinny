@@ -17921,6 +17921,16 @@ describe("ConversationManager", () => {
     expect(codex.runGoal).not.toHaveBeenCalled();
     expect(codex.clearThreadGoal).not.toHaveBeenCalled();
     expect(repository.markLarkMessagesFailed).not.toHaveBeenCalledWith(["m_goal_unknown"]);
+    manager.submitIncoming(message("m_stop_unknown", "/stop"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_stop_unknown", expect.stringContaining("执行结果未知")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(codex.clearThreadGoal).not.toHaveBeenCalled();
+    manager.submitIncoming(message("m_next_unknown", "/next"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_next_unknown", expect.stringContaining("执行结果未知")));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.pauseThreadGoal).not.toHaveBeenCalled();
+    expect(codex.startTurn).not.toHaveBeenCalled();
   });
 
   it("does not start a normal recovery turn when a persisted Goal cannot be read", async () => {

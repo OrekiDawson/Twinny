@@ -10908,6 +10908,9 @@ export class ConversationManager {
     if (!active) {
       return false;
     }
+    if (active.recoveryGoalHoldReason) {
+      throw new Error(active.recoveryGoalHoldReason);
+    }
     if (options.confirmTerminal) {
       await this.confirmStopTerminal(active, options.cancelledByOpenId);
     }
