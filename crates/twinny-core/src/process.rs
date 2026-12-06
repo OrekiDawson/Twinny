@@ -2627,18 +2627,45 @@ mod tests {
             .unwrap();
         assert!(开始时间.elapsed() < Duration::from_millis(250));
 
-        // 回退依次等待 taskkill 和作业对象回收，各自最长 10 秒。
-        let 状态 = tokio::time::timeout(Duration::from_secs(25), 子进程.wait())
+        // wait() reports root status, not completion of the background fallback.
+        // Check its published result before waiting for the root status.
+        let 回退 = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                if let Some(记录) = 子进程.回退完成.lock().unwrap().clone() {
+                    break 记录;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background process-tree fallback did not publish its result");
+        assert!(回退.错误.is_none(), "fallback failed: {:?}", 回退.错误);
+        assert!(子进程.清理流程已推进.load(std::sync::atomic::Ordering::Acquire));
+        let 状态 = tokio::time::timeout(Duration::from_secs(10), 子进程.wait())
             .await
-            .expect("background taskkill did not stop and reap the child")
+            .expect("root process was not reaped after fallback")
             .unwrap();
         assert!(!状态.success());
-        assert!(
-            子进程
-                .清理流程已推进
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
+        assert!(子进程.cleanup_error().is_none(), "cleanup error: {:?}", 子进程.cleanup_error());
         assert_windows_process_exits(descendant_id).await;
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn 等待根状态不证明排队回退已经完成() {
+        use std::sync::atomic::Ordering;
+
+        let mut 进程 = ProcessSpec::new("pwsh.exe", Path::new("."))
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"])
+            .spawn()
+            .unwrap();
+        // Simulate a queued fallback whose worker has not yet published.
+        进程.清理回退已排队.store(true, Ordering::Release);
+        let 状态 = tokio::time::timeout(Duration::from_secs(10), 进程.wait())
+            .await.expect("root wait timed out").unwrap();
+        assert!(状态.success());
+        assert!(!进程.清理流程已推进.load(Ordering::Acquire));
+        assert!(进程.回退完成.lock().unwrap().is_none());
     }
 
     #[tokio::test]
