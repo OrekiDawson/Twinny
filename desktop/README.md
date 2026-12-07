@@ -8,7 +8,9 @@ text messages and turn errors. A text message can start a turn in that session;
 the view updates after the turn finishes. Other item types and live updates are
 not shown, and interactive approval requests are not supported.
 Concurrent turns for the same session are rejected by the host. An uncertain
-turn remains blocked across restarts; manual recovery is not yet available.
+turn remains blocked across restarts. Checking its result only unblocks a turn
+with a recorded turn ID and a matching terminal status in an idle thread.
+Older unknown turns without an ID remain blocked and require separate recovery.
 The app-server process is closed after each request. Kody and release readiness
 are not connected. Failures and missing status remain explicitly unavailable.
 

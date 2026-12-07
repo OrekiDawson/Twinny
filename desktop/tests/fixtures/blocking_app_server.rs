@@ -13,7 +13,11 @@ fn main() {
         } else if line.contains("\"method\":\"thread/resume\"") {
             Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
         } else if line.contains("\"method\":\"thread/read\"") {
-            Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
+            if mode == "recovery" {
+                Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
+            } else {
+                Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
+            }
         } else if line.contains("\"method\":\"turn/start\"") {
             if mode == "approval" {
                 writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();

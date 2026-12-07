@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::time::Duration;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -30,6 +30,7 @@ struct Session {
 struct SessionHistory {
     id: String,
     status: Option<String>,
+    recovered_turn_status: Option<String>,
     entries: Vec<HistoryEntry>,
 }
 
@@ -56,13 +57,18 @@ impl TurnRegistry {
         Ok(file)
     }
 
-    fn read_unknown(&self) -> Result<HashSet<String>, &'static str> {
+    fn read_unknown(&self) -> Result<HashMap<String, Option<String>>, &'static str> {
         let _lock = self.journal_lock()?;
-        let mut unknown = HashSet::new();
+        let mut unknown = HashMap::new();
         match std::fs::read_to_string(&self.journal) {
             Ok(contents) => for line in contents.lines() {
-                let entry: (String, bool) = serde_json::from_str(line).map_err(|_| "turn_guard_unavailable")?;
-                if entry.1 { unknown.insert(entry.0); } else { unknown.remove(&entry.0); }
+                let entry: Value = serde_json::from_str(line).map_err(|_| "turn_guard_unavailable")?;
+                let values = entry.as_array().ok_or("turn_guard_unavailable")?;
+                let id = values.first().and_then(Value::as_str).ok_or("turn_guard_unavailable")?;
+                let is_unknown = values.get(1).and_then(Value::as_bool).ok_or("turn_guard_unavailable")?;
+                let turn = match values.get(2) { None | Some(Value::Null) => None, Some(Value::String(id)) if !id.is_empty() => Some(id.clone()), _ => return Err("turn_guard_unavailable") };
+                if values.len() > 3 { return Err("turn_guard_unavailable"); }
+                if is_unknown { unknown.insert(id.to_owned(), turn); } else { unknown.remove(id); }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
             Err(_) => return Err("turn_guard_unavailable"),
@@ -83,10 +89,10 @@ impl TurnRegistry {
         Ok(registry)
     }
 
-    fn append(&self, id: &str, unknown: bool) -> Result<(), &'static str> {
+    fn append(&self, id: &str, unknown: bool, turn: Option<&str>) -> Result<(), &'static str> {
         let _lock = self.journal_lock()?;
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.journal).map_err(|_| "turn_guard_unavailable")?;
-        writeln!(file, "{}", serde_json::to_string(&(id, unknown)).map_err(|_| "turn_guard_unavailable")?).map_err(|_| "turn_guard_unavailable")?;
+        writeln!(file, "{}", serde_json::to_string(&(id, unknown, turn)).map_err(|_| "turn_guard_unavailable")?).map_err(|_| "turn_guard_unavailable")?;
         file.sync_all().map_err(|_| "turn_guard_unavailable")
     }
 
@@ -94,7 +100,7 @@ impl TurnRegistry {
         let mut state = self.state.lock().map_err(|_| "turn_guard_unavailable")?;
         if state.active.contains(id) { return Err("turn_busy"); }
         let file = self.thread_lock(id)?;
-        if self.read_unknown()?.contains(id) { return Err("result_unknown"); }
+        if self.read_unknown()?.contains_key(id) { return Err("result_unknown"); }
         state.active.insert(id.to_owned());
         Ok(TurnLease { registry: self, id: id.to_owned(), _file: file })
     }
@@ -105,7 +111,7 @@ fn turn_state(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<&'
     let state = registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
     if state.active.contains(&id) { return Ok("busy"); }
     let _file = match registry.thread_lock(&id) { Ok(file) => file, Err("turn_busy") => return Ok("busy"), Err(error) => return Err(error) };
-    Ok(if registry.read_unknown()?.contains(&id) { "unknown" } else { "ready" })
+    Ok(if registry.read_unknown()?.contains_key(&id) { "unknown" } else { "ready" })
 }
 
 struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: std::fs::File }
@@ -114,12 +120,16 @@ impl TurnLease<'_> {
     fn mark_unknown(&self) -> Result<(), &'static str> {
         let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
         state.unknown.insert(self.id.clone());
-        self.registry.append(&self.id, true)
+        self.registry.append(&self.id, true, None)
+    }
+
+    fn record_turn(&self, turn: &str) -> Result<(), &'static str> {
+        self.registry.append(&self.id, true, Some(turn))
     }
 
     fn complete(&self) -> Result<(), &'static str> {
         let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
-        self.registry.append(&self.id, false)?;
+        self.registry.append(&self.id, false, None)?;
         state.unknown.remove(&self.id);
         Ok(())
     }
@@ -155,7 +165,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
             entries.push(HistoryEntry { kind: "error".into(), text: text.into() });
         }
     }
-    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), entries })
+    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, entries })
 }
 
 #[tauri::command]
@@ -172,6 +182,47 @@ async fn resume_session(id: String) -> Result<SessionHistory, &'static str> {
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     result
+}
+
+fn recovery_history(value: Value, thread_id: &str, turn_id: &str) -> Result<SessionHistory, &'static str> {
+    let thread = value.pointer("/result/thread").ok_or("result_unknown")?;
+    if thread.get("id").and_then(Value::as_str) != Some(thread_id)
+        || thread.pointer("/status/type").and_then(Value::as_str) != Some("idle") {
+        return Err("result_unknown");
+    }
+    let turns = thread.get("turns").and_then(Value::as_array).ok_or("result_unknown")?;
+    let mut matching = turns.iter().filter(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id));
+    let turn = matching.next().ok_or("result_unknown")?;
+    if matching.next().is_some() || !matches!(turn.get("status").and_then(Value::as_str), Some("completed" | "failed" | "interrupted")) {
+        return Err("result_unknown");
+    }
+    let status = turn.get("status").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+    let mut history = parse_history(value, thread_id).map_err(|_| "result_unknown")?;
+    history.recovered_turn_status = Some(status);
+    Ok(history)
+}
+
+#[tauri::command]
+async fn recover_turn(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<SessionHistory, &'static str> {
+    recover_turn_inner(id, &registry).await
+}
+
+async fn recover_turn_inner(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let _lock = registry.thread_lock(&id)?;
+    let turn = registry.read_unknown()?.get(&id).cloned().flatten().ok_or("result_unknown")?;
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "result_unknown")?;
+        let response = process.request(2, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+        recovery_history(response, &id, &turn)
+    }).await.unwrap_or(Err("result_unknown"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    let history = result?;
+    registry.append(&id, false, None)?;
+    Ok(history)
 }
 
 fn completed_turn(event: &Value, thread_id: &str, turn_id: &str) -> bool {
@@ -199,6 +250,8 @@ async fn send_turn_inner(id: String, text: String, registry: &TurnRegistry) -> R
         lease.mark_unknown()?;
         let response = process.request(3, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]})).await.map_err(|_| "result_unknown")?;
         let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+        if turn_id.is_empty() { return Err("result_unknown"); }
+        lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
         loop {
             match process.next_event().await.map_err(|_| "result_unknown")? {
                 AppServerEvent::Notification(event) if completed_turn(&event, &id, &turn_id) => break,
@@ -278,6 +331,25 @@ mod tests {
     }
 
     #[test]
+    fn recovery_requires_matching_terminal_turn_and_idle_thread() {
+        let base = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"id":"t","status":"completed","items":[]}]}}});
+        for status in ["completed", "failed", "interrupted"] {
+            let mut response = base.clone();
+            response["result"]["thread"]["turns"][0]["status"] = json!(status);
+            assert_eq!(recovery_history(response, "a", "t").unwrap().recovered_turn_status.as_deref(), Some(status));
+        }
+        assert!(recovery_history(base.clone(), "b", "t").is_err());
+        assert!(recovery_history(base.clone(), "a", "other").is_err());
+        let mut active = base.clone(); active["result"]["thread"]["status"]["type"] = json!("active");
+        assert!(recovery_history(active, "a", "t").is_err());
+        let mut pending = base.clone(); pending["result"]["thread"]["turns"][0]["status"] = json!("inProgress");
+        assert!(recovery_history(pending, "a", "t").is_err());
+        let mut duplicate = base.clone(); duplicate["result"]["thread"]["turns"].as_array_mut().unwrap().push(json!({"id":"t","status":"completed"}));
+        assert!(recovery_history(duplicate, "a", "t").is_err());
+        assert!(recovery_history(json!({"error":{"code":-1}}), "a", "t").is_err());
+    }
+
+    #[test]
     fn turn_guard_rejects_parallel_and_persists_unknown() {
         let path = std::env::temp_dir().join(format!("twinny-guard-{}.jsonl", std::process::id()));
         let registry = TurnRegistry::load(path.clone()).unwrap();
@@ -354,6 +426,22 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=recovery"]
+    async fn recovery_reads_recorded_turn_without_retry() {
+        let path = std::env::temp_dir().join(format!("twinny-recover-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        let lease = registry.begin("fixture-session").unwrap();
+        lease.mark_unknown().unwrap();
+        lease.record_turn("fixture-turn").unwrap();
+        drop(lease);
+        let history = recover_turn_inner("fixture-session".into(), &registry).await.unwrap();
+        assert_eq!(history.recovered_turn_status.as_deref(), Some("failed"));
+        assert!(history.entries.iter().any(|entry| entry.text == "fixture failure"));
+        assert!(registry.begin("fixture-session").is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires blocking fixture codex.exe on PATH and TWINNY_FIXTURE_PIDS"]
     async fn simultaneous_submissions_are_rejected() {
         let path = std::env::temp_dir().join(format!("twinny-parallel-{}.jsonl", std::process::id()));
@@ -382,7 +470,7 @@ fn main() {
             app.manage(registry);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
