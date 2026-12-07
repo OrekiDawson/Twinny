@@ -907,6 +907,7 @@ impl Kody服务 {
                 let 旧结果 = Arc::clone(&项.结果);
                 let 旧标识 = 项.标识.clone();
                 drop(缓存);
+                // 标识是无需 JSON 转义的小写十六进制；若格式改变，须重新校验响应字节数。
                 if 续页匹配
                     && 旧标识.len() == 快照.len()
                     && let Some((前缀, 尾部)) = 当前页["nextPage"]
@@ -1702,7 +1703,7 @@ fn 意见分页结果(
     let 空显示字节 = serde_json::to_vec(&显示意见(&空显示))
         .map_err(|_| Kody执行错误::协调状态不可用)?
         .len();
-    let 条目字节 = |项: &Value| -> Result<usize, Kody执行错误> {
+    let 条目字节 = |项: &Value| -> Result<(usize, usize), Kody执行错误> {
         let 数据 = serde_json::to_vec(项)
             .map_err(|_| Kody执行错误::协调状态不可用)?
             .len();
@@ -1714,9 +1715,12 @@ fn 意见分页结果(
         let 显示 = serde_json::to_vec(&显示意见(&json!({"findings":[显示项]})))
             .map_err(|_| Kody执行错误::协调状态不可用)?
             .len();
-        Ok(数据
-            .saturating_add(显示.saturating_sub(空显示字节))
-            .saturating_add(1))
+        Ok((
+            数据,
+            数据
+                .saturating_add(显示.saturating_sub(空显示字节))
+                .saturating_add(1),
+        ))
     };
     let mut 已用字节 = serde_json::to_vec(&预算页)
         .map_err(|_| Kody执行错误::协调状态不可用)?
@@ -1728,12 +1732,14 @@ fn 意见分页结果(
         );
     let mut 条目 = Vec::new();
     for 项 in 意见.iter().skip(起点).take(20) {
-        let 新增字节 = 条目字节(项)?;
+        let (原文字节, 新增字节) = 条目字节(项)?;
         if 已用字节.saturating_add(新增字节) > 意见响应字节上限 {
             if 条目.is_empty() {
-                if 符合响应字节上限(&构造(std::slice::from_ref(项))?)? {
-                    条目.push(项.clone());
-                    break;
+                if 原文字节 <= 意见响应字节上限 {
+                    let 精确页 = 构造(std::slice::from_ref(项))?;
+                    if 符合响应字节上限(&精确页)? {
+                        return Ok(精确页);
+                    }
                 }
                 let 链接 = 项
                     .get("url")
@@ -1752,7 +1758,7 @@ fn 意见分页结果(
                 ] {
                     if let Some(值) = 项.get(键) {
                         精简[键] = 值.clone();
-                        if 已用字节.saturating_add(条目字节(&精简)?) > 意见响应字节上限
+                        if 已用字节.saturating_add(条目字节(&精简)?.1) > 意见响应字节上限
                         {
                             精简.as_object_mut().unwrap().remove(键);
                         }
