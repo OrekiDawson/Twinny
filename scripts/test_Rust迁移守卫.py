@@ -315,6 +315,30 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.ts", 源码)
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_模板原文与插值边界(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 源码 in (r'''const text = `import("leg\u0061cy")`;''',
+                   r'''const text = `\${import('legacy')} \` require('legacy')`;''',
+                   r'''const text = `before ${value} import('legacy')`;''',
+                   r'''const text = `outer ${`inner import('legacy')`} require('legacy')`;''',
+                   r'''const text = `before ${{value: "}"}.value} import('legacy')`;'''):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.ts", 源码)
+                self.assertEqual(guard.检查迁移守卫(self.root), [])
+        for 源码 in (r'''const text = `before ${import('legacy')} after`;''',
+                   r'''const text = `outer ${`inner ${require('legacy')}`} after`;''',
+                   r'''const text = `before ${{value: import('legacy')}.value} after`;''',
+                   r'''const text = `import('legacy')`; import('legacy');''',
+                   r'''const text = `${/[}]/.test(value) && import('legacy')}`;''',
+                   r'''const text = `${<div>{import('legacy')}</div>}`;''',
+                   r'''const regex = /["']/; const text = `${import('legacy')}`;''',
+                   r'''const element = <div>{`text ${import('legacy')}`}</div>;'''):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.ts", 源码)
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
     def test_明确注释内不报告伪导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
