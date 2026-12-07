@@ -108,7 +108,7 @@ def 检查迁移守卫(root=ROOT):
                     except FileNotFoundError:
                         continue
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
-            trivia = r"(?:[\s\ufeff]|/\*(?:[^*]|\*(?!/))*\*/|//[^\r\n]*)*"
+            trivia = r"(?:(?>[\s\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n]*))*"
             for specifier in module["forbiddenImports"]:
                 pattern = re.compile(r"(?:\bfrom" + trivia + r"|\bimport" + trivia + r"(?:\(" + trivia + r")?|\brequire" + trivia + r"\(" + trivia + r"|\.require" + trivia + r"\(" + trivia + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
                 import_rules.append((ident, specifier, pattern))

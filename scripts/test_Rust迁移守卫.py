@@ -174,12 +174,12 @@ class GuardTests(unittest.TestCase):
     def test_非标准JSON常量失败关闭(self):
         self.write("package.json", '{"unused":NaN}')
         self.assertIn("Invalid package.json", guard.检查迁移守卫(self.root))
-        policy = dict(self.policy, approvedBackendGrowth=[], unused=None)
-        self.write(".github/rust-language-boundary.policy", json.dumps(policy))
+        测试策略 = dict(self.policy, approvedBackendGrowth=[], unused=None)
+        self.write(".github/rust-language-boundary.policy", json.dumps(测试策略))
         self.assertEqual(guard.检查语言边界(self.root, []), [])
         self.assertEqual(guard.检查旧后端增长(self.root, self.base, self.commit()), [])
-        policy["unused"] = float("inf")
-        self.write(".github/rust-language-boundary.policy", json.dumps(policy))
+        测试策略["unused"] = float("inf")
+        self.write(".github/rust-language-boundary.policy", json.dumps(测试策略))
         self.assertTrue(guard.检查语言边界(self.root, []))
         head = self.commit()
         self.assertTrue(guard.检查旧后端增长(self.root, self.base, head))
@@ -188,6 +188,15 @@ class GuardTests(unittest.TestCase):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
         self.write("src/comments.ts", "import " + "/* comment */" * 80 + " 'other';\nimport /* a */ /* b */ 'legacy';")
+        self.save()
+        errors = guard.检查迁移守卫(self.root)
+        self.assertEqual(sum("retired import" in error for error in errors), 1)
+
+    def test_长注释及重复行注释不阻塞正常导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.write("src/comments.ts", "import /*" + "x" * 1000000 + "*/ 'other';\n"
+                   + "import //" + "// text " * 60 + "\n 'other';\nimport // comment\n 'legacy';")
         self.save()
         errors = guard.检查迁移守卫(self.root)
         self.assertEqual(sum("retired import" in error for error in errors), 1)
