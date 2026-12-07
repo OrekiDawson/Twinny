@@ -273,7 +273,9 @@ class GuardTests(unittest.TestCase):
         self.save()
         self.write("src/hidden.ts", "const myimport = 0; myimport /* import('legacy') */\n'legacy'; // require('legacy')\n")
         self.assertEqual(guard.检查迁移守卫(self.root), [])
-        self.write("src/hidden.ts", "// import('legacy')\nimport /* 注释 */ 'legacy';")
+        self.write("src/hidden.ts", "// import('legacy')\n")
+        self.assertEqual(guard.检查迁移守卫(self.root), [])
+        self.write("src/hidden.ts", "import /* 注释 */ 'legacy';")
         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
         self.write("src/hidden.ts", "/* import('legacy') */ import('legacy');")
         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
@@ -291,6 +293,17 @@ class GuardTests(unittest.TestCase):
                     for 导入 in ("import('legacy');", "import // 注释\n 'legacy';", "const text = `${import('legacy')}`;"):
                         self.write("src/hidden.ts", 前缀 + 导入)
                         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
+    def test_行首HTML结束注释不隐藏下一行导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 终止符 in ("\n", "\r\n", "\u2028", "\u2029"):
+            for 前缀 in ("", "  ", "\t"):
+                with self.subTest(终止符=终止符, 前缀=前缀):
+                    源码 = "const n = 1 < 2;" + 终止符 + 前缀 + '--> "\\' + 终止符
+                    self.write("src/hidden.ts", 源码 + "import('legacy'); // \"")
+                    self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_JS空白与扩展名大小写遵守原守卫语义(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],

@@ -1,7 +1,6 @@
 """检查 Rust 迁移与旧后端边界，遇到无法核验的情况拒绝通过。"""
 
 import argparse
-from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -79,14 +78,24 @@ def 是JS标识符组成字符(字符):
 
 def 明确的字符串范围(源码):
     # 遇到可能为正则、除法或模板的歧义时停止排除，避免隐藏真实导入。
-    范围 = []
     位置 = 0
     if 源码.startswith("#!"):
         结束 = 行终止符模式.search(源码, 2)
         位置 = 结束.start() if 结束 else len(源码)
-        范围.append((0, 位置))
+        yield (0, 位置)
     while 位置 < len(源码):
         字符 = 源码[位置]
+        if 源码.startswith("-->", 位置):
+            行首 = 位置 - 1
+            while 行首 >= 0 and 源码[行首] in "\u0009\u000b\u000c\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000\ufeff":
+                行首 -= 1
+            if 行首 < 0 or 源码[行首] in "\r\n\u2028\u2029":
+                结束 = 行终止符模式.search(源码, 位置 + 3)
+                yield (位置, 结束.start() if 结束 else len(源码))
+                if 结束 is None:
+                    break
+                位置 = 结束.start()
+                continue
         if 字符 == "<":
             左侧 = 位置 - 1
             while 左侧 >= 0 and 源码[左侧] in " \t":
@@ -103,7 +112,7 @@ def 明确的字符串范围(源码):
                     and 右侧 < len(源码) and 源码[右侧] in "0123456789"):
                 位置 += 1
                 continue
-            # 只识别完整的直接变量初始化，避免把 return 后的 JSX 当作比较。
+            # 局部启发式：排除关键字后的 JSX，不代表已解析完整表达式。
             区间起点 = max(0, 位置 - 512)
             初始化 = re.search(r"(?<![\w$])(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*[A-Za-z_$][\w$]*[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
             if (初始化 and (区间起点 + 初始化.start() == 0
@@ -121,20 +130,21 @@ def 明确的字符串范围(源码):
                 开始 = 位置
                 结束 = 行终止符模式.search(源码, 位置 + 2)
                 if 结束 is None:
-                    范围.append((开始, len(源码)))
+                    yield (开始, len(源码))
                     break
-                范围.append((开始, 结束.start()))
+                yield (开始, 结束.start())
                 位置 = 结束.start()
                 continue
             if 源码.startswith("/*", 位置):
                 开始 = 位置
                 结束 = 源码.find("*/", 位置 + 2)
                 if 结束 < 0:
-                    范围.append((开始, len(源码)))
+                    yield (开始, len(源码))
                     break
                 位置 = 结束 + 2
-                范围.append((开始, 位置))
+                yield (开始, 位置)
                 continue
+            # 数字两侧的局部检查不验证完整表达式；其余斜杠保持保守处理。
             左侧 = 位置 - 1
             while 左侧 >= 0 and 源码[左侧] in " \t":
                 左侧 -= 1
@@ -157,17 +167,16 @@ def 明确的字符串范围(源码):
                     位置 += 2
                 elif 源码[位置] == 字符:
                     位置 += 1
-                    范围.append((开始, 位置))
+                    yield (开始, 位置)
                     break
                 elif 源码[位置] in "\r\n":
-                    return 范围
+                    return
                 else:
                     位置 += 1
             else:
                 break
             continue
         位置 += 1
-    return 范围
 
 
 def 检查迁移守卫(root=ROOT):
@@ -256,13 +265,14 @@ def 检查迁移守卫(root=ROOT):
                             源文件路径 = Path(项.path)
                             filename = 源文件路径.relative_to(root).as_posix()
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
-                            字符串范围 = 明确的字符串范围(content)
-                            字符串起点 = [开始 for 开始, _ in 字符串范围]
+                            字符串范围 = iter(明确的字符串范围(content))
+                            当前范围 = next(字符串范围, None)
                             尚未命中 = set(range(len(退役导入规则)))
                             for 候选 in 导入候选模式.finditer(content):
                                 起点 = 候选.start()
-                                范围索引 = bisect_right(字符串起点, 起点) - 1
-                                if 范围索引 >= 0 and 字符串范围[范围索引][0] < 起点 < 字符串范围[范围索引][1]:
+                                while 当前范围 is not None and 当前范围[1] <= 起点:
+                                    当前范围 = next(字符串范围, None)
+                                if 当前范围 is not None and 当前范围[0] < 起点 < 当前范围[1]:
                                     continue
                                 if content[起点] != "." and 起点 and 是JS标识符组成字符(content[起点 - 1]):
                                     continue
