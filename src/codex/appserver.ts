@@ -22,8 +22,7 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
-import { 原生桥接传输 } from "./原生桥接传输.js";
-import { 原生命令调用, type Kody执行结果 } from "./原生命令调用.js";
+import { 原生桥接传输, 原生命令调用, type Kody执行结果 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 import {
   type GoalResumeOptions,

@@ -1,7 +1,18 @@
 import { PassThrough, Writable, type Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
+import { TwinnyError } from "../errors.js";
 
 const 消息上限 = 8 * 1024 * 1024;
+const 命令等待上限 = 64;
+const 命令输入上限 = 64 * 1024;
+
+type 命令等待响应 = {
+  结束: ReturnType<typeof setTimeout>;
+  完成: (结果: Kody执行结果) => void;
+  拒绝: (错误: Error) => void;
+};
+
+export type Kody执行结果 = Record<string, unknown>;
 
 /** 将桥接信封还原为现有协议流；生命周期状态由 Rust 控制器处理。 */
 export class 原生桥接传输 {
@@ -224,6 +235,68 @@ export class 原生桥接传输 {
     this.协议输出.destroy(错误);
     this.上游输出.destroy();
     this.上游输入.destroy();
+  }
+}
+
+/** 只负责 Kody 请求编号、Promise 和事件关联；命令语义由 Rust Core 决定。 */
+export class 原生命令调用 {
+  private readonly 等待中 = new Map<string, 命令等待响应>();
+
+  constructor(private readonly 传输: 原生桥接传输) {}
+
+  执行(输入: string, 工作树: string, 超时 = 25_000): Promise<Kody执行结果> {
+    if (!输入 || Buffer.byteLength(输入) > 命令输入上限 || !工作树 ||
+        !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 30_000) {
+      return Promise.reject(new TwinnyError("Kody command input is unavailable", "COMMAND_INVALID_ARGUMENT"));
+    }
+    if (this.等待中.size >= 命令等待上限) {
+      return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
+    }
+    const requestId = randomUUID();
+    return new Promise((完成, 拒绝) => {
+      const 结束 = setTimeout(() => {
+        this.等待中.delete(requestId);
+        拒绝(new TwinnyError("Kody command parsing timed out", "COMMAND_TIMEOUT"));
+      }, 超时);
+      this.等待中.set(requestId, { 结束, 完成, 拒绝 });
+      void this.传输.发送控制({ type: "command/execute", requestId, input: 输入, cwd: 工作树 }).catch((错误) => {
+        this.结束(requestId, new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误));
+      });
+    });
+  }
+
+  处理事件(事件: unknown): boolean {
+    if (!是对象(事件) || 事件.type !== "command/executeResponse" || typeof 事件.requestId !== "string") return false;
+    if (!this.等待中.has(事件.requestId)) return true;
+    if (是对象(事件.result)) {
+      this.结束(事件.requestId, 事件.result);
+      return true;
+    }
+    const 代码 = 是对象(事件.error) && typeof 事件.error.code === "string"
+      ? 事件.error.code
+      : "COMMAND_PROTOCOL_INVALID";
+    const 文案 = 是对象(事件.error) && typeof 事件.error.message === "string"
+      ? 事件.error.message
+      : "Rust returned an invalid command response";
+    this.结束(事件.requestId, new TwinnyError(文案, 代码, 事件.error));
+    return true;
+  }
+
+  关闭(): void {
+    for (const 请求 of [...this.等待中.values()]) {
+      clearTimeout(请求.结束);
+      请求.拒绝(new TwinnyError("Kody command bridge closed", "COMMAND_UNAVAILABLE"));
+    }
+    this.等待中.clear();
+  }
+
+  private 结束(requestId: string, 结果: Kody执行结果 | Error): void {
+    const 等待 = this.等待中.get(requestId);
+    if (!等待) return;
+    this.等待中.delete(requestId);
+    clearTimeout(等待.结束);
+    if (结果 instanceof Error) 等待.拒绝(结果);
+    else 等待.完成(结果);
   }
 }
 

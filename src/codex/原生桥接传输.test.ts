@@ -1,6 +1,6 @@
 import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
-import { 原生桥接传输 } from "./原生桥接传输.js";
+import { describe, expect, it, vi } from "vitest";
+import { 原生桥接传输, 原生命令调用 } from "./原生桥接传输.js";
 import { CodexProtocolClient } from "./protocol.js";
 
 describe("原生桥接传输", () => {
@@ -112,5 +112,57 @@ describe("原生桥接传输", () => {
     上游输出.end();
     await 客户端.waitForClose();
     expect(顺序).toEqual(["turn", "goal"]);
+  });
+
+  it("Kody 原生命令按请求编号关联 Rust 响应", async () => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 已写入: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
+    const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
+    const 结果 = 调用.执行("/kody status --pr 63", "C:/work");
+    const requestId = 已写入[0]!.requestId;
+    expect(已写入[0]).toMatchObject({
+      type: "command/execute",
+      input: "/kody status --pr 63",
+      cwd: "C:/work"
+    });
+    expect(调用.处理事件({
+      type: "command/executeResponse",
+      requestId: "other",
+      result: { ok: true }
+    })).toBe(true);
+    expect(调用.处理事件({
+      type: "command/executeResponse",
+      requestId,
+      result: { status: "current", pullRequest: { number: 63 } }
+    })).toBe(true);
+    await expect(结果).resolves.toMatchObject({ status: "current", pullRequest: { number: 63 } });
+    输出.end();
+  });
+
+  it("Kody 原生命令拒绝无效响应和超时并回收等待", async () => {
+    vi.useFakeTimers();
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 已写入: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
+    const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
+    try {
+      const 无效 = 调用.执行("/kody help", "C:/work", 1_000);
+      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
+      await expect(无效).rejects.toMatchObject({ code: "COMMAND_PROTOCOL_INVALID" });
+      const 超时 = 调用.执行("/kody status", "C:/work", 1_000);
+      const 超时检查 = expect(超时).rejects.toMatchObject({ code: "COMMAND_TIMEOUT" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await 超时检查;
+      const 关闭 = 调用.执行("/kody sync", "C:/work", 1_000);
+      const 关闭检查 = expect(关闭).rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
+      调用.关闭();
+      await 关闭检查;
+    } finally {
+      输出.end();
+      vi.useRealTimers();
+    }
   });
 });
