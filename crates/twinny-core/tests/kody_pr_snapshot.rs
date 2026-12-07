@@ -183,7 +183,9 @@ fn 锁内快照不变时可以发送评论() {
 #[tokio::test]
 #[ignore]
 async fn 隔离子进程() {
-    let 变化 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
+    let Ok(变化) = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE") else {
+        return;
+    };
     assert!(matches!(变化.as_str(), "none" | "lock" | "history"));
     执行场景(&变化).await;
 }
@@ -191,6 +193,9 @@ async fn 隔离子进程() {
 #[test]
 #[ignore]
 fn 探测预留() {
+    let Ok(模式) = std::env::var("TWINNY_TEST_PROBE") else {
+        return;
+    };
     let 仓库 = std::fs::read_to_string("repo").unwrap();
     let 标识 = format!(
         "{:x}",
@@ -204,7 +209,7 @@ fn 探测预留() {
         .write(true)
         .open(根.join(format!("{}.owner", &标识[..2])))
         .unwrap();
-    match std::env::var("TWINNY_TEST_PROBE").unwrap().as_str() {
+    match 模式.as_str() {
         "locked" => {
             assert!(根.join(&标识).is_dir());
             assert!(matches!(
