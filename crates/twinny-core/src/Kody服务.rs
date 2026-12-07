@@ -1305,8 +1305,8 @@ impl Kody服务 {
         上下文: &Kody运行上下文,
         初始上限: usize,
     ) -> Result<Vec<Value>, Kody执行错误> {
-        let (历史, 截断) = self.读取审查历史从(定位, 上下文, 初始上限, false).await?;
-        if 截断 {
+        let (历史, 截断) = self.读取审查历史从(定位, 上下文, 初始上限, true).await?;
+        if 截断 && 活动审查(&历史).is_none() {
             return Err(Kody执行错误::输出无效(
                 "Kody 审查历史可能被截断，未触发审查",
             ));
@@ -2366,7 +2366,11 @@ mod tests {
         let 程序 = 目录.0.join("kodus");
         std::fs::write(&程序, r##"#!/bin/sh
 printf '%s\n' "$7" >> limits
-if [ -f always-truncated ]; then
+if [ -f pending-truncated ]; then
+  printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":true}\n'
+elif [ -f empty-truncated ]; then
+  printf '{"runs":[],"truncated":true}\n'
+elif [ -f always-truncated ]; then
   printf '{"runs":[{"reviewedCommitSha":"head","automationExecution":{"status":"in_progress"}}],"truncated":true}\n'
 elif [ "$7" = 20 ]; then
   printf '{"runs":[],"truncated":true}\n'
@@ -2428,6 +2432,17 @@ fi
         let 成功 = vec![json!({"status":"success", "reviewedCommitSha":"head"})];
         assert_eq!(状态历史覆盖(&成功, "head", true).0, "unknown");
         assert_eq!(状态历史覆盖(&成功, "head", false).0, "current");
+        let 写入历史 = 服务.审查历史(&定位, &上下文).await.unwrap();
+        assert_eq!(活动审查(&写入历史).unwrap()["status"], "in_progress");
+        std::fs::write(目录.0.join("pending-truncated"), "").unwrap();
+        let 排队历史 = 服务.审查历史(&定位, &上下文).await.unwrap();
+        assert_eq!(活动审查(&排队历史).unwrap()["status"], "pending");
+        assert_eq!(
+            std::fs::read_to_string(目录.0.join("limits")).unwrap(),
+            "20\n40\n40\n20\n20\n20\n"
+        );
+        std::fs::remove_file(目录.0.join("pending-truncated")).unwrap();
+        std::fs::write(目录.0.join("empty-truncated"), "").unwrap();
         assert!(服务.审查历史(&定位, &上下文).await.is_err());
     }
 
