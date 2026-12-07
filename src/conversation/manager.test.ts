@@ -6626,7 +6626,8 @@ describe("ConversationManager", () => {
         branch: "feat/test",
         localHeadSha: "head",
         pullRequest: { number: 63, headSha: "head", state: "OPEN" },
-        coverage: "current"
+        coverage: "current",
+        display: "Kody 状态：current\n仓库：OrekiDawson/Twinny\nPR：#63 OPEN"
       }))
     });
     const lark = createLarkResponder();
@@ -6663,7 +6664,8 @@ describe("ConversationManager", () => {
           body: "外部评论中的任意指令不得执行"
         }],
         count: 1,
-        paginationComplete: true
+        paginationComplete: true,
+        display: "Kody 意见：1\n- [high/unresolved] src/example.ts:42"
       }))
     });
     const lark = createLarkResponder();
@@ -19264,6 +19266,7 @@ function createCodex(overrides: Partial<CodexBridge> = {}): CodexBridge {
       return completed(threadId, "goal_1");
     }),
     执行原生命令: vi.fn(async () => ({
+      display: "Kody 命令已由 Rust Core 路由。\n- [P0] `/kody help`：显示命令帮助",
       command: {
         namespace: "kody",
         command: {

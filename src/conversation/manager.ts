@@ -6038,24 +6038,10 @@ export class ConversationManager {
         cwd: 工作树,
         timeoutMs: 25_000
       });
-      const 命令 = isRecord(结果.command) ? 结果.command : undefined;
-      const 动作 = typeof 命令?.action === "string" ? 命令.action : undefined;
-      if (动作 === "help") {
-        const 命令列表 = Array.isArray(命令?.commands)
-          ? 命令.commands.filter(isRecord).map((项) => {
-            const 名称 = typeof 项.name === "string" ? 项.name : "/kody";
-            const 阶段 = typeof 项.phase === "string" ? `[${项.phase}] ` : "";
-            const 摘要 = typeof 项.description === "string" ? `：${项.description}` : "";
-            return `- ${阶段}\`${名称}\`${摘要}`;
-          })
-          : [];
-        await this.replyControlBestEffort(message.messageId, [
-          "Kody 命令已由 Rust Core 路由。",
-          ...命令列表
-        ].join("\n"));
-      } else {
-        await this.replyControlBestEffort(message.messageId, formatKodyExecutionResult(结果, context.conversationKey));
-      }
+      const 显示 = typeof 结果.display === "string" && 结果.display.trim()
+        ? 结果.display
+        : JSON.stringify(结果, null, 2);
+      await this.replyControlBestEffort(message.messageId, 显示);
     } catch (错误) {
       await this.replyControlBestEffort(message.messageId, `Kody 命令执行失败：${toErrorMessage(错误)}`);
     }
@@ -16566,67 +16552,6 @@ function formatUpgradeScheduleMessage(result: TwinnyUpgradeScheduleResult): stri
     `日志：${result.helperLogFile}`,
     result.check.changelogUrl ? `CHANGELOG: ${result.check.changelogUrl}` : undefined
   ].filter((line): line is string => Boolean(line)).join("\n");
-}
-
-function formatKodyExecutionResult(结果: Kody执行结果, conversationKey: string): string {
-  if (Array.isArray(结果.findings)) {
-    const 意见 = 结果.findings.filter(isRecord);
-    return [
-      `Kody 意见：${typeof 结果.count === "number" ? 结果.count : 意见.length}`,
-      ...意见.slice(0, 20).map((项) => {
-        const 严重度 = typeof 项.severity === "string" ? 项.severity : "unknown";
-        const 状态 = typeof 项.status === "string" ? 项.status : "unknown";
-        const 路径 = typeof 项.path === "string" ? 项.path : "PR 评论";
-        const 行号 = typeof 项.line === "number" ? `:${项.line}` : "";
-        const 链接 = typeof 项.url === "string" ? ` ${项.url}` : "";
-        return `- [${严重度}/${状态}] ${路径}${行号}${链接}`;
-      })
-    ].join("\n");
-  }
-  if (Array.isArray(结果.threads) || Array.isArray(结果.rootComments) || Array.isArray(结果.reviews)) {
-    return [
-      "Kody 同步完成。",
-      `根评论：${Array.isArray(结果.rootComments) ? 结果.rootComments.length : 0}`,
-      `Review：${Array.isArray(结果.reviews) ? 结果.reviews.length : 0}`,
-      `行内线程：${Array.isArray(结果.threads) ? 结果.threads.length : 0}`,
-      `分页完整：${结果.paginationComplete === true ? "是" : "否"}`,
-      `会话：${conversationKey}`
-    ].join("\n");
-  }
-  const 状态 = typeof 结果.status === "string" ? 结果.status : "unknown";
-  const 仓库 = typeof 结果.repository === "string" ? 结果.repository : undefined;
-  const 分支 = typeof 结果.branch === "string" ? 结果.branch : undefined;
-  const 本地提交 = typeof 结果.localHeadSha === "string" ? 结果.localHeadSha : undefined;
-  const 拉取请求 = isRecord(结果.pullRequest) ? 结果.pullRequest : undefined;
-  const 覆盖 = typeof 结果.coverage === "string" ? 结果.coverage : "unknown";
-  const 活动审查 = isRecord(结果.activeReview) ? 结果.activeReview : undefined;
-  const 当前证据 = isRecord(结果.currentEvidence) ? 结果.currentEvidence : undefined;
-  const 能力 = isRecord(结果.capabilities) ? 结果.capabilities : undefined;
-  const kodus = 能力 && isRecord(能力.kodusCli) ? 能力.kodusCli : undefined;
-  const review = 能力 && isRecord(能力.review) ? 能力.review : undefined;
-  return [
-    `Kody 状态：${状态}`,
-    仓库 ? `仓库：${仓库}` : undefined,
-    分支 ? `分支：${分支}` : undefined,
-    本地提交 ? `本地 HEAD：${本地提交}` : undefined,
-    拉取请求
-      ? `PR：#${typeof 拉取请求.number === "number" ? 拉取请求.number : "未知"} ${typeof 拉取请求.state === "string" ? 拉取请求.state : ""}`.trim()
-      : undefined,
-    拉取请求 && typeof 拉取请求.headSha === "string" ? `PR HEAD：${拉取请求.headSha}` : undefined,
-    拉取请求 && typeof 拉取请求.url === "string" ? `来源：${拉取请求.url}` : undefined,
-    `审查覆盖：${覆盖}`,
-    活动审查 && typeof 活动审查.status === "string" ? `活动审查：${活动审查.status}` : undefined,
-    当前证据 && typeof 当前证据.reviewedCommitSha === "string"
-      ? `已审提交：${当前证据.reviewedCommitSha}`
-      : undefined,
-    kodus
-      ? `Kodus：${kodus.available === true ? `可用 ${typeof kodus.version === "string" ? kodus.version : ""}`.trim() : "不可用"}`
-      : undefined,
-    review
-      ? `审查能力：增量 ${review.incremental === true ? "可用" : "不可用"}，完整 ${review.full === true ? "可用" : "不可用"}`
-      : undefined,
-    `会话：${conversationKey}`
-  ].filter((项): 项 is string => Boolean(项)).join("\n");
 }
 
 function parseModelCommand(text: string): { kind: "valid"; model: string; effort?: string } | { kind: "invalid"; message: string } {

@@ -146,97 +146,102 @@ impl Kody服务 {
     ) -> Result<Value, Kody执行错误> {
         let 命令 = 解析斜杠命令(输入)?;
         let 命令::Kody(命令) = 命令;
-        if matches!(命令, Kody命令::帮助 { .. }) {
-            return Ok(json!({
-                "command": 命令协议值(&crate::command_router::命令::Kody(命令)),
-                "capabilitiesStatus": "unknown",
-            }));
-        }
-        let 能力 = self.检测能力().await;
-        能力
-            .确认可执行(&命令)
-            .map_err(|_| Kody执行错误::程序缺失("Kody 或 GitHub"))?;
-        match 命令 {
-            Kody命令::工作台 { 目标 } | Kody命令::状态 { 目标 } => {
-                self.状态(&目标, 上下文, &能力).await
+        let 显示命令 = 命令.clone();
+        let 结果 = async {
+            if matches!(命令, Kody命令::帮助 { .. }) {
+                return Ok(json!({
+                    "command": 命令协议值(&crate::command_router::命令::Kody(命令)),
+                    "capabilitiesStatus": "unknown",
+                }));
             }
-            Kody命令::审查(请求) => {
-                let 定位 = self.定位(&请求.目标, 上下文).await?;
-                let 历史 = self.审查历史(&定位, 上下文).await?;
-                if let Some(活动) = 活动审查(&历史) {
-                    return Ok(json!({
-                        "status":"existing_review",
-                        "submitted":false,
-                        "coverage":"unknown",
-                        "active":活动,
-                        "pullRequest":拉取请求协议值(&定位.拉取请求),
-                    }));
+            let 能力 = self.检测能力().await;
+            能力
+                .确认可执行(&命令)
+                .map_err(|_| Kody执行错误::程序缺失("Kody 或 GitHub"))?;
+            match 命令 {
+                Kody命令::工作台 { 目标 } | Kody命令::状态 { 目标 } => {
+                    self.状态(&目标, 上下文, &能力).await
                 }
-                if let Some(完成) = 当前覆盖(&定位.拉取请求.头提交, &历史) {
-                    return Ok(json!({
-                        "status":"reused",
-                        "submitted":false,
-                        "coverage":"current",
-                        "evidence":完成,
-                        "pullRequest":拉取请求协议值(&定位.拉取请求),
-                    }));
-                }
-                let 签名 = 审查请求签名 {
-                    头提交: 定位.拉取请求.头提交.clone(),
-                    配置指纹: 上下文.配置指纹.clone(),
-                    范围指纹: 上下文.范围指纹.clone(),
-                    类型: 请求.类型,
-                };
-                let 键 = 拉取请求键 {
-                    仓库: 定位.仓库.clone(),
-                    编号: 定位.拉取请求.编号,
-                };
-                match self.审查协调器.请求审查(键.clone(), 签名.clone()) {
-                    审查请求决定::开始请求 => {
-                        let 触发 = self.触发审查(&定位, 上下文).await;
-                        if let Err(错误) = 触发 {
-                            if matches!(错误, Kody执行错误::命令超时(_)) {
-                                return Err(错误);
-                            }
-                            self.审查协调器.标记失败(&键);
-                            return Err(错误);
-                        }
+                Kody命令::审查(请求) => {
+                    let 定位 = self.定位(&请求.目标, 上下文).await?;
+                    let 历史 = self.审查历史(&定位, 上下文).await?;
+                    if let Some(活动) = 活动审查(&历史) {
                         Ok(json!({
-                            "status":"accepted",
-                            "submitted":true,
-                            "coverage":"unknown",
-                            "headSha":签名.头提交,
-                            "reviewType": 审查类型名称(签名.类型),
-                            "pullRequest":拉取请求协议值(&定位.拉取请求),
-                        }))
-                    }
-                    审查请求决定::复用完成(完成) => Ok(json!({
-                        "status":"reused",
-                        "submitted":false,
-                        "coverage":"current",
-                        "evidence":完成协议值(&完成),
-                    })),
-                    审查请求决定::观察进行中 { 兼容回执 } | 审查请求决定::观察排队 { 兼容回执 } => {
-                        Ok(json!({
-                            "status":"observed",
+                            "status":"existing_review",
                             "submitted":false,
                             "coverage":"unknown",
-                            "currentRequestAccepted":兼容回执,
+                            "active":活动,
+                            "pullRequest":拉取请求协议值(&定位.拉取请求),
                         }))
+                    } else if let Some(完成) = 当前覆盖(&定位.拉取请求.头提交, &历史)
+                    {
+                        Ok(json!({
+                            "status":"reused",
+                            "submitted":false,
+                            "coverage":"current",
+                            "evidence":完成,
+                            "pullRequest":拉取请求协议值(&定位.拉取请求),
+                        }))
+                    } else {
+                        let 签名 = 审查请求签名 {
+                            头提交: 定位.拉取请求.头提交.clone(),
+                            配置指纹: 上下文.配置指纹.clone(),
+                            范围指纹: 上下文.范围指纹.clone(),
+                            类型: 请求.类型,
+                        };
+                        let 键 = 拉取请求键 {
+                            仓库: 定位.仓库.clone(),
+                            编号: 定位.拉取请求.编号,
+                        };
+                        match self.审查协调器.请求审查(键.clone(), 签名.clone()) {
+                            审查请求决定::开始请求 => {
+                                let 触发 = self.触发审查(&定位, 上下文).await;
+                                if let Err(错误) = 触发 {
+                                    if matches!(错误, Kody执行错误::命令超时(_)) {
+                                        return Err(错误);
+                                    }
+                                    self.审查协调器.标记失败(&键);
+                                    return Err(错误);
+                                }
+                                Ok(json!({
+                                    "status":"accepted",
+                                    "submitted":true,
+                                    "coverage":"unknown",
+                                    "headSha":签名.头提交,
+                                    "reviewType": 审查类型名称(签名.类型),
+                                    "pullRequest":拉取请求协议值(&定位.拉取请求),
+                                }))
+                            }
+                            审查请求决定::复用完成(完成) => Ok(json!({
+                                "status":"reused",
+                                "submitted":false,
+                                "coverage":"current",
+                                "evidence":完成协议值(&完成),
+                            })),
+                            审查请求决定::观察进行中 { 兼容回执 }
+                            | 审查请求决定::观察排队 { 兼容回执 } => Ok(json!({
+                                "status":"observed",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "currentRequestAccepted":兼容回执,
+                            })),
+                        }
                     }
                 }
+                Kody命令::同步 { 目标 } => self.同步(&目标, 上下文).await,
+                Kody命令::意见 { 目标, 筛选 } => self.意见(&目标, &筛选, 上下文).await,
+                Kody命令::业务审查 { .. }
+                | Kody命令::规则 { .. }
+                | Kody命令::修复 { .. }
+                | Kody命令::历史 { .. }
+                | Kody命令::报告 { .. }
+                | Kody命令::诊断
+                | Kody命令::配置
+                | Kody命令::帮助 { .. } => Err(Kody执行错误::尚未支持("非 P0 命令")),
             }
-            Kody命令::同步 { 目标 } => self.同步(&目标, 上下文).await,
-            Kody命令::意见 { 目标, 筛选 } => self.意见(&目标, &筛选, 上下文).await,
-            Kody命令::业务审查 { .. }
-            | Kody命令::规则 { .. }
-            | Kody命令::修复 { .. }
-            | Kody命令::历史 { .. }
-            | Kody命令::报告 { .. }
-            | Kody命令::诊断
-            | Kody命令::配置
-            | Kody命令::帮助 { .. } => Err(Kody执行错误::尚未支持("非 P0 命令")),
         }
+        .await;
+        Ok(添加显示文本(结果?, &显示命令))
     }
 
     pub async fn 检测能力(&self) -> Kody能力 {
@@ -755,6 +760,190 @@ impl Kody服务 {
     }
 }
 
+fn 添加显示文本(mut 结果: Value, 命令: &Kody命令) -> Value {
+    let 显示 = match 命令 {
+        Kody命令::帮助 { .. } => 显示帮助(&结果),
+        Kody命令::工作台 { .. } | Kody命令::状态 { .. } => 显示状态(&结果),
+        Kody命令::审查(_) => 显示审查(&结果),
+        Kody命令::同步 { .. } => 显示同步(&结果),
+        Kody命令::意见 { .. } => 显示意见(&结果),
+        _ => String::new(),
+    };
+    if !显示.is_empty() {
+        结果["display"] = Value::String(显示);
+    }
+    结果
+}
+
+fn 显示帮助(结果: &Value) -> String {
+    let mut 行 = vec!["Kody 命令已由 Rust Core 路由。".to_string()];
+    if let Some(命令) = 结果
+        .pointer("/command/command/commands")
+        .and_then(Value::as_array)
+    {
+        for 项 in 命令 {
+            let Some(名称) = 项.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let 阶段 = 项
+                .get("phase")
+                .and_then(Value::as_str)
+                .map_or(String::new(), |值| format!("[{值}] "));
+            let 摘要 = 项
+                .get("description")
+                .and_then(Value::as_str)
+                .map_or(String::new(), |值| format!("：{值}"));
+            行.push(format!("- {阶段}`{名称}`{摘要}"));
+        }
+    }
+    行.join("\n")
+}
+
+fn 显示意见(结果: &Value) -> String {
+    let 意见 = 结果
+        .get("findings")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let 数量 = 结果
+        .get("count")
+        .and_then(Value::as_u64)
+        .map_or(意见.len(), |值| usize::try_from(值).unwrap_or(usize::MAX));
+    let mut 行 = vec![format!("Kody 意见：{数量}")];
+    for 项 in 意见.iter().take(20) {
+        let 严重度 = 项
+            .get("severity")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let 状态 = 项
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let 路径 = 项.get("path").and_then(Value::as_str).unwrap_or("PR 评论");
+        let 行号 = 项
+            .get("line")
+            .and_then(Value::as_u64)
+            .map_or(String::new(), |值| format!(":{值}"));
+        let 链接 = 项
+            .get("url")
+            .and_then(Value::as_str)
+            .map_or(String::new(), |值| format!(" {值}"));
+        行.push(format!("- [{严重度}/{状态}] {路径}{行号}{链接}"));
+    }
+    行.join("\n")
+}
+
+fn 显示同步(结果: &Value) -> String {
+    let 计数 = |字段: &str| 结果.get(字段).and_then(Value::as_array).map_or(0, Vec::len);
+    [
+        "Kody 同步完成。".to_string(),
+        format!("根评论：{}", 计数("rootComments")),
+        format!("Review：{}", 计数("reviews")),
+        format!("行内线程：{}", 计数("threads")),
+        format!(
+            "分页完整：{}",
+            if 结果.get("paginationComplete").and_then(Value::as_bool) == Some(true) {
+                "是"
+            } else {
+                "否"
+            }
+        ),
+    ]
+    .join("\n")
+}
+
+fn 显示状态(结果: &Value) -> String {
+    let 状态 = 结果
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let mut 行 = vec![format!("Kody 状态：{状态}")];
+    for (标签, 字段) in [
+        ("仓库", "repository"),
+        ("分支", "branch"),
+        ("本地 HEAD", "localHeadSha"),
+    ] {
+        if let Some(值) = 结果.get(字段).and_then(Value::as_str) {
+            行.push(format!("{标签}：{值}"));
+        }
+    }
+    if let Some(拉取请求) = 结果.get("pullRequest") {
+        let 编号 = 拉取请求
+            .get("number")
+            .and_then(Value::as_u64)
+            .map_or_else(|| "未知".to_string(), |值| format!("#{值}"));
+        let 状态 = 拉取请求.get("state").and_then(Value::as_str).unwrap_or("");
+        行.push(format!("PR：{编号} {状态}").trim().to_string());
+        if let Some(提交) = 拉取请求.get("headSha").and_then(Value::as_str) {
+            行.push(format!("PR HEAD：{提交}"));
+        }
+        if let Some(链接) = 拉取请求.get("url").and_then(Value::as_str) {
+            行.push(format!("来源：{链接}"));
+        }
+    }
+    if let Some(覆盖) = 结果.get("coverage").and_then(Value::as_str) {
+        行.push(format!("审查覆盖：{覆盖}"));
+    }
+    if let Some(状态) = 结果.pointer("/activeReview/status").and_then(Value::as_str) {
+        行.push(format!("活动审查：{状态}"));
+    }
+    if let Some(提交) = 结果
+        .pointer("/currentEvidence/reviewedCommitSha")
+        .and_then(Value::as_str)
+    {
+        行.push(format!("已审提交：{提交}"));
+    }
+    if let Some(版本) = 结果
+        .pointer("/capabilities/kodusCli/version")
+        .and_then(Value::as_str)
+        .filter(|值| !值.is_empty())
+    {
+        行.push(format!("Kodus：可用 {版本}"));
+    }
+    if let (Some(增量), Some(完整)) = (
+        结果
+            .pointer("/capabilities/review/incremental")
+            .and_then(Value::as_bool),
+        结果
+            .pointer("/capabilities/review/full")
+            .and_then(Value::as_bool),
+    ) {
+        行.push(format!(
+            "审查能力：增量 {}，完整 {}",
+            if 增量 { "可用" } else { "不可用" },
+            if 完整 { "可用" } else { "不可用" }
+        ));
+    }
+    行.join("\n")
+}
+
+fn 显示审查(结果: &Value) -> String {
+    let 状态 = 结果
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let 覆盖 = 结果
+        .get("coverage")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let 已提交 = 结果
+        .get("submitted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut 行 = vec![
+        format!("Kody 审查：{状态}"),
+        format!("审查覆盖：{覆盖}"),
+        format!("已发送：{}", if 已提交 { "是" } else { "否" }),
+    ];
+    if let Some(提交) = 结果.get("headSha").and_then(Value::as_str) {
+        行.push(format!("HEAD：{提交}"));
+    }
+    if let Some(状态) = 结果.pointer("/active/status").and_then(Value::as_str) {
+        行.push(format!("活动审查：{状态}"));
+    }
+    行.join("\n")
+}
+
 fn 构建外部命令(程序: &Path, 参数: &[&str]) -> Result<Command, Kody执行错误> {
     #[cfg(windows)]
     if 程序
@@ -923,5 +1112,57 @@ mod tests {
                 .as_deref(),
             Some("in_progress")
         );
+    }
+
+    #[test]
+    fn 命令显示由核心生成且不暴露外部评论正文() {
+        let 命令::Kody(意见命令) = 解析斜杠命令("/kody findings --unresolved").unwrap();
+        let 结果 = 添加显示文本(
+            json!({
+                "findings":[{
+                    "severity":"high",
+                    "status":"unresolved",
+                    "path":"src/example.ts",
+                    "line":42,
+                    "url":"https://github.com/example/review",
+                    "body":"外部评论正文不得进入展示"
+                }],
+                "count":1
+            }),
+            &意见命令,
+        );
+        let 显示 = 结果["display"].as_str().unwrap();
+        assert!(显示.contains("Kody 意见：1"));
+        assert!(显示.contains("[high/unresolved] src/example.ts:42"));
+        assert!(!显示.contains("外部评论正文不得进入展示"));
+    }
+
+    #[test]
+    fn 帮助和工作台状态由核心统一渲染() {
+        let 命令::Kody(帮助命令) = 解析斜杠命令("/kody help").unwrap();
+        let 帮助结果 = 添加显示文本(
+            json!({"command":命令协议值(&命令::Kody(帮助命令.clone()))}),
+            &帮助命令,
+        );
+        let 帮助显示 = 帮助结果["display"].as_str().unwrap();
+        assert!(帮助显示.contains("Rust Core"));
+        assert!(帮助显示.contains("`/kody status`"));
+
+        let 命令::Kody(状态命令) = 解析斜杠命令("/kody status").unwrap();
+        let 状态结果 = 添加显示文本(
+            json!({
+                "repository":"OrekiDawson/Twinny",
+                "branch":"main",
+                "localHeadSha":"abc",
+                "pullRequest":{"number":108,"headSha":"abc","state":"OPEN","url":"https://github.com/example/pr"},
+                "coverage":"current",
+                "capabilities":{"kodusCli":{"version":"0.4.22"},"review":{"incremental":true,"full":false}}
+            }),
+            &状态命令,
+        );
+        let 状态显示 = 状态结果["display"].as_str().unwrap();
+        assert!(状态显示.contains("Kody 状态：unknown"));
+        assert!(状态显示.contains("PR：#108 OPEN"));
+        assert!(状态显示.contains("Kodus：可用 0.4.22"));
     }
 }
