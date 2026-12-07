@@ -520,12 +520,15 @@ class GuardTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Git byte paths require a POSIX filesystem")
     def test_非UTF8和控制字符Git路径(self):
-        directory = os.fsencode(self.root / "src")
-        os.makedirs(directory, exist_ok=True)
-        for name in (b"bad-\xff.ts", b"bad-\xfe.ts", b"line\nbreak.ts"):
-            with open(directory + b"/" + name, "wb") as file:
-                file.write(b"1234")
-        head = self.commit()
+        blob = subprocess.check_output(
+            ["git", "hash-object", "-w", "--stdin"], input=b"1234", cwd=self.root, env=self.git_env
+        ).strip()
+        entries = b"".join(b"100644 " + blob + b"\t" + name + b"\0" for name in
+                           (b"src/bad-\xff.ts", b"src/bad-\xfe.ts", b"src/line\nbreak.ts"))
+        subprocess.run(["git", "update-index", "-z", "--index-info"], input=entries,
+                       cwd=self.root, env=self.git_env, check=True)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "byte paths")
+        head = self.git("rev-parse", "HEAD")
         snapshot = guard.读取旧后端快照(self.root, head)
         self.assertEqual(len(snapshot[1]), 3)
         errors = guard.检查旧后端增长(self.root, self.base, head)
