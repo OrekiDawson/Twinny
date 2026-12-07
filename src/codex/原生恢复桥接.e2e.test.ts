@@ -17,15 +17,15 @@ function 进程已退出(child: ReturnType<typeof spawn>): boolean {
 async function 等待进程退出(child: ReturnType<typeof spawn>, 毫秒: number): Promise<boolean> {
   if (进程已退出(child)) return true;
   return new Promise((resolve) => {
-    const timeout = setTimeout(() => {
-      child.off("exit", onExit);
+    const 退出超时 = setTimeout(() => {
+      child.off("exit", 处理退出);
       resolve(false);
     }, 毫秒);
-    const onExit = () => {
-      clearTimeout(timeout);
+    const 处理退出 = () => {
+      clearTimeout(退出超时);
       resolve(true);
     };
-    child.once("exit", onExit);
+    child.once("exit", 处理退出);
   });
 }
 
@@ -35,9 +35,9 @@ function 终止Windows进程树(pid: number): Promise<void> {
       "taskkill",
       ["/pid", String(pid), "/t", "/f"],
       { timeout: 5_000, killSignal: "SIGKILL", windowsHide: true },
-      (error) => {
-        if (error) {
-          reject(new Error(`taskkill 未能终止完整进程树：${error.message}`, { cause: error }));
+      (执行错误) => {
+        if (执行错误) {
+          reject(new Error(`taskkill 未能终止完整进程树：${执行错误.message}`, { cause: 执行错误 }));
           return;
         }
         resolve();
@@ -63,11 +63,11 @@ async function 清理临时目录(临时目录路径: string): Promise<void> {
     try {
       rmSync(临时目录路径, { recursive: true, force: true });
       return;
-    } catch (error) {
-      const 代码 = typeof error === "object" && error !== null && "code" in error
-        ? String(error.code)
+    } catch (清理错误) {
+      const 代码 = typeof 清理错误 === "object" && 清理错误 !== null && "code" in 清理错误
+        ? String(清理错误.code)
         : "";
-      if (!可重试代码.has(代码) || 尝试 === 19) throw error;
+      if (!可重试代码.has(代码) || 尝试 === 19) throw 清理错误;
       await new Promise((resolve) => setTimeout(resolve, Math.min(25 + 尝试 * 10, 100)));
     }
   }
