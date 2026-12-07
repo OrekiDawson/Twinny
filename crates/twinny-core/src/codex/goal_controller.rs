@@ -576,6 +576,16 @@ struct 独立读取响应 {
     回复: oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
 }
 
+struct 独立读取任务 {
+    线程: String,
+    守卫: super::goal_unknown_store::RunningGuard,
+    方法: String,
+    参数: Value,
+    超时: Duration,
+    需要交付屏障: bool,
+    回复: oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
+}
+
 #[derive(Clone)]
 pub struct 目标控制器 {
     命令: mpsc::Sender<命令>,
@@ -1883,7 +1893,19 @@ async fn 运行(
                         continue;
                     }
                     独立线程.insert(线程.clone(), 0);
-                    派发独立读取(连接.clone(), 独立发送.clone(), 线程, 守卫, 方法, 参数, 超时, 需要交付屏障, 回复);
+                    派发独立读取(
+                        连接.clone(),
+                        独立发送.clone(),
+                        独立读取任务 {
+                            线程,
+                            守卫,
+                            方法,
+                            参数,
+                            超时,
+                            需要交付屏障,
+                            回复,
+                        },
+                    );
                 }
                 Some(命令::订阅暂停就绪(身份, 回复)) => {
                     let 结果 = 活动.get(&身份.线程)
@@ -2289,18 +2311,17 @@ fn 允许补充回读(次数: &mut u8) -> bool {
 }
 
 fn 派发独立读取(
-    连接: Codex连接,
-    发送: mpsc::Sender<独立读取响应>,
-    线程: String,
-    守卫: super::goal_unknown_store::RunningGuard,
-    方法: String,
-    参数: Value,
-    超时: Duration,
-    需要交付屏障: bool,
-    mut 回复: oneshot::Sender<
-        Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>,
-    >,
+    连接: Codex连接, 发送: mpsc::Sender<独立读取响应>, 任务: 独立读取任务
 ) {
+    let 独立读取任务 {
+        线程,
+        守卫,
+        方法,
+        参数,
+        超时,
+        需要交付屏障,
+        mut 回复,
+    } = 任务;
     tokio::spawn(async move {
         let 截止 = Instant::now() + 超时;
         if 回复.is_closed() || 守卫.check().is_err() {

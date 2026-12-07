@@ -213,6 +213,7 @@ fn 获取拥有锁(根: &Path, 范围: 锁范围, 线程: &str) -> Result<fs::Fi
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(拥有锁路径(根, 范围, 线程))?;
     match 文件.try_lock() {
         Ok(()) => Ok(文件),
