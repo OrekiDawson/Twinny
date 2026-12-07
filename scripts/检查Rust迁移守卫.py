@@ -87,16 +87,22 @@ def 明确的字符串范围(源码):
             break
         if 字符 == "/":
             if 源码.startswith("//", 位置):
+                开始 = 位置
                 结束 = 行终止符模式.search(源码, 位置 + 2)
                 if 结束 is None:
+                    范围.append((开始, len(源码)))
                     break
+                范围.append((开始, 结束.start()))
                 位置 = 结束.start()
                 continue
             if 源码.startswith("/*", 位置):
+                开始 = 位置
                 结束 = 源码.find("*/", 位置 + 2)
                 if 结束 < 0:
+                    范围.append((开始, len(源码)))
                     break
                 位置 = 结束 + 2
+                范围.append((开始, 位置))
                 continue
             break
         if 字符 in "\"'":
@@ -208,18 +214,18 @@ def 检查迁移守卫(root=ROOT):
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
                             字符串范围 = 明确的字符串范围(content)
                             字符串起点 = [开始 for 开始, _ in 字符串范围]
+                            候选起点 = []
+                            for 候选 in 导入候选模式.finditer(content):
+                                起点 = 候选.start()
+                                范围索引 = bisect_right(字符串起点, 起点) - 1
+                                if 范围索引 >= 0 and 字符串范围[范围索引][0] < 起点 < 字符串范围[范围索引][1]:
+                                    continue
+                                if content[起点] != "." and 起点 and 是JS标识符组成字符(content[起点 - 1]):
+                                    continue
+                                候选起点.append(起点)
                             for ident, specifier, 退役导入模式 in 退役导入规则:
-                                for 候选 in 导入候选模式.finditer(content):
-                                    起点 = 候选.start()
-                                    范围索引 = bisect_right(字符串起点, 起点) - 1
-                                    if 范围索引 >= 0 and 字符串范围[范围索引][0] < 起点 < 字符串范围[范围索引][1]:
-                                        continue
-                                    if content[起点] != "." and 起点 and 是JS标识符组成字符(content[起点 - 1]):
-                                        continue
-                                    if not 退役导入模式.match(content, 起点):
-                                        continue
+                                if any(退役导入模式.match(content, 起点) for 起点 in 候选起点):
                                     errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
-                                    break
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
     return errors

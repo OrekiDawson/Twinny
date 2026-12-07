@@ -243,6 +243,15 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.ts", 源码)
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_明确注释内不报告伪导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        self.write("src/hidden.ts", "const myimport = 0; myimport /* import('legacy') */\n'legacy'; // require('legacy')\n")
+        self.assertEqual(guard.检查迁移守卫(self.root), [])
+        self.write("src/hidden.ts", "/* import('legacy') */ import('legacy');")
+        self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
     def test_JS空白与扩展名大小写遵守原守卫语义(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
