@@ -2059,12 +2059,12 @@ function writeActionFiles(action, message) {
 function emitAction(action, message) {
   writeActionFiles(action, message);
   if (action.notify) {
-    const notification = { method: action.notify.method, params: materialize(action.notify.params, message) };
+    const 待发送通知 = { method: action.notify.method, params: materialize(action.notify.params, message) };
     const emitNotification = () => {
-      if (notification.method === "thread/goal/updated" && notification.params.goal?.threadId) {
-        goals.set(notification.params.goal.threadId, notification.params.goal);
+      if (待发送通知.method === "thread/goal/updated" && 待发送通知.params.goal?.threadId) {
+        goals.set(待发送通知.params.goal.threadId, 待发送通知.params.goal);
       }
-      send(notification);
+      send(待发送通知);
     };
     if ((action.delayMs ?? 0) > 0) setTimeout(emitNotification, action.delayMs);
     else emitNotification();
