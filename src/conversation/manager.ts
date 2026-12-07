@@ -6037,8 +6037,11 @@ export class ConversationManager {
     message: IncomingLarkMessage,
     text: string
   ): Promise<void> {
+    const 发送结果 = (内容: string) => context.type === "group"
+      ? this.sendDirectControlBestEffort(message.senderOpenId, 内容)
+      : this.replyControlBestEffort(message.messageId, 内容);
     if (!this.options.codex.执行原生命令) {
-      await this.replyControlBestEffort(message.messageId, "Kody 原生命令路由不可用，未执行任何审查请求。");
+      await 发送结果("Kody 原生命令路由不可用，未执行任何审查请求。");
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
     }
@@ -6053,9 +6056,9 @@ export class ConversationManager {
       const 显示 = typeof 结果.display === "string" && 结果.display.trim()
         ? 结果.display
         : "Kody 命令已完成，但当前原生桥接未返回兼容展示；请更新 Twinny。";
-      await this.replyControlBestEffort(message.messageId, 显示);
+      await 发送结果(显示);
     } catch (错误) {
-      await this.replyControlBestEffort(message.messageId, `Kody 命令执行失败：${toErrorMessage(错误)}`);
+      await 发送结果(`Kody 命令执行失败：${toErrorMessage(错误)}`);
     }
     await this.markMessagesCompletedBestEffort([message.messageId]);
   }
