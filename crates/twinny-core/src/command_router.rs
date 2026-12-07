@@ -521,7 +521,18 @@ pub fn 解析斜杠命令(输入: &str) -> Result<命令, 命令错误> {
 
 #[cfg(test)]
 mod 命令命名空间测试 {
-    use super::解析斜杠命令;
+    use super::{分词, 解析斜杠命令};
+
+    #[test]
+    fn 末尾转义空白保留在参数中() {
+        for 空白 in [' ', '\u{00a0}', '\u{feff}'] {
+            let 输入 = format!(" /kody help topic\\{空白}");
+            assert_eq!(
+                分词(&输入).unwrap(),
+                vec!["/kody", "help", &format!("topic{空白}")]
+            );
+        }
+    }
 
     #[test]
     fn 命名空间大小写与消息入口一致() {
@@ -796,7 +807,7 @@ fn 分词(输入: &str) -> Result<Vec<String>, 命令错误> {
     let mut 当前 = String::new();
     let mut 引号: Option<char> = None;
     let mut 转义 = false;
-    for 字符 in 输入.trim_matches(是消息空白).chars() {
+    for 字符 in 输入.chars() {
         if 转义 {
             当前.push(字符);
             转义 = false;
