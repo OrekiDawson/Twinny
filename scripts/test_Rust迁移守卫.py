@@ -210,6 +210,16 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.ts", "import // comment" + 终止符 + "'legacy';")
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_JS空白与扩展名大小写遵守原守卫语义(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        self.write("src/string.ts", "const x = \"import\u0085'legacy'\";")
+        self.write("src/non-js.tſ", "import 'legacy';")
+        self.assertEqual(guard.检查迁移守卫(self.root), [])
+        self.write("src/upper.TS", "import\u00a0'legacy';")
+        self.assertIn("src/upper.TS", "\n".join(guard.检查迁移守卫(self.root)))
+
     def test_策略快照拒绝非UTF8和BOM(self):
         for encoding in ("utf-8-sig", "utf-16"):
             with self.subTest(encoding=encoding):

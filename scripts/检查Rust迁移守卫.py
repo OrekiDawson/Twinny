@@ -108,7 +108,7 @@ def 检查迁移守卫(root=ROOT):
                     except FileNotFoundError:
                         continue
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
-            trivia = r"(?:(?>[\s\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
+            trivia = r"(?:(?>[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
             for specifier in module["forbiddenImports"]:
                 pattern = re.compile(r"(?:\bfrom" + trivia + r"|\bimport" + trivia + r"(?:\(" + trivia + r")?|\brequire" + trivia + r"\(" + trivia + r"|\.require" + trivia + r"\(" + trivia + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
                 import_rules.append((ident, specifier, pattern))
@@ -148,7 +148,7 @@ def 检查迁移守卫(root=ROOT):
                     for 项 in 目录项:
                         if 项.is_dir(follow_symlinks=False):
                             待扫描目录.append(Path(项.path))
-                        elif re.search(r"\.(?:[cm]?[jt]sx?)$", 项.name, re.I) and not 项.name.endswith(".d.ts"):
+                        elif re.search(r"\.(?:[cm]?[jt]sx?)$", 项.name, re.I | re.ASCII) and not 项.name.endswith(".d.ts"):
                             源文件路径 = Path(项.path)
                             filename = 源文件路径.relative_to(root).as_posix()
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
