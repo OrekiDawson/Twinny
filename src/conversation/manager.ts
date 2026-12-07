@@ -913,7 +913,8 @@ export interface ConversationManagerOptions {
   config: TwinnyConfig;
   repository: ConversationRepository;
   workspaces: WorkspaceManagerLike;
-  readWorkspaceFile?: (workspace: string, relative: string, generated?: boolean) => Promise<Buffer>;
+  readWorkspaceFile?: (workspace: string, relative: string) => Promise<Buffer>;
+  readGeneratedImage?: (codexHome: string, relative: string) => Promise<Buffer>;
   codex: CodexBridge;
   lark: LarkResponder;
   larkUsers?: LarkUserDirectory;
@@ -15545,7 +15546,8 @@ export class ConversationManager {
           }
           const file = inWorkspace
             ? await resolveWorkspaceFileForLark(imagePath, workspace, this.options.readWorkspaceFile)
-            : await resolveWorkspaceFileForLark(imagePath, generatedRoot, this.options.readWorkspaceFile, codexHome);
+            : await resolveWorkspaceFileForLark(imagePath, generatedRoot, this.options.readGeneratedImage &&
+                ((_root, relative) => this.options.readGeneratedImage!(codexHome, relative)));
           const uploaded = await this.options.larkFiles.uploadImage({
             filePath: file.filePath,
             body: file.body,
@@ -16005,8 +16007,7 @@ function parseXmlAttribute(attributes: string, name: string): string | undefined
 async function resolveWorkspaceFileForLark(
   filePath: string,
   workspace: string,
-  readWorkspaceFile: ConversationManagerOptions["readWorkspaceFile"],
-  generatedHome?: string
+  readWorkspaceFile: ConversationManagerOptions["readWorkspaceFile"]
 ): Promise<{ filePath: string; fileName: string; body: Buffer }> {
   if (!path.isAbsolute(filePath)) {
     throw new Error("文件路径必须是绝对路径");
@@ -16019,7 +16020,7 @@ async function resolveWorkspaceFileForLark(
   }
 
   if (!readWorkspaceFile) throw new Error("受限文件读取桥不可用");
-  const body = await readWorkspaceFile(generatedHome ?? workspacePath, path.relative(workspacePath, requestedPath), generatedHome !== undefined);
+  const body = await readWorkspaceFile(workspacePath, path.relative(workspacePath, requestedPath));
 
   return {
     filePath: requestedPath,

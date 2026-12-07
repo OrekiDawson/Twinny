@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { readWorkspaceFile } from "../codex/workspace-file.js";
+import { readGeneratedImage, readWorkspaceFile } from "../codex/workspace-file.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -15649,8 +15649,8 @@ describe("ConversationManager", () => {
     const nativeBridge = process.env.TWINNY_TEST_NATIVE_BRIDGE ?? process.env.TWINNY_TEST_BRIDGE;
     const manager = createManager({
       codex, lark, larkFiles, workspaceRoot, config: cardConfig,
-      readWorkspaceFile: nativeBridge
-        ? (根目录, 相对路径, 生成图片模式) => readWorkspaceFile(nativeBridge, 根目录, 相对路径, 生成图片模式)
+      readGeneratedImage: nativeBridge
+        ? (根目录, 相对路径) => readGeneratedImage(nativeBridge, 根目录, 相对路径)
         : undefined
     });
 
@@ -15681,6 +15681,24 @@ describe("ConversationManager", () => {
     expect(serialized).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     expect(serialized).toContain("img_generated");
   }, 10000);
+
+  it("does not use the workspace reader for generated images when the generated reader is unavailable", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-reader-"));
+    const workspace = path.join(root, "workspace");
+    const codexHome = path.join(root, "codex-home");
+    const imagePath = path.join(codexHome, "generated_images", "thread", "image.png");
+    const cardConfig = cardModeConfig();
+    cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
+    const readWorkspace = vi.fn(async () => Buffer.from("wrong file"));
+    const uploadImage = vi.fn(async () => ({ imageKey: "unexpected" }));
+    const manager = createManager({ config: cardConfig, readWorkspaceFile: readWorkspace, readGeneratedImage: null,
+      larkFiles: { downloadMessageResource: vi.fn(), uploadImage } });
+    const prepare = manager as unknown as { prepareAgentFinalCardOutputForLark(text: string, workspace: string, profile: "guest", images: string[]): Promise<unknown> };
+    const result = await prepare.prepareAgentFinalCardOutputForLark("", workspace, "guest", [imagePath]);
+    expect(readWorkspace).not.toHaveBeenCalled();
+    expect(uploadImage).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).toContain("受限文件读取桥不可用");
+  });
 
   it("does not auto-append generated images when the final card output has SEND_TO_LARK directives", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-card-generated-image-"));
@@ -19075,7 +19093,8 @@ function createManager(options: {
   botOpenId?: string;
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
-  readWorkspaceFile?: ((workspace: string, relative: string, generated?: boolean) => Promise<Buffer>) | null;
+  readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
+  readGeneratedImage?: ((codexHome: string, relative: string) => Promise<Buffer>) | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
   config?: TwinnyConfig;
   telemetry?: TelemetryClient;
@@ -19089,12 +19108,18 @@ function createManager(options: {
     workspaces: {
       ensureWorkspace: (key) => path.join(workspaceRoot, key)
     },
-    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative, generated) => {
-      if (generated) workspace = path.join(workspace, "generated_images");
+    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative) => {
       const target = await fs.promises.realpath(path.join(workspace, relative));
       const root = await fs.promises.realpath(workspace);
       const part = path.relative(root, target);
       if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在 workspace 内");
+      return fs.promises.readFile(target);
+    }),
+    readGeneratedImage: options.readGeneratedImage === null ? undefined : options.readGeneratedImage ?? (async (home, relative) => {
+      const root = await fs.promises.realpath(path.join(home, "generated_images"));
+      const target = await fs.promises.realpath(path.join(root, relative));
+      const part = path.relative(root, target);
+      if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在生成图片目录内");
       return fs.promises.readFile(target);
     }),
     profiles: {
