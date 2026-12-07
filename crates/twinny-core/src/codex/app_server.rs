@@ -2017,6 +2017,10 @@ pub(super) mod tests {
         use crate::codex::thread::Codex会话;
         let binary = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let home = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let model = std::env::var("TWINNY_TEST_MODEL").expect("test model");
+        let provider = std::env::var("TWINNY_TEST_MODEL_PROVIDER").expect("test model provider");
+        let effort =
+            std::env::var("TWINNY_TEST_REASONING_EFFORT").unwrap_or_else(|_| "high".into());
         let cwd = std::env::temp_dir();
         let mut process = AppServerProcess::spawn(&binary, &cwd, Some(std::path::Path::new(&home)))
             .await
@@ -2031,12 +2035,12 @@ pub(super) mod tests {
                 }
             }
         });
-        let (会话, started) = Codex会话::新建(connection.clone(), json!({"cwd": cwd.to_str().unwrap(), "model": "gpt-6.1-terra", "modelProvider": "custom", "approvalPolicy": "never", "sandbox": "read-only"}).as_object().unwrap().clone()).await.unwrap();
-        assert_eq!(started["model"], "gpt-6.1-terra");
-        assert_eq!(started["modelProvider"], "custom");
-        assert_eq!(started["reasoningEffort"], "high");
+        let (会话, started) = Codex会话::新建(connection.clone(), json!({"cwd": cwd.to_str().unwrap(), "model": model.clone(), "modelProvider": provider.clone(), "approvalPolicy": "never", "sandbox": "read-only"}).as_object().unwrap().clone()).await.unwrap();
+        assert_eq!(started["model"], model);
+        assert_eq!(started["modelProvider"], provider);
+        assert_eq!(started["reasoningEffort"], effort);
         let thread_id = 会话.标识().to_owned();
-        let turn = 会话.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
+        let turn = 会话.开始轮次(json!({"effort":effort.clone(),"input":[{"type":"text","text":"Reply exactly TWINNY_OK and do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.unwrap();
         let turn_id = turn.pointer("/turn/id").and_then(Value::as_str).unwrap();
         let mut output = String::new();
         let status = tokio::time::timeout(Duration::from_secs(90), async {

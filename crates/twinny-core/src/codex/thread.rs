@@ -909,6 +909,9 @@ mod tests {
 
         let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let 模型 = std::env::var("TWINNY_TEST_MODEL").expect("test model");
+        let 供应商 = std::env::var("TWINNY_TEST_MODEL_PROVIDER").expect("test model provider");
+        let 强度 = std::env::var("TWINNY_TEST_REASONING_EFFORT").unwrap_or_else(|_| "high".into());
         let 工作目录 = std::env::temp_dir();
         let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
             .await
@@ -916,9 +919,9 @@ mod tests {
         进程.initialize(99, json!({"clientInfo":{"name":"twinny-provider-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
         let (连接, mut 事件) = Codex连接::启动(进程);
         let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
-        let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":"gpt-6.1-terra","modelProvider":"custom","config":{"model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
+        let (会话, 响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"model":模型,"modelProvider":供应商,"config":{"model_reasoning_effort":强度.clone()},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert!(!会话.标识().is_empty());
-        assert_eq!(响应["reasoningEffort"], "high");
+        assert_eq!(响应["reasoningEffort"], 强度);
         let (_, 配置响应) = Codex会话::新建(连接.clone(), json!({"cwd":工作目录.to_str().unwrap(),"ephemeral":true,"config":{"model":"gpt-6.1-terra","model_provider":"custom","model_reasoning_effort":"high"},"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone()).await.unwrap();
         assert_eq!(配置响应["reasoningEffort"], "high");
         assert!(matches!(连接.关闭().await, Ok(())));
@@ -1065,13 +1068,16 @@ mod tests {
 
         let 可执行文件 = std::env::var_os("TWINNY_TEST_CODEX").expect("test Codex binary");
         let 主目录 = std::env::var_os("TWINNY_TEST_LIVE_HOME").expect("configured IKunCode home");
+        let 模型 = std::env::var("TWINNY_TEST_MODEL").expect("test model");
+        let 供应商 = std::env::var("TWINNY_TEST_MODEL_PROVIDER").expect("test model provider");
+        let 强度 = std::env::var("TWINNY_TEST_REASONING_EFFORT").unwrap_or_else(|_| "high".into());
         let 工作目录 = std::env::temp_dir();
         let mut 进程 = AppServerProcess::spawn(&可执行文件, &工作目录, Some(Path::new(&主目录)))
             .await
             .unwrap();
         进程.initialize(99, json!({"clientInfo":{"name":"twinny-isolation-smoke","version":"0.1.0"},"capabilities":null})).await.unwrap();
         let (连接, mut 事件) = Codex连接::启动(进程);
-        let 参数 = json!({"cwd":工作目录.to_str().unwrap(),"model":"gpt-6.1-terra","modelProvider":"custom","sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone();
+        let 参数 = json!({"cwd":工作目录.to_str().unwrap(),"model":模型.clone(),"modelProvider":供应商.clone(),"sandbox":"read-only","approvalPolicy":"never"}).as_object().unwrap().clone();
         let (甲, 甲响应) = 等待并消费(&mut 事件, Codex会话::新建(连接.clone(), 参数.clone()))
             .await
             .expect("事件流提前关闭")
@@ -1085,9 +1091,9 @@ mod tests {
             }
         };
         let 响应匹配 = [甲响应, 乙响应].iter().all(|响应| {
-            响应["modelProvider"] == "custom"
-                && 响应["model"] == "gpt-6.1-terra"
-                && 响应["reasoningEffort"] == "high"
+            响应["modelProvider"] == 供应商
+                && 响应["model"] == 模型
+                && 响应["reasoningEffort"] == 强度
         });
         let (目标发送, 开始事件, 完成事件, mut 失败事件, 消费者) =
             观察双会话(事件, 甲.标识().to_owned(), 乙.标识().to_owned(), None);
@@ -1096,12 +1102,12 @@ mod tests {
             tokio::select! {
                 _ = &mut 失败事件 => None,
                 结果 = async {
-                    let 乙响应 = 乙.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Reply exactly TWINNY_SECOND_OK; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.ok()?;
+                    let 乙响应 = 乙.开始轮次(json!({"effort":强度.clone(),"input":[{"type":"text","text":"Reply exactly TWINNY_SECOND_OK; do not use tools.","text_elements":[]}]}).as_object().unwrap().clone()).await.ok()?;
                     let 乙轮次 = 乙响应["turn"]["id"].as_str()?.to_owned();
                     目标发送.send(乙轮次.clone()).ok()?;
                     let 甲连接 = 甲.clone();
                     甲开始 = Some(tokio::spawn(async move {
-                        甲连接.开始轮次(json!({"effort":"high","input":[{"type":"text","text":"Do not use tools. Consider the implications of safe cancellation for an asynchronous process, then reply ALPHA.","text_elements":[]}]}).as_object().unwrap().clone()).await
+                        甲连接.开始轮次(json!({"effort":强度.clone(),"input":[{"type":"text","text":"Do not use tools. Consider the implications of safe cancellation for an asynchronous process, then reply ALPHA.","text_elements":[]}]}).as_object().unwrap().clone()).await
                     }));
                     let 甲轮次 = 开始事件.await.ok()?;
                     let 取消结果 = 甲.取消轮次(&甲轮次).await;

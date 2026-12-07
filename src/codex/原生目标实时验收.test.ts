@@ -7,6 +7,8 @@ import { CodexAppServer } from "./appserver.js";
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 const codex = process.env.TWINNY_TEST_CODEX;
 const home = process.env.TWINNY_TEST_LIVE_HOME;
+const expectedModel = process.env.TWINNY_TEST_MODEL;
+const expectedProvider = process.env.TWINNY_TEST_MODEL_PROVIDER;
 
 describe.skipIf(!bridge || !codex || !home)("原生 Goal 真实验收", () => {
   it("在活动轮次中送达 Steer 并完成目标", async () => {
@@ -17,7 +19,10 @@ describe.skipIf(!bridge || !codex || !home)("原生 Goal 真实验收", () => {
     let sent = false;
     try {
       await server.start();
-      const threadId = (await server.startThread(cwd)).thread.id;
+      const thread = await server.startThread(cwd);
+      if (expectedModel) expect(thread.model).toBe(expectedModel);
+      if (expectedProvider) expect(thread.modelProvider).toBe(expectedProvider);
+      const threadId = thread.thread.id;
       const result = await Promise.race([
         server.runGoal({ threadId, cwd,
           objective: "Explain why 1 + 2 = 3 in one sentence, then mark this goal complete using the goal tool.",

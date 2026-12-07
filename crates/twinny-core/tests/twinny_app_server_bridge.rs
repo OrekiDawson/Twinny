@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -268,6 +268,25 @@ impl 桥接 {
     }
 }
 
+fn 关闭并等待(桥: &mut 桥接) {
+    桥.send(json!({"type":"close"}));
+    let 截止 = Instant::now() + Duration::from_secs(10);
+    loop {
+        match 桥.child.try_wait().expect("failed to poll bridge") {
+            Some(状态) => {
+                assert!(状态.success(), "bridge exited unsuccessfully: {状态}");
+                return;
+            }
+            None if Instant::now() >= 截止 => {
+                let _ = 桥.child.kill();
+                let _ = 桥.child.wait();
+                panic!("bridge did not exit before the shutdown deadline");
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
 fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO, true)
 }
@@ -341,8 +360,7 @@ fn 独立读取经过事件屏障且不绕过未知标记() {
             break;
         }
     }
-    桥.send(json!({"type":"close"}));
-    let _ = 桥.child.wait();
+    关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -982,8 +1000,7 @@ fn 暂停等待初始目标响应后才执行() {
             break;
         }
     }
-    桥.send(json!({"type":"close"}));
-    let _ = 桥.child.wait();
+    关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1022,8 +1039,7 @@ fn 清除目标由原生租约与事件屏障裁决() {
             break;
         }
     }
-    桥.send(json!({"type":"close"}));
-    let _ = 桥.child.wait();
+    关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(dir).unwrap();
 }
