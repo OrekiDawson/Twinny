@@ -461,10 +461,18 @@ impl Kody服务 {
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
-                        self.审查协调器
-                            .lock()
-                            .map_err(|_| Kody执行错误::协调状态不可用)?
-                            .清除未确认状态(&键);
+                        {
+                            let mut 协调器 = self
+                                .审查协调器
+                                .lock()
+                                .map_err(|_| Kody执行错误::协调状态不可用)?;
+                            更新历史后的协调状态(
+                                &mut 协调器,
+                                &键,
+                                &历史,
+                                &定位.拉取请求.头提交,
+                            )?;
+                        }
                         let 签名 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
                             self.构建审查签名(&定位, &历史, 请求.类型, 上下文),
@@ -2239,6 +2247,29 @@ fn 可复用覆盖(历史: &[Value], 头提交: &str) -> Result<Option<Value>, K
     Ok(None)
 }
 
+fn 更新历史后的协调状态(
+    协调器: &mut 审查协调器,
+    键: &拉取请求键,
+    历史: &[Value],
+    头提交: &str,
+) -> Result<(), Kody执行错误> {
+    if 可复用覆盖(历史, 头提交)?.is_some() {
+        return Ok(());
+    }
+    let 当前失败 = 历史.iter().any(|项| {
+        matches!(
+            项.get("status").and_then(Value::as_str),
+            Some("error" | "failed" | "partial_error")
+        ) && 项.get("reviewedCommitSha").and_then(Value::as_str) == Some(头提交)
+    });
+    if 当前失败 {
+        协调器.清除未确认状态(键);
+    } else {
+        协调器.标记失败(键);
+    }
+    Ok(())
+}
+
 fn 活动审查(历史: &[Value]) -> Option<Value> {
     历史.iter().find_map(|项| {
         let 状态 = 项.get("status")?.as_str()?;
@@ -2316,6 +2347,40 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 历史缺失时保留成功缓存但当前失败时清除() {
+        let 键 = 拉取请求键 {
+            仓库: 仓库身份::解析("example/repo").unwrap(),
+            编号: 108,
+        };
+        let 签名 = 审查请求签名 {
+            头提交: "head".into(),
+            配置指纹: "config".into(),
+            范围指纹: "scope".into(),
+            类型: 审查类型::增量,
+        };
+        let mut 协调器 = 审查协调器::default();
+        协调器.标记完成(
+            &键,
+            完成审查 {
+                签名: 签名.clone(),
+                已审提交: "head".into(),
+                来源链接: "https://example.test/review".into(),
+            },
+        );
+        let 其他历史 = vec![json!({"status":"failed", "reviewedCommitSha":"other"})];
+        更新历史后的协调状态(&mut 协调器, &键, &其他历史, "head").unwrap();
+        assert!(matches!(
+            协调器.请求审查(键.clone(), 签名.clone()),
+            审查请求决定::复用完成(_)
+        ));
+        let 未知 = vec![json!({"status":"unknown", "reviewedCommitSha":"head"})];
+        assert!(更新历史后的协调状态(&mut 协调器, &键, &未知, "head").is_err());
+        let 当前失败 = vec![json!({"status":"failed", "reviewedCommitSha":"head"})];
+        更新历史后的协调状态(&mut 协调器, &键, &当前失败, "head").unwrap();
+        assert_eq!(协调器.请求审查(键, 签名), 审查请求决定::开始请求);
+    }
 
     #[test]
     fn 分页状态必须可验证且下一页必须有游标() {
