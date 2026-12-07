@@ -21,7 +21,7 @@ fn 程序(目录: &Path, 名称: &str, 内容: &str) -> PathBuf {
     路径
 }
 
-async fn 执行场景(变化: bool) {
+async fn 执行场景(变化: &str) {
     let 编号 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -29,6 +29,9 @@ async fn 执行场景(变化: bool) {
     let 根 =
         夹具(std::env::temp_dir().join(format!("kody-snapshot-{}-{编号}", std::process::id())));
     std::fs::create_dir(&根.0).unwrap();
+    if 变化 == "lock" {
+        std::fs::write(根.0.join("change-on-lock"), "yes").unwrap();
+    }
     let gh = 程序(
         &根.0,
         "gh",
@@ -38,7 +41,7 @@ case "$1 $2" in
   'pr view')
     printf 'view\n' >> gh.log
     head=old-head
-    if [ -f changed ]; then head=new-head; fi
+    if [ -f changed ] || { [ -f seen ] && [ -f change-on-lock ]; }; then head=new-head; fi
     : > seen
     printf '{"number":108,"headRefOid":"%s","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' "$head"
     ;;
@@ -53,7 +56,7 @@ esac
         r##"#!/bin/sh
 case "$1 $2" in
   '--version ') printf '1.0\n' ;;
-  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 1 ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; printf '{"runs":[]}\n' ;;
+  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = history ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; printf '{"runs":[]}\n' ;;
   'config remote') printf '{}\n' ;;
   *) exit 1 ;;
 esac
@@ -83,13 +86,18 @@ esac
     let 结果 = 服务.执行(&命令, &上下文).await;
     let 调用 = std::fs::read_to_string(根.0.join("gh.log")).unwrap();
     let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
-    if 变化 {
+    if 变化 != "none" {
         assert_eq!(
             结果.unwrap_err(),
             Kody执行错误::请求过期("Pull Request 状态已变化")
         );
-        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
-        assert_eq!(历史调用.lines().count(), 2);
+        if 变化 == "lock" {
+            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
+            assert_eq!(历史调用.lines().count(), 1);
+        } else {
+            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
+            assert_eq!(历史调用.lines().count(), 2);
+        }
     } else {
         let 结果 = 结果.unwrap();
         assert_eq!(结果["submitted"], true);
@@ -101,7 +109,7 @@ esac
     }
 }
 
-fn 隔离运行(变化: bool) {
+fn 隔离运行(变化: &str) {
     let 编号 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -114,7 +122,7 @@ fn 隔离运行(变化: bool) {
         .args(["--exact", "隔离子进程", "--ignored", "--nocapture"])
         .env("XDG_STATE_HOME", &状态)
         .env("TMPDIR", &根.0)
-        .env("TWINNY_TEST_SNAPSHOT_CHANGE", if 变化 { "1" } else { "0" })
+        .env("TWINNY_TEST_SNAPSHOT_CHANGE", 变化)
         .output()
         .unwrap();
     assert!(
@@ -136,18 +144,23 @@ fn 隔离运行(变化: bool) {
 
 #[test]
 fn 锁内头提交变化时不发送评论() {
-    隔离运行(true);
+    隔离运行("lock");
+}
+
+#[test]
+fn 历史读取期间头提交变化时不发送评论() {
+    隔离运行("history");
 }
 
 #[test]
 fn 锁内快照不变时可以发送评论() {
-    隔离运行(false);
+    隔离运行("none");
 }
 
 #[tokio::test]
 #[ignore]
 async fn 隔离子进程() {
     let 变化 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
-    assert!(变化 == "0" || 变化 == "1");
-    执行场景(变化 == "1").await;
+    assert!(matches!(变化.as_str(), "none" | "lock" | "history"));
+    执行场景(&变化).await;
 }
