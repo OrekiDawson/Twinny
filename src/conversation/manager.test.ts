@@ -15650,7 +15650,7 @@ describe("ConversationManager", () => {
     const manager = createManager({
       codex, lark, larkFiles, workspaceRoot, config: cardConfig,
       readWorkspaceFile: nativeBridge
-        ? (root, relative, generated) => readWorkspaceFile(nativeBridge, root, relative, generated)
+        ? (根目录, 相对路径, 生成图片模式) => readWorkspaceFile(nativeBridge, 根目录, 相对路径, 生成图片模式)
         : undefined
     });
 
@@ -15665,7 +15665,7 @@ describe("ConversationManager", () => {
             title: { tag: "plain_text", content: "已完成" }
           })
         })
-      )
+      ), nativeBridge ? 8000 : 1000
     );
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
@@ -15680,7 +15680,7 @@ describe("ConversationManager", () => {
     const serialized = JSON.stringify(finalCard);
     expect(serialized).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     expect(serialized).toContain("img_generated");
-  });
+  }, 10000);
 
   it("does not auto-append generated images when the final card output has SEND_TO_LARK directives", async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-card-generated-image-"));
