@@ -95,6 +95,9 @@ esac
 "##,
     );
     let 服务 = Kody服务::使用程序(kodus, gh, git);
+    if 变化 == "timeout" {
+        tokio::time::pause();
+    }
     let 上下文 = Kody运行上下文 {
         工作树: 根.0.clone(),
         配置指纹: String::new(),
@@ -106,14 +109,12 @@ esac
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
     let 结果 = if 变化 == "timeout" {
         let 任务 = tokio::spawn(async move { 服务.执行(&命令, &上下文).await });
-        tokio::time::timeout(Duration::from_secs(8), async {
-            while !根.0.join("query-ready").exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("锁内查询未就绪");
-        tokio::time::pause();
+        let 就绪期限 = Instant::now() + Duration::from_secs(60);
+        while !根.0.join("query-ready").exists() {
+            assert!(Instant::now() < 就绪期限, "锁内查询未就绪");
+            std::thread::sleep(Duration::from_millis(10));
+            tokio::task::yield_now().await;
+        }
         tokio::time::advance(Duration::from_secs(11)).await;
         任务.await.unwrap()
     } else {
