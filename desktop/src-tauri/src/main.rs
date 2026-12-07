@@ -20,6 +20,36 @@ fn desktop_info() -> DesktopInfo {
     DesktopInfo { version: env!("CARGO_PKG_VERSION") }
 }
 
+#[derive(Debug, serde::Serialize)]
+struct DesktopGoal {
+    objective: String,
+    status: String,
+}
+
+fn parse_goal(value: Value, id: &str) -> Result<Option<DesktopGoal>, &'static str> {
+    let goal = value.pointer("/result/goal").ok_or("invalid_response")?;
+    if goal.is_null() { return Ok(None); }
+    if goal.get("threadId").and_then(Value::as_str) != Some(id) { return Err("invalid_response"); }
+    let objective = goal.get("objective").and_then(Value::as_str).ok_or("invalid_response")?;
+    let status = goal.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("invalid_response")?;
+    Ok(Some(DesktopGoal { objective: objective.to_owned(), status: status.to_owned() }))
+}
+
+#[tauri::command]
+async fn read_goal(id: String) -> Result<Option<DesktopGoal>, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await.map_err(|_| "connection_failed")?;
+        let response = process.request(2, "thread/goal/get", json!({"threadId": id})).await.map_err(|_| "goal_unavailable")?;
+        parse_goal(response, &id)
+    }).await.unwrap_or(Err("timeout"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    result
+}
+
 #[derive(serde::Serialize)]
 struct Session {
     id: String,
@@ -372,6 +402,16 @@ async fn list_sessions() -> Result<Vec<Session>, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn goal_response_requires_matching_thread_and_distinguishes_missing() {
+        use super::*;
+        assert!(parse_goal(json!({"result":{"goal":null}}), "a").unwrap().is_none());
+        let goal = parse_goal(json!({"result":{"goal":{"threadId":"a","objective":"work","status":"active"}}}), "a").unwrap().unwrap();
+        assert_eq!((goal.objective.as_str(), goal.status.as_str()), ("work", "active"));
+        assert!(parse_goal(json!({"result":{"goal":{"threadId":"b","objective":"work","status":"active"}}}), "a").is_err());
+        assert!(parse_goal(json!({"result":{}}), "a").is_err());
+        assert!(parse_goal(json!({"result":{"goal":{"threadId":"a","status":"active"}}}), "a").is_err());
+    }
     use super::*;
 
     #[test]
@@ -623,7 +663,7 @@ fn main() {
             app.manage(registry);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
