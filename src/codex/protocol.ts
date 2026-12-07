@@ -103,6 +103,7 @@ export class CodexProtocolClient extends EventEmitter {
   private readonly requestIdPrefix: string;
   private readonly log: Pick<Logger, "warn">;
   private readonly bridgeControl: CodexProtocolClientOptions["bridgeControl"];
+  private readonly bridgeNotificationEvents = new WeakMap<object, unknown>();
   private readonly responseTicketKey: string | undefined;
   private nextRequestId = 1;
   private readLoopDone: Promise<void> | undefined;
@@ -251,6 +252,10 @@ export class CodexProtocolClient extends EventEmitter {
     this.failAllPending(new TwinnyError("Codex protocol connection closed", "CODEX_PROTOCOL_CLOSED"));
   }
 
+  bridgeNotificationEvent(message: CodexNotificationMessage): unknown {
+    return this.bridgeNotificationEvents.get(message);
+  }
+
   private allocateRequestId(): string {
     return `${this.requestIdPrefix}-${this.nextRequestId++}`;
   }
@@ -330,6 +335,13 @@ export class CodexProtocolClient extends EventEmitter {
       if ((typeof parsed.id !== "string" && typeof parsed.id !== "number") || !bridge.acceptResponseTicket?.(parsed.id, ticket)) return;
     }
 
+    if (this.bridgeControl && parsed.method === this.bridgeControl.method && isRecord(parsed.params)
+        && parsed.params.type === "upstream/notification" && isRecord(parsed.params.message)) {
+      const event = parsed.params.event;
+      const original = parsed.params.message;
+      this.bridgeNotificationEvents.set(original, event);
+      parsed = original;
+    }
     const message = parsed as unknown as CodexIncomingMessage;
     if (this.bridgeControl && isNotificationMessage(message) && message.method === this.bridgeControl.method) {
       this.bridgeControl.onEvent(message.params);

@@ -193,7 +193,7 @@ export class 原生桥接传输 {
           if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
           else this.票据.delete(事件.message.id);
         }
-        const 消息 = 上游帧
+        let 消息 = 上游帧
           ? 事件.message
           : { method: this.控制方法, params: 事件 };
         if (事件.type === "upstream" && 事件.derivedEvent !== undefined && !是对象(事件.derivedEvent)) return this.失败();
@@ -206,9 +206,10 @@ export class 原生桥接传输 {
           if (typeof 线程 !== "string" || typeof 名称 !== "string" || !线程.trim() || !名称.trim()) return this.失败();
           派生事件 = { type: "thread/nameUpdated", threadId: 线程.trim(), name: 名称.trim() };
         }
-        const 派生 = 派生事件 !== undefined
-          ? `${JSON.stringify({ method: this.控制方法, params: 派生事件 })}\n` : "";
-        if (!this.协议输入.write(`${JSON.stringify(消息)}\n${派生}`)) {
+        if (派生事件 !== undefined) {
+          消息 = { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 派生事件 } };
+        }
+        if (!this.协议输入.write(`${JSON.stringify(消息)}\n`)) {
           this.等待排空 = true;
           this.上游输出.pause();
         }

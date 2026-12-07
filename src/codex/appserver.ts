@@ -333,7 +333,12 @@ export class CodexAppServer extends EventEmitter {
   private attachProtocolNotifications(protocol: CodexProtocolClient, native: boolean): void {
     protocol.on("notification", (message) => {
       this.emit("notification", message);
-      const update = native ? undefined : parseCodexThreadNameUpdatedNotification(message);
+      const event = native ? protocol.bridgeNotificationEvent(message) : undefined;
+      const frame = event as { type?: unknown; threadId?: unknown; name?: unknown } | undefined;
+      const update = native
+        ? frame?.type === "thread/nameUpdated" && typeof frame.threadId === "string" && typeof frame.name === "string"
+          ? { threadId: frame.threadId, name: frame.name } : undefined
+        : parseCodexThreadNameUpdatedNotification(message);
       if (update) {
         this.emit("threadNameUpdated", update);
       }

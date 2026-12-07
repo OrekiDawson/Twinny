@@ -31,9 +31,8 @@ describe("原生桥接客户端请求取消", () => {
       const lines = Buffer.concat(chunks).toString().trimEnd().split("\n");
       if (extra) expect(chunks).toHaveLength(0);
       else {
-        expect(lines).toHaveLength(2);
-        expect(JSON.parse(lines[0])).toEqual(message);
-        expect(JSON.parse(lines[1])).toEqual({ method: transport.控制方法, params: { type: "thread/nameUpdated", threadId: "t", name } });
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0])).toEqual({ method: transport.控制方法, params: { type: "upstream/notification", message, event: { type: "thread/nameUpdated", threadId: "t", name } } });
       }
     }
   }, 30000);

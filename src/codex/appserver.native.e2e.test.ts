@@ -10,6 +10,40 @@ import { CodexAppServer } from "./appserver.js";
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it.each([false, true])("dispatches the name update within the notification when close=%s", async (close) => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-name-order-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      const protocol = server.protocol;
+      const events: string[] = [];
+      const done = new Promise<void>((resolve) => {
+        protocol.on("message", (message) => { if ("method" in message && message.method === "thread/name/updated" && events.length === 0) events.push("message"); });
+        server.on("notification", (message) => {
+          if (message.method !== "thread/name/updated" || events.includes("raw")) return;
+          events.push("raw");
+          if (close) protocol.close();
+        });
+        server.on("threadNameUpdated", () => events.push("name"));
+        protocol.on("notification", (message) => {
+          if (message.method !== "thread/name/updated" || events.includes("other")) return;
+          events.push("other");
+          resolve();
+        });
+      });
+      const request = protocol.request("test/thread-name", {}).catch(() => undefined);
+      await done;
+      expect(events).toEqual(["message", "raw", "name", "other"]);
+      await request;
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
   it("forwards raw thread-name notifications before Rust-derived updates", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-thread-name-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
