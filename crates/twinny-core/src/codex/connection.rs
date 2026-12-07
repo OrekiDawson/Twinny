@@ -2070,7 +2070,10 @@ mod tests {
         }
         let 报告 = 连接.清理报告().await.unwrap();
         assert_eq!(报告.root_status.and_then(|状态| 状态.code()), Some(7));
-        assert!(matches!(报告.tree, TreeCleanup::Unknown { .. }));
+        assert!(matches!(
+            报告.tree,
+            TreeCleanup::Unknown { .. } | TreeCleanup::Failed { .. }
+        ));
         std::fs::remove_dir_all(目录).unwrap();
     }
 

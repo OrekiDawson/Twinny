@@ -2379,19 +2379,17 @@ fn main() {
                 直接响应["result"]["pid"].as_u64().unwrap() as u32,
             )
             .unwrap();
-            for 响应 in [&直接响应] {
-                let 参数 = 解码参数(&响应["result"]["args"].as_str().unwrap());
-                assert!(
-                    参数
-                        .windows(2)
-                        .any(|窗口| 窗口 == ["-c", "features.hooks=true"])
-                );
-                assert!(
-                    参数
-                        .windows(2)
-                        .any(|窗口| 窗口 == ["-c", 预期钩子参数.as_str()])
-                );
-            }
+            let 参数 = 解码参数(直接响应["result"]["args"].as_str().unwrap());
+            assert!(
+                参数
+                    .windows(2)
+                    .any(|窗口| 窗口 == ["-c", "features.hooks=true"])
+            );
+            assert!(
+                参数
+                    .windows(2)
+                    .any(|窗口| 窗口 == ["-c", 预期钩子参数.as_str()])
+            );
             直接.terminate_and_wait().await.unwrap();
             等待探针退出(&直接探针).await;
             let mut 包装进程 = AppServerProcess::启动并配置_bash_钩子(
