@@ -1729,10 +1729,16 @@ mod tests {
     #[test]
     fn 已启动写入结果未知时保留预留() {
         let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
-        let 编号 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
         let 根 = std::env::temp_dir().join(format!("Kody服务-未知结果测试-{编号}"));
         let mut 锁 = 获取审查触发锁于根(&仓库, 108, &根).unwrap().unwrap();
-        for 错误 in [Kody执行错误::命令超时("gh"), Kody执行错误::命令结果未知("gh")] {
+        for 错误 in [
+            Kody执行错误::命令超时("gh"),
+            Kody执行错误::命令结果未知("gh"),
+        ] {
             assert!(错误.写入结果未知());
         }
         assert!(!Kody执行错误::程序缺失("gh").写入结果未知());
