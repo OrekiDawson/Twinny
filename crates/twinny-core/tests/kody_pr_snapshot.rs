@@ -64,7 +64,7 @@ esac
         r##"#!/bin/sh
 case "$1 $2" in
   '--version ') printf '1.0\n' ;;
-  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = history ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; printf '{"runs":[]}\n' ;;
+  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = history ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = active ] && [ "$(wc -l < kodus.log)" -eq 3 ]; then printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n'; else printf '{"runs":[]}\n'; fi ;;
   'config remote') printf '{}\n' ;;
   *) exit 1 ;;
 esac
@@ -116,6 +116,12 @@ esac
             Kody执行错误::请求过期("锁内 Pull Request 查询")
         );
         assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
+    } else if 变化 == "active" {
+        let 结果 = 结果.unwrap();
+        assert_eq!(结果["status"], "existing_review");
+        assert_eq!(结果["submitted"], false);
+        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
+        assert_eq!(历史调用.lines().count(), 3);
     } else if 变化 != "none" {
         assert_eq!(
             结果.unwrap_err(),
@@ -135,7 +141,7 @@ esac
             调用.lines().collect::<Vec<_>>(),
             ["view", "view", "view", "comment"]
         );
-        assert_eq!(历史调用.lines().count(), 2);
+        assert_eq!(历史调用.lines().count(), 3);
     }
 }
 
@@ -193,6 +199,11 @@ fn 锁内查询超时后释放锁且不发送评论() {
     隔离运行("timeout");
 }
 
+#[test]
+fn 最终复核发现进行中的审查时不发送评论() {
+    隔离运行("active");
+}
+
 #[tokio::test]
 #[ignore]
 async fn 隔离子进程() {
@@ -203,7 +214,7 @@ async fn 隔离子进程() {
     };
     assert!(matches!(
         变化.as_str(),
-        "none" | "lock" | "history" | "timeout"
+        "none" | "lock" | "history" | "timeout" | "active"
     ));
     执行场景(&变化).await;
 }
