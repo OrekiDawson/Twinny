@@ -55,6 +55,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version-file: "pyproject.toml"
@@ -79,6 +80,15 @@ jobs:
         with:
           node-version: "22.18.0"
           cache: pnpm
+
+      - name: 核验 Rust 迁移和旧 Node 后端增长
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
+          else
+            node scripts/check-rust-migration-guard.mjs
+          fi
 
       - name: 生成隔离的 Alpha Dry Run 版本
         id: candidate
@@ -128,7 +138,6 @@ jobs:
           pnpm test
           node --test scripts/生成Alpha版本.test.mjs scripts/check-rust-migration-guard.test.mjs
           uv run --locked python -B -m unittest discover -s scripts -p 'test_*.py'
-          node scripts/check-rust-migration-guard.mjs
 
       - name: Dry Run 构建并校验发行归档
         uses: ./.github/actions/build-release
