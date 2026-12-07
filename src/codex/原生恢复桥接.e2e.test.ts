@@ -105,6 +105,8 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
       }
     };
     protocol.start();
+    let 业务错误: unknown;
+    let 业务失败 = false;
     try {
       await protocol.initialize({ clientInfo: { name: "test", title: null, version: "1" }, capabilities: { experimentalApi: true } });
       await transport.发送控制({
@@ -127,15 +129,26 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
       await wait((frame) => frame.method === "test/released");
       expect(frames.filter((frame) => frame.type === "goal/event" && frame.operationId === "op")).toHaveLength(count);
       expect(await protocol.request("test/ping", { threadId: "independent" })).toEqual({ ok: true });
+    } catch (执行错误) {
+      业务错误 = 执行错误;
+      业务失败 = true;
+      throw 执行错误;
     } finally {
-      protocol.close();
-      if (!(await 等待进程退出(child, 5_000))) {
-        await 终止进程树(child);
+      try {
+        protocol.close();
         if (!(await 等待进程退出(child, 5_000))) {
-          throw new Error("原生恢复桥接进程未在清理期限内退出");
+          await 终止进程树(child);
+          if (!(await 等待进程退出(child, 5_000))) {
+            throw new Error("原生恢复桥接进程未在清理期限内退出");
+          }
         }
+        await 清理临时目录(dir);
+      } catch (清理错误) {
+        if (业务失败) {
+          throw new AggregateError([业务错误, 清理错误], "原生恢复测试与清理均失败");
+        }
+        throw 清理错误;
       }
-      await 清理临时目录(dir);
     }
   }, 45000);
 });
