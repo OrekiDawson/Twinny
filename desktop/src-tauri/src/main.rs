@@ -169,7 +169,18 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
 }
 
 #[tauri::command]
-async fn resume_session(id: String) -> Result<SessionHistory, &'static str> {
+async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<SessionHistory, &'static str> {
+    resume_session_checked(id, &registry).await
+}
+
+async fn resume_session_checked(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let _lock = registry.thread_lock(&id)?;
+    if registry.read_unknown()?.contains_key(&id) { return Err("result_unknown"); }
+    resume_session_inner(id).await
+}
+
+async fn resume_session_inner(id: String) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
     let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
     let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
@@ -388,13 +399,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_session_is_never_resumed() {
+        let path = std::env::temp_dir().join(format!("twinny-no-resume-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        let lease = registry.begin("unknown-thread").unwrap();
+        lease.mark_unknown().unwrap();
+        drop(lease);
+        assert!(matches!(resume_session_checked("unknown-thread".into(), &registry).await, Err("result_unknown")));
+        assert!(matches!(registry.begin("unknown-thread"), Err("result_unknown")));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires an isolated CODEX_HOME with a real persisted session"]
     async fn resumes_real_session_and_reports_missing_session() {
         let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test session id");
-        let history = resume_session(id.clone()).await.expect("real session resumes");
+        let history = resume_session_inner(id.clone()).await.expect("real session resumes");
         assert_eq!(history.id, id);
         assert!(history.entries.iter().any(|entry| entry.text == "isolated smoke test"));
-        assert!(resume_session("00000000-0000-0000-0000-000000000000".into()).await.is_err());
+        assert!(resume_session_inner("00000000-0000-0000-0000-000000000000".into()).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated CODEX_HOME and a real completed test turn"]
+    async fn inspect_real_cold_thread_read_and_resume() {
+        let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test thread");
+        let turn_id = std::env::var("TWINNY_TEST_TURN_ID").expect("isolated test turn");
+        let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, std::env::temp_dir(), None).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(45), async {
+            process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop-test","version":"0.1.0"},"capabilities":null})).await.unwrap();
+            let cold = process.request(2, "thread/read", json!({"threadId":id,"includeTurns":true})).await.unwrap();
+            eprintln!("cold status: {}", cold.pointer("/result/thread/status/type").unwrap_or(&Value::Null));
+            eprintln!("cold turn status: {}", cold.pointer("/result/thread/turns").and_then(Value::as_array).and_then(|turns| turns.iter().find(|turn| turn.get("id").and_then(Value::as_str) == Some(&turn_id))).and_then(|turn| turn.get("status")).unwrap_or(&Value::Null));
+            assert_eq!(cold.pointer("/result/thread/id").and_then(Value::as_str), Some(id.as_str()));
+            assert_eq!(cold.pointer("/result/thread/status/type").and_then(Value::as_str), Some("notLoaded"));
+            assert!(recovery_history(cold, &id, &turn_id).is_err());
+            process.request(3, "thread/resume", json!({"threadId":id})).await.unwrap();
+            let resumed = process.request(4, "thread/read", json!({"threadId":id,"includeTurns":true})).await.unwrap();
+            eprintln!("resumed status: {}", resumed.pointer("/result/thread/status/type").unwrap_or(&Value::Null));
+            let history = recovery_history(resumed, &id, &turn_id).expect("terminal turn after resume");
+            eprintln!("resumed turn status: {}", history.recovered_turn_status.unwrap());
+        }).await;
+        process.terminate_and_wait().await.unwrap();
+        result.expect("real app-server deadline");
+        let journal = std::env::temp_dir().join(format!("twinny-real-recovery-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(journal.clone()).unwrap();
+        let lease = registry.begin(&id).unwrap();
+        lease.mark_unknown().unwrap();
+        lease.record_turn(&turn_id).unwrap();
+        drop(lease);
+        assert!(matches!(recover_turn_inner(id.clone(), &registry).await, Err("result_unknown")));
+        assert!(matches!(registry.begin(&id), Err("result_unknown")));
+        std::fs::remove_file(journal).unwrap();
     }
 
     #[tokio::test]

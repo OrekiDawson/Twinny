@@ -42,9 +42,12 @@ function App() {
     setTurnError("");
     setOpening(true);
     try {
-      const [loaded, state] = await Promise.all([invoke<History>("resume_session", { id }), invoke<string>("turn_state", { id })]);
-      setHistory(loaded);
-      if (state !== "ready") setTurnError(state === "unknown" ? t.turnUnknown : t.turnBusy);
+      const state = await invoke<string>("turn_state", { id });
+      if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
+      else {
+        setHistory({ id, status: null, recovered_turn_status: null, entries: [] });
+        setTurnError(state === "unknown" ? t.turnUnknown : t.turnBusy);
+      }
     }
     catch { setHistoryError(true); }
     finally { setOpening(false); }

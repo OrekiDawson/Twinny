@@ -11,6 +11,9 @@ Concurrent turns for the same session are rejected by the host. An uncertain
 turn remains blocked across restarts. Checking its result only unblocks a turn
 with a recorded turn ID and a matching terminal status in an idle thread.
 Older unknown turns without an ID remain blocked and require separate recovery.
+Cold threads may report `notLoaded`; recovery does not resume them because a
+resume can dispatch persisted queued work. They remain blocked until a safe
+way to verify the result without dispatch is available.
 The app-server process is closed after each request. Kody and release readiness
 are not connected. Failures and missing status remain explicitly unavailable.
 
