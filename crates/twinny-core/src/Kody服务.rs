@@ -18,6 +18,7 @@ use crate::command_router::{
 };
 
 const 外部命令超时: Duration = Duration::from_secs(20);
+const 审查历史上限: usize = 20;
 const 错误输出上限: usize = 2 * 1024;
 const 标准输出上限: usize = 8 * 1024 * 1024;
 const 同步页数上限: usize = 20;
@@ -1037,6 +1038,7 @@ impl Kody服务 {
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
         let 编号 = 定位.拉取请求.编号.to_string();
+        let 上限 = 审查历史上限.to_string();
         let 输出 = self
             .运行文本(
                 &self.kodus程序,
@@ -1047,7 +1049,7 @@ impl Kody服务 {
                     "--repo",
                     &定位.仓库.全名(),
                     "--limit",
-                    "20",
+                    &上限,
                     "--json",
                 ],
                 Some(&上下文.工作树),
@@ -1661,6 +1663,11 @@ fn 可复用覆盖(历史: &[Value], 头提交: &str) -> Result<Option<Value>, K
             return Ok(Some(项.clone()));
         }
     }
+    if 历史.len() >= 审查历史上限 {
+        return Err(Kody执行错误::输出无效(
+            "Kody 审查历史可能被截断，未触发审查",
+        ));
+    }
     Ok(None)
 }
 
@@ -1762,6 +1769,23 @@ mod tests {
         let 失败 = json!({"status":"failed","reviewedCommitSha":"head"});
         let 旧成功 = json!({"status":"success","reviewedCommitSha":"head"});
         assert!(可复用覆盖(&[失败, 旧成功], "head").unwrap().is_none());
+    }
+
+    #[test]
+    fn 历史窗口已满且当前提交无记录时不能假定未审查() {
+        let 历史 =
+            vec![json!({"status":"success","reviewedCommitSha":"older"}); 审查历史上限];
+        assert!(可复用覆盖(&历史, "head").is_err());
+        assert!(
+            可复用覆盖(&历史[..审查历史上限 - 1], "head")
+                .unwrap()
+                .is_none()
+        );
+        let mut 当前成功 = 历史.clone();
+        当前成功[0] = json!({"status":"success","reviewedCommitSha":"head"});
+        assert!(可复用覆盖(&当前成功, "head").unwrap().is_some());
+        当前成功[0] = json!({"status":"failed","reviewedCommitSha":"head"});
+        assert!(可复用覆盖(&当前成功, "head").unwrap().is_none());
     }
 
     #[test]
