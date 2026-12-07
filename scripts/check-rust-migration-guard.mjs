@@ -297,6 +297,19 @@ function 后端快照(root, ref) {
   return { sha, files };
 }
 
+function 增长例外键(项) {
+  return JSON.stringify([项.path, 项.before, 项.after, 项.issue, 项.reason]);
+}
+
+function 基线增长例外(root, sha) {
+  const policy = JSON.parse(execFileSync("git", ["show", sha + ":.github/rust-language-boundary.policy"], {
+    cwd: root, encoding: "utf8",
+  }));
+  const 例外 = policy.approvedBackendGrowth ?? [];
+  if (!Array.isArray(例外)) throw new Error("基线旧 Node 后端增长例外须为数组");
+  return new Set(例外.filter(plainRecord).map(增长例外键));
+}
+
 export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () => {}) {
   try {
     const 旧 = 后端快照(root, base);
@@ -306,6 +319,8 @@ export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () =>
     }));
     const 例外 = policy.approvedBackendGrowth ?? [];
     if (!Array.isArray(例外)) return ["旧 Node 后端增长例外须为数组"];
+    const 基线例外 = 基线增长例外(root, 旧.sha);
+    const 本次例外 = 例外.filter((项) => !基线例外.has(增长例外键(项)));
     const 已登记 = new Set();
     for (const 项 of 例外) {
       if (!plainRecord(项) || !safeSourcePath(项.path) || !旧后端源码.test(项.path) || 测试源码.test(项.path) ||
@@ -325,7 +340,7 @@ export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () =>
       const 差值 = (after?.size ?? 0) - (before?.size ?? 0);
       净增 += 差值;
       if (差值 > 0) {
-        const 许可 = 例外.find(项 => 项.path === file && 项.before === (before?.blob ?? null) && 项.after === after.blob);
+        const 许可 = 本次例外.find(项 => 项.path === file && 项.before === (before?.blob ?? null) && 项.after === after.blob);
         if (许可) 已登记增长 += 差值;
         增长.push(JSON.stringify(file) + " +" + 差值 + " B" + (许可 ? "（登记例外 #" + 许可.issue + "，须核实作者授权）" : ""));
       }

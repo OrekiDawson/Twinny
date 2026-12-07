@@ -356,6 +356,21 @@ test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用
   assert.match(checkNodeBackendGrowth(root, head, 提交()).join("\n"), /旧 Node 生产后端净增长/);
 }));
 
+test("历史增长例外在文件回退后不能授权后续相同增长", (t) => 隔离Git环境(() => {
+  const { root, policy, save, git, 适配器, 写入, 提交, base } = 后端增长快照(t);
+  const before = git("rev-parse", base + ":" + 适配器);
+  写入(适配器, "export const repair = '首次获批增长';\n");
+  const after = git("hash-object", 适配器);
+  policy.approvedBackendGrowth = [{ path: 适配器, before, after, issue: 123, reason: "首次获批的必要阻断修复" }];
+  save();
+  提交();
+  写入(适配器, "export {};\n");
+  save();
+  const 回退后基线 = 提交();
+  写入(适配器, "export const repair = '首次获批增长';\n");
+  assert.match(checkNodeBackendGrowth(root, 回退后基线, 提交()).join("\n"), /旧 Node 生产后端净增长/);
+}));
+
 test("基线丢失或例外格式无效时拒绝通过", (t) => 隔离Git环境(() => {
   const { root, policy, save, 提交, base } = 后端增长快照(t);
   assert.match(checkNodeBackendGrowth(root, "missing-ref").join("\n"), /无法核验旧 Node 后端增长/);
