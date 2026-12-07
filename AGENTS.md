@@ -73,7 +73,7 @@
 
 ### 跨平台运行、打包与验收
 
-- Rust 生产业务核心、状态机、协议语义和 Tokio 异步调度保持跨平台统一。Linux 与 macOS 优先共用具备相同语义的 Unix/POSIX 实现，实际存在的系统差异（包括 Linux systemd、macOS launchd、桌面集成、安装及签名）分别适配；不得假设所有 Unix 行为完全相同。 Unix Shell 按 Bash、Zsh、Bourne Shell（sh）顺序优先选择实际可用的解释器，尊重用户显式选择；通用引导脚本采用 POSIX sh 兼容语法，需要 Bash 或 Zsh 专有特性时明确声明解释器，不假定 /bin/sh 指向 Bash，不擅自修改用户默认 Shell。Windows 为重点兼容平台，针对 Win32 进程创建与无窗口运行、进程树回收（适用时使用 Job Object）、PowerShell/CMD/Git Bash、盘符/UNC/长路径、权限、文件锁及后台任务进行专项适配。平台差异集中于 Rust 平台适配层，优先使用标准库、Tokio 和成熟跨平台库，不在业务核心散布平台分支或重复实现业务。
+- Rust 生产业务核心、状态机、协议语义和 Tokio 异步调度保持跨平台统一。Linux 与 macOS 优先共用具备相同语义的 Unix/POSIX 实现，实际存在的系统差异（包括 Linux systemd、macOS launchd、桌面集成、安装及签名）分别适配；不得假设所有 Unix 行为完全相同。 Unix Shell 优先支持 Bash、Zsh 和 Bourne Shell（sh），三者不设固定优先顺序，依据实际环境、脚本兼容性和用户显式选择使用；通用引导脚本采用 POSIX sh 兼容语法，需要 Bash 或 Zsh 专有特性时明确声明解释器，不假定 /bin/sh 指向 Bash，不擅自修改用户默认 Shell。Windows 为重点兼容平台，针对 Win32 进程创建与无窗口运行、进程树回收（适用时使用 Job Object）、PowerShell/CMD/Git Bash、盘符/UNC/长路径、权限、文件锁及后台任务进行专项适配。平台差异集中于 Rust 平台适配层，优先使用标准库、Tokio 和成熟跨平台库，不在业务核心散布平台分支或重复实现业务。
 - 本地快速迭代优先使用 Windows 原生环境与 WSL2 Linux 环境：Windows 实测 PowerShell、CMD、Git Bash 等适用入口；Linux 在 WSL2 内使用 Linux 原生工具链和 Linux 文件系统进行构建、测试、安装及运行，独立管理工作树、缓存与产物，避免混用 Windows 构建结果。优先在本地复现相关 CI 失败，修复并执行最小充分验证后推送；WSL 不可用时回退 CI，不暂停其他可执行任务。WSL 验证不得冒充 Linux 原生桌面或其他架构验收，也不得代替 macOS 独有行为验证和正式三平台原生 CI/CD、Kody 及发布门禁。
 - 默认以普通用户权限运行，优先使用用户级目录、凭据安全存储和当前用户后台任务；不把 sudo、管理员权限或 UAC 作为正常启动条件。只有确需系统级操作时才说明原因并对单项操作申请最小权限。
 - Windows 默认安装到 `%USERPROFILE%\Twinny`，动态获取用户目录，支持自定义路径、Unicode、空格和特殊字符；正式发行提供图形 EXE，条件允许时同时提供 MSI。升级保留配置、凭据、会话和任务；卸载默认保留用户数据。
