@@ -218,7 +218,7 @@ export class TwinnyRuntime {
         config: this.config,
         repository: adaptConversationRepository(repository),
         workspaces: workspaceManager,
-        readWorkspaceFile: (workspace, relative) => readWorkspaceFile(resolveNativeBridgeBinary(), workspace, relative),
+        readWorkspaceFile: (workspace, relative, generated) => readWorkspaceFile(resolveNativeBridgeBinary(), workspace, relative, generated),
         codex: adaptCodexPool(this.codexPool),
         lark: adaptLarkSender(
           larkSender,

@@ -15601,23 +15601,41 @@ describe("ConversationManager", () => {
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-workspace-"));
     const workspace = path.join(workspaceRoot, "p2p_ou_guest");
     fs.mkdirSync(workspace);
-    const generatedPath = path.join(workspace, "twinny-generated-image.png");
+    const codexHome = path.join(workspaceRoot, "codex-home");
+    const generatedDirectory = path.join(codexHome, "generated_images", "thread_1");
+    fs.mkdirSync(generatedDirectory, { recursive: true });
+    const generatedPath = path.join(generatedDirectory, "twinny-generated-image.png");
     fs.writeFileSync(generatedPath, "generated");
+    const outsideDirectory = path.join(workspaceRoot, "outside");
+    fs.mkdirSync(outsideDirectory);
+    const outsidePath = path.join(outsideDirectory, "private.png");
+    fs.writeFileSync(outsidePath, "private");
+    const otherProfilePath = path.join(workspaceRoot, "other-home", "generated_images", "private.png");
+    fs.mkdirSync(path.dirname(otherProfilePath), { recursive: true });
+    fs.writeFileSync(otherProfilePath, "private");
+    const linkedDirectory = path.join(generatedDirectory, "linked");
+    fs.symlinkSync(outsideDirectory, linkedDirectory, "junction");
     const generatedImage = {
       id: "ig_1",
       status: "completed",
       savedPath: generatedPath
     };
+    const unsafeImages = [outsidePath, otherProfilePath, path.join(linkedDirectory, "private.png")].map((savedPath, index) => ({
+      id: `unsafe_${index}`,
+      status: "completed",
+      savedPath
+    }));
     const codex = createCodex({
       startTurn: vi.fn(async ({ threadId, onTurnStarted, onImageGeneration }) => {
         await onTurnStarted?.("turn_1");
         await onImageGeneration?.(generatedImage);
+        for (const image of unsafeImages) await onImageGeneration?.(image);
         return {
           threadId,
           turnId: "turn_1",
           text: "",
           status: "completed" as const,
-          generatedImages: [generatedImage]
+          generatedImages: [generatedImage, ...unsafeImages]
         };
       })
     });
@@ -15626,7 +15644,9 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadImage: vi.fn(async () => ({ imageKey: "img_generated" }))
     };
-    const manager = createManager({ codex, lark, larkFiles, workspaceRoot, config: cardModeConfig() });
+    const cardConfig = cardModeConfig();
+    cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
+    const manager = createManager({ codex, lark, larkFiles, workspaceRoot, config: cardConfig });
 
     manager.submitIncoming(message("m1", "first"));
     await waitForExpect(() =>
@@ -15648,6 +15668,7 @@ describe("ConversationManager", () => {
       fileName: "twinny-generated-image.png",
       contentType: "image/png"
     });
+    expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
@@ -19048,7 +19069,7 @@ function createManager(options: {
   botOpenId?: string;
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
-  readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
+  readWorkspaceFile?: ((workspace: string, relative: string, generated?: boolean) => Promise<Buffer>) | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
   config?: TwinnyConfig;
   telemetry?: TelemetryClient;
@@ -19062,7 +19083,8 @@ function createManager(options: {
     workspaces: {
       ensureWorkspace: (key) => path.join(workspaceRoot, key)
     },
-    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative) => {
+    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative, generated) => {
+      if (generated) workspace = path.join(workspace, "generated_images");
       const target = await fs.promises.realpath(path.join(workspace, relative));
       const root = await fs.promises.realpath(workspace);
       const part = path.relative(root, target);

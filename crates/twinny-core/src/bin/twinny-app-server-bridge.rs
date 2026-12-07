@@ -2075,14 +2075,23 @@ async fn 运行(
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--read-workspace-file")) {
+    let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-workspace-file"))
+        || first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image"))
+    {
         let result = match (args.next(), args.next(), args.next()) {
-            (Some(root), Some(relative), None) => twinny_core::workspace_file::read_workspace_file(
-                std::path::Path::new(&root),
-                std::path::Path::new(&relative),
-                30 * 1024 * 1024,
-            )
-            .and_then(|bytes| std::io::stdout().lock().write_all(&bytes)),
+            (Some(root), Some(relative), None) => {
+                (if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image")) {
+                    twinny_core::workspace_file::read_generated_image
+                } else {
+                    twinny_core::workspace_file::read_workspace_file
+                })(
+                    std::path::Path::new(&root),
+                    std::path::Path::new(&relative),
+                    30 * 1024 * 1024,
+                )
+                .and_then(|bytes| std::io::stdout().lock().write_all(&bytes))
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid workspace read arguments",

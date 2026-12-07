@@ -913,7 +913,7 @@ export interface ConversationManagerOptions {
   config: TwinnyConfig;
   repository: ConversationRepository;
   workspaces: WorkspaceManagerLike;
-  readWorkspaceFile?: (workspace: string, relative: string) => Promise<Buffer>;
+  readWorkspaceFile?: (workspace: string, relative: string, generated?: boolean) => Promise<Buffer>;
   codex: CodexBridge;
   lark: LarkResponder;
   larkUsers?: LarkUserDirectory;
@@ -14352,7 +14352,7 @@ export class ConversationManager {
             active.finalAgentMessageText,
             active.sawAgentMessagePhase === true
           );
-      const output = await this.prepareAgentFinalCardOutputForLark(final.text, active.workspace, active.generatedImagePaths);
+      const output = await this.prepareAgentFinalCardOutputForLark(final.text, active.workspace, active.profile, active.generatedImagePaths);
       if (active.kind === "side") {
         this.rememberSideSessionTerminalOutput(state, active, "finished", final.processMessages, {
           finalText: final.text,
@@ -15438,6 +15438,7 @@ export class ConversationManager {
   private async prepareAgentFinalCardOutputForLark(
     text: string,
     workspace: string,
+    profile: ProfileName,
     generatedImagePaths: string[] = []
   ): Promise<PreparedAgentCardReply> {
     const larkMarkdown = renderLocalPathMarkdownLinksAsCode(text);
@@ -15536,7 +15537,15 @@ export class ConversationManager {
           if (!this.options.larkFiles?.uploadImage) {
             throw new Error("Lark image uploader is not configured");
           }
-          const file = await resolveWorkspaceFileForLark(imagePath, workspace, this.options.readWorkspaceFile);
+          const codexHome = this.options.profiles.codexHomeFor(profile);
+          const generatedRoot = path.join(codexHome, "generated_images");
+          const inWorkspace = isPathInside(path.resolve(imagePath), path.resolve(workspace));
+          if (!inWorkspace && !isPathInside(path.resolve(imagePath), path.resolve(generatedRoot))) {
+            throw new Error("生成图片不在允许的目录内");
+          }
+          const file = inWorkspace
+            ? await resolveWorkspaceFileForLark(imagePath, workspace, this.options.readWorkspaceFile)
+            : await resolveWorkspaceFileForLark(imagePath, generatedRoot, this.options.readWorkspaceFile, codexHome);
           const uploaded = await this.options.larkFiles.uploadImage({
             filePath: file.filePath,
             body: file.body,
@@ -15996,7 +16005,8 @@ function parseXmlAttribute(attributes: string, name: string): string | undefined
 async function resolveWorkspaceFileForLark(
   filePath: string,
   workspace: string,
-  readWorkspaceFile: ConversationManagerOptions["readWorkspaceFile"]
+  readWorkspaceFile: ConversationManagerOptions["readWorkspaceFile"],
+  generatedHome?: string
 ): Promise<{ filePath: string; fileName: string; body: Buffer }> {
   if (!path.isAbsolute(filePath)) {
     throw new Error("文件路径必须是绝对路径");
@@ -16009,7 +16019,7 @@ async function resolveWorkspaceFileForLark(
   }
 
   if (!readWorkspaceFile) throw new Error("受限文件读取桥不可用");
-  const body = await readWorkspaceFile(workspacePath, path.relative(workspacePath, requestedPath));
+  const body = await readWorkspaceFile(generatedHome ?? workspacePath, path.relative(workspacePath, requestedPath), generatedHome !== undefined);
 
   return {
     filePath: requestedPath,

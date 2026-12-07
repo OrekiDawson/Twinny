@@ -665,6 +665,7 @@ dependencies = [
 name = "twinny-core"
 version = "0.1.0"
 dependencies = [
+ "cap-primitives",
  "cap-std",
  "dirs",
  "getrandom",
