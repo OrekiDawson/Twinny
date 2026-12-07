@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migration-guard.mjs";
+import { checkLanguageBoundary, checkMigrationGuard, checkNodeBackendGrowth } from "./check-rust-migration-guard.mjs";
 
 function 隔离Git环境(执行) {
   const 配置目录 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-config-"));
@@ -302,3 +302,64 @@ test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {
   save();
   assert.deepEqual(checkLanguageBoundary(root, [...files, "NOTICE"]), []);
 });
+
+function 后端增长快照(t) {
+  const { root, policy, save } = languageFixture(t);
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Twinny Test");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "core.autocrlf", "false");
+  const 提交 = () => {
+    git("add", "-A");
+    git("commit", "-qm", "测试快照");
+    return git("rev-parse", "HEAD");
+  };
+  const 适配器 = "src/adapter.ts";
+  const 写入 = (file, content) => writeFileSync(path.join(root, file), content);
+  policy.allowedFiles[适配器] = "通信适配";
+  save();
+  写入(适配器, "export {};\n");
+  const base = 提交();
+  return { root, policy, save, git, 提交, 适配器, 写入, base };
+}
+
+test("旧 Node 生产后端不能通过已允许的通信适配文件净增长", (t) => 隔离Git环境(() => {
+  const { root, 适配器, 写入, 提交, base } = 后端增长快照(t);
+  写入(适配器, "export const extra = '新增业务';\n");
+  const head = 提交();
+  assert.match(checkNodeBackendGrowth(root, base, head).join("\n"), /旧 Node 生产后端净增长/);
+  assert.match(checkNodeBackendGrowth(root, base, head).join("\n"), /src\/adapter.ts/);
+}));
+
+test("迁移清理可抵消必要适配增长，保留 UI、Rust 及跨语言测试", (t) => 隔离Git环境(() => {
+  const { root, 适配器, 写入, 提交, base } = 后端增长快照(t);
+  rmSync(path.join(root, "src", "old.ts"));
+  写入(适配器, "export const x = 1;\n");
+  写入("src/recovery.e2e.test.ts", "test();\n".repeat(100));
+  写入("src/core.rs", "fn main() {}\n".repeat(100));
+  mkdirSync(path.join(root, "ui"));
+  写入("ui/View.tsx", "export {};\n".repeat(100));
+  assert.deepEqual(checkNodeBackendGrowth(root, base, 提交()), []);
+}));
+
+test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用", (t) => 隔离Git环境(() => {
+  const { root, policy, save, git, 适配器, 写入, 提交, base } = 后端增长快照(t);
+  const before = git("rev-parse", base + ":" + 适配器);
+  写入(适配器, "export const repair = '修复';\n");
+  const after = git("hash-object", 适配器);
+  policy.approvedBackendGrowth = [{ path: 适配器, before, after, issue: 123, reason: "作者授权的必要阻断修复" }];
+  save();
+  const head = 提交();
+  assert.deepEqual(checkNodeBackendGrowth(root, base, head), []);
+  写入(适配器, "export const unrelated = '无关额外扩张';\n");
+  assert.match(checkNodeBackendGrowth(root, head, 提交()).join("\n"), /旧 Node 生产后端净增长/);
+}));
+
+test("基线丢失或例外格式无效时拒绝通过", (t) => 隔离Git环境(() => {
+  const { root, policy, save, 提交, base } = 后端增长快照(t);
+  assert.match(checkNodeBackendGrowth(root, "missing-ref").join("\n"), /无法核验旧 Node 后端增长/);
+  policy.approvedBackendGrowth = [{ path: "src/adapter.ts", before: null, after: "不合法", issue: 1, reason: "测试" }];
+  save();
+  assert.match(checkNodeBackendGrowth(root, base, 提交()).join("\n"), /无效的旧 Node 后端增长例外/);
+}));
