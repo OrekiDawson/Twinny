@@ -90,6 +90,12 @@ Twinny 全项目的源码、注释、文档、测试、配置、脚本、CI/CD�
 
 CI 必须校验 CD 并作为合并门禁：共享构建打包逻辑，实际构建当前支持的产物，验证版本、校验值、元数据、并发及重复发布保护；PR 使用隔离 dry run，不发布正式产物或暴露凭据。每个影响产物的合格原生接管增量自动发布 Alpha 并实际下载核验资产与 SHA-256；已有旧 Node 包或 PR 候选包成功不等于 Windows 首个可用版本，P0 发布产物必须实际包含并启动已接管的 Rust 生产组件，具备普通用户可安装、更新及失败回滚的闭环，以原生安装后的真实使用验收为准。npm 发布不再是门禁，已有 npm 404 不再投入修复。可信 main 构建、平台打包、必要签名、校验、验收，合格代码可自动预发行，稳定版仅正式门禁通过后发布；不可变版本、并发顺序保护、失败定向修复、安全补发、保留上一稳定版。用户已授权必要真实线上测试，使用受信任工作流中的已配置测试 Secrets，最小权限/用量，不向不可信 PR 暴露，不输出凭据，不作生产 fallback。实际验证 Windows 普通用户安装/启动/更新/卸载、无黑框、Git Bash/PowerShell、App Server、真实模型/飞书、双会话 Steer/长跑/断线恢复、配置迁移、各平台原生安装与 GUI；旧任务书压力测试可加速模拟，真实集成最小必要。未运行不得标 PASS。Windows 原生与 WSL2 为本地快速迭代首选，Windows 验证 PowerShell、CMD、Git Bash，Linux/macOS 共用语义一致的 Unix/POSIX 实现，Windows 特有进程、Shell、路径、权限、文件锁等行为集中于 Rust 平台适配层。Unix 自动选择当前账户默认 Shell，优先支持 Bash、Zsh、sh（无固定顺序），遵循显式入口配置及脚本声明的解释器，不强制选择或修改默认 Shell；不兼容或不可用时按 AGENTS.md 处理，通用引导使用 POSIX sh。Ubuntu LTS WSL 2 经用户初始化及 Dot 实际验收后，在用户授权范围内用于 Linux 编译、测试、WSLg GUI 和打包辅助验证，优先本地复现 CI 失败；不可用时回退 CI，不阻断独立任务。保留 6GB 内存、4 逻辑核心、4GB swap、gradual 回收、NAT 及现有代理配置，独立 ext4 工作树和缓存；普通用户优先，必要权限按用户明确授权使用，不保存密码，不影响 Windows 原生开发或 AD MOD，不擅自重启。初始化及验收不延长授权；原授权时段已结束或无法确认有效时，须重新授权后方可启动或继续 WSL 相关任务。WSL 不替代原生平台正式验收或 GitHub Actions。
 
+### 旧 Node 后端迁移守卫 Python 化（独立后续任务）
+
+跟踪 [#114](https://github.com/OrekiDawson/Twinny/issues/114)，依赖 [#110](https://github.com/OrekiDawson/Twinny/pull/110) 完成合并与真实门禁验收。#110 当前使用 `scripts/check-rust-migration-guard.mjs` / `.test.mjs` 的 Node.js 检查器属于 CI 工具，不等同于未迁移的生产后端，**不得为了语言迁移扩大 #110 或延误现有 PR 收口**。在 #110 合并后以新原子 PR 单向替换成 Python 3.14 标准库实现及 Python 回归测试，并更新 workflow 中的对应调用和文档；替换验收后删除旧 mjs 检查器、测试及废弃引用，不保留双实现或 fallback。
+
+实现必须原样保持 #110 的可验证业务语义：使用原始 Git blob 字节识别 `src/` 旧 Node 生产后端，保留 JS/TS/JSX/TSX 与测试排除、冻结/退役清单、授权例外绑定精确前后 blob、PR 合并快照与 main 第一父链的逐边界核验、缓存父提交校验、路径原始字节/非法 UTF-8 处理及出错时拒绝通过。CI 在现有锁定的 CPython 3.14/uv 环境运行此无第三方依赖的检查器，尽可能早于前端依赖同步；Python 环境无法初始化时明确失败而不是跳过或假报守卫通过。以 Windows/Linux/macOS 和真实 Git 仓库夹具迁移全部有效测试，包含合法净减量、非法增长、不同文件类型、特殊路径、非线性合并、损坏/缺失对象及边界错误；核对真实 PR 触发路径、退出码及门禁状态，不降低 CI、Kody 或 Socket。Node.js 继续服务 React/Vite 前端和仍必要的构建流程，Python 工具链不成为 Twinny 产品生产运行时依赖。此项不阻断 Windows P0 首版的其他可执行任务。
+
 ## 9. 执行顺序与交付
 
 ### 执行环境与连续性
