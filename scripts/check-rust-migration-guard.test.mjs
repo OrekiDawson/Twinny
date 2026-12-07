@@ -384,6 +384,20 @@ test("历史增长例外在文件回退后不能授权后续相同增长", (t) =
   assert.match(checkNodeBackendGrowth(仓库根目录, 回退后基线, 提交()).join("\n"), /旧 Node 生产后端净增长/);
 }));
 
+test("合批推送按提交边界保留授权增长和后续缩减", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 变更前文件哈希 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
+  写入(适配器, "export const repair = '首次授权的较长适配增长';\n");
+  const 变更后文件哈希 = 执行Git("hash-object", 适配器);
+  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "首次获批" }];
+  保存清单();
+  const 第一提交 = 提交();
+  写入(适配器, "export const reduced = '后续缩减';\n");
+  const 第二提交 = 提交();
+  assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 第一提交), []);
+  assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 第一提交, 第二提交), []);
+}));
+
 test("含行终止符的旧后端路径仍计入增长且日志保持单行", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
   const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(t);
   const 特殊路径 = "src/line\nbreak.ts";

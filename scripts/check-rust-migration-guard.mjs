@@ -409,8 +409,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const 参数 = process.argv.slice(2);
   const errors = [...checkMigrationGuard(), ...checkLanguageBoundary()];
   if (参数.length) {
-    if (参数.length !== 2 || 参数[0] !== "--backend-base") errors.push("无效的迁移检查参数");
-    else errors.push(...checkNodeBackendGrowth(repositoryRoot, 参数[1], "HEAD", console.log));
+    let 后端基线;
+    let 后端头提交 = "HEAD";
+    for (let 位置 = 0; 位置 < 参数.length; 位置 += 2) {
+      if (参数[位置] === "--backend-base" && 参数[位置 + 1]) 后端基线 = 参数[位置 + 1];
+      else if (参数[位置] === "--backend-head" && 参数[位置 + 1]) 后端头提交 = 参数[位置 + 1];
+      else {
+        后端基线 = undefined;
+        break;
+      }
+    }
+    if (!后端基线) errors.push("无效的迁移检查参数");
+    else errors.push(...checkNodeBackendGrowth(repositoryRoot, 后端基线, 后端头提交, console.log));
   }
   if (errors.length > 0) {
     console.error(errors.join("\n"));
