@@ -55,7 +55,7 @@ function App() {
       setLive(previous => updateLive(previous, event, { running: t.turnRunning, approval: t.approvalUnhandled, completed: t.turnCompleted, failed: t.turnExecutionFailed, interrupted: t.turnInterrupted }));
     };
     try { setHistory(await invoke<History>("send_turn", { id: history.id, text, onEvent })); setPrompt(""); setLive(previous => ({ ...previous, items: {} })); }
-    catch (error) { setLive(previous => ({ ...previous, status: "" })); setTurnError(error === "approval_unhandled" ? t.approvalUnhandled : error === "result_unknown" || error === "cleanup_failed" ? t.turnUnknown : t.turnFailed); }
+    catch (error) { setLive(previous => ({ ...previous, status: "" })); setTurnError(error === "resume_guard_unavailable" ? t.sendUnavailable : error === "approval_unhandled" ? t.approvalUnhandled : error === "result_unknown" || error === "cleanup_failed" ? t.turnUnknown : t.turnFailed); }
     finally { setOpening(false); }
   }
   async function openSession(id: string) {

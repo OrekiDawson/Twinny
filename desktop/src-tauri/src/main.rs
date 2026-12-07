@@ -74,24 +74,30 @@ struct HistoryEntry {
 #[derive(Default)]
 struct TurnState { active: HashSet<String>, unknown: HashSet<String> }
 
-struct TurnRegistry { state: Mutex<TurnState>, journal: PathBuf }
+struct TurnRegistry { state: Mutex<TurnState>, journals: Vec<PathBuf> }
 
 impl TurnRegistry {
-    fn lock_file(&self, name: &str) -> Result<std::fs::File, &'static str> {
-        let path = self.journal.with_extension(format!("jsonl.{name}"));
+    fn lock_file(journal: &std::path::Path, name: &str) -> Result<std::fs::File, &'static str> {
+        let path = journal.with_extension(format!("jsonl.{name}"));
         std::fs::OpenOptions::new().read(true).write(true).create(true).open(path).map_err(|_| "turn_guard_unavailable")
     }
 
-    fn journal_lock(&self) -> Result<std::fs::File, &'static str> {
-        let file = self.lock_file("turn-journal.lock")?;
-        file.lock().map_err(|_| "turn_guard_unavailable")?;
-        Ok(file)
+    fn journal_lock(&self) -> Result<Vec<std::fs::File>, &'static str> {
+        let mut files = Vec::new();
+        for journal in &self.journals {
+            let file = Self::lock_file(journal, "turn-journal.lock")?;
+            file.lock().map_err(|_| "turn_guard_unavailable")?;
+            files.push(file);
+        }
+        Ok(files)
     }
 
     fn read_unknown(&self) -> Result<HashMap<String, Option<String>>, &'static str> {
         let _lock = self.journal_lock()?;
+        let mut combined = HashMap::new();
+        for journal in &self.journals {
         let mut unknown = HashMap::new();
-        match std::fs::read_to_string(&self.journal) {
+        match std::fs::read_to_string(journal) {
             Ok(contents) => for line in contents.lines() {
                 let entry: Value = serde_json::from_str(line).map_err(|_| "turn_guard_unavailable")?;
                 let values = entry.as_array().ok_or("turn_guard_unavailable")?;
@@ -104,27 +110,43 @@ impl TurnRegistry {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
             Err(_) => return Err("turn_guard_unavailable"),
         }
-        Ok(unknown)
+        for (id, turn) in unknown {
+            combined.entry(id).and_modify(|existing| { if *existing != turn { *existing = None; } }).or_insert(turn);
+        }
+        }
+        Ok(combined)
     }
 
-    fn thread_lock(&self, id: &str) -> Result<std::fs::File, &'static str> {
+    fn thread_lock(&self, id: &str) -> Result<Vec<std::fs::File>, &'static str> {
         let hash = id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
-        let file = self.lock_file(&format!("turn-{hash:016x}.lock"))?;
-        file.try_lock().map_err(|_| "turn_busy")?;
-        Ok(file)
+        let mut files = Vec::new();
+        for journal in &self.journals {
+            let file = Self::lock_file(journal, &format!("turn-{hash:016x}.lock"))?;
+            file.try_lock().map_err(|_| "turn_busy")?;
+            files.push(file);
+        }
+        Ok(files)
     }
 
     fn load(journal: PathBuf) -> Result<Self, &'static str> {
-        let registry = Self { state: Mutex::new(TurnState::default()), journal };
+        Self::load_many(vec![journal])
+    }
+
+    fn load_many(mut journals: Vec<PathBuf>) -> Result<Self, &'static str> {
+        journals.sort(); journals.dedup();
+        let registry = Self { state: Mutex::new(TurnState::default()), journals };
         registry.read_unknown()?;
         Ok(registry)
     }
 
     fn append(&self, id: &str, unknown: bool, turn: Option<&str>) -> Result<(), &'static str> {
         let _lock = self.journal_lock()?;
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&self.journal).map_err(|_| "turn_guard_unavailable")?;
-        writeln!(file, "{}", serde_json::to_string(&(id, unknown, turn)).map_err(|_| "turn_guard_unavailable")?).map_err(|_| "turn_guard_unavailable")?;
-        file.sync_all().map_err(|_| "turn_guard_unavailable")
+        for journal in &self.journals {
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(journal).map_err(|_| "turn_guard_unavailable")?;
+            writeln!(file, "{}", serde_json::to_string(&(id, unknown, turn)).map_err(|_| "turn_guard_unavailable")?).map_err(|_| "turn_guard_unavailable")?;
+            file.sync_all().map_err(|_| "turn_guard_unavailable")?;
+        }
+        Ok(())
     }
 
     fn begin(&self, id: &str) -> Result<TurnLease<'_>, &'static str> {
@@ -145,7 +167,7 @@ fn turn_state(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<&'
     Ok(if registry.read_unknown()?.contains_key(&id) { "unknown" } else { "ready" })
 }
 
-struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: std::fs::File }
+struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: Vec<std::fs::File> }
 
 impl TurnLease<'_> {
     fn mark_unknown(&self) -> Result<(), &'static str> {
@@ -218,8 +240,7 @@ async fn resume_session_inner(id: String) -> Result<SessionHistory, &'static str
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
-        process.request(2, "thread/resume", json!({"threadId": id})).await.map_err(|_| "resume_failed")?;
-        let response = process.request(3, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "read_failed")?;
+        let response = process.request(2, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "read_failed")?;
         parse_history(response, &id)
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
@@ -304,7 +325,8 @@ fn is_approval(value: &Value) -> bool {
 
 #[tauri::command]
 async fn send_turn(id: String, text: String, registry: tauri::State<'_, TurnRegistry>, on_event: Channel<LiveEvent>) -> Result<SessionHistory, &'static str> {
-    send_turn_stream(id, text, &registry, &|event| { let _ = on_event.send(event); }).await
+    let _ = (id, text, registry, on_event);
+    Err("resume_guard_unavailable")
 }
 
 #[cfg(test)]
@@ -322,8 +344,15 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(120), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
-        process.request(2, "thread/resume", json!({"threadId": id})).await.map_err(|_| "resume_failed")?;
         lease.mark_unknown()?;
+        process.request_with_event_handler(2, "thread/resume", json!({"threadId": id}), |event| {
+            match event {
+                AppServerEvent::Notification(value) if value.get("method").and_then(Value::as_str) == Some("turn/started") =>
+                    Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest),
+                AppServerEvent::ServerRequest(_) => Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest),
+                _ => Ok(None),
+            }
+        }).await.map_err(|_| "result_unknown")?;
         let mut early = Vec::new();
         let mut early_bytes = 0usize;
         let mut approval = false;
@@ -402,6 +431,80 @@ async fn list_sessions() -> Result<Vec<Session>, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe, TWINNY_FIXTURE_MODE=resume_dispatch and TWINNY_FIXTURE_PIDS"]
+    async fn resume_dispatched_turn_blocks_new_turn() {
+        use super::*;
+        let marker = PathBuf::from(std::env::var_os("TWINNY_FIXTURE_PIDS").unwrap());
+        assert!(!marker.exists());
+        let journal = marker.with_extension("jsonl");
+        let registry = TurnRegistry::load(journal.clone()).unwrap();
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
+        assert!(!marker.exists());
+        assert!(matches!(TurnRegistry::load(journal).unwrap().begin("fixture-session"), Err("result_unknown")));
+    }
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=cold_read"]
+    async fn cold_session_read_does_not_resume() {
+        use super::*;
+        let history = resume_session_inner("fixture-session".into()).await.unwrap();
+        assert_eq!(history.id, "fixture-session");
+        assert_eq!(history.status.as_deref(), Some("notLoaded"));
+    }
+    #[test]
+    fn compatible_registry_honors_both_legacy_locks_and_journals() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("twinny-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("default.jsonl");
+        let b = dir.join("candidate.jsonl");
+        let old_a = TurnRegistry::load(a.clone()).unwrap();
+        let old_b = TurnRegistry::load(b.clone()).unwrap();
+        let combined = TurnRegistry::load_many(vec![b, a]).unwrap();
+        let old_lease = old_b.begin("thread").unwrap();
+        assert!(matches!(combined.begin("thread"), Err("turn_busy")));
+        drop(old_lease);
+        let lease = combined.begin("thread").unwrap();
+        assert!(matches!(old_a.begin("thread"), Err("turn_busy")));
+        assert!(matches!(old_b.begin("thread"), Err("turn_busy")));
+        lease.mark_unknown().unwrap();
+        drop(lease);
+        assert!(matches!(old_a.begin("thread"), Err("result_unknown")));
+        assert!(matches!(old_b.begin("thread"), Err("result_unknown")));
+        assert!(matches!(combined.begin("thread"), Err("result_unknown")));
+        let lease = old_a.begin("other").unwrap();
+        lease.mark_unknown().unwrap();
+        drop(lease);
+        assert!(matches!(combined.begin("other"), Err("result_unknown")));
+    }
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=resume_error"]
+    async fn failed_resume_keeps_unknown_across_restart() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("twinny-resume-failure-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
+        drop(registry);
+        assert!(matches!(TurnRegistry::load(path).unwrap().begin("fixture-session"), Err("result_unknown")));
+    }
+    #[tokio::test]
+    #[ignore = "需要独立 CODEX_HOME 和本机 Codex App Server"]
+    async fn real_app_server_goal_read() {
+        use super::*;
+        assert!(std::env::var_os("TWINNY_ISOLATED_CODEX_TEST").is_some());
+        let cwd = std::env::current_dir().unwrap();
+        let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None).await.unwrap();
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop-test","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        let thread = process.request(2, "thread/start", json!({})).await.unwrap();
+        let id = thread.pointer("/result/thread/id").and_then(Value::as_str).unwrap().to_owned();
+        let empty = process.request(3, "thread/goal/get", json!({"threadId":id})).await.unwrap();
+        assert!(parse_goal(empty, &id).unwrap().is_none());
+        process.request(4, "thread/goal/set", json!({"threadId":id,"objective":"Isolated desktop goal test"})).await.unwrap();
+        process.terminate_and_wait().await.unwrap();
+        let goal = read_goal(id).await.unwrap().unwrap();
+        assert_eq!(goal.objective, "Isolated desktop goal test");
+        assert_eq!(goal.status, "active");
+    }
     #[test]
     fn goal_response_requires_matching_thread_and_distinguishes_missing() {
         use super::*;
@@ -657,8 +760,10 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let directory = app.path().app_local_data_dir()?;
-            std::fs::create_dir_all(&directory)?;
-            let registry = TurnRegistry::load(directory.join("turn-journal.jsonl"))
+            let parent = directory.parent().ok_or_else(|| std::io::Error::other("data directory unavailable"))?;
+            let directories = [parent.join("com.twinny.desktop"), parent.join("com.twinny.desktop.candidate")];
+            for directory in &directories { std::fs::create_dir_all(directory)?; }
+            let registry = TurnRegistry::load_many(directories.iter().map(|path| path.join("turn-journal.jsonl")).collect())
                 .map_err(std::io::Error::other)?;
             app.manage(registry);
             Ok(())

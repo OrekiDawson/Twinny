@@ -4,9 +4,9 @@ This is an early desktop host, not an Alpha release. It displays the version
 returned by the native host. Refreshing sessions uses Twinny Core to query a
 locally installed Codex app-server, using its inherited CODEX_HOME. It shows at
 most the first 50 sessions. Selecting one resumes it and reads its returned
-text messages and turn errors. A text message can start a turn in that session;
-assistant text streams as it arrives, followed by the returned history. Other
-item types are not streamed, and interactive approval requests are not supported.
+text messages and turn errors through a cold read. Sending messages is disabled
+until the production turn coordinator and recovery barrier are integrated.
+Interactive approval requests are not supported.
 Concurrent turns for the same session are rejected by the host. An uncertain
 turn remains blocked across restarts. Checking its result only unblocks a turn
 with a recorded turn ID and a matching terminal status in an idle thread.

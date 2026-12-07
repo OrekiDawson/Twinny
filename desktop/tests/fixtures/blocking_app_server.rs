@@ -11,9 +11,19 @@ fn main() {
         } else if line.contains("\"method\":\"thread/list\"") {
             Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-session\",\"preview\":\"Fixture session\",\"status\":{\"type\":\"idle\"}},{\"id\":\"fixture-other\",\"preview\":\"Other fixture\",\"status\":{\"type\":\"idle\"}}]}}")
         } else if line.contains("\"method\":\"thread/resume\"") {
-            Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
+            if mode == "resume_dispatch" {
+                writeln!(output, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"fixture-session\",\"turn\":{{\"id\":\"queued-turn\"}}}}}}").unwrap();
+                output.flush().unwrap();
+                Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
+            } else if mode == "resume_error" {
+                Some("{\"id\":2,\"error\":{\"code\":-32000,\"message\":\"resume failed\"}}")
+            } else {
+                Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
+            }
         } else if line.contains("\"method\":\"thread/read\"") {
-            if (mode == "gui" || mode == "guiapproval") && line.contains("\"id\":3") {
+            if mode == "cold_read" {
+                Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"notLoaded\"},\"turns\":[]}}}")
+            } else if (mode == "gui" || mode == "guiapproval") && line.contains("\"id\":3") {
                 if line.contains("fixture-other") {
                     Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-other\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
                 } else {
@@ -27,6 +37,7 @@ fn main() {
                 Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
             }
         } else if line.contains("\"method\":\"turn/start\"") {
+            if mode == "resume_dispatch" { std::fs::write(std::env::var("TWINNY_FIXTURE_PIDS").unwrap(), "turn-started").unwrap(); }
             if mode == "stream" || mode == "gui" {
                 writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
                 writeln!(output, "{{\"method\":\"item/agentMessage/delta\",\"params\":{{\"threadId\":\"fixture-session\",\"turnId\":\"fixture-turn\",\"itemId\":\"item-1\",\"delta\":\"first\"}}}}").unwrap();
