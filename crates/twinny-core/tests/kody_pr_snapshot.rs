@@ -52,7 +52,7 @@ case "$1 $2" in
   'pr view')
     printf 'view\n' >> gh.log
     pr_view_count=$(wc -l < gh.log)
-    if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
+    if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -ge 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' >> 预留锁竞争结果
       if [ "$pr_view_count" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then : > query-ready; sleep 120; fi
@@ -76,7 +76,7 @@ esac
         r##"#!/bin/sh
 case "$1 $2" in
   '--version ') printf '1.0\n' ;;
-  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = active ] && [ "$(wc -l < kodus.log)" -eq 3 ]; then printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n'; else printf '{"runs":[]}\n'; fi ;;
+  'pr reviews') printf 'reviews\n' >> kodus.log; if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$(wc -l < kodus.log)" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$(wc -l < kodus.log)" -eq 3 ]; }; then : > changed; fi; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = active ] && [ "$(wc -l < kodus.log)" -eq 3 ]; then printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n'; else printf '{"runs":[]}\n'; fi ;;
   'config remote') printf '{}\n' ;;
   *) exit 1 ;;
 esac
@@ -125,6 +125,8 @@ esac
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
+        } else if matches!(变化, "none" | "最终历史时头提交变化") {
+            "contended\ncontended\ncontended\n"
         } else {
             "contended\ncontended\n"
         }
@@ -157,6 +159,9 @@ esac
         if 变化 == "lock" {
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
             assert_eq!(历史调用.lines().count(), 1);
+        } else if 变化 == "最终历史时头提交变化" {
+            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view", "view"]);
+            assert_eq!(历史调用.lines().count(), 3);
         } else {
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
             assert_eq!(历史调用.lines().count(), 2);
@@ -170,7 +175,7 @@ esac
         );
         assert_eq!(
             调用.lines().collect::<Vec<_>>(),
-            ["view", "view", "view", "comment"]
+            ["view", "view", "view", "view", "comment"]
         );
         assert_eq!(历史调用.lines().count(), 3);
     }
@@ -219,6 +224,11 @@ fn 历史读取期间头提交变化时不发送评论() {
 }
 
 #[test]
+fn 最终历史读取期间头提交变化时不发送评论() {
+    隔离运行("最终历史时头提交变化");
+}
+
+#[test]
 fn 锁内快照不变时可以发送评论() {
     隔离运行("none");
 }
@@ -243,7 +253,7 @@ async fn 隔离子进程() {
     };
     assert!(matches!(
         变化.as_str(),
-        "none" | "lock" | "读取历史时头提交变化" | "timeout" | "active"
+        "none" | "lock" | "读取历史时头提交变化" | "最终历史时头提交变化" | "timeout" | "active"
     ));
     执行场景(&变化).await;
 }
