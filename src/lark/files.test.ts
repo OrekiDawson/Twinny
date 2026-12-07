@@ -132,6 +132,27 @@ describe("LarkFileDownloader", () => {
     });
   });
 
+  it.each([
+    { kind: "image", key: "image_key", field: "image" },
+    { kind: "file", key: "file_key", field: "file" }
+  ])("uploads supplied $kind bytes without reopening the path", async ({ kind, key, field }) => {
+    const fetch = sequenceFetch([
+      { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
+      { code: 0, data: { [key]: "uploaded" } }
+    ]);
+    const downloader = createDownloader(fetch);
+    const params = { filePath: path.join(tempDir, "missing.txt"), body: Buffer.from("validated content") };
+    if (kind === "image") {
+      await downloader.uploadImage(params);
+    } else {
+      await downloader.uploadFile(params);
+    }
+    const request = vi.mocked(fetch).mock.calls.at(-1)?.[1] as RequestInit;
+    const part = (request.body as FormData).get(field);
+    expect(part).toBeInstanceOf(Blob);
+    expect(await (part as Blob).text()).toBe("validated content");
+  });
+
   it("preserves JSON error details for failed binary downloads", async () => {
     const fetch = sequenceFetch([
       { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
