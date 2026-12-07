@@ -1582,6 +1582,14 @@ fn 审查运行状态(运行: &Value) -> &str {
         .and_then(Value::as_str);
     match 状态 {
         Some("success") => {}
+        Some("skipped")
+            if 运行
+                .pointer("/automationExecution/errorMessage")
+                .and_then(Value::as_str)
+                == Some("PR is paused due to multiple pushes in a short time window.") =>
+        {
+            return "paused_retryable";
+        }
         Some(状态 @ ("in_progress" | "pending" | "error" | "failed" | "partial_error")) => {
             return 状态;
         }
@@ -1706,6 +1714,10 @@ mod tests {
             let 历史 = vec![json!({"status":审查运行状态(&运行),"reviewedCommitSha":null})];
             assert!(可复用覆盖(&历史, "head").is_err());
         }
+        let 暂停 = json!({"automationExecution":{"status":"skipped","errorMessage":"PR is paused due to multiple pushes in a short time window."}});
+        assert_eq!(审查运行状态(&暂停), "paused_retryable");
+        let 历史 = vec![json!({"status":审查运行状态(&暂停),"reviewedCommitSha":null})];
+        assert!(可复用覆盖(&历史, "head").unwrap().is_none());
         let 已完成 = json!({"status":"success","reviewedCommitSha":"head"});
         let 旧未知 = json!({"status":"unknown","reviewedCommitSha":null});
         assert!(
