@@ -43,18 +43,21 @@ case "$1 $2" in
   '--version '|'auth status') exit 0 ;;
   'pr view')
     printf 'view\n' >> gh.log
-    views=$(wc -l < gh.log)
-    if [ "$views" -eq 2 ] || { [ "$views" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
+    pr_view_count=$(wc -l < gh.log)
+    if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' >> 预留锁竞争结果
-      if [ "$views" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
+      if [ "$pr_view_count" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
     fi
     head=old-head
     if [ -f changed ] || { [ -f seen ] && [ -f change-on-lock ]; }; then head=new-head; fi
     : > seen
     printf '{"number":108,"headRefOid":"%s","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' "$head"
     ;;
-  'pr comment') printf 'comment\n' >> gh.log ;;
+  'pr comment')
+    TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe-comment.log 2>&1 || exit 10
+    printf 'contended\n' > 评论时锁竞争结果
+    printf 'comment\n' >> gh.log ;;
   *) exit 1 ;;
 esac
 "##,
@@ -139,6 +142,10 @@ esac
     } else {
         let 结果 = 结果.unwrap();
         assert_eq!(结果["submitted"], true);
+        assert_eq!(
+            std::fs::read_to_string(根.0.join("评论时锁竞争结果")).unwrap(),
+            "contended\n"
+        );
         assert_eq!(
             调用.lines().collect::<Vec<_>>(),
             ["view", "view", "view", "comment"]
