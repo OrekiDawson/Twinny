@@ -175,21 +175,22 @@ struct 配置 {
     测试闸门: Option<Arc<测试闸门>>,
 }
 
-fn 解析会话名称通知(消息: &Value) -> Option<Value> {
+fn 解析会话名称通知(消息: &Value) -> Option<(usize, usize)> {
     if 消息.get("id").is_some() || 消息.get("method")?.as_str()? != "thread/name/updated" {
         return None;
     }
     let 参数 = 消息.get("params")?.as_object()?;
     let 首个非空字符串 = |键: &[&str]| {
-        键.iter().find_map(|键| {
+        键.iter().enumerate().find_map(|(位置, 键)| {
             let 文本 = 参数.get(*键)?.as_str()?;
             let 文本 = 文本.trim_matches(|字符: char| matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'));
-            (!文本.is_empty()).then_some(文本)
+            (!文本.is_empty()).then_some(位置)
         })
     };
-    Some(
-        json!({"type":"thread/nameUpdated", "threadId":首个非空字符串(&["threadId", "thread_id"])?, "name":首个非空字符串(&["name", "threadName", "thread_name"])?}),
-    )
+    Some((
+        首个非空字符串(&["threadId", "thread_id"])?,
+        首个非空字符串(&["name", "threadName", "thread_name"])?,
+    ))
 }
 
 fn 解析主目录(
@@ -366,12 +367,11 @@ fn 输出(
 }
 
 fn 上游通知帧(消息: Value) -> Value {
-    let 事件 = 解析会话名称通知(&消息);
-    let mut 帧 = json!({"type":"upstream", "message":消息});
-    if let Some(事件) = 事件 {
-        帧["derivedEvent"] = 事件;
-    }
-    帧
+    // Keep the type exactly as long as "upstream", so the original frame limit is unchanged.
+    let 类型 = 解析会话名称通知(&消息)
+        .map(|(线程, 名称)| format!("name/{线程}{名称}_"))
+        .unwrap_or_else(|| "upstream".to_owned());
+    json!({"type":类型, "message":消息})
 }
 
 fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
@@ -2185,6 +2185,18 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn 名称帧不增加原始信封的长度() {
+        use super::*;
+        let 消息 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"x".repeat(1024 * 1024)}});
+        let 原始 = json!({"type":"upstream","message":消息.clone()});
+        let 帧 = 上游通知帧(消息);
+        assert_eq!(
+            serde_json::to_vec(&帧).unwrap().len(),
+            serde_json::to_vec(&原始).unwrap().len()
+        );
+        assert_eq!(帧["type"], "name/00_");
+    }
+    #[test]
     fn 名称通知在队列和字节边界整体交付() {
         use super::*;
         let 原始 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"n"}});
@@ -2198,10 +2210,7 @@ mod tests {
         assert_eq!(字节.load(Ordering::Acquire), 大小);
         let 收到: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
         assert_eq!(收到["message"], 原始);
-        assert_eq!(
-            收到["derivedEvent"],
-            json!({"type":"thread/nameUpdated","threadId":"t","name":"n"})
-        );
+        assert_eq!(收到["type"], "name/00_");
         assert!(接收.try_recv().is_err());
         字节.store(输出字节上限 - 大小 + 1, Ordering::Release);
         assert!(输出(&发送, &字节, 帧).is_err());
@@ -2215,14 +2224,14 @@ mod tests {
             解析会话名称通知(
                 &json!({"method":"thread/name/updated","params":{"threadId":"  ","thread_id":"\u{feff} t ","name":null,"threadName":" 标题 ","thread_name":"other"}})
             ),
-            Some(json!({"type":"thread/nameUpdated","threadId":"t","name":"标题"}))
+            Some((1, 1))
         );
         assert_eq!(
             解析会话名称通知(
                 &json!({"method":"thread/name/updated","params":{"threadId":"\u{0085}","name":"x"}})
             )
-            .unwrap()["threadId"],
-            "\u{0085}"
+            .unwrap(),
+            (0, 0)
         );
         for 消息 in [
             json!({"method":"thread/name/updated","id":null,"params":{"threadId":"t","name":"n"}}),

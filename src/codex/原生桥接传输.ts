@@ -183,7 +183,9 @@ export class 原生桥接传输 {
       try {
         const 事件: unknown = JSON.parse(行.toString("utf8"));
         if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
-        if (事件.type === "upstream" && !是对象(事件.message)) return this.失败();
+        const 名称字段 = /^name\/([01])([012])_$/.exec(事件.type);
+        const 上游帧 = 事件.type === "upstream" || 名称字段 !== null;
+        if (上游帧 && !是对象(事件.message)) return this.失败();
         if (事件.type === "upstream" && 是对象(事件.message) && typeof 事件.message.method !== "string"
             && (typeof 事件.message.id === "string" || typeof 事件.message.id === "number")
             && typeof 事件.ticket === "number") {
@@ -191,12 +193,21 @@ export class 原生桥接传输 {
           if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
           else this.票据.delete(事件.message.id);
         }
-        const 消息 = 事件.type === "upstream"
+        const 消息 = 上游帧
           ? 事件.message
           : { method: this.控制方法, params: 事件 };
         if (事件.type === "upstream" && 事件.derivedEvent !== undefined && !是对象(事件.derivedEvent)) return this.失败();
-        const 派生 = 事件.type === "upstream" && 事件.derivedEvent !== undefined
-          ? `${JSON.stringify({ method: this.控制方法, params: 事件.derivedEvent })}\n` : "";
+        let 派生事件 = 事件.type === "upstream" ? 事件.derivedEvent : undefined;
+        if (名称字段) {
+          if (!是对象(事件.message) || !是对象(事件.message.params)) return this.失败();
+          const 参数 = 事件.message.params;
+          const 线程 = 参数[["threadId", "thread_id"][Number(名称字段[1])]];
+          const 名称 = 参数[["name", "threadName", "thread_name"][Number(名称字段[2])]];
+          if (typeof 线程 !== "string" || typeof 名称 !== "string" || !线程.trim() || !名称.trim()) return this.失败();
+          派生事件 = { type: "thread/nameUpdated", threadId: 线程.trim(), name: 名称.trim() };
+        }
+        const 派生 = 派生事件 !== undefined
+          ? `${JSON.stringify({ method: this.控制方法, params: 派生事件 })}\n` : "";
         if (!this.协议输入.write(`${JSON.stringify(消息)}\n${派生}`)) {
           this.等待排空 = true;
           this.上游输出.pause();

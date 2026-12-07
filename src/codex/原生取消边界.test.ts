@@ -9,6 +9,34 @@ import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
 describe("原生桥接客户端请求取消", () => {
+  it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
+    const max = 8 * 1024 * 1024;
+    for (const extra of [0, 1]) {
+      const output = new PassThrough();
+      const input = new PassThrough();
+      const transport = new 原生桥接传输(output, input);
+      const chunks: Buffer[] = [];
+      transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
+      const name = "n".repeat(4 * 1024 * 1024);
+      const message = { method: "thread/name/updated", params: { threadId: " t ", name: ` ${name} `, padding: "" } };
+      const empty = `${JSON.stringify({ type: "name/00_", message })}\n`;
+      message.params.padding = "x".repeat(max - Buffer.byteLength(empty) + extra);
+      const frame = `${JSON.stringify({ type: "name/00_", message })}\n`;
+      expect(Buffer.byteLength(frame)).toBe(max + extra);
+      transport.协议输入.on("error", () => {});
+      transport.协议输出.on("error", () => {});
+      const finished = new Promise<void>((resolve) => transport.协议输入.once(extra ? "close" : "end", resolve));
+      output.end(frame);
+      await finished;
+      const lines = Buffer.concat(chunks).toString().trimEnd().split("\n");
+      if (extra) expect(chunks).toHaveLength(0);
+      else {
+        expect(lines).toHaveLength(2);
+        expect(JSON.parse(lines[0])).toEqual(message);
+        expect(JSON.parse(lines[1])).toEqual({ method: transport.控制方法, params: { type: "thread/nameUpdated", threadId: "t", name } });
+      }
+    }
+  }, 30000);
   it("上游 EOF 后仍交付已缓冲的有效票据响应", async () => {
     const output = new PassThrough();
     const input = new PassThrough();
