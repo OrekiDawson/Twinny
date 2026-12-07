@@ -600,15 +600,8 @@ impl Kody服务 {
         能力: &Kody能力,
     ) -> Result<Value, Kody执行错误> {
         let 定位 = self.定位(目标, 上下文).await?;
-        let 历史 = self.审查历史(&定位, 上下文).await?;
-        let 当前判定 = 可复用覆盖(&历史, &定位.拉取请求.头提交);
-        let 当前 = 当前判定.as_ref().ok().and_then(Clone::clone);
-        let 活动 = 活动审查(&历史);
-        let 覆盖 = if 当前判定.is_err() && 活动.is_none() {
-            "unknown"
-        } else {
-            覆盖状态(&定位.拉取请求.头提交, &历史, 活动.as_ref(), 当前.as_ref())
-        };
+        let (历史, 截断) = self.读取审查历史从(&定位, 上下文, 审查历史初始上限).await?;
+        let (覆盖, 活动, 当前) = 状态历史覆盖(&历史, &定位.拉取请求.头提交, 截断);
         Ok(json!({
             "status":覆盖,
             "repository":定位.仓库.全名(),
@@ -619,6 +612,7 @@ impl Kody服务 {
             "activeReview":活动,
             "currentEvidence":当前,
             "recentReviews":历史,
+            "historyTruncated":截断,
             "capabilities":能力协议值(能力),
         }))
     }
@@ -1296,6 +1290,21 @@ impl Kody服务 {
         上下文: &Kody运行上下文,
         初始上限: usize,
     ) -> Result<Vec<Value>, Kody执行错误> {
+        let (历史, 截断) = self.读取审查历史从(定位, 上下文, 初始上限).await?;
+        if 截断 {
+            return Err(Kody执行错误::输出无效(
+                "Kody 审查历史可能被截断，未触发审查",
+            ));
+        }
+        Ok(历史)
+    }
+
+    async fn 读取审查历史从(
+        &self,
+        定位: &定位结果,
+        上下文: &Kody运行上下文,
+        初始上限: usize,
+    ) -> Result<(Vec<Value>, bool), Kody执行错误> {
         let 编号 = 定位.拉取请求.编号.to_string();
         let mut 上限 = 初始上限.clamp(审查历史初始上限, 审查历史最大上限);
         loop {
@@ -1330,16 +1339,11 @@ impl Kody服务 {
                 .get("truncated")
                 .and_then(Value::as_bool)
                 .unwrap_or(列表.len() >= 上限);
-            if 截断 {
-                if 上限 >= 审查历史最大上限 {
-                    return Err(Kody执行错误::输出无效(
-                        "Kody 审查历史可能被截断，未触发审查",
-                    ));
-                }
+            if 截断 && 上限 < 审查历史最大上限 {
                 上限 = (上限 * 2).min(审查历史最大上限);
                 continue;
             }
-            return Ok(列表
+            let 历史 = 列表
                 .iter()
                 .map(|项| {
                     let 状态 = 审查运行状态(项);
@@ -1351,7 +1355,8 @@ impl Kody服务 {
                         "url":项.get("url").and_then(Value::as_str),
                     })
                 })
-                .collect());
+                .collect();
+            return Ok((历史, 截断));
         }
     }
 
@@ -2155,6 +2160,26 @@ fn 活动审查(历史: &[Value]) -> Option<Value> {
     })
 }
 
+fn 状态历史覆盖(
+    历史: &[Value],
+    头提交: &str,
+    截断: bool,
+) -> (&'static str, Option<Value>, Option<Value>) {
+    let 当前判定 = if 截断 {
+        Err(Kody执行错误::输出无效("Kody 审查历史可能被截断"))
+    } else {
+        可复用覆盖(历史, 头提交)
+    };
+    let 当前 = 当前判定.as_ref().ok().and_then(Clone::clone);
+    let 活动 = 活动审查(历史);
+    let 覆盖 = if 当前判定.is_err() && 活动.is_none() {
+        "unknown"
+    } else {
+        覆盖状态(头提交, 历史, 活动.as_ref(), 当前.as_ref())
+    };
+    (覆盖, 活动, 当前)
+}
+
 fn 覆盖状态(
     头提交: &str,
     历史: &[Value],
@@ -2229,7 +2254,9 @@ mod tests {
         let 程序 = 目录.0.join("kodus");
         std::fs::write(&程序, r##"#!/bin/sh
 printf '%s\n' "$7" >> limits
-if [ -f always-truncated ] || [ "$7" = 20 ]; then
+if [ -f always-truncated ]; then
+  printf '{"runs":[{"reviewedCommitSha":"head","automationExecution":{"status":"in_progress"}}],"truncated":true}\n'
+elif [ "$7" = 20 ]; then
   printf '{"runs":[],"truncated":true}\n'
 else
   printf '{"runs":[{"reviewedCommitSha":"head","automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n'
@@ -2271,6 +2298,16 @@ fi
             "20\n40\n40\n"
         );
         std::fs::write(目录.0.join("always-truncated"), "").unwrap();
+        let (历史, 截断) = 服务
+            .读取审查历史从(&定位, &上下文, 审查历史初始上限)
+            .await
+            .unwrap();
+        assert!(截断);
+        assert_eq!(活动审查(&历史).unwrap()["status"], "in_progress");
+        assert_eq!(状态历史覆盖(&历史, "head", true).0, "running-or-queued");
+        let 成功 = vec![json!({"status":"success", "reviewedCommitSha":"head"})];
+        assert_eq!(状态历史覆盖(&成功, "head", true).0, "unknown");
+        assert_eq!(状态历史覆盖(&成功, "head", false).0, "current");
         assert!(服务.审查历史(&定位, &上下文).await.is_err());
     }
 
