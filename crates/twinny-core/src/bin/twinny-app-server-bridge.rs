@@ -2074,6 +2074,26 @@ async fn 运行(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--read-workspace-file")) {
+        let result = match (args.next(), args.next(), args.next()) {
+            (Some(root), Some(relative), None) => twinny_core::workspace_file::read_workspace_file(
+                std::path::Path::new(&root),
+                std::path::Path::new(&relative),
+                30 * 1024 * 1024,
+            )
+            .and_then(|bytes| std::io::stdout().lock().write_all(&bytes)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid workspace read arguments",
+            )),
+        };
+        if let Err(error) = result {
+            eprintln!("workspace read failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let (输入发送, 输入) = mpsc::channel(队列上限);
     输入线程(输入发送);
     let (输出发送, 输出接收) = mpsc::channel(输出条数上限);

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
+import { readWorkspaceFile } from "../codex/workspace-file.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -10076,6 +10077,7 @@ describe("ConversationManager", () => {
       expect(patchesAfterFinalAnswer.at(-1)).not.toContain("fallback final");
       expect(larkFiles.uploadFile).toHaveBeenCalledWith({
         filePath: path.resolve(filePath),
+        body: expect.any(Buffer),
         fileName: "side-report.txt",
         fileType: "stream",
         contentType: "text/plain"
@@ -15596,7 +15598,11 @@ describe("ConversationManager", () => {
   });
 
   it("shows imageGeneration placeholders and appends generated images to final cards", async () => {
-    const generatedPath = path.join(os.tmpdir(), "twinny-generated-image.png");
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-workspace-"));
+    const workspace = path.join(workspaceRoot, "p2p_ou_guest");
+    fs.mkdirSync(workspace);
+    const generatedPath = path.join(workspace, "twinny-generated-image.png");
+    fs.writeFileSync(generatedPath, "generated");
     const generatedImage = {
       id: "ig_1",
       status: "completed",
@@ -15620,7 +15626,7 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadImage: vi.fn(async () => ({ imageKey: "img_generated" }))
     };
-    const manager = createManager({ codex, lark, larkFiles, config: cardModeConfig() });
+    const manager = createManager({ codex, lark, larkFiles, workspaceRoot, config: cardModeConfig() });
 
     manager.submitIncoming(message("m1", "first"));
     await waitForExpect(() =>
@@ -15638,13 +15644,14 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: generatedPath,
+      body: Buffer.from("generated"),
       fileName: "twinny-generated-image.png",
       contentType: "image/png"
     });
-    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${generatedPath}`);
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`[已生成图片] ${generatedPath}`);
+    expect(serialized).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     expect(serialized).toContain("img_generated");
   });
 
@@ -15705,6 +15712,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: explicitPath,
+      body: Buffer.from("png"),
       fileName: "explicit.png",
       contentType: "image/png"
     });
@@ -15761,6 +15769,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -15823,7 +15832,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).not.toHaveBeenCalled();
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`文件 ${outsideImage} 不在工作区内，无法显示图片`);
+    expect(serialized).toContain(`文件 ${JSON.stringify(outsideImage).slice(1, -1)} 不在工作区内，无法显示图片`);
     expect(serialized).toContain(`无法显示远端图片: ${remoteImage}`);
     expect(serialized).not.toContain(`![outside](${outsideImage})`);
     expect(serialized).not.toContain(`![remote](${remoteImage})`);
@@ -17515,6 +17524,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "result.png",
       contentType: "image/png"
     });
@@ -17556,6 +17566,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -17708,11 +17719,43 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadFile).toHaveBeenCalledWith({
       filePath,
+      body: Buffer.from("report"),
       fileName: "report.txt",
       fileType: "stream",
       contentType: "text/plain"
     });
     expect(lark.replyPost).toHaveBeenCalledWith("m1", [[{ tag: "md", text: "see attachment\n📎 report.txt" }]]);
+  });
+
+  it("rejects workspace uploads when the restricted bridge is missing", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-no-reader-"));
+    const filePath = path.join(root, "report.txt");
+    fs.writeFileSync(filePath, "private");
+    const uploadFile = vi.fn(async () => ({ fileKey: "unexpected" }));
+    const manager = createManager({ larkFiles: { downloadMessageResource: vi.fn(), uploadFile }, readWorkspaceFile: null });
+    const prepare = manager as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<{ postContent: unknown }> };
+    const result = await prepare.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${filePath}"></file>`, root);
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).toContain("受限文件读取桥不可用");
+  });
+
+  it.skipIf(!process.env.TWINNY_TEST_NATIVE_BRIDGE)("uploads the bytes returned by the real bridge even after the path changes", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-native-upload-"));
+    const filePath = path.join(root, "report.txt");
+    fs.writeFileSync(filePath, "original");
+    const uploadFile = vi.fn(async () => ({ fileKey: "uploaded" }));
+    const manager = createManager({
+      larkFiles: { downloadMessageResource: vi.fn(), uploadFile },
+      readWorkspaceFile: async (workspace, relative) => {
+        const body = await readWorkspaceFile(process.env.TWINNY_TEST_NATIVE_BRIDGE!, workspace, relative);
+        fs.writeFileSync(filePath, "replaced");
+        return body;
+      }
+    });
+    const prepare = manager as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<unknown> };
+    await prepare.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${filePath}"></file>`, root);
+    expect(uploadFile).toHaveBeenCalledWith(expect.objectContaining({ body: Buffer.from("original") }));
+    expect(fs.readFileSync(filePath, "utf8")).toBe("replaced");
   });
 
   it("rejects SEND_TO_LARK symlinks through fallback plain replies", async () => {
@@ -19005,6 +19048,7 @@ function createManager(options: {
   botOpenId?: string;
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
+  readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
   config?: TwinnyConfig;
   telemetry?: TelemetryClient;
@@ -19018,6 +19062,13 @@ function createManager(options: {
     workspaces: {
       ensureWorkspace: (key) => path.join(workspaceRoot, key)
     },
+    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative) => {
+      const target = await fs.promises.realpath(path.join(workspace, relative));
+      const root = await fs.promises.realpath(workspace);
+      const part = path.relative(root, target);
+      if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在 workspace 内");
+      return fs.promises.readFile(target);
+    }),
     profiles: {
       codexHomeFor: (profile) => managerConfig.profiles[profile].codexHome
     },

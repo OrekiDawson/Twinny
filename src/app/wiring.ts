@@ -12,6 +12,7 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
+import { readWorkspaceFile } from "../codex/workspace-file.js";
 import { ConversationManager, type CodexBridge, type ConversationQueueOptions } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
@@ -217,6 +218,7 @@ export class TwinnyRuntime {
         config: this.config,
         repository: adaptConversationRepository(repository),
         workspaces: workspaceManager,
+        readWorkspaceFile: (workspace, relative) => readWorkspaceFile(resolveNativeBridgeBinary(), workspace, relative),
         codex: adaptCodexPool(this.codexPool),
         lark: adaptLarkSender(
           larkSender,

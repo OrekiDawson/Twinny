@@ -1,0 +1,172 @@
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+use std::io::{self, Read};
+use std::path::{Component, Path};
+
+/// Open a regular file relative to the trusted workspace handle and read it once.
+pub fn read_workspace_file(root: &Path, relative: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    if !root.is_absolute()
+        || relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid workspace path",
+        ));
+    }
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let file = dir.open(relative)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn restricts_relative_reads_and_size() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-cap-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("inside"), b"inside").unwrap();
+        assert_eq!(
+            read_workspace_file(&root, Path::new("inside"), 6).unwrap(),
+            b"inside"
+        );
+        assert!(read_workspace_file(&root, Path::new("inside"), 5).is_err());
+        assert!(read_workspace_file(&root, Path::new("../outside"), 32).is_err());
+        assert!(read_workspace_file(&root, &root.join("inside"), 32).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_that_leave_workspace() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!(
+            "twinny-symlink-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = base.join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(base.join("outside"), b"secret").unwrap();
+        symlink(base.join("outside"), root.join("link")).unwrap();
+        assert!(read_workspace_file(&root, Path::new("link"), 100).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_replacement_cannot_read_outside() {
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::process::CommandExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let base = std::env::temp_dir().join(format!(
+            "twinny-junction-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = base.join("workspace");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), b"outside secret").unwrap();
+        let swap = root.join("swap");
+        let create_junction = |link: &Path, target: &Path| {
+            std::process::Command::new("cmd.exe")
+                .creation_flags(0x08000000)
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(create_junction(&swap, &outside), "junction creation failed");
+        assert_ne!(
+            fs::symlink_metadata(&swap).unwrap().file_attributes() & 0x400,
+            0
+        );
+        assert_eq!(fs::read(swap.join("file")).unwrap(), b"outside secret");
+        assert!(read_workspace_file(&root, Path::new("swap/file"), 128).is_err());
+        fs::remove_dir(&swap).unwrap();
+        let stop = Arc::new(AtomicBool::new(true));
+        let running = stop.clone();
+        let count = Arc::new(AtomicUsize::new(0));
+        let created = count.clone();
+        let (ready, started) = std::sync::mpsc::sync_channel(1);
+        let replace = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if !running.load(Ordering::Relaxed) {
+                    break;
+                }
+                if create_junction(&swap, &outside) {
+                    if created.fetch_add(1, Ordering::Relaxed) == 0 {
+                        ready.send(()).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    let _ = fs::remove_dir(&swap);
+                }
+                if fs::create_dir(&swap).is_ok() {
+                    let _ = fs::write(swap.join("file"), b"inside");
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    let _ = fs::remove_file(swap.join("file"));
+                    let _ = fs::remove_dir(&swap);
+                }
+            }
+        });
+        started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let mut reads = 0;
+        for _ in 0..5000 {
+            if let Ok(bytes) = read_workspace_file(&root, Path::new("swap/file"), 128) {
+                assert!(bytes.is_empty() || bytes == b"inside");
+                reads += 1;
+            }
+        }
+        stop.store(false, Ordering::Relaxed);
+        replace.join().unwrap();
+        assert!(
+            count.load(Ordering::Relaxed) > 0,
+            "race did not create a junction"
+        );
+        assert!(reads > 0, "race did not observe an inside file");
+        fs::remove_dir_all(base).unwrap();
+    }
+}
