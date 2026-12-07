@@ -183,8 +183,10 @@ fn 锁内快照不变时可以发送评论() {
 #[tokio::test]
 #[ignore]
 async fn 隔离子进程() {
-    let Ok(变化) = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE") else {
-        return;
+    let 变化 = match std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE") {
+        Ok(值) => 值,
+        Err(std::env::VarError::NotPresent) => return,
+        Err(错误) => panic!("无效的快照测试标记: {错误}"),
     };
     assert!(matches!(变化.as_str(), "none" | "lock" | "history"));
     执行场景(&变化).await;
@@ -193,8 +195,10 @@ async fn 隔离子进程() {
 #[test]
 #[ignore]
 fn 探测预留() {
-    let Ok(模式) = std::env::var("TWINNY_TEST_PROBE") else {
-        return;
+    let 模式 = match std::env::var("TWINNY_TEST_PROBE") {
+        Ok(值) => 值,
+        Err(std::env::VarError::NotPresent) => return,
+        Err(错误) => panic!("无效的预留探测标记: {错误}"),
     };
     let 仓库 = std::fs::read_to_string("repo").unwrap();
     let 标识 = format!(
