@@ -273,8 +273,24 @@ class GuardTests(unittest.TestCase):
         self.save()
         self.write("src/hidden.ts", "const myimport = 0; myimport /* import('legacy') */\n'legacy'; // require('legacy')\n")
         self.assertEqual(guard.检查迁移守卫(self.root), [])
+        self.write("src/hidden.ts", "// import('legacy')\nimport /* 注释 */ 'legacy';")
+        self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
         self.write("src/hidden.ts", "/* import('legacy') */ import('legacy');")
         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
+    def test_除法后的行注释与真实导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 运算 in ("8 / 2", "8/2", "10 / 5"):
+            for 终止符 in ("\n", "\r\n", "\u2028", "\u2029"):
+                with self.subTest(运算=运算, 终止符=终止符):
+                    前缀 = f"const value = {运算}; // import('legacy')" + 终止符
+                    self.write("src/hidden.ts", 前缀)
+                    self.assertEqual(guard.检查迁移守卫(self.root), [])
+                    for 导入 in ("import('legacy');", "import // 注释\n 'legacy';", "const text = `${import('legacy')}`;"):
+                        self.write("src/hidden.ts", 前缀 + 导入)
+                        self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_JS空白与扩展名大小写遵守原守卫语义(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
