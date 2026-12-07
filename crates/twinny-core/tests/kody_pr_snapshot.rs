@@ -46,6 +46,7 @@ case "$1 $2" in
     if [ "$(wc -l < gh.log)" -eq 2 ]; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' > lock-probe
+      if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
     fi
     head=old-head
     if [ -f changed ] || { [ -f seen ] && [ -f change-on-lock ]; }; then head=new-head; fi
@@ -87,7 +88,8 @@ esac
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
-        截止时间: Instant::now() + Duration::from_secs(30),
+        截止时间: Instant::now()
+            + Duration::from_secs(if 变化 == "timeout" { 2 } else { 30 }),
     };
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
     let 结果 = 服务.执行(&命令, &上下文).await;
@@ -108,7 +110,13 @@ esac
         "{}",
         String::from_utf8_lossy(&探测.stderr)
     );
-    if 变化 != "none" {
+    if 变化 == "timeout" {
+        assert_eq!(
+            结果.unwrap_err(),
+            Kody执行错误::请求过期("锁内 Pull Request 查询")
+        );
+        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
+    } else if 变化 != "none" {
         assert_eq!(
             结果.unwrap_err(),
             Kody执行错误::请求过期("Pull Request 状态已变化")
@@ -180,6 +188,11 @@ fn 锁内快照不变时可以发送评论() {
     隔离运行("none");
 }
 
+#[test]
+fn 锁内查询超时后释放锁且不发送评论() {
+    隔离运行("timeout");
+}
+
 #[tokio::test]
 #[ignore]
 async fn 隔离子进程() {
@@ -188,7 +201,10 @@ async fn 隔离子进程() {
         Err(std::env::VarError::NotPresent) => return,
         Err(错误) => panic!("无效的快照测试标记: {错误}"),
     };
-    assert!(matches!(变化.as_str(), "none" | "lock" | "history"));
+    assert!(matches!(
+        变化.as_str(),
+        "none" | "lock" | "history" | "timeout"
+    ));
     执行场景(&变化).await;
 }
 

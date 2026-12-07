@@ -369,13 +369,21 @@ impl Kody服务 {
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
-                        let 最新拉取请求 = self
-                            .读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文)
-                            .await?;
+                        let 最新拉取请求 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("锁内 Pull Request 查询"))??;
                         if 最新拉取请求 != 定位.拉取请求 {
                             return Err(Kody执行错误::请求过期("Pull Request 状态已变化"));
                         }
-                        let 历史 = self.审查历史(&定位, 上下文).await?;
+                        let 历史 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.审查历史(&定位, 上下文),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("锁内审查历史查询"))??;
                         if let Some(活动) = 活动审查(&历史) {
                             return Ok(json!({
                                 "status":"existing_review",
@@ -387,7 +395,12 @@ impl Kody服务 {
                         }
                         if let Some(完成) = 可复用覆盖(&历史, &定位.拉取请求.头提交)?
                         {
-                            let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
+                            let 签名 = tokio::time::timeout_at(
+                                上下文.截止时间.into(),
+                                self.构建审查签名(&定位, &历史, 请求.类型, 上下文),
+                            )
+                            .await
+                            .map_err(|_| Kody执行错误::请求过期("锁内审查签名查询"))??;
                             let 已审提交 = 完成
                                 .get("reviewedCommitSha")
                                 .and_then(Value::as_str)
@@ -421,10 +434,18 @@ impl Kody服务 {
                             .lock()
                             .map_err(|_| Kody执行错误::协调状态不可用)?
                             .清除未确认状态(&键);
-                        let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
-                        let 最新拉取请求 = self
-                            .读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文)
-                            .await?;
+                        let 签名 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.构建审查签名(&定位, &历史, 请求.类型, 上下文),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("锁内审查签名查询"))??;
+                        let 最新拉取请求 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("锁内 Pull Request 查询"))??;
                         if 最新拉取请求 != 定位.拉取请求 {
                             return Err(Kody执行错误::请求过期("Pull Request 状态已变化"));
                         }
