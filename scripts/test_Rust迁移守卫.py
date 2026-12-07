@@ -1,5 +1,6 @@
 import hashlib
 import contextlib
+import errno
 import io
 import json
 import os
@@ -520,6 +521,17 @@ class GuardTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Git byte paths require a POSIX filesystem")
     def test_非UTF8和控制字符Git路径(self):
+        directory = os.fsencode(self.root / "src")
+        os.makedirs(directory, exist_ok=True)
+        created = set()
+        for name in (b"bad-\xff.ts", b"bad-\xfe.ts", b"line\nbreak.ts"):
+            try:
+                with open(directory + b"/" + name, "wb") as file:
+                    file.write(b"1234")
+                created.add(name)
+            except OSError as error:
+                if error.errno != errno.EILSEQ or name == b"line\nbreak.ts":
+                    raise
         blob = subprocess.check_output(
             ["git", "hash-object", "-w", "--stdin"], input=b"1234", cwd=self.root, env=self.git_env
         ).strip()
@@ -537,6 +549,9 @@ class GuardTests(unittest.TestCase):
         self.assertTrue(all("line\nbreak" not in line for line in errors))
         boundary = guard.检查语言边界(self.root)
         self.assertTrue(any("bad-\\udcff.ts" in error for error in boundary))
+        self.assertTrue(any("无效 Git 文件路径" in error and "line\\nbreak.ts" in error for error in boundary))
+        if b"bad-\xff.ts" in created:
+            self.assertTrue(any("未用 Rust 违规" in error and "bad-\\udcff.ts" in error for error in boundary))
 
 
 if __name__ == "__main__":
