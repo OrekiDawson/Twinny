@@ -215,6 +215,25 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.ts", "import // comment" + 终止符 + "'legacy';")
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_转义模块说明符及误报(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy", "包😀"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 源码 in (r"import 'leg\u0061cy';", r"export {x} from 'leg\x61cy';",
+                   r"require('leg\u{00000061}cy');", r"loader.require('leg\acy');",
+                   "import('leg\\\r\nacy');", r"import('legacy\x2fchild');",
+                   r"import('包\uD83D\uDE00');", r"import(`leg\u0061cy`);"):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.ts", 源码)
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+        for 源码 in (r"import 'leg\\u0061cy';", r"import 'leg\u0061cys';",
+                   r"import 'leg\x62cy';", r"import('leg\u{110000}cy');",
+                   r"import(`leg${value}acy`);", r"// import('leg\u0061cy');",
+                   r'''const text = "import('leg\\u0061cy')";'''):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.ts", 源码)
+                self.assertEqual(guard.检查迁移守卫(self.root), [])
+
     def test_字符串中的伪导入与真实导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]

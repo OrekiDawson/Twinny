@@ -76,6 +76,64 @@ def 是JS标识符组成字符(字符):
     )
 
 
+def 匹配退役说明符(源码, 起点, 说明符):
+    引号 = 源码[起点]
+    目标 = 说明符.encode("utf-16-le", "surrogatepass")
+    已读 = bytearray()
+    位置 = 起点 + 1
+    while 位置 < len(源码):
+        字符 = 源码[位置]
+        if 字符 == 引号:
+            return 已读 == 目标
+        if 引号 == "`" and 源码.startswith("${", 位置):
+            return False
+        if 字符 in "\r\n":
+            return False
+        位置 += 1
+        if 字符 == "\\":
+            if 位置 >= len(源码):
+                return False
+            字符 = 源码[位置]
+            位置 += 1
+            if 字符 in "\r\n\u2028\u2029":
+                if 字符 == "\r" and 位置 < len(源码) and 源码[位置] == "\n":
+                    位置 += 1
+                continue
+            if 字符 in "xu":
+                if 字符 == "u" and 位置 < len(源码) and 源码[位置] == "{":
+                    结束 = 源码.find("}", 位置 + 1)
+                    数字 = 源码[位置 + 1:结束] if 结束 >= 0 else ""
+                    if not 数字 or not re.fullmatch(r"[0-9a-fA-F]+", 数字):
+                        return False
+                    数字 = 数字.lstrip("0") or "0"
+                    if len(数字) > 6 or int(数字, 16) > 0x10ffff:
+                        return False
+                    位置 = 结束 + 1
+                else:
+                    长度 = 2 if 字符 == "x" else 4
+                    数字 = 源码[位置:位置 + 长度]
+                    if len(数字) != 长度 or not re.fullmatch(r"[0-9a-fA-F]+", 数字):
+                        return False
+                    位置 += 长度
+                字符 = chr(int(数字, 16))
+            elif 字符 in "01234567":
+                数字 = 字符
+                限制 = 3 if 字符 in "0123" else 2
+                while len(数字) < 限制 and 位置 < len(源码) and 源码[位置] in "01234567":
+                    数字 += 源码[位置]
+                    位置 += 1
+                字符 = chr(int(数字, 8))
+            else:
+                字符 = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}.get(字符, 字符)
+        编码 = 字符.encode("utf-16-le", "surrogatepass")
+        if 已读 == 目标:
+            return 字符 == "/"
+        已读.extend(编码)
+        if not 目标.startswith(已读):
+            return False
+    return False
+
+
 def 明确的字符串范围(源码):
     # 遇到可能为正则、除法或模板的歧义时停止排除，避免隐藏真实导入。
     位置 = 0
@@ -224,8 +282,7 @@ def 检查迁移守卫(root=ROOT):
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
             空白与注释模式 = r"(?:(?>[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
             for specifier in module["forbiddenImports"]:
-                退役导入模式 = re.compile(r"(?:from" + 空白与注释模式 + r"|import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
-                退役导入规则.append((ident, specifier, 退役导入模式))
+                退役导入规则.append((ident, specifier))
             for dependency in module["forbiddenDependencies"]:
                 if any(isinstance(package.get(section), dict) and package[section].get(dependency) for section in ("dependencies", "optionalDependencies", "peerDependencies")):
                     errors.append(f"{ident}: retired production dependency remains: {显示单行值(dependency)}")
@@ -245,6 +302,7 @@ def 检查迁移守卫(root=ROOT):
                 else:
                     errors.append(f"{ident}: retired package entry remains: {显示单行值(pointer)}")
         if 退役导入规则:
+            退役导入模式 = re.compile(r"(?:from" + 空白与注释模式 + r"|import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]")
             source_root = root / "src"
             try:
                 源码根路径模式 = source_root.stat().st_mode
@@ -277,12 +335,14 @@ def 检查迁移守卫(root=ROOT):
                                     continue
                                 if content[起点] != "." and 起点 and 是JS标识符组成字符(content[起点 - 1]):
                                     continue
-                                for 索引 in tuple(尚未命中):
-                                    if 退役导入规则[索引][2].match(content, 起点):
-                                        尚未命中.remove(索引)
+                                匹配 = 退役导入模式.match(content, 起点)
+                                if 匹配:
+                                    for 索引 in tuple(尚未命中):
+                                        if 匹配退役说明符(content, 匹配.end() - 1, 退役导入规则[索引][1]):
+                                            尚未命中.remove(索引)
                                 if not 尚未命中:
                                     break
-                            for 索引, (退役模块标识, 导入说明符, _) in enumerate(退役导入规则):
+                            for 索引, (退役模块标识, 导入说明符) in enumerate(退役导入规则):
                                 if 索引 not in 尚未命中:
                                     errors.append(f"{退役模块标识}: retired import {显示单行值(导入说明符)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
