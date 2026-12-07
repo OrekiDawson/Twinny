@@ -85,6 +85,7 @@ def 明确的字符串范围(源码):
         yield (0, 位置)
     while 位置 < len(源码):
         字符 = 源码[位置]
+        # 传统脚本中 --> 仅在同一行前面没有非空白字符时是单行注释。
         if 源码.startswith("-->", 位置):
             行首 = 位置 - 1
             while 行首 >= 0 and 源码[行首] in "\u0009\u000b\u000c\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000\ufeff":
@@ -281,9 +282,9 @@ def 检查迁移守卫(root=ROOT):
                                         尚未命中.remove(索引)
                                 if not 尚未命中:
                                     break
-                            for 索引, (ident, specifier, _) in enumerate(退役导入规则):
+                            for 索引, (退役模块标识, 导入说明符, _) in enumerate(退役导入规则):
                                 if 索引 not in 尚未命中:
-                                    errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
+                                    errors.append(f"{退役模块标识}: retired import {显示单行值(导入说明符)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
     return errors

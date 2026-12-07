@@ -257,7 +257,7 @@ class GuardTests(unittest.TestCase):
                    "#! /*\nimport('legacy');",
                    "#! /*\u2028import('legacy');",
                    "#! /*\u2029import('legacy');",
-                   "const r = /aimport/*import('legacy'); /* end */ 'legacy';",
+                   "const 正则 = /aimport/*import('legacy'); /* end */ 'legacy';",
                    "const element = <div>\" {import('legacy')} </div>;",
                    "const text = 'ok'; const x = 8 / 2; import('legacy');",
                    "import /* 注释 */ 'legacy';",
@@ -271,7 +271,7 @@ class GuardTests(unittest.TestCase):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
         self.save()
-        self.write("src/hidden.ts", "const myimport = 0; myimport /* import('legacy') */\n'legacy'; // require('legacy')\n")
+        self.write("src/hidden.ts", "const 普通变量_import = 0; 普通变量_import /* import('legacy') */\n'legacy'; // require('legacy')\n")
         self.assertEqual(guard.检查迁移守卫(self.root), [])
         self.write("src/hidden.ts", "// import('legacy')\n")
         self.assertEqual(guard.检查迁移守卫(self.root), [])
@@ -620,20 +620,20 @@ class GuardTests(unittest.TestCase):
         directory = os.fsencode(self.root / "src")
         os.makedirs(directory, exist_ok=True)
         created = set()
-        for name in (b"bad-\xff.ts", b"bad-\xfe.ts", b"line\nbreak.ts"):
+        for 名称 in (b"bad-\xff.ts", b"bad-\xfe.ts", b"line\nbreak.ts"):
             try:
-                with open(directory + b"/" + name, "wb") as file:
+                with open(directory + b"/" + 名称, "wb") as file:
                     file.write(b"1234")
-                created.add(name)
-            except OSError as error:
-                if error.errno != errno.EILSEQ or name == b"line\nbreak.ts":
+                created.add(名称)
+            except OSError as 错误:
+                if 错误.errno != errno.EILSEQ or 名称 == b"line\nbreak.ts":
                     raise
         blob = subprocess.check_output(
             ["git", "hash-object", "-w", "--stdin"], input=b"1234", cwd=self.root, env=self.git_env
         ).strip()
-        entries = b"".join(b"100644 " + blob + b"\t" + name + b"\0" for name in
+        条目 = b"".join(b"100644 " + blob + b"\t" + 名称 + b"\0" for 名称 in
                            (b"src/bad-\xff.ts", b"src/bad-\xfe.ts", b"src/line\nbreak.ts"))
-        subprocess.run(["git", "update-index", "-z", "--index-info"], input=entries,
+        subprocess.run(["git", "update-index", "-z", "--index-info"], input=条目,
                        cwd=self.root, env=self.git_env, check=True)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "byte paths")
         head = self.git("rev-parse", "HEAD")
