@@ -57,6 +57,8 @@ def 是旧后端源码(path):
 def 解析JSON(content):
     def 拒绝非标准常量(value):
         raise ValueError("invalid JSON constant")
+    if isinstance(content, bytes):
+        content = content.decode("utf-8")
     return json.loads(content, parse_constant=拒绝非标准常量)
 
 
@@ -73,7 +75,7 @@ def 检查迁移守卫(root=ROOT):
         package = 读取JSON(root / "package.json")
     except (OSError, ValueError, UnicodeError):
         return ["Invalid package.json"]
-    if not isinstance(manifest, dict) or type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 1 or not isinstance(manifest.get("retiredModules"), list):
+    if not isinstance(manifest, dict) or type(manifest.get("schemaVersion")) not in (int, float) or manifest["schemaVersion"] != 1 or not isinstance(manifest.get("retiredModules"), list):
         return ["Migration manifest must have schemaVersion 1 and a retiredModules array"]
     errors, ids = [], set()
     try:
@@ -207,7 +209,7 @@ def 检查语言边界(root=ROOT, tracked_files=None):
             tracked_files = [os.fsdecode(p) for p in raw.split(b"\0") if p]
     except (OSError, ValueError, UnicodeError):
         return ["无法读取 Rust 语言边界或 Git 文件清单"]
-    if (not isinstance(policy, dict) or type(policy.get("schemaVersion")) is not int or policy["schemaVersion"] != 1
+    if (not isinstance(policy, dict) or type(policy.get("schemaVersion")) not in (int, float) or policy["schemaVersion"] != 1
             or not isinstance(policy.get("frozenLegacy"), dict) or not isinstance(policy.get("allowedFiles"), dict)
             or not isinstance(policy.get("nonCodeResources", {}), dict)):
         return ["Rust 语言边界必须包含 schemaVersion 1、frozenLegacy 和 allowedFiles 对象"]
@@ -307,7 +309,11 @@ def 读取增长例外(root, commit):
 
 
 def 增长例外键(entry):
-    return json.dumps([entry.get(key) for key in ("path", "before", "after", "issue", "reason")], ensure_ascii=True, separators=(",", ":"))
+    values = [entry.get(key) for key in ("path", "before", "after", "issue", "reason")]
+    issue = values[3]
+    if type(issue) in (int, float) and 0 < issue <= 9007199254740991 and issue == int(issue):
+        values[3] = int(issue)
+    return json.dumps(values, ensure_ascii=True, separators=(",", ":"))
 
 
 def 比较旧后端快照(root, old, new, report=lambda _: None):
@@ -323,7 +329,7 @@ def 比较旧后端快照(root, old, new, report=lambda _: None):
             if (not 路径安全(path) or not 是旧后端源码(path.encode("utf-8", "surrogateescape")) or path in seen or "before" not in entry
                     or (before is not None and (not isinstance(before, str) or not OID.fullmatch(before)))
                     or not isinstance(after, str) or not OID.fullmatch(after)
-                    or type(issue) is not int or issue <= 0 or issue > 9007199254740991
+                    or type(issue) not in (int, float) or not (0 < issue <= 9007199254740991) or issue != int(issue)
                     or not isinstance(reason, str) or not reason.strip()):
                 raise ValueError("无效的旧 Node 后端增长例外")
             seen.add(path)

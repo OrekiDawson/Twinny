@@ -177,6 +177,19 @@ class GuardTests(unittest.TestCase):
         head = self.commit()
         self.assertTrue(guard.检查旧后端增长(self.root, self.base, head))
 
+    def test_策略快照拒绝非UTF8和BOM(self):
+        for encoding in ("utf-8-sig", "utf-16"):
+            with self.subTest(encoding=encoding):
+                self.write(".github/rust-language-boundary.policy", json.dumps(self.policy).encode(encoding))
+                self.assertTrue(guard.检查旧后端增长(self.root, self.base, self.commit()))
+
+    def test_JSON整数的等价表示(self):
+        self.write(".github/rust-migration-guard.json", '{"schemaVersion":1.0,"retiredModules":[]}')
+        self.assertEqual(guard.检查迁移守卫(self.root), [])
+        self.write(".github/rust-language-boundary.policy", '{"schemaVersion":1e0,"frozenLegacy":{},"allowedFiles":{}}')
+        self.assertEqual(guard.检查语言边界(self.root, []), [])
+        self.assertEqual(guard.增长例外键({"issue": 1}), guard.增长例外键({"issue": 1.0}))
+
     def test_源码目录悬空链接失败关闭(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
@@ -291,6 +304,23 @@ class GuardTests(unittest.TestCase):
         self.write("src/adapter.ts", "ab")
         head = self.commit()
         self.assertEqual(guard.检查旧后端提交范围(self.root, base, head), [])
+
+    def test_浮点形式整数例外不可复用(self):
+        self.write("src/adapter.ts", "a")
+        base = self.commit()
+        before = self.oid("src/adapter.ts")
+        self.write("src/adapter.ts", "abcdef")
+        after = self.git("hash-object", "src/adapter.ts")
+        self.policy["approvedBackendGrowth"] = [{"path": "src/adapter.ts", "before": before, "after": after, "issue": 1.0, "reason": "required"}]
+        self.save()
+        accepted = self.commit()
+        self.assertEqual(guard.检查旧后端增长(self.root, base, accepted), [])
+        self.write("src/adapter.ts", "a")
+        reverted = self.commit()
+        self.policy["approvedBackendGrowth"][0]["issue"] = 1
+        self.write("src/adapter.ts", "abcdef")
+        self.save()
+        self.assertTrue(guard.检查旧后端增长(self.root, reverted, self.commit()))
 
     def test_无效例外和缺失提交(self):
         self.assertTrue(guard.检查旧后端增长(self.root, "missing-ref"))
