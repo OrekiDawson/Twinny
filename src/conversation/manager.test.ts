@@ -10075,7 +10075,7 @@ describe("ConversationManager", () => {
       expect(patchesAfterFinalAnswer.at(-1)).toContain("[收到追问] second question");
       expect(patchesAfterFinalAnswer.at(-1)).not.toContain("fallback final");
       expect(larkFiles.uploadFile).toHaveBeenCalledWith({
-        filePath,
+        filePath: path.resolve(filePath),
         fileName: "side-report.txt",
         fileType: "stream",
         contentType: "text/plain"
