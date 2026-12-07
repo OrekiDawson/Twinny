@@ -15646,7 +15646,7 @@ describe("ConversationManager", () => {
     };
     const cardConfig = cardModeConfig();
     cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
-    const nativeBridge = process.env.TWINNY_TEST_NATIVE_BRIDGE;
+    const nativeBridge = process.env.TWINNY_TEST_NATIVE_BRIDGE ?? process.env.TWINNY_TEST_BRIDGE;
     const manager = createManager({
       codex, lark, larkFiles, workspaceRoot, config: cardConfig,
       readWorkspaceFile: nativeBridge
