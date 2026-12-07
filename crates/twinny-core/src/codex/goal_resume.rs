@@ -1720,7 +1720,7 @@ mod tests {
                             .file_name()
                             .unwrap()
                             .to_string_lossy()
-                                .ends_with(".locktarget.lock")
+                            .ends_with(".locktarget.lock")
                     })
                     .unwrap();
                 std::fs::set_times(
