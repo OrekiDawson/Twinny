@@ -188,6 +188,19 @@ test("语言边界配置错误时拒绝通过", (t) => {
   assert.match(checkLanguageBoundary(root, files).join("\n"), /必须包含/);
 });
 
+test("含换行的 Git 路径和清单键在诊断中保持单行", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  const 文件错误 = checkLanguageBoundary(root, [...files, "src/line\nbreak.ts"]);
+  assert.ok(文件错误.some((项) => 项.includes('"src/line\\nbreak.ts"')));
+  assert.ok(文件错误.every((项) => !项.includes("src/line\nbreak.ts")));
+
+  policy.allowedFiles["src/key\nbreak.ts"] = "非法测试键";
+  save();
+  const 清单错误 = checkLanguageBoundary(root, files);
+  assert.ok(清单错误.some((项) => 项.includes('"src/key\\nbreak.ts"')));
+  assert.ok(清单错误.every((项) => !项.includes("src/key\nbreak.ts")));
+});
+
 test("无 shebang 脚本和 PowerShell 模块需要登记", (t) => {
   const { root, files } = languageFixture(t);
   writeFileSync(path.join(root, "scripts", "task"), "echo task\n");

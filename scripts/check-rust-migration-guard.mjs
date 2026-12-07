@@ -176,6 +176,10 @@ function plainRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function 显示单行值(值) {
+  return JSON.stringify(String(值));
+}
+
 export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
   let policy;
   try {
@@ -199,17 +203,17 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
   for (const [file, hash] of Object.entries(frozenLegacy)) {
     if (!safeSourcePath(file) || !file.startsWith("src/") || !sourceExtension.test(file) ||
         typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
-      errors.push(`无效的存量冻结项：${file}`);
+      errors.push(`无效的存量冻结项：${显示单行值(file)}`);
     } else if (!files.has(file)) {
-      errors.push(`冻结项已删除，请同步移除登记：${file}`);
+      errors.push(`冻结项已删除，请同步移除登记：${显示单行值(file)}`);
     }
-    if (Object.hasOwn(allowedFiles, file)) errors.push(`重复分类：${file}`);
+    if (Object.hasOwn(allowedFiles, file)) errors.push(`重复分类：${显示单行值(file)}`);
   }
   for (const [file, purpose] of Object.entries(allowedFiles)) {
     if (!safeSourcePath(file) || typeof purpose !== "string" || !purpose.trim()) {
-      errors.push(`无效的非 Rust 例外项：${file}`);
+      errors.push(`无效的非 Rust 例外项：${显示单行值(file)}`);
     } else if (!files.has(file)) {
-      errors.push(`例外文件已删除，请同步移除登记：${file}`);
+      errors.push(`例外文件已删除，请同步移除登记：${显示单行值(file)}`);
     }
   }
 
@@ -218,16 +222,16 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         typeof 资源登记项.purpose !== "string" || !资源登记项.purpose.trim() ||
         !["text", "binary"].includes(资源登记项.kind) ||
         typeof 资源登记项.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(资源登记项.sha256)) {
-      errors.push(`无效的非代码资源项：${file}`);
+      errors.push(`无效的非代码资源项：${显示单行值(file)}`);
     } else if (!files.has(file)) {
-      errors.push(`资源文件已删除，请同步移除登记：${file}`);
+      errors.push(`资源文件已删除，请同步移除登记：${显示单行值(file)}`);
     }
-    if (Object.hasOwn(allowedFiles, file) || Object.hasOwn(frozenLegacy, file)) errors.push(`重复分类：${file}`);
+    if (Object.hasOwn(allowedFiles, file) || Object.hasOwn(frozenLegacy, file)) errors.push(`重复分类：${显示单行值(file)}`);
   }
 
   for (const file of files) {
     if (!safeSourcePath(file)) {
-      errors.push(`无效 Git 文件路径：${file}`);
+      errors.push(`无效 Git 文件路径：${显示单行值(file)}`);
       continue;
     }
     const absolute = path.join(root, file);
@@ -268,7 +272,7 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         errors.push(`未用 Rust 违规：${file}（冻结的旧实现已修改；请迁移至 Rust）`);
       }
     } catch (error) {
-      errors.push(`无法检查 ${file}：${error.message}`);
+      errors.push(`无法检查 ${显示单行值(file)}：${error.message}`);
     }
   }
   return errors;
