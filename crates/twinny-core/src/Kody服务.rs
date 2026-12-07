@@ -883,7 +883,7 @@ impl Kody服务 {
                 仓库: Some(仓库),
                 拉取请求: Some(编号),
             };
-            if let Some(项) = 缓存.iter_mut().find(|项| {
+            let 等价 = |项: &&mut 意见快照| {
                 项.工作树 == 上下文.工作树
                     && 项.配置指纹 == 上下文.配置指纹
                     && 项.范围指纹 == 上下文.范围指纹
@@ -892,7 +892,6 @@ impl Kody服务 {
                     && 项.筛选.仅新增 == 筛选.仅新增
                     && 项.筛选.仅未解决 == 筛选.仅未解决
                     && 项.筛选.严重度 == 筛选.严重度
-                    && 当前 + 意见快照有效期 <= 项.创建时间 + 意见快照绝对寿命
                     && [
                         "repository",
                         "pullRequest",
@@ -904,7 +903,12 @@ impl Kody服务 {
                     ]
                     .iter()
                     .all(|键| 项.结果.get(*键) == 结果.get(*键))
-            }) {
+            };
+            if let Some(项) = 缓存
+                .iter_mut()
+                .filter(等价)
+                .find(|项| 当前 + 意见快照有效期 <= 项.创建时间 + 意见快照绝对寿命)
+            {
                 项.有效截止 = 当前 + 意见快照有效期;
                 let 续页匹配 = 当前页["nextOffset"]
                     .as_u64()
@@ -927,9 +931,43 @@ impl Kody服务 {
                     当前页["nextPage"] = json!(下一页);
                     return Ok(当前页);
                 }
-                return 意见分页结果(&旧结果, 1, 0);
+                return 绑定快照标识(意见分页结果(&旧结果, 1, 0)?, &旧标识);
             }
-            检查意见快照容量(字节, 缓存.len(), 缓存.iter().map(|项| 项.字节).sum())?;
+            if let Some(旧项) = 缓存.iter_mut().filter(等价).next() {
+                let 共享结果 = Arc::clone(&旧项.结果);
+                let mut 新项 = 旧项.clone();
+                新项.标识 = 快照;
+                新项.创建时间 = 当前;
+                新项.有效截止 = 当前 + 意见快照有效期;
+                新项.续页 = vec![(
+                    2,
+                    当前页["nextOffset"]
+                        .as_u64()
+                        .ok_or(Kody执行错误::协调状态不可用)? as usize,
+                )];
+                if 缓存
+                    .iter()
+                    .filter(|项| Arc::ptr_eq(&项.结果, &共享结果))
+                    .count()
+                    >= 2
+                {
+                    return Err(命令错误::参数错误(
+                        "意见快照租约容量已满，请稍后重新查询".into(),
+                    )
+                    .into());
+                }
+                缓存.push(新项);
+                return Ok(当前页);
+            }
+            let mut 已计结果: Vec<&Arc<Value>> = Vec::new();
+            let mut 已用字节 = 0usize;
+            for 项 in 缓存.iter() {
+                if !已计结果.iter().any(|结果| Arc::ptr_eq(结果, &项.结果)) {
+                    已计结果.push(&项.结果);
+                    已用字节 = 已用字节.saturating_add(项.字节);
+                }
+            }
+            检查意见快照容量(字节, 已计结果.len(), 已用字节)?;
             缓存.push(意见快照 {
                 标识: 快照,
                 创建时间: 当前,
@@ -1001,7 +1039,7 @@ impl Kody服务 {
         let 快照结果 = Arc::clone(&项.结果);
         let 标识 = 项.标识.clone();
         drop(缓存);
-        let 结果 = 意见分页结果(&快照结果, 页码, 偏移)?;
+        let 结果 = 绑定快照标识(意见分页结果(&快照结果, 页码, 偏移)?, &标识)?;
         if let Some(下一偏移) = 结果["nextOffset"].as_u64() {
             let 游标 = (
                 页码.checked_add(1).ok_or(Kody执行错误::协调状态不可用)?,
@@ -1687,6 +1725,26 @@ fn 检查意见快照容量(
         return Err(命令错误::参数错误("意见快照容量已满，请稍后重新查询".into()).into());
     }
     Ok(())
+}
+
+fn 绑定快照标识(mut 页: Value, 标识: &str) -> Result<Value, Kody执行错误> {
+    let 原标识 = 页["snapshot"]
+        .as_str()
+        .ok_or(Kody执行错误::协调状态不可用)?;
+    if 原标识.len() != 标识.len() {
+        return Err(Kody执行错误::协调状态不可用);
+    }
+    if let Some(命令) = 页["nextPage"].as_str() {
+        let (前缀, 尾部) = 命令
+            .rsplit_once(" --snapshot ")
+            .ok_or(Kody执行错误::协调状态不可用)?;
+        if 尾部 != 原标识 {
+            return Err(Kody执行错误::协调状态不可用);
+        }
+        页["nextPage"] = json!(format!("{前缀} --snapshot {标识}"));
+    }
+    页["snapshot"] = json!(标识);
+    Ok(页)
 }
 
 fn 意见分页结果(
@@ -2716,10 +2774,74 @@ fn main() {
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存[0].创建时间 = Instant::now() - 意见快照绝对寿命 + Duration::from_secs(5 * 60);
+            let 原项 = 缓存[0].clone();
+            for 序号 in 1..意见快照数量上限 {
+                let mut 其他项 = 原项.clone();
+                其他项.范围指纹 = format!("other-{序号}");
+                其他项.结果 = Arc::new((*原项.结果).clone());
+                缓存.push(其他项);
+            }
         }
-        let 更新快照 = 服务.执行(命令, &上下文).await.unwrap();
+        let (更新一, 更新二) = tokio::join!(服务.执行(命令, &上下文), 服务.执行(命令, &上下文));
+        let 更新快照 = 更新一.unwrap();
+        assert_eq!(更新二.unwrap()["snapshot"], 更新快照["snapshot"]);
         assert_ne!(更新快照["snapshot"], 首次["snapshot"]);
-        assert_eq!(服务.意见快照.lock().unwrap().len(), 2);
+        {
+            let 缓存 = 服务.意见快照.lock().unwrap();
+            assert_eq!(缓存.len(), 意见快照数量上限 + 1);
+            assert!(Arc::ptr_eq(&缓存[0].结果, &缓存.last().unwrap().结果));
+        }
+        let 新第二页 = 服务
+            .执行(更新快照["nextPage"].as_str().unwrap(), &上下文)
+            .await
+            .unwrap();
+        assert_eq!(新第二页["snapshot"], 更新快照["snapshot"]);
+        assert!(
+            新第二页["nextPage"]
+                .as_str()
+                .unwrap()
+                .ends_with(更新快照["snapshot"].as_str().unwrap())
+        );
+        assert_eq!(
+            服务
+                .执行(新第二页["nextPage"].as_str().unwrap(), &上下文)
+                .await
+                .unwrap()["snapshot"],
+            更新快照["snapshot"]
+        );
+        let mut 隔离上下文 = 上下文.clone();
+        隔离上下文.范围指纹 = "other-1".into();
+        assert!(
+            服务
+                .执行(更新快照["nextPage"].as_str().unwrap(), &隔离上下文)
+                .await
+                .is_err()
+        );
+        std::fs::write(临时目录.0.join("changed"), "").unwrap();
+        assert!(
+            服务
+                .执行(命令, &上下文)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("容量已满")
+        );
+        std::fs::remove_file(临时目录.0.join("changed")).unwrap();
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
+            for 项 in 缓存.iter_mut() {
+                项.字节 = 意见快照字节上限;
+            }
+        }
+        assert!(
+            服务
+                .执行(命令, &隔离上下文)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("容量已满")
+        );
         assert!(
             服务
                 .执行(首次["nextPage"].as_str().unwrap(), &上下文)
@@ -2728,7 +2850,27 @@ fn main() {
         );
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
-            缓存.retain(|项| Some(项.标识.as_str()) == 首次["snapshot"].as_str());
+            缓存[0].创建时间 = Instant::now() - 意见快照绝对寿命;
+        }
+        assert!(
+            服务
+                .执行(首次["nextPage"].as_str().unwrap(), &上下文)
+                .await
+                .is_err()
+        );
+        assert!(
+            服务
+                .执行(更新快照["nextPage"].as_str().unwrap(), &上下文)
+                .await
+                .is_ok()
+        );
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存.clear();
+        }
+        let 首次 = 服务.执行(命令, &上下文).await.unwrap();
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存[0].创建时间 = 创建时间;
         }
         assert_eq!(首次["count"], 45);
@@ -2844,7 +2986,9 @@ fn main() {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             let 项 = 缓存[0].clone();
             while 缓存.len() < 意见快照数量上限 {
-                缓存.push(项.clone());
+                let mut 其他项 = 项.clone();
+                其他项.结果 = Arc::new((*项.结果).clone());
+                缓存.push(其他项);
             }
         }
         assert!(
