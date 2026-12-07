@@ -171,7 +171,7 @@
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
-      "sha256": "3e1bb8e934f6e2579827de29131e3d7c65f7e0c54c6a3d52606ac5c3c9e440cc"
+      "sha256": "213f719b23cf77069c6dcc6936b2ad41319044e417f41d89ecc84647418f420e"
     }
   }
 }
