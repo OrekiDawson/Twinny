@@ -2288,35 +2288,29 @@ mod tests {
             }
         }
         let 临时目录 = 临时目录守卫(临时路径);
-        let 源码 = 临时目录.0.join("fixture.rs");
         let 程序 = 临时目录.0.join(if cfg!(windows) {
-            "fixture.exe"
+            "fixture.cmd"
         } else {
             "fixture"
         });
-        let 标记 = 临时目录.0.join("已调用");
-        std::fs::write(
-            &源码,
-            format!(
-                "fn main() {{ std::fs::write({:?}, b\"called\").unwrap(); }}",
-                标记.to_string_lossy()
-            ),
-        )
-        .unwrap();
-        let 编译 = std::process::Command::new("rustc")
-            .arg(&源码)
-            .arg("-o")
-            .arg(&程序)
-            .output()
+        let 标记 = 临时目录.0.join("called");
+        #[cfg(windows)]
+        std::fs::write(&程序, "@echo off\r\necho called > \"%~dp0called\"\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &程序,
+                "#!/bin/sh\nprintf called > \"$(dirname \"$0\")/called\"\n",
+            )
             .unwrap();
+            std::fs::set_permissions(&程序, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         assert!(
-            编译.status.success(),
-            "{}",
-            String::from_utf8_lossy(&编译.stderr)
-        );
-        assert!(
-            std::process::Command::new(&程序)
+            构建外部命令(&程序, &["--version"])
+                .unwrap()
                 .status()
+                .await
                 .unwrap()
                 .success()
         );
