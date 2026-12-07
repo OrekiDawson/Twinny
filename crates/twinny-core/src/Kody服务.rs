@@ -167,6 +167,12 @@ impl Drop for 审查触发锁 {
     }
 }
 
+impl Kody执行错误 {
+    fn 写入结果未知(&self) -> bool {
+        matches!(self, Self::命令超时(_) | Self::命令结果未知(_))
+    }
+}
+
 fn 获取审查触发锁(
     仓库: &仓库身份, 编号: u64
 ) -> std::io::Result<Option<审查触发锁>> {
@@ -404,7 +410,7 @@ impl Kody服务 {
                                 }
                                 let 触发 = self.触发审查(&定位, 上下文).await;
                                 if let Err(错误) = 触发 {
-                                    if matches!(错误, Kody执行错误::命令超时(_)) {
+                                    if 错误.写入结果未知() {
                                         return Err(错误);
                                     }
                                     if let Some(锁) = &mut 触发锁 {
@@ -1163,11 +1169,11 @@ impl Kody服务 {
         let 标准输出 = 子进程
             .stdout
             .take()
-            .ok_or(Kody执行错误::输出无效(程序名称(程序)))?;
+            .ok_or_else(|| 写入输出错误(程序, 可能写入))?;
         let 标准错误 = 子进程
             .stderr
             .take()
-            .ok_or(Kody执行错误::输出无效(程序名称(程序)))?;
+            .ok_or_else(|| 写入输出错误(程序, 可能写入))?;
         let (输出, _错误, 状态) = tokio::time::timeout(外部命令超时, async {
             let mut 标准输出 = 标准输出;
             let mut 标准错误 = 标准错误;
@@ -1213,14 +1219,24 @@ impl Kody服务 {
             }
         })?;
         if !状态.success() {
+            if 可能写入 {
+                return Err(Kody执行错误::命令结果未知(程序名称(程序)));
+            }
             let 退出码 = 状态
                 .code()
                 .map_or_else(|| "未知".into(), |值| 值.to_string());
             return Err(Kody执行错误::命令失败(程序名称(程序), 退出码));
         }
-        let 文本 =
-            String::from_utf8(输出).map_err(|_| Kody执行错误::输出无效(程序名称(程序)))?;
+        let 文本 = String::from_utf8(输出).map_err(|_| 写入输出错误(程序, 可能写入))?;
         Ok(文本)
+    }
+}
+
+fn 写入输出错误(程序: &Path, 可能写入: bool) -> Kody执行错误 {
+    if 可能写入 {
+        Kody执行错误::命令结果未知(程序名称(程序))
+    } else {
+        Kody执行错误::输出无效(程序名称(程序))
     }
 }
 
@@ -1707,6 +1723,22 @@ mod tests {
         assert!(获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_none());
         drop(锁);
         assert!(获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(根);
+    }
+
+    #[test]
+    fn 已启动写入结果未知时保留预留() {
+        let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
+        let 编号 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        let 根 = std::env::temp_dir().join(format!("Kody服务-未知结果测试-{编号}"));
+        let mut 锁 = 获取审查触发锁于根(&仓库, 108, &根).unwrap().unwrap();
+        for 错误 in [Kody执行错误::命令超时("gh"), Kody执行错误::命令结果未知("gh")] {
+            assert!(错误.写入结果未知());
+        }
+        assert!(!Kody执行错误::程序缺失("gh").写入结果未知());
+        锁.保留 = Kody执行错误::命令结果未知("gh").写入结果未知();
+        drop(锁);
+        assert!(获取审查触发锁于根(&仓库, 108, &根).unwrap().is_none());
         let _ = std::fs::remove_dir_all(根);
     }
 
