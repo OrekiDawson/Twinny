@@ -155,6 +155,8 @@ class GuardTests(unittest.TestCase):
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
         self.write("src/nested/hidden.ts", "import 'legacy';")
         self.save()
+        errors = guard.检查迁移守卫(self.root)
+        self.assertTrue(any("retired import" in error and "src/nested/hidden.ts" in error for error in errors), errors)
         条目 = mock.Mock()
         条目.is_dir.side_effect = OSError("metadata unavailable")
         扫描 = mock.MagicMock()
@@ -172,10 +174,23 @@ class GuardTests(unittest.TestCase):
     def test_非标准JSON常量失败关闭(self):
         self.write("package.json", '{"unused":NaN}')
         self.assertIn("Invalid package.json", guard.检查迁移守卫(self.root))
-        self.write(".github/rust-language-boundary.policy", '{"approvedBackendGrowth":Infinity}')
+        policy = dict(self.policy, approvedBackendGrowth=[], unused=None)
+        self.write(".github/rust-language-boundary.policy", json.dumps(policy))
+        self.assertEqual(guard.检查语言边界(self.root, []), [])
+        self.assertEqual(guard.检查旧后端增长(self.root, self.base, self.commit()), [])
+        policy["unused"] = float("inf")
+        self.write(".github/rust-language-boundary.policy", json.dumps(policy))
         self.assertTrue(guard.检查语言边界(self.root, []))
         head = self.commit()
         self.assertTrue(guard.检查旧后端增长(self.root, self.base, head))
+
+    def test_连续块注释不阻塞正常导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.write("src/comments.ts", "import " + "/* comment */" * 80 + " 'other';\nimport /* a */ /* b */ 'legacy';")
+        self.save()
+        errors = guard.检查迁移守卫(self.root)
+        self.assertEqual(sum("retired import" in error for error in errors), 1)
 
     def test_策略快照拒绝非UTF8和BOM(self):
         for encoding in ("utf-8-sig", "utf-16"):
