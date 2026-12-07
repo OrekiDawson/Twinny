@@ -37,7 +37,7 @@ async fn 执行场景(变化: &str) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let 根 = 创建夹具("kody-snapshot", 编号);
+    let 根 = 创建夹具("Kody拉取请求快照夹具", 编号);
     let 仓库 = format!("fixture{编号}/repo");
     std::fs::write(根.0.join("repo"), &仓库).unwrap();
     if 变化 == "lock" {
