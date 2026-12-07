@@ -14,10 +14,7 @@ static 夹具序号: AtomicU64 = AtomicU64::new(0);
 
 fn 创建夹具(前缀: &str, 编号: u128) -> 夹具 {
     let 序号 = 夹具序号.fetch_add(1, Ordering::Relaxed);
-    let 路径 = std::env::temp_dir().join(format!(
-        "{前缀}-{}-{编号}-{序号}",
-        std::process::id()
-    ));
+    let 路径 = std::env::temp_dir().join(format!("{前缀}-{}-{编号}-{序号}", std::process::id()));
     std::fs::create_dir(&路径).unwrap();
     夹具(路径)
 }
