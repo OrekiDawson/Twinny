@@ -20,9 +20,9 @@
 | Goal、Turn、PR、工作树、Git、自动续跑与协作 | [开发与协作规则](docs/policies/development.md) |
 | Rust Core、官方 Codex、兼容性、七类入口与斜杠命令 | [架构与接口](docs/architecture/twinny.md) |
 | CI、Kody、Socket、迁移守卫、合并、CD、发行 | [CI 与发行规则](docs/policies/ci-release.md) |
-| Provider、认证、凭据、代理、审批与配置迁移 | [Provider 与安全](docs/policies/provider-security.md) |
+| Provider、认证、凭据、代理、审批与配置迁移 | [Provider 与安全](docs/policies/供应商认证与安全规则.md) |
 | Tauri/MD3、安装、OS/CPU/ABI、真实平台验收 | [平台与验收矩阵](docs/acceptance/platform-matrix.md) |
-| Runner 排队、取消、超时与疑似死锁 | [CI 故障排查](docs/runbooks/ci-stalls.md) |
+| Runner 排队、取消、超时与疑似死锁 | [CI 故障排查](docs/runbooks/CI故障排查.md) |
 
 其他权威资料：[main 分支保护与验收](docs/main分支保护验收.md)、[Kody 规则快照](docs/kody-rules.md)、[Codex 上游命令基线](docs/upstream-command-baseline.md)、[Windows 兼容验收](docs/windows-compatibility-acceptance.md)。
 

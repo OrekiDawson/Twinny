@@ -43,11 +43,11 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 当前任务书以目标、依赖和交付证据为中心，以下专题包含从原任务书完整迁移的实施条件和验收细则，**引用内容与本任务书同样具有约束力**：
 
 - [Rust 迁移、七类入口、官方功能与 Kody 命令](../architecture/twinny.md)
-- [配置、认证、Provider、环境与迁移](../policies/provider-security.md)
+- [配置、认证、Provider、环境与迁移](../policies/供应商认证与安全规则.md)
 - [持续执行、Goal 防空转、PR 生命周期与协作](../policies/development.md)
 - [CI/CD、迁移守卫、Kody/Socket、main 门禁](../policies/ci-release.md)
 - [Windows/Linux/macOS、Desktop GUI、安装升级与验收](../acceptance/platform-matrix.md)
-- [GitHub Runner 阻塞与流水线依赖隔离专项](../runbooks/ci-stalls.md)
+- [GitHub Runner 阻塞与流水线依赖隔离专项](../runbooks/CI故障排查.md)
 
 跨专题事项先读 [根规范](../../AGENTS.md) 的路由，按任务范围加载相关文件，不因目录拆分遗漏原有约束。
 
