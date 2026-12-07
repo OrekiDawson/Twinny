@@ -382,6 +382,27 @@ export function checkNodeBackendGrowth(仓库根目录, 基线, 头提交 = "HEA
   }
 }
 
+export function checkNodeBackendRange(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
+  try {
+    const 提交列表 = execFileSync(
+      "git",
+      ["rev-list", "--first-parent", "--reverse", `${基线}..${头提交}`],
+      { cwd: 仓库根目录, encoding: "utf8" },
+    ).trim().split(/\r?\n/).filter(Boolean);
+    const errors = [];
+    for (const 提交 of 提交列表) {
+      const 父提交 = execFileSync("git", ["rev-parse", `${提交}^1`], {
+        cwd: 仓库根目录, encoding: "utf8",
+      }).trim();
+      报告(`核验主干边界：${父提交}..${提交}`);
+      errors.push(...checkNodeBackendGrowth(仓库根目录, 父提交, 提交, 报告));
+    }
+    return errors;
+  } catch (错误) {
+    return ["无法核验旧 Node 后端主干边界：" + 错误.message];
+  }
+}
+
 function listSourceFiles(directory) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -411,15 +432,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (参数.length) {
     let 后端基线;
     let 后端头提交 = "HEAD";
+    let 后端范围;
     for (let 位置 = 0; 位置 < 参数.length; 位置 += 2) {
       if (参数[位置] === "--backend-base" && 参数[位置 + 1]) 后端基线 = 参数[位置 + 1];
       else if (参数[位置] === "--backend-head" && 参数[位置 + 1]) 后端头提交 = 参数[位置 + 1];
+      else if (参数[位置] === "--backend-range" && 参数[位置 + 1]) 后端范围 = 参数[位置 + 1];
       else {
         后端基线 = undefined;
+        后端范围 = undefined;
         break;
       }
     }
-    if (!后端基线) errors.push("无效的迁移检查参数");
+    if (后端范围) errors.push(...checkNodeBackendRange(repositoryRoot, 后端范围, 后端头提交, console.log));
+    else if (!后端基线) errors.push("无效的迁移检查参数");
     else errors.push(...checkNodeBackendGrowth(repositoryRoot, 后端基线, 后端头提交, console.log));
   }
   if (errors.length > 0) {

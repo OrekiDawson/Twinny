@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { checkLanguageBoundary, checkMigrationGuard, checkNodeBackendGrowth } from "./check-rust-migration-guard.mjs";
+import { checkLanguageBoundary, checkMigrationGuard, checkNodeBackendGrowth, checkNodeBackendRange } from "./check-rust-migration-guard.mjs";
 
 function 隔离Git环境(执行) {
   const 配置目录 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-config-"));
@@ -392,10 +392,26 @@ test("合批推送按提交边界保留授权增长和后续缩减", (t) => 隔�
   边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "首次获批" }];
   保存清单();
   const 第一提交 = 提交();
-  写入(适配器, "export const reduced = '后续缩减';\n");
+  写入(适配器, "export const 缩减 = '后续缩减';\n");
   const 第二提交 = 提交();
   assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 第一提交), []);
   assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 第一提交, 第二提交), []);
+}));
+
+test("双父合并只按第一父链核验主干边界", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 主分支 = 执行Git("branch", "--show-current");
+  执行Git("checkout", "-q", "-b", "side");
+  写入(适配器, "export const a = 1;\n");
+  提交();
+  rmSync(path.join(仓库根目录, "src", "old.ts"));
+  提交();
+  执行Git("checkout", "-q", 主分支);
+  mkdirSync(path.join(仓库根目录, "docs"), { recursive: true });
+  写入("docs/main.txt", "main\n");
+  提交();
+  执行Git("merge", "--no-ff", "side", "-m", "双父合并");
+  assert.deepEqual(checkNodeBackendRange(仓库根目录, 基线提交, "HEAD"), []);
 }));
 
 test("含行终止符的旧后端路径仍计入增长且日志保持单行", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
