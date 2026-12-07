@@ -17,7 +17,8 @@ use crate::command_router::{
 };
 
 const 外部命令超时: Duration = Duration::from_secs(20);
-const 审查历史上限: usize = 20;
+const 审查历史初始上限: usize = 20;
+const 审查历史最大上限: usize = 1280;
 const 错误输出上限: usize = 2 * 1024;
 const 标准输出上限: usize = 8 * 1024 * 1024;
 const 同步页数上限: usize = 20;
@@ -1051,43 +1052,62 @@ impl Kody服务 {
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
         let 编号 = 定位.拉取请求.编号.to_string();
-        let 上限 = 审查历史上限.to_string();
-        let 输出 = self
-            .运行文本(
-                &self.kodus程序,
-                &[
-                    "pr",
-                    "reviews",
-                    &编号,
-                    "--repo",
-                    &定位.仓库.全名(),
-                    "--limit",
-                    &上限,
-                    "--json",
-                ],
-                Some(&上下文.工作树),
+        let mut 上限 = 审查历史初始上限;
+        loop {
+            let 上限文本 = 上限.to_string();
+            let 输出 = tokio::time::timeout_at(
+                上下文.截止时间.into(),
+                self.运行文本(
+                    &self.kodus程序,
+                    &[
+                        "pr",
+                        "reviews",
+                        &编号,
+                        "--repo",
+                        &定位.仓库.全名(),
+                        "--limit",
+                        &上限文本,
+                        "--json",
+                    ],
+                    Some(&上下文.工作树),
+                ),
             )
-            .await?;
-        let 值 = serde_json::from_str::<Value>(&输出)
-            .map_err(|_| Kody执行错误::输出无效("Kodus 审查历史"))?;
-        let 列表 = 值
-            .pointer("/runs")
-            .and_then(Value::as_array)
-            .or_else(|| 值.as_array())
-            .ok_or(Kody执行错误::输出无效("Kodus 审查历史"))?;
-        Ok(列表
-            .iter()
-            .map(|项| {
-                let 状态 = 审查运行状态(项);
-                let 已审提交 = 项.get("reviewedCommitSha").and_then(Value::as_str);
-                json!({
-                    "reviewedCommitSha":已审提交,
-                    "status":状态,
-                    "createdAt":项.get("createdAt").and_then(Value::as_str),
-                    "url":项.get("url").and_then(Value::as_str),
+            .await
+            .map_err(|_| Kody执行错误::请求过期("审查历史查询"))??;
+            let 值 = serde_json::from_str::<Value>(&输出)
+                .map_err(|_| Kody执行错误::输出无效("Kodus 审查历史"))?;
+            let 列表 = 值
+                .pointer("/runs")
+                .and_then(Value::as_array)
+                .or_else(|| 值.as_array())
+                .ok_or(Kody执行错误::输出无效("Kodus 审查历史"))?;
+            let 截断 = 值
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(列表.len() >= 上限);
+            if 截断 {
+                if 上限 >= 审查历史最大上限 {
+                    return Err(Kody执行错误::输出无效(
+                        "Kody 审查历史可能被截断，未触发审查",
+                    ));
+                }
+                上限 = (上限 * 2).min(审查历史最大上限);
+                continue;
+            }
+            return Ok(列表
+                .iter()
+                .map(|项| {
+                    let 状态 = 审查运行状态(项);
+                    let 已审提交 = 项.get("reviewedCommitSha").and_then(Value::as_str);
+                    json!({
+                        "reviewedCommitSha":已审提交,
+                        "status":状态,
+                        "createdAt":项.get("createdAt").and_then(Value::as_str),
+                        "url":项.get("url").and_then(Value::as_str),
+                    })
                 })
-            })
-            .collect())
+                .collect());
+        }
     }
 
     async fn 配置指纹(
@@ -1679,11 +1699,6 @@ fn 可复用覆盖(历史: &[Value], 头提交: &str) -> Result<Option<Value>, K
             return Ok(Some(项.clone()));
         }
     }
-    if 历史.len() >= 审查历史上限 {
-        return Err(Kody执行错误::输出无效(
-            "Kody 审查历史可能被截断，未触发审查",
-        ));
-    }
     Ok(None)
 }
 
@@ -1744,6 +1759,67 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 截断历史逐步扩展并有界失败() {
+        use std::os::unix::fs::PermissionsExt;
+        struct 临时目录(PathBuf);
+        impl Drop for 临时目录 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+                "kody-history-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+        std::fs::create_dir(&目录.0).unwrap();
+        let 程序 = 目录.0.join("kodus");
+        std::fs::write(&程序, r##"#!/bin/sh
+printf '%s\n' "$7" >> limits
+if [ -f always-truncated ] || [ "$7" = 20 ]; then
+  printf '{"runs":[],"truncated":true}\n'
+else
+  printf '{"runs":[{"reviewedCommitSha":"head","automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n'
+fi
+"##).unwrap();
+        std::fs::set_permissions(&程序, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序);
+        let 上下文 = Kody运行上下文 {
+            工作树: 目录.0.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + Duration::from_secs(30),
+        };
+        let 定位 = 定位结果 {
+            仓库: 仓库身份::解析("example/repo").unwrap(),
+            分支: String::new(),
+            本地头提交: "head".into(),
+            拉取请求: 拉取请求快照 {
+                编号: 108,
+                头提交: "head".into(),
+                基础提交: "base".into(),
+                来源仓库: None,
+                来源链接: String::new(),
+                草稿: false,
+                状态: "OPEN".into(),
+            },
+        };
+        let 历史 = 服务.审查历史(&定位, &上下文).await.unwrap();
+        assert!(可复用覆盖(&历史, "head").unwrap().is_some());
+        assert_eq!(
+            std::fs::read_to_string(目录.0.join("limits")).unwrap(),
+            "20\n40\n"
+        );
+        std::fs::write(目录.0.join("always-truncated"), "").unwrap();
+        assert!(服务.审查历史(&定位, &上下文).await.is_err());
+    }
 
     #[tokio::test]
     async fn 意见查询和未确认发送不会消费后续查询() {
@@ -1863,15 +1939,10 @@ fn main() {
     }
 
     #[test]
-    fn 历史窗口已满且当前提交无记录时不能假定未审查() {
+    fn 已完整读取的历史允许判断新提交未审查() {
         let 历史 =
-            vec![json!({"status":"success","reviewedCommitSha":"older"}); 审查历史上限];
-        assert!(可复用覆盖(&历史, "head").is_err());
-        assert!(
-            可复用覆盖(&历史[..审查历史上限 - 1], "head")
-                .unwrap()
-                .is_none()
-        );
+            vec![json!({"status":"success","reviewedCommitSha":"older"}); 审查历史初始上限];
+        assert!(可复用覆盖(&历史, "head").unwrap().is_none());
         let mut 当前成功 = 历史.clone();
         当前成功[0] = json!({"status":"success","reviewedCommitSha":"head"});
         assert!(可复用覆盖(&当前成功, "head").unwrap().is_some());
