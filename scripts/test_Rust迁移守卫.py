@@ -189,8 +189,8 @@ class GuardTests(unittest.TestCase):
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
         self.write("src/comments.ts", "import " + "/* comment */" * 80 + " 'other';\nimport /* a */ /* b */ 'legacy';")
         self.save()
-        errors = guard.检查迁移守卫(self.root)
-        self.assertEqual(sum("retired import" in error for error in errors), 1)
+        守卫错误列表 = guard.检查迁移守卫(self.root)
+        self.assertEqual(sum("retired import" in 错误消息 for 错误消息 in 守卫错误列表), 1)
 
     def test_长注释及重复行注释不阻塞正常导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
@@ -198,8 +198,17 @@ class GuardTests(unittest.TestCase):
         self.write("src/comments.ts", "import /*" + "x" * 1000000 + "*/ 'other';\n"
                    + "import //" + "// text " * 60 + "\n 'other';\nimport // comment\n 'legacy';")
         self.save()
-        errors = guard.检查迁移守卫(self.root)
-        self.assertEqual(sum("retired import" in error for error in errors), 1)
+        守卫错误列表 = guard.检查迁移守卫(self.root)
+        self.assertEqual(sum("retired import" in 错误消息 for 错误消息 in 守卫错误列表), 1)
+
+    def test_JS行终止符不能绕过退役导入检查(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 终止符 in ("\u2028", "\u2029"):
+            with self.subTest(终止符=终止符):
+                self.write("src/hidden.ts", "import // comment" + 终止符 + "'legacy';")
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_策略快照拒绝非UTF8和BOM(self):
         for encoding in ("utf-8-sig", "utf-16"):
@@ -213,6 +222,8 @@ class GuardTests(unittest.TestCase):
         self.save()
         恢复提交 = self.commit()
         self.assertEqual(guard.检查旧后端增长(self.root, self.base, 恢复提交), [])
+        单边界错误 = guard.检查旧后端提交范围(self.root, self.base, 无效提交)
+        self.assertIn("无法核验旧 Node 后端增长", "\n".join(单边界错误))
         日志 = []
         errors = guard.检查旧后端提交范围(self.root, self.base, 恢复提交, 日志.append)
         self.assertIn("无法核验旧 Node 后端增长", "\n".join(errors))
