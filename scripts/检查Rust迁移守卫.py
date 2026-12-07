@@ -134,15 +134,19 @@ def 检查迁移守卫(root=ROOT):
                 raise ValueError("source root is a dangling symlink")
             if not stat.S_ISDIR(源码根路径模式):
                 raise ValueError("source root is not a directory")
-            for directory, dirs, files in os.walk(source_root, followlinks=False, onerror=lambda error: (_ for _ in ()).throw(error)):
-                for name in files + [name for name in dirs if (Path(directory) / name).is_symlink()]:
-                    if re.search(r"\.(?:[cm]?[jt]sx?)$", name, re.I) and not name.endswith(".d.ts"):
-                        file = Path(directory) / name
-                        filename = file.relative_to(root).as_posix()
-                        content = file.read_text(encoding="utf-8", errors="replace")
-                        for ident, specifier, pattern in import_rules:
-                            if pattern.search(content):
-                                errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
+            待扫描目录 = [source_root]
+            while 待扫描目录:
+                with os.scandir(待扫描目录.pop()) as 目录项:
+                    for 项 in 目录项:
+                        if 项.is_dir(follow_symlinks=False):
+                            待扫描目录.append(Path(项.path))
+                        elif re.search(r"\.(?:[cm]?[jt]sx?)$", 项.name, re.I) and not 项.name.endswith(".d.ts"):
+                            file = Path(项.path)
+                            filename = file.relative_to(root).as_posix()
+                            content = file.read_text(encoding="utf-8", errors="replace")
+                            for ident, specifier, pattern in import_rules:
+                                if pattern.search(content):
+                                    errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
     return errors

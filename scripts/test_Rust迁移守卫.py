@@ -133,7 +133,7 @@ class GuardTests(unittest.TestCase):
         self.write("src/a.ts", "import 'legacy';")
         self.write("src/b.ts", "require('legacy/child');")
         self.save()
-        with mock.patch.object(guard.os, "walk", side_effect=AssertionError("unexpected source scan")):
+        with mock.patch.object(guard.os, "scandir", side_effect=AssertionError("unexpected source scan")):
             self.assertEqual(guard.检查迁移守卫(self.root), [])
         module["forbiddenImports"] = ["legacy", "unused"]
         self.save()
@@ -147,7 +147,19 @@ class GuardTests(unittest.TestCase):
             return original(path, *args, **kwargs)
         with mock.patch.object(Path, "stat", deny):
             self.assertIn("Unable to inspect", "\n".join(guard.检查迁移守卫(self.root)))
-        with mock.patch.object(guard.os, "walk", side_effect=PermissionError("denied")):
+        with mock.patch.object(guard.os, "scandir", side_effect=PermissionError("denied")):
+            self.assertIn("Unable to inspect", "\n".join(guard.检查迁移守卫(self.root)))
+
+    def test_目录项类型检查失败时拒绝通过(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.write("src/nested/hidden.ts", "import 'legacy';")
+        self.save()
+        条目 = mock.Mock()
+        条目.is_dir.side_effect = OSError("metadata unavailable")
+        扫描 = mock.MagicMock()
+        扫描.__enter__.return_value = iter([条目])
+        with mock.patch.object(guard.os, "scandir", return_value=扫描):
             self.assertIn("Unable to inspect", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_源码目录悬空链接失败关闭(self):
