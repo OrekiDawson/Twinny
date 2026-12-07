@@ -108,9 +108,9 @@ def 检查迁移守卫(root=ROOT):
                     except FileNotFoundError:
                         continue
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
-            trivia = r"(?:(?>[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
+            空白与注释模式 = r"(?:(?>[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
             for specifier in module["forbiddenImports"]:
-                pattern = re.compile(r"(?:\bfrom" + trivia + r"|\bimport" + trivia + r"(?:\(" + trivia + r")?|\brequire" + trivia + r"\(" + trivia + r"|\.require" + trivia + r"\(" + trivia + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
+                pattern = re.compile(r"(?:(?a:\b)from" + 空白与注释模式 + r"|(?a:\b)import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|(?a:\b)require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
                 import_rules.append((ident, specifier, pattern))
             for dependency in module["forbiddenDependencies"]:
                 if any(isinstance(package.get(section), dict) and package[section].get(dependency) for section in ("dependencies", "optionalDependencies", "peerDependencies")):

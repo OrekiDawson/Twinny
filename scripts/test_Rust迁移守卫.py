@@ -187,19 +187,23 @@ class GuardTests(unittest.TestCase):
     def test_连续块注释不阻塞正常导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
-        self.write("src/comments.ts", "import " + "/* comment */" * 80 + " 'other';\nimport /* a */ /* b */ 'legacy';")
+        self.write("src/allowed.ts", "import " + "/* comment */" * 80 + " 'other';")
+        self.write("src/retired.ts", "import /* a */ /* b */ 'legacy';")
         self.save()
         守卫错误列表 = guard.检查迁移守卫(self.root)
-        self.assertEqual(sum("retired import" in 错误消息 for 错误消息 in 守卫错误列表), 1)
+        self.assertFalse(any("src/allowed.ts" in 错误消息 for 错误消息 in 守卫错误列表), 守卫错误列表)
+        self.assertTrue(any("retired import" in 错误消息 and "src/retired.ts" in 错误消息 for 错误消息 in 守卫错误列表), 守卫错误列表)
 
     def test_长注释及重复行注释不阻塞正常导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
-        self.write("src/comments.ts", "import /*" + "x" * 1000000 + "*/ 'other';\n"
-                   + "import //" + "// text " * 60 + "\n 'other';\nimport // comment\n 'legacy';")
+        self.write("src/allowed.ts", "import /*" + "x" * 1000000 + "*/ 'other';\n"
+                   + "import //" + "// text " * 60 + "\n 'other';")
+        self.write("src/retired.ts", "import // comment\n 'legacy';")
         self.save()
         守卫错误列表 = guard.检查迁移守卫(self.root)
-        self.assertEqual(sum("retired import" in 错误消息 for 错误消息 in 守卫错误列表), 1)
+        self.assertFalse(any("src/allowed.ts" in 错误消息 for 错误消息 in 守卫错误列表), 守卫错误列表)
+        self.assertTrue(any("retired import" in 错误消息 and "src/retired.ts" in 错误消息 for 错误消息 in 守卫错误列表), 守卫错误列表)
 
     def test_JS行终止符不能绕过退役导入检查(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
@@ -219,6 +223,8 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.检查迁移守卫(self.root), [])
         self.write("src/upper.TS", "import\u00a0'legacy';")
         self.assertIn("src/upper.TS", "\n".join(guard.检查迁移守卫(self.root)))
+        self.write("src/boundary.ts", "éimport 'legacy';")
+        self.assertIn("src/boundary.ts", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_策略快照拒绝非UTF8和BOM(self):
         for encoding in ("utf-8-sig", "utf-16"):
