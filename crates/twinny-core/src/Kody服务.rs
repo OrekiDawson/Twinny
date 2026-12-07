@@ -1739,6 +1739,7 @@ fn 意见分页结果(
         .len();
     let 条目字节 = |项: &Value| -> Result<(usize, usize), Kody执行错误> {
         let Some(数据) = 计量条目字节(项, 意见响应字节上限)? else {
+            // 第一项跳过单条精确校验，第二项阻止条目进入当前页；均为超限哨兵。
             return Ok((
                 意见响应字节上限.saturating_add(1),
                 意见响应字节上限.saturating_add(1),
