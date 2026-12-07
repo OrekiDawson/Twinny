@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
 
 struct 夹具(PathBuf);
@@ -29,6 +30,8 @@ async fn 执行场景(变化: &str) {
     let 根 =
         夹具(std::env::temp_dir().join(format!("kody-snapshot-{}-{编号}", std::process::id())));
     std::fs::create_dir(&根.0).unwrap();
+    let 仓库 = format!("fixture{编号}/repo");
+    std::fs::write(根.0.join("repo"), &仓库).unwrap();
     if 变化 == "lock" {
         std::fs::write(根.0.join("change-on-lock"), "yes").unwrap();
     }
@@ -40,6 +43,10 @@ case "$1 $2" in
   '--version '|'auth status') exit 0 ;;
   'pr view')
     printf 'view\n' >> gh.log
+    if [ "$(wc -l < gh.log)" -eq 2 ]; then
+      TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
+      printf 'contended\n' > lock-probe
+    fi
     head=old-head
     if [ -f changed ] || { [ -f seen ] && [ -f change-on-lock ]; }; then head=new-head; fi
     : > seen
@@ -82,10 +89,25 @@ esac
         调用者: Kody调用者::宿主,
         截止时间: Instant::now() + Duration::from_secs(30),
     };
-    let 命令 = format!("/kody review --repo fixture{编号}/repo --pr 108");
+    let 命令 = format!("/kody review --repo {仓库} --pr 108");
     let 结果 = 服务.执行(&命令, &上下文).await;
     let 调用 = std::fs::read_to_string(根.0.join("gh.log")).unwrap();
     let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(根.0.join("lock-probe")).unwrap(),
+        "contended\n"
+    );
+    let 探测 = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "探测预留", "--ignored"])
+        .current_dir(&根.0)
+        .env("TWINNY_TEST_PROBE", "free")
+        .output()
+        .unwrap();
+    assert!(
+        探测.status.success(),
+        "{}",
+        String::from_utf8_lossy(&探测.stderr)
+    );
     if 变化 != "none" {
         assert_eq!(
             结果.unwrap_err(),
@@ -122,6 +144,7 @@ fn 隔离运行(变化: &str) {
         .args(["--exact", "隔离子进程", "--ignored", "--nocapture"])
         .env("XDG_STATE_HOME", &状态)
         .env("TMPDIR", &根.0)
+        .env("TWINNY_TEST_BINARY", std::env::current_exe().unwrap())
         .env("TWINNY_TEST_SNAPSHOT_CHANGE", 变化)
         .output()
         .unwrap();
@@ -163,4 +186,33 @@ async fn 隔离子进程() {
     let 变化 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
     assert!(matches!(变化.as_str(), "none" | "lock" | "history"));
     执行场景(&变化).await;
+}
+
+#[test]
+#[ignore]
+fn 探测预留() {
+    let 仓库 = std::fs::read_to_string("repo").unwrap();
+    let 标识 = format!(
+        "{:x}",
+        Sha256::digest(format!("{仓库}\0{}", 108).as_bytes())
+    );
+    let 根 = PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap())
+        .join("twinny")
+        .join("kody-review-locks");
+    let 文件 = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(根.join(format!("{}.owner", &标识[..2])))
+        .unwrap();
+    match std::env::var("TWINNY_TEST_PROBE").unwrap().as_str() {
+        "locked" => {
+            assert!(根.join(&标识).is_dir());
+            assert!(matches!(
+                文件.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }
+        "free" => 文件.try_lock().unwrap(),
+        _ => panic!("unexpected probe mode"),
+    }
 }
