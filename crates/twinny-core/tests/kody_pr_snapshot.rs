@@ -1,0 +1,153 @@
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
+
+struct 夹具(PathBuf);
+
+impl Drop for 夹具 {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn 程序(目录: &Path, 名称: &str, 内容: &str) -> PathBuf {
+    let 路径 = 目录.join(名称);
+    std::fs::write(&路径, 内容).unwrap();
+    std::fs::set_permissions(&路径, std::fs::Permissions::from_mode(0o700)).unwrap();
+    路径
+}
+
+async fn 执行场景(变化: bool) {
+    let 编号 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let 根 =
+        夹具(std::env::temp_dir().join(format!("kody-snapshot-{}-{编号}", std::process::id())));
+    std::fs::create_dir(&根.0).unwrap();
+    let gh = 程序(
+        &根.0,
+        "gh",
+        r##"#!/bin/sh
+case "$1 $2" in
+  '--version '|'auth status') exit 0 ;;
+  'pr view')
+    printf 'view\n' >> gh.log
+    head=old-head
+    if [ -f changed ]; then head=new-head; fi
+    : > seen
+    printf '{"number":108,"headRefOid":"%s","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' "$head"
+    ;;
+  'pr comment') printf 'comment\n' >> gh.log ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let kodus = 程序(
+        &根.0,
+        "kodus",
+        r##"#!/bin/sh
+case "$1 $2" in
+  '--version ') printf '1.0\n' ;;
+  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 1 ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; printf '{"runs":[]}\n' ;;
+  'config remote') printf '{}\n' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let git = 程序(
+        &根.0,
+        "git",
+        r##"#!/bin/sh
+case "$3" in
+  branch) printf 'branch\n' ;;
+  rev-parse) printf 'old-head\n' ;;
+  diff) printf 'src/file.rs\n' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let 服务 = Kody服务::使用程序(kodus, gh, git);
+    let 上下文 = Kody运行上下文 {
+        工作树: 根.0.clone(),
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: Instant::now() + Duration::from_secs(30),
+    };
+    let 命令 = format!("/kody review --repo fixture{编号}/repo --pr 108");
+    let 结果 = 服务.执行(&命令, &上下文).await;
+    let 调用 = std::fs::read_to_string(根.0.join("gh.log")).unwrap();
+    let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
+    if 变化 {
+        assert_eq!(
+            结果.unwrap_err(),
+            Kody执行错误::请求过期("Pull Request 状态已变化")
+        );
+        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
+        assert_eq!(历史调用.lines().count(), 2);
+    } else {
+        let 结果 = 结果.unwrap();
+        assert_eq!(结果["submitted"], true);
+        assert_eq!(
+            调用.lines().collect::<Vec<_>>(),
+            ["view", "view", "view", "comment"]
+        );
+        assert_eq!(历史调用.lines().count(), 2);
+    }
+}
+
+fn 隔离运行(变化: bool) {
+    let 编号 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let 根 =
+        夹具(std::env::temp_dir().join(format!("kody-isolated-{}-{编号}", std::process::id())));
+    std::fs::create_dir(&根.0).unwrap();
+    let 状态 = 根.0.join("state");
+    let 输出 = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "隔离子进程", "--ignored", "--nocapture"])
+        .env("XDG_STATE_HOME", &状态)
+        .env("TMPDIR", &根.0)
+        .env("TWINNY_TEST_SNAPSHOT_CHANGE", if 变化 { "1" } else { "0" })
+        .output()
+        .unwrap();
+    assert!(
+        输出.status.success(),
+        "子进程失败：\n{}\n{}",
+        String::from_utf8_lossy(&输出.stdout),
+        String::from_utf8_lossy(&输出.stderr)
+    );
+    let 锁目录 = 状态.join("twinny").join("kody-review-locks");
+    assert!(std::fs::read_dir(锁目录).unwrap().any(|项| {
+        项.unwrap()
+            .path()
+            .extension()
+            .is_some_and(|扩展| 扩展 == "owner")
+    }));
+    std::fs::remove_dir_all(&根.0).unwrap();
+    assert!(!根.0.exists());
+}
+
+#[test]
+fn 锁内头提交变化时不发送评论() {
+    隔离运行(true);
+}
+
+#[test]
+fn 锁内快照不变时可以发送评论() {
+    隔离运行(false);
+}
+
+#[tokio::test]
+#[ignore]
+async fn 隔离子进程() {
+    let 变化 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
+    assert!(变化 == "0" || 变化 == "1");
+    执行场景(变化 == "1").await;
+}

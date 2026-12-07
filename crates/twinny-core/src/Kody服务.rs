@@ -422,6 +422,12 @@ impl Kody服务 {
                             .map_err(|_| Kody执行错误::协调状态不可用)?
                             .清除未确认状态(&键);
                         let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
+                        let 最新拉取请求 = self
+                            .读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文)
+                            .await?;
+                        if 最新拉取请求 != 定位.拉取请求 {
+                            return Err(Kody执行错误::请求过期("Pull Request 状态已变化"));
+                        }
                         let 决定 = self
                             .审查协调器
                             .lock()
