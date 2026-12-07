@@ -81,6 +81,16 @@ class GuardTests(unittest.TestCase):
         self.save()
         self.assertIn("Invalid or duplicate", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_无导入候选时不扫描模板范围(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core",
+            "legacyPaths": [], "forbiddenImports": ["legacy"], "forbiddenDependencies": [],
+            "forbiddenPackageEntries": []}]
+        self.save()
+        self.write("src/large.ts", "const text = `" + "a" * 1000000 + "`;\n")
+        with mock.patch.object(guard, "明确的字符串范围", wraps=guard.明确的字符串范围) as 扫描:
+            self.assertEqual(guard.检查迁移守卫(self.root), [])
+            扫描.assert_not_called()
+
     def test_冻结代码和允许代码(self):
         old = b"export const old = 1;\n"
         self.write("src/old.ts", old.replace(b"\n", b"\r\n"))

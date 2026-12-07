@@ -366,10 +366,13 @@ def 检查迁移守卫(root=ROOT):
                             源文件路径 = Path(项.path)
                             filename = 源文件路径.relative_to(root).as_posix()
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
-                            字符串范围 = iter(明确的字符串范围(content))
-                            当前范围 = next(字符串范围, None)
+                            字符串范围 = None
+                            当前范围 = None
                             尚未命中 = set(range(len(退役导入规则)))
                             for 候选 in 导入候选模式.finditer(content):
+                                if 字符串范围 is None:
+                                    字符串范围 = iter(明确的字符串范围(content))
+                                    当前范围 = next(字符串范围, None)
                                 起点 = 候选.start()
                                 while 当前范围 is not None and 当前范围[1] <= 起点:
                                     当前范围 = next(字符串范围, None)
