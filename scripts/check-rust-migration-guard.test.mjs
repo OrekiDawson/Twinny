@@ -338,8 +338,8 @@ test("迁移清理可抵消必要适配增长，保留 UI、Rust 及跨语言测
   写入(适配器, "export const x = 1;\n");
   写入("src/recovery.e2e.test.ts", "test();\n".repeat(100));
   写入("src/core.rs", "fn main() {}\n".repeat(100));
-  mkdirSync(path.join(root, "ui"));
-  写入("ui/View.tsx", "export {};\n".repeat(100));
+  mkdirSync(path.join(root, "src", "ui"));
+  写入("src/ui/View.tsx", "export {};\n".repeat(100));
   assert.deepEqual(checkNodeBackendGrowth(root, base, 提交()), []);
 }));
 

@@ -169,7 +169,7 @@ function 读取快照文本属性(仓库根目录, 文件) {
 
 function safeSourcePath(file) {
   return typeof file === "string" && file !== "" &&
-    !/[\\:\0*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
+    !/[\\:\0-\x1f\x7f*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
 }
 
 function plainRecord(value) {
@@ -275,8 +275,8 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
 }
 
 // 旧 Node 后端的体积只允许单向减少。按提交树比较，不受工作区换行或文件重命名影响。
-const 旧后端源码 = /^src\/.*\.(?:[cm]?[jt]sx?)$/i;
-const 测试源码 = /(?:^|\/)(?:__tests__|tests|fixtures)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const 旧后端源码 = /^src\/.*\.(?:[cm]?[jt]s)$/i;
+const 测试源码 = /(?:^|\/)(?:__tests__|tests|fixtures)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]s$/i;
 
 function 后端快照(root, ref) {
   const sha = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], {
@@ -327,7 +327,7 @@ export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () =>
       if (差值 > 0) {
         const 许可 = 例外.find(项 => 项.path === file && 项.before === (before?.blob ?? null) && 项.after === after.blob);
         if (许可) 已登记增长 += 差值;
-        增长.push(file + " +" + 差值 + " B" + (许可 ? "（登记例外 #" + 许可.issue + "，须核实作者授权）" : ""));
+        增长.push(JSON.stringify(file) + " +" + 差值 + " B" + (许可 ? "（登记例外 #" + 许可.issue + "，须核实作者授权）" : ""));
       }
     }
     报告("旧 Node 生产后端净变化：" + (净增 >= 0 ? "+" : "") + 净增 + " B（已登记例外 " + 已登记增长 + " B）");

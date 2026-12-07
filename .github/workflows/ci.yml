@@ -84,11 +84,7 @@ jobs:
       - name: 核验 Rust 迁移和旧 Node 后端增长
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
-          else
-            node scripts/check-rust-migration-guard.mjs
-          fi
+          node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
 
       - name: 生成隔离的 Alpha Dry Run 版本
         id: candidate
