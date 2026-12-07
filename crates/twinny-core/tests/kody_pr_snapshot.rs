@@ -76,7 +76,16 @@ esac
         r##"#!/bin/sh
 case "$1 $2" in
   '--version ') printf '1.0\n' ;;
-  'pr reviews') printf 'reviews\n' >> kodus.log; if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$(wc -l < kodus.log)" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$(wc -l < kodus.log)" -eq 3 ]; }; then : > changed; fi; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = active ] && [ "$(wc -l < kodus.log)" -eq 3 ]; then printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n'; else printf '{"runs":[]}\n'; fi ;;
+  'pr reviews')
+    printf 'reviews\n' >> kodus.log
+    count=$(wc -l < kodus.log)
+    if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$count" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$count" -eq 3 ]; }; then : > changed; fi
+    case "$TWINNY_TEST_SNAPSHOT_CHANGE:$count" in
+      active:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n' ;;
+      截断1pending:1|截断2pending:2|截断3pending:3) printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":true}\n' ;;
+      截断1running:1|截断2running:2|截断3running:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}],"truncated":true}\n' ;;
+      *) printf '{"runs":[],"truncated":false}\n' ;;
+    esac ;;
   'config remote') printf '{}\n' ;;
   *) exit 1 ;;
 esac
@@ -122,12 +131,33 @@ esac
     };
     let 调用 = std::fs::read_to_string(根.0.join("gh.log")).unwrap();
     let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
+    if 变化.starts_with("截断1") {
+        let 结果 = 结果.unwrap();
+        assert_eq!(结果["status"], "existing_review");
+        assert_eq!(结果["submitted"], false);
+        assert_eq!(结果["coverage"], "unknown");
+        assert_eq!(
+            结果["active"]["status"],
+            if 变化.ends_with("pending") {
+                "pending"
+            } else {
+                "in_progress"
+            }
+        );
+        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view"]);
+        assert_eq!(历史调用.lines().count(), 1);
+        assert!(!根.0.join("预留锁竞争结果").exists());
+        assert!(!根.0.join("评论时锁竞争结果").exists());
+        return;
+    }
     assert_eq!(
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
         } else if matches!(变化, "none" | "最终历史时头提交变化") {
             "contended\ncontended\ncontended\n"
+        } else if 变化.starts_with("截断2") {
+            "contended\n"
         } else {
             "contended\ncontended\n"
         }
@@ -149,12 +179,23 @@ esac
             Kody执行错误::请求过期("锁内 Pull Request 查询")
         );
         assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
-    } else if 变化 == "active" {
+    } else if 变化 == "active" || 变化.starts_with("截断") {
         let 结果 = 结果.unwrap();
         assert_eq!(结果["status"], "existing_review");
         assert_eq!(结果["submitted"], false);
-        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
-        assert_eq!(历史调用.lines().count(), 3);
+        assert_eq!(结果["coverage"], "unknown");
+        assert_eq!(
+            结果["active"]["status"],
+            if 变化.ends_with("pending") {
+                "pending"
+            } else {
+                "in_progress"
+            }
+        );
+        let 次数 = if 变化.starts_with("截断2") { 2 } else { 3 };
+        assert_eq!(调用.lines().collect::<Vec<_>>(), vec!["view"; 次数]);
+        assert_eq!(历史调用.lines().count(), 次数);
+        assert!(!根.0.join("评论时锁竞争结果").exists());
     } else if 变化 != "none" {
         assert_eq!(结果.unwrap_err(), Kody执行错误::拉取请求状态已变化);
         if 变化 == "lock" {
@@ -207,12 +248,16 @@ fn 隔离运行(变化: &str) {
         String::from_utf8_lossy(&输出.stderr)
     );
     let 锁目录 = 状态目录.join("twinny").join("kody-review-locks");
-    assert!(std::fs::read_dir(锁目录).unwrap().any(|项| {
-        项.unwrap()
-            .path()
-            .extension()
-            .is_some_and(|扩展| 扩展 == "owner")
-    }));
+    if 变化.starts_with("截断1") {
+        assert!(!锁目录.exists());
+    } else {
+        assert!(std::fs::read_dir(锁目录).unwrap().any(|项| {
+            项.unwrap()
+                .path()
+                .extension()
+                .is_some_and(|扩展| 扩展 == "owner")
+        }));
+    }
     std::fs::remove_dir_all(&根.0).unwrap();
     assert!(!根.0.exists());
 }
@@ -247,6 +292,15 @@ fn 最终复核发现进行中的审查时不发送评论() {
     隔离运行("active");
 }
 
+#[test]
+fn 活动审查出现在截断历史的各次查询时不发送评论() {
+    for 阶段 in 1..=3 {
+        for 状态 in ["pending", "running"] {
+            隔离运行(&format!("截断{阶段}{状态}"));
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn 隔离子进程() {
@@ -257,7 +311,18 @@ async fn 隔离子进程() {
     };
     assert!(matches!(
         变化.as_str(),
-        "none" | "lock" | "读取历史时头提交变化" | "最终历史时头提交变化" | "timeout" | "active"
+        "none"
+            | "lock"
+            | "读取历史时头提交变化"
+            | "最终历史时头提交变化"
+            | "timeout"
+            | "active"
+            | "截断1pending"
+            | "截断1running"
+            | "截断2pending"
+            | "截断2running"
+            | "截断3pending"
+            | "截断3running"
     ));
     执行场景(&变化).await;
 }
