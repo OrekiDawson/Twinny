@@ -15646,7 +15646,13 @@ describe("ConversationManager", () => {
     };
     const cardConfig = cardModeConfig();
     cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
-    const manager = createManager({ codex, lark, larkFiles, workspaceRoot, config: cardConfig });
+    const nativeBridge = process.env.TWINNY_TEST_NATIVE_BRIDGE;
+    const manager = createManager({
+      codex, lark, larkFiles, workspaceRoot, config: cardConfig,
+      readWorkspaceFile: nativeBridge
+        ? (root, relative, generated) => readWorkspaceFile(nativeBridge, root, relative, generated)
+        : undefined
+    });
 
     manager.submitIncoming(message("m1", "first"));
     await waitForExpect(() =>
