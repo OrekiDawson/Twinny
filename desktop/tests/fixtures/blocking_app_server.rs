@@ -1,0 +1,45 @@
+use std::io::{self, BufRead, Write};
+use std::process::{Command, Stdio};
+
+fn main() {
+    let mode = std::env::var("TWINNY_FIXTURE_MODE").unwrap_or_default();
+    let mut output = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line.expect("request");
+        let response = if line.contains("\"method\":\"initialize\"") {
+            Some("{\"id\":1,\"result\":{}}")
+        } else if line.contains("\"method\":\"thread/list\"") {
+            Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-session\",\"preview\":\"Fixture session\",\"status\":{\"type\":\"idle\"}}]}}")
+        } else if line.contains("\"method\":\"thread/resume\"") {
+            Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
+        } else if line.contains("\"method\":\"thread/read\"") {
+            Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
+        } else if line.contains("\"method\":\"turn/start\"") {
+            if mode == "approval" {
+                writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
+                writeln!(output, "{{\"id\":77,\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}").unwrap();
+                output.flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(600));
+                return;
+            } else if mode == "unknown" {
+                Some("{\"id\":3,\"error\":{\"code\":-32000,\"message\":\"fixture error\"}}")
+            } else {
+                let child = Command::new(format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", std::env::var("SystemRoot").expect("SystemRoot")))
+                    .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 600"])
+                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                    .spawn().expect("fixture descendant");
+                std::fs::write(std::env::var("TWINNY_FIXTURE_PIDS").expect("pid file"), format!("{} {}", std::process::id(), child.id())).expect("write pids");
+                writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
+                output.flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(600));
+                return;
+            }
+        } else {
+            None
+        };
+        if let Some(response) = response {
+            writeln!(output, "{response}").unwrap();
+            output.flush().unwrap();
+        }
+    }
+}

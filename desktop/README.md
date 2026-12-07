@@ -7,6 +7,8 @@ most the first 50 sessions. Selecting one resumes it and reads its returned
 text messages and turn errors. A text message can start a turn in that session;
 the view updates after the turn finishes. Other item types and live updates are
 not shown, and interactive approval requests are not supported.
+Concurrent turns for the same session are rejected by the host. An uncertain
+turn remains blocked across restarts; manual recovery is not yet available.
 The app-server process is closed after each request. Kody and release readiness
 are not connected. Failures and missing status remain explicitly unavailable.
 
