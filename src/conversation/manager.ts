@@ -1368,7 +1368,6 @@ type ParsedCommand =
   | { kind: "queue"; text: string; program?: ParsedCommandProgram }
   | { kind: "side"; text: string }
   | { kind: "goal"; text: string }
-  | { kind: "kody"; text: string }
   | { kind: "plan"; text: string }
   | { kind: "exit" }
   | { kind: "compact" }
@@ -2883,6 +2882,20 @@ export class ConversationManager {
     }
 
     message.text = routed.text;
+    const 原生命令输入 = 原生命令命名空间输入(message.text);
+    if (原生命令输入) {
+      if (await this.rejectUnauthorizedP2pBestEffort(context, message)) {
+        return;
+      }
+      const 控制路由: ParsedCommand = { kind: "help" };
+      const route = await this.recordIncomingMessage(state, context, message, 控制路由);
+      try {
+        await this.handleKodyCommand(state, context, message, 原生命令输入);
+      } finally {
+        this.captureMessageReceived(state, context, message, route, state.pendingBatch.length);
+      }
+      return;
+    }
     const parseOptions = commandParseOptionsForMessage(message);
     const initialProgram = parseCommandProgram(message.text, parseOptions);
     const parsed = firstParsedCommand(initialProgram) ?? routed.parsed;
@@ -3276,10 +3289,6 @@ export class ConversationManager {
     }
     if (parsed.kind === "status") {
       await this.handleStatusCommand(state, context, message);
-      return;
-    }
-    if (parsed.kind === "kody") {
-      await this.handleKodyCommand(state, context, message, parsed.text);
       return;
     }
     if (parsed.kind === "workspace") {
@@ -16051,6 +16060,11 @@ function parseSlashCommand(text: string, options: ParseCommandProgramOptions = {
   return firstParsedCommand(parseCommandProgram(text, options)) ?? { kind: "message", text };
 }
 
+function 原生命令命名空间输入(text: string): string | undefined {
+  const 输入 = text.trimStart();
+  return /^\/kody(?:\s|$)/i.test(输入) ? 输入 : undefined;
+}
+
 function parseQueuedAwareSlashCommand(text: string, options: ParseCommandProgramOptions = {}): ParsedCommand {
   const parsed = parseSlashCommand(text, options);
   if (parsed.kind !== "queue") {
@@ -16127,13 +16141,9 @@ function parseCommandProgramSteps(
       break;
     }
 
-    if (name === "goal" || name === "kody" || name === "plan" || name === "side") {
+    if (name === "goal" || name === "plan" || name === "side") {
       const tail = text.slice(afterCommand).trim();
-      steps.push(name === "goal"
-        ? { kind: "goal", text: tail }
-        : name === "kody"
-          ? { kind: "kody", text: text.slice(cursor).trim() }
-          : name === "plan" ? { kind: "plan", text: tail } : { kind: "side", text: tail });
+      steps.push(name === "goal" ? { kind: "goal", text: tail } : name === "plan" ? { kind: "plan", text: tail } : { kind: "side", text: tail });
       break;
     }
 
@@ -16446,7 +16456,6 @@ function isKnownSlashCommand(command: string): boolean {
     command === "side" ||
     command === "btw" ||
     command === "goal" ||
-    command === "kody" ||
     command === "plan" ||
     command === "exit" ||
     command === "compact" ||
@@ -19217,7 +19226,6 @@ function classifyInitialRoute(
   if (
     parsed.kind === "help" ||
     parsed.kind === "status" ||
-    parsed.kind === "kody" ||
     parsed.kind === "workspace" ||
     parsed.kind === "cd" ||
     parsed.kind === "model" ||
