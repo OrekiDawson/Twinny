@@ -402,7 +402,7 @@ describe("CodexAppServer", () => {
     await expect(server.runGoal({ threadId: "one", cwd: "" })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
     await expect(server.resumeGoal({ threadId: "one", cwd: "" })).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
     await expect(server.pauseThreadGoal("one")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
-    await expect(server.clearThreadGoal("one")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    await expect(server.clearThreadGoal("one")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
     await expect(server.getThreadGoal("one")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
     await expect(server.setThreadGoal("one", "goal")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
     expect(request).not.toHaveBeenCalled();

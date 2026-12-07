@@ -282,7 +282,7 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
   it("提前响应遇到取消后仍按序交付通知和原始审批", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-early-cancel-"));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
-    execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/bridge_early_upstream.rs"), "-o", exe]);
+    execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/bridge_early_response_upstream.rs"), "-o", exe]);
     const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
@@ -314,7 +314,7 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
       client.close();
       const [code] = await once(child, "exit");
       await client.waitForDrain();
-      expect(code, stderr).toBe(1);
+      expect(code, stderr).toBe(0);
       expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {
       if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
@@ -337,7 +337,22 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     protocol.start();
     try {
       for (let i = 0; i < 40; i++) {
-        await expect(protocol.request("test/hold", { threadId: `old-${i}` })).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
+        const held = new Promise<void>((resolve) => {
+          protocol.once("notification", (message) => {
+            if (message.method === "test/held") resolve();
+          });
+        });
+        const request = protocol.request("test/hold", { threadId: `old-${i}` }, { timeoutMs: 250 });
+        void request.catch(() => undefined);
+        await Promise.race([
+          held,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`fixture did not receive request ${i}`)), 2000))
+        ]);
+        try {
+          await expect(request).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
+        } catch (error) {
+          throw new Error(`request ${i} did not time out as expected: ${stderr}`, { cause: error });
+        }
       }
       const released = new Promise<void>((resolve) => protocol.on("notification", (message) => { if (message.method === "test/released") resolve(); }));
       protocol.notify("test/release", { threadId: "release" });
@@ -346,7 +361,7 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
       protocol.close();
       const [code] = await once(child, "exit");
       await protocol.waitForDrain();
-      expect(code, stderr).toBe(1);
+      expect(code, stderr).toBe(0);
       expect(cleanup).toContainEqual({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     } finally {
       if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }

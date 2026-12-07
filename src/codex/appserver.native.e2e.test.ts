@@ -334,7 +334,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     try {
       await server.start();
       await expect(server.setThreadGoal("t", "objective")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
-      await expect(server.clearThreadGoal("t")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
+      await expect(server.clearThreadGoal("t")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
       await expect(server.pauseThreadGoal("t")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
       await server.stop();
       const recorded = readFileSync(trace, "utf8");

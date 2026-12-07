@@ -563,7 +563,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async clearThreadGoal(threadId: string): Promise<void> {
-    if (!this.nativeGoal) throw new TwinnyError("Native Goal clear is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal clear is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
     await this.nativeGoal.清除目标(threadId, this.options.requestTimeoutMs);
   }
 
