@@ -69,9 +69,9 @@ jobs:
           PUSH_BASE: ${{ github.event.before }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            uv run --locked python -B scripts/check_rust_migration_guard.py --backend-base HEAD^1
+            uv run --locked python -B scripts/检查Rust迁移守卫.py --backend-base HEAD^1
           else
-            uv run --locked python -B scripts/check_rust_migration_guard.py --backend-range "$PUSH_BASE"
+            uv run --locked python -B scripts/检查Rust迁移守卫.py --backend-range "$PUSH_BASE"
           fi
 
       - uses: pnpm/action-setup@v6.1.1
@@ -272,7 +272,7 @@ jobs:
       - name: 同步 Python 工具链
         run: uv sync --locked
       - name: 验证 Rust 迁移守卫
-        run: uv run --locked python -B -m unittest discover -s scripts -p test_rust_migration_guard.py
+        run: uv run --locked python -B -m unittest discover -s scripts -p test_Rust迁移守卫.py
       - name: 检查索引 LF 与 Windows 脚本兼容换行
         run: uv run --locked python -B scripts/检查换行.py
       - uses: actions/setup-node@v7

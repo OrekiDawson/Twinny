@@ -1,4 +1,4 @@
-"""Fail-closed checks for the Rust migration and the legacy backend."""
+"""检查 Rust 迁移与旧后端边界，遇到无法核验的情况拒绝通过。"""
 
 import argparse
 import hashlib
@@ -38,53 +38,47 @@ def git(root, *args, env=None):
         return output
 
 
-def display(value):
+def 显示单行值(value):
     if isinstance(value, bytes):
         value = value.decode("utf-8", "surrogateescape")
     return json.dumps(str(value), ensure_ascii=True)
 
 
-def safe_path(value):
+def 路径安全(value):
     return (isinstance(value, str) and bool(value)
             and not re.search(r"[\\:\x00-\x1f\x7f*?]", value)
             and all(part not in ("", ".", "..") for part in value.split("/")))
 
 
-def backend(path):
+def 是旧后端源码(path):
     return path.startswith(b"src/") and BACKEND.search(path) and not TEST.search(path)
 
 
-def load_json(path):
+def 读取JSON(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def check_migration_guard(root=ROOT):
+def 检查迁移守卫(root=ROOT):
     try:
-        manifest = load_json(root / ".github/rust-migration-guard.json")
+        manifest = 读取JSON(root / ".github/rust-migration-guard.json")
     except (OSError, ValueError, UnicodeError):
         return ["Invalid migration manifest"]
     try:
-        package = load_json(root / "package.json")
+        package = 读取JSON(root / "package.json")
     except (OSError, ValueError, UnicodeError):
         return ["Invalid package.json"]
     if not isinstance(manifest, dict) or type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 1 or not isinstance(manifest.get("retiredModules"), list):
         return ["Migration manifest must have schemaVersion 1 and a retiredModules array"]
     errors, ids = [], set()
     try:
-        sources = []
-        source_root = root / "src"
-        for directory, dirs, files in os.walk(source_root, followlinks=False, onerror=lambda error: (_ for _ in ()).throw(error)) if source_root.exists() else []:
-            for name in files + [name for name in dirs if (Path(directory) / name).is_symlink()]:
-                if re.search(r"\.(?:[cm]?[jt]sx?)$", name, re.I) and not name.endswith(".d.ts"):
-                    file = Path(directory) / name
-                    sources.append((file.relative_to(root).as_posix(), file.read_text(encoding="utf-8", errors="replace")))
+        import_rules = []
         for module in manifest["retiredModules"]:
             if not isinstance(module, dict):
                 errors.append("Each retired module must be an object")
                 continue
             ident = module.get("id")
             if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", ident) or ident in ids:
-                errors.append("Invalid or duplicate retired module id: " + display(ident))
+                errors.append("Invalid or duplicate retired module id: " + 显示单行值(ident))
                 continue
             ids.add(ident)
             if not isinstance(module.get("rustEntrypoint"), str) or not module["rustEntrypoint"].strip():
@@ -99,21 +93,23 @@ def check_migration_guard(root=ROOT):
                 continue
             for legacy in module["legacyPaths"]:
                 if os.path.isabs(legacy) or re.match(r"^[A-Za-z]:", legacy) or ".." in re.split(r"[\\/]", legacy):
-                    errors.append(f"{ident}: unsafe legacy path {display(legacy)}")
-                elif (root / legacy).exists():
-                    errors.append(f"{ident}: retired source path still exists: {display(legacy)}")
+                    errors.append(f"{ident}: unsafe legacy path {显示单行值(legacy)}")
+                else:
+                    try:
+                        (root / legacy).lstat()
+                    except FileNotFoundError:
+                        continue
+                    errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
             trivia = r"(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*)*"
             for specifier in module["forbiddenImports"]:
                 pattern = re.compile(r"(?:\bfrom" + trivia + r"|\bimport" + trivia + r"(?:\(" + trivia + r")?|\brequire" + trivia + r"\(" + trivia + r"|\.require" + trivia + r"\(" + trivia + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
-                for filename, content in sources:
-                    if pattern.search(content):
-                        errors.append(f"{ident}: retired import {display(specifier)} found in {display(filename)}")
+                import_rules.append((ident, specifier, pattern))
             for dependency in module["forbiddenDependencies"]:
                 if any(isinstance(package.get(section), dict) and package[section].get(dependency) for section in ("dependencies", "optionalDependencies", "peerDependencies")):
-                    errors.append(f"{ident}: retired production dependency remains: {display(dependency)}")
+                    errors.append(f"{ident}: retired production dependency remains: {显示单行值(dependency)}")
             for pointer in module["forbiddenPackageEntries"]:
                 if not pointer.startswith("/") or len(pointer) < 2 or any(not s or re.search(r"~(?![01])", s) for s in pointer[1:].split("/")):
-                    errors.append(f"{ident}: invalid package entry JSON pointer {display(pointer)}")
+                    errors.append(f"{ident}: invalid package entry JSON pointer {显示单行值(pointer)}")
                     continue
                 value = package
                 for segment in pointer[1:].split("/"):
@@ -125,18 +121,39 @@ def check_migration_guard(root=ROOT):
                     else:
                         break
                 else:
-                    errors.append(f"{ident}: retired package entry remains: {display(pointer)}")
+                    errors.append(f"{ident}: retired package entry remains: {显示单行值(pointer)}")
+        if import_rules:
+            source_root = root / "src"
+            try:
+                source_mode = source_root.stat().st_mode
+            except FileNotFoundError:
+                try:
+                    source_root.lstat()
+                except FileNotFoundError:
+                    return errors
+                raise ValueError("source root is a dangling symlink")
+            if not stat.S_ISDIR(source_mode):
+                raise ValueError("source root is not a directory")
+            for directory, dirs, files in os.walk(source_root, followlinks=False, onerror=lambda error: (_ for _ in ()).throw(error)):
+                for name in files + [name for name in dirs if (Path(directory) / name).is_symlink()]:
+                    if re.search(r"\.(?:[cm]?[jt]sx?)$", name, re.I) and not name.endswith(".d.ts"):
+                        file = Path(directory) / name
+                        filename = file.relative_to(root).as_posix()
+                        content = file.read_text(encoding="utf-8", errors="replace")
+                        for ident, specifier, pattern in import_rules:
+                            if pattern.search(content):
+                                errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
     return errors
 
 
-def snapshot_attribute(root, file):
-    def git_path(name):
+def 读取快照属性(root, file):
+    def 读取Git路径(name):
         result = git(root, "rev-parse", "--git-path", name).decode("utf-8").strip()
         return str((root / result).resolve())
 
-    index, objects = git_path("index"), git_path("objects")
+    index, objects = 读取Git路径("index"), 读取Git路径("objects")
     object_format = git(root, "rev-parse", "--show-object-format=storage").decode("ascii").strip()
     shared = git(root, "rev-parse", "--shared-index-path").decode("utf-8").strip()
     with tempfile.TemporaryDirectory(prefix="twinny-git-attributes-") as temporary:
@@ -147,14 +164,14 @@ def snapshot_attribute(root, file):
             env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"]
         git(root, "init", "--bare", "--template=", "--object-format=" + object_format, "-q", temporary, env=env)
         if shared:
-            shutil.copyfile(git_path(Path(shared).name), str(Path(temporary) / Path(shared).name))
+            shutil.copyfile(读取Git路径(Path(shared).name), str(Path(temporary) / Path(shared).name))
         parts = git(root, "--git-dir", temporary, "--work-tree", str(root), "-c", "core.attributesFile=", "check-attr", "--cached", "-z", "text", "--", file, env=env).split(b"\0")
         if len(parts) != 4 or parts[1] != b"text":
             raise ValueError("invalid Git attribute output")
         return parts[2]
 
 
-def resource_digest(path, kind):
+def 计算资源摘要(path, kind):
     digest = hashlib.sha256()
     pending = b""
     with path.open("rb") as stream:
@@ -170,9 +187,9 @@ def resource_digest(path, kind):
     return digest.hexdigest()
 
 
-def check_language_boundary(root=ROOT, tracked_files=None):
+def 检查语言边界(root=ROOT, tracked_files=None):
     try:
-        policy = load_json(root / ".github/rust-language-boundary.policy")
+        policy = 读取JSON(root / ".github/rust-language-boundary.policy")
         if tracked_files is None:
             raw = git(root, "ls-files", "-z")
             if raw and not raw.endswith(b"\0"):
@@ -188,30 +205,30 @@ def check_language_boundary(root=ROOT, tracked_files=None):
     errors = []
     frozen, allowed, resources = policy["frozenLegacy"], policy["allowedFiles"], policy.get("nonCodeResources", {})
     for file, digest in frozen.items():
-        if not safe_path(file) or not file.startswith("src/") or not SOURCE.search(file) or not isinstance(digest, str) or not HASH.fullmatch(digest):
-            errors.append("无效的存量冻结项：" + display(file))
+        if not 路径安全(file) or not file.startswith("src/") or not SOURCE.search(file) or not isinstance(digest, str) or not HASH.fullmatch(digest):
+            errors.append("无效的存量冻结项：" + 显示单行值(file))
         elif file not in files:
-            errors.append("冻结项已删除，请同步移除登记：" + display(file))
+            errors.append("冻结项已删除，请同步移除登记：" + 显示单行值(file))
         if file in allowed:
-            errors.append("重复分类：" + display(file))
+            errors.append("重复分类：" + 显示单行值(file))
     for file, purpose in allowed.items():
-        if not safe_path(file) or not isinstance(purpose, str) or not purpose.strip():
-            errors.append("无效的非 Rust 例外项：" + display(file))
+        if not 路径安全(file) or not isinstance(purpose, str) or not purpose.strip():
+            errors.append("无效的非 Rust 例外项：" + 显示单行值(file))
         elif file not in files:
-            errors.append("例外文件已删除，请同步移除登记：" + display(file))
+            errors.append("例外文件已删除，请同步移除登记：" + 显示单行值(file))
     for file, entry in resources.items():
-        if (not safe_path(file) or PurePosixPath(file).suffix or not isinstance(entry, dict)
+        if (not 路径安全(file) or PurePosixPath(file).suffix or not isinstance(entry, dict)
                 or not isinstance(entry.get("purpose"), str) or not entry["purpose"].strip()
                 or entry.get("kind") not in ("text", "binary") or not isinstance(entry.get("sha256"), str)
                 or not HASH.fullmatch(entry["sha256"])):
-            errors.append("无效的非代码资源项：" + display(file))
+            errors.append("无效的非代码资源项：" + 显示单行值(file))
         elif file not in files:
-            errors.append("资源文件已删除，请同步移除登记：" + display(file))
+            errors.append("资源文件已删除，请同步移除登记：" + 显示单行值(file))
         if file in allowed or file in frozen:
-            errors.append("重复分类：" + display(file))
+            errors.append("重复分类：" + 显示单行值(file))
     for file in files:
-        if not safe_path(file):
-            errors.append("无效 Git 文件路径：" + display(file))
+        if not 路径安全(file):
+            errors.append("无效 Git 文件路径：" + 显示单行值(file))
             continue
         absolute = root / file
         extensionless = not PurePosixPath(file).suffix
@@ -219,40 +236,40 @@ def check_language_boundary(root=ROOT, tracked_files=None):
             source = bool(SOURCE.search(file)) or extensionless
             if extensionless and (file in RESOURCES or file in resources):
                 if not stat.S_ISREG(absolute.lstat().st_mode):
-                    errors.append("非代码资源必须是普通文件：" + display(file))
+                    errors.append("非代码资源必须是普通文件：" + 显示单行值(file))
                     continue
                 with absolute.open("rb") as stream:
                     source = stream.read(2) == b"#!"
                 if not source:
                     entry = resources.get(file, {})
                     kind = entry.get("kind", "text") if isinstance(entry, dict) else "text"
-                    if kind == "binary" and snapshot_attribute(root, file) != b"unset":
-                        errors.append("二进制资源须在 Git 属性中禁用换行转换：" + display(file))
-                    if resource_digest(absolute, kind) != (entry.get("sha256") if file in resources and isinstance(entry, dict) else RESOURCES.get(file)):
-                        errors.append("非代码资源内容已修改，请重新审核登记：" + display(file))
+                    if kind == "binary" and 读取快照属性(root, file) != b"unset":
+                        errors.append("二进制资源须在 Git 属性中禁用换行转换：" + 显示单行值(file))
+                    if 计算资源摘要(absolute, kind) != (entry.get("sha256") if file in resources and isinstance(entry, dict) else RESOURCES.get(file)):
+                        errors.append("非代码资源内容已修改，请重新审核登记：" + 显示单行值(file))
             if not source:
                 continue
             if not stat.S_ISREG(absolute.lstat().st_mode):
-                errors.append("非 Rust 源文件必须是普通文件：" + display(file))
+                errors.append("非 Rust 源文件必须是普通文件：" + 显示单行值(file))
             elif file in allowed:
                 continue
             elif file not in frozen:
-                errors.append("未用 Rust 违规：" + display(file) + "（新增非 Rust 代码未登记合法职责）")
+                errors.append("未用 Rust 违规：" + 显示单行值(file) + "（新增非 Rust 代码未登记合法职责）")
             else:
                 content = absolute.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n").encode("utf-8")
                 if hashlib.sha256(content).hexdigest() != frozen[file]:
-                    errors.append("未用 Rust 违规：" + display(file) + "（冻结的旧实现已修改；请迁移至 Rust）")
+                    errors.append("未用 Rust 违规：" + 显示单行值(file) + "（冻结的旧实现已修改；请迁移至 Rust）")
         except (OSError, ValueError, UnicodeError):
-            errors.append("无法检查 " + display(file))
+            errors.append("无法检查 " + 显示单行值(file))
     return errors
 
 
-def resolve_commit(root, ref):
+def 解析提交(root, ref):
     return git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode("ascii").strip()
 
 
-def backend_snapshot(root, ref):
-    commit = resolve_commit(root, ref)
+def 读取旧后端快照(root, ref):
+    commit = 解析提交(root, ref)
     raw = git(root, "ls-tree", "-r", "-l", "-z", commit, "--", "src")
     if raw and not raw.endswith(b"\0"):
         raise ValueError("incomplete Git tree")
@@ -263,44 +280,44 @@ def backend_snapshot(root, ref):
         header, separator, path = record.partition(b"\t")
         if not separator:
             raise ValueError("invalid Git tree record")
-        if not backend(path):
+        if not 是旧后端源码(path):
             continue
         fields = header.split()
         if len(fields) != 4 or fields[1] != b"blob" or not fields[3].isdigit():
-            raise ValueError("cannot count backend source " + display(path))
+            raise ValueError("cannot count backend source " + 显示单行值(path))
         files[path] = (fields[2].decode("ascii"), int(fields[3]))
     return commit, files
 
 
-def read_growth_exceptions(root, commit):
+def 读取增长例外(root, commit):
     policy = json.loads(git(root, "show", commit + ":.github/rust-language-boundary.policy"))
     if not isinstance(policy, dict) or not isinstance(policy.get("approvedBackendGrowth", []), list):
         raise ValueError("旧 Node 后端增长例外须为数组")
     return policy.get("approvedBackendGrowth", [])
 
 
-def exception_key(entry):
+def 增长例外键(entry):
     return json.dumps([entry.get(key) for key in ("path", "before", "after", "issue", "reason")], ensure_ascii=True, separators=(",", ":"))
 
 
-def compare_snapshots(root, old, new, report=lambda _: None):
+def 比较旧后端快照(root, old, new, report=lambda _: None):
     try:
-        entries = read_growth_exceptions(root, new[0])
-        previous = {exception_key(entry) for entry in read_growth_exceptions(root, old[0]) if isinstance(entry, dict)}
+        entries = 读取增长例外(root, new[0])
+        previous = {增长例外键(entry) for entry in 读取增长例外(root, old[0]) if isinstance(entry, dict)}
         seen = set()
         for entry in entries:
             if not isinstance(entry, dict):
                 raise ValueError("无效的旧 Node 后端增长例外")
             path, before, after = entry.get("path"), entry.get("before"), entry.get("after")
             issue, reason = entry.get("issue"), entry.get("reason")
-            if (not safe_path(path) or not backend(path.encode("utf-8", "surrogateescape")) or path in seen or "before" not in entry
+            if (not 路径安全(path) or not 是旧后端源码(path.encode("utf-8", "surrogateescape")) or path in seen or "before" not in entry
                     or (before is not None and (not isinstance(before, str) or not OID.fullmatch(before)))
                     or not isinstance(after, str) or not OID.fullmatch(after)
                     or type(issue) is not int or issue <= 0 or issue > 9007199254740991
                     or not isinstance(reason, str) or not reason.strip()):
                 raise ValueError("无效的旧 Node 后端增长例外")
             seen.add(path)
-        fresh = [entry for entry in entries if exception_key(entry) not in previous]
+        fresh = [entry for entry in entries if 增长例外键(entry) not in previous]
         net = approved = 0
         growth = []
         for path in sorted(old[1].keys() | new[1].keys()):
@@ -313,7 +330,7 @@ def compare_snapshots(root, old, new, report=lambda _: None):
                                  and entry["after"] == new_file[0]), None)
                 if matching:
                     approved += delta
-                growth.append(display(path) + f" +{delta} B" + (f"（登记例外 #{matching['issue']}，须核实作者授权）" if matching else ""))
+                growth.append(显示单行值(path) + f" +{delta} B" + (f"（登记例外 #{matching['issue']}，须核实作者授权）" if matching else ""))
         report(f"旧 Node 生产后端净变化：{net:+d} B（已登记例外 {approved} B）")
         for line in growth:
             report(line)
@@ -324,40 +341,40 @@ def compare_snapshots(root, old, new, report=lambda _: None):
         return ["无法核验旧 Node 后端增长：例外清单或 Git 对象无效"]
 
 
-def check_node_backend_growth(root, base, head="HEAD", report=lambda _: None):
+def 检查旧后端增长(root, base, head="HEAD", report=lambda _: None):
     try:
-        return compare_snapshots(root, backend_snapshot(root, base), backend_snapshot(root, head), report)
+        return 比较旧后端快照(root, 读取旧后端快照(root, base), 读取旧后端快照(root, head), report)
     except (OSError, ValueError, UnicodeError):
         return ["无法核验旧 Node 后端增长：Git 提交或对象无效"]
 
 
-def check_backend_range(root, base, head="HEAD", report=lambda _: None):
+def 检查旧后端提交范围(root, base, head="HEAD", report=lambda _: None):
     try:
-        base_commit, head_commit = resolve_commit(root, base), resolve_commit(root, head)
+        base_commit, head_commit = 解析提交(root, base), 解析提交(root, head)
         commits = git(root, "rev-list", "--first-parent", "--reverse", base_commit + ".." + head_commit).decode("ascii").splitlines()
         errors = []
         previous = None
         expected_parent = base_commit
         for commit in commits:
             try:
-                parent = resolve_commit(root, commit + "^1")
+                parent = 解析提交(root, commit + "^1")
                 report(f"核验主干边界：{parent}..{commit}")
                 if parent != expected_parent:
                     errors.append(f"无法核验旧 Node 后端主干边界：提交 {commit} 的第一父链不连续")
                 old = None
                 try:
-                    old = previous if previous and previous[0] == parent else backend_snapshot(root, parent)
+                    old = previous if previous and previous[0] == parent else 读取旧后端快照(root, parent)
                 except (OSError, ValueError, UnicodeError):
                     errors.append(f"无法核验旧 Node 后端主干父提交 {parent}")
                 current = None
                 try:
-                    current = backend_snapshot(root, commit)
+                    current = 读取旧后端快照(root, commit)
                     previous = current
                 except (OSError, ValueError, UnicodeError):
                     previous = None
                     errors.append(f"无法核验旧 Node 后端主干提交 {commit}")
                 if old and current:
-                    errors.extend(compare_snapshots(root, old, current, report))
+                    errors.extend(比较旧后端快照(root, old, current, report))
             except (OSError, ValueError, UnicodeError):
                 previous = None
                 errors.append(f"无法核验旧 Node 后端主干边界 {commit}")
@@ -376,8 +393,9 @@ class GuardArgumentParser(argparse.ArgumentParser):
 
 def main(argv=None):
     parser = GuardArgumentParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("--backend-base")
-    parser.add_argument("--backend-range")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--backend-base")
+    mode.add_argument("--backend-range")
     parser.add_argument("--backend-head")
     try:
         args = parser.parse_args(argv)
@@ -386,11 +404,11 @@ def main(argv=None):
     except ValueError:
         print("无效的迁移检查参数", file=sys.stderr)
         return 1
-    errors = check_migration_guard() + check_language_boundary()
+    errors = 检查迁移守卫() + 检查语言边界()
     if args.backend_range:
-        errors.extend(check_backend_range(ROOT, args.backend_range, args.backend_head or "HEAD", print))
+        errors.extend(检查旧后端提交范围(ROOT, args.backend_range, args.backend_head or "HEAD", print))
     elif args.backend_base:
-        errors.extend(check_node_backend_growth(ROOT, args.backend_base, args.backend_head or "HEAD", print))
+        errors.extend(检查旧后端增长(ROOT, args.backend_base, args.backend_head or "HEAD", print))
     elif args.backend_head is not None:
         errors.append("无效的迁移检查参数")
     if errors:
