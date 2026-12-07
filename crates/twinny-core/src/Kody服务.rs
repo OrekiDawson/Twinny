@@ -310,7 +310,6 @@ impl Kody服务 {
                 Kody命令::审查(请求) => {
                     let 定位 = self.定位(&请求.目标, 上下文).await?;
                     let 历史 = self.审查历史(&定位, 上下文).await?;
-                    确认审查历史可判定(&历史, &定位.拉取请求.头提交)?;
                     let 键 = 拉取请求键 {
                         仓库: 定位.仓库.clone(),
                         编号: 定位.拉取请求.编号,
@@ -327,7 +326,7 @@ impl Kody服务 {
                             "active":活动,
                             "pullRequest":拉取请求协议值(&定位.拉取请求),
                         }))
-                    } else if let Some(完成) = 当前覆盖(&定位.拉取请求.头提交, &历史)
+                    } else if let Some(完成) = 可复用覆盖(&历史, &定位.拉取请求.头提交)?
                     {
                         let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
                         let 已审提交 = 完成
@@ -371,7 +370,6 @@ impl Kody服务 {
                             }));
                         }
                         let 历史 = self.审查历史(&定位, 上下文).await?;
-                        确认审查历史可判定(&历史, &定位.拉取请求.头提交)?;
                         if let Some(活动) = 活动审查(&历史) {
                             return Ok(json!({
                                 "status":"existing_review",
@@ -381,7 +379,7 @@ impl Kody服务 {
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
-                        if let Some(完成) = 当前覆盖(&定位.拉取请求.头提交, &历史)
+                        if let Some(完成) = 可复用覆盖(&历史, &定位.拉取请求.头提交)?
                         {
                             let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
                             let 已审提交 = 完成
@@ -1026,15 +1024,15 @@ impl Kody服务 {
             .ok_or(Kody执行错误::输出无效("Kodus 审查历史"))?;
         Ok(列表
             .iter()
-            .filter_map(|项| {
-                let 状态 = 审查运行状态(项)?;
+            .map(|项| {
+                let 状态 = 审查运行状态(项);
                 let 已审提交 = 项.get("reviewedCommitSha").and_then(Value::as_str);
-                Some(json!({
+                json!({
                     "reviewedCommitSha":已审提交,
                     "status":状态,
                     "createdAt":项.get("createdAt").and_then(Value::as_str),
                     "url":项.get("url").and_then(Value::as_str),
-                }))
+                })
             })
             .collect())
     }
@@ -1573,10 +1571,16 @@ fn 拉取请求协议值(拉取请求: &拉取请求快照) -> Value {
     })
 }
 
-fn 审查运行状态(运行: &Value) -> Option<&str> {
-    let 状态 = 运行.pointer("/automationExecution/status")?.as_str()?;
-    if 状态 != "success" {
-        return Some(状态);
+fn 审查运行状态(运行: &Value) -> &str {
+    let 状态 = 运行
+        .pointer("/automationExecution/status")
+        .and_then(Value::as_str);
+    match 状态 {
+        Some("success") => {}
+        Some(状态 @ ("in_progress" | "pending" | "error" | "failed" | "partial_error")) => {
+            return 状态;
+        }
+        _ => return "unknown",
     }
     let 实际审查完成 = 运行
         .get("codeReviewTimeline")
@@ -1587,26 +1591,27 @@ fn 审查运行状态(运行: &Value) -> Option<&str> {
                     && 项.get("status").and_then(Value::as_str) == Some("success")
             })
         });
-    Some(if 实际审查完成 {
+    if 实际审查完成 {
         "success"
     } else {
         "unknown"
-    })
+    }
 }
 
-fn 确认审查历史可判定(历史: &[Value], 头提交: &str) -> Result<(), Kody执行错误> {
-    if 历史.iter().any(|项| {
-        项.get("status").and_then(Value::as_str) == Some("unknown")
-            && 项
-                .get("reviewedCommitSha")
-                .and_then(Value::as_str)
-                .is_none_or(|提交| 提交 == 头提交)
-    }) {
-        return Err(Kody执行错误::输出无效(
-            "Kody 审查阶段状态未知，未触发审查",
-        ));
+fn 可复用覆盖(历史: &[Value], 头提交: &str) -> Result<Option<Value>, Kody执行错误> {
+    for 项 in 历史 {
+        let 状态 = 项.get("status").and_then(Value::as_str);
+        let 提交 = 项.get("reviewedCommitSha").and_then(Value::as_str);
+        if 状态 == Some("unknown") && 提交.is_none_or(|提交| 提交 == 头提交) {
+            return Err(Kody执行错误::输出无效(
+                "Kody 审查阶段状态未知，未触发审查",
+            ));
+        }
+        if 状态 == Some("success") && 提交 == Some(头提交) {
+            return Ok(Some(项.clone()));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn 活动审查(历史: &[Value]) -> Option<Value> {
@@ -1683,16 +1688,32 @@ mod tests {
         ] {
             let 运行 =
                 json!({"automationExecution":{"status":"success"},"codeReviewTimeline":阶段});
-            let 状态 = 审查运行状态(&运行).unwrap();
+            let 状态 = 审查运行状态(&运行);
             let 历史 = vec![json!({"status":状态,"reviewedCommitSha":"head"})];
             assert!(当前覆盖("head", &历史).is_none());
-            assert!(确认审查历史可判定(&历史, "head").is_err());
-            assert!(确认审查历史可判定(&历史, "new-head").is_ok());
+            assert!(可复用覆盖(&历史, "head").is_err());
+            assert!(可复用覆盖(&历史, "new-head").unwrap().is_none());
         }
         let 完成 = json!({"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]});
-        assert_eq!(审查运行状态(&完成), Some("success"));
+        assert_eq!(审查运行状态(&完成), "success");
         let 运行中 = json!({"automationExecution":{"status":"in_progress"}});
-        assert_eq!(审查运行状态(&运行中), Some("in_progress"));
+        assert_eq!(审查运行状态(&运行中), "in_progress");
+        for 运行 in [
+            json!({}),
+            json!({"automationExecution":{"status":"skipped"}}),
+            json!({"automationExecution":{"status":"future_status"}}),
+        ] {
+            let 历史 = vec![json!({"status":审查运行状态(&运行),"reviewedCommitSha":null})];
+            assert!(可复用覆盖(&历史, "head").is_err());
+        }
+        let 已完成 = json!({"status":"success","reviewedCommitSha":"head"});
+        let 旧未知 = json!({"status":"unknown","reviewedCommitSha":null});
+        assert!(
+            可复用覆盖(&[已完成.clone(), 旧未知.clone()], "head")
+                .unwrap()
+                .is_some()
+        );
+        assert!(可复用覆盖(&[旧未知, 已完成], "head").is_err());
     }
 
     #[test]
