@@ -385,7 +385,10 @@ export class 原生目标调用 {
       return this.失败(值.operationId, new TwinnyError(
         "Codex Goal tracking was rejected",
         值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "CODEX_THREAD_GOAL_FAILED",
-        { action: typeof 值.action === "string" ? 值.action : undefined }
+        {
+          action: typeof 值.action === "string" ? 值.action : undefined,
+          message: typeof 值.message === "string" ? 值.message : undefined
+        }
       ));
     }
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;

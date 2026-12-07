@@ -129,6 +129,25 @@ impl RunningGuard {
         })
     }
 
+    /// Acquire the running lease while retaining an existing unknown marker.
+    /// The caller must perform an authoritative reconciliation and then either
+    /// call `resolve` or drop the guard to preserve the marker.
+    pub fn acquire_existing_for_reconciliation(
+        root: &Path,
+        thread: &str,
+    ) -> Result<Self, GuardError> {
+        if !is_blocked(root, thread)? {
+            return Err(GuardError::Unavailable);
+        }
+        let lease = 目标租约::接替过期(root, 锁范围::运行, thread)?;
+        lease.检查()?;
+        Ok(Self {
+            root: root.to_owned(),
+            thread: thread.to_owned(),
+            lease: std::sync::Arc::new(lease),
+        })
+    }
+
     pub fn check(&self) -> Result<(), GuardError> {
         self.lease.检查().map_err(Into::into)
     }

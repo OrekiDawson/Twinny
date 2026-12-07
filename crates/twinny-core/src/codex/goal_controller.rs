@@ -418,7 +418,10 @@ enum 命令 {
     独立读取 {
         线程: String,
         守卫: super::goal_unknown_store::RunningGuard,
+        方法: String,
+        参数: Value,
         超时: Duration,
+        需要交付屏障: bool,
         回复:
             oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
     },
@@ -567,6 +570,7 @@ struct 独立读取响应 {
     线程: String,
     水位: u64,
     截止: Instant,
+    需要交付屏障: bool,
     结果: Result<Value, 恢复请求错误>,
     守卫: super::goal_unknown_store::RunningGuard,
     回复: oneshot::Sender<Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>>,
@@ -590,19 +594,120 @@ impl 目标控制器 {
         if 守卫.lease_for(目录, &线程).is_none() || 守卫.check().is_err() {
             return Err(恢复请求错误::租约失权);
         }
+        let (值, 守卫) = self
+            .独立读取值(
+                线程.clone(),
+                "thread/goal/get",
+                json!({"threadId":线程}),
+                守卫,
+                超时,
+                true,
+            )
+            .await?;
+        if 值.get("goal") != Some(&Value::Null)
+            && !值.get("goal").is_some_and(|目标| {
+                目标["threadId"] == 线程
+                    && 目标["status"].as_str().is_some_and(|状态| !状态.is_empty())
+            })
+        {
+            return Err(恢复请求错误::结果未知);
+        }
+        守卫.resolve().map_err(|_| 恢复请求错误::租约失权)?;
+        Ok(值)
+    }
+
+    /// 仅在持有既有运行租约时核对官方会话和 Goal；两项均确认后才解除未知标记。
+    pub async fn 核对恢复状态(
+        &self,
+        目录: &std::path::Path,
+        线程: String,
+        守卫: super::goal_unknown_store::RunningGuard,
+        超时: Duration,
+    ) -> Result<Value, 恢复请求错误> {
+        if 守卫.lease_for(目录, &线程).is_none() || 守卫.check().is_err() {
+            return Err(恢复请求错误::租约失权);
+        }
+        let (线程快照, 守卫) = self
+            .独立读取值(
+                线程.clone(),
+                "thread/read",
+                json!({"threadId":线程.clone(),"includeTurns":true}),
+                守卫,
+                超时,
+                false,
+            )
+            .await?;
+        if 线程快照.pointer("/thread/id").and_then(Value::as_str) != Some(&线程)
+            || !matches!(
+                线程快照
+                    .pointer("/thread/status/type")
+                    .and_then(Value::as_str),
+                Some("idle" | "notLoaded")
+            )
+            || 线程快照
+                .pointer("/thread/turns")
+                .and_then(Value::as_array)
+                .is_none_or(|轮次| {
+                    轮次.iter().any(|轮次| {
+                        !matches!(
+                            轮次["status"].as_str(),
+                            Some("completed" | "failed" | "interrupted")
+                        )
+                    })
+                })
+        {
+            return Err(恢复请求错误::快照无效);
+        }
+        let (目标快照, 守卫) = self
+            .独立读取值(
+                线程.clone(),
+                "thread/goal/get",
+                json!({"threadId":线程.clone()}),
+                守卫,
+                超时,
+                false,
+            )
+            .await?;
+        if 目标快照.pointer("/goal/threadId").and_then(Value::as_str) != Some(&线程)
+            || 目标快照
+                .pointer("/goal/status")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return Err(恢复请求错误::快照无效);
+        }
+        守卫.resolve().map_err(|_| 恢复请求错误::租约失权)?;
+        let mut 核对 = 线程快照;
+        核对["goal"] = 目标快照["goal"].clone();
+        Ok(核对)
+    }
+
+    async fn 独立读取值(
+        &self,
+        线程: String,
+        方法: &str,
+        参数: Value,
+        守卫: super::goal_unknown_store::RunningGuard,
+        超时: Duration,
+        需要交付屏障: bool,
+    ) -> Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误> {
+        if 守卫.check().is_err() {
+            return Err(恢复请求错误::租约失权);
+        }
         let (发送, 接收) = oneshot::channel();
         self.命令
             .send(命令::独立读取 {
                 线程,
                 守卫,
+                方法: 方法.to_owned(),
+                参数,
                 超时,
+                需要交付屏障,
                 回复: 发送,
             })
             .await
             .map_err(|_| 恢复请求错误::已关闭)?;
-        let (值, 守卫) = 接收.await.map_err(|_| 恢复请求错误::已关闭)??;
-        守卫.resolve().map_err(|_| 恢复请求错误::租约失权)?;
-        Ok(值)
+        接收.await.map_err(|_| 恢复请求错误::已关闭)?
     }
     pub async fn 输出协调响应(&self, 帧: Value) -> Result<(), String> {
         let (发送, 接收) = oneshot::channel();
@@ -1344,6 +1449,10 @@ async fn 运行(
                 continue;
             }
             match 响应.结果 {
+                Ok(值) if !响应.需要交付屏障 => {
+                    独立线程.remove(&响应.线程);
+                    let _ = 响应.回复.send(Ok((值, 响应.守卫)));
+                }
                 Ok(值) => {
                     let (屏障, 等待) = oneshot::channel();
                     if 事件.屏障(屏障).is_err() {
@@ -1766,7 +1875,7 @@ async fn 运行(
         tokio::select! {
             _ = 事件.closed() => break,
             命令值 = 命令.recv() => match 命令值 {
-                Some(命令::独立读取 { 线程, 守卫, 超时, 回复 }) => {
+                Some(命令::独立读取 { 线程, 守卫, 方法, 参数, 超时, 需要交付屏障, 回复 }) => {
                     if 回复.is_closed() || 守卫.check().is_err() || 超时.is_zero()
                         || Instant::now().checked_add(超时).is_none() || 活动.contains_key(&线程)
                         || 独立线程.contains_key(&线程) || 不确定线程.contains(&线程) || 独立线程.len() >= 64 {
@@ -1774,7 +1883,7 @@ async fn 运行(
                         continue;
                     }
                     独立线程.insert(线程.clone(), 0);
-                    派发独立读取(连接.clone(), 独立发送.clone(), 线程, 守卫, 超时, 回复);
+                    派发独立读取(连接.clone(), 独立发送.clone(), 线程, 守卫, 方法, 参数, 超时, 需要交付屏障, 回复);
                 }
                 Some(命令::订阅暂停就绪(身份, 回复)) => {
                     let 结果 = 活动.get(&身份.线程)
@@ -2184,7 +2293,10 @@ fn 派发独立读取(
     发送: mpsc::Sender<独立读取响应>,
     线程: String,
     守卫: super::goal_unknown_store::RunningGuard,
+    方法: String,
+    参数: Value,
     超时: Duration,
+    需要交付屏障: bool,
     mut 回复: oneshot::Sender<
         Result<(Value, super::goal_unknown_store::RunningGuard), 恢复请求错误>,
     >,
@@ -2197,6 +2309,7 @@ fn 派发独立读取(
                     线程,
                     水位: 0,
                     截止,
+                    需要交付屏障,
                     结果: Err(恢复请求错误::租约失权),
                     守卫,
                     回复,
@@ -2204,7 +2317,7 @@ fn 派发独立读取(
                 .await;
             return;
         }
-        let (mut 请求, 写入) = 连接.发起内部请求("thread/goal/get", json!({"threadId":线程}));
+        let (mut 请求, 写入) = 连接.发起内部请求(&方法, 参数);
         let mut 失权 = 守卫.subscribe_loss();
         let 结果 = tokio::select! {
             biased;
@@ -2222,18 +2335,7 @@ fn 派发独立读取(
         let 已写入 = matches!(写入结果, Ok(写入终结::已写完整帧));
         let (结果, 水位) = match 结果 {
             Some(Ok(Ok(响应))) if 已写入 && 守卫.check().is_ok() => {
-                let 结果 = match 响应.结果 {
-                    Ok(值)
-                        if 值.get("goal") == Some(&Value::Null)
-                            || 值.get("goal").is_some_and(|目标| {
-                                目标["threadId"] == 线程
-                                    && 目标["status"].as_str().is_some_and(|状态| !状态.is_empty())
-                            }) =>
-                    {
-                        Ok(值)
-                    }
-                    _ => Err(恢复请求错误::结果未知),
-                };
+                let 结果 = 响应.结果.map_err(|_| 恢复请求错误::结果未知);
                 (结果, 响应.事件水位)
             }
             _ => (Err(恢复请求错误::结果未知), 0),
@@ -2247,6 +2349,7 @@ fn 派发独立读取(
                 线程,
                 水位,
                 截止,
+                需要交付屏障,
                 结果,
                 守卫,
                 回复,
@@ -4440,6 +4543,104 @@ mod tests {
         assert!(发送.try_send(大消息()).is_err());
         assert!(matches!(接收.recv().await, Some(目标控制事件::上游 { .. })));
         发送.try_send(大消息()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 未知恢复仅在官方线程空闲且目标存在时解除标记() {
+        use super::super::goal_unknown_store::{RunningGuard, is_blocked};
+        use sha2::{Digest, Sha256};
+
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-goal-reconcile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 初始守卫 = RunningGuard::acquire(&目录, "t").unwrap();
+        let 锁 = 目录.join(format!(
+            "twinny-goal-running-{:x}.locktarget.lock",
+            Sha256::digest(b"t")
+        ));
+        std::fs::set_times(
+            &锁,
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
+        drop(初始守卫);
+        assert!(is_blocked(&目录, "t").unwrap());
+        assert!(锁.is_dir());
+        let 进程 = test_app_server(
+            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
+        )
+        .await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let 守卫 = RunningGuard::acquire_existing_for_reconciliation(&目录, "t").unwrap();
+        let 结果 = tokio::time::timeout(
+            Duration::from_secs(5),
+            控制.核对恢复状态(&目录, "t".into(), 守卫, Duration::from_secs(5)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(结果["thread"]["status"]["type"], "notLoaded");
+        assert_eq!(结果["goal"]["status"], "active");
+        assert!(!is_blocked(&目录, "t").unwrap());
+        let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+        assert!(matches!(控制.关闭().await, Ok(())));
+        消费者.await.unwrap();
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 未知恢复遇到活动轮次或缺失目标时保留标记() {
+        use super::super::goal_unknown_store::{RunningGuard, is_blocked};
+
+        async fn 运行反例(windows_script: &str, unix_script: &str) {
+            let 目录 = std::env::temp_dir().join(format!(
+                "twinny-goal-reconcile-reject-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&目录).unwrap();
+            drop(RunningGuard::acquire(&目录, "t").unwrap());
+            let 进程 = test_app_server(windows_script, unix_script).await;
+            let (连接, 上游) = Codex连接::启动(进程);
+            let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+            let 消费者 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+            let 守卫 = RunningGuard::acquire_existing_for_reconciliation(&目录, "t").unwrap();
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    控制.核对恢复状态(&目录, "t".into(), 守卫, Duration::from_secs(5)),
+                )
+                .await
+                .unwrap()
+                .is_err()
+            );
+            assert!(is_blocked(&目录, "t").unwrap());
+            assert!(matches!(控制.关闭().await, Ok(())));
+            消费者.await.unwrap();
+            std::fs::remove_dir_all(目录).unwrap();
+        }
+
+        运行反例(
+            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='inProgress'})}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"inProgress"}]}}}'; exec sleep 60"#,
+        )
+        .await;
+        运行反例(
+            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":null}}'; exec sleep 60"#,
+        )
+        .await;
     }
 
     #[tokio::test]

@@ -47,6 +47,7 @@ pub struct 目标租约 {
     状态: Arc<Mutex<锁状态>>,
     刷新: JoinHandle<()>,
     失权: watch::Sender<bool>,
+    _拥有锁: Option<fs::File>,
 }
 
 fn 毫秒(时间: SystemTime) -> io::Result<i64> {
@@ -193,6 +194,33 @@ fn 锁目录(根: &Path, 范围: 锁范围, 线程: &str) -> PathBuf {
     根.join(名称)
 }
 
+fn 拥有锁路径(根: &Path, 范围: 锁范围, 线程: &str) -> PathBuf {
+    let 范围 = match 范围 {
+        锁范围::运行 => "running",
+        锁范围::恢复 => "resume",
+        锁范围::状态 => "state",
+    };
+    let 标识 = if 范围 == "state" {
+        "global".to_owned()
+    } else {
+        format!("{:x}", Sha256::digest(线程.as_bytes()))
+    };
+    根.join(format!("twinny-goal-{范围}-{标识}.owner.lock"))
+}
+
+fn 获取拥有锁(根: &Path, 范围: 锁范围, 线程: &str) -> Result<fs::File, 锁错误> {
+    let 文件 = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(拥有锁路径(根, 范围, 线程))?;
+    match 文件.try_lock() {
+        Ok(()) => Ok(文件),
+        Err(fs::TryLockError::WouldBlock) => Err(锁错误::忙碌),
+        Err(fs::TryLockError::Error(错误)) => Err(错误.into()),
+    }
+}
+
 impl 目标租约 {
     /// 与 proper-lockfile 使用相同的目录名、10 秒失效和 5 秒心跳。
     pub fn 获取(根: &Path, 范围: 锁范围, 线程: &str) -> Result<Self, 锁错误> {
@@ -211,6 +239,19 @@ impl 目标租约 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "线程不能为空").into());
         }
         fs::create_dir_all(根)?;
+        let 拥有锁 = matches!(范围, 锁范围::运行)
+            .then(|| 获取拥有锁(根, 范围, 线程))
+            .transpose()?;
+        Self::获取内部持有(根, 范围, 线程, 候选时间, 拥有锁)
+    }
+
+    fn 获取内部持有(
+        根: &Path,
+        范围: 锁范围,
+        线程: &str,
+        候选时间: impl FnOnce() -> io::Result<i64>,
+        拥有锁: Option<fs::File>,
+    ) -> Result<Self, 锁错误> {
         let 目录 = 锁目录(根, 范围, 线程);
         let mut 候选 = None;
         for _ in 0..100 {
@@ -276,8 +317,64 @@ impl 目标租约 {
             }
         });
         Ok(Self {
-            状态, 刷新, 失权
+            状态,
+            刷新,
+            失权,
+            _拥有锁: 拥有锁,
         })
+    }
+
+    /// Atomically retires a stale native lease and acquires its replacement.
+    /// The process-wide owner lock prevents live writers or another recovery
+    /// attempt from replacing the directory while it is inspected or moved.
+    pub(crate) fn 接替过期(
+        根: &Path, 范围: 锁范围, 线程: &str
+    ) -> Result<Self, 锁错误> {
+        tokio::runtime::Handle::try_current()
+            .map_err(|_| io::Error::other("Goal 锁需要 Tokio 运行时"))?;
+        if !matches!(范围, 锁范围::状态) && 线程.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "线程不能为空").into());
+        }
+        if !matches!(范围, 锁范围::运行) {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "只有运行锁允许过期接管").into(),
+            );
+        }
+        fs::create_dir_all(根)?;
+        let 拥有锁 = 获取拥有锁(根, 范围, 线程)?;
+        let 目录 = 锁目录(根, 范围, 线程);
+        match fs::symlink_metadata(&目录) {
+            Ok(元数据) if 元数据.is_dir() => {
+                let 标记 = 目录.join(标记名);
+                if !fs::symlink_metadata(&标记).is_ok_and(|元数据| 元数据.is_file()) {
+                    return Err(锁错误::过期待处理);
+                }
+                let 当前 = 毫秒(SystemTime::now())?;
+                let 时间 = 修改时间(&目录)?;
+                if 当前 - 时间 <= 过期毫秒 {
+                    return Err(锁错误::忙碌);
+                }
+                let 目录句柄 = 打开目录(&目录)?;
+                if !相同目录(&目录句柄, &打开目录(&目录)?)? {
+                    return Err(锁错误::失权);
+                }
+                let 隔离 = 临时目录(&目录);
+                renamest::rename_exclusive(&目录, &隔离)?;
+                if !相同目录(&目录句柄, &打开目录(&隔离)?)? {
+                    return Err(锁错误::失权);
+                }
+                drop(目录句柄);
+                删除候选(&隔离);
+            }
+            Ok(_) => {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "Goal 锁路径不是目录").into(),
+                );
+            }
+            Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
+            Err(错误) => return Err(错误.into()),
+        }
+        Self::获取内部持有(根, 范围, 线程, || 毫秒(SystemTime::now()), Some(拥有锁))
     }
 
     /// 每次依赖租约执行外部操作前均需确认；失权后不得继续恢复。
@@ -616,6 +713,29 @@ mod tests {
             目标租约::获取(&目录.0, 锁范围::恢复, "a"),
             Err(锁错误::过期待处理)
         ));
+    }
+
+    #[tokio::test]
+    async fn 陈旧原生租约只能在拥有者退出后受控接管() {
+        let 目录 = 测试目录::新建();
+        let 租约 = 目标租约::获取(&目录.0, 锁范围::运行, "a").unwrap();
+        let 路径 = 锁目录(&目录.0, 锁范围::运行, "a");
+        设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 20_000).unwrap();
+        assert!(matches!(
+            目标租约::接替过期(&目录.0, 锁范围::运行, "a"),
+            Err(锁错误::忙碌)
+        ));
+        assert!(路径.is_dir());
+        drop(租约);
+        let 新租约 = 目标租约::接替过期(&目录.0, 锁范围::运行, "a").unwrap();
+        新租约.检查().unwrap();
+        assert!(路径.join(标记名).is_file());
+        assert!(matches!(
+            目标租约::获取(&目录.0, 锁范围::运行, "a"),
+            Err(锁错误::忙碌)
+        ));
+        drop(新租约);
+        assert!(!路径.exists());
     }
 
     #[tokio::test]
