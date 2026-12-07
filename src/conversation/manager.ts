@@ -52,6 +52,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
+import type { Kody命令解析结果 } from "../codex/原生命令调用.js";
 import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
@@ -841,6 +842,11 @@ export interface CodexBridge {
     onSetThreadName?: (request: CodexSetThreadNameToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
     onDynamicToolCall?: (request: CodexTwinnyDynamicToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
   }): Promise<CodexTurnResult>;
+  解析原生命令?(params: {
+    profile: ProfileName;
+    input: string;
+    timeoutMs?: number;
+  }): Promise<Kody命令解析结果>;
 }
 
 export interface LarkResponder {
@@ -1361,6 +1367,7 @@ type ParsedCommand =
   | { kind: "queue"; text: string; program?: ParsedCommandProgram }
   | { kind: "side"; text: string }
   | { kind: "goal"; text: string }
+  | { kind: "kody"; text: string }
   | { kind: "plan"; text: string }
   | { kind: "exit" }
   | { kind: "compact" }
@@ -3268,6 +3275,10 @@ export class ConversationManager {
     }
     if (parsed.kind === "status") {
       await this.handleStatusCommand(state, context, message);
+      return;
+    }
+    if (parsed.kind === "kody") {
+      await this.handleKodyCommand(context, message, parsed.text);
       return;
     }
     if (parsed.kind === "workspace") {
@@ -6003,6 +6014,51 @@ export class ConversationManager {
       await this.replyStatusCardBestEffort(anchorMessageId, card, { replyInThread: true });
     } else {
       await this.replyStatusCardBestEffort(message.messageId, card);
+    }
+    await this.markMessagesCompletedBestEffort([message.messageId]);
+  }
+
+  private async handleKodyCommand(
+    context: MessageContext,
+    message: IncomingLarkMessage,
+    text: string
+  ): Promise<void> {
+    if (!this.options.codex.解析原生命令) {
+      await this.replyControlBestEffort(message.messageId, "Kody 原生命令路由不可用，未执行任何审查请求。");
+      await this.markMessagesCompletedBestEffort([message.messageId]);
+      return;
+    }
+    try {
+      const 结果 = await this.options.codex.解析原生命令({
+        profile: profileForSender(this.options.config, message.senderOpenId),
+        input: text,
+        timeoutMs: 5_000
+      });
+      const 动作 = 结果.command.action;
+      if (动作 === "help") {
+        const 命令 = Array.isArray(结果.command.commands)
+          ? 结果.command.commands.filter(isRecord).map((项) => {
+            const 名称 = typeof 项.name === "string" ? 项.name : "/kody";
+            const 阶段 = typeof 项.phase === "string" ? `[${项.phase}] ` : "";
+            const 摘要 = typeof 项.description === "string" ? `：${项.description}` : "";
+            return `- ${阶段}\`${名称}\`${摘要}`;
+          })
+          : [];
+        await this.replyControlBestEffort(message.messageId, [
+          "Kody 命令已由 Rust Core 路由。",
+          ...命令
+        ].join("\n"));
+      } else {
+        const 目标 = isRecord(结果.command.target) ? 结果.command.target : undefined;
+        const 仓库 = typeof 目标?.repository === "string" ? 目标.repository : "当前仓库";
+        const 拉取请求 = typeof 目标?.pullRequest === "number" ? ` #${目标.pullRequest}` : "";
+        await this.replyControlBestEffort(
+          message.messageId,
+          `Rust Core 已将命令路由为 \`${动作}\`：${仓库}${拉取请求}。当前会话：${context.conversationKey}。`
+        );
+      }
+    } catch (错误) {
+      await this.replyControlBestEffort(message.messageId, `Kody 命令执行失败：${toErrorMessage(错误)}`);
     }
     await this.markMessagesCompletedBestEffort([message.messageId]);
   }
@@ -16086,9 +16142,13 @@ function parseCommandProgramSteps(
       break;
     }
 
-    if (name === "goal" || name === "plan" || name === "side") {
+    if (name === "goal" || name === "kody" || name === "plan" || name === "side") {
       const tail = text.slice(afterCommand).trim();
-      steps.push(name === "goal" ? { kind: "goal", text: tail } : name === "plan" ? { kind: "plan", text: tail } : { kind: "side", text: tail });
+      steps.push(name === "goal"
+        ? { kind: "goal", text: tail }
+        : name === "kody"
+          ? { kind: "kody", text: text.slice(cursor).trim() }
+          : name === "plan" ? { kind: "plan", text: tail } : { kind: "side", text: tail });
       break;
     }
 
@@ -16401,6 +16461,7 @@ function isKnownSlashCommand(command: string): boolean {
     command === "side" ||
     command === "btw" ||
     command === "goal" ||
+    command === "kody" ||
     command === "plan" ||
     command === "exit" ||
     command === "compact" ||
@@ -19171,6 +19232,7 @@ function classifyInitialRoute(
   if (
     parsed.kind === "help" ||
     parsed.kind === "status" ||
+    parsed.kind === "kody" ||
     parsed.kind === "workspace" ||
     parsed.kind === "cd" ||
     parsed.kind === "model" ||

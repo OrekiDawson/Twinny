@@ -6616,6 +6616,40 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m1"]);
   });
 
+  it("routes /kody through the native command bridge without starting a turn", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_kody" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({
+      解析原生命令: vi.fn(async () => ({
+        namespace: "kody" as const,
+        command: {
+          action: "status",
+          target: {
+            repository: "OrekiDawson/Twinny",
+            pullRequest: 63
+          }
+        }
+      }))
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+
+    manager.submitIncoming(message("m_kody", "/kody status --repo OrekiDawson/Twinny --pr 63"));
+
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledTimes(1));
+    expect(codex.解析原生命令).toHaveBeenCalledWith({
+      profile: "guest",
+      input: "/kody status --repo OrekiDawson/Twinny --pr 63",
+      timeoutMs: 5000
+    });
+    expect(lark.replyText).toHaveBeenCalledWith(
+      "m_kody",
+      expect.stringContaining("OrekiDawson/Twinny #63")
+    );
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_kody"]);
+  });
+
   it("sends /status as an ephemeral card in ordinary groups", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);
@@ -19199,6 +19233,17 @@ function createCodex(overrides: Partial<CodexBridge> = {}): CodexBridge {
       await onTurnStarted?.("goal_1");
       return completed(threadId, "goal_1");
     }),
+    解析原生命令: vi.fn(async () => ({
+      namespace: "kody" as const,
+      command: {
+        action: "help",
+        commands: [{
+          name: "/kody help",
+          phase: "P0",
+          description: "显示命令帮助"
+        }]
+      }
+    })),
     readAccountRateLimits: vi.fn(async () => ({
       rateLimits: {
         primary: { usedPercent: 12.5, windowDurationMins: 300, resetsAt: 1778946000 },

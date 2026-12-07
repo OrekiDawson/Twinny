@@ -38,6 +38,55 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     }
   }, 30000);
 
+  it("routes Kody command parsing over the real native bridge", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-command-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    const server = new CodexAppServer({
+      profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace }, requestTimeoutMs: 5000
+    });
+    const 诊断: string[] = [];
+    server.on("stderr", (line) => 诊断.push(`stderr: ${line}`));
+    server.on("unhealthy", (error) => 诊断.push(`unhealthy: ${error.message}`));
+    server.on("exit", (code, signal) => 诊断.push(`exit: ${code} ${signal}`));
+    let 业务错误: unknown;
+    try {
+      await server.start();
+      await expect(server.解析原生命令(
+        "/kody status --repo OrekiDawson/Twinny --pr 63"
+      )).resolves.toMatchObject({
+        namespace: "kody",
+        command: {
+          action: "status",
+          target: {
+            repository: "OrekiDawson/Twinny",
+            pullRequest: 63
+          }
+        }
+      });
+      await expect(server.解析原生命令(
+        "/kody status --repo ../Twinny"
+      )).rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
+    } catch (错误) {
+      业务错误 = 错误;
+      throw new Error(`${String(错误)}; diagnostics=${诊断.join(" | ")}`, { cause: 错误 });
+    } finally {
+      try {
+        await server.stop();
+      } catch (停止错误) {
+        if (业务错误 !== undefined) {
+          throw new AggregateError([业务错误, 停止错误], "Kody command routing and bridge cleanup both failed");
+        }
+        throw 停止错误;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }, 30000);
+
   it("probes configuration and Goal events over the real bridge with a simulated upstream", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-appserver-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");

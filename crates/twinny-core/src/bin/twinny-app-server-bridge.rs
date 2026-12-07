@@ -32,6 +32,7 @@ use twinny_core::codex::goal_resume::{
 };
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
+use twinny_core::command_router::{命令协议值, 解析斜杠命令};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -1407,6 +1408,32 @@ async fn 运行(
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
                             }
                         }
+                    },
+                    Some("command/parse") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("");
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("");
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 3)
+                            && !编号.is_empty()
+                            && 编号.len() <= 1024
+                            && !输入.is_empty()
+                            && 输入.len() <= 64 * 1024;
+                        let mut 帧 = json!({"type":"command/parseResponse","requestId":编号});
+                        if 有效 {
+                            match 解析斜杠命令(输入) {
+                                Ok(命令) => 帧["result"] = json!({"command":命令协议值(&命令)}),
+                                Err(错误) => 帧["error"] = json!({
+                                    "code":"COMMAND_INVALID_ARGUMENT",
+                                    "message":错误.to_string(),
+                                }),
+                            }
+                        } else {
+                            帧["error"] = json!({
+                                "code":"COMMAND_INVALID_ARGUMENT",
+                                "message":"invalid command parse request",
+                            });
+                        }
+                        if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                        continue;
                     },
                     Some("goal/read") => {
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
