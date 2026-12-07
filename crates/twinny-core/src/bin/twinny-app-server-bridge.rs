@@ -365,6 +365,15 @@ fn 输出(
     Ok(())
 }
 
+fn 上游通知帧(消息: Value) -> Value {
+    let 事件 = 解析会话名称通知(&消息);
+    let mut 帧 = json!({"type":"upstream", "message":消息});
+    if let Some(事件) = 事件 {
+        帧["derivedEvent"] = 事件;
+    }
+    帧
+}
+
 fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
     let 对象 = 消息.as_object().ok_or("invalid goal command")?;
     if 对象.len() != 6 {
@@ -1139,9 +1148,7 @@ async fn 运行(
                         && let Some(项) = 活动.get_mut(线程) {
                         项.诊断.结束轮次(轮次, 状态);
                     }
-                    let 名称事件 = 解析会话名称通知(&v);
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
-                    if let Some(事件) = 名称事件 && let Err(e) = 输出(输出队列, 字节, 事件) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v)) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
@@ -2177,6 +2184,30 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 名称通知在队列和字节边界整体交付() {
+        use super::*;
+        let 原始 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"n"}});
+        let 帧 = 上游通知帧(原始.clone());
+        let 大小 = serde_json::to_vec(&帧).unwrap().len();
+        let (发送, mut 接收) = mpsc::channel(1);
+        let 字节 = AtomicUsize::new(0);
+        输出(&发送, &字节, 帧.clone()).unwrap();
+        assert_eq!(字节.load(Ordering::Acquire), 大小);
+        assert!(输出(&发送, &字节, 帧.clone()).is_err());
+        assert_eq!(字节.load(Ordering::Acquire), 大小);
+        let 收到: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
+        assert_eq!(收到["message"], 原始);
+        assert_eq!(
+            收到["derivedEvent"],
+            json!({"type":"thread/nameUpdated","threadId":"t","name":"n"})
+        );
+        assert!(接收.try_recv().is_err());
+        字节.store(输出字节上限 - 大小 + 1, Ordering::Release);
+        assert!(输出(&发送, &字节, 帧).is_err());
+        assert_eq!(字节.load(Ordering::Acquire), 输出字节上限 - 大小 + 1);
+        assert!(接收.try_recv().is_err());
+    }
     #[test]
     fn 会话名称通知兼容字段和空白并忽略无效消息() {
         use super::*;

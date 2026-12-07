@@ -18,12 +18,16 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
       nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
     const events: unknown[] = [];
-    server.on("notification", (message) => { if (message.method === "thread/name/updated") events.push("raw"); });
+    server.on("notification", (message) => { if (message.method === "thread/name/updated") events.push(message); });
     server.on("threadNameUpdated", (update) => events.push(update));
     try {
       await server.start();
       await server.protocol.request("test/thread-name", {});
-      expect(events).toEqual(["raw", { threadId: "t", name: "Title" }, "raw"]);
+      expect(events).toEqual([
+        { method: "thread/name/updated", params: { threadId: " ", thread_id: " t ", thread_name: " Title " } },
+        { threadId: "t", name: "Title" },
+        { method: "thread/name/updated", params: { threadId: " ", name: "bad" } },
+      ]);
     } finally {
       await server.stop();
       rmSync(dir, { recursive: true, force: true });

@@ -194,7 +194,10 @@ export class 原生桥接传输 {
         const 消息 = 事件.type === "upstream"
           ? 事件.message
           : { method: this.控制方法, params: 事件 };
-        if (!this.协议输入.write(`${JSON.stringify(消息)}\n`)) {
+        if (事件.type === "upstream" && 事件.derivedEvent !== undefined && !是对象(事件.derivedEvent)) return this.失败();
+        const 派生 = 事件.type === "upstream" && 事件.derivedEvent !== undefined
+          ? `${JSON.stringify({ method: this.控制方法, params: 事件.derivedEvent })}\n` : "";
+        if (!this.协议输入.write(`${JSON.stringify(消息)}\n${派生}`)) {
           this.等待排空 = true;
           this.上游输出.pause();
         }
