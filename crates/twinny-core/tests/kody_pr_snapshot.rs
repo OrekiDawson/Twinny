@@ -2,12 +2,25 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
 
 struct 夹具(PathBuf);
+
+static 夹具序号: AtomicU64 = AtomicU64::new(0);
+
+fn 创建夹具(前缀: &str, 编号: u128) -> 夹具 {
+    let 序号 = 夹具序号.fetch_add(1, Ordering::Relaxed);
+    let 路径 = std::env::temp_dir().join(format!(
+        "{前缀}-{}-{编号}-{序号}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&路径).unwrap();
+    夹具(路径)
+}
 
 impl Drop for 夹具 {
     fn drop(&mut self) {
@@ -27,9 +40,7 @@ async fn 执行场景(变化: &str) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let 根 =
-        夹具(std::env::temp_dir().join(format!("kody-snapshot-{}-{编号}", std::process::id())));
-    std::fs::create_dir(&根.0).unwrap();
+    let 根 = 创建夹具("kody-snapshot", 编号);
     let 仓库 = format!("fixture{编号}/repo");
     std::fs::write(根.0.join("repo"), &仓库).unwrap();
     if 变化 == "lock" {
@@ -159,9 +170,7 @@ fn 隔离运行(变化: &str) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let 根 =
-        夹具(std::env::temp_dir().join(format!("kody-isolated-{}-{编号}", std::process::id())));
-    std::fs::create_dir(&根.0).unwrap();
+    let 根 = 创建夹具("kody-isolated", 编号);
     let 状态目录 = 根.0.join("测试状态");
     let 输出 = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "隔离子进程", "--ignored", "--nocapture"])
