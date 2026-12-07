@@ -81,6 +81,10 @@ def 明确的字符串范围(源码):
     # 遇到可能为正则、除法或模板的歧义时停止排除，避免隐藏真实导入。
     范围 = []
     位置 = 0
+    if 源码.startswith("#!"):
+        结束 = 行终止符模式.search(源码, 2)
+        位置 = 结束.start() if 结束 else len(源码)
+        范围.append((0, 位置))
     while 位置 < len(源码):
         字符 = 源码[位置]
         if 字符 in "`<":
@@ -214,7 +218,7 @@ def 检查迁移守卫(root=ROOT):
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
                             字符串范围 = 明确的字符串范围(content)
                             字符串起点 = [开始 for 开始, _ in 字符串范围]
-                            候选起点 = []
+                            尚未命中 = set(range(len(退役导入规则)))
                             for 候选 in 导入候选模式.finditer(content):
                                 起点 = 候选.start()
                                 范围索引 = bisect_right(字符串起点, 起点) - 1
@@ -222,9 +226,13 @@ def 检查迁移守卫(root=ROOT):
                                     continue
                                 if content[起点] != "." and 起点 and 是JS标识符组成字符(content[起点 - 1]):
                                     continue
-                                候选起点.append(起点)
-                            for ident, specifier, 退役导入模式 in 退役导入规则:
-                                if any(退役导入模式.match(content, 起点) for 起点 in 候选起点):
+                                for 索引 in tuple(尚未命中):
+                                    if 退役导入规则[索引][2].match(content, 起点):
+                                        尚未命中.remove(索引)
+                                if not 尚未命中:
+                                    break
+                            for 索引, (ident, specifier, _) in enumerate(退役导入规则):
+                                if 索引 not in 尚未命中:
                                     errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
