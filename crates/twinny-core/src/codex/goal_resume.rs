@@ -1716,11 +1716,9 @@ mod tests {
                     .unwrap()
                     .map(|项| 项.unwrap().path())
                     .find(|路径| {
-                        路径
-                            .file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .ends_with(".locktarget.lock")
+                        let 名称 = 路径.file_name().unwrap().to_string_lossy();
+                        名称.starts_with("twinny-goal-resume-")
+                            && 名称.ends_with(".locktarget.lock")
                     })
                     .unwrap();
                 std::fs::set_times(
@@ -1849,11 +1847,8 @@ mod tests {
             .unwrap()
             .map(|项| 项.unwrap().path())
             .find(|路径| {
-                路径
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .ends_with(".locktarget.lock")
+                let 名称 = 路径.file_name().unwrap().to_string_lossy();
+                名称.starts_with("twinny-goal-resume-") && 名称.ends_with(".locktarget.lock")
             })
             .unwrap();
         std::fs::set_times(
