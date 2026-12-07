@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 use serde_json::{json, Value};
-use twinny_core::codex::app_server::AppServerProcess;
+use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 
 #[derive(serde::Serialize)]
 struct DesktopInfo {
@@ -77,6 +77,39 @@ async fn resume_session(id: String) -> Result<SessionHistory, &'static str> {
     result
 }
 
+fn completed_turn(event: &Value, thread_id: &str, turn_id: &str) -> bool {
+    event.get("method").and_then(Value::as_str) == Some("turn/completed")
+        && event.pointer("/params/threadId").and_then(Value::as_str) == Some(thread_id)
+        && event.pointer("/params/turn/id").and_then(Value::as_str) == Some(turn_id)
+}
+
+#[tauri::command]
+async fn send_turn(id: String, text: String) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
+        return Err("invalid_input");
+    }
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
+        process.request(2, "thread/resume", json!({"threadId": id})).await.map_err(|_| "resume_failed")?;
+        let response = process.request(3, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]})).await.map_err(|_| "result_unknown")?;
+        let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+        loop {
+            match process.next_event().await.map_err(|_| "result_unknown")? {
+                AppServerEvent::Notification(event) if completed_turn(&event, &id, &turn_id) => break,
+                AppServerEvent::Notification(_) | AppServerEvent::Message(_) | AppServerEvent::Response(_) | AppServerEvent::Stderr(_) => {},
+                _ => return Err("result_unknown"),
+            }
+        }
+        let response = process.request(4, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+        parse_history(response, &id).map_err(|_| "result_unknown")
+    }).await.unwrap_or(Err("result_unknown"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    result
+}
+
 fn parse_sessions(value: Value) -> Result<Vec<Session>, &'static str> {
     let data = value.pointer("/result/data").and_then(Value::as_array).ok_or("invalid_response")?;
     data.iter().map(|item| {
@@ -132,6 +165,14 @@ mod tests {
         assert!(parse_history(json!({"result":{"thread":{"id":"a"}}}), "a").is_err());
     }
 
+    #[test]
+    fn only_matching_turn_completion_is_accepted() {
+        let event = json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t"}}});
+        assert!(completed_turn(&event, "a", "t"));
+        assert!(!completed_turn(&event, "b", "t"));
+        assert!(!completed_turn(&event, "a", "other"));
+    }
+
     #[tokio::test]
     async fn missing_engine_is_an_error() {
         let result = AppServerProcess::spawn("twinny-nonexistent-engine-3f5967", std::env::temp_dir(), None).await;
@@ -147,11 +188,26 @@ mod tests {
         assert!(history.entries.iter().any(|entry| entry.text == "isolated smoke test"));
         assert!(resume_session("00000000-0000-0000-0000-000000000000".into()).await.is_err());
     }
+
+    #[tokio::test]
+    #[ignore = "requires isolated CODEX_HOME and a real persisted session"]
+    async fn sends_real_turn_in_isolated_session() {
+        let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test session id");
+        let result = tokio::time::timeout(Duration::from_secs(60), send_turn(id, "isolated desktop execution test".into())).await;
+        match result {
+            Ok(Ok(history)) => {
+                assert!(history.entries.iter().any(|entry| entry.text == "isolated desktop execution test"));
+                eprintln!("real turn returned history; errors: {}", history.entries.iter().filter(|entry| entry.kind == "error").count());
+            }
+            Ok(Err(error)) => panic!("real turn did not return history: {error}"),
+            Err(_) => panic!("real turn did not complete within test deadline"),
+        }
+    }
 }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
