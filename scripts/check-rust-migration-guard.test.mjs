@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { checkLanguageBoundary, checkMigrationGuard } from "./check-rust-migration-guard.mjs";
+import { 检查旧后端提交范围, checkLanguageBoundary, checkMigrationGuard, checkNodeBackendGrowth } from "./check-rust-migration-guard.mjs";
 
 function 隔离Git环境(执行) {
   const 配置目录 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-config-"));
@@ -188,6 +188,19 @@ test("语言边界配置错误时拒绝通过", (t) => {
   assert.match(checkLanguageBoundary(root, files).join("\n"), /必须包含/);
 });
 
+test("含换行的 Git 路径和清单键在诊断中保持单行", (t) => {
+  const { root, policy, save, files } = languageFixture(t);
+  const 文件错误 = checkLanguageBoundary(root, [...files, "src/line\nbreak.ts"]);
+  assert.ok(文件错误.some((项) => 项.includes('"src/line\\nbreak.ts"')));
+  assert.ok(文件错误.every((项) => !项.includes("src/line\nbreak.ts")));
+
+  policy.allowedFiles["src/key\nbreak.ts"] = "非法测试键";
+  save();
+  const 清单错误 = checkLanguageBoundary(root, files);
+  assert.ok(清单错误.some((项) => 项.includes('"src/key\\nbreak.ts"')));
+  assert.ok(清单错误.every((项) => !项.includes("src/key\nbreak.ts")));
+});
+
 test("无 shebang 脚本和 PowerShell 模块需要登记", (t) => {
   const { root, files } = languageFixture(t);
   writeFileSync(path.join(root, "scripts", "task"), "echo task\n");
@@ -302,3 +315,217 @@ test("文本资源摘要兼容跨块 CRLF 和末尾回车", (t) => {
   save();
   assert.deepEqual(checkLanguageBoundary(root, [...files, "NOTICE"]), []);
 });
+
+function 后端增长快照(t) {
+  const { root: 仓库根目录, policy: 边界清单, save: 保存清单 } = languageFixture(t);
+  const 执行Git = (...args) => execFileSync("git", args, { cwd: 仓库根目录, encoding: "utf8" }).trim();
+  执行Git("init", "-q");
+  执行Git("config", "user.name", "Twinny Test");
+  执行Git("config", "user.email", "test@example.invalid");
+  执行Git("config", "core.autocrlf", "false");
+  const 提交 = () => {
+    执行Git("add", "-A");
+    执行Git("commit", "-qm", "测试快照");
+    return 执行Git("rev-parse", "HEAD");
+  };
+  const 适配器 = "src/adapter.ts";
+  const 写入 = (文件, 内容) => writeFileSync(path.join(仓库根目录, 文件), 内容);
+  边界清单.allowedFiles[适配器] = "通信适配";
+  保存清单();
+  写入(适配器, "export {};\n");
+  const 基线提交 = 提交();
+  return { 仓库根目录, 边界清单, 保存清单, 执行Git, 提交, 适配器, 写入, 基线提交 };
+}
+
+test("旧 Node 生产后端不能通过已允许的通信适配文件净增长", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  写入(适配器, "export const extra = '新增业务';\n");
+  const 头提交 = 提交();
+  assert.match(checkNodeBackendGrowth(仓库根目录, 基线提交, 头提交).join("\n"), /旧 Node 生产后端净增长/);
+  assert.match(checkNodeBackendGrowth(仓库根目录, 基线提交, 头提交).join("\n"), /src\/adapter.ts/);
+}));
+
+test("迁移清理可抵消必要适配增长，保留 UI、Rust 及跨语言测试", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  rmSync(path.join(仓库根目录, "src", "old.ts"));
+  写入(适配器, "export const x = 1;\n");
+  写入("src/recovery.e2e.test.ts", "test();\n".repeat(100));
+  写入("src/core.rs", "fn main() {}\n".repeat(100));
+  mkdirSync(path.join(仓库根目录, "ui"));
+  写入("ui/View.tsx", "export {};\n".repeat(100));
+  assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()), []);
+}));
+
+test("旧后端 JSX 和 TSX 生产源码增长不能绕过门禁", (测试上下文) => 隔离Git环境(() => {
+  const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(测试上下文);
+  写入("src/backend.jsx", "export const value = 1;\n");
+  写入("src/backend.tsx", "export const value = 2;\n");
+  const 错误 = checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()).join("\n");
+  assert.match(错误, /旧 Node 生产后端净增长/);
+  assert.match(错误, /src\/backend\.jsx/);
+  assert.match(错误, /src\/backend\.tsx/);
+}));
+
+for (const 测试文件 of ["src/组件.test.jsx", "src/组件.spec.tsx"]) {
+  test(`${测试文件} 不计入旧后端生产增长`, (测试上下文) => 隔离Git环境(() => {
+    const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(测试上下文);
+    写入(测试文件, "test();\n".repeat(100));
+    assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()), []);
+  }));
+}
+
+test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 变更前文件哈希 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
+  写入(适配器, "export const repair = '修复';\n");
+  const 变更后文件哈希 = 执行Git("hash-object", 适配器);
+  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "作者授权的必要阻断修复" }];
+  保存清单();
+  const 头提交 = 提交();
+  assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 头提交), []);
+  写入(适配器, "export const unrelated = '无关额外扩张';\n");
+  assert.match(checkNodeBackendGrowth(仓库根目录, 头提交, 提交()).join("\n"), /旧 Node 生产后端净增长/);
+}));
+
+test("历史增长例外在文件回退后不能授权后续相同增长", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 变更前文件哈希 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
+  写入(适配器, "export const repair = '首次获批增长';\n");
+  const 变更后文件哈希 = 执行Git("hash-object", 适配器);
+  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "首次获批的必要阻断修复" }];
+  保存清单();
+  提交();
+  写入(适配器, "export {};\n");
+  保存清单();
+  const 回退后基线 = 提交();
+  写入(适配器, "export const repair = '首次获批增长';\n");
+  assert.match(checkNodeBackendGrowth(仓库根目录, 回退后基线, 提交()).join("\n"), /旧 Node 生产后端净增长/);
+}));
+
+test("合批推送按提交边界保留授权增长和后续缩减", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 变更前文件哈希 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
+  写入(适配器, "export const repair = '首次授权的较长适配增长';\n");
+  const 变更后文件哈希 = 执行Git("hash-object", 适配器);
+  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "首次获批" }];
+  保存清单();
+  const 第一提交 = 提交();
+  写入(适配器, "export const 缩减 = '后续缩减';\n");
+  const 第二提交 = 提交();
+  assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 第一提交), []);
+  assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 第一提交, 第二提交), []);
+}));
+
+test("双父合并只按第一父链核验主干边界", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 主分支 = 执行Git("branch", "--show-current");
+  执行Git("checkout", "-q", "-b", "side");
+  写入(适配器, "export const a = 1;\n");
+  提交();
+  rmSync(path.join(仓库根目录, "src", "old.ts"));
+  提交();
+  执行Git("checkout", "-q", 主分支);
+  mkdirSync(path.join(仓库根目录, "docs"), { recursive: true });
+  写入("docs/main.txt", "main\n");
+  const 主干提交 = 提交();
+  执行Git("merge", "--no-ff", "side", "-m", "双父合并");
+  const 合并提交 = 执行Git("rev-parse", "HEAD");
+  const 报告 = [];
+  assert.deepEqual(检查旧后端提交范围(仓库根目录, 基线提交, "HEAD", (项) => 报告.push(项)), []);
+  const 边界报告 = 报告.filter((项) => 项.startsWith("核验主干边界："));
+  assert.equal(边界报告.length, 2);
+  assert.match(边界报告[0], new RegExp(基线提交 + "\\.\\."));
+  assert.match(边界报告[0], new RegExp(主干提交));
+  assert.match(边界报告[1], new RegExp(主干提交 + "\\.\\."));
+  assert.match(边界报告[1], new RegExp(合并提交));
+}));
+
+test("第二父提交基线按实际第一父快照核验", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 执行Git, 适配器, 写入, 提交 } = 后端增长快照(t);
+  const 主分支 = 执行Git("branch", "--show-current");
+  写入("src/主干存量.ts", "export const 主干旧实现 = 1;\n".repeat(100));
+  const 分叉提交 = 提交();
+  执行Git("checkout", "-q", "-b", "side");
+  rmSync(path.join(仓库根目录, "src", "主干存量.ts"));
+  写入("src/侧支清理.ts", "export {};\n");
+  const 第二父提交 = 提交();
+  执行Git("checkout", "-q", 主分支);
+  写入("src/主干增长.ts", "export const 主干增长 = 1;\n".repeat(10));
+  const 第一父提交 = 提交();
+  执行Git("merge", "--no-ff", "side", "-m", "以第二父为基线");
+  const 合并提交 = 执行Git("rev-parse", "HEAD");
+  const 报告 = [];
+
+  const 错误 = 检查旧后端提交范围(仓库根目录, 第二父提交, "HEAD", (项) => 报告.push(项)).join("\n");
+  assert.match(错误, /src\/主干增长\.ts/);
+  assert.doesNotMatch(错误, /src\/主干存量\.ts/);
+  assert.ok(报告.includes(`核验主干边界：${分叉提交}..${第一父提交}`));
+  assert.ok(报告.includes(`核验主干边界：${第一父提交}..${合并提交}`));
+  assert.notEqual(第二父提交, 第一父提交);
+  assert.notEqual(分叉提交, 第一父提交);
+}));
+
+test("双父合并后的主干边界仍拒绝未授权增长", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  写入(适配器, "export const 未获授权 = true;\n");
+  assert.match(检查旧后端提交范围(仓库根目录, 基线提交, 提交()).join("\n"), /旧 Node 生产后端净增长/);
+}));
+
+test("范围核验保留早期违规并在快照读取失败后继续", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  写入(适配器, "export const 首次未获授权 = true;\n");
+  提交();
+  const 路径字节 = Buffer.concat([
+    Buffer.from(path.join(仓库根目录, "src") + path.sep),
+    Buffer.from("无效-UTF-8-"),
+    Buffer.from([0xff]),
+    Buffer.from(".ts"),
+  ]);
+  writeFileSync(路径字节, "export {};\n");
+  const 坏提交 = 提交();
+  rmSync(路径字节);
+  const 清理提交 = 提交();
+  写入(适配器, "export const 后续再次未获授权 = true;\n");
+  const 头提交 = 提交();
+  const 报告 = [];
+
+  const 坏提交错误 = 检查旧后端提交范围(仓库根目录, 基线提交, 坏提交);
+  assert.equal(坏提交错误.filter((项) => /Git 路径不是有效 UTF-8/.test(项)).length, 1);
+  const 清理提交错误 = 检查旧后端提交范围(仓库根目录, 基线提交, 清理提交);
+  assert.equal(清理提交错误.filter((项) => /Git 路径不是有效 UTF-8/.test(项)).length, 2);
+  const 错误 = 检查旧后端提交范围(仓库根目录, 基线提交, "HEAD", (项) => 报告.push(项));
+  assert.equal(错误.filter((项) => /旧 Node 生产后端净增长/.test(项)).length, 2);
+  assert.equal(错误.filter((项) => /Git 路径不是有效 UTF-8/.test(项)).length, 2);
+  assert.ok(报告.some((项) => 项.endsWith(`..${头提交}`)));
+}));
+
+test("含行终止符的旧后端路径仍计入增长且日志保持单行", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  const 特殊路径 = "src/line\nbreak.ts";
+  写入(特殊路径, "export const增长 = 1;\n");
+  const 错误 = checkNodeBackendGrowth(仓库根目录, 基线提交, 提交());
+  assert.match(错误.join("\n"), /旧 Node 生产后端净增长/);
+  assert.ok(错误.some((项) => 项.includes('"src/line\\nbreak.ts"')));
+  assert.ok(错误.every((项) => !项.includes("src/line\nbreak.ts")));
+}));
+
+test("非 UTF-8 Git 路径拒绝统计而不是发生键冲突", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 提交, 基线提交 } = 后端增长快照(t);
+  const 路径字节 = Buffer.concat([
+    Buffer.from(path.join(仓库根目录, "src") + path.sep),
+    Buffer.from("无效-UTF-8-"),
+    Buffer.from([0xff]),
+    Buffer.from(".ts"),
+  ]);
+  writeFileSync(路径字节, "export {};\n");
+  const 错误 = checkNodeBackendGrowth(仓库根目录, 基线提交, 提交());
+  assert.match(错误.join("\n"), /Git 路径不是有效 UTF-8/);
+}));
+
+test("基线丢失或例外格式无效时拒绝通过", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 边界清单, 保存清单, 提交, 基线提交 } = 后端增长快照(t);
+  assert.match(checkNodeBackendGrowth(仓库根目录, "missing-ref").join("\n"), /无法核验旧 Node 后端增长/);
+  边界清单.approvedBackendGrowth = [{ path: "src/adapter.ts", before: null, after: "不合法", issue: 1, reason: "测试" }];
+  保存清单();
+  assert.match(checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()).join("\n"), /无效的旧 Node 后端增长例外/);
+}));

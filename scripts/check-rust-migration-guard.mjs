@@ -169,11 +169,15 @@ function 读取快照文本属性(仓库根目录, 文件) {
 
 function safeSourcePath(file) {
   return typeof file === "string" && file !== "" &&
-    !/[\\:\0*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
+    !/[\\:\0-\x1f\x7f*?]/.test(file) && file.split("/").every((part) => part && part !== "." && part !== "..");
 }
 
 function plainRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function 显示单行值(值) {
+  return JSON.stringify(String(值));
 }
 
 export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
@@ -199,17 +203,17 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
   for (const [file, hash] of Object.entries(frozenLegacy)) {
     if (!safeSourcePath(file) || !file.startsWith("src/") || !sourceExtension.test(file) ||
         typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
-      errors.push(`无效的存量冻结项：${file}`);
+      errors.push(`无效的存量冻结项：${显示单行值(file)}`);
     } else if (!files.has(file)) {
-      errors.push(`冻结项已删除，请同步移除登记：${file}`);
+      errors.push(`冻结项已删除，请同步移除登记：${显示单行值(file)}`);
     }
-    if (Object.hasOwn(allowedFiles, file)) errors.push(`重复分类：${file}`);
+    if (Object.hasOwn(allowedFiles, file)) errors.push(`重复分类：${显示单行值(file)}`);
   }
   for (const [file, purpose] of Object.entries(allowedFiles)) {
     if (!safeSourcePath(file) || typeof purpose !== "string" || !purpose.trim()) {
-      errors.push(`无效的非 Rust 例外项：${file}`);
+      errors.push(`无效的非 Rust 例外项：${显示单行值(file)}`);
     } else if (!files.has(file)) {
-      errors.push(`例外文件已删除，请同步移除登记：${file}`);
+      errors.push(`例外文件已删除，请同步移除登记：${显示单行值(file)}`);
     }
   }
 
@@ -218,16 +222,16 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         typeof 资源登记项.purpose !== "string" || !资源登记项.purpose.trim() ||
         !["text", "binary"].includes(资源登记项.kind) ||
         typeof 资源登记项.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(资源登记项.sha256)) {
-      errors.push(`无效的非代码资源项：${file}`);
+      errors.push(`无效的非代码资源项：${显示单行值(file)}`);
     } else if (!files.has(file)) {
-      errors.push(`资源文件已删除，请同步移除登记：${file}`);
+      errors.push(`资源文件已删除，请同步移除登记：${显示单行值(file)}`);
     }
-    if (Object.hasOwn(allowedFiles, file) || Object.hasOwn(frozenLegacy, file)) errors.push(`重复分类：${file}`);
+    if (Object.hasOwn(allowedFiles, file) || Object.hasOwn(frozenLegacy, file)) errors.push(`重复分类：${显示单行值(file)}`);
   }
 
   for (const file of files) {
     if (!safeSourcePath(file)) {
-      errors.push(`无效 Git 文件路径：${file}`);
+      errors.push(`无效 Git 文件路径：${显示单行值(file)}`);
       continue;
     }
     const absolute = path.join(root, file);
@@ -268,10 +272,178 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
         errors.push(`未用 Rust 违规：${file}（冻结的旧实现已修改；请迁移至 Rust）`);
       }
     } catch (error) {
-      errors.push(`无法检查 ${file}：${error.message}`);
+      errors.push(`无法检查 ${显示单行值(file)}：${error.message}`);
     }
   }
   return errors;
+}
+
+// 旧 Node 后端的体积只允许单向减少。按提交树比较，不受工作区换行或文件重命名影响。
+const 旧后端扩展名 = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const 测试源码 = /(?:^|\/)(?:__tests__|tests|fixtures)(?:\/|$)|\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
+
+function 是旧后端源码(文件) {
+  return 文件.startsWith("src/") && 旧后端扩展名.test(文件) && !测试源码.test(文件);
+}
+
+function 后端快照(仓库根目录, 引用) {
+  const 提交 = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", 引用 + "^{commit}"], {
+    cwd: 仓库根目录, encoding: "utf8",
+  }).trim();
+  const 原记录 = execFileSync("git", ["ls-tree", "-r", "-l", "-z", 提交, "--", "src"], {
+    cwd: 仓库根目录, encoding: "buffer", maxBuffer: 16 * 1024 * 1024,
+  });
+  const 记录 = [];
+  let 起点 = 0;
+  for (let 位置 = 0; 位置 < 原记录.length; 位置++) {
+    if (原记录[位置] !== 0) continue;
+    记录.push(原记录.subarray(起点, 位置));
+    起点 = 位置 + 1;
+  }
+  const 文件 = new Map();
+  for (const 项 of 记录) {
+    const 分隔 = 项.indexOf(9);
+    if (分隔 < 0) throw new Error("Git 树记录缺少路径分隔符");
+    const 头 = 项.subarray(0, 分隔).toString("ascii").trim();
+    const 路径字节 = 项.subarray(分隔 + 1);
+    let 路径;
+    try {
+      路径 = new TextDecoder("utf-8", { fatal: true }).decode(路径字节);
+    } catch {
+      throw new Error("Git 路径不是有效 UTF-8：" + 路径字节.toString("hex"));
+    }
+    if (!是旧后端源码(路径)) continue;
+    const [, 类型, 对象, 字节数] = 头.split(/\s+/);
+    if (类型 !== "blob" || !/^\d+$/.test(字节数)) throw new Error("无法统计旧后端源文件：" + 显示单行值(路径));
+    文件.set(路径字节.toString("hex"), { 路径, 对象, 字节数: Number(字节数) });
+  }
+  return { 提交, 文件 };
+}
+
+function 增长例外键(项) {
+  return JSON.stringify([项.path, 项.before, 项.after, 项.issue, 项.reason]);
+}
+
+function 基线增长例外(仓库根目录, 提交) {
+  const 边界清单 = JSON.parse(execFileSync("git", ["show", 提交 + ":.github/rust-language-boundary.policy"], {
+    cwd: 仓库根目录, encoding: "utf8",
+  }));
+  const 例外 = 边界清单.approvedBackendGrowth ?? [];
+  if (!Array.isArray(例外)) throw new Error("基线旧 Node 后端增长例外须为数组");
+  return new Set(例外.filter(plainRecord).map(增长例外键));
+}
+
+export function checkNodeBackendGrowth(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
+  try {
+    const 旧 = 后端快照(仓库根目录, 基线);
+    const 新 = 后端快照(仓库根目录, 头提交);
+    return 检查旧后端快照(仓库根目录, 旧, 新, 报告);
+  } catch (错误) {
+    return ["无法核验旧 Node 后端增长：" + 错误.message];
+  }
+}
+
+function 检查旧后端快照(仓库根目录, 旧, 新, 报告) {
+  try {
+    const 边界清单 = JSON.parse(execFileSync("git", ["show", 新.提交 + ":.github/rust-language-boundary.policy"], {
+      cwd: 仓库根目录, encoding: "utf8",
+    }));
+    const 例外 = 边界清单.approvedBackendGrowth ?? [];
+    if (!Array.isArray(例外)) return ["旧 Node 后端增长例外须为数组"];
+    const 基线例外 = 基线增长例外(仓库根目录, 旧.提交);
+    const 本次例外 = 例外.filter((项) => !基线例外.has(增长例外键(项)));
+    const 已登记 = new Set();
+    for (const 项 of 例外) {
+      if (!plainRecord(项) || !safeSourcePath(项.path) || !是旧后端源码(项.path) ||
+          已登记.has(项.path) || (项.before !== null && (typeof 项.before !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(项.before))) ||
+          typeof 项.after !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(项.after) ||
+          !Number.isSafeInteger(项.issue) || 项.issue <= 0 || typeof 项.reason !== "string" || !项.reason.trim()) {
+        return ["无效的旧 Node 后端增长例外：须登记精确路径、前后 blob、Issue 和必要阻断修复原因"];
+      }
+      已登记.add(项.path);
+    }
+    let 净增 = 0;
+    let 已登记增长 = 0;
+    const 增长 = [];
+    for (const 文件键 of new Set([...旧.文件.keys(), ...新.文件.keys()])) {
+      const 旧文件 = 旧.文件.get(文件键);
+      const 新文件 = 新.文件.get(文件键);
+      const 路径 = 新文件?.路径 ?? 旧文件.路径;
+      const 差值 = (新文件?.字节数 ?? 0) - (旧文件?.字节数 ?? 0);
+      净增 += 差值;
+      if (差值 > 0) {
+        const 许可 = 本次例外.find(项 => 项.path === 路径 && 项.before === (旧文件?.对象 ?? null) && 项.after === 新文件.对象);
+        if (许可) 已登记增长 += 差值;
+        增长.push(JSON.stringify(路径) + " +" + 差值 + " B" + (许可 ? "（登记例外 #" + 许可.issue + "，须核实作者授权）" : ""));
+      }
+    }
+    报告("旧 Node 生产后端净变化：" + (净增 >= 0 ? "+" : "") + 净增 + " B（已登记例外 " + 已登记增长 + " B）");
+    for (const 明细 of 增长) 报告(明细);
+    if (净增 > 已登记增长) {
+      return ["未用 Rust 违规：旧 Node 生产后端净增长 " + 净增 + " B（已登记例外 " + 已登记增长 +
+        " B）。请在同一 PR 移除被接管的旧实现；必要阻断修复须经作者授权并登记精确变更。",
+        ...增长];
+    }
+    return [];
+  } catch (错误) {
+    return ["无法核验旧 Node 后端增长：" + 错误.message];
+  }
+}
+
+export function 检查旧后端提交范围(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
+  try {
+    const 解析提交 = (引用) => execFileSync(
+      "git",
+      ["rev-parse", "--verify", "--end-of-options", 引用 + "^{commit}"],
+      { cwd: 仓库根目录, encoding: "utf8" },
+    ).trim();
+    const 基线提交 = 解析提交(基线);
+    const 目标头提交 = 解析提交(头提交);
+    const 提交列表 = execFileSync(
+      "git",
+      ["rev-list", "--first-parent", "--reverse", `${基线提交}..${目标头提交}`],
+      { cwd: 仓库根目录, encoding: "utf8" },
+    ).trim().split(/\r?\n/).filter(Boolean);
+    const 错误 = [];
+    let 上个快照;
+    for (const 提交 of 提交列表) {
+      try {
+        const 父提交 = execFileSync("git", ["rev-parse", `${提交}^1`], {
+          cwd: 仓库根目录, encoding: "utf8",
+        }).trim();
+        报告(`核验主干边界：${父提交}..${提交}`);
+        let 旧快照;
+        try {
+          旧快照 = 上个快照?.提交 === 父提交
+            ? 上个快照
+            : 后端快照(仓库根目录, 父提交);
+        } catch (错误信息) {
+          错误.push(`无法核验旧 Node 后端主干父提交 ${父提交}：${错误信息.message}`);
+        }
+        let 当前快照;
+        try {
+          当前快照 = 后端快照(仓库根目录, 提交);
+          上个快照 = 当前快照;
+        } catch (错误信息) {
+          错误.push(`无法核验旧 Node 后端主干提交 ${提交}：${错误信息.message}`);
+        }
+        if (旧快照 && 当前快照) {
+          错误.push(...检查旧后端快照(仓库根目录, 旧快照, 当前快照, 报告));
+        }
+      } catch (错误信息) {
+        错误.push(`无法核验旧 Node 后端主干边界 ${提交}：${错误信息.message}`);
+      }
+    }
+    const 已核验头提交 = 提交列表.length > 0
+      ? 提交列表.at(-1) === 目标头提交
+      : 基线提交 === 目标头提交;
+    if (!已核验头提交) {
+      错误.push(`无法核验旧 Node 后端主干边界：范围未到达请求头 ${目标头提交}`);
+    }
+    return 错误;
+  } catch (错误) {
+    return ["无法核验旧 Node 后端主干边界：" + 错误.message];
+  }
 }
 
 function listSourceFiles(directory) {
@@ -298,7 +470,26 @@ function isValidJsonPointer(pointer) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const 参数 = process.argv.slice(2);
   const errors = [...checkMigrationGuard(), ...checkLanguageBoundary()];
+  if (参数.length) {
+    let 后端基线;
+    let 后端头提交 = "HEAD";
+    let 后端范围;
+    for (let 位置 = 0; 位置 < 参数.length; 位置 += 2) {
+      if (参数[位置] === "--backend-base" && 参数[位置 + 1]) 后端基线 = 参数[位置 + 1];
+      else if (参数[位置] === "--backend-head" && 参数[位置 + 1]) 后端头提交 = 参数[位置 + 1];
+      else if (参数[位置] === "--backend-range" && 参数[位置 + 1]) 后端范围 = 参数[位置 + 1];
+      else {
+        后端基线 = undefined;
+        后端范围 = undefined;
+        break;
+      }
+    }
+    if (后端范围) errors.push(...检查旧后端提交范围(repositoryRoot, 后端范围, 后端头提交, console.log));
+    else if (!后端基线) errors.push("无效的迁移检查参数");
+    else errors.push(...checkNodeBackendGrowth(repositoryRoot, 后端基线, 后端头提交, console.log));
+  }
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exitCode = 1;
