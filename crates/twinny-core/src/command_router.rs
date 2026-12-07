@@ -502,12 +502,29 @@ impl 审查协调器 {
 
 pub fn 解析斜杠命令(输入: &str) -> Result<命令, 命令错误> {
     let 词 = 分词(输入)?;
-    if 词.first().map(String::as_str) != Some("/kody") {
+    if !词
+        .first()
+        .is_some_and(|名称| 名称.eq_ignore_ascii_case("/kody"))
+    {
         return Err(命令错误::未知命令(
             词.first().cloned().unwrap_or_default(),
         ));
     }
     Ok(命令::Kody(解析子命令参数(&词[1..])?))
+}
+
+#[cfg(test)]
+mod 命令命名空间测试 {
+    use super::解析斜杠命令;
+
+    #[test]
+    fn 命名空间大小写与消息入口一致() {
+        assert_eq!(
+            解析斜杠命令("/KODY status").unwrap(),
+            解析斜杠命令("/kody status").unwrap()
+        );
+        assert!(解析斜杠命令("/KODYx status").is_err());
+    }
 }
 
 fn 解析子命令参数(参数: &[String]) -> Result<Kody命令, 命令错误> {
