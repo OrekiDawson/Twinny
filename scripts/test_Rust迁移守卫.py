@@ -224,7 +224,13 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.检查迁移守卫(self.root), [])
         self.write("src/upper.TS", "import\u00a0'legacy';")
         self.assertIn("src/upper.TS", "\n".join(guard.检查迁移守卫(self.root)))
-        self.write("src/boundary.ts", "éimport 'legacy';")
+        for 标识符 in ("éimport", "变量require", "$import", "a\u0301import", "a\u200cimport", "a\u00b7import"):
+            with self.subTest(标识符=标识符):
+                self.write("src/boundary.ts", 标识符 + "('legacy');")
+                self.assertNotIn("src/boundary.ts", "\n".join(guard.检查迁移守卫(self.root)))
+        self.write("src/boundary.ts", "import('legacy');")
+        self.assertIn("src/boundary.ts", "\n".join(guard.检查迁移守卫(self.root)))
+        self.write("src/boundary.ts", "loader.require('legacy');")
         self.assertIn("src/boundary.ts", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_策略快照拒绝非UTF8和BOM(self):

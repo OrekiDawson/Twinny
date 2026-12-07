@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_GIT_OUTPUT = 16 * 1024 * 1024
@@ -66,6 +67,12 @@ def 读取JSON(path):
     return 解析JSON(path.read_text(encoding="utf-8"))
 
 
+def 是JS标识符组成字符(字符):
+    return 字符 in "$_\u200c\u200d\\\u00b7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u19da\u1885\u1886\u2118\u212e\u309b\u309c" or unicodedata.category(字符) in (
+        "Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Mn", "Mc", "Nd", "Pc"
+    )
+
+
 def 检查迁移守卫(root=ROOT):
     try:
         manifest = 读取JSON(root / ".github/rust-migration-guard.json")
@@ -110,7 +117,7 @@ def 检查迁移守卫(root=ROOT):
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
             空白与注释模式 = r"(?:(?>[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
             for specifier in module["forbiddenImports"]:
-                退役导入模式 = re.compile(r"(?:(?a:\b)from" + 空白与注释模式 + r"|(?a:\b)import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|(?a:\b)require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
+                退役导入模式 = re.compile(r"(?:from" + 空白与注释模式 + r"|import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
                 退役导入规则.append((ident, specifier, 退役导入模式))
             for dependency in module["forbiddenDependencies"]:
                 if any(isinstance(package.get(section), dict) and package[section].get(dependency) for section in ("dependencies", "optionalDependencies", "peerDependencies")):
@@ -153,7 +160,8 @@ def 检查迁移守卫(root=ROOT):
                             filename = 源文件路径.relative_to(root).as_posix()
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
                             for ident, specifier, 退役导入模式 in 退役导入规则:
-                                if 退役导入模式.search(content):
+                                if any(匹配.group().startswith(".") or 匹配.start() == 0 or not 是JS标识符组成字符(content[匹配.start() - 1])
+                                       for 匹配 in 退役导入模式.finditer(content)):
                                     errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
