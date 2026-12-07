@@ -366,7 +366,7 @@ test("旧后端 JSX 和 TSX 生产源码增长不能绕过门禁", (测试上下
   assert.match(错误, /src\/backend\.tsx/);
 }));
 
-for (const 测试文件 of ["src/component.test.jsx", "src/component.spec.tsx"]) {
+for (const 测试文件 of ["src/组件.test.jsx", "src/组件.spec.tsx"]) {
   test(`${测试文件} 不计入旧后端生产增长`, (测试上下文) => 隔离Git环境(() => {
     const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(测试上下文);
     写入(测试文件, "test();\n".repeat(100));
