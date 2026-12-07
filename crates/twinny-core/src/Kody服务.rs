@@ -2217,13 +2217,13 @@ mod tests {
             }
         }
         let 目录路径 = std::env::temp_dir().join(format!(
-                "kody-history-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            "kody-history-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir(&目录路径).unwrap();
         let 目录 = 临时目录(目录路径);
         let 程序 = 目录.0.join("kodus");
