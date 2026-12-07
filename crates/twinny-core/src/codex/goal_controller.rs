@@ -2869,7 +2869,7 @@ mod tests {
                                 .file_name()
                                 .unwrap()
                                 .to_string_lossy()
-                                .starts_with("twinny-goal-running-")
+                                .ends_with(".locktarget.lock")
                         })
                         .unwrap();
                     std::fs::set_times(
