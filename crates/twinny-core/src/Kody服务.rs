@@ -600,7 +600,9 @@ impl Kody服务 {
         能力: &Kody能力,
     ) -> Result<Value, Kody执行错误> {
         let 定位 = self.定位(目标, 上下文).await?;
-        let (历史, 截断) = self.读取审查历史从(&定位, 上下文, 审查历史初始上限).await?;
+        let (历史, 截断) = self
+            .读取审查历史从(&定位, 上下文, 审查历史初始上限, true)
+            .await?;
         let (覆盖, 活动, 当前) = 状态历史覆盖(&历史, &定位.拉取请求.头提交, 截断);
         Ok(json!({
             "status":覆盖,
@@ -1290,7 +1292,7 @@ impl Kody服务 {
         上下文: &Kody运行上下文,
         初始上限: usize,
     ) -> Result<Vec<Value>, Kody执行错误> {
-        let (历史, 截断) = self.读取审查历史从(定位, 上下文, 初始上限).await?;
+        let (历史, 截断) = self.读取审查历史从(定位, 上下文, 初始上限, false).await?;
         if 截断 {
             return Err(Kody执行错误::输出无效(
                 "Kody 审查历史可能被截断，未触发审查",
@@ -1304,6 +1306,7 @@ impl Kody服务 {
         定位: &定位结果,
         上下文: &Kody运行上下文,
         初始上限: usize,
+        活动时停止: bool,
     ) -> Result<(Vec<Value>, bool), Kody执行错误> {
         let 编号 = 定位.拉取请求.编号.to_string();
         let mut 上限 = 初始上限.clamp(审查历史初始上限, 审查历史最大上限);
@@ -1339,7 +1342,13 @@ impl Kody服务 {
                 .get("truncated")
                 .and_then(Value::as_bool)
                 .unwrap_or(列表.len() >= 上限);
-            if 截断 && 上限 < 审查历史最大上限 {
+            if 截断
+                && 上限 < 审查历史最大上限
+                && !(活动时停止
+                    && 列表
+                        .iter()
+                        .any(|项| matches!(审查运行状态(项), "in_progress" | "pending")))
+            {
                 上限 = (上限 * 2).min(审查历史最大上限);
                 continue;
             }
@@ -1931,6 +1940,9 @@ fn 显示状态(结果: &Value) -> String {
     if let Some(覆盖) = 结果.get("coverage").and_then(Value::as_str) {
         行.push(format!("审查覆盖：{覆盖}"));
     }
+    if 结果.get("historyTruncated").and_then(Value::as_bool) == Some(true) {
+        行.push("审查历史已截断，结果可能不完整".to_string());
+    }
     if let Some(状态) = 结果.pointer("/activeReview/status").and_then(Value::as_str) {
         行.push(format!("活动审查：{状态}"));
     }
@@ -2299,12 +2311,20 @@ fi
         );
         std::fs::write(目录.0.join("always-truncated"), "").unwrap();
         let (历史, 截断) = 服务
-            .读取审查历史从(&定位, &上下文, 审查历史初始上限)
+            .读取审查历史从(&定位, &上下文, 审查历史初始上限, true)
             .await
             .unwrap();
         assert!(截断);
         assert_eq!(活动审查(&历史).unwrap()["status"], "in_progress");
         assert_eq!(状态历史覆盖(&历史, "head", true).0, "running-or-queued");
+        assert_eq!(
+            std::fs::read_to_string(目录.0.join("limits")).unwrap(),
+            "20\n40\n40\n20\n"
+        );
+        assert!(
+            显示状态(&json!({"status":"running-or-queued", "historyTruncated":true}))
+                .contains("审查历史已截断")
+        );
         let 成功 = vec![json!({"status":"success", "reviewedCommitSha":"head"})];
         assert_eq!(状态历史覆盖(&成功, "head", true).0, "unknown");
         assert_eq!(状态历史覆盖(&成功, "head", false).0, "current");
