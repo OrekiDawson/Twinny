@@ -356,8 +356,8 @@ test("迁移清理可抵消必要适配增长，保留 UI、Rust 及跨语言测
   assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()), []);
 }));
 
-test("旧后端 JSX 和 TSX 生产源码增长不能绕过门禁", (t) => 隔离Git环境(() => {
-  const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(t);
+test("旧后端 JSX 和 TSX 生产源码增长不能绕过门禁", (测试上下文) => 隔离Git环境(() => {
+  const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(测试上下文);
   写入("src/backend.jsx", "export const value = 1;\n");
   写入("src/backend.tsx", "export const value = 2;\n");
   const 错误 = checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()).join("\n");
@@ -365,6 +365,14 @@ test("旧后端 JSX 和 TSX 生产源码增长不能绕过门禁", (t) => 隔离
   assert.match(错误, /src\/backend\.jsx/);
   assert.match(错误, /src\/backend\.tsx/);
 }));
+
+for (const 测试文件 of ["src/component.test.jsx", "src/component.spec.tsx"]) {
+  test(`${测试文件} 不计入旧后端生产增长`, (测试上下文) => 隔离Git环境(() => {
+    const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(测试上下文);
+    写入(测试文件, "test();\n".repeat(100));
+    assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()), []);
+  }));
+}
 
 test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用", (t) => 隔离Git环境(() => {
   const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
