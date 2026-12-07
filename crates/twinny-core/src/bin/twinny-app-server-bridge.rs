@@ -33,6 +33,7 @@ use twinny_core::codex::goal_resume::{
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::command_router::{命令协议值, 解析斜杠命令};
+use twinny_core::kody_service::{Kody执行错误, Kody服务, Kody运行上下文};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -96,6 +97,41 @@ fn 输出停滞原因(
             "output write stalled".to_owned()
         }
         Err(_) => "output watchdog unavailable".to_owned(),
+    }
+}
+
+fn kody错误协议值(错误: &Kody执行错误) -> Value {
+    match 错误 {
+        Kody执行错误::命令无效(_) => json!({
+            "code":"COMMAND_INVALID_ARGUMENT",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::未选择拉取请求(候选) => json!({
+            "code":"PR_NOT_UNIQUE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+            "candidates":候选,
+        }),
+        Kody执行错误::程序缺失(_) => json!({
+            "code":"COMMAND_CAPABILITY_UNAVAILABLE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令失败(_, _)
+        | Kody执行错误::输出无效(_)
+        | Kody执行错误::工作树无效
+        | Kody执行错误::GitHub仓库无效
+        | Kody执行错误::尚未支持(_) => json!({
+            "code":"COMMAND_FAILED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令超时(_) => json!({
+            "code":"COMMAND_OUTCOME_UNKNOWN",
+            "outcomeUnknown":true,
+            "message":错误.to_string(),
+        }),
     }
 }
 
@@ -919,6 +955,10 @@ async fn 运行(
     let mut 恢复请求编号 = HashSet::<String>::new();
     let 独立读取额度 = Arc::new(tokio::sync::Semaphore::new(8));
     let mut 命令预算 = 在途命令预算::default();
+    let kody服务 = Arc::new(tokio::sync::Mutex::new(Kody服务::default()));
+    let (kody发送, mut kody接收) = mpsc::channel::<(String, Value)>(8);
+    let mut kody预算 = 在途命令预算::default();
+    let mut kody请求编号 = HashSet::<String>::new();
     #[cfg(test)]
     if 配置.测试闸门.is_some()
         && let Ok(值) = std::env::var("TWINNY_TEST_COMMAND_BUDGET")
@@ -1172,6 +1212,11 @@ async fn 运行(
             },
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
+            },
+            Some((编号, 帧)) = kody接收.recv() => {
+                kody请求编号.remove(&编号);
+                kody预算.释放(&编号);
+                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
             },
             Some((线程, 操作, 代次)) = 失权接收.recv() => {
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
@@ -1433,6 +1478,64 @@ async fn 运行(
                             });
                         }
                         if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                        continue;
+                    },
+                    Some("command/execute") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 工作树 = 消息.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 4)
+                            && !编号.is_empty()
+                            && 编号.len() <= 1024
+                            && !输入.is_empty()
+                            && 输入.len() <= 64 * 1024
+                            && !工作树.is_empty()
+                            && 工作树.len() <= 4096
+                            && std::path::Path::new(&工作树).is_dir()
+                            && !kody请求编号.contains(&编号)
+                            && kody请求编号.len() < 64
+                            && kody预算.预留(&编号, 大小);
+                        if !有效 {
+                            if let Err(e) = 输出(输出队列, 字节, json!({
+                                "type":"command/executeResponse",
+                                "requestId":编号,
+                                "error":{
+                                    "code":"COMMAND_INVALID_REQUEST",
+                                    "outcomeUnknown":false,
+                                    "message":"invalid or duplicate command execution request",
+                                }
+                            })) { break Err(e.into()); }
+                            continue;
+                        }
+                        kody请求编号.insert(编号.clone());
+                        let 服务 = Arc::clone(&kody服务);
+                        let 发送 = kody发送.clone();
+                        let 响应编号 = 编号.clone();
+                        tokio::spawn(async move {
+                            let 上下文 = Kody运行上下文 {
+                                工作树: PathBuf::from(&工作树),
+                                配置指纹: "native-context-v1".into(),
+                                范围指纹: "changed-files".into(),
+                            };
+                            let 结果 = {
+                                let mut 服务 = 服务.lock().await;
+                                服务.执行(&输入, &上下文).await
+                            };
+                            let 帧 = match 结果 {
+                                Ok(结果) => json!({
+                                    "type":"command/executeResponse",
+                                    "requestId":响应编号,
+                                    "result":结果,
+                                }),
+                                Err(错误) => json!({
+                                    "type":"command/executeResponse",
+                                    "requestId":响应编号,
+                                    "error":kody错误协议值(&错误),
+                                }),
+                            };
+                            let _ = 发送.send((响应编号, 帧)).await;
+                        });
                         continue;
                     },
                     Some("goal/read") => {

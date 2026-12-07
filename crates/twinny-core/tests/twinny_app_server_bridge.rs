@@ -347,6 +347,19 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
     let 错误 = 桥.next();
     assert_eq!(错误["type"], "command/parseResponse", "{错误}");
     assert_eq!(错误["error"]["code"], "COMMAND_INVALID_ARGUMENT", "{错误}");
+    桥.send(json!({
+        "type":"command/execute",
+        "requestId":"execute",
+        "input":"/kody help",
+        "cwd":dir,
+    }));
+    let 执行 = 桥.next();
+    assert_eq!(执行["type"], "command/executeResponse", "{执行}");
+    assert_eq!(执行["requestId"], "execute", "{执行}");
+    assert_eq!(
+        执行["result"]["command"]["command"]["action"], "help",
+        "{执行}"
+    );
     assert!(!dir.join("unexpected-goal-request.log").exists());
     桥.send(json!({"type":"close"}));
     assert!(桥.child.wait().unwrap().success());

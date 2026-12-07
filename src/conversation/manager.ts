@@ -52,7 +52,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
-import type { Kody命令解析结果 } from "../codex/原生命令调用.js";
+import type { Kody执行结果 } from "../codex/原生命令调用.js";
 import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
@@ -842,11 +842,12 @@ export interface CodexBridge {
     onSetThreadName?: (request: CodexSetThreadNameToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
     onDynamicToolCall?: (request: CodexTwinnyDynamicToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
   }): Promise<CodexTurnResult>;
-  解析原生命令?(params: {
+  执行原生命令?(params: {
     profile: ProfileName;
     input: string;
+    cwd: string;
     timeoutMs?: number;
-  }): Promise<Kody命令解析结果>;
+  }): Promise<Kody执行结果>;
 }
 
 export interface LarkResponder {
@@ -3278,7 +3279,7 @@ export class ConversationManager {
       return;
     }
     if (parsed.kind === "kody") {
-      await this.handleKodyCommand(context, message, parsed.text);
+      await this.handleKodyCommand(state, context, message, parsed.text);
       return;
     }
     if (parsed.kind === "workspace") {
@@ -6019,25 +6020,29 @@ export class ConversationManager {
   }
 
   private async handleKodyCommand(
+    state: ConversationState,
     context: MessageContext,
     message: IncomingLarkMessage,
     text: string
   ): Promise<void> {
-    if (!this.options.codex.解析原生命令) {
+    if (!this.options.codex.执行原生命令) {
       await this.replyControlBestEffort(message.messageId, "Kody 原生命令路由不可用，未执行任何审查请求。");
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
     }
     try {
-      const 结果 = await this.options.codex.解析原生命令({
+      const 工作树 = state.active?.workspace ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
+      const 结果 = await this.options.codex.执行原生命令({
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
-        timeoutMs: 5_000
+        cwd: 工作树,
+        timeoutMs: 25_000
       });
-      const 动作 = 结果.command.action;
+      const 命令 = isRecord(结果.command) ? 结果.command : undefined;
+      const 动作 = typeof 命令?.action === "string" ? 命令.action : undefined;
       if (动作 === "help") {
-        const 命令 = Array.isArray(结果.command.commands)
-          ? 结果.command.commands.filter(isRecord).map((项) => {
+        const 命令列表 = Array.isArray(命令?.commands)
+          ? 命令.commands.filter(isRecord).map((项) => {
             const 名称 = typeof 项.name === "string" ? 项.name : "/kody";
             const 阶段 = typeof 项.phase === "string" ? `[${项.phase}] ` : "";
             const 摘要 = typeof 项.description === "string" ? `：${项.description}` : "";
@@ -6046,16 +6051,10 @@ export class ConversationManager {
           : [];
         await this.replyControlBestEffort(message.messageId, [
           "Kody 命令已由 Rust Core 路由。",
-          ...命令
+          ...命令列表
         ].join("\n"));
       } else {
-        const 目标 = isRecord(结果.command.target) ? 结果.command.target : undefined;
-        const 仓库 = typeof 目标?.repository === "string" ? 目标.repository : "当前仓库";
-        const 拉取请求 = typeof 目标?.pullRequest === "number" ? ` #${目标.pullRequest}` : "";
-        await this.replyControlBestEffort(
-          message.messageId,
-          `Rust Core 已将命令路由为 \`${动作}\`：${仓库}${拉取请求}。当前会话：${context.conversationKey}。`
-        );
+        await this.replyControlBestEffort(message.messageId, formatKodyExecutionResult(结果, context.conversationKey));
       }
     } catch (错误) {
       await this.replyControlBestEffort(message.messageId, `Kody 命令执行失败：${toErrorMessage(错误)}`);
@@ -16567,6 +16566,43 @@ function formatUpgradeScheduleMessage(result: TwinnyUpgradeScheduleResult): stri
     `日志：${result.helperLogFile}`,
     result.check.changelogUrl ? `CHANGELOG: ${result.check.changelogUrl}` : undefined
   ].filter((line): line is string => Boolean(line)).join("\n");
+}
+
+function formatKodyExecutionResult(结果: Kody执行结果, conversationKey: string): string {
+  const 状态 = typeof 结果.status === "string" ? 结果.status : "unknown";
+  const 仓库 = typeof 结果.repository === "string" ? 结果.repository : undefined;
+  const 分支 = typeof 结果.branch === "string" ? 结果.branch : undefined;
+  const 本地提交 = typeof 结果.localHeadSha === "string" ? 结果.localHeadSha : undefined;
+  const 拉取请求 = isRecord(结果.pullRequest) ? 结果.pullRequest : undefined;
+  const 覆盖 = typeof 结果.coverage === "string" ? 结果.coverage : "unknown";
+  const 活动审查 = isRecord(结果.activeReview) ? 结果.activeReview : undefined;
+  const 当前证据 = isRecord(结果.currentEvidence) ? 结果.currentEvidence : undefined;
+  const 能力 = isRecord(结果.capabilities) ? 结果.capabilities : undefined;
+  const kodus = 能力 && isRecord(能力.kodusCli) ? 能力.kodusCli : undefined;
+  const review = 能力 && isRecord(能力.review) ? 能力.review : undefined;
+  return [
+    `Kody 状态：${状态}`,
+    仓库 ? `仓库：${仓库}` : undefined,
+    分支 ? `分支：${分支}` : undefined,
+    本地提交 ? `本地 HEAD：${本地提交}` : undefined,
+    拉取请求
+      ? `PR：#${typeof 拉取请求.number === "number" ? 拉取请求.number : "未知"} ${typeof 拉取请求.state === "string" ? 拉取请求.state : ""}`.trim()
+      : undefined,
+    拉取请求 && typeof 拉取请求.headSha === "string" ? `PR HEAD：${拉取请求.headSha}` : undefined,
+    拉取请求 && typeof 拉取请求.url === "string" ? `来源：${拉取请求.url}` : undefined,
+    `审查覆盖：${覆盖}`,
+    活动审查 && typeof 活动审查.status === "string" ? `活动审查：${活动审查.status}` : undefined,
+    当前证据 && typeof 当前证据.reviewedCommitSha === "string"
+      ? `已审提交：${当前证据.reviewedCommitSha}`
+      : undefined,
+    kodus
+      ? `Kodus：${kodus.available === true ? `可用 ${typeof kodus.version === "string" ? kodus.version : ""}`.trim() : "不可用"}`
+      : undefined,
+    review
+      ? `审查能力：增量 ${review.incremental === true ? "可用" : "不可用"}，完整 ${review.full === true ? "可用" : "不可用"}`
+      : undefined,
+    `会话：${conversationKey}`
+  ].filter((项): 项 is string => Boolean(项)).join("\n");
 }
 
 function parseModelCommand(text: string): { kind: "valid"; model: string; effort?: string } | { kind: "invalid"; message: string } {

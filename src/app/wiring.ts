@@ -1198,12 +1198,13 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       profile,
       ...options
     }: Parameters<NonNullable<CodexBridge["resumeGoal"]>>[0]) => pool.get(profile).resumeGoal(options),
-    解析原生命令: async ({
+    执行原生命令: async ({
       profile,
       input,
+      cwd,
       timeoutMs
-    }: Parameters<NonNullable<CodexBridge["解析原生命令"]>>[0]) =>
-      pool.get(profile).解析原生命令(input, timeoutMs),
+    }: Parameters<NonNullable<CodexBridge["执行原生命令"]>>[0]) =>
+      pool.get(profile).执行原生命令(input, cwd, timeoutMs),
     steerTurn: async ({
       profile,
       threadId,

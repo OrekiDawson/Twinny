@@ -6620,15 +6620,13 @@ describe("ConversationManager", () => {
     const row = conversationRecord({ codexThreadId: "thread_kody" });
     const { repository } = createRepository(row);
     const codex = createCodex({
-      解析原生命令: vi.fn(async () => ({
-        namespace: "kody" as const,
-        command: {
-          action: "status",
-          target: {
-            repository: "OrekiDawson/Twinny",
-            pullRequest: 63
-          }
-        }
+      执行原生命令: vi.fn(async () => ({
+        status: "current",
+        repository: "OrekiDawson/Twinny",
+        branch: "feat/test",
+        localHeadSha: "head",
+        pullRequest: { number: 63, headSha: "head", state: "OPEN" },
+        coverage: "current"
       }))
     });
     const lark = createLarkResponder();
@@ -6637,15 +6635,15 @@ describe("ConversationManager", () => {
     manager.submitIncoming(message("m_kody", "/kody status --repo OrekiDawson/Twinny --pr 63"));
 
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledTimes(1));
-    expect(codex.解析原生命令).toHaveBeenCalledWith({
+    expect(codex.执行原生命令).toHaveBeenCalledWith({
       profile: "guest",
       input: "/kody status --repo OrekiDawson/Twinny --pr 63",
-      timeoutMs: 5000
+      cwd: expect.any(String),
+      timeoutMs: 25000
     });
-    expect(lark.replyText).toHaveBeenCalledWith(
-      "m_kody",
-      expect.stringContaining("OrekiDawson/Twinny #63")
-    );
+    const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
+    expect(回复).toContain("仓库：OrekiDawson/Twinny");
+    expect(回复).toContain("PR：#63 OPEN");
     expect(codex.startTurn).not.toHaveBeenCalled();
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_kody"]);
   });
@@ -19233,15 +19231,17 @@ function createCodex(overrides: Partial<CodexBridge> = {}): CodexBridge {
       await onTurnStarted?.("goal_1");
       return completed(threadId, "goal_1");
     }),
-    解析原生命令: vi.fn(async () => ({
-      namespace: "kody" as const,
+    执行原生命令: vi.fn(async () => ({
       command: {
-        action: "help",
-        commands: [{
-          name: "/kody help",
-          phase: "P0",
-          description: "显示命令帮助"
-        }]
+        namespace: "kody",
+        command: {
+          action: "help",
+          commands: [{
+            name: "/kody help",
+            phase: "P0",
+            description: "显示命令帮助"
+          }]
+        }
       }
     })),
     readAccountRateLimits: vi.fn(async () => ({

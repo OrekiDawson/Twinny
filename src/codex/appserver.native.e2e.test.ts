@@ -55,20 +55,18 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     let 业务错误: unknown;
     try {
       await server.start();
-      await expect(server.解析原生命令(
-        "/kody status --repo OrekiDawson/Twinny --pr 63"
+      await expect(server.执行原生命令(
+        "/kody help", dir
       )).resolves.toMatchObject({
-        namespace: "kody",
         command: {
-          action: "status",
-          target: {
-            repository: "OrekiDawson/Twinny",
-            pullRequest: 63
+          namespace: "kody",
+          command: {
+            action: "help"
           }
         }
       });
-      await expect(server.解析原生命令(
-        "/kody status --repo ../Twinny"
+      await expect(server.执行原生命令(
+        "/kody status --repo ../Twinny", dir
       )).rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
     } catch (错误) {
       业务错误 = 错误;

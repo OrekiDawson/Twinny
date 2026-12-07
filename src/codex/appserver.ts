@@ -23,7 +23,7 @@ import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
-import { 原生命令调用, type Kody命令解析结果 } from "./原生命令调用.js";
+import { 原生命令调用, type Kody执行结果 } from "./原生命令调用.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 import {
   type GoalResumeOptions,
@@ -557,11 +557,11 @@ export class CodexAppServer extends EventEmitter {
     return this.protocol.request("account/rateLimits/read");
   }
 
-  async 解析原生命令(输入: string, 超时 = 5_000): Promise<Kody命令解析结果> {
+  async 执行原生命令(输入: string, 工作树: string, 超时 = 25_000): Promise<Kody执行结果> {
     if (!this.nativeCommand) {
       throw new TwinnyError("Native command routing is unavailable.", "COMMAND_UNAVAILABLE");
     }
-    return this.nativeCommand.解析(输入, 超时);
+    return this.nativeCommand.执行(输入, 工作树, 超时);
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {

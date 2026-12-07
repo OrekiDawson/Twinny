@@ -1,3 +1,4 @@
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -240,6 +241,125 @@ impl Kody能力 {
     }
 }
 
+pub fn 命令清单协议值() -> Value {
+    Value::Array(
+        KODY命令清单
+            .iter()
+            .map(|规格| {
+                json!({
+                    "name": 规格.名称,
+                    "phase": match 规格.阶段 {
+                        交付阶段::P0 => "P0",
+                        交付阶段::P1 => "P1",
+                        交付阶段::P2 => "P2",
+                    },
+                    "description": 规格.摘要,
+                })
+            })
+            .collect(),
+    )
+}
+
+pub fn 能力协议值(能力: &Kody能力) -> Value {
+    json!({
+        "kodusCli": {
+            "available": 能力.cli可用,
+            "version": 能力.cli版本,
+        },
+        "github": {
+            "available": 能力.github可用,
+            "authenticated": 能力.已认证,
+        },
+        "review": {
+            "incremental": 能力.可触发增量审查,
+            "full": 能力.可触发完整审查,
+        }
+    })
+}
+
+pub fn 命令协议值(命令: &命令) -> Value {
+    match 命令 {
+        命令::Kody(命令) => json!({
+            "namespace": "kody",
+            "command": kody命令协议值(命令),
+        }),
+    }
+}
+
+fn kody命令协议值(命令: &Kody命令) -> Value {
+    match 命令 {
+        Kody命令::工作台 { 目标 } => json!({
+            "action": "workbench",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::帮助 { 主题 } => json!({
+            "action": "help",
+            "topic": 主题,
+            "commands": 命令清单协议值(),
+        }),
+        Kody命令::状态 { 目标 } => json!({
+            "action": "status",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::同步 { 目标 } => json!({
+            "action": "sync",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::意见 { 目标, 筛选 } => json!({
+            "action": "findings",
+            "target": 目标协议值(目标),
+            "filter": {
+                "newOnly": 筛选.仅新增,
+                "unresolvedOnly": 筛选.仅未解决,
+                "severity": 筛选.严重度.iter().map(|等级| match 等级 {
+                    严重度::严重 => "critical",
+                    严重度::高 => "high",
+                    严重度::中 => "medium",
+                    严重度::低 => "low",
+                    严重度::未知 => "unknown",
+                }).collect::<Vec<_>>(),
+            }
+        }),
+        Kody命令::审查(请求) => json!({
+            "action": "review",
+            "type": match 请求.类型 {
+                审查类型::增量 => "incremental",
+                审查类型::完整 => "full",
+            },
+            "target": 目标协议值(&请求.目标),
+        }),
+        Kody命令::业务审查 { 目标 } => json!({
+            "action": "business",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::规则 { 目标 } => json!({
+            "action": "rules",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::修复 { 意见标识 } => json!({
+            "action": "fix",
+            "findingId": 意见标识,
+        }),
+        Kody命令::历史 { 目标 } => json!({
+            "action": "history",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::报告 { 目标 } => json!({
+            "action": "report",
+            "target": 目标协议值(目标),
+        }),
+        Kody命令::诊断 => json!({"action": "doctor"}),
+        Kody命令::配置 => json!({"action": "config"}),
+    }
+}
+
+fn 目标协议值(目标: &目标覆盖) -> Value {
+    json!({
+        "repository": 目标.仓库.as_ref().map(仓库身份::全名),
+        "pullRequest": 目标.拉取请求,
+    })
+}
+
 fn requires_github(命令: &Kody命令) -> bool {
     matches!(
         命令,
@@ -289,7 +409,7 @@ pub enum 审查请求决定 {
     观察排队 { 兼容回执: bool },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct 审查协调器 {
     活动: HashMap<拉取请求键, 活动审查>,
     完成: HashMap<拉取请求键, Vec<完成审查>>,
@@ -639,14 +759,23 @@ mod tests {
 
     #[test]
     fn 解析首批命令与目标覆盖() {
+        let 状态 = 解析斜杠命令("/kody status --repo OrekiDawson/Twinny --pr 63").unwrap();
         assert_eq!(
-            解析斜杠命令("/kody status --repo OrekiDawson/Twinny --pr 63").unwrap(),
+            状态,
             命令::Kody(Kody命令::状态 {
                 目标: 目标覆盖 {
                     仓库: Some(仓库身份::解析("OrekiDawson/Twinny").unwrap()),
                     拉取请求: Some(63),
                 },
             })
+        );
+        assert_eq!(
+            命令协议值(&状态).pointer("/command/action"),
+            Some(&json!("status"))
+        );
+        assert_eq!(
+            命令协议值(&状态).pointer("/command/target/repository"),
+            Some(&json!("OrekiDawson/Twinny"))
         );
         assert_eq!(
             解析斜杠命令("/kody review --full").unwrap(),
