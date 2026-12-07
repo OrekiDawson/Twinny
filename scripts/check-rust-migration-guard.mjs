@@ -275,55 +275,59 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
 }
 
 // 旧 Node 后端的体积只允许单向减少。按提交树比较，不受工作区换行或文件重命名影响。
-const 旧后端源码 = /^src\/.*\.(?:[cm]?[jt]s)$/i;
+const 旧后端扩展名 = /\.(?:[cm]?[jt]s)$/i;
 const 测试源码 = /(?:^|\/)(?:__tests__|tests|fixtures)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]s$/i;
 
-function 后端快照(root, ref) {
-  const sha = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], {
-    cwd: root, encoding: "utf8",
+function 是旧后端源码(文件) {
+  return 文件.startsWith("src/") && 旧后端扩展名.test(文件) && !测试源码.test(文件);
+}
+
+function 后端快照(仓库根目录, 引用) {
+  const 提交 = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", 引用 + "^{commit}"], {
+    cwd: 仓库根目录, encoding: "utf8",
   }).trim();
-  const 记录 = execFileSync("git", ["ls-tree", "-r", "-l", "-z", sha, "--", "src"], {
-    cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  const 记录 = execFileSync("git", ["ls-tree", "-r", "-l", "-z", 提交, "--", "src"], {
+    cwd: 仓库根目录, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
   }).split("\0").filter(Boolean);
-  const files = new Map();
+  const 文件 = new Map();
   for (const 项 of 记录) {
     const 分隔 = 项.indexOf("\t");
-    const file = 项.slice(分隔 + 1);
-    if (!旧后端源码.test(file) || 测试源码.test(file)) continue;
-    const [, type, blob, size] = 项.slice(0, 分隔).trim().split(/\s+/);
-    if (type !== "blob" || !/^\d+$/.test(size)) throw new Error("无法统计旧后端源文件：" + file);
-    files.set(file, { blob, size: Number(size) });
+    const 路径 = 项.slice(分隔 + 1);
+    if (!是旧后端源码(路径)) continue;
+    const [, 类型, 对象, 字节数] = 项.slice(0, 分隔).trim().split(/\s+/);
+    if (类型 !== "blob" || !/^\d+$/.test(字节数)) throw new Error("无法统计旧后端源文件：" + 路径);
+    文件.set(路径, { 对象, 字节数: Number(字节数) });
   }
-  return { sha, files };
+  return { 提交, 文件 };
 }
 
 function 增长例外键(项) {
   return JSON.stringify([项.path, 项.before, 项.after, 项.issue, 项.reason]);
 }
 
-function 基线增长例外(root, sha) {
-  const policy = JSON.parse(execFileSync("git", ["show", sha + ":.github/rust-language-boundary.policy"], {
-    cwd: root, encoding: "utf8",
+function 基线增长例外(仓库根目录, 提交) {
+  const 边界清单 = JSON.parse(execFileSync("git", ["show", 提交 + ":.github/rust-language-boundary.policy"], {
+    cwd: 仓库根目录, encoding: "utf8",
   }));
-  const 例外 = policy.approvedBackendGrowth ?? [];
+  const 例外 = 边界清单.approvedBackendGrowth ?? [];
   if (!Array.isArray(例外)) throw new Error("基线旧 Node 后端增长例外须为数组");
   return new Set(例外.filter(plainRecord).map(增长例外键));
 }
 
-export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () => {}) {
+export function checkNodeBackendGrowth(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
   try {
-    const 旧 = 后端快照(root, base);
-    const 新 = 后端快照(root, head);
-    const policy = JSON.parse(execFileSync("git", ["show", 新.sha + ":.github/rust-language-boundary.policy"], {
-      cwd: root, encoding: "utf8",
+    const 旧 = 后端快照(仓库根目录, 基线);
+    const 新 = 后端快照(仓库根目录, 头提交);
+    const 边界清单 = JSON.parse(execFileSync("git", ["show", 新.提交 + ":.github/rust-language-boundary.policy"], {
+      cwd: 仓库根目录, encoding: "utf8",
     }));
-    const 例外 = policy.approvedBackendGrowth ?? [];
+    const 例外 = 边界清单.approvedBackendGrowth ?? [];
     if (!Array.isArray(例外)) return ["旧 Node 后端增长例外须为数组"];
-    const 基线例外 = 基线增长例外(root, 旧.sha);
+    const 基线例外 = 基线增长例外(仓库根目录, 旧.提交);
     const 本次例外 = 例外.filter((项) => !基线例外.has(增长例外键(项)));
     const 已登记 = new Set();
     for (const 项 of 例外) {
-      if (!plainRecord(项) || !safeSourcePath(项.path) || !旧后端源码.test(项.path) || 测试源码.test(项.path) ||
+      if (!plainRecord(项) || !safeSourcePath(项.path) || !是旧后端源码(项.path) ||
           已登记.has(项.path) || (项.before !== null && (typeof 项.before !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(项.before))) ||
           typeof 项.after !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(项.after) ||
           !Number.isSafeInteger(项.issue) || 项.issue <= 0 || typeof 项.reason !== "string" || !项.reason.trim()) {
@@ -334,15 +338,15 @@ export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () =>
     let 净增 = 0;
     let 已登记增长 = 0;
     const 增长 = [];
-    for (const file of new Set([...旧.files.keys(), ...新.files.keys()])) {
-      const before = 旧.files.get(file);
-      const after = 新.files.get(file);
-      const 差值 = (after?.size ?? 0) - (before?.size ?? 0);
+    for (const 路径 of new Set([...旧.文件.keys(), ...新.文件.keys()])) {
+      const 旧文件 = 旧.文件.get(路径);
+      const 新文件 = 新.文件.get(路径);
+      const 差值 = (新文件?.字节数 ?? 0) - (旧文件?.字节数 ?? 0);
       净增 += 差值;
       if (差值 > 0) {
-        const 许可 = 本次例外.find(项 => 项.path === file && 项.before === (before?.blob ?? null) && 项.after === after.blob);
+        const 许可 = 本次例外.find(项 => 项.path === 路径 && 项.before === (旧文件?.对象 ?? null) && 项.after === 新文件.对象);
         if (许可) 已登记增长 += 差值;
-        增长.push(JSON.stringify(file) + " +" + 差值 + " B" + (许可 ? "（登记例外 #" + 许可.issue + "，须核实作者授权）" : ""));
+        增长.push(JSON.stringify(路径) + " +" + 差值 + " B" + (许可 ? "（登记例外 #" + 许可.issue + "，须核实作者授权）" : ""));
       }
     }
     报告("旧 Node 生产后端净变化：" + (净增 >= 0 ? "+" : "") + 净增 + " B（已登记例外 " + 已登记增长 + " B）");
@@ -353,8 +357,8 @@ export function checkNodeBackendGrowth(root, base, head = "HEAD", 报告 = () =>
         ...增长];
     }
     return [];
-  } catch (error) {
-    return ["无法核验旧 Node 后端增长：" + error.message];
+  } catch (错误) {
+    return ["无法核验旧 Node 后端增长：" + 错误.message];
   }
 }
 

@@ -56,6 +56,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 10.17.1
+          run_install: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+          cache: pnpm
+
+      - name: 核验 Rust 迁移和旧 Node 后端增长
+        shell: bash
+        run: |
+          node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
+
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version-file: "pyproject.toml"
@@ -70,21 +84,6 @@ jobs:
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         with:
           args: -color -ignore "unexpected key \"queue\" for \"concurrency\" section"
-
-      - uses: pnpm/action-setup@v6.1.1
-        with:
-          version: 10.17.1
-          run_install: false
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.18.0"
-          cache: pnpm
-
-      - name: 核验 Rust 迁移和旧 Node 后端增长
-        shell: bash
-        run: |
-          node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
 
       - name: 生成隔离的 Alpha Dry Run 版本
         id: candidate
