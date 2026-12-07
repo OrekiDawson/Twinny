@@ -157,6 +157,7 @@ pub struct Kody服务 {
 struct 审查触发锁 {
     路径: PathBuf,
     保留: bool,
+    _拥有锁: std::fs::File,
 }
 
 impl Drop for 审查触发锁 {
@@ -191,12 +192,24 @@ fn 获取审查触发锁于根(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(根, std::fs::Permissions::from_mode(0o700))?;
     }
-    let 路径 = 根.join(十六进制摘要(
-        format!("{}\0{编号}", 仓库.全名()).as_bytes(),
-    ));
+    let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
+    let 拥有锁 = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(根.join(format!("{标识}.owner")))?;
+    match 拥有锁.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(错误)) => return Err(错误),
+    }
+    let 路径 = 根.join(标识);
     match std::fs::create_dir(&路径) {
         Ok(()) => Ok(Some(审查触发锁 {
-            路径, 保留: false
+            路径,
+            保留: false,
+            _拥有锁: 拥有锁,
         })),
         Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => {
             let 过期 = std::fs::metadata(&路径)
@@ -210,7 +223,9 @@ fn 获取审查触发锁于根(
             std::fs::remove_dir_all(&路径)?;
             match std::fs::create_dir(&路径) {
                 Ok(()) => Ok(Some(审查触发锁 {
-                    路径, 保留: false
+                    路径,
+                    保留: false,
+                    _拥有锁: 拥有锁,
                 })),
                 Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
                 Err(错误) => Err(错误),
@@ -1724,6 +1739,31 @@ mod tests {
         drop(锁);
         assert!(获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_some());
         let _ = std::fs::remove_dir_all(根);
+    }
+
+    #[test]
+    fn 占有者运行期间占位目录丢失也不能并发重新获取() {
+        let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let 根 = std::env::temp_dir().join(format!("Kody服务-并发锁测试-{编号}"));
+        let 锁 = 获取审查触发锁于根(&仓库, 编号, &根).unwrap().unwrap();
+        std::fs::remove_dir(&锁.路径).unwrap();
+        std::thread::scope(|范围| {
+            let 线程: Vec<_> = (0..8)
+                .map(|_| 范围.spawn(|| 获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_none()))
+                .collect();
+            for 项 in 线程 {
+                assert!(项.join().unwrap());
+            }
+        });
+        drop(锁);
+        let 新锁 = 获取审查触发锁于根(&仓库, 编号, &根).unwrap();
+        assert!(新锁.is_some());
+        drop(新锁);
+        std::fs::remove_dir_all(根).unwrap();
     }
 
     #[test]
