@@ -193,12 +193,13 @@ fn 获取审查触发锁于根(
         std::fs::set_permissions(根, std::fs::Permissions::from_mode(0o700))?;
     }
     let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
+    // 固定数量的锁槽避免每个 PR 永久产生独立锁文件；碰撞时保守拒绝并发触发。
     let 拥有锁 = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(根.join(format!("{标识}.owner")))?;
+        .open(根.join(format!("{}.owner", &标识[..2])))?;
     match 拥有锁.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
@@ -359,10 +360,10 @@ impl Kody服务 {
                             .map_err(|_| Kody执行错误::协调状态不可用)?;
                         if 触发锁.is_none() {
                             return Ok(json!({
-                                "status":"existing_review",
+                                "status":"coordination_busy",
                                 "submitted":false,
                                 "coverage":"unknown",
-                                "message":"其他桥接进程已预留当前 PR 的审查触发",
+                                "message":"审查触发协调繁忙，请稍后重试",
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
@@ -1755,14 +1756,39 @@ mod tests {
             let 线程: Vec<_> = (0..8)
                 .map(|_| 范围.spawn(|| 获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_none()))
                 .collect();
-            for 项 in 线程 {
-                assert!(项.join().unwrap());
+            for 线程句柄 in 线程 {
+                assert!(线程句柄.join().unwrap());
             }
         });
         drop(锁);
         let 新锁 = 获取审查触发锁于根(&仓库, 编号, &根).unwrap();
         assert!(新锁.is_some());
         drop(新锁);
+        std::fs::remove_dir_all(根).unwrap();
+    }
+
+    #[test]
+    fn 不同审查共享锁槽时保守拒绝并可在释放后继续() {
+        let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
+        let mut 已见 = std::collections::HashMap::new();
+        let (第一编号, 第二编号) = (1..=257_u64)
+            .find_map(|编号| {
+                let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
+                已见.insert(标识[..2].to_owned(), 编号).map(|旧| (旧, 编号))
+            })
+            .unwrap();
+        let 唯一编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let 根 = std::env::temp_dir().join(format!("Kody服务-锁槽测试-{唯一编号}"));
+        let 第一锁 = 获取审查触发锁于根(&仓库, 第一编号, &根).unwrap().unwrap();
+        assert!(获取审查触发锁于根(&仓库, 第二编号, &根).unwrap().is_none());
+        drop(第一锁);
+        let 第二锁 = 获取审查触发锁于根(&仓库, 第二编号, &根).unwrap();
+        assert!(第二锁.is_some());
+        drop(第二锁);
+        assert_eq!(std::fs::read_dir(&根).unwrap().count(), 1);
         std::fs::remove_dir_all(根).unwrap();
     }
 
