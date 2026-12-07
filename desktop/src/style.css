@@ -11,4 +11,9 @@ aside:last-child { border-left: 1px solid #d6dcd4; }
 h1, h2 { font-size: 15px; margin: 0 0 18px; }
 h2:not(:first-child) { margin-top: 32px; }
 p { color: #606a62; line-height: 1.5; }
+button { font: inherit; padding: 8px 12px; border: 1px solid #9aa99f; border-radius: 4px; background: #fff; color: #245c4d; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+ul { list-style: none; padding: 0; }
+li { padding: 10px 0; border-bottom: 1px solid #d6dcd4; overflow-wrap: anywhere; }
+li small { display: block; margin-top: 4px; color: #606a62; }
 @media (max-width: 700px) { main { display: block; } aside, section { border: 0 !important; border-bottom: 1px solid #d6dcd4 !important; } }

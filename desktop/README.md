@@ -1,8 +1,10 @@
 # Twinny desktop bootstrap
 
 This is an early desktop host, not an Alpha release. It displays the version
-returned by the native host; sessions, Twinny Core, Kody and release readiness
-are not connected. The interface does not report review or release success.
+returned by the native host. Refreshing sessions uses Twinny Core to query a
+locally installed Codex app-server, using its inherited CODEX_HOME. It shows at
+most the first 50 sessions; execution activity, Kody and release readiness are
+not connected. Failures and missing status remain explicitly unavailable.
 
 On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
 C++ build tools and WebView2. From a Visual Studio x64 developer prompt:
@@ -16,4 +18,8 @@ npm run tauri -- build --no-bundle
 The executable is created in `src-tauri/target/release/`. This build does not
 create an installer, bundle Codex, or validate installation, updates, signing,
 or ordinary-user release acceptance. Those require separate implementation and
-verification before shipping.
+verification before shipping. An experimental NSIS package can be built with
+`npm run tauri -- build --config src-tauri/tauri.candidate.conf.json --bundles nsis`.
+It is not an Alpha installer: the required installation directory, startup
+choice, channel conflict detection, upgrade, rollback, signing and isolated
+ordinary-user installation checks have not been implemented or verified.

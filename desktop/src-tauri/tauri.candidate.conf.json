@@ -1,0 +1,9 @@
+{
+  "productName": "Twinny Desktop Candidate",
+  "identifier": "com.twinny.desktop.candidate",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

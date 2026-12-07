@@ -11,6 +11,21 @@ document.documentElement.lang = locale;
 function App() {
   const [host, setHost] = useState<{ version: string } | null>(null);
   const [failed, setFailed] = useState(false);
+  const [sessions, setSessions] = useState<{id: string; preview: string; status: string | null}[] | null>(null);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [sessionError, setSessionError] = useState(false);
+  async function refreshSessions() {
+    setLoadingSessions(true);
+    setSessionError(false);
+    setSessions(null);
+    try {
+      setSessions(await invoke("list_sessions"));
+    } catch {
+      setSessionError(true);
+    } finally {
+      setLoadingSessions(false);
+    }
+  }
   useEffect(() => {
     let active = true;
     invoke<{ version: string }>("desktop_info").then(
@@ -23,7 +38,9 @@ function App() {
   return <div className="app">
     <header><strong>Twinny</strong><span>{t.workspace}</span><small role="status">{host ? `${t.version} ${host.version}` : failed ? t.hostUnavailable : t.loading}</small></header>
     <main>
-      <aside><h2>{t.sessions}</h2><p>{t.sessionUnavailable}</p></aside>
+      <aside><h2>{t.sessions}</h2><button onClick={refreshSessions} disabled={loadingSessions}>{t.refresh}</button>
+        {loadingSessions ? <p role="status">{t.sessionLoading}</p> : sessionError ? <p role="status">{t.sessionFailed}</p> : sessions === null ? <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></li>)}</ul>}
+      </aside>
       <section><h1>{t.activity}</h1><p>{t.activityUnavailable}</p></section>
       <aside><h2>{t.review}</h2><p>{t.reviewUnavailable}</p><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>
     </main>
