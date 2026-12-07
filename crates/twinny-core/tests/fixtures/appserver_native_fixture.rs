@@ -24,7 +24,7 @@ fn main() {
             let id = line.split("\"id\":").nth(1).unwrap()
                 .split(|c: char| !c.is_ascii_digit()).next().unwrap();
             writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
-            writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
+            writeln!(out, "{{\"id\":{id},\"result\":{{\"cleared\":true}}}}").unwrap();
             out.flush().unwrap();
             continue;
         }

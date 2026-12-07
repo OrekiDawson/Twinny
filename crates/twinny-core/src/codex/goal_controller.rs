@@ -1732,6 +1732,8 @@ async fn 运行(
                     不确定线程.insert(响应.线程.clone());
                     Err(恢复请求错误::快照无效)
                 }
+                Ok(值) if 清除完成 && 值.get("cleared") == Some(&Value::Bool(true)) => Ok(值),
+                Ok(_) if 清除完成 => Err(恢复请求错误::拒绝),
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));

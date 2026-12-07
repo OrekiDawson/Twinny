@@ -128,7 +128,7 @@ fn main() {
   } else if line.contains("thread/resume") && line.contains("resume-target") {
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"resume-target\"}},\"model\":\"m\",\"modelProvider\":\"p\",\"reasoningEffort\":\"high\"}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/settings/update") && line.contains("resume-target") {
-   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+     writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("test/resume-short") {
    for turn in ["resume-short-one", "resume-short-two", "resume-short-three"] {
     writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"resume-target\",\"turn\":{{\"id\":\"{turn}\"}}}}}}").unwrap();
@@ -190,7 +190,7 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/clear") {
    writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
-   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+    writeln!(out, "{{\"id\":{},\"result\":{{\"cleared\":true}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
    if line.contains("recover-thread") {
