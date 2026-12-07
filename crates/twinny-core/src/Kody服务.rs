@@ -213,11 +213,7 @@ fn 获取审查触发锁于根(
             _拥有锁: 拥有锁,
         })),
         Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => {
-            let 过期 = 预留已过期(
-                std::fs::metadata(&路径)
-                    .and_then(|元数据| 元数据.modified())
-                    .ok(),
-            );
+            let 过期 = 预留已过期(Some(std::fs::metadata(&路径)?.modified()?));
             if !过期 {
                 return Ok(None);
             }
@@ -1846,6 +1842,24 @@ mod tests {
         assert!(预留已过期(Some(
             现在 - 审查预留有效期 - Duration::from_secs(1)
         )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 占位元数据不可读取时返回错误且不删除占位() {
+        let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let 根 = std::env::temp_dir().join(format!("Kody服务-元数据测试-{编号}"));
+        std::fs::create_dir_all(&根).unwrap();
+        let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
+        let 占位 = 根.join(标识);
+        std::os::unix::fs::symlink(根.join("missing"), &占位).unwrap();
+        assert!(获取审查触发锁于根(&仓库, 编号, &根).is_err());
+        assert!(std::fs::symlink_metadata(&占位).is_ok());
+        std::fs::remove_dir_all(根).unwrap();
     }
 
     #[test]
