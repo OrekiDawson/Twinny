@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,34 +29,46 @@ async function 等待进程退出(child: ReturnType<typeof spawn>, 毫秒: numbe
   });
 }
 
-function 终止进程树(child: ReturnType<typeof spawn>): void {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
-    try {
-      execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
-        stdio: "ignore",
-        windowsHide: true
-      });
-      return;
-    } catch {
-      // taskkill 报错时仍尝试直接终止根进程，并由后续等待确认真实退出。
-    }
-  }
-  child.kill("SIGKILL");
+function 终止Windows进程树(pid: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "taskkill",
+      ["/pid", String(pid), "/t", "/f"],
+      { timeout: 5_000, killSignal: "SIGKILL", windowsHide: true },
+      (error) => {
+        if (error) {
+          reject(new Error(`taskkill 未能终止完整进程树：${error.message}`, { cause: error }));
+          return;
+        }
+        resolve();
+      }
+    );
+  });
 }
 
-async function 清理临时目录(dir: string): Promise<void> {
+async function 终止进程树(child: ReturnType<typeof spawn>): Promise<void> {
+  if (!child.pid) throw new Error("原生恢复桥接缺少可终止的进程标识");
+  if (process.platform === "win32") {
+    await 终止Windows进程树(child.pid);
+    return;
+  }
+  if (!child.kill("SIGKILL") && !进程已退出(child)) {
+    throw new Error("原生恢复桥接根进程强杀请求失败");
+  }
+}
+
+async function 清理临时目录(临时目录路径: string): Promise<void> {
   const 可重试代码 = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"]);
-  for (let 尝试 = 0; 尝试 < 40; 尝试 += 1) {
+  for (let 尝试 = 0; 尝试 < 20; 尝试 += 1) {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(临时目录路径, { recursive: true, force: true });
       return;
     } catch (error) {
       const 代码 = typeof error === "object" && error !== null && "code" in error
         ? String(error.code)
         : "";
-      if (!可重试代码.has(代码) || 尝试 === 39) throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(50 + 尝试 * 25, 250)));
+      if (!可重试代码.has(代码) || 尝试 === 19) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(25 + 尝试 * 10, 100)));
     }
   }
 }
@@ -118,12 +130,12 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
     } finally {
       protocol.close();
       if (!(await 等待进程退出(child, 5_000))) {
-        终止进程树(child);
+        await 终止进程树(child);
         if (!(await 等待进程退出(child, 5_000))) {
           throw new Error("原生恢复桥接进程未在清理期限内退出");
         }
       }
       await 清理临时目录(dir);
     }
-  }, 30000);
+  }, 45000);
 });
