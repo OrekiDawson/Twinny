@@ -79,7 +79,7 @@ fn start() -> (
     let exe = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")
-            .args(["tests/fixtures/bridge_early_upstream.rs", "-o"])
+            .args(["tests/fixtures/bridge_early_response_upstream.rs", "-o"])
             .arg(&exe)
             .status()
             .unwrap()

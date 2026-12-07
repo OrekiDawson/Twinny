@@ -1,5 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -101,36 +105,85 @@ pub enum 目标控制事件 {
 }
 
 enum 事件队列项 {
-    事件(目标控制事件),
-    屏障(oneshot::Sender<()>),
+    事件 {
+        事件: 目标控制事件,
+        字节: usize,
+    },
+    屏障 {
+        确认: oneshot::Sender<()>,
+    },
 }
 
-struct 事件发送器(mpsc::Sender<事件队列项>);
+const 事件积压字节上限: usize = 8 * 1024 * 1024;
+
+struct 事件发送器 {
+    发送: mpsc::Sender<事件队列项>,
+    积压字节: Arc<AtomicUsize>,
+}
 
 impl 事件发送器 {
+    fn 新建(发送: mpsc::Sender<事件队列项>) -> Self {
+        Self {
+            发送,
+            积压字节: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
     fn try_send(&self, 事件: 目标控制事件) -> Result<(), ()> {
-        self.0.try_send(事件队列项::事件(事件)).map_err(|_| ())
+        let 字节 = 事件.估计字节();
+        if 字节 > 事件积压字节上限
+            || self
+                .积压字节
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |已用| {
+                    已用
+                        .checked_add(字节)
+                        .filter(|总计| *总计 <= 事件积压字节上限)
+                })
+                .is_err()
+        {
+            return Err(());
+        }
+        if self.发送.try_send(事件队列项::事件 { 事件, 字节 }).is_err() {
+            self.积压字节.fetch_sub(字节, Ordering::AcqRel);
+            return Err(());
+        }
+        Ok(())
     }
 
     fn 屏障(&self, 确认: oneshot::Sender<()>) -> Result<(), ()> {
-        self.0.try_send(事件队列项::屏障(确认)).map_err(|_| ())
+        self.发送
+            .try_send(事件队列项::屏障 { 确认 })
+            .map_err(|_| ())
     }
 
     async fn closed(&self) {
-        self.0.closed().await;
+        self.发送.closed().await;
     }
 }
 
 /// 消费者必须处理完上一次返回的事件后才能再次调用 `recv`。
 /// 屏障确认表示先前事件已由该消费者处理，不代表远端执行结束。
-pub struct 目标事件接收器(mpsc::Receiver<事件队列项>);
+pub struct 目标事件接收器 {
+    接收: mpsc::Receiver<事件队列项>,
+    积压字节: Arc<AtomicUsize>,
+}
 
 impl 目标事件接收器 {
+    fn 新建(接收: mpsc::Receiver<事件队列项>, 发送: &事件发送器) -> Self {
+        Self {
+            接收,
+            积压字节: 发送.积压字节.clone(),
+        }
+    }
+
     pub async fn recv(&mut self) -> Option<目标控制事件> {
         loop {
-            match self.0.recv().await? {
-                事件队列项::事件(事件) => return Some(事件),
-                事件队列项::屏障(确认) => {
+            match self.接收.recv().await? {
+                事件队列项::事件 { 事件, 字节 } => {
+                    self.积压字节.fetch_sub(字节, Ordering::AcqRel);
+                    return Some(事件);
+                }
+                事件队列项::屏障 { 确认 } => {
                     let _ = 确认.send(());
                 }
             }
@@ -138,8 +191,116 @@ impl 目标事件接收器 {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.接收.is_empty()
     }
+}
+
+impl 目标控制事件 {
+    fn 估计字节(&self) -> usize {
+        const 固定开销: usize = 64;
+        match self {
+            目标控制事件::协调响应 { 帧 } => 固定开销.saturating_add(值字节(帧)),
+            目标控制事件::轮次响应 { 编号, 结果 } => 固定开销
+                .saturating_add(编号.len())
+                .saturating_add(match 结果 {
+                    Ok(值) => 值字节(值),
+                    Err(错误) => 错误.to_string().len(),
+                }),
+            目标控制事件::上游 { 事件, .. } => 固定开销.saturating_add(match 事件 {
+                AppServerEvent::Notification(值)
+                | AppServerEvent::ServerRequest(值)
+                | AppServerEvent::Response(值)
+                | AppServerEvent::Message(值) => 值字节(值),
+                AppServerEvent::Stderr(文本) => 文本.len(),
+                AppServerEvent::StdoutClosed
+                | AppServerEvent::StderrClosed
+                | AppServerEvent::Exited(_) => 0,
+            }),
+            目标控制事件::服务端请求 { 请求, .. } => {
+                固定开销.saturating_add(值字节(请求))
+            }
+            目标控制事件::轮次开始 {
+                操作, 线程, 轮次
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(轮次.len()),
+            目标控制事件::短轮次诊断 {
+                操作,
+                线程,
+                最近轮次,
+                ..
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(最近轮次.iter().map(|项| 项.状态.len() + 32).sum()),
+            目标控制事件::恢复配置 {
+                操作, 线程, 配置
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(值字节(配置)),
+            目标控制事件::目标变化 {
+                操作,
+                线程,
+                目标,
+                轮次,
+                ..
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(目标.as_ref().map_or(0, 值字节))
+                .saturating_add(轮次.as_ref().map_or(0, String::len)),
+            目标控制事件::消息 {
+                操作,
+                线程,
+                标识,
+                内容,
+                阶段,
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(标识.len())
+                .saturating_add(内容.len())
+                .saturating_add(阶段.as_ref().map_or(0, String::len)),
+            目标控制事件::结果 {
+                操作,
+                线程,
+                状态,
+                轮次,
+                轮次状态,
+                目标,
+                文本,
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(状态.len())
+                .saturating_add(轮次.as_ref().map_or(0, String::len))
+                .saturating_add(轮次状态.as_ref().map_or(0, String::len))
+                .saturating_add(目标.as_ref().map_or(0, 值字节))
+                .saturating_add(文本.len()),
+            目标控制事件::失败 {
+                操作, 线程, 原因,
+            ..
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(原因.len()),
+            目标控制事件::可重试错误 {
+                操作, 线程, 参数
+            }
+            | 目标控制事件::上游错误 {
+                操作, 线程, 参数
+            } => 固定开销
+                .saturating_add(操作.len())
+                .saturating_add(线程.len())
+                .saturating_add(值字节(参数)),
+        }
+    }
+}
+
+fn 值字节(值: &Value) -> usize {
+    serde_json::to_vec(值).map_or(事件积压字节上限.saturating_add(1), |值| 值.len())
 }
 
 /// 稳定错误码由结构化失败原因决定；远端错误内容不进入通用失败事件。
@@ -661,12 +822,14 @@ impl 目标控制器 {
     ) -> (Self, 目标事件接收器) {
         let (命令发送, 命令接收) = mpsc::channel(64);
         let (事件发送, 事件接收) = mpsc::channel(128);
+        let 事件发送 = 事件发送器::新建(事件发送);
+        let 事件接收 = 目标事件接收器::新建(事件接收, &事件发送);
         let 写入中 = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
         tokio::spawn(运行(
             连接.clone(),
             上游,
             命令接收,
-            事件发送器(事件发送),
+            事件发送,
             已应用水位,
             写入中,
         ));
@@ -675,7 +838,7 @@ impl 目标控制器 {
                 命令: 命令发送,
                 连接,
             },
-            目标事件接收器(事件接收),
+            事件接收,
         )
     }
 
@@ -3739,8 +3902,8 @@ mod tests {
             },
         )]);
         let (发送, 接收) = mpsc::channel(8);
-        let 发送 = 事件发送器(发送);
-        let mut 接收 = 目标事件接收器(接收);
+        let 发送 = 事件发送器::新建(发送);
+        let mut 接收 = 目标事件接收器::新建(接收, &发送);
         let mut 不确定 = HashSet::new();
         assert!(输出(&mut 活动, &mut 不确定, &mut 路由, &发送, "t", false));
         assert!(
@@ -4232,8 +4395,8 @@ mod tests {
     #[tokio::test]
     async fn 事件屏障等待前序事件被消费() {
         let (发送, 接收) = mpsc::channel(4);
-        let 发送 = 事件发送器(发送);
-        let mut 接收 = 目标事件接收器(接收);
+        let 发送 = 事件发送器::新建(发送);
+        let mut 接收 = 目标事件接收器::新建(接收, &发送);
         发送
             .try_send(目标控制事件::轮次开始 {
                 操作: "op".into(),
@@ -4257,6 +4420,26 @@ mod tests {
                 .is_err()
         );
         assert!(等待.await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn 事件队列按字节背压且消费后回收额度() {
+        let (发送, 接收) = mpsc::channel(8);
+        let 发送 = 事件发送器::新建(发送);
+        let mut 接收 = 目标事件接收器::新建(接收, &发送);
+        let 大消息 = || 目标控制事件::上游 {
+            序号: 1,
+            操作: None,
+            线程: Some("t".into()),
+            事件: AppServerEvent::Notification(json!({
+                "method": "test/large",
+                "params": {"payload": "x".repeat(5 * 1024 * 1024)}
+            })),
+        };
+        发送.try_send(大消息()).unwrap();
+        assert!(发送.try_send(大消息()).is_err());
+        assert!(matches!(接收.recv().await, Some(目标控制事件::上游 { .. })));
+        发送.try_send(大消息()).unwrap();
     }
 
     #[tokio::test]
@@ -5275,7 +5458,7 @@ mod tests {
         assert!(!允许补充回读(&mut 次数));
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/goal/get' -or $a.params.threadId -ne 'a'){exit 2}; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; case "$a" in *'thread/goal/get'*'"threadId":"a"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+            r#"IFS= read -r goal_request; case "$goal_request" in *'thread/goal/get'*'"threadId":"a"'*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, _事件) = Codex连接::启动(进程);
         let (发送, mut 接收) = mpsc::channel(1);

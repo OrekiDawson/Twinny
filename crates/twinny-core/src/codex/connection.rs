@@ -2576,8 +2576,8 @@ mod tests {
     #[tokio::test]
     async fn 外部请求满额仍保留内部请求容量() {
         let 进程 = test_app_server(
-            r#"for ($i=0; $i -lt 32; $i++) { $null=[Console]::In.ReadLine() }; $inner=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$inner.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
-            r#"i=0; while [ "$i" -lt 32 ]; do IFS= read -r request; i=$((i+1)); done; IFS= read -r inner; printf '%s\n' '{"id":33,"result":{"ok":true}}'; exec sleep 60"#,
+            r#"for ($external_request_count=0; $external_request_count -lt 32; $external_request_count++) { $null=[Console]::In.ReadLine() }; $internal_request=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$internal_request.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"external_request_count=0; while [ "$external_request_count" -lt 32 ]; do IFS= read -r external_request; external_request_count=$((external_request_count+1)); done; IFS= read -r internal_request; printf '%s\n' '{"id":33,"result":{"ok":true}}'; exec sleep 60"#,
         ).await;
         let (连接, _事件) = Codex连接::启动(进程);
         for 编号 in 0..32 {
@@ -2600,8 +2600,8 @@ mod tests {
     #[tokio::test]
     async fn 外部请求与内部请求共用连接并按序还原编号() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; $b=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"before"}'); [Console]::Out.WriteLine('{"id":' + $a.id + ',"error":{"code":-1,"message":"rejected"}}'); [Console]::Out.WriteLine('{"method":"after"}'); [Console]::Out.WriteLine('{"id":' + $b.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; IFS= read -r b; printf '%s\n' '{"method":"before"}' '{"id":1,"error":{"code":-1,"message":"rejected"}}' '{"method":"after"}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
+            r#"$外部请求=[Console]::In.ReadLine() | ConvertFrom-Json; $内部请求=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"before"}'); [Console]::Out.WriteLine('{"id":' + $外部请求.id + ',"error":{"code":-1,"message":"rejected"}}'); [Console]::Out.WriteLine('{"method":"after"}'); [Console]::Out.WriteLine('{"id":' + $内部请求.id + ',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r external_request; IFS= read -r internal_request; printf '%s\n' '{"method":"before"}' '{"id":1,"error":{"code":-1,"message":"rejected"}}' '{"method":"after"}' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#,
         ).await;
         let (连接, mut 事件) = Codex连接::启动(进程);
         连接
@@ -3176,12 +3176,12 @@ mod tests {
             ));
             std::fs::create_dir(&目录).unwrap();
             let 放行 = 目录.join("release");
-            let 脚本 = r#"$first=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"ready"}'); $stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; [Console]::Out.WriteLine('{"id":2,"result":{"external":true}}'); [Console]::Out.WriteLine('{"method":"notice"}'); [Console]::Out.WriteLine('{"id":"approval","method":"approve"}'); [Console]::Out.WriteLine('{"id":'+$first.id+',"result":{"internal":true}}'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER Start-Sleep -Seconds 60"#
+            let windows_fixture_script = r#"$first=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"method":"ready"}'); $stdin=[Console]::OpenStandardInput(); $prefetch_buffer=New-Object byte[] 4096; $total_bytes_read=0; while ($total_bytes_read -lt $prefetch_buffer.Length) { $bytes_read=$stdin.Read($prefetch_buffer,$total_bytes_read,$prefetch_buffer.Length-$total_bytes_read); if ($bytes_read -eq 0) { exit 2 }; $total_bytes_read += $bytes_read }; [Console]::Out.WriteLine('{"id":2,"result":{"external":true}}'); [Console]::Out.WriteLine('{"method":"notice"}'); [Console]::Out.WriteLine('{"id":"approval","method":"approve"}'); [Console]::Out.WriteLine('{"id":'+$first.id+',"result":{"internal":true}}'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER Start-Sleep -Seconds 60"#
                 .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"))
                 .replace("READ_REMAINDER", windows_read_remainder());
-            let 脚本_unix = r#"IFS= read -r first; printf '%s\n' '{"method":"ready"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":2,"result":{"external":true}}' '{"method":"notice"}' '{"id":"approval","method":"approve"}' '{"id":1,"result":{"internal":true}}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; exec sleep 60"#
+            let unix_fixture_script = r#"IFS= read -r first; printf '%s\n' '{"method":"ready"}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"id":2,"result":{"external":true}}' '{"method":"notice"}' '{"id":"approval","method":"approve"}' '{"id":1,"result":{"internal":true}}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; exec sleep 60"#
                 .replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
-            let 进程 = test_app_server(&脚本, &脚本_unix).await;
+            let 进程 = test_app_server(&windows_fixture_script, &unix_fixture_script).await;
             let (连接, mut 事件) = Codex连接::启动含模式(进程, Duration::from_secs(5), true);
             let 内部连接 = 连接.clone();
             let 内部 = tokio::spawn(async move {
@@ -4398,17 +4398,17 @@ mod tests {
         } else {
             ""
         };
-        let 脚本 = r#"$stream=[Console]::OpenStandardInput(); $buffer=New-Object byte[] 4096; $read=0; while ($read -lt $buffer.Length) { $n=$stream.Read($buffer,$read,$buffer.Length-$read); if ($n -eq 0) { exit 2 }; $read += $n }; EARLY [IO.File]::WriteAllText('READY','ready'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER LATE $next=$reader.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$next.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#
+        let windows_fixture_script = r#"$stdin=[Console]::OpenStandardInput(); $prefetch_buffer=New-Object byte[] 4096; $total_bytes_read=0; while ($total_bytes_read -lt $prefetch_buffer.Length) { $bytes_read=$stdin.Read($prefetch_buffer,$total_bytes_read,$prefetch_buffer.Length-$total_bytes_read); if ($bytes_read -eq 0) { exit 2 }; $total_bytes_read += $bytes_read }; EARLY [IO.File]::WriteAllText('READY','ready'); while (!(Test-Path -LiteralPath 'RELEASE')) { Start-Sleep -Milliseconds 10 }; READ_REMAINDER LATE $next=$reader.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":'+$next.id+',"result":{"ok":true}}'); Start-Sleep -Seconds 60"#
             .replace("EARLY", 先回复).replace("LATE", if 提前响应 { "" } else { r#"[Console]::Out.WriteLine('{"id":1,"result":{"stale":true}}');"# })
             .replace("READ_REMAINDER", windows_read_remainder())
             .replace("READY", &已读.to_string_lossy().replace("'", "''"))
             .replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
-        let 脚本_unix = r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; EARLY : > 'READY'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; LATE IFS= read -r next; printf '%s\n' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#
+        let unix_fixture_script = r#"dd bs=4096 count=1 of=/dev/null 2>/dev/null; EARLY : > 'READY'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r remainder; LATE IFS= read -r next; printf '%s\n' '{"id":2,"result":{"ok":true}}'; exec sleep 60"#
             .replace("EARLY", if 提前响应 { r#"printf '%s\n' '{"id":1,"result":{"early":true}}';"# } else { "" })
             .replace("LATE", if 提前响应 { "" } else { r#"printf '%s\n' '{"id":1,"result":{"stale":true}}';"# })
             .replace("READY", &已读.to_string_lossy().replace("'", "'\\''"))
             .replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
-        let 进程 = test_app_server(&脚本, &脚本_unix).await;
+        let 进程 = test_app_server(&windows_fixture_script, &unix_fixture_script).await;
         let (连接, mut 事件) = Codex连接::启动含写入期限(
             进程,
             Duration::from_secs(if 自动超时 { 4 } else { 10 }),

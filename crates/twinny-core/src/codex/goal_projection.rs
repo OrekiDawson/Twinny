@@ -113,7 +113,7 @@ pub struct 目标投影 {
     待发送可重试错误: Vec<Value>,
     待发送可重试错误字节: usize,
     待确认通知: HashMap<String, Vec<(Value, u64, usize, u64)>>,
-    待确认目标: HashMap<String, Vec<(Value, u64, usize, u64)>>,
+    待确认目标更新: HashMap<String, Vec<(Value, u64, usize, u64)>>,
     待确认顺序: u64,
     待确认通知数量: usize,
     待确认通知字节: usize,
@@ -151,7 +151,7 @@ impl 目标投影 {
             待发送可重试错误: Vec::new(),
             待发送可重试错误字节: 0,
             待确认通知: HashMap::new(),
-            待确认目标: HashMap::new(),
+            待确认目标更新: HashMap::new(),
             待确认顺序: 0,
             待确认通知数量: 0,
             待确认通知字节: 0,
@@ -243,7 +243,7 @@ impl 目标投影 {
         self.待发送可重试错误.clear();
         self.待发送可重试错误字节 = 0;
         self.待确认通知.clear();
-        self.待确认目标.clear();
+        self.待确认目标更新.clear();
         self.待确认通知数量 = 0;
         self.待确认通知字节 = 0;
         self.消息.clear();
@@ -490,7 +490,7 @@ impl 目标投影 {
                 {
                     return Err(目标投影错误::消息记录超限);
                 }
-                self.丢弃待确认目标();
+                self.丢弃待确认目标更新();
                 self.版本 = self.版本.wrapping_add(1);
                 if 状态 == "paused" && self.目标状态.as_deref() != Some("paused") {
                     self.暂停前已完成 = self.已完成.keys().cloned().collect();
@@ -529,7 +529,7 @@ impl 目标投影 {
                 self.目标已清除 = false;
             }
             Some("thread/goal/cleared") => {
-                self.丢弃待确认目标();
+                self.丢弃待确认目标更新();
                 self.短轮次 = 短轮次监测::default();
                 self.待诊断短轮次 = false;
                 self.版本 = self.版本.wrapping_add(1);
@@ -604,7 +604,7 @@ impl 目标投影 {
             .checked_add(1)
             .ok_or(目标投影错误::消息记录超限)?;
         let 待确认 = if 消息["method"] == "thread/goal/updated" {
-            &mut self.待确认目标
+            &mut self.待确认目标更新
         } else {
             &mut self.待确认通知
         };
@@ -618,8 +618,8 @@ impl 目标投影 {
         Ok(())
     }
 
-    fn 丢弃待确认目标(&mut self) {
-        for 桶 in std::mem::take(&mut self.待确认目标).into_values() {
+    fn 丢弃待确认目标更新(&mut self) {
+        for 桶 in std::mem::take(&mut self.待确认目标更新).into_values() {
             self.待确认通知数量 -= 桶.len();
             self.待确认通知字节 -= 桶.iter().map(|(_, _, 大小, _)| 大小).sum::<usize>();
         }
@@ -628,7 +628,7 @@ impl 目标投影 {
     fn 处理已确认通知(&mut self, 轮次: &str) -> Result<(), 目标投影错误> {
         let 确认前版本 = self.版本;
         let mut 待确认 = self.待确认通知.remove(轮次).unwrap_or_default();
-        待确认.extend(self.待确认目标.remove(轮次).unwrap_or_default());
+        待确认.extend(self.待确认目标更新.remove(轮次).unwrap_or_default());
         self.待确认通知数量 -= 待确认.len();
         self.待确认通知字节 -= 待确认.iter().map(|(_, _, 大小, _)| 大小).sum::<usize>();
         待确认.sort_unstable_by_key(|(_, _, _, 顺序)| *顺序);
@@ -1539,7 +1539,7 @@ mod tests {
                 }})
             };
             投影.处理通知(&更新).unwrap();
-            assert!(投影.待确认目标.is_empty());
+            assert!(投影.待确认目标更新.is_empty());
             assert_eq!((投影.待确认通知数量, 投影.待确认通知字节), (2, 错误字节));
             投影
                 .处理通知(&json!({"method":"thread/goal/updated","params":{

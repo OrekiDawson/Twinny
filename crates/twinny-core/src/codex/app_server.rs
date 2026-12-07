@@ -2352,6 +2352,10 @@ fn main() {
             r#"& 'C:\目录 with spaces\it''s %SystemRoot% !PATH! ^ & | < >' '尾部\\'"#,
             r#"& 'C:\quoted\"value\"\工具.exe' 'line & echo TWINNY_PROBE'"#,
         ] {
+            let 预期钩子参数 = format!(
+                "hooks.PreToolUse=[{{matcher=\"^Bash$\",hooks=[{{type=\"command\",command={},timeout=10}}]}}]",
+                serde_json::to_string(钩子).unwrap()
+            );
             let mut 直接 = AppServerProcess::启动并配置_bash_钩子(
                 &程序,
                 &目录,
@@ -2371,6 +2375,19 @@ fn main() {
                 直接响应["result"]["pid"].as_u64().unwrap() as u32,
             )
             .unwrap();
+            for 响应 in [&直接响应] {
+                let 参数 = 解码参数(&响应["result"]["args"].as_str().unwrap());
+                assert!(
+                    参数
+                        .windows(2)
+                        .any(|窗口| 窗口 == ["-c", "features.hooks=true"])
+                );
+                assert!(
+                    参数
+                        .windows(2)
+                        .any(|窗口| 窗口 == ["-c", 预期钩子参数.as_str()])
+                );
+            }
             直接.terminate_and_wait().await.unwrap();
             等待探针退出(&直接探针).await;
             let mut 包装进程 = AppServerProcess::启动并配置_bash_钩子(
@@ -2416,6 +2433,20 @@ fn main() {
         }
         std::fs::remove_file(程序).unwrap();
         std::fs::remove_dir(目录).unwrap();
+
+        fn 解码参数(值: &str) -> Vec<String> {
+            值.split('-')
+                .map(|参数| {
+                    String::from_utf8(
+                        (0..参数.len())
+                            .step_by(2)
+                            .map(|位置| u8::from_str_radix(&参数[位置..位置 + 2], 16).unwrap())
+                            .collect(),
+                    )
+                    .unwrap()
+                })
+                .collect()
+        }
     }
 
     #[cfg(windows)]
