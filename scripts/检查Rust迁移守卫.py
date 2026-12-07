@@ -1,6 +1,7 @@
 """检查 Rust 迁移与旧后端边界，遇到无法核验的情况拒绝通过。"""
 
 import argparse
+from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -71,6 +72,49 @@ def 是JS标识符组成字符(字符):
     return 字符 in "$_\u200c\u200d\\\u00b7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u19da\u1885\u1886\u2118\u212e\u309b\u309c" or unicodedata.category(字符) in (
         "Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Mn", "Mc", "Nd", "Pc"
     )
+
+
+def 明确的字符串范围(源码):
+    # 遇到可能为正则、除法或模板的歧义时停止排除，避免隐藏真实导入。
+    范围 = []
+    位置 = 0
+    while 位置 < len(源码):
+        字符 = 源码[位置]
+        if 字符 in "`<":
+            break
+        if 字符 == "/":
+            if 源码.startswith("//", 位置):
+                结束 = re.search(r"[\r\n\u2028\u2029]", 源码[位置 + 2:])
+                if 结束 is None:
+                    break
+                位置 += 2 + 结束.start()
+                continue
+            if 源码.startswith("/*", 位置):
+                结束 = 源码.find("*/", 位置 + 2)
+                if 结束 < 0:
+                    break
+                位置 = 结束 + 2
+                continue
+            break
+        if 字符 in "\"'":
+            开始 = 位置
+            位置 += 1
+            while 位置 < len(源码):
+                if 源码[位置] == "\\":
+                    位置 += 2
+                elif 源码[位置] == 字符:
+                    位置 += 1
+                    范围.append((开始, 位置))
+                    break
+                elif 源码[位置] in "\r\n":
+                    return 范围
+                else:
+                    位置 += 1
+            else:
+                break
+            continue
+        位置 += 1
+    return 范围
 
 
 def 检查迁移守卫(root=ROOT):
@@ -159,10 +203,17 @@ def 检查迁移守卫(root=ROOT):
                             源文件路径 = Path(项.path)
                             filename = 源文件路径.relative_to(root).as_posix()
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
+                            字符串范围 = 明确的字符串范围(content)
+                            字符串起点 = [开始 for 开始, _ in 字符串范围]
                             for ident, specifier, 退役导入模式 in 退役导入规则:
-                                if any(匹配.group().startswith(".") or 匹配.start() == 0 or not 是JS标识符组成字符(content[匹配.start() - 1])
-                                       for 匹配 in 退役导入模式.finditer(content)):
+                                for 匹配 in 退役导入模式.finditer(content):
+                                    范围索引 = bisect_right(字符串起点, 匹配.start()) - 1
+                                    if 范围索引 >= 0 and 字符串范围[范围索引][0] < 匹配.start() < 字符串范围[范围索引][1]:
+                                        continue
+                                    if not (匹配.group().startswith(".") or 匹配.start() == 0 or not 是JS标识符组成字符(content[匹配.start() - 1])):
+                                        continue
                                     errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
+                                    break
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
     return errors
