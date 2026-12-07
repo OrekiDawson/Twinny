@@ -48,6 +48,7 @@ function App() {
     finally { setOpening(false); }
   }
   async function openSession(id: string) {
+    if (history?.id !== id) setPrompt("");
     setHistory(null);
     setHistoryError(false);
     setTurnError("");

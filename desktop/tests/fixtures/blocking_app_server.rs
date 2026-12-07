@@ -9,11 +9,17 @@ fn main() {
         let response = if line.contains("\"method\":\"initialize\"") {
             Some("{\"id\":1,\"result\":{}}")
         } else if line.contains("\"method\":\"thread/list\"") {
-            Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-session\",\"preview\":\"Fixture session\",\"status\":{\"type\":\"idle\"}}]}}")
+            Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-session\",\"preview\":\"Fixture session\",\"status\":{\"type\":\"idle\"}},{\"id\":\"fixture-other\",\"preview\":\"Other fixture\",\"status\":{\"type\":\"idle\"}}]}}")
         } else if line.contains("\"method\":\"thread/resume\"") {
             Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
         } else if line.contains("\"method\":\"thread/read\"") {
-            if mode == "stream" {
+            if (mode == "gui" || mode == "guiapproval") && line.contains("\"id\":3") {
+                if line.contains("fixture-other") {
+                    Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-other\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
+                } else {
+                    Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
+                }
+            } else if mode == "stream" || mode == "gui" {
                 Some("{\"id\":4,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
             } else if mode == "recovery" {
                 Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
@@ -21,15 +27,15 @@ fn main() {
                 Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
             }
         } else if line.contains("\"method\":\"turn/start\"") {
-            if mode == "stream" {
+            if mode == "stream" || mode == "gui" {
                 writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
                 writeln!(output, "{{\"method\":\"item/agentMessage/delta\",\"params\":{{\"threadId\":\"fixture-session\",\"turnId\":\"fixture-turn\",\"itemId\":\"item-1\",\"delta\":\"first\"}}}}").unwrap();
                 output.flush().unwrap();
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                std::thread::sleep(std::time::Duration::from_secs(if mode == "gui" { 20 } else { 2 }));
                 writeln!(output, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"fixture-session\",\"turn\":{{\"id\":\"fixture-turn\",\"status\":\"failed\"}}}}}}").unwrap();
                 output.flush().unwrap();
                 None
-            } else if mode == "approval" {
+            } else if mode == "approval" || mode == "guiapproval" {
                 writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
                 writeln!(output, "{{\"id\":77,\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}").unwrap();
                 output.flush().unwrap();
