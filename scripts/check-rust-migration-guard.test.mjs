@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { checkLanguageBoundary, checkMigrationGuard, checkNodeBackendGrowth, checkNodeBackendRange } from "./check-rust-migration-guard.mjs";
+import { 检查旧后端提交范围, checkLanguageBoundary, checkMigrationGuard, checkNodeBackendGrowth } from "./check-rust-migration-guard.mjs";
 
 function 隔离Git环境(执行) {
   const 配置目录 = mkdtempSync(path.join(os.tmpdir(), "twinny-git-config-"));
@@ -409,9 +409,23 @@ test("双父合并只按第一父链核验主干边界", (t) => 隔离Git环境(
   执行Git("checkout", "-q", 主分支);
   mkdirSync(path.join(仓库根目录, "docs"), { recursive: true });
   写入("docs/main.txt", "main\n");
-  提交();
+  const 主干提交 = 提交();
   执行Git("merge", "--no-ff", "side", "-m", "双父合并");
-  assert.deepEqual(checkNodeBackendRange(仓库根目录, 基线提交, "HEAD"), []);
+  const 合并提交 = 执行Git("rev-parse", "HEAD");
+  const 报告 = [];
+  assert.deepEqual(检查旧后端提交范围(仓库根目录, 基线提交, "HEAD", (项) => 报告.push(项)), []);
+  const 边界报告 = 报告.filter((项) => 项.startsWith("核验主干边界："));
+  assert.equal(边界报告.length, 2);
+  assert.match(边界报告[0], new RegExp(基线提交 + "\\.\\."));
+  assert.match(边界报告[0], new RegExp(主干提交));
+  assert.match(边界报告[1], new RegExp(主干提交 + "\\.\\."));
+  assert.match(边界报告[1], new RegExp(合并提交));
+}));
+
+test("双父合并后的主干边界仍拒绝未授权增长", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  写入(适配器, "export const unauthorized = true;\n");
+  assert.match(检查旧后端提交范围(仓库根目录, 基线提交, 提交()).join("\n"), /旧 Node 生产后端净增长/);
 }));
 
 test("含行终止符的旧后端路径仍计入增长且日志保持单行", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {

@@ -337,6 +337,14 @@ export function checkNodeBackendGrowth(仓库根目录, 基线, 头提交 = "HEA
   try {
     const 旧 = 后端快照(仓库根目录, 基线);
     const 新 = 后端快照(仓库根目录, 头提交);
+    return 检查旧后端快照(仓库根目录, 旧, 新, 报告);
+  } catch (错误) {
+    return ["无法核验旧 Node 后端增长：" + 错误.message];
+  }
+}
+
+function 检查旧后端快照(仓库根目录, 旧, 新, 报告) {
+  try {
     const 边界清单 = JSON.parse(execFileSync("git", ["show", 新.提交 + ":.github/rust-language-boundary.policy"], {
       cwd: 仓库根目录, encoding: "utf8",
     }));
@@ -382,22 +390,25 @@ export function checkNodeBackendGrowth(仓库根目录, 基线, 头提交 = "HEA
   }
 }
 
-export function checkNodeBackendRange(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
+export function 检查旧后端提交范围(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
   try {
     const 提交列表 = execFileSync(
       "git",
       ["rev-list", "--first-parent", "--reverse", `${基线}..${头提交}`],
       { cwd: 仓库根目录, encoding: "utf8" },
     ).trim().split(/\r?\n/).filter(Boolean);
-    const errors = [];
+    const 错误 = [];
+    let 上个快照 = 后端快照(仓库根目录, 基线);
     for (const 提交 of 提交列表) {
       const 父提交 = execFileSync("git", ["rev-parse", `${提交}^1`], {
         cwd: 仓库根目录, encoding: "utf8",
       }).trim();
       报告(`核验主干边界：${父提交}..${提交}`);
-      errors.push(...checkNodeBackendGrowth(仓库根目录, 父提交, 提交, 报告));
+      const 当前快照 = 后端快照(仓库根目录, 提交);
+      错误.push(...检查旧后端快照(仓库根目录, 上个快照, 当前快照, 报告));
+      上个快照 = 当前快照;
     }
-    return errors;
+    return 错误;
   } catch (错误) {
     return ["无法核验旧 Node 后端主干边界：" + 错误.message];
   }
@@ -443,7 +454,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         break;
       }
     }
-    if (后端范围) errors.push(...checkNodeBackendRange(repositoryRoot, 后端范围, 后端头提交, console.log));
+    if (后端范围) errors.push(...检查旧后端提交范围(repositoryRoot, 后端范围, 后端头提交, console.log));
     else if (!后端基线) errors.push("无效的迁移检查参数");
     else errors.push(...checkNodeBackendGrowth(repositoryRoot, 后端基线, 后端头提交, console.log));
   }
