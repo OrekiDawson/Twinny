@@ -635,7 +635,12 @@ impl AppServerProcess {
                         written = true;
                         continue;
                     }
-                    SendResult::Written(Err(error)) => break Err(AppServerError::Io(error)),
+                    SendResult::Written(Err(error)) => {
+                        if let Some((status, _)) = self.exit_drain {
+                            self.写入时退出状态 = Some(status);
+                        }
+                        break Err(AppServerError::Io(error));
+                    }
                     SendResult::StreamError(error) => {
                         self.record_cleanup_failure(&error);
                         break Err(error);
@@ -1624,6 +1629,27 @@ pub(super) mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(last, AppServerEvent::Exited(status) if status.code() == Some(7)));
+    }
+
+    #[tokio::test]
+    async fn write_error_preserves_already_observed_root_exit() {
+        let mut process = test_app_server("exit 7", "exit 7").await;
+        let status = process.child.wait_root().await.unwrap();
+        process.exit_drain = Some((
+            status,
+            tokio::time::Instant::now() + super::EXIT_DRAIN_TIMEOUT,
+        ));
+
+        assert!(
+            process
+                .send(&serde_json::json!({"method": "test"}))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            process.取写入时退出状态().and_then(|status| status.code()),
+            Some(7)
+        );
     }
 
     #[tokio::test]
