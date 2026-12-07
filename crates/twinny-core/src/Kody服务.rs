@@ -24,6 +24,7 @@ const 标准输出上限: usize = 8 * 1024 * 1024;
 const 同步页数上限: usize = 20;
 const 审查预留有效期: Duration = Duration::from_secs(10 * 60);
 const 意见快照有效期: Duration = Duration::from_secs(10 * 60);
+const 意见快照绝对寿命: Duration = Duration::from_secs(60 * 60);
 const 意见快照数量上限: usize = 8;
 const 意见快照字节上限: usize = 16 * 1024 * 1024;
 const 意见响应字节上限: usize = 8 * 1024 * 1024 - 16 * 1024;
@@ -165,13 +166,14 @@ pub struct Kody服务 {
 struct 意见快照 {
     标识: String,
     创建时间: Instant,
+    有效截止: Instant,
     工作树: PathBuf,
     配置指纹: String,
     范围指纹: String,
     调用者: Kody调用者,
     目标: 目标覆盖,
     筛选: 意见筛选,
-    结果: Value,
+    结果: Arc<Value>,
     字节: usize,
     续页: Vec<(usize, usize)>,
 }
@@ -868,12 +870,14 @@ impl Kody服务 {
                 .lock()
                 .map_err(|_| Kody执行错误::协调状态不可用)?;
             let 当前 = Instant::now();
-            缓存.retain(|项| 当前.duration_since(项.创建时间) < 意见快照有效期);
+            缓存.retain(|项| {
+                当前 < 项.有效截止 && 当前.duration_since(项.创建时间) < 意见快照绝对寿命
+            });
             let 目标 = 目标覆盖 {
                 仓库: Some(仓库),
                 拉取请求: Some(编号),
             };
-            if let Some(项) = 缓存.iter().find(|项| {
+            if let Some(项) = 缓存.iter_mut().find(|项| {
                 项.工作树 == 上下文.工作树
                     && 项.配置指纹 == 上下文.配置指纹
                     && 项.范围指纹 == 上下文.范围指纹
@@ -882,6 +886,7 @@ impl Kody服务 {
                     && 项.筛选.仅新增 == 筛选.仅新增
                     && 项.筛选.仅未解决 == 筛选.仅未解决
                     && 项.筛选.严重度 == 筛选.严重度
+                    && 当前 + 意见快照有效期 <= 项.创建时间 + 意见快照绝对寿命
                     && [
                         "repository",
                         "pullRequest",
@@ -894,7 +899,10 @@ impl Kody服务 {
                     .iter()
                     .all(|键| 项.结果.get(*键) == 结果.get(*键))
             }) {
-                return 意见分页结果(&项.结果, 1, 0);
+                项.有效截止 = 当前 + 意见快照有效期;
+                let 结果 = Arc::clone(&项.结果);
+                drop(缓存);
+                return 意见分页结果(&结果, 1, 0);
             }
             if 缓存.len() >= 意见快照数量上限
                 || 字节 > 意见快照字节上限.saturating_sub(缓存.iter().map(|项| 项.字节).sum())
@@ -904,13 +912,14 @@ impl Kody服务 {
             缓存.push(意见快照 {
                 标识: 快照,
                 创建时间: 当前,
+                有效截止: 当前 + 意见快照有效期,
                 工作树: 上下文.工作树.clone(),
                 配置指纹: 上下文.配置指纹.clone(),
                 范围指纹: 上下文.范围指纹.clone(),
                 调用者: 上下文.调用者,
                 目标,
                 筛选: 筛选.clone(),
-                结果,
+                结果: Arc::new(结果),
                 字节,
                 续页: vec![(
                     2,
@@ -934,7 +943,9 @@ impl Kody服务 {
             .lock()
             .map_err(|_| Kody执行错误::协调状态不可用)?;
         let 当前 = Instant::now();
-        缓存.retain(|项| 当前.duration_since(项.创建时间) < 意见快照有效期);
+        缓存.retain(|项| {
+            当前 < 项.有效截止 && 当前.duration_since(项.创建时间) < 意见快照绝对寿命
+        });
         let 项 = 缓存
             .iter_mut()
             .find(|项| {
@@ -966,12 +977,30 @@ impl Kody服务 {
         if !项.续页.contains(&(页码, 偏移)) {
             return Err(命令错误::参数错误("续页偏移与快照不匹配".into()).into());
         }
-        let 结果 = 意见分页结果(&项.结果, 页码, 偏移)?;
+        let 快照结果 = Arc::clone(&项.结果);
+        let 标识 = 项.标识.clone();
+        drop(缓存);
+        let 结果 = 意见分页结果(&快照结果, 页码, 偏移)?;
         if let Some(下一偏移) = 结果["nextOffset"].as_u64() {
             let 游标 = (
                 页码.checked_add(1).ok_or(Kody执行错误::协调状态不可用)?,
                 下一偏移 as usize,
             );
+            let mut 缓存 = self
+                .意见快照
+                .lock()
+                .map_err(|_| Kody执行错误::协调状态不可用)?;
+            let 当前 = Instant::now();
+            let 项 = 缓存
+                .iter_mut()
+                .find(|项| {
+                    项.标识 == 标识
+                        && 当前 < 项.有效截止
+                        && 当前.duration_since(项.创建时间) < 意见快照绝对寿命
+                })
+                .ok_or_else(|| {
+                    命令错误::参数错误("意见快照已过期，请从第一页重新查询".into())
+                })?;
             if !项.续页.contains(&游标) {
                 项.续页.push(游标);
             }
@@ -1628,7 +1657,7 @@ fn 意见分页结果(
         页.insert("nextPage".into(), 下一页);
         Ok(Value::Object(页))
     };
-    let 合适 = |页: &Value| -> Result<bool, Kody执行错误> {
+    let 符合响应字节上限 = |页: &Value| -> Result<bool, Kody执行错误> {
         let 数据 = serde_json::to_vec(页)
             .map_err(|_| Kody执行错误::协调状态不可用)?
             .len();
@@ -1637,11 +1666,51 @@ fn 意见分页结果(
             .len();
         Ok(数据.saturating_add(显示) <= 意见响应字节上限)
     };
+    let mut 预算页 = if 起点 < 意见.len() {
+        构造(&[Value::Null])?
+    } else {
+        构造(&[])?
+    };
+    预算页["findings"] = json!([]);
+    if let Some(模板) = 快照["nextPage"].as_str() {
+        预算页["nextPage"] = json!(模板.replace(
+            " --page 2 --snapshot ",
+            &format!(" --page {} --offset {} --snapshot ", usize::MAX, usize::MAX)
+        ));
+        预算页["nextOffset"] = json!(usize::MAX);
+    }
+    let 空显示 = json!({"findings":[]});
+    let 空显示字节 = serde_json::to_vec(&显示意见(&空显示))
+        .map_err(|_| Kody执行错误::协调状态不可用)?
+        .len();
+    let 条目字节 = |项: &Value| -> Result<usize, Kody执行错误> {
+        let 数据 = serde_json::to_vec(项)
+            .map_err(|_| Kody执行错误::协调状态不可用)?
+            .len();
+        let 显示项: serde_json::Map<String, Value> =
+            ["severity", "status", "path", "line", "url", "bodyOmitted"]
+                .iter()
+                .filter_map(|键| 项.get(*键).map(|值| ((*键).to_owned(), 值.clone())))
+                .collect();
+        let 显示 = serde_json::to_vec(&显示意见(&json!({"findings":[显示项]})))
+            .map_err(|_| Kody执行错误::协调状态不可用)?
+            .len();
+        Ok(数据
+            .saturating_add(显示.saturating_sub(空显示字节))
+            .saturating_add(1))
+    };
+    let mut 已用字节 = serde_json::to_vec(&预算页)
+        .map_err(|_| Kody执行错误::协调状态不可用)?
+        .len()
+        .saturating_add(
+            serde_json::to_vec(&显示意见(&预算页))
+                .map_err(|_| Kody执行错误::协调状态不可用)?
+                .len(),
+        );
     let mut 条目 = Vec::new();
     for 项 in 意见.iter().skip(起点).take(20) {
-        条目.push(项.clone());
-        if !合适(&构造(&条目)?)? {
-            条目.pop();
+        let 新增字节 = 条目字节(项)?;
+        if 已用字节.saturating_add(新增字节) > 意见响应字节上限 {
             if 条目.is_empty() {
                 let 链接 = 项
                     .get("url")
@@ -1660,13 +1729,14 @@ fn 意见分页结果(
                 ] {
                     if let Some(值) = 项.get(键) {
                         精简[键] = 值.clone();
-                        if !合适(&构造(&[精简.clone()])?)? {
+                        if 已用字节.saturating_add(条目字节(&精简)?) > 意见响应字节上限
+                        {
                             精简.as_object_mut().unwrap().remove(键);
                         }
                     }
                 }
                 条目.push(精简);
-                if !合适(&构造(&条目)?)? {
+                if !符合响应字节上限(&构造(&条目)?)? {
                     return Err(命令错误::参数错误(
                         "意见链接或标识超过桥接传输上限".into(),
                     )
@@ -1675,9 +1745,11 @@ fn 意见分页结果(
             }
             break;
         }
+        已用字节 += 新增字节;
+        条目.push(项.clone());
     }
     let 结果 = 构造(&条目)?;
-    if !合适(&结果)? {
+    if !符合响应字节上限(&结果)? {
         return Err(命令错误::参数错误("意见页超过桥接传输上限".into()).into());
     }
     Ok(结果)
@@ -2250,6 +2322,10 @@ fn main() {
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
         let 首次 = 服务.执行(命令, &上下文).await.unwrap();
         let 创建时间 = 服务.意见快照.lock().unwrap()[0].创建时间;
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存[0].有效截止 = Instant::now() + Duration::from_secs(1);
+        }
         let (并发一, 并发二) = tokio::join!(服务.执行(命令, &上下文), 服务.执行(命令, &上下文));
         assert_eq!(并发一.unwrap()["snapshot"], 首次["snapshot"]);
         assert_eq!(并发二.unwrap()["snapshot"], 首次["snapshot"]);
@@ -2262,6 +2338,28 @@ fn main() {
             首次["snapshot"]
         );
         assert_eq!(服务.意见快照.lock().unwrap()[0].创建时间, 创建时间);
+        assert!(
+            服务.意见快照.lock().unwrap()[0].有效截止
+                > Instant::now() + Duration::from_secs(9 * 60)
+        );
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存[0].创建时间 = Instant::now() - 意见快照绝对寿命 + Duration::from_secs(5 * 60);
+        }
+        let 更新快照 = 服务.执行(命令, &上下文).await.unwrap();
+        assert_ne!(更新快照["snapshot"], 首次["snapshot"]);
+        assert_eq!(服务.意见快照.lock().unwrap().len(), 2);
+        assert!(
+            服务
+                .执行(首次["nextPage"].as_str().unwrap(), &上下文)
+                .await
+                .is_ok()
+        );
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存.retain(|项| Some(项.标识.as_str()) == 首次["snapshot"].as_str());
+            缓存[0].创建时间 = 创建时间;
+        }
         assert_eq!(首次["count"], 45);
         assert_eq!(首次["findings"].as_array().unwrap().len(), 20);
         assert_eq!(首次["deliveryStatus"], "unknown");
@@ -2409,7 +2507,7 @@ fn main() {
                 .iter_mut()
                 .find(|项| Some(项.标识.as_str()) == 首次["snapshot"].as_str())
                 .unwrap();
-            项.创建时间 = Instant::now() - 意见快照有效期;
+            项.有效截止 = Instant::now();
         }
         assert!(
             服务
