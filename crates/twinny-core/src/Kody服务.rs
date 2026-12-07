@@ -2258,16 +2258,57 @@ mod tests {
 
     #[tokio::test]
     async fn 访客不能读取或触发审查且帮助可用() {
-        let 不存在的程序 = std::env::temp_dir().join(format!(
-            "twinny-不存在的程序-{}-{}",
+        let 临时路径 = std::env::temp_dir().join(format!(
+            "twinny-访客权限-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let 服务 =
-            Kody服务::使用程序(不存在的程序.clone(), 不存在的程序.clone(), 不存在的程序);
+        std::fs::create_dir(&临时路径).unwrap();
+        struct 临时目录守卫(PathBuf);
+        impl Drop for 临时目录守卫 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 临时目录 = 临时目录守卫(临时路径);
+        let 源码 = 临时目录.0.join("fixture.rs");
+        let 程序 = 临时目录.0.join(if cfg!(windows) {
+            "fixture.exe"
+        } else {
+            "fixture"
+        });
+        let 标记 = 临时目录.0.join("已调用");
+        std::fs::write(
+            &源码,
+            format!(
+                "fn main() {{ std::fs::write({:?}, b\"called\").unwrap(); }}",
+                标记.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let 编译 = std::process::Command::new("rustc")
+            .arg(&源码)
+            .arg("-o")
+            .arg(&程序)
+            .output()
+            .unwrap();
+        assert!(
+            编译.status.success(),
+            "{}",
+            String::from_utf8_lossy(&编译.stderr)
+        );
+        assert!(
+            std::process::Command::new(&程序)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(标记.exists());
+        std::fs::remove_file(&标记).unwrap();
+        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序);
         let 上下文 = Kody运行上下文 {
             工作树: PathBuf::new(),
             配置指纹: String::new(),
@@ -2287,6 +2328,7 @@ mod tests {
             );
         }
         assert!(服务.执行("/kody help", &上下文).await.is_ok());
+        assert!(!标记.exists(), "访客命令启动了外部工具");
     }
 
     #[test]
