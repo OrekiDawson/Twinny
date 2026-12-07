@@ -1,5 +1,4 @@
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +9,57 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 type Frame = Record<string, unknown>;
+
+function 进程已退出(child: ReturnType<typeof spawn>): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+async function 等待进程退出(child: ReturnType<typeof spawn>, 毫秒: number): Promise<boolean> {
+  if (进程已退出(child)) return true;
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, 毫秒);
+    const onExit = () => {
+      clearTimeout(timeout);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+}
+
+function 终止进程树(child: ReturnType<typeof spawn>): void {
+  if (!child.pid) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+        stdio: "ignore",
+        windowsHide: true
+      });
+      return;
+    } catch {
+      // taskkill 报错时仍尝试直接终止根进程，并由后续等待确认真实退出。
+    }
+  }
+  child.kill("SIGKILL");
+}
+
+async function 清理临时目录(dir: string): Promise<void> {
+  const 可重试代码 = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"]);
+  for (let 尝试 = 0; 尝试 < 40; 尝试 += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const 代码 = typeof error === "object" && error !== null && "code" in error
+        ? String(error.code)
+        : "";
+      if (!可重试代码.has(代码) || 尝试 === 39) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(50 + 尝试 * 25, 250)));
+    }
+  }
+}
 
 describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () => {
   it("stops a pending resume and isolates its late response", async () => {
@@ -67,12 +117,13 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
       expect(await protocol.request("test/ping", { threadId: "independent" })).toEqual({ ok: true });
     } finally {
       protocol.close();
-      if (child.exitCode === null && child.signalCode === null) {
-        const exited = once(child, "exit");
-        child.kill();
-        await exited;
+      if (!(await 等待进程退出(child, 5_000))) {
+        终止进程树(child);
+        if (!(await 等待进程退出(child, 5_000))) {
+          throw new Error("原生恢复桥接进程未在清理期限内退出");
+        }
       }
-      rmSync(dir, { recursive: true, force: true });
+      await 清理临时目录(dir);
     }
   }, 30000);
 });
