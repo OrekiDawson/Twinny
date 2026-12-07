@@ -26,6 +26,7 @@ const 审查预留有效期: Duration = Duration::from_secs(10 * 60);
 const 意见快照有效期: Duration = Duration::from_secs(10 * 60);
 const 意见快照数量上限: usize = 8;
 const 意见快照字节上限: usize = 16 * 1024 * 1024;
+const 意见响应字节上限: usize = 8 * 1024 * 1024 - 16 * 1024;
 
 const 根评论查询: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -855,6 +856,7 @@ impl Kody服务 {
             "nextPage":下一页,
             "deliveryStatus":"unknown",
         });
+        let 当前页 = 意见分页结果(&结果, 页码)?;
         if 结果["nextPage"].is_string() {
             let 仓库 = 仓库身份::解析(
                 结果["repository"]
@@ -891,11 +893,11 @@ impl Kody服务 {
                     拉取请求: Some(编号),
                 },
                 筛选: 筛选.clone(),
-                结果: 结果.clone(),
+                结果,
                 字节,
             });
         }
-        Ok(结果)
+        Ok(当前页)
     }
 
     fn 续页意见(
@@ -928,31 +930,7 @@ impl Kody服务 {
                     "意见快照不存在、已过期或与当前上下文不匹配，请从第一页重新查询".into(),
                 )
             })?;
-        let 页码 = 筛选.页码.unwrap_or(1);
-        let 起点 = (页码 - 1)
-            .checked_mul(20)
-            .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
-        let 数量 = 项.结果["findings"]
-            .as_array()
-            .ok_or(Kody执行错误::协调状态不可用)?
-            .len();
-        if 起点 >= 数量 {
-            return Err(命令错误::参数错误("页码超出范围".into()).into());
-        }
-        let mut 结果 = 项.结果.clone();
-        结果["page"] = json!(页码);
-        结果["nextPage"] = if 起点.saturating_add(20) < 数量 {
-            let 命令 = 项.结果["nextPage"]
-                .as_str()
-                .ok_or(Kody执行错误::协调状态不可用)?;
-            json!(命令.replace(
-                " --page 2 --snapshot ",
-                &format!(" --page {} --snapshot ", 页码 + 1)
-            ))
-        } else {
-            Value::Null
-        };
-        Ok(结果)
+        意见分页结果(&项.结果, 筛选.页码.unwrap_or(1))
     }
 
     async fn 读取全部分页(
@@ -1565,6 +1543,54 @@ fn 显示帮助(结果: &Value) -> String {
     行.join("\n")
 }
 
+fn 意见分页结果(快照: &Value, 页码: usize) -> Result<Value, Kody执行错误> {
+    let 意见 = 快照["findings"]
+        .as_array()
+        .ok_or(Kody执行错误::协调状态不可用)?;
+    let 起点 = 页码
+        .checked_sub(1)
+        .and_then(|值| 值.checked_mul(20))
+        .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
+    if 页码 > 1 && 起点 >= 意见.len() {
+        return Err(命令错误::参数错误("页码超出范围".into()).into());
+    }
+    let mut 对象 = 快照
+        .as_object()
+        .ok_or(Kody执行错误::协调状态不可用)?
+        .iter()
+        .filter(|(键, _)| 键.as_str() != "findings")
+        .map(|(键, 值)| (键.clone(), 值.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    对象.insert(
+        "findings".into(),
+        json!(意见.iter().skip(起点).take(20).collect::<Vec<_>>()),
+    );
+    对象.insert("page".into(), json!(页码));
+    let 下一页 = if 起点.saturating_add(20) < 意见.len() {
+        let 命令 = 快照["nextPage"]
+            .as_str()
+            .ok_or(Kody执行错误::协调状态不可用)?;
+        json!(命令.replace(
+            " --page 2 --snapshot ",
+            &format!(" --page {} --snapshot ", 页码 + 1)
+        ))
+    } else {
+        Value::Null
+    };
+    对象.insert("nextPage".into(), 下一页);
+    let 结果 = Value::Object(对象);
+    let 结果字节 = serde_json::to_vec(&结果)
+        .map_err(|_| Kody执行错误::协调状态不可用)?
+        .len();
+    let 显示字节 = serde_json::to_vec(&显示意见(&结果))
+        .map_err(|_| Kody执行错误::协调状态不可用)?
+        .len();
+    if 结果字节.saturating_add(显示字节) > 意见响应字节上限 {
+        return Err(命令错误::参数错误("意见页超过桥接传输上限，请缩小筛选范围".into()).into());
+    }
+    Ok(结果)
+}
+
 fn 显示意见(结果: &Value) -> String {
     let 意见 = 结果
         .get("findings")
@@ -1576,13 +1602,7 @@ fn 显示意见(结果: &Value) -> String {
         .and_then(Value::as_u64)
         .map_or(意见.len(), |值| usize::try_from(值).unwrap_or(usize::MAX));
     let mut 行 = vec![format!("Kody 意见：{数量}")];
-    let 页码 = 结果
-        .get("page")
-        .and_then(Value::as_u64)
-        .and_then(|值| usize::try_from(值).ok())
-        .unwrap_or(1);
-    let 起点 = 页码.saturating_sub(1).saturating_mul(20);
-    for 项 in 意见.iter().skip(起点).take(20) {
+    for 项 in 意见.iter().take(20) {
         let 严重度 = 项
             .get("severity")
             .and_then(Value::as_str)
@@ -2009,6 +2029,19 @@ fi
         assert!(服务.审查历史(&定位, &上下文).await.is_err());
     }
 
+    #[test]
+    fn 超大单页明确拒绝并保留空结果协议() {
+        let 空 = json!({"findings":[],"count":0,"page":1,"nextPage":null});
+        assert_eq!(意见分页结果(&空, 1).unwrap()["findings"], json!([]));
+        let 大 = json!({"findings":[{"body":"x".repeat(意见响应字节上限)}],"count":1,"page":1,"nextPage":null});
+        assert!(
+            意见分页结果(&大, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("传输上限")
+        );
+    }
+
     #[tokio::test]
     async fn 意见查询和未确认发送不会消费后续查询() {
         struct 临时目录守卫(std::path::PathBuf);
@@ -2039,7 +2072,7 @@ fn main() {
     if args.iter().any(|x| x == "graphql") {
         if std::path::Path::new("offline").exists() { std::process::exit(1); }
         let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
-        let nodes = (0..21).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
+        let nodes = (0..45).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
         println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}]}},"reviews":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}}}}}}}}}}"#, nodes);
     } else if args.iter().any(|x| x == "view") {
         println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
@@ -2067,7 +2100,8 @@ fn main() {
         };
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
         let 首次 = 服务.执行(命令, &上下文).await.unwrap();
-        assert_eq!(首次["count"], 21);
+        assert_eq!(首次["count"], 45);
+        assert_eq!(首次["findings"].as_array().unwrap().len(), 20);
         assert_eq!(首次["deliveryStatus"], "unknown");
         assert!(
             首次["findings"]
@@ -2084,8 +2118,27 @@ fn main() {
         let 第二页 = 服务.执行(下一页, &上下文).await.unwrap();
         assert!(显示意见(&第二页).contains("https://example.com/20"));
         assert!(!显示意见(&第二页).contains("https://example.com/19"));
-        assert_eq!(第二页["findings"][20]["body"], "issue");
-        assert!(第二页["nextPage"].is_null());
+        assert_eq!(第二页["count"], 45);
+        assert_eq!(第二页["page"], 2);
+        assert_eq!(第二页["findings"].as_array().unwrap().len(), 20);
+        assert_eq!(第二页["findings"][0]["body"], "issue");
+        assert_eq!(第二页["findings"][0]["id"], "root-comment:comment20");
+        assert_eq!(第二页["repository"], 首次["repository"]);
+        assert_eq!(第二页["pullRequest"], 首次["pullRequest"]);
+        assert_eq!(第二页["headSha"], 首次["headSha"]);
+        assert_eq!(第二页["snapshot"], 首次["snapshot"]);
+        assert_eq!(第二页["deliveryStatus"], 首次["deliveryStatus"]);
+        assert_eq!(第二页["paginationComplete"], 首次["paginationComplete"]);
+        let 第三页 = 服务
+            .执行(第二页["nextPage"].as_str().unwrap(), &上下文)
+            .await
+            .unwrap();
+        assert_eq!(第三页["count"], 45);
+        assert_eq!(第三页["page"], 3);
+        assert_eq!(第三页["findings"].as_array().unwrap().len(), 5);
+        assert_eq!(第三页["findings"][0]["id"], "root-comment:comment40");
+        assert!(显示意见(&第三页).contains("https://example.com/44"));
+        assert!(第三页["nextPage"].is_null());
         let 筛选首次 = 服务
             .执行(
                 "/kody findings --repo example/repo --pr 108 --new --severity unknown",
@@ -2107,20 +2160,20 @@ fn main() {
                 .to_string()
                 .contains("不匹配")
         );
-        let 越界 = 下一页.replace("--page 2", "--page 3");
+        let 越界 = 下一页.replace("--page 2", "--page 4");
         assert!(服务.执行(&越界, &上下文).await.is_err());
         // No delivery receipt is provided after the first query.
         let 再次 = 服务.执行(命令, &上下文).await.unwrap();
         assert_eq!(再次["findings"], 首次["findings"]);
-        assert_eq!(再次["count"], 21);
+        assert_eq!(再次["count"], 45);
         assert_eq!(再次["deliveryStatus"], "unknown");
         std::fs::write(临时目录.0.join("changed"), "").unwrap();
         std::fs::write(临时目录.0.join("offline"), "").unwrap();
         let 旧页 = 服务.执行(下一页, &上下文).await.unwrap();
-        assert_eq!(旧页["findings"][20]["body"], "issue");
+        assert_eq!(旧页["findings"][0]["body"], "issue");
         std::fs::remove_file(临时目录.0.join("offline")).unwrap();
         assert_eq!(
-            服务.执行(命令, &上下文).await.unwrap()["findings"][20]["body"],
+            服务.执行(命令, &上下文).await.unwrap()["findings"][0]["body"],
             "changed"
         );
         let mut 其他上下文 = 上下文.clone();
@@ -2160,7 +2213,7 @@ fn main() {
                 .contains("容量已满")
         );
         assert_eq!(
-            服务.执行(下一页, &上下文).await.unwrap()["findings"][20]["body"],
+            服务.执行(下一页, &上下文).await.unwrap()["findings"][0]["body"],
             "issue"
         );
         {
