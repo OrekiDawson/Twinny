@@ -23,6 +23,9 @@ const 错误输出上限: usize = 2 * 1024;
 const 标准输出上限: usize = 8 * 1024 * 1024;
 const 同步页数上限: usize = 20;
 const 审查预留有效期: Duration = Duration::from_secs(10 * 60);
+const 意见快照有效期: Duration = Duration::from_secs(10 * 60);
+const 意见快照数量上限: usize = 8;
+const 意见快照字节上限: usize = 16 * 1024 * 1024;
 
 const 根评论查询: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -154,6 +157,21 @@ pub struct Kody服务 {
     gh程序: PathBuf,
     git程序: PathBuf,
     审查协调器: Arc<Mutex<审查协调器>>,
+    意见快照: Arc<Mutex<Vec<意见快照>>>,
+}
+
+#[derive(Debug, Clone)]
+struct 意见快照 {
+    标识: String,
+    创建时间: Instant,
+    工作树: PathBuf,
+    配置指纹: String,
+    范围指纹: String,
+    调用者: Kody调用者,
+    目标: 目标覆盖,
+    筛选: 意见筛选,
+    结果: Value,
+    字节: usize,
 }
 
 struct 审查触发锁 {
@@ -264,6 +282,7 @@ impl Default for Kody服务 {
             gh程序: PathBuf::from(if cfg!(windows) { "gh.exe" } else { "gh" }),
             git程序: PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }),
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
+            意见快照: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -275,6 +294,7 @@ impl Kody服务 {
             gh程序: gh,
             git程序: git,
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
+            意见快照: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -298,6 +318,11 @@ impl Kody服务 {
             }
             if Instant::now() >= 上下文.截止时间 {
                 return Err(Kody执行错误::请求过期("命令执行"));
+            }
+            if let Kody命令::意见 { 目标, 筛选 } = &命令
+                && 筛选.快照.is_some()
+            {
+                return self.续页意见(目标, 筛选, 上下文);
             }
             let 能力 = self.检测能力().await;
             能力
@@ -782,11 +807,12 @@ impl Kody服务 {
             .collect();
         let 页码 = 筛选.页码.unwrap_or(1);
         let 严重度: Vec<_> = 筛选.严重度.iter().map(|等级| 等级.名称()).collect();
-        let 快照输入 = json!({"repository":同步.get("repository"), "pullRequest":同步.get("pullRequest"), "headSha":同步.get("headSha"), "newOnly":筛选.仅新增, "unresolvedOnly":筛选.仅未解决, "severity":严重度, "findings":筛选后});
-        let 快照 = 十六进制摘要(快照输入.to_string().as_bytes());
-        if 筛选.快照.as_ref().is_some_and(|值| 值 != &快照) {
-            return Err(命令错误::参数错误("意见快照已变化，请从第一页重新查询".into()).into());
-        }
+        let mut 随机 = [0u8; 32];
+        getrandom::fill(&mut 随机).map_err(|_| Kody执行错误::协调状态不可用)?;
+        let 快照 = 随机
+            .iter()
+            .map(|字节| format!("{字节:02x}"))
+            .collect::<String>();
         let 起点 = (页码 - 1)
             .checked_mul(20)
             .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
@@ -817,7 +843,7 @@ impl Kody服务 {
         } else {
             None
         };
-        Ok(json!({
+        let 结果 = json!({
             "repository":同步.get("repository"),
             "pullRequest":同步.get("pullRequest"),
             "headSha":同步.get("headSha"),
@@ -828,7 +854,105 @@ impl Kody服务 {
             "snapshot":快照,
             "nextPage":下一页,
             "deliveryStatus":"unknown",
-        }))
+        });
+        if 结果["nextPage"].is_string() {
+            let 仓库 = 仓库身份::解析(
+                结果["repository"]
+                    .as_str()
+                    .ok_or(Kody执行错误::输出无效("仓库"))?,
+            )?;
+            let 编号 = 结果
+                .pointer("/pullRequest/number")
+                .and_then(Value::as_u64)
+                .ok_or(Kody执行错误::输出无效("Pull Request 编号"))?;
+            let 字节 = serde_json::to_vec(&结果)
+                .map_err(|_| Kody执行错误::协调状态不可用)?
+                .len();
+            let mut 缓存 = self
+                .意见快照
+                .lock()
+                .map_err(|_| Kody执行错误::协调状态不可用)?;
+            let 当前 = Instant::now();
+            缓存.retain(|项| 当前.duration_since(项.创建时间) < 意见快照有效期);
+            if 缓存.len() >= 意见快照数量上限
+                || 字节 > 意见快照字节上限.saturating_sub(缓存.iter().map(|项| 项.字节).sum())
+            {
+                return Err(命令错误::参数错误("意见快照容量已满，请稍后重新查询".into()).into());
+            }
+            缓存.push(意见快照 {
+                标识: 快照,
+                创建时间: 当前,
+                工作树: 上下文.工作树.clone(),
+                配置指纹: 上下文.配置指纹.clone(),
+                范围指纹: 上下文.范围指纹.clone(),
+                调用者: 上下文.调用者,
+                目标: 目标覆盖 {
+                    仓库: Some(仓库),
+                    拉取请求: Some(编号),
+                },
+                筛选: 筛选.clone(),
+                结果: 结果.clone(),
+                字节,
+            });
+        }
+        Ok(结果)
+    }
+
+    fn 续页意见(
+        &self,
+        目标: &目标覆盖,
+        筛选: &意见筛选,
+        上下文: &Kody运行上下文,
+    ) -> Result<Value, Kody执行错误> {
+        let mut 缓存 = self
+            .意见快照
+            .lock()
+            .map_err(|_| Kody执行错误::协调状态不可用)?;
+        let 当前 = Instant::now();
+        缓存.retain(|项| 当前.duration_since(项.创建时间) < 意见快照有效期);
+        let 项 = 缓存
+            .iter()
+            .find(|项| {
+                Some(&项.标识) == 筛选.快照.as_ref()
+                    && &项.目标 == 目标
+                    && 项.工作树 == 上下文.工作树
+                    && 项.配置指纹 == 上下文.配置指纹
+                    && 项.范围指纹 == 上下文.范围指纹
+                    && 项.调用者 == 上下文.调用者
+                    && 项.筛选.仅新增 == 筛选.仅新增
+                    && 项.筛选.仅未解决 == 筛选.仅未解决
+                    && 项.筛选.严重度 == 筛选.严重度
+            })
+            .ok_or_else(|| {
+                命令错误::参数错误(
+                    "意见快照不存在、已过期或与当前上下文不匹配，请从第一页重新查询".into(),
+                )
+            })?;
+        let 页码 = 筛选.页码.unwrap_or(1);
+        let 起点 = (页码 - 1)
+            .checked_mul(20)
+            .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
+        let 数量 = 项.结果["findings"]
+            .as_array()
+            .ok_or(Kody执行错误::协调状态不可用)?
+            .len();
+        if 起点 >= 数量 {
+            return Err(命令错误::参数错误("页码超出范围".into()).into());
+        }
+        let mut 结果 = 项.结果.clone();
+        结果["page"] = json!(页码);
+        结果["nextPage"] = if 起点.saturating_add(20) < 数量 {
+            let 命令 = 项.结果["nextPage"]
+                .as_str()
+                .ok_or(Kody执行错误::协调状态不可用)?;
+            json!(命令.replace(
+                " --page 2 --snapshot ",
+                &format!(" --page {} --snapshot ", 页码 + 1)
+            ))
+        } else {
+            Value::Null
+        };
+        Ok(结果)
     }
 
     async fn 读取全部分页(
@@ -1913,6 +2037,7 @@ use std::env;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|x| x == "graphql") {
+        if std::path::Path::new("offline").exists() { std::process::exit(1); }
         let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
         let nodes = (0..21).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
         println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}]}},"reviews":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}}}}}}}}}}"#, nodes);
@@ -1932,7 +2057,7 @@ fn main() {
             "{}",
             String::from_utf8_lossy(&编译.stderr)
         );
-        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序);
+        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序.clone());
         let 上下文 = Kody运行上下文 {
             工作树: 临时目录.0.clone(),
             配置指纹: String::new(),
@@ -1980,7 +2105,7 @@ fn main() {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("快照已变化")
+                .contains("不匹配")
         );
         let 越界 = 下一页.replace("--page 2", "--page 3");
         assert!(服务.执行(&越界, &上下文).await.is_err());
@@ -1990,13 +2115,82 @@ fn main() {
         assert_eq!(再次["count"], 21);
         assert_eq!(再次["deliveryStatus"], "unknown");
         std::fs::write(临时目录.0.join("changed"), "").unwrap();
+        std::fs::write(临时目录.0.join("offline"), "").unwrap();
+        let 旧页 = 服务.执行(下一页, &上下文).await.unwrap();
+        assert_eq!(旧页["findings"][20]["body"], "issue");
+        std::fs::remove_file(临时目录.0.join("offline")).unwrap();
+        assert_eq!(
+            服务.执行(命令, &上下文).await.unwrap()["findings"][20]["body"],
+            "changed"
+        );
+        let mut 其他上下文 = 上下文.clone();
+        其他上下文.工作树 = 临时目录.0.join("other");
+        assert!(服务.执行(下一页, &其他上下文).await.is_err());
+        其他上下文 = 上下文.clone();
+        其他上下文.配置指纹 = "other".into();
+        assert!(服务.执行(下一页, &其他上下文).await.is_err());
+        其他上下文 = 上下文.clone();
+        其他上下文.范围指纹 = "other".into();
+        assert!(服务.执行(下一页, &其他上下文).await.is_err());
+        assert!(
+            服务
+                .执行(&下一页.replace("--pr 108", "--pr 109"), &上下文)
+                .await
+                .is_err()
+        );
+        assert!(
+            Kody服务::使用程序(程序.clone(), 程序.clone(), 程序.clone())
+                .执行(下一页, &上下文)
+                .await
+                .is_err()
+        );
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            let 项 = 缓存[0].clone();
+            while 缓存.len() < 意见快照数量上限 {
+                缓存.push(项.clone());
+            }
+        }
+        assert!(
+            服务
+                .执行(命令, &上下文)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("容量已满")
+        );
+        assert_eq!(
+            服务.执行(下一页, &上下文).await.unwrap()["findings"][20]["body"],
+            "issue"
+        );
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存.truncate(1);
+            缓存[0].字节 = 意见快照字节上限;
+        }
+        assert!(
+            服务
+                .执行(命令, &上下文)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("容量已满")
+        );
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            let 项 = 缓存
+                .iter_mut()
+                .find(|项| Some(项.标识.as_str()) == 首次["snapshot"].as_str())
+                .unwrap();
+            项.创建时间 = Instant::now() - 意见快照有效期;
+        }
         assert!(
             服务
                 .执行(下一页, &上下文)
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("快照已变化")
+                .contains("已过期")
         );
     }
 
