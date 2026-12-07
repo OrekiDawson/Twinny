@@ -87,7 +87,34 @@ def 明确的字符串范围(源码):
         范围.append((0, 位置))
     while 位置 < len(源码):
         字符 = 源码[位置]
-        if 字符 in "`<":
+        if 字符 == "<":
+            左侧 = 位置 - 1
+            while 左侧 >= 0 and 源码[左侧] in " \t":
+                左侧 -= 1
+            数字末尾 = 左侧
+            while 左侧 >= 0 and 源码[左侧] in "0123456789":
+                左侧 -= 1
+            右侧 = 位置 + 1
+            if 右侧 < len(源码) and 源码[右侧] == "=":
+                右侧 += 1
+            while 右侧 < len(源码) and 源码[右侧] in " \t":
+                右侧 += 1
+            if (左侧 < 数字末尾 and (左侧 < 0 or not 是JS标识符组成字符(源码[左侧]) and 源码[左侧] != ".")
+                    and 右侧 < len(源码) and 源码[右侧] in "0123456789"):
+                位置 += 1
+                continue
+            # 只识别完整的直接变量初始化，避免把 return 后的 JSX 当作比较。
+            区间起点 = max(0, 位置 - 512)
+            初始化 = re.search(r"(?<![\w$])(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*[A-Za-z_$][\w$]*[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
+            if (初始化 and (区间起点 + 初始化.start() == 0
+                        or not 是JS标识符组成字符(源码[区间起点 + 初始化.start() - 1]))
+                    and 右侧 < len(源码) and (源码[右侧] in "0123456789_$" or "a" <= 源码[右侧] <= "z" or "A" <= 源码[右侧] <= "Z")):
+                左操作数 = re.search(r"[A-Za-z_$][\w$]*[ \t]*\Z", 初始化.group(), re.ASCII).group().strip()
+                if 左操作数 not in ("return", "yield", "await", "throw", "new", "typeof", "void", "delete"):
+                    位置 += 1
+                    continue
+            break
+        if 字符 == "`":
             break
         if 字符 == "/":
             if 源码.startswith("//", 位置):

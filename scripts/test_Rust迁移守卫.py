@@ -226,6 +226,27 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.ts", 'const text = "安全"; import // 示例' + 终止符 + "'legacy';")
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_比较后的字符串与真实导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 比较 in ("1 < 2", "1<2", "10 <= 20", "left < right", "left<right", "left <= 2"):
+            with self.subTest(比较=比较):
+                前缀 = f"const less = {比较}; const text = \"import 'legacy'\"; "
+                self.write("src/hidden.ts", 前缀)
+                self.assertEqual(guard.检查迁移守卫(self.root), [])
+                for 导入 in ("import('legacy');", "const text2 = `${import('legacy')}`;", "const text2 = `${`${require('legacy')}`}`;"):
+                    self.write("src/hidden.ts", 前缀 + 导入)
+                    self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
+        for 源码 in ("async function f() { const x = await <div>\" {import('legacy')} \"</div>; }",
+                   "function* f() { const x = yield <div>\" {import('legacy')} \"</div>; }",
+                   "const element = <div>\" {import('legacy')} </div>;",
+                   "function f() { return <div>\" {import('legacy')} </div>; }"):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.ts", 源码)
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
     def test_模板插值与真实导入不得漏报(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
