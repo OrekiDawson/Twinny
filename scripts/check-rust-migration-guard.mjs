@@ -290,17 +290,32 @@ function 后端快照(仓库根目录, 引用) {
   const 提交 = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", 引用 + "^{commit}"], {
     cwd: 仓库根目录, encoding: "utf8",
   }).trim();
-  const 记录 = execFileSync("git", ["ls-tree", "-r", "-l", "-z", 提交, "--", "src"], {
-    cwd: 仓库根目录, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
-  }).split("\0").filter(Boolean);
+  const 原记录 = execFileSync("git", ["ls-tree", "-r", "-l", "-z", 提交, "--", "src"], {
+    cwd: 仓库根目录, encoding: "buffer", maxBuffer: 16 * 1024 * 1024,
+  });
+  const 记录 = [];
+  let 起点 = 0;
+  for (let 位置 = 0; 位置 < 原记录.length; 位置++) {
+    if (原记录[位置] !== 0) continue;
+    记录.push(原记录.subarray(起点, 位置));
+    起点 = 位置 + 1;
+  }
   const 文件 = new Map();
   for (const 项 of 记录) {
-    const 分隔 = 项.indexOf("\t");
-    const 路径 = 项.slice(分隔 + 1);
+    const 分隔 = 项.indexOf(9);
+    if (分隔 < 0) throw new Error("Git 树记录缺少路径分隔符");
+    const 头 = 项.subarray(0, 分隔).toString("ascii").trim();
+    const 路径字节 = 项.subarray(分隔 + 1);
+    let 路径;
+    try {
+      路径 = new TextDecoder("utf-8", { fatal: true }).decode(路径字节);
+    } catch {
+      throw new Error("Git 路径不是有效 UTF-8：" + 路径字节.toString("hex"));
+    }
     if (!是旧后端源码(路径)) continue;
-    const [, 类型, 对象, 字节数] = 项.slice(0, 分隔).trim().split(/\s+/);
-    if (类型 !== "blob" || !/^\d+$/.test(字节数)) throw new Error("无法统计旧后端源文件：" + 路径);
-    文件.set(路径, { 对象, 字节数: Number(字节数) });
+    const [, 类型, 对象, 字节数] = 头.split(/\s+/);
+    if (类型 !== "blob" || !/^\d+$/.test(字节数)) throw new Error("无法统计旧后端源文件：" + 显示单行值(路径));
+    文件.set(路径字节.toString("hex"), { 路径, 对象, 字节数: Number(字节数) });
   }
   return { 提交, 文件 };
 }
@@ -342,9 +357,10 @@ export function checkNodeBackendGrowth(仓库根目录, 基线, 头提交 = "HEA
     let 净增 = 0;
     let 已登记增长 = 0;
     const 增长 = [];
-    for (const 路径 of new Set([...旧.文件.keys(), ...新.文件.keys()])) {
-      const 旧文件 = 旧.文件.get(路径);
-      const 新文件 = 新.文件.get(路径);
+    for (const 文件键 of new Set([...旧.文件.keys(), ...新.文件.keys()])) {
+      const 旧文件 = 旧.文件.get(文件键);
+      const 新文件 = 新.文件.get(文件键);
+      const 路径 = 新文件?.路径 ?? 旧文件.路径;
       const 差值 = (新文件?.字节数 ?? 0) - (旧文件?.字节数 ?? 0);
       净增 += 差值;
       if (差值 > 0) {

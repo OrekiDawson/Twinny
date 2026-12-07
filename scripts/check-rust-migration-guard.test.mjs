@@ -358,10 +358,10 @@ test("迁移清理可抵消必要适配增长，保留 UI、Rust 及跨语言测
 
 test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用", (t) => 隔离Git环境(() => {
   const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
-  const 前提交 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
+  const 变更前文件哈希 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
   写入(适配器, "export const repair = '修复';\n");
-  const 后提交 = 执行Git("hash-object", 适配器);
-  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 前提交, after: 后提交, issue: 123, reason: "作者授权的必要阻断修复" }];
+  const 变更后文件哈希 = 执行Git("hash-object", 适配器);
+  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "作者授权的必要阻断修复" }];
   保存清单();
   const 头提交 = 提交();
   assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 头提交), []);
@@ -371,10 +371,10 @@ test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用
 
 test("历史增长例外在文件回退后不能授权后续相同增长", (t) => 隔离Git环境(() => {
   const { 仓库根目录, 边界清单, 保存清单, 执行Git, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
-  const 前提交 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
+  const 变更前文件哈希 = 执行Git("rev-parse", 基线提交 + ":" + 适配器);
   写入(适配器, "export const repair = '首次获批增长';\n");
-  const 后提交 = 执行Git("hash-object", 适配器);
-  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 前提交, after: 后提交, issue: 123, reason: "首次获批的必要阻断修复" }];
+  const 变更后文件哈希 = 执行Git("hash-object", 适配器);
+  边界清单.approvedBackendGrowth = [{ path: 适配器, before: 变更前文件哈希, after: 变更后文件哈希, issue: 123, reason: "首次获批的必要阻断修复" }];
   保存清单();
   提交();
   写入(适配器, "export {};\n");
@@ -392,6 +392,19 @@ test("含行终止符的旧后端路径仍计入增长且日志保持单行", { 
   assert.match(错误.join("\n"), /旧 Node 生产后端净增长/);
   assert.ok(错误.some((项) => 项.includes('"src/line\\nbreak.ts"')));
   assert.ok(错误.every((项) => !项.includes("src/line\nbreak.ts")));
+}));
+
+test("非 UTF-8 Git 路径拒绝统计而不是发生键冲突", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 提交, 基线提交 } = 后端增长快照(t);
+  const 路径字节 = Buffer.concat([
+    Buffer.from(path.join(仓库根目录, "src") + path.sep),
+    Buffer.from("invalid-utf8-"),
+    Buffer.from([0xff]),
+    Buffer.from(".ts"),
+  ]);
+  writeFileSync(路径字节, "export {};\n");
+  const 错误 = checkNodeBackendGrowth(仓库根目录, 基线提交, 提交());
+  assert.match(错误.join("\n"), /Git 路径不是有效 UTF-8/);
 }));
 
 test("基线丢失或例外格式无效时拒绝通过", (t) => 隔离Git环境(() => {

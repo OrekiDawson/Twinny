@@ -67,8 +67,16 @@ jobs:
 
       - name: 核验 Rust 迁移和旧 Node 后端增长
         shell: bash
+        env:
+          PUSH_BASE: ${{ github.event.before }}
         run: |
-          node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            BACKEND_BASE=HEAD^1
+          else
+            BACKEND_BASE="$PUSH_BASE"
+            git fetch --no-tags --depth=1 origin "$BACKEND_BASE"
+          fi
+          node scripts/check-rust-migration-guard.mjs --backend-base "$BACKEND_BASE"
 
       - uses: astral-sh/setup-uv@v10.4.2
         with:
