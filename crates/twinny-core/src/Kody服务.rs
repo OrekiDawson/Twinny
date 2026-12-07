@@ -2256,6 +2256,39 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn 访客不能读取或触发审查且帮助可用() {
+        let 不存在的程序 = std::env::temp_dir().join(format!(
+            "twinny-不存在的程序-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let 服务 =
+            Kody服务::使用程序(不存在的程序.clone(), 不存在的程序.clone(), 不存在的程序);
+        let 上下文 = Kody运行上下文 {
+            工作树: PathBuf::new(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::访客,
+            截止时间: Instant::now() + Duration::from_secs(30),
+        };
+        for 命令 in [
+            "/kody status",
+            "/kody findings",
+            "/kody sync",
+            "/kody review",
+        ] {
+            assert_eq!(
+                服务.执行(命令, &上下文).await.unwrap_err(),
+                Kody执行错误::权限拒绝
+            );
+        }
+        assert!(服务.执行("/kody help", &上下文).await.is_ok());
+    }
+
     #[test]
     fn 截断状态展示提示历史不完整() {
         for 状态 in ["unknown", "running-or-queued"] {
