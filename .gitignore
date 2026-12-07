@@ -6,3 +6,8 @@ coverage/
 *.log
 .DS_Store
 /target/
+/desktop/src-tauri/target/
+/desktop/src-tauri/gen/
+/desktop/src-tauri/icons/*
+!/desktop/src-tauri/icons/icon.ico
+!/desktop/src-tauri/icons/icon.png

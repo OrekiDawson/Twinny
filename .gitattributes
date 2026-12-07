@@ -10,5 +10,6 @@
 
 # 二进制资产保留原始字节。
 *.[pP][nN][gG] -text !eol
+*.[iI][cC][oO] -text !eol
 dist/native/**/twinny-app-server-bridge -text !eol
 dist/native/**/twinny-app-server-bridge.exe -text !eol

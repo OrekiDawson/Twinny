@@ -1,0 +1,30 @@
+{
+  "en-US": {
+    "workspace": "Workspace",
+    "sessions": "Sessions",
+    "sessionUnavailable": "Session service unavailable",
+    "activity": "Activity",
+    "activityUnavailable": "No connection to Twinny Core",
+    "review": "Kody review",
+    "reviewUnavailable": "Review data unavailable",
+    "release": "Release readiness",
+    "releaseUnavailable": "Not assessed",
+    "loading": "Connecting to desktop host",
+    "hostUnavailable": "Desktop host unavailable",
+    "version": "Version"
+  },
+  "zh-CN": {
+    "workspace": "工作台",
+    "sessions": "会话",
+    "sessionUnavailable": "会话服务不可用",
+    "activity": "执行动态",
+    "activityUnavailable": "尚未连接 Twinny Core",
+    "review": "Kody 审查",
+    "reviewUnavailable": "审查数据不可用",
+    "release": "发布状态",
+    "releaseUnavailable": "未评估",
+    "loading": "正在连接桌面宿主",
+    "hostUnavailable": "桌面宿主不可用",
+    "version": "版本"
+  }
+}
