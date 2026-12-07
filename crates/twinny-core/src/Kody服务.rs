@@ -2216,15 +2216,16 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let 目录 = 临时目录(std::env::temp_dir().join(format!(
+        let 目录路径 = std::env::temp_dir().join(format!(
                 "kody-history-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
-            )));
-        std::fs::create_dir(&目录.0).unwrap();
+            ));
+        std::fs::create_dir(&目录路径).unwrap();
+        let 目录 = 临时目录(目录路径);
         let 程序 = 目录.0.join("kodus");
         std::fs::write(&程序, r##"#!/bin/sh
 printf '%s\n' "$7" >> limits
@@ -2373,11 +2374,12 @@ fi
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let 临时目录 = 临时目录守卫(std::env::temp_dir().join(format!(
+        let 临时路径 = std::env::temp_dir().join(format!(
             "twinny-kody-findings-{}-{编号}",
             std::process::id()
-        )));
-        std::fs::create_dir(&临时目录.0).unwrap();
+        ));
+        std::fs::create_dir(&临时路径).unwrap();
+        let 临时目录 = 临时目录守卫(临时路径);
         let 源码 = 临时目录.0.join("fixture.rs");
         let 程序 = 临时目录.0.join(if cfg!(windows) {
             "fixture.exe"
