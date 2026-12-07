@@ -1789,7 +1789,9 @@ mod tests {
         let (第一编号, 第二编号) = (1..=257_u64)
             .find_map(|编号| {
                 let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
-                已见.insert(标识[..2].to_owned(), 编号).map(|旧| (旧, 编号))
+                已见
+                    .insert(标识[..2].to_owned(), 编号)
+                    .map(|先前编号| (先前编号, 编号))
             })
             .unwrap();
         let 唯一编号 = std::time::SystemTime::now()
@@ -1831,13 +1833,17 @@ mod tests {
 
     #[test]
     fn 不同仓库同号评审使用互不冲突的预留键() {
-        let 编号 = std::time::SystemTime::now()
+        let 唯一编号 = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos() as u64;
+            .as_nanos();
+        let 编号 = 108;
         let 第一仓库 = 仓库身份::解析("team-tools/app").unwrap();
         let 第二仓库 = 仓库身份::解析("team/tools-app").unwrap();
-        let 根 = std::env::temp_dir().join(format!("Kody服务-仓库隔离测试-{编号}"));
+        let 第一标识 = 十六进制摘要(format!("{}\0{编号}", 第一仓库.全名()).as_bytes());
+        let 第二标识 = 十六进制摘要(format!("{}\0{编号}", 第二仓库.全名()).as_bytes());
+        assert_ne!(&第一标识[..2], &第二标识[..2]);
+        let 根 = std::env::temp_dir().join(format!("Kody服务-仓库隔离测试-{唯一编号}"));
         let 第一锁 = 获取审查触发锁于根(&第一仓库, 编号, &根).unwrap();
         let 第二锁 = 获取审查触发锁于根(&第二仓库, 编号, &根).unwrap();
         assert!(第一锁.is_some());
