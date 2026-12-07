@@ -254,6 +254,14 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(guard.匹配退役说明符(源码, 0, "legacy"))
         self.assertTrue(guard.匹配退役说明符(r"'leg\u{00000061}cy'", 0, "legacy"))
 
+    def test_超长码点转义与边界(self):
+        前导零 = "0" * 100000
+        self.assertTrue(guard.匹配退役说明符("'leg\\u{" + 前导零 + "61}cy'", 0, "legacy"))
+        self.assertTrue(guard.匹配退役说明符("'\\u{" + 前导零 + "}'", 0, "\0"))
+        for 数字 in (前导零 + "110000", 前导零 + "1234567", 前导零 + "61x", ""):
+            with self.subTest(结尾=数字[-10:]):
+                self.assertFalse(guard.匹配退役说明符("'\\u{" + 数字 + "}'", 0, "a"))
+
     def test_字符串中的伪导入与真实导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]

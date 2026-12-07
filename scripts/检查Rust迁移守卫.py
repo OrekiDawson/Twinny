@@ -22,6 +22,7 @@ HASH = re.compile(r"[a-f0-9]{64}\Z")
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 行终止符模式 = re.compile(r"[\r\n\u2028\u2029]")
 导入候选模式 = re.compile(r"(?=from|import|require|\.require)")
+码点数字模式 = re.compile(r"0*([1-9a-fA-F][0-9a-fA-F]*)?")
 RESOURCES = {
     ".gitignore": "7fd3c3182f6c45fcf8b00917be3298b8ec35ed3e8dbc4f743a8daf58c8e6755a",
     ".python-version": "4f4c88910b6d485ae689143880e5e81b595a48a51ecb391b2f14feaec106d180",
@@ -108,14 +109,15 @@ def 匹配退役说明符(源码, 起点, 说明符):
             if 字符 in "xu":
                 if 字符 == "u" and 位置 < len(源码) and 源码[位置] == "{":
                     起始 = 位置 + 1
-                    结束 = 起始
-                    while 结束 < len(源码) and 源码[结束] in "0123456789abcdefABCDEF":
-                        结束 += 1
+                    匹配 = 码点数字模式.match(源码, 起始)
+                    结束 = 匹配.end()
                     if 结束 == 起始 or 结束 == len(源码) or 源码[结束] != "}":
                         return False
-                    数字 = 源码[起始:结束]
-                    数字 = 数字.lstrip("0") or "0"
-                    if len(数字) > 6 or int(数字, 16) > 0x10ffff:
+                    有效起始, 有效结束 = 匹配.span(1)
+                    if 有效结束 - 有效起始 > 6:
+                        return False
+                    数字 = 源码[有效起始:有效结束] if 有效起始 >= 0 else "0"
+                    if int(数字, 16) > 0x10ffff:
                         return False
                     位置 = 结束 + 1
                 else:
