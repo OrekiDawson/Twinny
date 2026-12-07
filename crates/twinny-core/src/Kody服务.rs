@@ -173,6 +173,7 @@ struct 意见快照 {
     筛选: 意见筛选,
     结果: Value,
     字节: usize,
+    续页: Vec<(usize, usize)>,
 }
 
 struct 审查触发锁 {
@@ -814,13 +815,7 @@ impl Kody服务 {
             .iter()
             .map(|字节| format!("{字节:02x}"))
             .collect::<String>();
-        let 起点 = (页码 - 1)
-            .checked_mul(20)
-            .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
-        if 页码 > 1 && 起点 >= 筛选后.len() {
-            return Err(命令错误::参数错误("页码超出范围".into()).into());
-        }
-        let 下一页 = if 起点.saturating_add(20) < 筛选后.len() {
+        let 下一页 = {
             let 仓库 = 同步
                 .get("repository")
                 .and_then(Value::as_str)
@@ -839,10 +834,8 @@ impl Kody服务 {
             if !严重度.is_empty() {
                 命令.push_str(&format!(" --severity {}", 严重度.join(",")));
             }
-            命令.push_str(&format!(" --page {} --snapshot {快照}", 页码 + 1));
+            命令.push_str(&format!(" --page 2 --snapshot {快照}"));
             Some(命令)
-        } else {
-            None
         };
         let 结果 = json!({
             "repository":同步.get("repository"),
@@ -856,8 +849,8 @@ impl Kody服务 {
             "nextPage":下一页,
             "deliveryStatus":"unknown",
         });
-        let 当前页 = 意见分页结果(&结果, 页码)?;
-        if 结果["nextPage"].is_string() {
+        let 当前页 = 意见分页结果(&结果, 页码, 0)?;
+        if 当前页["nextPage"].is_string() {
             let 仓库 = 仓库身份::解析(
                 结果["repository"]
                     .as_str()
@@ -876,6 +869,33 @@ impl Kody服务 {
                 .map_err(|_| Kody执行错误::协调状态不可用)?;
             let 当前 = Instant::now();
             缓存.retain(|项| 当前.duration_since(项.创建时间) < 意见快照有效期);
+            let 目标 = 目标覆盖 {
+                仓库: Some(仓库),
+                拉取请求: Some(编号),
+            };
+            if let Some(项) = 缓存.iter().find(|项| {
+                项.工作树 == 上下文.工作树
+                    && 项.配置指纹 == 上下文.配置指纹
+                    && 项.范围指纹 == 上下文.范围指纹
+                    && 项.调用者 == 上下文.调用者
+                    && 项.目标 == 目标
+                    && 项.筛选.仅新增 == 筛选.仅新增
+                    && 项.筛选.仅未解决 == 筛选.仅未解决
+                    && 项.筛选.严重度 == 筛选.严重度
+                    && [
+                        "repository",
+                        "pullRequest",
+                        "headSha",
+                        "paginationComplete",
+                        "findings",
+                        "count",
+                        "deliveryStatus",
+                    ]
+                    .iter()
+                    .all(|键| 项.结果.get(*键) == 结果.get(*键))
+            }) {
+                return 意见分页结果(&项.结果, 1, 0);
+            }
             if 缓存.len() >= 意见快照数量上限
                 || 字节 > 意见快照字节上限.saturating_sub(缓存.iter().map(|项| 项.字节).sum())
             {
@@ -888,13 +908,16 @@ impl Kody服务 {
                 配置指纹: 上下文.配置指纹.clone(),
                 范围指纹: 上下文.范围指纹.clone(),
                 调用者: 上下文.调用者,
-                目标: 目标覆盖 {
-                    仓库: Some(仓库),
-                    拉取请求: Some(编号),
-                },
+                目标,
                 筛选: 筛选.clone(),
                 结果,
                 字节,
+                续页: vec![(
+                    2,
+                    当前页["nextOffset"]
+                        .as_u64()
+                        .ok_or(Kody执行错误::协调状态不可用)? as usize,
+                )],
             });
         }
         Ok(当前页)
@@ -913,7 +936,7 @@ impl Kody服务 {
         let 当前 = Instant::now();
         缓存.retain(|项| 当前.duration_since(项.创建时间) < 意见快照有效期);
         let 项 = 缓存
-            .iter()
+            .iter_mut()
             .find(|项| {
                 Some(&项.标识) == 筛选.快照.as_ref()
                     && &项.目标 == 目标
@@ -930,7 +953,30 @@ impl Kody服务 {
                     "意见快照不存在、已过期或与当前上下文不匹配，请从第一页重新查询".into(),
                 )
             })?;
-        意见分页结果(&项.结果, 筛选.页码.unwrap_or(1))
+        let 页码 = 筛选.页码.unwrap_or(1);
+        let 偏移 = 筛选
+            .偏移
+            .or_else(|| {
+                项.续页
+                    .iter()
+                    .find(|(页, _)| *页 == 页码)
+                    .map(|(_, 偏移)| *偏移)
+            })
+            .unwrap_or(0);
+        if !项.续页.contains(&(页码, 偏移)) {
+            return Err(命令错误::参数错误("续页偏移与快照不匹配".into()).into());
+        }
+        let 结果 = 意见分页结果(&项.结果, 页码, 偏移)?;
+        if let Some(下一偏移) = 结果["nextOffset"].as_u64() {
+            let 游标 = (
+                页码.checked_add(1).ok_or(Kody执行错误::协调状态不可用)?,
+                下一偏移 as usize,
+            );
+            if !项.续页.contains(&游标) {
+                项.续页.push(游标);
+            }
+        }
+        Ok(结果)
     }
 
     async fn 读取全部分页(
@@ -1543,14 +1589,12 @@ fn 显示帮助(结果: &Value) -> String {
     行.join("\n")
 }
 
-fn 意见分页结果(快照: &Value, 页码: usize) -> Result<Value, Kody执行错误> {
+fn 意见分页结果(
+    快照: &Value, 页码: usize, 起点: usize
+) -> Result<Value, Kody执行错误> {
     let 意见 = 快照["findings"]
         .as_array()
         .ok_or(Kody执行错误::协调状态不可用)?;
-    let 起点 = 页码
-        .checked_sub(1)
-        .and_then(|值| 值.checked_mul(20))
-        .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
     if 页码 > 1 && 起点 >= 意见.len() {
         return Err(命令错误::参数错误("页码超出范围".into()).into());
     }
@@ -1561,32 +1605,80 @@ fn 意见分页结果(快照: &Value, 页码: usize) -> Result<Value, Kody执行
         .filter(|(键, _)| 键.as_str() != "findings")
         .map(|(键, 值)| (键.clone(), 值.clone()))
         .collect::<serde_json::Map<_, _>>();
-    对象.insert(
-        "findings".into(),
-        json!(意见.iter().skip(起点).take(20).collect::<Vec<_>>()),
-    );
     对象.insert("page".into(), json!(页码));
-    let 下一页 = if 起点.saturating_add(20) < 意见.len() {
-        let 命令 = 快照["nextPage"]
-            .as_str()
-            .ok_or(Kody执行错误::协调状态不可用)?;
-        json!(命令.replace(
-            " --page 2 --snapshot ",
-            &format!(" --page {} --snapshot ", 页码 + 1)
-        ))
-    } else {
-        Value::Null
+    let 构造 = |条目: &[Value]| -> Result<Value, Kody执行错误> {
+        let 结束 = 起点 + 条目.len();
+        let mut 页 = 对象.clone();
+        页.insert("findings".into(), json!(条目));
+        页.insert("offset".into(), json!(起点));
+        let 下一偏移 = (结束 < 意见.len()).then_some(结束);
+        页.insert("nextOffset".into(), json!(下一偏移));
+        let 下一页 = if let Some(偏移) = 下一偏移 {
+            let 模板 = 快照["nextPage"]
+                .as_str()
+                .ok_or(Kody执行错误::协调状态不可用)?;
+            let 页码 = 页码.checked_add(1).ok_or(Kody执行错误::协调状态不可用)?;
+            json!(模板.replace(
+                " --page 2 --snapshot ",
+                &format!(" --page {页码} --offset {偏移} --snapshot ")
+            ))
+        } else {
+            Value::Null
+        };
+        页.insert("nextPage".into(), 下一页);
+        Ok(Value::Object(页))
     };
-    对象.insert("nextPage".into(), 下一页);
-    let 结果 = Value::Object(对象);
-    let 结果字节 = serde_json::to_vec(&结果)
-        .map_err(|_| Kody执行错误::协调状态不可用)?
-        .len();
-    let 显示字节 = serde_json::to_vec(&显示意见(&结果))
-        .map_err(|_| Kody执行错误::协调状态不可用)?
-        .len();
-    if 结果字节.saturating_add(显示字节) > 意见响应字节上限 {
-        return Err(命令错误::参数错误("意见页超过桥接传输上限，请缩小筛选范围".into()).into());
+    let 合适 = |页: &Value| -> Result<bool, Kody执行错误> {
+        let 数据 = serde_json::to_vec(页)
+            .map_err(|_| Kody执行错误::协调状态不可用)?
+            .len();
+        let 显示 = serde_json::to_vec(&显示意见(页))
+            .map_err(|_| Kody执行错误::协调状态不可用)?
+            .len();
+        Ok(数据.saturating_add(显示) <= 意见响应字节上限)
+    };
+    let mut 条目 = Vec::new();
+    for 项 in 意见.iter().skip(起点).take(20) {
+        条目.push(项.clone());
+        if !合适(&构造(&条目)?)? {
+            条目.pop();
+            if 条目.is_empty() {
+                let 链接 = 项
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|值| 值.starts_with("https://") || 值.starts_with("http://"));
+                let mut 精简 = json!({"id":项.get("id"), "url":链接, "bodyOmitted":true});
+                for 键 in [
+                    "kind",
+                    "severity",
+                    "status",
+                    "path",
+                    "line",
+                    "commitSha",
+                    "author",
+                    "createdAt",
+                ] {
+                    if let Some(值) = 项.get(键) {
+                        精简[键] = 值.clone();
+                        if !合适(&构造(&[精简.clone()])?)? {
+                            精简.as_object_mut().unwrap().remove(键);
+                        }
+                    }
+                }
+                条目.push(精简);
+                if !合适(&构造(&条目)?)? {
+                    return Err(命令错误::参数错误(
+                        "意见链接或标识超过桥接传输上限".into(),
+                    )
+                    .into());
+                }
+            }
+            break;
+        }
+    }
+    let 结果 = 构造(&条目)?;
+    if !合适(&结果)? {
+        return Err(命令错误::参数错误("意见页超过桥接传输上限".into()).into());
     }
     Ok(结果)
 }
@@ -1607,7 +1699,7 @@ fn 显示意见(结果: &Value) -> String {
         .and_then(Value::as_str)
         .filter(|值| matches!(值.len(), 40 | 64) && 值.bytes().all(|字节| 字节.is_ascii_hexdigit()))
         .unwrap_or("未知");
-    行.push(format!("意见快照 HEAD：{提交}；远端提交可能已变化。"));
+    行.push(format!("开始同步时观察到的 PR HEAD：{提交}；不代表每条意见所属提交或审查覆盖，同步期间远端提交可能已变化。"));
     for 项 in 意见.iter().take(20) {
         let 严重度 = 项
             .get("severity")
@@ -1627,6 +1719,13 @@ fn 显示意见(结果: &Value) -> String {
             .and_then(Value::as_str)
             .map_or(String::new(), |值| format!(" {值}"));
         行.push(format!("- [{严重度}/{状态}] {路径}{行号}{链接}"));
+        if 项.get("bodyOmitted").and_then(Value::as_bool) == Some(true) {
+            行.push(if 项.get("url").and_then(Value::as_str).is_some() {
+                "  意见内容过大，已省略；请通过原始链接查看。".to_string()
+            } else {
+                "  意见内容过大，已省略；没有可用原始链接，无法在此查看原文。".to_string()
+            });
+        }
     }
     if let Some(下一页) = 结果.get("nextPage").and_then(Value::as_str) {
         行.push(format!("下一页：{下一页}"));
@@ -2036,16 +2135,60 @@ fi
     }
 
     #[test]
-    fn 超大单页明确拒绝并保留空结果协议() {
+    fn 超大单页省略正文并保留链接和空结果协议() {
         let 空 = json!({"findings":[],"count":0,"page":1,"nextPage":null});
-        assert_eq!(意见分页结果(&空, 1).unwrap()["findings"], json!([]));
-        let 大 = json!({"findings":[{"body":"x".repeat(意见响应字节上限)}],"count":1,"page":1,"nextPage":null});
-        assert!(
-            意见分页结果(&大, 1)
-                .unwrap_err()
-                .to_string()
-                .contains("传输上限")
-        );
+        assert_eq!(意见分页结果(&空, 1, 0).unwrap()["findings"], json!([]));
+        let 大 = json!({"findings":[{"id":"one","url":"https://example.com/one","body":"x".repeat(意见响应字节上限)}],"count":1,"page":1,"nextPage":null});
+        let 页 = 意见分页结果(&大, 1, 0).unwrap();
+        assert_eq!(页["findings"][0]["bodyOmitted"], true);
+        assert_eq!(页["findings"][0]["url"], "https://example.com/one");
+        assert!(页["findings"][0].get("body").is_none());
+        assert!(显示意见(&页).contains("已省略"));
+        let 无链接 = json!({"findings":[{"id":"two","body":"x".repeat(意见响应字节上限),"severity":"high","path":"a.rs"}],"count":1,"nextPage":null});
+        let 页 = 意见分页结果(&无链接, 1, 0).unwrap();
+        assert_eq!(页["findings"][0]["severity"], "high");
+        assert_eq!(页["findings"][0]["path"], "a.rs");
+        assert!(显示意见(&页).contains("没有可用原始链接"));
+    }
+
+    #[test]
+    fn 字节限制按实际偏移分页且不丢意见() {
+        let 大 = "x".repeat(意见响应字节上限 / 2 + 100);
+        let 超大 = "y".repeat(意见响应字节上限);
+        let 快照 = json!({"findings":[
+            {"id":"1","body":大,"url":"https://example.com/1"},
+            {"id":"2","body":大,"url":"https://example.com/2"},
+            {"id":"3","body":超大,"url":"https://example.com/3","severity":"high"},
+            {"id":"4","body":"last","url":"https://example.com/4"}],
+            "count":4,"nextPage":"/kody findings --page 2 --snapshot a"});
+        let mut 偏移 = 0;
+        let mut 标识 = Vec::new();
+        for 页码 in 1..=4 {
+            let 页 = 意见分页结果(&快照, 页码, 偏移).unwrap();
+            assert_eq!(页["count"], 4);
+            assert_eq!(页["offset"], 偏移);
+            for 项 in 页["findings"].as_array().unwrap() {
+                标识.push(项["id"].as_str().unwrap().to_owned());
+                if 项["id"] == "3" {
+                    assert_eq!(项["bodyOmitted"], true);
+                    assert_eq!(项["severity"], "high");
+                    assert_eq!(项["url"], "https://example.com/3");
+                    assert!(项.get("body").is_none());
+                }
+            }
+            if let Some(下一偏移) = 页["nextOffset"].as_u64() {
+                assert!(
+                    页["nextPage"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("--offset {下一偏移}"))
+                );
+                偏移 = 下一偏移 as usize;
+            } else {
+                break;
+            }
+        }
+        assert_eq!(标识, ["1", "2", "3", "4"]);
     }
 
     #[tokio::test]
@@ -2106,6 +2249,19 @@ fn main() {
         };
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
         let 首次 = 服务.执行(命令, &上下文).await.unwrap();
+        let 创建时间 = 服务.意见快照.lock().unwrap()[0].创建时间;
+        let (并发一, 并发二) = tokio::join!(服务.执行(命令, &上下文), 服务.执行(命令, &上下文));
+        assert_eq!(并发一.unwrap()["snapshot"], 首次["snapshot"]);
+        assert_eq!(并发二.unwrap()["snapshot"], 首次["snapshot"]);
+        assert_eq!(服务.意见快照.lock().unwrap().len(), 1);
+        assert_eq!(
+            服务
+                .执行(&format!("{命令} --page 1"), &上下文)
+                .await
+                .unwrap()["snapshot"],
+            首次["snapshot"]
+        );
+        assert_eq!(服务.意见快照.lock().unwrap()[0].创建时间, 创建时间);
         assert_eq!(首次["count"], 45);
         assert_eq!(首次["findings"].as_array().unwrap().len(), 20);
         assert_eq!(首次["deliveryStatus"], "unknown");
@@ -2120,8 +2276,13 @@ fn main() {
         assert!(展示.contains("https://example.com/19"));
         assert!(!展示.contains("https://example.com/20"));
         let 下一页 = 首次["nextPage"].as_str().unwrap();
-        assert!(下一页.contains("--new --page 2 --snapshot "));
+        assert!(下一页.contains("--new --page 2 --offset 20 --snapshot "));
         let 第二页 = 服务.执行(下一页, &上下文).await.unwrap();
+        let 兼容旧命令 = 下一页.replace(" --offset 20", "");
+        assert_eq!(
+            服务.执行(&兼容旧命令, &上下文).await.unwrap()["findings"],
+            第二页["findings"]
+        );
         assert!(显示意见(&第二页).contains("https://example.com/20"));
         assert!(!显示意见(&第二页).contains("https://example.com/19"));
         assert_eq!(第二页["count"], 45);
@@ -2168,8 +2329,15 @@ fn main() {
         );
         let 越界 = 下一页.replace("--page 2", "--page 4");
         assert!(服务.执行(&越界, &上下文).await.is_err());
+        assert!(
+            服务
+                .执行(&下一页.replace("--offset 20", "--offset 21"), &上下文)
+                .await
+                .is_err()
+        );
         // No delivery receipt is provided after the first query.
         let 再次 = 服务.执行(命令, &上下文).await.unwrap();
+        assert_eq!(再次["snapshot"], 首次["snapshot"]);
         assert_eq!(再次["findings"], 首次["findings"]);
         assert_eq!(再次["count"], 45);
         assert_eq!(再次["deliveryStatus"], "unknown");
@@ -2212,7 +2380,7 @@ fn main() {
         }
         assert!(
             服务
-                .执行(命令, &上下文)
+                .执行(命令, &其他上下文)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -2229,7 +2397,7 @@ fn main() {
         }
         assert!(
             服务
-                .执行(命令, &上下文)
+                .执行(命令, &其他上下文)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -2362,7 +2530,7 @@ fn main() {
         let 显示 = 结果["display"].as_str().unwrap();
         assert!(显示.contains("Kody 意见：1"));
         assert!(显示.contains(
-            "意见快照 HEAD：0123456789abcdef0123456789abcdef01234567；远端提交可能已变化。"
+            "开始同步时观察到的 PR HEAD：0123456789abcdef0123456789abcdef01234567；不代表每条意见所属提交或审查覆盖，同步期间远端提交可能已变化。"
         ));
         assert!(显示.contains("[high/unresolved] src/example.ts:42"));
         assert!(!显示.contains("外部评论正文不得进入展示"));

@@ -99,6 +99,7 @@ pub struct 意见筛选 {
     pub 仅未解决: bool,
     pub 严重度: Vec<严重度>,
     pub 页码: Option<usize>,
+    pub 偏移: Option<usize>,
     pub 快照: Option<String>,
 }
 
@@ -337,6 +338,7 @@ fn kody命令协议值(命令: &Kody命令) -> Value {
                 "newOnly": 筛选.仅新增,
                 "unresolvedOnly": 筛选.仅未解决,
                 "page": 筛选.页码,
+                "offset": 筛选.偏移,
                 "snapshot": 筛选.快照,
                 "severity": 筛选.严重度.iter().map(|等级| match 等级 {
                     严重度::严重 => "critical",
@@ -680,6 +682,25 @@ fn 解析意见筛选(参数: &[String]) -> Result<意见筛选, 命令错误> {
     let mut 索引 = 0;
     while 索引 < 参数.len() {
         match 参数[索引].as_str() {
+            "--offset" => {
+                let 值 = 参数
+                    .get(索引 + 1)
+                    .ok_or_else(|| 命令错误::参数错误("--offset 缺少值".into()))?;
+                if 筛选.偏移.is_some()
+                    || 值.is_empty()
+                    || 值.starts_with('0')
+                    || !值.bytes().all(|字节| 字节.is_ascii_digit())
+                {
+                    return Err(命令错误::参数错误(
+                        "--offset 必须指定一次正整数".into(),
+                    ));
+                }
+                筛选.偏移 = Some(
+                    值.parse::<usize>()
+                        .map_err(|_| 命令错误::参数错误("--offset 超出范围".into()))?,
+                );
+                索引 += 2;
+            }
             "--page" => {
                 let 值 = 参数
                     .get(索引 + 1)
@@ -763,6 +784,9 @@ fn 解析意见筛选(参数: &[String]) -> Result<意见筛选, 命令错误> {
         return Err(命令错误::参数错误(
             "第二页起必须提供快照，第一页不能指定快照".into(),
         ));
+    }
+    if 筛选.偏移.is_some() && 筛选.快照.is_none() {
+        return Err(命令错误::参数错误("偏移只能用于快照续页".into()));
     }
     Ok(筛选)
 }
@@ -901,6 +925,12 @@ mod tests {
             "--page -1",
             "--page 999999999999999999999999999999999999",
             "--page 2",
+            "--offset 1",
+            "--offset 0",
+            "--offset 01",
+            "--offset -1",
+            "--offset 999999999999999999999999999999999999",
+            "--page 2 --offset 1 --offset 2 --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "--page",
             "--snapshot abc",
             "--page 1 --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
