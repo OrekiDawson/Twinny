@@ -933,7 +933,7 @@ impl Kody服务 {
                 }
                 return 绑定快照标识(意见分页结果(&旧结果, 1, 0)?, &旧标识);
             }
-            if let Some(旧项) = 缓存.iter_mut().filter(等价).next() {
+            if let Some(旧项) = 缓存.iter_mut().find(等价) {
                 let 共享结果 = Arc::clone(&旧项.结果);
                 let mut 新项 = 旧项.clone();
                 新项.标识 = 快照;
