@@ -638,8 +638,24 @@ async fn 获取运行协调(
     线程: String,
     已释放: Arc<tokio::sync::Notify>,
 ) -> Result<(Arc<RunningGuard>, 目标协调服务), 获取协调错误> {
+    let 获取根 = 根.clone();
+    let 获取线程 = 线程.clone();
+    let 守卫 = tokio::task::spawn_blocking(move || {
+        RunningGuard::acquire(&获取根, &获取线程).map_err(获取协调错误::运行租约)
+    })
+    .await
+    .map_err(|_| 获取协调错误::协调服务)??;
+    持有运行协调(根, 线程, 守卫, 已释放).await
+}
+
+async fn 持有运行协调(
+    根: PathBuf,
+    线程: String,
+    守卫: RunningGuard,
+    已释放: Arc<tokio::sync::Notify>,
+) -> Result<(Arc<RunningGuard>, 目标协调服务), 获取协调错误> {
     tokio::task::spawn_blocking(move || {
-        let 守卫 = Arc::new(RunningGuard::acquire(&根, &线程).map_err(获取协调错误::运行租约)?);
+        let 守卫 = Arc::new(守卫);
         let 服务 = 目标协调服务::持守卫获取(根, 线程, 守卫.clone(), 已释放)
             .map_err(|_| 获取协调错误::协调服务)?;
         Ok((守卫, 服务))
@@ -653,7 +669,8 @@ async fn 核对未知恢复(
     根: PathBuf,
     线程: String,
     超时: Duration,
-) -> Result<Value, &'static str> {
+    已释放: Arc<tokio::sync::Notify>,
+) -> Result<(Value, Arc<RunningGuard>, 目标协调服务), &'static str> {
     let 协调根 = 根.clone();
     let 协调线程 = 线程.clone();
     let 守卫 = tokio::task::spawn_blocking(move || {
@@ -667,8 +684,8 @@ async fn 核对未知恢复(
         GuardError::Store(_) => "unknown marker unavailable",
         GuardError::Unavailable => "running lease cannot be reconciled",
     })?;
-    控制
-        .核对恢复状态(&根, 线程, 守卫, 超时)
+    let (核对, 守卫) = 控制
+        .核对恢复状态(&根, 线程.clone(), 守卫, 超时)
         .await
         .map_err(|错误| match 错误 {
             恢复请求错误::租约失权 => "running lease lost during reconciliation",
@@ -677,7 +694,11 @@ async fn 核对未知恢复(
             恢复请求错误::目标缺失 => "official Goal is missing",
             恢复请求错误::已关闭 => "controller closed during reconciliation",
             _ => "reconciliation request unavailable",
-        })
+        })?;
+    let (守卫, 服务) = 持有运行协调(根, 线程, 守卫, 已释放)
+        .await
+        .map_err(|_| "recovery coordination cannot acquire the reconciled ownership")?;
+    Ok((核对, 守卫, 服务))
 }
 
 impl Drop for 租约检查引用 {
@@ -1487,21 +1508,18 @@ async fn 运行(
                         let (守卫, 服务) = match 获取运行协调(根.clone(), 线程.clone(), 租约引用已释放.clone()).await {
                             Ok(值) => 值,
                             Err(获取协调错误::运行租约(GuardError::OutcomeUnknown)) => {
-                                if let Err(原因) = 核对未知恢复(控制.clone(), 根.clone(), 线程.clone(), 请求超时).await {
-                                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":format!("Goal reconciliation failed: {原因}")})) { break Err(e.into()); }
-                                    continue;
-                                }
-                                match 获取运行协调(根.clone(), 线程.clone(), 租约引用已释放.clone()).await {
-                                    Ok(值) => 值,
-                                    Err(获取协调错误::运行租约(错误)) => {
-                                        let 未知 = matches!(错误, GuardError::OutcomeUnknown);
-                                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":未知,"message":if 未知 { "Goal outcome remains unknown after reconciliation" } else { "Goal ownership is unavailable" }})) { break Err(e.into()); }
+                                match 核对未知恢复(
+                                    控制.clone(),
+                                    根.clone(),
+                                    线程.clone(),
+                                    请求超时,
+                                    租约引用已释放.clone(),
+                                ).await {
+                                    Ok((_, 守卫, 服务)) => (守卫, 服务),
+                                    Err(原因) => {
+                                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":format!("Goal reconciliation failed: {原因}")})) { break Err(e.into()); }
                                         continue;
-                                    },
-                                    Err(获取协调错误::协调服务) => {
-                                        if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":"Goal recovery ownership unavailable after reconciliation"})) { break Err(e.into()); }
-                                        continue;
-                                    },
+                                    }
                                 }
                             },
                             Err(获取协调错误::运行租约(_)) => {
