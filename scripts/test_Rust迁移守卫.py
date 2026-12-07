@@ -332,8 +332,8 @@ class GuardTests(unittest.TestCase):
         base = self.commit()
         before = self.oid("src/adapter.ts")
         self.write("src/adapter.ts", "abcdef")
-        after = self.git("hash-object", "src/adapter.ts")
-        self.policy["approvedBackendGrowth"] = [{"path": "src/adapter.ts", "before": before, "after": after, "issue": 12, "reason": "required"}]
+        增长后对象标识 = self.git("hash-object", "src/adapter.ts")
+        self.policy["approvedBackendGrowth"] = [{"path": "src/adapter.ts", "before": before, "after": 增长后对象标识, "issue": 12, "reason": "required"}]
         self.save()
         self.commit()
         self.write("src/adapter.ts", "ab")
