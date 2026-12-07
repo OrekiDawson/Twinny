@@ -13,13 +13,23 @@ fn main() {
         } else if line.contains("\"method\":\"thread/resume\"") {
             Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\"}}}")
         } else if line.contains("\"method\":\"thread/read\"") {
-            if mode == "recovery" {
+            if mode == "stream" {
+                Some("{\"id\":4,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
+            } else if mode == "recovery" {
                 Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
             } else {
                 Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
             }
         } else if line.contains("\"method\":\"turn/start\"") {
-            if mode == "approval" {
+            if mode == "stream" {
+                writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
+                writeln!(output, "{{\"method\":\"item/agentMessage/delta\",\"params\":{{\"threadId\":\"fixture-session\",\"turnId\":\"fixture-turn\",\"itemId\":\"item-1\",\"delta\":\"first\"}}}}").unwrap();
+                output.flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                writeln!(output, "{{\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"fixture-session\",\"turn\":{{\"id\":\"fixture-turn\",\"status\":\"failed\"}}}}}}").unwrap();
+                output.flush().unwrap();
+                None
+            } else if mode == "approval" {
                 writeln!(output, "{{\"id\":3,\"result\":{{\"turn\":{{\"id\":\"fixture-turn\"}}}}}}").unwrap();
                 writeln!(output, "{{\"id\":77,\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}").unwrap();
                 output.flush().unwrap();

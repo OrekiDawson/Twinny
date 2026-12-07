@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use serde_json::{json, Value};
 use tauri::Manager;
+use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 
 #[derive(serde::Serialize)]
@@ -242,12 +243,46 @@ fn completed_turn(event: &Value, thread_id: &str, turn_id: &str) -> bool {
         && event.pointer("/params/turn/id").and_then(Value::as_str) == Some(turn_id)
 }
 
-#[tauri::command]
-async fn send_turn(id: String, text: String, registry: tauri::State<'_, TurnRegistry>) -> Result<SessionHistory, &'static str> {
-    send_turn_inner(id, text, &registry).await
+#[derive(Clone, serde::Serialize)]
+struct LiveEvent {
+    thread_id: String,
+    turn_id: String,
+    kind: &'static str,
+    item_id: Option<String>,
+    text: Option<String>,
 }
 
+fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<LiveEvent> {
+    if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id) { return None; }
+    let method = event.get("method").and_then(Value::as_str)?;
+    let (kind, item_id, text) = match method {
+        "item/agentMessage/delta" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id) =>
+            ("delta", Some(event.pointer("/params/itemId")?.as_str()?.to_owned()), Some(event.pointer("/params/delta")?.as_str()?.to_owned())),
+        "turn/completed" if completed_turn(event, thread_id, turn_id) => {
+            let status = event.pointer("/params/turn/status")?.as_str()?;
+            if !matches!(status, "completed" | "failed" | "interrupted") { return None; }
+            ("terminal", None, Some(status.to_owned()))
+        },
+        _ => return None,
+    };
+    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text })
+}
+
+fn is_approval(value: &Value) -> bool {
+    matches!(value.get("method").and_then(Value::as_str), Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "execCommandApproval" | "applyPatchApproval"))
+}
+
+#[tauri::command]
+async fn send_turn(id: String, text: String, registry: tauri::State<'_, TurnRegistry>, on_event: Channel<LiveEvent>) -> Result<SessionHistory, &'static str> {
+    send_turn_stream(id, text, &registry, &|event| { let _ = on_event.send(event); }).await
+}
+
+#[cfg(test)]
 async fn send_turn_inner(id: String, text: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+    send_turn_stream(id, text, registry, &|_| {}).await
+}
+
+async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emit: &(impl Fn(LiveEvent) + Sync)) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
         return Err("invalid_input");
     }
@@ -259,14 +294,43 @@ async fn send_turn_inner(id: String, text: String, registry: &TurnRegistry) -> R
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
         process.request(2, "thread/resume", json!({"threadId": id})).await.map_err(|_| "resume_failed")?;
         lease.mark_unknown()?;
-        let response = process.request(3, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]})).await.map_err(|_| "result_unknown")?;
+        let mut early = Vec::new();
+        let mut early_bytes = 0usize;
+        let mut approval = false;
+        let response = process.request_with_event_handler(3, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]}), |event| {
+            match event {
+                AppServerEvent::ServerRequest(value) => {
+                    approval = is_approval(&value);
+                    Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest)
+                },
+                AppServerEvent::Notification(value) => {
+                    early_bytes = early_bytes.saturating_add(value.to_string().len());
+                    if early_bytes > 1024 * 1024 { return Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest); }
+                    early.push(value); Ok(None)
+                },
+                _ => Ok(None),
+            }
+        }).await.map_err(|_| if approval { "approval_unhandled" } else { "result_unknown" })?;
         let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
         if turn_id.is_empty() { return Err("result_unknown"); }
         lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
-        loop {
+        emit(LiveEvent { thread_id: id.clone(), turn_id: turn_id.clone(), kind: "running", item_id: None, text: None });
+        let mut finished = false;
+        for event in early { if let Some(event) = live_notification(&event, &id, &turn_id) { finished |= event.kind == "terminal"; emit(event); } }
+        while !finished {
             match process.next_event().await.map_err(|_| "result_unknown")? {
-                AppServerEvent::Notification(event) if completed_turn(&event, &id, &turn_id) => break,
-                AppServerEvent::Notification(_) | AppServerEvent::Message(_) | AppServerEvent::Response(_) | AppServerEvent::Stderr(_) => {},
+                AppServerEvent::Notification(event) => {
+                    if let Some(live) = live_notification(&event, &id, &turn_id) {
+                        let terminal = live.kind == "terminal";
+                        emit(live);
+                        if terminal { finished = true; }
+                    }
+                },
+                AppServerEvent::ServerRequest(value) if is_approval(&value) => {
+                    emit(LiveEvent { thread_id: id.clone(), turn_id: turn_id.clone(), kind: "approval", item_id: None, text: None });
+                    return Err("approval_unhandled");
+                },
+                AppServerEvent::Message(_) | AppServerEvent::Response(_) | AppServerEvent::Stderr(_) => {},
                 _ => return Err("result_unknown"),
             }
         }
@@ -339,6 +403,18 @@ mod tests {
         assert!(completed_turn(&event, "a", "t"));
         assert!(!completed_turn(&event, "b", "t"));
         assert!(!completed_turn(&event, "a", "other"));
+    }
+
+    #[test]
+    fn live_events_require_matching_thread_turn_and_explicit_status() {
+        let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"i","delta":"hi"}});
+        assert_eq!(live_notification(&delta, "a", "t").unwrap().text.as_deref(), Some("hi"));
+        assert!(live_notification(&delta, "b", "t").is_none());
+        assert!(live_notification(&delta, "a", "other").is_none());
+        let completed = json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"failed"}}});
+        assert_eq!(live_notification(&completed, "a", "t").unwrap().text.as_deref(), Some("failed"));
+        let invalid = json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"inProgress"}}});
+        assert!(live_notification(&invalid, "a", "t").is_none());
     }
 
     #[test]
@@ -474,7 +550,7 @@ mod tests {
     async fn approval_is_unknown_and_cannot_be_retried() {
         let path = std::env::temp_dir().join(format!("twinny-approval-{}.jsonl", std::process::id()));
         let registry = TurnRegistry::load(path.clone()).unwrap();
-        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("approval_unhandled")));
         assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
         drop(registry);
         assert!(matches!(TurnRegistry::load(path.clone()).unwrap().begin("fixture-session"), Err("result_unknown")));
@@ -493,6 +569,27 @@ mod tests {
         let history = recover_turn_inner("fixture-session".into(), &registry).await.unwrap();
         assert_eq!(history.recovered_turn_status.as_deref(), Some("failed"));
         assert!(history.entries.iter().any(|entry| entry.text == "fixture failure"));
+        assert!(registry.begin("fixture-session").is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=stream"]
+    async fn fixture_streams_before_failed_completion() {
+        let path = std::env::temp_dir().join(format!("twinny-stream-{}.jsonl", std::process::id()));
+        let registry = std::sync::Arc::new(TurnRegistry::load(path.clone()).unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task_registry = registry.clone();
+        let task = tokio::spawn(async move {
+            send_turn_stream("fixture-session".into(), "test".into(), &task_registry, &|event| { sender.send(event).unwrap(); }).await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let received: Vec<_> = receiver.try_iter().collect();
+        assert!(received.iter().any(|event| event.kind == "delta" && event.text.as_deref() == Some("first")));
+        assert!(!task.is_finished());
+        assert!(task.await.unwrap().is_ok());
+        let received: Vec<_> = receiver.try_iter().collect();
+        assert!(received.iter().any(|event| event.kind == "terminal" && event.text.as_deref() == Some("failed")));
         assert!(registry.begin("fixture-session").is_ok());
         std::fs::remove_file(path).unwrap();
     }

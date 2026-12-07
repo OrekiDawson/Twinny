@@ -1,7 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import messages from "./messages.json";
+import { updateLive, type LiveEvent } from "./live";
 import "./style.css";
 
 const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" : "en-US";
@@ -20,6 +21,7 @@ function App() {
   const [opening, setOpening] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [turnError, setTurnError] = useState("");
+  const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   async function recoverTurn() {
     if (!history || opening) return;
     setOpening(true);
@@ -32,14 +34,24 @@ function App() {
     const text = prompt;
     setOpening(true);
     setTurnError("");
-    try { setHistory(await invoke<History>("send_turn", { id: history.id, text })); setPrompt(""); }
-    catch (error) { setTurnError(error === "result_unknown" || error === "cleanup_failed" ? t.turnUnknown : t.turnFailed); }
+    setLive({ status: "", items: {} });
+    const onEvent = new Channel<LiveEvent>();
+    let activeTurn = "";
+    onEvent.onmessage = (event) => {
+      if (event.thread_id !== history.id) return;
+      if (event.kind === "running") activeTurn = event.turn_id;
+      if (!activeTurn || event.turn_id !== activeTurn) return;
+      setLive(previous => updateLive(previous, event, { running: t.turnRunning, approval: t.approvalUnhandled, completed: t.turnCompleted, failed: t.turnExecutionFailed, interrupted: t.turnInterrupted }));
+    };
+    try { setHistory(await invoke<History>("send_turn", { id: history.id, text, onEvent })); setPrompt(""); setLive(previous => ({ ...previous, items: {} })); }
+    catch (error) { setLive(previous => ({ ...previous, status: "" })); setTurnError(error === "approval_unhandled" ? t.approvalUnhandled : error === "result_unknown" || error === "cleanup_failed" ? t.turnUnknown : t.turnFailed); }
     finally { setOpening(false); }
   }
   async function openSession(id: string) {
     setHistory(null);
     setHistoryError(false);
     setTurnError("");
+    setLive({ status: "", items: {} });
     setOpening(true);
     try {
       const state = await invoke<string>("turn_state", { id });
@@ -79,7 +91,7 @@ function App() {
       <aside><h2>{t.sessions}</h2><button onClick={refreshSessions} disabled={loadingSessions}>{t.refresh}</button>
         {loadingSessions ? <p role="status">{t.sessionLoading}</p> : sessionError ? <p role="status">{t.sessionFailed}</p> : sessions === null ? <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><button className="session" disabled={opening} onClick={() => openSession(session.id)}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></button></li>)}</ul>}
       </aside>
-      <section><h1>{t.activity}</h1>{opening && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{history.status || t.sessionUnknown}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus}: {history.recovered_turn_status}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} /><button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{turnError === t.turnUnknown && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && <p>{t.activityUnavailable}</p>}</section>
+      <section><h1>{t.activity}</h1>{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{history.status || t.sessionUnknown}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus}: {history.recovered_turn_status}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} /><button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && <p>{t.activityUnavailable}</p>}</section>
       <aside><h2>{t.review}</h2><p>{t.reviewUnavailable}</p><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>
     </main>
   </div>;
