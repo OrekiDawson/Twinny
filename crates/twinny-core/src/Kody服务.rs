@@ -509,7 +509,9 @@ impl Kody服务 {
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
                         )
                         .await
-                        .map_err(|_| Kody执行错误::请求过期("写入前 Pull Request 查询"))??;
+                        .map_err(|_| {
+                            Kody执行错误::请求过期("写入前 Pull Request 查询")
+                        })??;
                         if 写入前快照 != 定位.拉取请求 {
                             return Err(Kody执行错误::拉取请求状态已变化);
                         }

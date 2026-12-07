@@ -160,7 +160,10 @@ esac
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
             assert_eq!(历史调用.lines().count(), 1);
         } else if 变化 == "最终历史时头提交变化" {
-            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view", "view"]);
+            assert_eq!(
+                调用.lines().collect::<Vec<_>>(),
+                ["view", "view", "view", "view"]
+            );
             assert_eq!(历史调用.lines().count(), 3);
         } else {
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
