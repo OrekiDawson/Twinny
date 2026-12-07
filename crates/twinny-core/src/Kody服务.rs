@@ -213,11 +213,11 @@ fn 获取审查触发锁于根(
             _拥有锁: 拥有锁,
         })),
         Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => {
-            let 过期 = std::fs::metadata(&路径)
-                .and_then(|元数据| 元数据.modified())
-                .ok()
-                .and_then(|时间| 时间.elapsed().ok())
-                .is_none_or(|时长| 时长 >= 审查预留有效期);
+            let 过期 = 预留已过期(
+                std::fs::metadata(&路径)
+                    .and_then(|元数据| 元数据.modified())
+                    .ok(),
+            );
             if !过期 {
                 return Ok(None);
             }
@@ -234,6 +234,12 @@ fn 获取审查触发锁于根(
         }
         Err(错误) => Err(错误),
     }
+}
+
+fn 预留已过期(修改时间: Option<std::time::SystemTime>) -> bool {
+    修改时间
+        .and_then(|时间| 时间.elapsed().ok())
+        .is_some_and(|时长| 时长 >= 审查预留有效期)
 }
 
 fn 用户状态目录() -> std::io::Result<PathBuf> {
@@ -1829,6 +1835,17 @@ mod tests {
         drop(锁);
         assert!(获取审查触发锁于根(&仓库, 108, &根).unwrap().is_none());
         let _ = std::fs::remove_dir_all(根);
+    }
+
+    #[test]
+    fn 时间不可用或在未来时不能回收审查预留() {
+        let 现在 = std::time::SystemTime::now();
+        assert!(!预留已过期(None));
+        assert!(!预留已过期(Some(现在 + Duration::from_secs(60))));
+        assert!(!预留已过期(Some(现在)));
+        assert!(预留已过期(Some(
+            现在 - 审查预留有效期 - Duration::from_secs(1)
+        )));
     }
 
     #[test]
