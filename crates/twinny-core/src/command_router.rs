@@ -490,8 +490,9 @@ impl 审查协调器 {
         self.活动.remove(键);
     }
 
-    pub fn 清除失配活动(&mut self, 键: &拉取请求键) {
+    pub fn 清除未确认状态(&mut self, 键: &拉取请求键) {
         self.活动.remove(键);
+        self.完成.remove(键);
     }
 
     pub fn 活动签名(&self, 键: &拉取请求键) -> Option<&审查请求签名> {
@@ -923,5 +924,22 @@ mod tests {
             协调器.请求审查(其他仓库, 审查签名("head", 审查类型::增量)),
             审查请求决定::开始请求
         );
+    }
+
+    #[test]
+    fn 远端不再确认覆盖时清除旧成功缓存() {
+        let mut 协调器 = 审查协调器::default();
+        let 键 = 拉取请求();
+        let 签名 = 审查签名("head", 审查类型::增量);
+        协调器.标记完成(
+            &键,
+            完成审查 {
+                签名: 签名.clone(),
+                已审提交: "head".into(),
+                来源链接: "https://example.test/review".into(),
+            },
+        );
+        协调器.清除未确认状态(&键);
+        assert_eq!(协调器.请求审查(键, 签名), 审查请求决定::开始请求);
     }
 }
