@@ -55,6 +55,18 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态；该现象尚未完成根因定位，不能认定由 DeepSeek、IKunCode 或 Twinny 引起。将 Desktop/App Server 的消息路由、Turn 生命周期竞态归 OpenAI 上游排查修复；保留脱敏日志和复现条件供上游报告，不将其列为 Twinny Rust Core 修复任务。Twinny 只需按官方协议正确处理活动 Turn、Steer/Queue、状态变化及错误，补充自身边界的最小并发回归验收，不修改官方内部数据库、不维护私有补丁或替代调度器。该外部问题不阻塞其他可交付的 Windows Alpha 工作；若证据定位到 Twinny 自身再另立原子修复任务。
 
+### ChatGPT/Codex Desktop 历史故障核查（WorkBuddy 线索）
+
+本节为外部宿主故障调查与 Twinny 兼容验收，不是 Twinny 重做官方 Codex 的任务。WorkBuddy 历史讨论摘要不等同于原始日志；逐项核对时间戳、Desktop/CLI/App Server 版本、OS、Provider/模型、Thread/Turn、脱敏 request_id、RPC/工具调用事件、实际复现步骤及最终状态。无原始证据的根因标记“待核实”，不宣称已修复。
+
+- **工具结果配对失败**（12 月 7 日 WorkBuddy 记录）：`No tool output found for tool call call_00_L5PxjksDhMsYUbPbFpc62145`，关联 request_id `700a4cb4-1ebc-412c-a8bf-3c020629a56f`。核查 call_id 与输出、并行工具、历史恢复/压缩、Provider Responses 事件、网络断流和桥接责任；不得补造 Tool Output、篡改历史或盲目重试未知副作用。
+- **Linux Desktop 权限继承**（12 月 2 日历史排查）：OWL NodeService 设置/继承 `NoNewPrivs=1`，使 Codex 子进程受限；当时诊断报告为 PASS、修复 BLOCKED。先复核当前版本与原始证据；不为规避上游问题关闭全局安全机制。
+- **短 Turn 与未完成目标**（12 月 7 日）：Windows Desktop `26.1201.41126`、内置 App Server `0.174.0-alpha.17`、独立 CLI `0.174.0`，IKunCode / `gpt-6.1-terra` High；样本 Turn 约 33 秒，仅一次已配对工具调用，随后 `final_answer` → `task_complete`。原线程还出现额外 `ok`/JSON 完成标记要求。该样本**未证明宿主强制截断**；检查指令来源、模型终态、Provider finish 原因与同复杂度对照，不把推断写成结论。
+- **活动 Turn 中发送消息/Steer 的竞态**（12 月 7 日用户报告）：DeepSeek 正在执行时，在 Codex 开发线程发送消息或 Steer 触发故障。保留时间线，核对 `turn/start`、`turn/steer`、`expectedTurnId`、`turn/started`、`turn/completed`、取消与错误响应；未取得原始事件序列前，根因与是否关联短 Turn 均待核实。
+- **其他执行连续性问题**：Codex CLI 曾有短轮次重复检查、等待子 Agent、状态汇报多于交付的记录；区分 Agent 行为、Provider 协议和 Harness 调度，不能仅以执行时长认定缺陷。
+
+**责任及验收**：官方 Desktop/App Server 内部故障交 OpenAI 上游；Provider 格式错误归对应服务；Twinny 只验证自己使用官方协议时的状态读取、Steer/Queue 分流、幂等及错误呈现，并为自身边界添加最小并发回归测试。不得改官方二进制/SQLite/rollout、伪造 Turn、维护私有补丁或创建替代调度器。外部故障不阻塞其他 P0 开发。核查结果按“已证实事实/推断/未验证/上游跟踪”记录到独立 Issue 或验收证据；原始日志应脱敏，禁止泄露凭据。
+
 ## 4. 同步与收口
 
 长期规则 `AGENTS.md` 与本任务书必须双向同步：规则定义使用专题文件单一权威来源，本任务书仅列任务与验收入口；任何一方变化都核对另一方引用并提供完整最新 Goal Prompt。独立临时故障状态留在对应 GitHub Issue/PR，不在长期规则里积累流水账。
