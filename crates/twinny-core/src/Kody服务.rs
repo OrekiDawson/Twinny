@@ -1602,6 +1602,12 @@ fn 显示意见(结果: &Value) -> String {
         .and_then(Value::as_u64)
         .map_or(意见.len(), |值| usize::try_from(值).unwrap_or(usize::MAX));
     let mut 行 = vec![format!("Kody 意见：{数量}")];
+    let 提交 = 结果
+        .get("headSha")
+        .and_then(Value::as_str)
+        .filter(|值| matches!(值.len(), 40 | 64) && 值.bytes().all(|字节| 字节.is_ascii_hexdigit()))
+        .unwrap_or("未知");
+    行.push(format!("意见快照 HEAD：{提交}；远端提交可能已变化。"));
     for 项 in 意见.iter().take(20) {
         let 严重度 = 项
             .get("severity")
@@ -2348,12 +2354,16 @@ fn main() {
                     "url":"https://github.com/example/review",
                     "body":"外部评论正文不得进入展示"
                 }],
-                "count":1
+                "count":1,
+                "headSha":"0123456789abcdef0123456789abcdef01234567"
             }),
             &意见命令,
         );
         let 显示 = 结果["display"].as_str().unwrap();
         assert!(显示.contains("Kody 意见：1"));
+        assert!(显示.contains(
+            "意见快照 HEAD：0123456789abcdef0123456789abcdef01234567；远端提交可能已变化。"
+        ));
         assert!(显示.contains("[high/unresolved] src/example.ts:42"));
         assert!(!显示.contains("外部评论正文不得进入展示"));
     }
