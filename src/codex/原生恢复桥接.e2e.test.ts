@@ -136,13 +136,26 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
     } finally {
       try {
         protocol.close();
+        let 进程树竞态错误: unknown;
         if (!(await 等待进程退出(child, 5_000))) {
-          await 终止进程树(child);
+          try {
+            await 终止进程树(child);
+          } catch (终止错误) {
+            if (!进程已退出(child)) throw 终止错误;
+            进程树竞态错误 = 终止错误;
+          }
           if (!(await 等待进程退出(child, 5_000))) {
             throw new Error("原生恢复桥接进程未在清理期限内退出");
           }
         }
-        await 清理临时目录(dir);
+        try {
+          await 清理临时目录(dir);
+        } catch (清理错误) {
+          if (进程树竞态错误 !== undefined) {
+            throw new AggregateError([进程树竞态错误, 清理错误], "进程树终止竞态且临时目录未释放");
+          }
+          throw 清理错误;
+        }
       } catch (清理错误) {
         if (业务失败) {
           throw new AggregateError([业务错误, 清理错误], "原生恢复测试与清理均失败");
