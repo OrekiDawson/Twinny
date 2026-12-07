@@ -932,11 +932,7 @@ impl Kody服务 {
                 }
                 return 意见分页结果(&旧结果, 1, 0);
             }
-            if 缓存.len() >= 意见快照数量上限
-                || 字节 > 意见快照字节上限.saturating_sub(缓存.iter().map(|项| 项.字节).sum())
-            {
-                return Err(命令错误::参数错误("意见快照容量已满，请稍后重新查询".into()).into());
-            }
+            检查意见快照容量(字节, 缓存.len(), 缓存.iter().map(|项| 项.字节).sum())?;
             缓存.push(意见快照 {
                 标识: 快照,
                 创建时间: 当前,
@@ -1696,6 +1692,24 @@ fn 计量条目字节(项: &Value, 上限: usize) -> Result<Option<usize>, Kody�
         Err(_) if 计数器.超限 => Ok(None),
         Err(_) => Err(Kody执行错误::协调状态不可用),
     }
+}
+
+fn 检查意见快照容量(
+    字节: usize,
+    数量: usize,
+    已用字节: usize,
+) -> Result<(), Kody执行错误> {
+    if 字节 > 意见快照字节上限 {
+        return Err(命令错误::参数错误(
+            "单份意见快照超过 16 MiB 上限，无法分页；请缩小筛选范围".into(),
+        )
+        .into());
+    }
+    if 数量 >= 意见快照数量上限 || 字节 > 意见快照字节上限.saturating_sub(已用字节)
+    {
+        return Err(命令错误::参数错误("意见快照容量已满，请稍后重新查询".into()).into());
+    }
+    Ok(())
 }
 
 fn 意见分页结果(
@@ -2461,6 +2475,35 @@ fi
         assert_eq!(页["findings"][0]["severity"], "high");
         assert_eq!(页["findings"][0]["path"], "a.rs");
         assert!(显示意见(&页).contains("没有可用原始链接"));
+    }
+
+    #[test]
+    fn 多页意见快照超限与缓存暂满分别提示() {
+        let mut 快照 = json!({"findings": [
+            {"id":"first", "body": "a".repeat(8 * 1024 * 1024)},
+            {"id":"second", "body": ""}
+        ], "count":2, "nextPage":"/kody findings --page 2 --snapshot a"});
+        let 基础字节 = serde_json::to_vec(&快照).unwrap().len();
+        快照["findings"][1]["body"] = json!("b".repeat(意见快照字节上限 - 基础字节));
+        let 上限字节 = serde_json::to_vec(&快照).unwrap().len();
+        assert_eq!(上限字节, 意见快照字节上限);
+        assert!(意见分页结果(&快照, 1, 0).unwrap()["nextPage"].is_string());
+        assert!(检查意见快照容量(上限字节, 0, 0).is_ok());
+        let 暂满 = 检查意见快照容量(上限字节, 1, 1).unwrap_err().to_string();
+        assert!(暂满.contains("容量已满"));
+        assert!(暂满.contains("稍后重新查询"));
+        快照["findings"][1]["body"] = json!("b".repeat(意见快照字节上限 - 基础字节 + 1));
+        let 超限字节 = serde_json::to_vec(&快照).unwrap().len();
+        assert_eq!(超限字节, 意见快照字节上限 + 1);
+        for (数量, 已用字节) in [(0, 0), (意见快照数量上限, 意见快照字节上限)]
+        {
+            let 超限 = 检查意见快照容量(超限字节, 数量, 已用字节)
+                .unwrap_err()
+                .to_string();
+            assert!(超限.contains("单份意见快照超过 16 MiB 上限"));
+            assert!(超限.contains("缩小筛选范围"));
+            assert!(!超限.contains("稍后重新查询"));
+        }
     }
 
     #[test]
