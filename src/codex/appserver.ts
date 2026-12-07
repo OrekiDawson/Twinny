@@ -560,7 +560,7 @@ export class CodexAppServer extends EventEmitter {
     if (!this.nativeCommand) {
       throw new TwinnyError("Native command routing is unavailable.", "COMMAND_UNAVAILABLE");
     }
-    return this.nativeCommand.执行(输入, 工作树, 超时);
+    return this.nativeCommand.执行(输入, 工作树, 超时, this.profileName() === "host" ? "host" : "guest");
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {

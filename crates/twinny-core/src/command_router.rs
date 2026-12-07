@@ -490,6 +490,10 @@ impl 审查协调器 {
         self.活动.remove(键);
     }
 
+    pub fn 清除失配活动(&mut self, 键: &拉取请求键) {
+        self.活动.remove(键);
+    }
+
     pub fn 活动签名(&self, 键: &拉取请求键) -> Option<&审查请求签名> {
         self.活动.get(键).map(|活动| &活动.签名)
     }

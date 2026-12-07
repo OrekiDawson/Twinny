@@ -244,7 +244,12 @@ export class 原生命令调用 {
 
   constructor(private readonly 传输: 原生桥接传输) {}
 
-  执行(输入: string, 工作树: string, 超时 = 25_000): Promise<Kody执行结果> {
+  执行(
+    输入: string,
+    工作树: string,
+    超时 = 25_000,
+    调用者: "host" | "guest" = "host"
+  ): Promise<Kody执行结果> {
     if (!输入 || Buffer.byteLength(输入) > 命令输入上限 || !工作树 ||
         !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 30_000) {
       return Promise.reject(new TwinnyError("Kody command input is unavailable", "COMMAND_INVALID_ARGUMENT"));
@@ -253,13 +258,21 @@ export class 原生命令调用 {
       return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
     }
     const requestId = randomUUID();
+    const 截止时间 = Date.now() + 超时;
     return new Promise((完成, 拒绝) => {
       const 结束 = setTimeout(() => {
         this.等待中.delete(requestId);
         拒绝(new TwinnyError("Kody command parsing timed out", "COMMAND_TIMEOUT"));
       }, 超时);
       this.等待中.set(requestId, { 结束, 完成, 拒绝 });
-      void this.传输.发送控制({ type: "command/execute", requestId, input: 输入, cwd: 工作树 }).catch((错误) => {
+      void this.传输.发送控制({
+        type: "command/execute",
+        requestId,
+        input: 输入,
+        cwd: 工作树,
+        actorProfile: 调用者,
+        deadlineEpochMs: 截止时间
+      }).catch((错误) => {
         this.结束(requestId, new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误));
       });
     });

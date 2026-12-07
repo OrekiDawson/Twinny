@@ -347,11 +347,18 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
     let 错误 = 桥.next();
     assert_eq!(错误["type"], "command/parseResponse", "{错误}");
     assert_eq!(错误["error"]["code"], "COMMAND_INVALID_ARGUMENT", "{错误}");
+    let 截止毫秒 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 10_000;
     桥.send(json!({
         "type":"command/execute",
         "requestId":"execute",
         "input":"/kody help",
         "cwd":dir,
+        "actorProfile":"host",
+        "deadlineEpochMs":截止毫秒,
     }));
     let 执行 = 桥.next();
     assert_eq!(执行["type"], "command/executeResponse", "{执行}");
@@ -360,6 +367,16 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
         执行["result"]["command"]["command"]["action"], "help",
         "{执行}"
     );
+    桥.send(json!({
+        "type":"command/execute",
+        "requestId":"guest",
+        "input":"/kody status",
+        "cwd":dir,
+        "actorProfile":"guest",
+        "deadlineEpochMs":截止毫秒,
+    }));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["error"]["code"], "COMMAND_PERMISSION_DENIED", "{拒绝}");
     assert!(!dir.join("unexpected-goal-request.log").exists());
     桥.send(json!({"type":"close"}));
     assert!(桥.child.wait().unwrap().success());

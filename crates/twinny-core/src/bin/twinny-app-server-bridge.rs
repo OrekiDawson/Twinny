@@ -17,10 +17,11 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
@@ -33,7 +34,6 @@ use twinny_core::codex::goal_resume::{
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::command_router::{命令协议值, 解析斜杠命令};
-use twinny_core::kody_service::{Kody执行错误, Kody服务, Kody运行上下文};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -115,6 +115,21 @@ fn kody错误协议值(错误: &Kody执行错误) -> Value {
         }),
         Kody执行错误::程序缺失(_) => json!({
             "code":"COMMAND_CAPABILITY_UNAVAILABLE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::权限拒绝 => json!({
+            "code":"COMMAND_PERMISSION_DENIED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::请求过期(_) => json!({
+            "code":"COMMAND_TIMEOUT",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::协调状态不可用 => json!({
+            "code":"COMMAND_FAILED",
             "outcomeUnknown":false,
             "message":错误.to_string(),
         }),
@@ -955,7 +970,7 @@ async fn 运行(
     let mut 恢复请求编号 = HashSet::<String>::new();
     let 独立读取额度 = Arc::new(tokio::sync::Semaphore::new(8));
     let mut 命令预算 = 在途命令预算::default();
-    let kody服务 = Arc::new(tokio::sync::Mutex::new(Kody服务::default()));
+    let kody服务 = Arc::new(Kody服务::default());
     let (kody发送, mut kody接收) = mpsc::channel::<(String, Value)>(8);
     let mut kody预算 = 在途命令预算::default();
     let mut kody请求编号 = HashSet::<String>::new();
@@ -1484,8 +1499,11 @@ async fn 运行(
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 工作树 = 消息.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 调用者 = 消息.get("actorProfile").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 截止毫秒 = 消息.get("deadlineEpochMs").and_then(Value::as_u64).unwrap_or(0);
+                        let 当前毫秒 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
                         let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
-                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 4)
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 6)
                             && !编号.is_empty()
                             && 编号.len() <= 1024
                             && !输入.is_empty()
@@ -1493,6 +1511,9 @@ async fn 运行(
                             && !工作树.is_empty()
                             && 工作树.len() <= 4096
                             && std::path::Path::new(&工作树).is_dir()
+                            && matches!(调用者.as_str(), "host" | "guest")
+                            && 截止毫秒 > 当前毫秒
+                            && 截止毫秒 <= 当前毫秒.saturating_add(30_000)
                             && !kody请求编号.contains(&编号)
                             && kody请求编号.len() < 64
                             && kody预算.预留(&编号, 大小);
@@ -1517,11 +1538,15 @@ async fn 运行(
                                 工作树: PathBuf::from(&工作树),
                                 配置指纹: "native-context-v1".into(),
                                 范围指纹: "changed-files".into(),
+                                调用者: if 调用者 == "host" {
+                                    Kody调用者::宿主
+                                } else {
+                                    Kody调用者::访客
+                                },
+                                截止时间: Instant::now()
+                                    + Duration::from_millis(截止毫秒.saturating_sub(当前毫秒)),
                             };
-                            let 结果 = {
-                                let mut 服务 = 服务.lock().await;
-                                服务.执行(&输入, &上下文).await
-                            };
+                            let 结果 = 服务.执行(&输入, &上下文).await;
                             let 帧 = match 结果 {
                                 Ok(结果) => json!({
                                     "type":"command/executeResponse",

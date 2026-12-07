@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[allow(non_snake_case)]
+#[path = "Kody服务.rs"]
+pub mod Kody服务;
 pub mod codex;
 pub mod command_router;
-pub mod kody_service;
 pub mod process;

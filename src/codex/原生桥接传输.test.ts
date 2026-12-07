@@ -125,7 +125,9 @@ describe("原生桥接传输", () => {
     expect(已写入[0]).toMatchObject({
       type: "command/execute",
       input: "/kody status --pr 63",
-      cwd: "C:/work"
+      cwd: "C:/work",
+      actorProfile: "host",
+      deadlineEpochMs: expect.any(Number)
     });
     expect(调用.处理事件({
       type: "command/executeResponse",
