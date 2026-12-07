@@ -1914,8 +1914,7 @@ mod tests {
 
     // Keep any bytes read past the first newline for the next JSON-RPC frame.
     #[cfg(windows)]
-    const WINDOWS_READ_REMAINDER: &str =
-        "$reader=[IO.StreamReader]::new($stdin); $null=$reader.ReadLine();";
+    const WINDOWS_READ_REMAINDER: &str = "$input_stream=if($null -ne $stdin){$stdin}else{$stream}; $reader=[IO.StreamReader]::new($input_stream); $null=$reader.ReadLine();";
 
     fn windows_read_remainder() -> &'static str {
         #[cfg(windows)]
