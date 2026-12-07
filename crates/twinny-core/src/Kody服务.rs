@@ -670,14 +670,14 @@ impl Kody服务 {
                 .get("comments")
                 .ok_or(Kody执行错误::输出无效("审查线程评论"))?;
             let (有下一页, 游标) = 解析分页信息(评论连接)?;
-            let mut 评论 = 评论连接
+            let 评论 = 评论连接
                 .get("nodes")
                 .and_then(Value::as_array)
-                .cloned()
                 .ok_or(Kody执行错误::输出无效("审查线程评论节点"))?;
             if !有下一页 {
                 continue;
             }
+            let mut 评论 = 评论.clone();
             let 标识 = 项
                 .get("id")
                 .and_then(Value::as_str)
