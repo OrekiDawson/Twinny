@@ -2243,6 +2243,18 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn 截断状态展示提示历史不完整() {
+        for 状态 in ["unknown", "running-or-queued"] {
+            let 显示 =
+                显示状态(&json!({"status":状态,"coverage":状态,"historyTruncated":true}));
+            assert!(显示.contains("审查历史已截断"));
+            assert!(显示.contains(状态));
+        }
+        let 完整 = 显示状态(&json!({"status":"current","historyTruncated":false}));
+        assert!(!完整.contains("审查历史已截断"));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn 截断历史逐步扩展并有界失败() {
