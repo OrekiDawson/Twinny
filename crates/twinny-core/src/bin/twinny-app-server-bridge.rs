@@ -175,6 +175,23 @@ struct 配置 {
     测试闸门: Option<Arc<测试闸门>>,
 }
 
+fn 解析会话名称通知(消息: &Value) -> Option<Value> {
+    if 消息.get("id").is_some() || 消息.get("method")?.as_str()? != "thread/name/updated" {
+        return None;
+    }
+    let 参数 = 消息.get("params")?.as_object()?;
+    let 首个非空字符串 = |键: &[&str]| {
+        键.iter().find_map(|键| {
+            let 文本 = 参数.get(*键)?.as_str()?;
+            let 文本 = 文本.trim_matches(|字符: char| matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'));
+            (!文本.is_empty()).then_some(文本)
+        })
+    };
+    Some(
+        json!({"type":"thread/nameUpdated", "threadId":首个非空字符串(&["threadId", "thread_id"])?, "name":首个非空字符串(&["name", "threadName", "thread_name"])?}),
+    )
+}
+
 fn 解析主目录(
     值: Option<&std::ffi::OsStr>,
     工作目录: &std::path::Path,
@@ -1122,7 +1139,9 @@ async fn 运行(
                         && let Some(项) = 活动.get_mut(线程) {
                         项.诊断.结束轮次(轮次, 状态);
                     }
+                    let 名称事件 = 解析会话名称通知(&v);
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
+                    if let Some(事件) = 名称事件 && let Err(e) = 输出(输出队列, 字节, 事件) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
@@ -2158,6 +2177,31 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 会话名称通知兼容字段和空白并忽略无效消息() {
+        use super::*;
+        assert_eq!(
+            解析会话名称通知(
+                &json!({"method":"thread/name/updated","params":{"threadId":"  ","thread_id":"\u{feff} t ","name":null,"threadName":" 标题 ","thread_name":"other"}})
+            ),
+            Some(json!({"type":"thread/nameUpdated","threadId":"t","name":"标题"}))
+        );
+        assert_eq!(
+            解析会话名称通知(
+                &json!({"method":"thread/name/updated","params":{"threadId":"\u{0085}","name":"x"}})
+            )
+            .unwrap()["threadId"],
+            "\u{0085}"
+        );
+        for 消息 in [
+            json!({"method":"thread/name/updated","id":null,"params":{"threadId":"t","name":"n"}}),
+            json!({"method":"thread/name/updated","params":[]}),
+            json!({"method":"thread/name/updated","params":{"threadId":" ","name":"n"}}),
+            json!({"method":"other","params":{"threadId":"t","name":"n"}}),
+        ] {
+            assert!(解析会话名称通知(&消息).is_none());
+        }
+    }
     use super::*;
 
     #[test]

@@ -10,6 +10,26 @@ import { CodexAppServer } from "./appserver.js";
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it("forwards raw thread-name notifications before Rust-derived updates", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-thread-name-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
+    const events: unknown[] = [];
+    server.on("notification", (message) => { if (message.method === "thread/name/updated") events.push("raw"); });
+    server.on("threadNameUpdated", (update) => events.push(update));
+    try {
+      await server.start();
+      await server.protocol.request("test/thread-name", {});
+      expect(events).toEqual(["raw", { threadId: "t", name: "Title" }, "raw"]);
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it.skipIf(process.platform !== "win32")("starts Windows command shims through the native bridge", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny native shim "));
     const fixture = join(dir, "fixture.exe");
