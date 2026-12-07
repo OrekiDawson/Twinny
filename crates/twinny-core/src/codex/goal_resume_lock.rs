@@ -464,6 +464,9 @@ impl Drop for 目标租约 {
             }
             状态.有效 = false;
         }
+        if let Some(拥有锁) = &self._拥有锁 {
+            let _ = 拥有锁.unlock();
+        }
     }
 }
 
