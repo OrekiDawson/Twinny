@@ -67,7 +67,7 @@ export class LarkFileDownloader {
 
   async uploadImage(params: UploadLarkImageParams): Promise<UploadedLarkImage> {
     const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = params.body ?? await fs.readFile(params.filePath);
+    const body = params.body === undefined ? await fs.readFile(params.filePath) : Buffer.from(params.body);
     const raw = await this.options.openApiClient.uploadMultipart(
       "/im/v1/images",
       { image_type: "message" },
@@ -89,7 +89,7 @@ export class LarkFileDownloader {
 
   async uploadFile(params: UploadLarkFileParams): Promise<UploadedLarkFile> {
     const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = params.body ?? await fs.readFile(params.filePath);
+    const body = params.body === undefined ? await fs.readFile(params.filePath) : Buffer.from(params.body);
     const raw = await this.options.openApiClient.uploadMultipart(
       "/im/v1/files",
       {

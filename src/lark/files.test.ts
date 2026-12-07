@@ -142,11 +142,9 @@ describe("LarkFileDownloader", () => {
     ]);
     const downloader = createDownloader(fetch);
     const params = { filePath: path.join(tempDir, "missing.txt"), body: Buffer.from("validated content") };
-    if (kind === "image") {
-      await downloader.uploadImage(params);
-    } else {
-      await downloader.uploadFile(params);
-    }
+    const 上传 = kind === "image" ? downloader.uploadImage(params) : downloader.uploadFile(params);
+    params.body.fill(0);
+    await 上传;
     const request = vi.mocked(fetch).mock.calls.at(-1)?.[1] as RequestInit;
     const part = (request.body as FormData).get(field);
     expect(part).toBeInstanceOf(Blob);
