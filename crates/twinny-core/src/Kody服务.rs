@@ -1637,6 +1637,40 @@ fn 显示帮助(结果: &Value) -> String {
     行.join("\n")
 }
 
+struct 有界字节计数器 {
+    字节数: usize,
+    上限: usize,
+    超限: bool,
+}
+
+impl std::io::Write for 有界字节计数器 {
+    fn write(&mut self, 数据: &[u8]) -> std::io::Result<usize> {
+        if 数据.len() > self.上限.saturating_sub(self.字节数) {
+            self.超限 = true;
+            return Err(std::io::Error::other("字节上限"));
+        }
+        self.字节数 += 数据.len();
+        Ok(数据.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn 计量条目字节(项: &Value, 上限: usize) -> Result<Option<usize>, Kody执行错误> {
+    let mut 计数器 = 有界字节计数器 {
+        字节数: 0,
+        上限,
+        超限: false,
+    };
+    match serde_json::to_writer(&mut 计数器, 项) {
+        Ok(()) => Ok(Some(计数器.字节数)),
+        Err(_) if 计数器.超限 => Ok(None),
+        Err(_) => Err(Kody执行错误::协调状态不可用),
+    }
+}
+
 fn 意见分页结果(
     快照: &Value, 页码: usize, 起点: usize
 ) -> Result<Value, Kody执行错误> {
@@ -1704,9 +1738,12 @@ fn 意见分页结果(
         .map_err(|_| Kody执行错误::协调状态不可用)?
         .len();
     let 条目字节 = |项: &Value| -> Result<(usize, usize), Kody执行错误> {
-        let 数据 = serde_json::to_vec(项)
-            .map_err(|_| Kody执行错误::协调状态不可用)?
-            .len();
+        let Some(数据) = 计量条目字节(项, 意见响应字节上限)? else {
+            return Ok((
+                意见响应字节上限.saturating_add(1),
+                意见响应字节上限.saturating_add(1),
+            ));
+        };
         let 显示项: serde_json::Map<String, Value> =
             ["severity", "status", "path", "line", "url", "bodyOmitted"]
                 .iter()
@@ -1732,10 +1769,10 @@ fn 意见分页结果(
         );
     let mut 条目 = Vec::new();
     for 项 in 意见.iter().skip(起点).take(20) {
-        let (原文字节, 新增字节) = 条目字节(项)?;
+        let (条目序列化字节, 新增字节) = 条目字节(项)?;
         if 已用字节.saturating_add(新增字节) > 意见响应字节上限 {
             if 条目.is_empty() {
-                if 原文字节 <= 意见响应字节上限 {
+                if 条目序列化字节 <= 意见响应字节上限 {
                     let 精确页 = 构造(std::slice::from_ref(项))?;
                     if 符合响应字节上限(&精确页)? {
                         return Ok(精确页);
@@ -2250,6 +2287,15 @@ fi
         assert_eq!(页["findings"][0]["severity"], "high");
         assert_eq!(页["findings"][0]["path"], "a.rs");
         assert!(显示意见(&页).contains("没有可用原始链接"));
+    }
+
+    #[test]
+    fn 有界计量正确处理转义和边界() {
+        let 项 = json!({"body":"中文\n\"\\", "id":"x"});
+        let 长度 = serde_json::to_vec(&项).unwrap().len();
+        assert_eq!(计量条目字节(&项, 长度).unwrap(), Some(长度));
+        assert_eq!(计量条目字节(&项, 长度 - 1).unwrap(), None);
+        assert_eq!(计量条目字节(&项, 0).unwrap(), None);
     }
 
     #[test]
