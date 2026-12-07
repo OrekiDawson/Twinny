@@ -380,7 +380,7 @@ impl Kody服务 {
                         }
                         let 历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
-                            self.审查历史(&定位, 上下文),
+                            self.审查历史从(&定位, 上下文, 历史.len().saturating_add(1)),
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内审查历史查询"))??;
@@ -451,7 +451,7 @@ impl Kody服务 {
                         }
                         let 最终历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
-                            self.审查历史(&定位, 上下文),
+                            self.审查历史从(&定位, 上下文, 历史.len().saturating_add(1)),
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内审查历史查询"))??;
@@ -1051,8 +1051,17 @@ impl Kody服务 {
         定位: &定位结果,
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
+        self.审查历史从(定位, 上下文, 审查历史初始上限).await
+    }
+
+    async fn 审查历史从(
+        &self,
+        定位: &定位结果,
+        上下文: &Kody运行上下文,
+        初始上限: usize,
+    ) -> Result<Vec<Value>, Kody执行错误> {
         let 编号 = 定位.拉取请求.编号.to_string();
-        let mut 上限 = 审查历史初始上限;
+        let mut 上限 = 初始上限.clamp(审查历史初始上限, 审查历史最大上限);
         loop {
             let 上限文本 = 上限.to_string();
             let 输出 = tokio::time::timeout_at(
@@ -1816,6 +1825,12 @@ fi
         assert_eq!(
             std::fs::read_to_string(目录.0.join("limits")).unwrap(),
             "20\n40\n"
+        );
+        let 复核 = 服务.审查历史从(&定位, &上下文, 40).await.unwrap();
+        assert_eq!(复核, 历史);
+        assert_eq!(
+            std::fs::read_to_string(目录.0.join("limits")).unwrap(),
+            "20\n40\n40\n"
         );
         std::fs::write(目录.0.join("always-truncated"), "").unwrap();
         assert!(服务.审查历史(&定位, &上下文).await.is_err());
