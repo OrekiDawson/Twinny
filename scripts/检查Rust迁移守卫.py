@@ -79,7 +79,7 @@ def 检查迁移守卫(root=ROOT):
         return ["Migration manifest must have schemaVersion 1 and a retiredModules array"]
     errors, ids = [], set()
     try:
-        import_rules = []
+        退役导入规则 = []
         for module in manifest["retiredModules"]:
             if not isinstance(module, dict):
                 errors.append("Each retired module must be an object")
@@ -110,8 +110,8 @@ def 检查迁移守卫(root=ROOT):
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
             空白与注释模式 = r"(?:(?>[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)|(?>/\*[\s\S]*?\*/)|(?>//[^\r\n\u2028\u2029]*))*"
             for specifier in module["forbiddenImports"]:
-                pattern = re.compile(r"(?:(?a:\b)from" + 空白与注释模式 + r"|(?a:\b)import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|(?a:\b)require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
-                import_rules.append((ident, specifier, pattern))
+                退役导入模式 = re.compile(r"(?:(?a:\b)from" + 空白与注释模式 + r"|(?a:\b)import" + 空白与注释模式 + r"(?:\(" + 空白与注释模式 + r")?|(?a:\b)require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r"|\.require" + 空白与注释模式 + r"\(" + 空白与注释模式 + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
+                退役导入规则.append((ident, specifier, 退役导入模式))
             for dependency in module["forbiddenDependencies"]:
                 if any(isinstance(package.get(section), dict) and package[section].get(dependency) for section in ("dependencies", "optionalDependencies", "peerDependencies")):
                     errors.append(f"{ident}: retired production dependency remains: {显示单行值(dependency)}")
@@ -130,7 +130,7 @@ def 检查迁移守卫(root=ROOT):
                         break
                 else:
                     errors.append(f"{ident}: retired package entry remains: {显示单行值(pointer)}")
-        if import_rules:
+        if 退役导入规则:
             source_root = root / "src"
             try:
                 源码根路径模式 = source_root.stat().st_mode
@@ -152,8 +152,8 @@ def 检查迁移守卫(root=ROOT):
                             源文件路径 = Path(项.path)
                             filename = 源文件路径.relative_to(root).as_posix()
                             content = 源文件路径.read_text(encoding="utf-8", errors="replace")
-                            for ident, specifier, pattern in import_rules:
-                                if pattern.search(content):
+                            for ident, specifier, 退役导入模式 in 退役导入规则:
+                                if 退役导入模式.search(content):
                                     errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
     except (OSError, ValueError, UnicodeError, TypeError):
         errors.append("Unable to inspect migration manifest or sources")
