@@ -7,6 +7,7 @@ import "./style.css";
 const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" : "en-US";
 const t = messages[locale];
 document.documentElement.lang = locale;
+type History = { id: string; status: string | null; entries: { kind: string; text: string }[] };
 
 function App() {
   const [host, setHost] = useState<{ version: string } | null>(null);
@@ -14,6 +15,17 @@ function App() {
   const [sessions, setSessions] = useState<{id: string; preview: string; status: string | null}[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState(false);
+  const [history, setHistory] = useState<History | null>(null);
+  const [historyError, setHistoryError] = useState(false);
+  const [opening, setOpening] = useState(false);
+  async function openSession(id: string) {
+    setHistory(null);
+    setHistoryError(false);
+    setOpening(true);
+    try { setHistory(await invoke<History>("resume_session", { id })); }
+    catch { setHistoryError(true); }
+    finally { setOpening(false); }
+  }
   async function refreshSessions() {
     setLoadingSessions(true);
     setSessionError(false);
@@ -39,9 +51,9 @@ function App() {
     <header><strong>Twinny</strong><span>{t.workspace}</span><small role="status">{host ? `${t.version} ${host.version}` : failed ? t.hostUnavailable : t.loading}</small></header>
     <main>
       <aside><h2>{t.sessions}</h2><button onClick={refreshSessions} disabled={loadingSessions}>{t.refresh}</button>
-        {loadingSessions ? <p role="status">{t.sessionLoading}</p> : sessionError ? <p role="status">{t.sessionFailed}</p> : sessions === null ? <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></li>)}</ul>}
+        {loadingSessions ? <p role="status">{t.sessionLoading}</p> : sessionError ? <p role="status">{t.sessionFailed}</p> : sessions === null ? <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><button className="session" disabled={opening} onClick={() => openSession(session.id)}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></button></li>)}</ul>}
       </aside>
-      <section><h1>{t.activity}</h1><p>{t.activityUnavailable}</p></section>
+      <section><h1>{t.activity}</h1>{opening ? <p role="status">{t.historyLoading}</p> : historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{history.status || t.sessionUnknown}</p>{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}</> : <p>{t.activityUnavailable}</p>}</section>
       <aside><h2>{t.review}</h2><p>{t.reviewUnavailable}</p><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>
     </main>
   </div>;

@@ -21,6 +21,62 @@ struct Session {
     status: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+struct SessionHistory {
+    id: String,
+    status: Option<String>,
+    entries: Vec<HistoryEntry>,
+}
+
+#[derive(serde::Serialize)]
+struct HistoryEntry {
+    kind: String,
+    text: String,
+}
+
+fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'static str> {
+    let thread = value.pointer("/result/thread").ok_or("invalid_response")?;
+    let id = thread.get("id").and_then(Value::as_str).ok_or("invalid_response")?;
+    if id != expected_id { return Err("invalid_response"); }
+    let turns = thread.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
+    let mut entries = Vec::new();
+    for turn in turns {
+        if let Some(items) = turn.get("items").and_then(Value::as_array) {
+            for item in items {
+                let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+                let text = match kind {
+                    "userMessage" => item.get("content").and_then(Value::as_array).map(|content| content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")),
+                    "agentMessage" => item.get("text").and_then(Value::as_str).map(str::to_owned),
+                    _ => None,
+                };
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    entries.push(HistoryEntry { kind: kind.into(), text });
+                }
+            }
+        }
+        if let Some(text) = turn.pointer("/error/message").and_then(Value::as_str) {
+            entries.push(HistoryEntry { kind: "error".into(), text: text.into() });
+        }
+    }
+    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), entries })
+}
+
+#[tauri::command]
+async fn resume_session(id: String) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
+        process.request(2, "thread/resume", json!({"threadId": id})).await.map_err(|_| "resume_failed")?;
+        let response = process.request(3, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "read_failed")?;
+        parse_history(response, &id)
+    }).await.unwrap_or(Err("timeout"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    result
+}
+
 fn parse_sessions(value: Value) -> Result<Vec<Session>, &'static str> {
     let data = value.pointer("/result/data").and_then(Value::as_array).ok_or("invalid_response")?;
     data.iter().map(|item| {
@@ -67,16 +123,35 @@ mod tests {
         assert!(parse_sessions(json!({"result": {"data": [{"id": ""}]}})).is_err());
     }
 
+    #[test]
+    fn parses_history_and_rejects_mismatched_thread() {
+        let response = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"question"}]},{"type":"agentMessage","text":"answer"}],"error":{"message":"failed"}}]}}});
+        let history = parse_history(response.clone(), "a").unwrap();
+        assert_eq!(history.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), vec!["question", "answer", "failed"]);
+        assert!(parse_history(response, "other").is_err());
+        assert!(parse_history(json!({"result":{"thread":{"id":"a"}}}), "a").is_err());
+    }
+
     #[tokio::test]
     async fn missing_engine_is_an_error() {
         let result = AppServerProcess::spawn("twinny-nonexistent-engine-3f5967", std::env::temp_dir(), None).await;
         assert!(result.is_err());
     }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated CODEX_HOME with a real persisted session"]
+    async fn resumes_real_session_and_reports_missing_session() {
+        let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test session id");
+        let history = resume_session(id.clone()).await.expect("real session resumes");
+        assert_eq!(history.id, id);
+        assert!(history.entries.iter().any(|entry| entry.text == "isolated smoke test"));
+        assert!(resume_session("00000000-0000-0000-0000-000000000000".into()).await.is_err());
+    }
 }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

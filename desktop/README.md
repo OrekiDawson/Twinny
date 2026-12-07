@@ -3,8 +3,10 @@
 This is an early desktop host, not an Alpha release. It displays the version
 returned by the native host. Refreshing sessions uses Twinny Core to query a
 locally installed Codex app-server, using its inherited CODEX_HOME. It shows at
-most the first 50 sessions; execution activity, Kody and release readiness are
-not connected. Failures and missing status remain explicitly unavailable.
+most the first 50 sessions. Selecting one resumes it and reads its returned
+text messages and turn errors; other item types and live updates are not shown.
+The app-server process is closed after each request. Kody and release readiness
+are not connected. Failures and missing status remain explicitly unavailable.
 
 On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
 C++ build tools and WebView2. From a Visual Studio x64 developer prompt:
