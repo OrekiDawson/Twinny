@@ -233,6 +233,7 @@ class GuardTests(unittest.TestCase):
         for 源码 in ("const text = `${import('legacy')}`;",
                    "const text = `${`${require('legacy')}`}`;",
                    "const regex = /[\"']/; import('legacy');",
+                   "const r = /aimport/*import('legacy'); /* end */ 'legacy';",
                    "const element = <div>\" {import('legacy')} </div>;",
                    "const text = 'ok'; const x = 8 / 2; import('legacy');",
                    "import /* 注释 */ 'legacy';",

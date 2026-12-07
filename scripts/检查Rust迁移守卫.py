@@ -21,6 +21,8 @@ BACKEND = re.compile(rb"\.(?:[cm]?[jt]s|[jt]sx)$", re.I)
 TEST = re.compile(rb"(?:^|/)(?:__tests__|tests|fixtures)(?:/|$)|\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$", re.I)
 HASH = re.compile(r"[a-f0-9]{64}\Z")
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
+行终止符模式 = re.compile(r"[\r\n\u2028\u2029]")
+导入候选模式 = re.compile(r"(?=from|import|require|\.require)")
 RESOURCES = {
     ".gitignore": "7fd3c3182f6c45fcf8b00917be3298b8ec35ed3e8dbc4f743a8daf58c8e6755a",
     ".python-version": "4f4c88910b6d485ae689143880e5e81b595a48a51ecb391b2f14feaec106d180",
@@ -69,6 +71,7 @@ def 读取JSON(path):
 
 
 def 是JS标识符组成字符(字符):
+    # 反斜杠是标识符转义前缀，边界检查时保守视为组成字符。
     return 字符 in "$_\u200c\u200d\\\u00b7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u19da\u1885\u1886\u2118\u212e\u309b\u309c" or unicodedata.category(字符) in (
         "Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Mn", "Mc", "Nd", "Pc"
     )
@@ -84,10 +87,10 @@ def 明确的字符串范围(源码):
             break
         if 字符 == "/":
             if 源码.startswith("//", 位置):
-                结束 = re.search(r"[\r\n\u2028\u2029]", 源码[位置 + 2:])
+                结束 = 行终止符模式.search(源码, 位置 + 2)
                 if 结束 is None:
                     break
-                位置 += 2 + 结束.start()
+                位置 = 结束.start()
                 continue
             if 源码.startswith("/*", 位置):
                 结束 = 源码.find("*/", 位置 + 2)
@@ -206,11 +209,14 @@ def 检查迁移守卫(root=ROOT):
                             字符串范围 = 明确的字符串范围(content)
                             字符串起点 = [开始 for 开始, _ in 字符串范围]
                             for ident, specifier, 退役导入模式 in 退役导入规则:
-                                for 匹配 in 退役导入模式.finditer(content):
-                                    范围索引 = bisect_right(字符串起点, 匹配.start()) - 1
-                                    if 范围索引 >= 0 and 字符串范围[范围索引][0] < 匹配.start() < 字符串范围[范围索引][1]:
+                                for 候选 in 导入候选模式.finditer(content):
+                                    起点 = 候选.start()
+                                    范围索引 = bisect_right(字符串起点, 起点) - 1
+                                    if 范围索引 >= 0 and 字符串范围[范围索引][0] < 起点 < 字符串范围[范围索引][1]:
                                         continue
-                                    if not (匹配.group().startswith(".") or 匹配.start() == 0 or not 是JS标识符组成字符(content[匹配.start() - 1])):
+                                    if content[起点] != "." and 起点 and 是JS标识符组成字符(content[起点 - 1]):
+                                        continue
+                                    if not 退役导入模式.match(content, 起点):
                                         continue
                                     errors.append(f"{ident}: retired import {显示单行值(specifier)} found in {显示单行值(filename)}")
                                     break
