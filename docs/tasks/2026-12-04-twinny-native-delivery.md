@@ -84,19 +84,19 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 ### Codex Desktop 竞态：归因与验收
 
-**状态：待归因。** 用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态，现有证据不足以确定根因。在尽可能一致的环境和触发条件下，对照官方 Codex Desktop 直连 App Server 与 Twinny 桥接入口，记录复现条件和脱敏日志，核查消息路由、活动 Turn 标识、Steer/Queue 请求、状态与错误事件的时序，包括迟到事件是否造成桥接状态错配。未完成对照或证据不足时保持待归因，不按上游问题结案，也不预先排除 Twinny Rust Core 的修复责任。仅将证据确认的 Desktop/App Server 上游缺陷连同脱敏证据报告给 OpenAI；若证据指向 Twinny，则另立原子修复任务。Twinny 须按官方协议处理活动 Turn、Steer/Queue、状态变化及错误，并补充自身边界的最小并发回归验收；不修改官方内部数据库，不维护私有补丁或替代调度器。诊断可与其他可独立交付的 Windows Alpha 工作并行，不降低适用验收门禁。
+**状态：待归因。** 用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态，现有证据不足以确定根因。在尽可能一致的环境和触发条件下，对照官方 Codex Desktop 直连 App Server 与 Twinny 桥接入口，记录复现条件，默认仅采集 RPC 方法名、脱敏关联标识、脱敏时序及事件类型，核查消息路由、活动 Turn、Steer/Queue、状态与错误事件的时序，包括迟到事件是否造成桥接状态错配。诊断记录和上游报告不得包含原始 RPC 请求或响应正文、事件载荷、用户输入、工具输出或凭据；需要基于内容复现时使用合成输入。未完成对照或证据不足时保持待归因，不按上游问题结案，也不预先排除 Twinny Rust Core 的修复责任。仅将证据确认的 Desktop/App Server 上游缺陷连同脱敏证据报告给 OpenAI；若证据指向 Twinny，则另立原子修复任务。Twinny 须按官方协议处理活动 Turn、Steer/Queue、状态变化及错误，并补充自身边界的最小并发回归验收；不修改官方内部数据库，不维护私有补丁或替代调度器。诊断可与其他可独立交付的 Windows Alpha 工作并行，不降低适用验收门禁。
 
 ### ChatGPT/Codex Desktop 历史故障核查（WorkBuddy 线索）
 
-本节为外部宿主故障调查与 Twinny 兼容验收，不是 Twinny 重做官方 Codex 的任务。WorkBuddy 历史讨论摘要不等同于原始日志；逐项核对时间戳、Desktop/CLI/App Server 版本、OS、Provider/模型、Thread/Turn、脱敏 request_id、RPC/工具调用事件、实际复现步骤及最终状态。无原始证据的根因标记“待核实”，不宣称已修复。
+本节为外部宿主故障调查与 Twinny 兼容验收，不是 Twinny 重做官方 Codex 的任务。WorkBuddy 历史讨论摘要不等同于原始日志；逐项核对脱敏时序、Desktop/CLI/App Server 版本、OS、Provider/模型、脱敏 Thread/Turn 和 request_id、RPC 方法名、事件类型、实际复现步骤及最终状态。诊断记录和上游报告遵守上文的采集范围与内容排除要求；无充分证据的根因标记“待核实”，不宣称已修复。
 
 - **工具结果配对失败**（12 月 7 日 WorkBuddy 记录）：`No tool output found for tool call call_00_L5PxjksDhMsYUbPbFpc62145`，关联 request_id `700a4cb4-1ebc-412c-a8bf-3c020629a56f`。核查 call_id 与输出、并行工具、历史恢复/压缩、Provider Responses 事件、网络断流和桥接责任；不得补造 Tool Output、篡改历史或盲目重试未知副作用。
 - **Linux Desktop 权限继承**（12 月 2 日历史排查）：OWL NodeService 设置/继承 `NoNewPrivs=1`，使 Codex 子进程受限；当时诊断报告为 PASS、修复 BLOCKED。先复核当前版本与原始证据；不为规避上游问题关闭全局安全机制。
 - **短 Turn 与未完成目标**（12 月 7 日）：Windows Desktop `26.1201.41126`、内置 App Server `0.174.0-alpha.17`、独立 CLI `0.174.0`，IKunCode / `gpt-6.1-terra` High；样本 Turn 约 33 秒，仅一次已配对工具调用，随后 `final_answer` → `task_complete`。原线程还出现额外 `ok`/JSON 完成标记要求。该样本**未证明宿主强制截断**；检查指令来源、模型终态、Provider finish 原因与同复杂度对照，不把推断写成结论。
-- **活动 Turn 中发送消息/Steer 的竞态**（12 月 7 日用户报告）：DeepSeek 正在执行时，在 Codex 开发线程发送消息或 Steer 触发故障。保留时间线，核对 `turn/start`、`turn/steer`、`expectedTurnId`、`turn/started`、`turn/completed`、取消与错误响应；未取得原始事件序列前，根因与是否关联短 Turn 均待核实。
+- **活动 Turn 中发送消息/Steer 的竞态**（12 月 7 日用户报告）：DeepSeek 正在执行时，在 Codex 开发线程发送消息或 Steer 触发故障。保留脱敏时间线，核对 `turn/start`、`turn/steer`、脱敏 `expectedTurnId`、`turn/started`、`turn/completed`、取消与错误事件类型；未取得充分时序证据前，根因与是否关联短 Turn 均待核实。
 - **其他执行连续性问题**：Codex CLI 曾有短轮次重复检查、等待子 Agent、状态汇报多于交付的记录；区分 Agent 行为、Provider 协议和 Harness 调度，不能仅以执行时长认定缺陷。
 
-**责任及验收**：证据不足时保持待归因，按上文对照官方直连与 Twinny 桥接入口；证据确认的官方 Desktop/App Server 内部故障报告 OpenAI 上游，证据确认的 Provider 格式错误归对应服务，证据指向 Twinny 时修复自身问题。Twinny 验证官方协议下的状态读取、Steer/Queue 分流、幂等及错误呈现，并为自身边界添加最小并发回归测试。不得改官方二进制/SQLite/rollout、伪造 Turn、维护私有补丁或创建替代调度器。诊断可与其他 P0 开发并行，不降低适用验收门禁。核查结果按“已证实事实/推断/未验证/上游跟踪”记录到独立 Issue 或验收证据；原始日志应脱敏，禁止泄露凭据。
+**责任及验收**：证据不足时保持待归因，按上文对照官方直连与 Twinny 桥接入口；证据确认的官方 Desktop/App Server 内部故障报告 OpenAI 上游，证据确认的 Provider 格式错误归对应服务，证据指向 Twinny 时修复自身问题。Twinny 验证官方协议下的状态读取、Steer/Queue 分流、幂等及错误呈现，并为自身边界添加最小并发回归测试。不得改官方二进制/SQLite/rollout、伪造 Turn、维护私有补丁或创建替代调度器。诊断可与其他 P0 开发并行，不降低适用验收门禁。核查结果按“已证实事实/推断/未验证/上游跟踪”记录到独立 Issue 或验收证据；记录和报告须遵守上文的采集范围与内容排除要求。
 
 ## 4. 同步与收口
 
