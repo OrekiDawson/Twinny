@@ -259,6 +259,15 @@ def 明确的字符串范围(源码):
                     and 右侧 < len(源码) and 源码[右侧] in "0123456789"):
                 位置 += 1
                 continue
+            # 只识别完整的简单声明，其他正则与除法歧义仍停止排除。
+            区间起点 = max(0, 位置 - 512)
+            声明 = re.search(r"(?:\A|;)[ \t\r\n]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
+            右操作数 = re.match(r"[ \t]*[A-Za-z_$][\w$]*[ \t]*;", 源码[位置 + 1:], re.ASCII)
+            if (声明 and (区间起点 == 0 or 声明.start() > 0 or 源码[区间起点] == ";")
+                    and 声明.group(1) not in ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
+                    and 右操作数):
+                位置 += 1
+                continue
             break
         if 字符 in "\"'":
             开始 = 位置

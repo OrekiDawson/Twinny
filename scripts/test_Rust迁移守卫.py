@@ -376,6 +376,29 @@ class GuardTests(unittest.TestCase):
                         self.write("src/hidden.ts", 前缀 + 导入)
                         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_标识符除法后的模板和歧义(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 运算 in ("const x = a / b;", "let x=a/b;", "var x = left / right;"):
+            with self.subTest(运算=运算):
+                前缀 = 运算 + r''' const text = `import("leg\u0061cy")`; '''
+                self.write("src/hidden.ts", 前缀)
+                self.assertEqual(guard.检查迁移守卫(self.root), [])
+                for 导入 in ("import('legacy');", "const y = `${import('legacy')}`;",
+                           "const y = `${`${require('legacy')}`}`;",
+                           "const r = /[\"']/; import('legacy');",
+                           "const y = <div>\" {import('legacy')} </div>;"):
+                    self.write("src/hidden.ts", 前缀 + 导入)
+                    self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+        for 源码 in ("async function f() { const x = await /[\"']/; import('legacy'); }",
+                   "function* f() { const x = yield /[\"']/; import('legacy'); }",
+                   "const r = /const x = a /; import('legacy');",
+                   "const element = <div>\" {import('legacy')} </div>;"):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.ts", 源码)
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
     def test_行首HTML结束注释不隐藏下一行导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
