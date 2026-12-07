@@ -54,8 +54,14 @@ def 是旧后端源码(path):
     return path.startswith(b"src/") and BACKEND.search(path) and not TEST.search(path)
 
 
+def 解析JSON(content):
+    def 拒绝非标准常量(value):
+        raise ValueError("invalid JSON constant")
+    return json.loads(content, parse_constant=拒绝非标准常量)
+
+
 def 读取JSON(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    return 解析JSON(path.read_text(encoding="utf-8"))
 
 
 def 检查迁移守卫(root=ROOT):
@@ -100,7 +106,7 @@ def 检查迁移守卫(root=ROOT):
                     except FileNotFoundError:
                         continue
                     errors.append(f"{ident}: retired source path still exists: {显示单行值(legacy)}")
-            trivia = r"(?:\s|/\*[\s\S]*?\*/|//[^\r\n]*)*"
+            trivia = r"(?:[\s\ufeff]|/\*[\s\S]*?\*/|//[^\r\n]*)*"
             for specifier in module["forbiddenImports"]:
                 pattern = re.compile(r"(?:\bfrom" + trivia + r"|\bimport" + trivia + r"(?:\(" + trivia + r")?|\brequire" + trivia + r"\(" + trivia + r"|\.require" + trivia + r"\(" + trivia + r")[\"'`]" + re.escape(specifier) + r"(?:[\"'`/])")
                 import_rules.append((ident, specifier, pattern))
@@ -294,7 +300,7 @@ def 读取旧后端快照(root, ref):
 
 
 def 读取增长例外(root, commit):
-    policy = json.loads(git(root, "show", commit + ":.github/rust-language-boundary.policy"))
+    policy = 解析JSON(git(root, "show", commit + ":.github/rust-language-boundary.policy"))
     if not isinstance(policy, dict) or not isinstance(policy.get("approvedBackendGrowth", []), list):
         raise ValueError("旧 Node 后端增长例外须为数组")
     return policy.get("approvedBackendGrowth", [])

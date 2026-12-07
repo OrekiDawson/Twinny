@@ -162,6 +162,21 @@ class GuardTests(unittest.TestCase):
         with mock.patch.object(guard.os, "scandir", return_value=扫描):
             self.assertIn("Unable to inspect", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_JS字节顺序标记空白不能绕过导入检查(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.write("src/hidden.ts", "import\ufeff'legacy';")
+        self.save()
+        self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
+    def test_非标准JSON常量失败关闭(self):
+        self.write("package.json", '{"unused":NaN}')
+        self.assertIn("Invalid package.json", guard.检查迁移守卫(self.root))
+        self.write(".github/rust-language-boundary.policy", '{"approvedBackendGrowth":Infinity}')
+        self.assertTrue(guard.检查语言边界(self.root, []))
+        head = self.commit()
+        self.assertTrue(guard.检查旧后端增长(self.root, self.base, head))
+
     def test_源码目录悬空链接失败关闭(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
@@ -263,6 +278,19 @@ class GuardTests(unittest.TestCase):
         self.assertIn("净增长", "\n".join(guard.检查旧后端增长(self.root, reverted, reused)))
         self.write("src/adapter.ts", "abcdefgh")
         self.assertIn("净增长", "\n".join(guard.检查旧后端增长(self.root, accepted, self.commit())))
+
+    def test_第一父链精确授权增长后减量(self):
+        self.write("src/adapter.ts", "a")
+        base = self.commit()
+        before = self.oid("src/adapter.ts")
+        self.write("src/adapter.ts", "abcdef")
+        after = self.git("hash-object", "src/adapter.ts")
+        self.policy["approvedBackendGrowth"] = [{"path": "src/adapter.ts", "before": before, "after": after, "issue": 12, "reason": "required"}]
+        self.save()
+        self.commit()
+        self.write("src/adapter.ts", "ab")
+        head = self.commit()
+        self.assertEqual(guard.检查旧后端提交范围(self.root, base, head), [])
 
     def test_无效例外和缺失提交(self):
         self.assertTrue(guard.检查旧后端增长(self.root, "missing-ref"))
