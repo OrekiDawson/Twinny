@@ -125,14 +125,14 @@ def 检查迁移守卫(root=ROOT):
         if import_rules:
             source_root = root / "src"
             try:
-                source_mode = source_root.stat().st_mode
+                源码根路径模式 = source_root.stat().st_mode
             except FileNotFoundError:
                 try:
                     source_root.lstat()
                 except FileNotFoundError:
                     return errors
                 raise ValueError("source root is a dangling symlink")
-            if not stat.S_ISDIR(source_mode):
+            if not stat.S_ISDIR(源码根路径模式):
                 raise ValueError("source root is not a directory")
             for directory, dirs, files in os.walk(source_root, followlinks=False, onerror=lambda error: (_ for _ in ()).throw(error)):
                 for name in files + [name for name in dirs if (Path(directory) / name).is_symlink()]:
