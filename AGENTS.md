@@ -6,7 +6,7 @@
 
 - **生产架构**：Rust/Tokio 是唯一目标生产业务核心，官方 Codex CLI/App Server/协议为唯一执行语义基准。采用原子迁移和同 PR 删除退役 TS/Node 业务；不得重新实现官方 Agent/Goal/审批核心，或恢复已退役后端。前端与必要 CI 基础设施允许 TypeScript/Node/Python，Android 原生客户端使用 Kotlin。
 - **范围与阶段**：宿主 Windows、Linux、macOS；入口 CLI、TUI、GUI、Web、飞书、微信、Android。Windows 日常可用 Alpha 是 P0；后续全平台目标不削减、不伪造完成。不得借文档调整修改 AD MOD 业务或抢占其会话。
-- **上游故障边界**：Codex Desktop/App Server 的消息提交、Steer 与 Turn 生命周期竞态归 OpenAI 上游修复；Twinny 仅保证自身调用官方协议正确、状态核验、错误呈现和必要的回归测试。不得为上游故障修改官方数据库、伪造 Turn、维护私有 Codex 补丁或实现替代调度器；未经证据不得归因于 DeepSeek/IKunCode。
+- **故障归因边界**：消息提交、Steer 与 Turn 生命周期竞态在证据不足时保持待归因；对照官方直连与 Twinny 桥接入口的事件时序，核查上游、Provider 和 Twinny 自身。仅将证据确认的上游缺陷报告给 OpenAI；证据指向 Twinny 时修复自身协议调用、状态核验或事件处理并补充回归测试。不得修改官方数据库、伪造 Turn、维护私有 Codex 补丁或实现替代调度器；未经证据不得归因于 DeepSeek/IKunCode。
 - **Desktop 故障归属与证据**：WorkBuddy/用户历史故障仅作线索，须区分原始日志、复现记录和推断；ChatGPT/Codex Desktop 的 Linux `NoNewPrivs` 权限继承、工具结果配对、异常短 Turn、活动 Turn 的消息/Steer 竞态均先按官方 Desktop/App Server、Provider、网络及 Twinny 桥接边界定位。Twinny 不替 OpenAI 修官方 Desktop；仅在证实自身协议调用或状态处理错误时修复，脱敏保留事件证据，不伪造恢复或盲目重试。具体故障核查与验收见当前任务书。
 
 - **AI 开发与独立审查工作台**：Windows Alpha P0 提供三栏工作台：左侧 Agent 会话/执行，中间目标、进度、测试、Diff 与交付，右侧 Kody 独立审查。面向非程序员以自然语言说明风险、影响和修复进度，保留原始证据、文件行号、PR 与 HEAD SHA。Kody 状态只能来自真实审查事件，执行 Agent 不得自行标记审查通过；新提交使旧 HEAD 的结论过期，须独立复审。自动修复须使用原生受控执行与授权，失败/阻塞如实呈现，严禁自动合并绕过 CI、Kody、Socket 与分支保护。P0 先完成最小真实闭环，后续入口与平台路线不削减。

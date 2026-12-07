@@ -82,9 +82,9 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 **时间与范围**：优先 48–72 小时冲刺交付最小可用闭环，属于计划目标而非已验证承诺。飞书、微信、Android、其他桌面系统与完整高级界面仍按原 P1/P2 路线推进；不得牺牲既有目标、质量与安全门禁。
 
-### Codex Desktop 上游竞态：责任边界与验收
+### Codex Desktop 竞态：归因与验收
 
-用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态；该现象尚未完成根因定位，不能认定由 DeepSeek、IKunCode 或 Twinny 引起。将 Desktop/App Server 的消息路由、Turn 生命周期竞态归 OpenAI 上游排查修复；保留脱敏日志和复现条件供上游报告，不将其列为 Twinny Rust Core 修复任务。Twinny 只需按官方协议正确处理活动 Turn、Steer/Queue、状态变化及错误，补充自身边界的最小并发回归验收，不修改官方内部数据库、不维护私有补丁或替代调度器。该外部问题不阻塞其他可交付的 Windows Alpha 工作；若证据定位到 Twinny 自身再另立原子修复任务。
+**状态：待归因。** 用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态，现有证据不足以确定根因。在尽可能一致的环境和触发条件下，对照官方 Codex Desktop 直连 App Server 与 Twinny 桥接入口，记录复现条件和脱敏日志，核查消息路由、活动 Turn 标识、Steer/Queue 请求、状态与错误事件的时序，包括迟到事件是否造成桥接状态错配。未完成对照或证据不足时保持待归因，不按上游问题结案，也不预先排除 Twinny Rust Core 的修复责任。仅将证据确认的 Desktop/App Server 上游缺陷连同脱敏证据报告给 OpenAI；若证据指向 Twinny，则另立原子修复任务。Twinny 须按官方协议处理活动 Turn、Steer/Queue、状态变化及错误，并补充自身边界的最小并发回归验收；不修改官方内部数据库，不维护私有补丁或替代调度器。诊断可与其他可独立交付的 Windows Alpha 工作并行，不降低适用验收门禁。
 
 ### ChatGPT/Codex Desktop 历史故障核查（WorkBuddy 线索）
 
@@ -96,7 +96,7 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 - **活动 Turn 中发送消息/Steer 的竞态**（12 月 7 日用户报告）：DeepSeek 正在执行时，在 Codex 开发线程发送消息或 Steer 触发故障。保留时间线，核对 `turn/start`、`turn/steer`、`expectedTurnId`、`turn/started`、`turn/completed`、取消与错误响应；未取得原始事件序列前，根因与是否关联短 Turn 均待核实。
 - **其他执行连续性问题**：Codex CLI 曾有短轮次重复检查、等待子 Agent、状态汇报多于交付的记录；区分 Agent 行为、Provider 协议和 Harness 调度，不能仅以执行时长认定缺陷。
 
-**责任及验收**：官方 Desktop/App Server 内部故障交 OpenAI 上游；Provider 格式错误归对应服务；Twinny 只验证自己使用官方协议时的状态读取、Steer/Queue 分流、幂等及错误呈现，并为自身边界添加最小并发回归测试。不得改官方二进制/SQLite/rollout、伪造 Turn、维护私有补丁或创建替代调度器。外部故障不阻塞其他 P0 开发。核查结果按“已证实事实/推断/未验证/上游跟踪”记录到独立 Issue 或验收证据；原始日志应脱敏，禁止泄露凭据。
+**责任及验收**：证据不足时保持待归因，按上文对照官方直连与 Twinny 桥接入口；证据确认的官方 Desktop/App Server 内部故障报告 OpenAI 上游，证据确认的 Provider 格式错误归对应服务，证据指向 Twinny 时修复自身问题。Twinny 验证官方协议下的状态读取、Steer/Queue 分流、幂等及错误呈现，并为自身边界添加最小并发回归测试。不得改官方二进制/SQLite/rollout、伪造 Turn、维护私有补丁或创建替代调度器。诊断可与其他 P0 开发并行，不降低适用验收门禁。核查结果按“已证实事实/推断/未验证/上游跟踪”记录到独立 Issue 或验收证据；原始日志应脱敏，禁止泄露凭据。
 
 ## 4. 同步与收口
 
