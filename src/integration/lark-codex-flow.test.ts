@@ -2104,7 +2104,11 @@ function handleRequest(message) {
   if (custom?.error) {
     send({ id: message.id, error: custom.error });
   } else {
-    send({ id: message.id, result: custom?.reply ?? defaultResult(message, method, nth) });
+    const result = custom?.reply ?? defaultResult(message, method, nth);
+    if (custom && method === "thread/goal/set" && result?.goal) {
+      goals.set(message.params.threadId, result.goal);
+    }
+    send({ id: message.id, result });
   }
   if (!custom && method === "thread/goal/set") {
     emitDefaultGoalCompletion(message);
