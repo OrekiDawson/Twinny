@@ -2068,19 +2068,27 @@ mod tests {
         assert_eq!(就绪.trim(), "ready");
         let 快照 =
             twinny_win_process::capture_known_job_processes(进程.job_handle.as_handle()).unwrap();
-        assert_eq!(快照.len(), 1);
+        let 根编号 = 进程.id().unwrap();
+        let 已捕获编号: Vec<_> = 快照.iter().map(|句柄| 句柄.process_id().unwrap()).collect();
+        assert!(已捕获编号.contains(&根编号));
         进程
             .take_stdin()
             .unwrap()
             .write_all(b"start\n")
             .await
             .unwrap();
-        let 后代 = DirectProcessHandle::open(read_descendant_pid(&mut 输出).await).unwrap();
+        let 后代编号 = read_descendant_pid(&mut 输出).await;
+        assert!(!已捕获编号.contains(&后代编号));
+        let 后代 = DirectProcessHandle::open(后代编号).unwrap();
         assert!(后代.is_in_job(进程.job_handle.as_handle()).unwrap());
         assert!(!后代.has_exited().unwrap());
         let 新快照 =
             twinny_win_process::capture_known_job_processes(进程.job_handle.as_handle()).unwrap();
-        assert!(新快照.len() >= 2);
+        assert!(
+            新快照
+                .iter()
+                .any(|句柄| 句柄.process_id().unwrap() == 后代编号)
+        );
         let 报告 = 进程.cleanup_report().await;
         assert!(matches!(报告.tree, super::TreeCleanup::Unknown { .. }));
         assert!(后代.has_exited().unwrap());

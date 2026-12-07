@@ -11,8 +11,8 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
 /// A clonable handle to a direct child process, independent of the child wrapper's lifetime.
@@ -20,6 +20,17 @@ use windows_sys::Win32::System::Threading::{
 pub struct DirectProcessHandle(Arc<OwnedHandle>);
 
 impl DirectProcessHandle {
+    /// Returns the ID of the process represented by this owned handle.
+    pub fn process_id(&self) -> io::Result<u32> {
+        // SAFETY: the owned handle remains valid and grants query access.
+        let id = unsafe { GetProcessId(self.0.as_raw_handle().cast()) };
+        if id == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(id)
+        }
+    }
+
     /// Duplicates the process handle already owned by the child wrapper.
     pub fn duplicate(process: BorrowedHandle<'_>) -> io::Result<Self> {
         let current_process = unsafe { GetCurrentProcess() };
