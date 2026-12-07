@@ -46,7 +46,7 @@ case "$1 $2" in
     views=$(wc -l < gh.log)
     if [ "$views" -eq 2 ] || { [ "$views" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
-      printf 'contended\n' >> lock-probe
+      printf 'contended\n' >> 预留锁竞争结果
       if [ "$views" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
     fi
     head=old-head
@@ -65,7 +65,7 @@ esac
         r##"#!/bin/sh
 case "$1 $2" in
   '--version ') printf '1.0\n' ;;
-  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = history ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = active ] && [ "$(wc -l < kodus.log)" -eq 3 ]; then printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n'; else printf '{"runs":[]}\n'; fi ;;
+  'pr reviews') printf 'reviews\n' >> kodus.log; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$(wc -l < kodus.log)" -eq 2 ]; then : > changed; fi; if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = active ] && [ "$(wc -l < kodus.log)" -eq 3 ]; then printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n'; else printf '{"runs":[]}\n'; fi ;;
   'config remote') printf '{}\n' ;;
   *) exit 1 ;;
 esac
@@ -97,7 +97,7 @@ esac
     let 调用 = std::fs::read_to_string(根.0.join("gh.log")).unwrap();
     let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
     assert_eq!(
-        std::fs::read_to_string(根.0.join("lock-probe")).unwrap(),
+        std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
         } else {
@@ -155,10 +155,10 @@ fn 隔离运行(变化: &str) {
     let 根 =
         夹具(std::env::temp_dir().join(format!("kody-isolated-{}-{编号}", std::process::id())));
     std::fs::create_dir(&根.0).unwrap();
-    let 状态 = 根.0.join("state");
+    let 状态目录 = 根.0.join("测试状态");
     let 输出 = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "隔离子进程", "--ignored", "--nocapture"])
-        .env("XDG_STATE_HOME", &状态)
+        .env("XDG_STATE_HOME", &状态目录)
         .env("TMPDIR", &根.0)
         .env("TWINNY_TEST_BINARY", std::env::current_exe().unwrap())
         .env("TWINNY_TEST_SNAPSHOT_CHANGE", 变化)
@@ -170,7 +170,7 @@ fn 隔离运行(变化: &str) {
         String::from_utf8_lossy(&输出.stdout),
         String::from_utf8_lossy(&输出.stderr)
     );
-    let 锁目录 = 状态.join("twinny").join("kody-review-locks");
+    let 锁目录 = 状态目录.join("twinny").join("kody-review-locks");
     assert!(std::fs::read_dir(锁目录).unwrap().any(|项| {
         项.unwrap()
             .path()
@@ -188,7 +188,7 @@ fn 锁内头提交变化时不发送评论() {
 
 #[test]
 fn 历史读取期间头提交变化时不发送评论() {
-    隔离运行("history");
+    隔离运行("读取历史时头提交变化");
 }
 
 #[test]
@@ -216,7 +216,7 @@ async fn 隔离子进程() {
     };
     assert!(matches!(
         变化.as_str(),
-        "none" | "lock" | "history" | "timeout" | "active"
+        "none" | "lock" | "读取历史时头提交变化" | "timeout" | "active"
     ));
     执行场景(&变化).await;
 }
