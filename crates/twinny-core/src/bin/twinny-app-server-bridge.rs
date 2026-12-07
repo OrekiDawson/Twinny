@@ -689,6 +689,7 @@ async fn 交付已结算租约(
     租约: &mut HashMap<String, 运行租约>,
     线程: &str,
     活动: &mut HashMap<String, 跟踪>,
+    隔离: &mut 原始隔离,
     发送: &mpsc::Sender<Vec<u8>>,
     字节: &AtomicUsize,
 ) -> Result<(), &'static str> {
@@ -705,9 +706,25 @@ async fn 交付已结算租约(
         项.待交付 = None;
         项.已终态 = false;
     }
-    if let Some(帧) = 尝试结算租约(租约, 线程).await? {
-        活动.remove(线程);
-        输出(发送, 字节, 帧)?;
+    match 尝试结算租约(租约, 线程).await {
+        Ok(Some(帧)) => {
+            活动.remove(线程);
+            输出(发送, 字节, 帧)?;
+        }
+        Ok(None) => {}
+        Err(_) => {
+            隔离.标记未知(Some(线程.to_owned()));
+            if let Some(项) = 租约.remove(线程) {
+                项.监督.abort();
+            }
+            if let Some(跟踪) = 活动.remove(线程) {
+                输出(
+                    发送,
+                    字节,
+                    json!({"type":"goal/event","operationId":跟踪.操作,"threadId":线程,"generation":跟踪.代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal lease settlement failed; outcome unknown"}}),
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -948,7 +965,7 @@ async fn 运行(
             _ = 租约引用已释放.notified() => {
                 let 线程: Vec<_> = 运行租约表.keys().cloned().collect();
                 for 线程 in 线程 {
-                    if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节).await { break '运行 Err(e.into()); }
+                    if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break '运行 Err(e.into()); }
                 }
             },
             _ = async { tokio::time::sleep_until(创建.as_ref().expect("reservation").截止).await }, if 创建.is_some() => {
@@ -1081,7 +1098,7 @@ async fn 运行(
                             let 项 = 恢复跟踪表.remove(&线程).expect("recovery exists");
                             if let Some(结果) = 项.结果 { 结果.跟踪.确认终结(); }
                         }
-                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节).await { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break Err(e.into()); }
                         continue;
                     }
                     if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
@@ -1125,7 +1142,7 @@ async fn 运行(
                         } else if let Some(项) = 恢复跟踪表.get_mut(&线程) {
                             项.结果 = Some(结果);
                         }
-                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节).await { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break Err(e.into()); }
                     },
                     Err(错误) => {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
@@ -1160,7 +1177,7 @@ async fn 运行(
                     }
                     if 结果.is_ok() {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
-                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, 输出队列, 字节).await { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break Err(e.into()); }
                     }
                     if 结果.is_err() {
                         运行协调表.remove(&线程);
@@ -2624,7 +2641,8 @@ mod tests {
             )]);
             let (发送, mut 接收) = mpsc::channel(4);
             let 字节 = AtomicUsize::new(0);
-            交付已结算租约(&mut 表, 线程, &mut 活动, &发送, &字节)
+            let mut 隔离 = 原始隔离::default();
+            交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, &发送, &字节)
                 .await
                 .unwrap();
             assert!(接收.try_recv().is_err());
@@ -2633,7 +2651,7 @@ mod tests {
                 活动.remove(线程);
             }
             drop(引用);
-            交付已结算租约(&mut 表, 线程, &mut 活动, &发送, &字节)
+            交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, &发送, &字节)
                 .await
                 .unwrap();
             if 有效 {
@@ -2647,6 +2665,66 @@ mod tests {
                 assert!(goal_unknown_store::is_blocked(&目录, 线程).unwrap());
             }
         }
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 终态结算发现失权时交付未知结果并保留隔离() {
+        use sha2::{Digest, Sha256};
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-settlement-loss-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&目录).unwrap();
+        let 守卫 = Arc::new(RunningGuard::acquire(&目录, "t").unwrap());
+        let 引用 = 守卫.clone();
+        let 监督 = tokio::spawn(std::future::pending());
+        let mut 表 = HashMap::from([(
+            "t".to_owned(),
+            运行租约 {
+                守卫,
+                监督,
+                已终态: true,
+                准备完成: true,
+                待交付: Some(json!({"operationId":"op","generation":"1"})),
+            },
+        )]);
+        let mut 活动 = HashMap::from([(
+            "t".to_owned(),
+            跟踪 {
+                操作: "op".into(),
+                代次: 1,
+                开始: Instant::now(),
+                诊断: 短轮次诊断::default(),
+            },
+        )]);
+        let 锁 = 目录.join(format!(
+            "twinny-goal-running-{:x}.locktarget.lock",
+            Sha256::digest(b"t")
+        ));
+        std::fs::set_times(
+            锁,
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        )
+        .unwrap();
+        let (发送, mut 接收) = mpsc::channel(4);
+        let 字节 = AtomicUsize::new(0);
+        let mut 隔离 = 原始隔离::default();
+        交付已结算租约(&mut 表, "t", &mut 活动, &mut 隔离, &发送, &字节)
+            .await
+            .unwrap();
+        let 帧: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
+        assert_eq!(帧["event"]["outcomeUnknown"], true);
+        assert_eq!(帧["operationId"], "op");
+        assert!(!隔离.可跟踪("t"));
+        assert!(隔离.可跟踪("other"));
+        assert!(goal_unknown_store::is_blocked(&目录, "t").unwrap());
+        assert!(表.is_empty() && 活动.is_empty());
+        drop(引用);
         std::fs::remove_dir_all(目录).unwrap();
     }
 
