@@ -8,6 +8,8 @@
 - **范围与阶段**：宿主 Windows、Linux、macOS；入口 CLI、TUI、GUI、Web、飞书、微信、Android。Windows 日常可用 Alpha 是 P0；后续全平台目标不削减、不伪造完成。不得借文档调整修改 AD MOD 业务或抢占其会话。
 - **上游故障边界**：Codex Desktop/App Server 的消息提交、Steer 与 Turn 生命周期竞态归 OpenAI 上游修复；Twinny 仅保证自身调用官方协议正确、状态核验、错误呈现和必要的回归测试。不得为上游故障修改官方数据库、伪造 Turn、维护私有 Codex 补丁或实现替代调度器；未经证据不得归因于 DeepSeek/IKunCode。
 - **Desktop 故障归属与证据**：WorkBuddy/用户历史故障仅作线索，须区分原始日志、复现记录和推断；ChatGPT/Codex Desktop 的 Linux `NoNewPrivs` 权限继承、工具结果配对、异常短 Turn、活动 Turn 的消息/Steer 竞态均先按官方 Desktop/App Server、Provider、网络及 Twinny 桥接边界定位。Twinny 不替 OpenAI 修官方 Desktop；仅在证实自身协议调用或状态处理错误时修复，脱敏保留事件证据，不伪造恢复或盲目重试。具体故障核查与验收见当前任务书。
+
+- **AI 开发与独立审查工作台**：Windows Alpha P0 提供三栏工作台：左侧 Agent 会话/执行，中间目标、进度、测试、Diff 与交付，右侧 Kody 独立审查。面向非程序员以自然语言说明风险、影响和修复进度，保留原始证据、文件行号、PR 与 HEAD SHA。Kody 状态只能来自真实审查事件，执行 Agent 不得自行标记审查通过；新提交使旧 HEAD 的结论过期，须独立复审。自动修复须使用原生受控执行与授权，失败/阻塞如实呈现，严禁自动合并绕过 CI、Kody、Socket 与分支保护。P0 先完成最小真实闭环，后续入口与平台路线不削减。
 - **执行与安全**：Tool Call/Output 必须保持 call_id、Thread/Turn 和终态关联；Goal/Steer/取消、审批、Provider 与凭据保持官方语义及隔离。不得伪造工具结果、进度、审查或测试；未知副作用不能盲目重试。未经授权不得改变仓库所有权、可见性、重大安全策略或新增付费渠道。
 - **持续开发**：**优先由大模型在同一活动 Turn 内连续完成真实开发**，包括分析、编码、工具执行、修复、测试与交付；Active Goal 有安全且已授权的可执行工作时，禁止 Agent 主动收尾、用状态总结代替执行或自行宣布完成。官方 Codex/Harness 决定 Turn 生命周期，Twinny 不伪造或阻止合法 `turn/completed`。Goal 只保持任务意图和恢复点，在 Turn 已结束且确有未完成工作、官方接口允许时才作为受控续跑兜底，绝不以反复开新 Turn 代替模型正常执行，也不自动循环注入“继续”。用户可以在活动 Turn 中通过官方支持的 Steer 纠偏，不能为了延长运行自动重复 Steer。目标完成、用户停止、必要授权缺失、全部任务阻塞及真实宿主边界均按原生规则处理。取消最低时长、工具次数、6/1000 回合等指标，不凑数、不空转。保留原 Goal、Thread、累计计时与工作树；详见 [开发规则](docs/policies/development.md)。
 - **原子交付**：不抢占其他 Agent 的工作树；真实增量及时提交，所有新增 Git 提交标题及正文使用简体中文；仓库索引文本统一 LF。PR 超过 2 小时优先收口、4 小时强制收口；开放 PR 达到 5 个优先清队列；不通过空提交或反复审查制造绿灯。
