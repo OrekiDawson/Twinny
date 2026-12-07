@@ -16569,6 +16569,30 @@ function formatUpgradeScheduleMessage(result: TwinnyUpgradeScheduleResult): stri
 }
 
 function formatKodyExecutionResult(结果: Kody执行结果, conversationKey: string): string {
+  if (Array.isArray(结果.findings)) {
+    const 意见 = 结果.findings.filter(isRecord);
+    return [
+      `Kody 意见：${typeof 结果.count === "number" ? 结果.count : 意见.length}`,
+      ...意见.slice(0, 20).map((项) => {
+        const 严重度 = typeof 项.severity === "string" ? 项.severity : "unknown";
+        const 状态 = typeof 项.status === "string" ? 项.status : "unknown";
+        const 路径 = typeof 项.path === "string" ? 项.path : "PR 评论";
+        const 行号 = typeof 项.line === "number" ? `:${项.line}` : "";
+        const 链接 = typeof 项.url === "string" ? ` ${项.url}` : "";
+        return `- [${严重度}/${状态}] ${路径}${行号}${链接}`;
+      })
+    ].join("\n");
+  }
+  if (Array.isArray(结果.threads) || Array.isArray(结果.rootComments) || Array.isArray(结果.reviews)) {
+    return [
+      "Kody 同步完成。",
+      `根评论：${Array.isArray(结果.rootComments) ? 结果.rootComments.length : 0}`,
+      `Review：${Array.isArray(结果.reviews) ? 结果.reviews.length : 0}`,
+      `行内线程：${Array.isArray(结果.threads) ? 结果.threads.length : 0}`,
+      `分页完整：${结果.paginationComplete === true ? "是" : "否"}`,
+      `会话：${conversationKey}`
+    ].join("\n");
+  }
   const 状态 = typeof 结果.status === "string" ? 结果.status : "unknown";
   const 仓库 = typeof 结果.repository === "string" ? 结果.repository : undefined;
   const 分支 = typeof 结果.branch === "string" ? 结果.branch : undefined;

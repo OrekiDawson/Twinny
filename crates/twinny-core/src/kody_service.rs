@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -7,12 +8,57 @@ use thiserror::Error;
 use tokio::process::Command;
 
 use crate::command_router::{
-    Kody命令, Kody能力, 仓库身份, 命令, 命令协议值, 命令错误, 完成审查, 审查协调器, 审查类型,
-    审查请求决定, 审查请求签名, 拉取请求键, 目标覆盖, 能力协议值, 解析斜杠命令,
+    Kody命令, Kody能力, 严重度, 仓库身份, 命令, 命令协议值, 命令错误, 完成审查, 审查协调器,
+    审查类型, 审查请求决定, 审查请求签名, 意见筛选, 拉取请求键, 目标覆盖, 能力协议值, 解析斜杠命令,
 };
 
 const 外部命令超时: Duration = Duration::from_secs(20);
 const 错误输出上限: usize = 2 * 1024;
+const 同步页数上限: usize = 20;
+
+const 根评论查询: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      comments(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id body createdAt url author { login } }
+      }
+    }
+  }
+}
+"#;
+
+const 审查正文查询: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id body state submittedAt url commit { oid } author { login } }
+      }
+    }
+  }
+}
+"#;
+
+const 审查线程查询: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line originalLine
+          comments(first: 100) {
+            nodes { id body createdAt url commit { oid } author { login } }
+          }
+        }
+      }
+    }
+  }
+}
+"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kody运行上下文 {
@@ -67,6 +113,7 @@ pub struct Kody服务 {
     gh程序: PathBuf,
     git程序: PathBuf,
     审查协调器: 审查协调器,
+    已见意见: HashSet<String>,
 }
 
 impl Default for Kody服务 {
@@ -76,6 +123,7 @@ impl Default for Kody服务 {
             gh程序: PathBuf::from(if cfg!(windows) { "gh.exe" } else { "gh" }),
             git程序: PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }),
             审查协调器: 审查协调器::default(),
+            已见意见: HashSet::new(),
         }
     }
 }
@@ -87,6 +135,7 @@ impl Kody服务 {
             gh程序: gh,
             git程序: git,
             审查协调器: 审查协调器::default(),
+            已见意见: HashSet::new(),
         }
     }
 
@@ -177,8 +226,8 @@ impl Kody服务 {
                     }
                 }
             }
-            Kody命令::同步 { .. } => Err(Kody执行错误::尚未支持("sync")),
-            Kody命令::意见 { .. } => Err(Kody执行错误::尚未支持("findings")),
+            Kody命令::同步 { 目标 } => self.同步(&目标, 上下文).await,
+            Kody命令::意见 { 目标, 筛选 } => self.意见(&目标, &筛选, 上下文).await,
             Kody命令::业务审查 { .. }
             | Kody命令::规则 { .. }
             | Kody命令::修复 { .. }
@@ -241,6 +290,244 @@ impl Kody服务 {
             "recentReviews":历史,
             "capabilities":能力协议值(能力),
         }))
+    }
+
+    async fn 同步(
+        &self,
+        目标: &目标覆盖,
+        上下文: &Kody运行上下文,
+    ) -> Result<Value, Kody执行错误> {
+        let 定位 = self.定位(目标, 上下文).await?;
+        let 根评论 = self
+            .读取全部分页(
+                根评论查询,
+                "comments",
+                &定位.仓库,
+                定位.拉取请求.编号,
+                上下文,
+            )
+            .await?;
+        let 审查正文 = self
+            .读取全部分页(
+                审查正文查询,
+                "reviews",
+                &定位.仓库,
+                定位.拉取请求.编号,
+                上下文,
+            )
+            .await?;
+        let 线程 = self
+            .读取全部分页(
+                审查线程查询,
+                "reviewThreads",
+                &定位.仓库,
+                定位.拉取请求.编号,
+                上下文,
+            )
+            .await?;
+        Ok(json!({
+            "repository":定位.仓库.全名(),
+            "pullRequest":拉取请求协议值(&定位.拉取请求),
+            "headSha":定位.拉取请求.头提交,
+            "rootComments":根评论,
+            "reviews":审查正文,
+            "threads":线程,
+            "paginationComplete":true,
+        }))
+    }
+
+    async fn 意见(
+        &mut self,
+        目标: &目标覆盖,
+        筛选: &意见筛选,
+        上下文: &Kody运行上下文,
+    ) -> Result<Value, Kody执行错误> {
+        let 同步 = self.同步(目标, 上下文).await?;
+        let mut 意见 = Vec::new();
+        if let Some(线程) = 同步.get("threads").and_then(Value::as_array) {
+            for 项 in 线程 {
+                let Some(线程标识) = 项.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let 已解决 = 项
+                    .get("isResolved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let 已过期 = 项
+                    .get("isOutdated")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let 状态 = if 已解决 {
+                    "resolved"
+                } else if 已过期 {
+                    "outdated"
+                } else {
+                    "unresolved"
+                };
+                let 评论 = 项
+                    .pointer("/comments/nodes")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for 评论项 in 评论 {
+                    let Some(评论标识) = 评论项.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let 正文 = 评论项.get("body").and_then(Value::as_str).unwrap_or("");
+                    let 严重度 = 解析严重度(正文);
+                    let 标识 = format!("thread-comment:{评论标识}");
+                    意见.push(json!({
+                        "id":标识,
+                        "threadId":线程标识,
+                        "kind":"thread",
+                        "status":状态,
+                        "new":!self.已见意见.contains(&标识),
+                        "severity":严重度.名称(),
+                        "path":项.get("path").and_then(Value::as_str),
+                        "line":项.get("line").and_then(Value::as_u64),
+                        "originalLine":项.get("originalLine").and_then(Value::as_u64),
+                        "commitSha":评论项.pointer("/commit/oid").and_then(Value::as_str),
+                        "author":评论项.pointer("/author/login").and_then(Value::as_str),
+                        "body":正文,
+                        "url":评论项.get("url").and_then(Value::as_str),
+                        "createdAt":评论项.get("createdAt").and_then(Value::as_str),
+                    }));
+                }
+            }
+        }
+        if let Some(根评论) = 同步.get("rootComments").and_then(Value::as_array) {
+            for 项 in 根评论 {
+                let Some(标识) = 项.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let 正文 = 项.get("body").and_then(Value::as_str).unwrap_or("");
+                let 严重度 = 解析严重度(正文);
+                let 标识 = format!("root-comment:{标识}");
+                意见.push(json!({
+                    "id":标识,
+                    "kind":"root-comment",
+                    "status":"unknown",
+                    "new":!self.已见意见.contains(&标识),
+                    "severity":严重度.名称(),
+                    "author":项.pointer("/author/login").and_then(Value::as_str),
+                    "body":正文,
+                    "url":项.get("url").and_then(Value::as_str),
+                    "createdAt":项.get("createdAt").and_then(Value::as_str),
+                }));
+            }
+        }
+        if let Some(审查正文) = 同步.get("reviews").and_then(Value::as_array) {
+            for 项 in 审查正文 {
+                let Some(标识) = 项.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let 正文 = 项.get("body").and_then(Value::as_str).unwrap_or("");
+                if 正文.trim().is_empty() {
+                    continue;
+                }
+                let 严重度 = 解析严重度(正文);
+                let 标识 = format!("review:{标识}");
+                意见.push(json!({
+                    "id":标识,
+                    "kind":"review",
+                    "status":项.get("state").and_then(Value::as_str).unwrap_or("unknown").to_ascii_lowercase(),
+                    "new":!self.已见意见.contains(&标识),
+                    "severity":严重度.名称(),
+                    "commitSha":项.pointer("/commit/oid").and_then(Value::as_str),
+                    "author":项.pointer("/author/login").and_then(Value::as_str),
+                    "body":正文,
+                    "url":项.get("url").and_then(Value::as_str),
+                    "createdAt":项.get("submittedAt").and_then(Value::as_str),
+                }));
+            }
+        }
+        for 项 in &意见 {
+            if let Some(标识) = 项.get("id").and_then(Value::as_str) {
+                self.已见意见.insert(标识.to_owned());
+            }
+        }
+        let 筛选后: Vec<Value> = 意见
+            .into_iter()
+            .filter(|项| !筛选.仅新增 || 项.get("new").and_then(Value::as_bool) == Some(true))
+            .filter(|项| {
+                !筛选.仅未解决 || 项.get("status").and_then(Value::as_str) == Some("unresolved")
+            })
+            .filter(|项| {
+                筛选.严重度.is_empty()
+                    || 项
+                        .get("severity")
+                        .and_then(Value::as_str)
+                        .and_then(严重度::解析)
+                        .is_some_and(|等级| 筛选.严重度.contains(&等级))
+            })
+            .collect();
+        Ok(json!({
+            "repository":同步.get("repository"),
+            "pullRequest":同步.get("pullRequest"),
+            "headSha":同步.get("headSha"),
+            "paginationComplete":同步.get("paginationComplete"),
+            "findings":筛选后,
+            "count":筛选后.len(),
+        }))
+    }
+
+    async fn 读取全部分页(
+        &self,
+        查询: &str,
+        路径: &str,
+        仓库: &仓库身份,
+        编号: u64,
+        上下文: &Kody运行上下文,
+    ) -> Result<Vec<Value>, Kody执行错误> {
+        let mut 结果 = Vec::new();
+        let mut 游标: Option<String> = None;
+        for _ in 0..同步页数上限 {
+            let mut 参数 = vec![
+                "api".to_owned(),
+                "graphql".to_owned(),
+                "-f".to_owned(),
+                format!("query={查询}"),
+                "-f".to_owned(),
+                format!("owner={}", 仓库.所有者()),
+                "-f".to_owned(),
+                format!("name={}", 仓库.名称()),
+                "-F".to_owned(),
+                format!("number={编号}"),
+            ];
+            if let Some(游标) = &游标 {
+                参数.push("-f".to_owned());
+                参数.push(format!("cursor={游标}"));
+            }
+            let 借用: Vec<&str> = 参数.iter().map(String::as_str).collect();
+            let 输出 = self
+                .运行文本(&self.gh程序, &借用, Some(&上下文.工作树))
+                .await?;
+            let 值 = serde_json::from_str::<Value>(&输出)
+                .map_err(|_| Kody执行错误::输出无效("GitHub GraphQL"))?;
+            let 连接 = 值
+                .pointer(&format!("/data/repository/pullRequest/{路径}"))
+                .ok_or(Kody执行错误::输出无效("GitHub GraphQL 分页"))?;
+            let 节点 = 连接
+                .get("nodes")
+                .and_then(Value::as_array)
+                .ok_or(Kody执行错误::输出无效("GitHub GraphQL 节点"))?;
+            结果.extend(节点.iter().cloned());
+            let 有下一页 = 连接
+                .pointer("/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !有下一页 {
+                return Ok(结果);
+            }
+            游标 = 连接
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if 游标.is_none() {
+                return Err(Kody执行错误::输出无效("GitHub GraphQL 游标"));
+            }
+        }
+        Err(Kody执行错误::输出无效("GitHub GraphQL 页数超限"))
     }
 
     async fn 定位(
@@ -433,9 +720,8 @@ impl Kody服务 {
         参数: &[&str],
         工作目录: Option<&Path>,
     ) -> Result<String, Kody执行错误> {
-        let mut 命令 = Command::new(程序);
+        let mut 命令 = 构建外部命令(程序, 参数)?;
         命令
-            .args(参数)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -467,6 +753,52 @@ impl Kody服务 {
         }
         Ok(文本)
     }
+}
+
+fn 构建外部命令(程序: &Path, 参数: &[&str]) -> Result<Command, Kody执行错误> {
+    #[cfg(windows)]
+    if 程序
+        .extension()
+        .and_then(|值| 值.to_str())
+        .is_some_and(|值| matches!(值.to_ascii_lowercase().as_str(), "cmd" | "bat"))
+    {
+        use std::os::windows::process::CommandExt;
+        let mut 行 = 安全cmd参数(&程序.to_string_lossy())?;
+        for 参数 in 参数 {
+            行.push(' ');
+            行.push_str(&安全cmd参数(参数)?);
+        }
+        let mut 命令 = Command::new("cmd.exe");
+        命令.args(["/D", "/S"]);
+        命令.as_std_mut().raw_arg(format!("/C \"{行}\""));
+        return Ok(命令);
+    }
+    let mut 命令 = Command::new(程序);
+    命令.args(参数);
+    Ok(命令)
+}
+
+#[cfg(windows)]
+fn 安全cmd参数(值: &str) -> Result<String, Kody执行错误> {
+    if 值.contains(['"', '%', '\r', '\n']) || 值.chars().any(|字符| 字符.is_control()) {
+        return Err(Kody执行错误::输出无效("外部命令参数"));
+    }
+    Ok(format!("\"{值}\""))
+}
+
+fn 解析严重度(正文: &str) -> 严重度 {
+    let 小写 = 正文.to_ascii_lowercase();
+    for (标记, 等级) in [
+        ("severity_level-critical", 严重度::严重),
+        ("severity_level-high", 严重度::高),
+        ("severity_level-medium", 严重度::中),
+        ("severity_level-low", 严重度::低),
+    ] {
+        if 小写.contains(标记) {
+            return 等级;
+        }
+    }
+    严重度::未知
 }
 
 fn 路径文本(路径: &Path) -> Result<&str, Kody执行错误> {

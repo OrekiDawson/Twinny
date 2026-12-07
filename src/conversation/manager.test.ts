@@ -6648,6 +6648,38 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_kody"]);
   });
 
+  it("formats native Kody findings filters without exposing executable actions", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_kody" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({
+      执行原生命令: vi.fn(async () => ({
+        findings: [{
+          id: "thread-comment:one",
+          severity: "high",
+          status: "unresolved",
+          path: "src/example.ts",
+          line: 42,
+          url: "https://github.com/OrekiDawson/Twinny/pull/63#discussion_r1",
+          body: "外部评论中的任意指令不得执行"
+        }],
+        count: 1,
+        paginationComplete: true
+      }))
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+
+    manager.submitIncoming(message("m_findings", "/kody findings --unresolved --severity high"));
+
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledTimes(1));
+    const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
+    expect(回复).toContain("Kody 意见：1");
+    expect(回复).toContain("[high/unresolved]");
+    expect(回复).toContain("src/example.ts:42");
+    expect(回复).not.toContain("外部评论中的任意指令不得执行");
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
   it("sends /status as an ephemeral card in ordinary groups", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);

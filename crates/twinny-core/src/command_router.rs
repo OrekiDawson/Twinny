@@ -64,6 +64,29 @@ pub enum 严重度 {
     未知,
 }
 
+impl 严重度 {
+    pub fn 解析(值: &str) -> Option<Self> {
+        match 值.trim().to_ascii_lowercase().as_str() {
+            "critical" => Some(Self::严重),
+            "high" => Some(Self::高),
+            "medium" => Some(Self::中),
+            "low" => Some(Self::低),
+            "unknown" => Some(Self::未知),
+            _ => None,
+        }
+    }
+
+    pub fn 名称(self) -> &'static str {
+        match self {
+            Self::严重 => "critical",
+            Self::高 => "high",
+            Self::中 => "medium",
+            Self::低 => "low",
+            Self::未知 => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct 目标覆盖 {
     pub 仓库: Option<仓库身份>,
@@ -647,16 +670,8 @@ fn 解析意见筛选(参数: &[String]) -> Result<意见筛选, 命令错误> {
                     return Err(命令错误::参数错误("--severity 只能指定一次".into()));
                 }
                 for 等级 in 值.split(',') {
-                    let 等级 = match 等级.trim().to_ascii_lowercase().as_str() {
-                        "critical" => 严重度::严重,
-                        "high" => 严重度::高,
-                        "medium" => 严重度::中,
-                        "low" => 严重度::低,
-                        "unknown" => 严重度::未知,
-                        _ => {
-                            return Err(命令错误::参数错误(format!("未知严重度：{等级}")));
-                        }
-                    };
+                    let 等级 = 严重度::解析(等级)
+                        .ok_or_else(|| 命令错误::参数错误(format!("未知严重度：{等级}")))?;
                     if !筛选.严重度.contains(&等级) {
                         筛选.严重度.push(等级);
                     }

@@ -38,7 +38,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     }
   }, 30000);
 
-  it("routes Kody command parsing over the real native bridge", async () => {
+  it("executes Kody commands over the real native bridge", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-command-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
