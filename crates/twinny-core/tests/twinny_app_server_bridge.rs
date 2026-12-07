@@ -188,6 +188,9 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{thread}\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/settings/update") {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+  } else if line.contains("thread/goal/clear") {
+   writeln!(out, "{{\"method\":\"thread/goal/cleared\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/get") {
    let id = request_id(&line);
    if line.contains("recover-thread") {
@@ -976,6 +979,46 @@ fn 暂停等待初始目标响应后才执行() {
         let 帧 = 桥.next();
         if 帧["type"] == "goal/pauseResponse" {
             assert_eq!(帧["result"]["goal"]["status"], "paused", "{帧}");
+            break;
+        }
+    }
+    桥.send(json!({"type":"close"}));
+    let _ = 桥.child.wait();
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 清除目标由原生租约与事件屏障裁决() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(运行目标("run", "t", json!({"type":"get"}), 0));
+    let 开始 = 桥.next();
+    assert_eq!(开始["type"], "goal/started", "{开始}");
+    桥.send(json!({
+        "type":"goal/clear",
+        "requestId":"clear",
+        "operationId":"run",
+        "threadId":"t",
+        "generation":开始["generation"]
+    }));
+    let mut 已见清除 = false;
+    loop {
+        let 帧 = 桥.next();
+        if 帧["type"] == "goal/event"
+            && 帧["event"]["type"] == "changed"
+            && 帧["event"]["cleared"] == true
+        {
+            已见清除 = true;
+        }
+        if 帧["type"] == "goal/clearResponse" {
+            assert_eq!(帧["requestId"], "clear", "{帧}");
+            assert_eq!(帧["result"], json!({}), "{帧}");
+            assert!(已见清除, "清除响应必须越过清除通知的事件屏障: {帧}");
             break;
         }
     }

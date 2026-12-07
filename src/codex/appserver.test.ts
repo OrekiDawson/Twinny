@@ -395,235 +395,17 @@ describe("CodexAppServer", () => {
     expect(resolveCodexTuiClientInfoVersion("不可用")).toBe("");
   });
 
-  it("preserves unreadable or invalid pending Goal recovery records", async () => {
-    const codexHome = makeTempDir();
-    const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
-    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    const read = async () => (await (server as unknown as { readPendingGoalResumeState(): Promise<{ pending: Record<string, number> }> }).readPendingGoalResumeState()).pending;
-    await expect(read()).resolves.toEqual({});
-    fs.writeFileSync(marker, '{"thread":1}');
-    await expect(read()).resolves.toEqual({ thread: 1 });
-    for (const invalid of ['{"thread":', '{"thread":"legacy"}', '[7]']) {
-      fs.writeFileSync(marker, invalid);
-      await expect(read()).rejects.toThrow();
-      expect(fs.readFileSync(marker, "utf8")).toBe(invalid);
-    }
-    fs.rmSync(marker);
-    fs.mkdirSync(marker);
-    await expect(read()).rejects.toThrow();
-    expect(fs.statSync(marker).isDirectory()).toBe(true);
-  });
-
-  it("preserves legacy recovery records while unrelated Goals use a separate store", async () => {
-    const codexHome = makeTempDir();
-    const marker = path.join(codexHome, "twinny-pending-goal-resumes.json");
-    const legacy = '["legacy-thread"]';
-    fs.writeFileSync(marker, legacy);
-    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    type RecoveryStore = { pendingGoalResumeAt(id: string): Promise<number | undefined>; markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void> };
-    const store = server as unknown as RecoveryStore;
-    await expect(store.pendingGoalResumeAt("legacy-thread")).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
-    await expect(store.markPendingGoalResume("legacy-thread", 1)).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_LEGACY" });
-    await store.markPendingGoalResume("other-thread", 42);
-    expect(fs.readFileSync(marker, "utf8")).toBe(legacy);
-    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBe(42);
-    fs.renameSync(marker, `${marker}.backup`);
-    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBe(42);
-    await store.clearPendingGoalResume("other-thread");
-    await expect(store.pendingGoalResumeAt("other-thread")).resolves.toBeUndefined();
-    expect(fs.readFileSync(`${marker}.backup`, "utf8")).toBe(legacy);
-  });
-
-  it("serializes concurrent recovery marker updates without losing entries", async () => {
-    const codexHome = makeTempDir();
-    const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
-    type RecoveryStore = { markPendingGoalResume(id: string, at: number): Promise<void>; clearPendingGoalResume(id: string): Promise<void>; readPendingGoalResumeState(): Promise<{ pending: Record<string, number> }> };
-    const [a, b] = servers as unknown as [RecoveryStore, RecoveryStore];
-    await Promise.all([a.markPendingGoalResume("one", 1), b.markPendingGoalResume("two", 2)]);
-    expect((await a.readPendingGoalResumeState()).pending).toEqual({ one: 1, two: 2 });
-    await Promise.all([a.clearPendingGoalResume("one"), b.markPendingGoalResume("three", 3)]);
-    expect((await a.readPendingGoalResumeState()).pending).toEqual({ two: 2, three: 3 });
-  });
-
-  it("starts a Goal after switching a cached Plan thread to default", async () => {
-    const fixture = createPlanGoalFixture();
-    await fixture.protocol.request("thread/goal/set", { threadId: "thread-plan", objective: "test", status: "active" });
-    expect(fixture.started).toEqual([]);
-    fixture.calls.length = 0;
-    fixture.cacheModelSettings();
-
-    const onTurnStarted = vi.fn();
-    await expect(fixture.server.runGoal({ threadId: "thread-plan", cwd: "", objective: "test", onTurnStarted }))
-      .resolves.toMatchObject({ status: "completed", turnId: "goal-turn" });
-    expect(fixture.calls.map((call) => call.method)).toEqual(["thread/settings/update", "thread/goal/set"]);
-    expect(fixture.calls[0]?.params).toEqual({
-      threadId: "thread-plan",
-      collaborationMode: { mode: "default", settings: { model: "configured-model", reasoning_effort: "high", developer_instructions: null } }
-    });
-    expect(fixture.started).toEqual(["goal-turn"]);
-    expect(onTurnStarted).toHaveBeenCalledWith("goal-turn");
-  });
-
-  it("switches a paused and resumed Goal to default before reactivation", async () => {
-    const fixture = createPlanGoalFixture();
-    await expect(fixture.server.resumeGoal({ threadId: "thread-plan", cwd: "" }))
-      .resolves.toMatchObject({ status: "completed", turnId: "goal-turn" });
-    expect(fixture.calls.map((call) => call.method === "thread/goal/set" ? `${call.method}:${call.params.status}` : call.method))
-      .toEqual(["thread/goal/get", "thread/goal/set:paused", "thread/resume", "thread/settings/update", "thread/settings/update", "thread/goal/set:active"]);
-    expect(fixture.calls[4]?.params).toMatchObject({ collaborationMode: { mode: "default", settings: { model: "configured-model", reasoning_effort: "high" } } });
-    expect(fixture.started).toEqual(["goal-turn"]);
-  });
-
-  it.each(["run", "resume"] as const)("fails closed when Goal default settings fail during %s", async (operation) => {
-    const fixture = createPlanGoalFixture({ failDefault: true });
-    if (operation === "run") fixture.cacheModelSettings();
-    const result = operation === "run"
-      ? fixture.server.runGoal({ threadId: "thread-plan", cwd: "", objective: "test" })
-      : fixture.server.resumeGoal({ threadId: "thread-plan", cwd: "" });
-    await expect(result).rejects.toThrow("default settings rejected");
-    expect(fixture.calls.filter((call) => call.method === "thread/goal/set" && call.params.status === "active")).toHaveLength(0);
-    expect(fixture.started).toEqual([]);
-    if (operation === "resume") expect(fixture.goalStatus()).toBe("paused");
-  });
-
-  it("pauses only the requested Goal, retaining its counters and clearing stale recovery intent", async () => {
-    const codexHome = makeTempDir();
-    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    const other = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    type Store = { markPendingGoalResume(id: string, at: number): Promise<void>; pendingGoalResumeAt(id: string): Promise<number | undefined>; protocolClient: unknown; withGoalResumeLock<T>(id: string, fn: () => Promise<T>): Promise<T> };
-    const store = server as unknown as Store;
-    const peer = other as unknown as Store;
-    const goals = new Map([
-      ["one", { threadId: "one", objective: "keep", status: "active", tokenBudget: 100, tokensUsed: 23, timeUsedSeconds: 42, createdAt: 1, updatedAt: 2 }],
-      ["two", { threadId: "two", objective: "other", status: "active", tokenBudget: 100, tokensUsed: 8, timeUsedSeconds: 9, createdAt: 1, updatedAt: 2 }]
-    ]);
-    const request = vi.fn(async (method: string, params: { threadId: string; status?: string }) => {
-      const goal = goals.get(params.threadId)!;
-      if (method === "thread/goal/get") return { goal };
-      if (method === "thread/goal/set") {
-        const updated = { ...goal, status: params.status!, updatedAt: 3 };
-        goals.set(params.threadId, updated);
-        return { goal: updated };
-      }
-      throw new Error(`unexpected ${method}`);
-    });
-    store.protocolClient = { request };
-    await store.markPendingGoalResume("one", 2);
-    await store.markPendingGoalResume("two", 2);
-    await expect(server.pauseThreadGoal("one")).resolves.toMatchObject({ status: "paused", objective: "keep", tokensUsed: 23, timeUsedSeconds: 42, tokenBudget: 100 });
-    expect(goals.get("two")?.status).toBe("active");
-    await expect(store.pendingGoalResumeAt("one")).resolves.toBeUndefined();
-    await expect(store.pendingGoalResumeAt("two")).resolves.toBe(2);
-    await peer.withGoalResumeLock("one", async () => {
-      await expect(server.pauseThreadGoal("one")).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
-    });
-    expect(request.mock.calls.map(([method]) => method)).toEqual(["thread/goal/get", "thread/goal/set"]);
-  });
-
-  it("releases the recovery lock after setup while the Goal is still running", async () => {
-    const codexHome = makeTempDir();
-    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    const peer = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    type Internal = { withGoalResumeLock<T>(id: string, run: (release: () => Promise<void>) => Promise<T>, scope?: "resume" | "running"): Promise<T>; protocolClient: unknown };
-    const locked = server as unknown as Internal;
-    const peerInternal = peer as unknown as Internal;
-    const goal = { threadId: "one", objective: "keep", status: "active", tokenBudget: null, tokensUsed: 9, timeUsedSeconds: 12, createdAt: 1, updatedAt: 2 };
-    peerInternal.protocolClient = { request: async (method: string) => ({ goal: method === "thread/goal/set" ? { ...goal, status: "paused" } : goal }) };
-    let releaseSetup!: () => void;
-    const setupGate = new Promise<void>((resolve) => { releaseSetup = resolve; });
-    let entered!: () => void;
-    const enteredSetup = new Promise<void>((resolve) => { entered = resolve; });
-    let finish!: () => void;
-    const running = new Promise<void>((resolve) => { finish = resolve; });
-    let released!: () => void;
-    const unlocked = new Promise<void>((resolve) => { released = resolve; });
-    const recovery = locked.withGoalResumeLock("one", () => locked.withGoalResumeLock("one", async (release) => {
-      entered();
-      await setupGate;
-      await release();
-      released();
-      await running;
-    }), "running");
-    await enteredSetup;
-    await expect(peer.pauseThreadGoal("one")).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
-    releaseSetup();
-    await unlocked;
-    await expect(peerInternal.withGoalResumeLock("one", async () => undefined, "running")).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
-    await expect(peer.pauseThreadGoal("one")).resolves.toMatchObject({ status: "paused", tokensUsed: 9, timeUsedSeconds: 12 });
-    finish();
-    await recovery;
-  });
-
-  it("allows a running resumed Goal to be paused without permitting another recovery", async () => {
-    const codexHome = makeTempDir();
-    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    const peer = new CodexAppServer({ profile: "guest", binary: "unused", codexHome });
-    let goal = { threadId: "one", objective: "keep", status: "active", tokenBudget: null, tokensUsed: 9, timeUsedSeconds: 12, createdAt: 1, updatedAt: 2 };
-    const protocol = Object.assign(new EventEmitter(), {
-      request: vi.fn(async (method: string, params: { status?: string }) => {
-        if (method === "thread/goal/get") return { goal };
-        if (method === "thread/goal/set") {
-          goal = { ...goal, status: params.status! };
-          protocol.emit("notification", { method: "thread/goal/updated", params: { threadId: "one", goal } });
-          return { goal };
-        }
-        if (method === "thread/resume") return { thread: { id: "one" }, model: "test", modelProvider: "custom" };
-        if (method === "thread/settings/update") return {};
-        throw new Error(`unexpected ${method}`);
-      })
-    });
-    type Internal = {
-      protocolClient: unknown;
-      currentModelSettings: () => Promise<unknown>;
-      threadModelConfig: () => Promise<unknown>;
-      updateThreadModelSettings: () => Promise<boolean>;
-      rememberThreadModelSettings: () => void;
-      requireBashContext: () => unknown;
-    };
-    const internal = server as unknown as Internal;
-    internal.protocolClient = protocol;
-    (peer as unknown as Internal).protocolClient = protocol;
-    internal.currentModelSettings = async () => ({ model: "test", modelProvider: "custom" });
-    internal.threadModelConfig = async () => ({});
-    internal.updateThreadModelSettings = async () => true;
-    internal.rememberThreadModelSettings = () => undefined;
-    internal.requireBashContext = () => ({ run: (options: unknown, fn: (tracked: unknown) => unknown) => fn(options) });
-    let activated!: () => void;
-    const active = new Promise<void>((resolve) => { activated = resolve; });
-    const result = server.resumeGoal({ threadId: "one", cwd: "", onGoalUpdated: (value) => { if (value.status === "active") activated(); } });
-    await active;
-    protocol.emit("notification", { method: "turn/started", params: { threadId: "one", turn: { id: "turn_1" } } });
-    // The callback precedes lock release; wait for the marker removal and lock handover.
-    await vi.waitFor(async () => {
-      await expect(peer.pauseThreadGoal("one")).resolves.toMatchObject({ status: "paused", tokensUsed: 9, timeUsedSeconds: 12 });
-    });
-    await expect(peer.resumeGoal({ threadId: "one", cwd: "" })).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
-    protocol.emit("notification", { method: "turn/completed", params: { threadId: "one", turn: { id: "turn_1", status: "interrupted", items: [] } } });
-    await expect(result).resolves.toMatchObject({ status: "interrupted" });
-    expect(goal.status).toBe("paused");
-  });
-
-  it("excludes concurrent recovery for the same Goal across app-server instances", async () => {
-    const codexHome = makeTempDir();
-    const servers = [0, 1].map(() => new CodexAppServer({ profile: "guest", binary: "unused", codexHome }));
-    type GoalLock = { withGoalResumeLock<T>(id: string, run: () => Promise<T>): Promise<T> };
-    const [a, b] = servers as unknown as [GoalLock, GoalLock];
-    let entered!: () => void;
-    let unblock!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    const gate = new Promise<void>((resolve) => { unblock = resolve; });
-    const first = a.withGoalResumeLock("one", async () => { entered(); await gate; });
-    await started;
-    try {
-      await expect(b.withGoalResumeLock("one", async () => undefined)).rejects.toMatchObject({ code: "CODEX_GOAL_RECOVERY_IN_PROGRESS" });
-      await expect(b.withGoalResumeLock("two", async () => "ok")).resolves.toBe("ok");
-    } finally {
-      unblock();
-      await first;
-    }
-    await expect(b.withGoalResumeLock("one", async () => "released")).resolves.toBe("released");
-    await expect(a.withGoalResumeLock("one", async () => { throw new Error("failure"); })).rejects.toThrow("failure");
-    await expect(b.withGoalResumeLock("one", async () => "released again")).resolves.toBe("released again");
+  it.each([undefined, "configured-bridge"])("fails Goal operations closed without an active native bridge (%s)", async (nativeBridgeBinary) => {
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir(), nativeBridgeBinary });
+    const request = vi.fn();
+    (server as unknown as { protocolClient: unknown }).protocolClient = { request };
+    await expect(server.runGoal({ threadId: "one", cwd: "" })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
+    await expect(server.resumeGoal({ threadId: "one", cwd: "" })).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    await expect(server.pauseThreadGoal("one")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    await expect(server.clearThreadGoal("one")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    await expect(server.getThreadGoal("one")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    await expect(server.setThreadGoal("one", "goal")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("handshakes with a fake stdio app-server and emits Twinny's constrained requests", async () => {
@@ -715,22 +497,6 @@ describe("CodexAppServer", () => {
         status: "completed",
         durationMs: 3
       });
-      await expect(server.runGoal({ threadId: "thread-existing", cwd: workspace, objective: "finish goal" })).resolves.toMatchObject({
-        threadId: "thread-existing",
-        turnId: "goal-turn-1",
-        text: "goal completed",
-        status: "completed"
-      });
-      await expect(server.getThreadGoal("thread-existing")).resolves.toMatchObject({
-        threadId: "thread-existing",
-        objective: "finish goal",
-        status: "complete"
-      });
-      await expect(server.resumeGoal({ threadId: "thread-existing", cwd: workspace })).resolves.toMatchObject({
-        threadId: "thread-existing",
-        status: "completed"
-      });
-      await expect(server.clearThreadGoal("thread-existing")).resolves.toBeUndefined();
       await expect(
         server.steerTurn({
           threadId: "thread-existing",
@@ -747,8 +513,9 @@ describe("CodexAppServer", () => {
       })).resolves.toMatchObject({ threadId: "thread-existing", status: "completed" });
 
       const sent = readCapturedMessages(captureFile);
+      expect(sent.find((message) => message.method === "thread/goal/clear")).toBeUndefined();
       const resumeRequests = sent.filter((message) => message.method === "thread/resume");
-      expect(resumeRequests).toHaveLength(4);
+      expect(resumeRequests).toHaveLength(3);
       for (const resumeRequest of resumeRequests) {
         const params = resumeRequest.params as {
           model?: string;
@@ -759,7 +526,7 @@ describe("CodexAppServer", () => {
         expect(params.config?.model_provider).toBe(params.modelProvider);
       }
       const settingsUpdates = sent.filter((message) => message.method === "thread/settings/update");
-      expect(settingsUpdates).toHaveLength(9);
+      expect(settingsUpdates).toHaveLength(6);
       for (const request of sent.filter((message) => typeof message.method === "string" && ["thread/start", "thread/resume", "thread/fork"].includes(message.method))) {
         const params = request.params as { config?: { agents?: unknown } };
         expect(params.config?.agents).toBeUndefined();
@@ -786,7 +553,7 @@ describe("CodexAppServer", () => {
           }
         }
       });
-      expect(resumeRequests[3]).toMatchObject({ params: { modelProvider: "openai" } });
+      expect(resumeRequests[2]).toMatchObject({ params: { modelProvider: "openai" } });
       expect(settingsUpdates[2]).toMatchObject({
         params: { threadId: "thread-existing", model: "gpt-6.1-terra", effort: null }
       });
@@ -895,21 +662,6 @@ describe("CodexAppServer", () => {
         params: {
           threadId: "thread-existing"
         }
-      });
-      const goalSet = sent.find((message) => message.method === "thread/goal/set");
-      expect(goalSet).toMatchObject({
-        params: {
-          threadId: "thread-existing",
-          objective: "finish goal",
-          status: "active"
-        }
-      });
-      expect(goalSet?.params).not.toHaveProperty("tokenBudget");
-      expect(sent.find((message) => message.method === "thread/goal/get")).toMatchObject({
-        params: { threadId: "thread-existing" }
-      });
-      expect(sent.find((message) => message.method === "thread/goal/clear")).toMatchObject({
-        params: { threadId: "thread-existing" }
       });
       expect(sent.find((message) => message.method === "turn/steer")).toMatchObject({
         params: {

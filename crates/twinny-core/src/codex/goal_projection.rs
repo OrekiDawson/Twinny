@@ -1067,6 +1067,16 @@ mod tests {
             投影.处理通知(&事件).unwrap();
         }
         assert_eq!(投影.当前轮次(), Some("new"));
+        投影.处理通知(&暂停事件("a")).unwrap();
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "old", "interrupted"))
+            .unwrap();
+        assert_eq!(投影.当前轮次(), Some("new"));
+        assert_eq!(投影.暂停结果(), None);
+        投影
+            .处理通知(&轮次事件("turn/completed", "a", "new", "interrupted"))
+            .unwrap();
+        assert_eq!(投影.暂停结果(), Some(("new", "interrupted")));
     }
 
     #[test]

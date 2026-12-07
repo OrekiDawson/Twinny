@@ -432,6 +432,7 @@ impl 目标协调服务 {
                             超时,
                             false,
                             true,
+                            false,
                         )
                         .await
                         .map_err(|_| 恢复错误::基础设施)??;
@@ -440,6 +441,36 @@ impl 目标协调服务 {
             },
             true,
         )
+    }
+
+    /// 清除运行中的 Goal；先撤销恢复意图，再通过同一双租约和事件屏障执行。
+    pub fn 清除(&self) -> tokio::sync::oneshot::Receiver<Result<(), 恢复错误>> {
+        self.执行(move |会话| {
+            Box::pin(async move {
+                let (控制器, 操作, 代次, 超时) = 会话
+                    .内部
+                    .绑定
+                    .lock()
+                    .map_err(|_| 恢复错误::基础设施)?
+                    .clone()
+                    .ok_or(恢复错误::基础设施)?;
+                会话.写入标记(None).await?;
+                let 资源 = std::sync::Arc::new(恢复资源 {
+                    目录: 会话.内部.目录.clone(),
+                    线程: 会话.内部.线程.clone(),
+                    操作,
+                    代次,
+                    控制器,
+                    运行锁: 会话.内部.运行锁.clone(),
+                    恢复锁: 会话.内部.恢复锁.clone(),
+                });
+                资源
+                    .发起运行清除请求(超时)
+                    .await
+                    .map_err(|_| 恢复错误::基础设施)??;
+                Ok(())
+            })
+        })
     }
 }
 
@@ -630,7 +661,7 @@ impl 恢复资源 {
         参数: Value,
         超时: std::time::Duration,
     ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
-        self.发起请求内部(方法, 参数, 超时, false, false)
+        self.发起请求内部(方法, 参数, 超时, false, false, false)
     }
 
     fn 发起运行暂停请求(
@@ -639,7 +670,21 @@ impl 恢复资源 {
         参数: Value,
         超时: std::time::Duration,
     ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
-        self.发起请求内部(方法, 参数, 超时, true, false)
+        self.发起请求内部(方法, 参数, 超时, true, false, false)
+    }
+
+    fn 发起运行清除请求(
+        self: &std::sync::Arc<Self>,
+        超时: std::time::Duration,
+    ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
+        self.发起请求内部(
+            "thread/goal/clear".into(),
+            json!({"threadId":self.线程,"origin":"user"}),
+            超时,
+            false,
+            false,
+            true,
+        )
     }
 
     fn 发起请求内部(
@@ -649,6 +694,7 @@ impl 恢复资源 {
         超时: std::time::Duration,
         运行暂停: bool,
         运行更新: bool,
+        运行清除: bool,
     ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
         let 资源 = self.clone();
         let (mut 发送, 接收) = tokio::sync::oneshot::channel();
@@ -673,7 +719,21 @@ impl 恢复资源 {
             };
             let 等待 = 保护.执行(
                 async {
-                    let 结果 = if 运行更新 {
+                    let 结果 = if 运行清除 {
+                        资源
+                            .控制器
+                            .运行清除请求绑定(
+                                super::goal_controller::目标身份 {
+                                    操作: 资源.操作.clone(),
+                                    线程: 资源.线程.clone(),
+                                    代次: 资源.代次,
+                                },
+                                超时,
+                                检查,
+                                屏障发送,
+                            )
+                            .await
+                    } else if 运行更新 {
                         资源
                             .控制器
                             .运行目标更新绑定(
@@ -2221,6 +2281,7 @@ mod tests {
         暂停请求: bool,
         修改暂停时间: bool,
         暂停失败: bool,
+        默认模式失败: bool,
         恢复配置: Option<Value>,
         写入来源: Vec<Value>,
         暂停时间: i64,
@@ -2238,6 +2299,7 @@ mod tests {
                 暂停请求: false,
                 修改暂停时间: false,
                 暂停失败: false,
+                默认模式失败: false,
                 恢复配置: None,
                 写入来源: Vec::new(),
                 暂停时间: 42,
@@ -2317,6 +2379,7 @@ mod tests {
                         json!({"thread":{"id":"t"},"model":self.模型,"modelProvider":self.供应商,"reasoningEffort":self.强度}),
                     )
                 }
+                "thread/settings/update" if self.默认模式失败 => Err(恢复错误::基础设施),
                 "thread/settings/update" => Ok(json!({})),
                 _ => Err(恢复错误::基础设施),
             }
@@ -2369,6 +2432,22 @@ mod tests {
         let 日志 = 环境.操作.lock().unwrap();
         assert!(日志.contains(&"释放:运行锁".to_string()));
         assert!(日志.contains(&"释放:跟踪".to_string()));
+    }
+
+    #[tokio::test]
+    async fn 默认模式设置失败保留暂停和恢复意图且不激活() {
+        let mut 环境 = 环境::新建("active", None);
+        环境.默认模式失败 = true;
+        assert_eq!(
+            恢复目标(&mut 环境, 参数()).await.err(),
+            Some(恢复错误::基础设施)
+        );
+        assert_eq!(环境.状态, "paused");
+        assert_eq!(环境.标记, Some(42.0));
+        let 日志 = 环境.操作.lock().unwrap();
+        assert!(日志.iter().any(|项| 项 == "thread/settings/update:"));
+        assert!(!日志.iter().any(|项| 项 == "thread/goal/set:active"));
+        assert!(!日志.iter().any(|项| 项 == "新周期"));
     }
 
     #[tokio::test]

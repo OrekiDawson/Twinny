@@ -31,7 +31,7 @@ type 轮次等待 = {
 
 type 暂停等待 = {
   操作: string; 线程: string; 代次: string;
-  种类: "pause" | "update";
+  种类: "pause" | "update" | "clear";
   定时器: ReturnType<typeof setTimeout>;
   完成: (goal: ThreadGoal | null) => void; 拒绝: (error: Error) => void;
   结算: Promise<void>; 通知结算: () => void;
@@ -145,12 +145,16 @@ export class 原生目标调用 {
     return goal;
   }
 
-  private 发送目标命令(线程: string, 种类: "pause" | "update", 超时: number, objective?: string): Promise<ThreadGoal | null> {
+  async 清除目标(线程: string, 超时 = 120_000): Promise<void> {
+    await this.发送目标命令(线程, "clear", 超时);
+  }
+
+  private 发送目标命令(线程: string, 种类: "pause" | "update" | "clear", 超时: number, objective?: string): Promise<ThreadGoal | null> {
     if (this.不确定线程.has(线程)) return Promise.reject(new TwinnyError("Goal outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
     const 跟踪 = [...this.运行中].find(([, 项]) => 项.options.threadId === 线程 && !项.已收到结果);
     if (!跟踪?.[1].代次 || !Number.isSafeInteger(超时) || 超时 <= 0 || 超时 > 2_147_483_647 ||
         [...this.暂停等待.values()].some((项) => 项.线程 === 线程) || this.暂停等待.size >= 64) {
-      return Promise.reject(new TwinnyError("Goal pause is unavailable", "GOAL_RECOVERY_UNAVAILABLE"));
+      return Promise.reject(new TwinnyError("Goal command is unavailable", "GOAL_RECOVERY_UNAVAILABLE"));
     }
     const [操作, 项] = 跟踪;
     const 代次 = 项.代次!;
@@ -173,10 +177,10 @@ export class 原生目标调用 {
     clearTimeout(项.定时器);
     if (未知) {
       this.不确定线程.add(项.线程);
-      const 错误 = new TwinnyError("Goal pause outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+      const 错误 = new TwinnyError("Goal command outcome is unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
       项.拒绝(错误);
       this.失败(项.操作, 错误);
-    } else if (错误代码) 项.拒绝(new TwinnyError("Goal pause failed", 错误代码));
+    } else if (错误代码) 项.拒绝(new TwinnyError("Goal command failed", 错误代码));
     else 项.完成(goal ?? null);
     项.通知结算();
   }
@@ -316,7 +320,7 @@ export class 原生目标调用 {
       } else this.结束读取(值.requestId, false, 值.result.goal);
       return;
     }
-    if ((值.type === "goal/pauseResponse" || 值.type === "goal/updateResponse") && typeof 值.requestId === "string") {
+    if ((值.type === "goal/pauseResponse" || 值.type === "goal/updateResponse" || 值.type === "goal/clearResponse") && typeof 值.requestId === "string") {
       const 等待 = this.暂停等待.get(值.requestId);
       if (!等待) return;
       if (值.type !== `goal/${等待.种类}Response` || 值.operationId !== 等待.操作 || 值.threadId !== 等待.线程 || 值.generation !== 等待.代次 ||
@@ -326,9 +330,12 @@ export class 原生目标调用 {
         const 错误 = 对象(值.error) ? 值.error : {};
         const code = typeof 错误.code === "string" ? 错误.code : "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN";
         this.结束暂停请求(值.requestId, 错误.outcomeUnknown !== false || !["CODEX_THREAD_GOAL_FAILED", "GOAL_RECOVERY_UNAVAILABLE"].includes(code), undefined, code);
-      } else if (!对象(值.result) || !((等待.种类 === "pause" && 值.result.goal === null) || (isThreadGoal(值.result.goal) && 值.result.goal.threadId === 等待.线程))) {
+      } else if (!对象(值.result) ||
+        (等待.种类 === "clear" ? Object.keys(值.result).length !== 0 :
+          !((等待.种类 === "pause" && 值.result.goal === null) || (isThreadGoal(值.result.goal) && 值.result.goal.threadId === 等待.线程)))) {
         this.结束暂停请求(值.requestId, true);
-      } else this.结束暂停请求(值.requestId, false, 值.result.goal);
+      } else if (等待.种类 === "clear") this.结束暂停请求(值.requestId, false, null);
+      else this.结束暂停请求(值.requestId, false, isThreadGoal(值.result.goal) ? 值.result.goal : null);
       return;
     }
     if (值.type === "goal/turnResponse" && typeof 值.requestId === "string") {

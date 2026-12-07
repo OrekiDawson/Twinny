@@ -185,6 +185,41 @@ describe("原生目标调用", () => {
     输出.end();
   });
 
+  it.each(["valid", "wrong-generation", "closed"])("清除目标关联响应并隔离未知写入 (%s)", async (场景) => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    await expect(调用.清除目标("thread")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, {
+      resumeParams: {}, settingsParams: {}, model: "model", modelProvider: "provider", reasoningEffort: null
+    }, true);
+    const operationId = 命令[0]!.operationId;
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    const 清除 = 调用.清除目标("thread", 1000);
+    const requestId = 命令[1]!.requestId;
+    expect(命令[1]).toMatchObject({ type: "goal/clear", operationId, threadId: "thread", generation: "7" });
+    if (场景 === "closed") 调用.关闭();
+    else 调用.处理事件({
+      type: "goal/clearResponse", requestId, operationId, threadId: "thread",
+      generation: 场景 === "wrong-generation" ? "8" : "7", result: {}
+    });
+    if (场景 === "valid") {
+      await expect(清除).resolves.toBeUndefined();
+      调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+      await expect(结果).resolves.toMatchObject({ status: "completed" });
+    } else {
+      await expect(清除).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await expect(调用.清除目标("thread")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    }
+    协议.close();
+    输出.end();
+  });
+
   it("恢复使用原生登记协议并验证代次", async () => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();

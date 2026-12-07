@@ -310,6 +310,7 @@ enum 命令 {
         准备: bool,
         运行暂停: bool,
         运行更新: bool,
+        运行清除: bool,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
         屏障: Option<oneshot::Sender<()>>,
         方法: String,
@@ -354,6 +355,7 @@ struct 运行中 {
     待派发: bool,
     完成超时: Duration,
     恢复请求中: bool,
+    清除请求中: bool,
     恢复回复: Option<oneshot::Sender<Result<Value, 恢复请求错误>>>,
     恢复屏障: Option<oneshot::Sender<()>>,
     恢复取消: Option<tokio::sync::watch::Sender<bool>>,
@@ -837,6 +839,7 @@ impl 目标控制器 {
                 准备: false,
                 运行暂停: false,
                 运行更新: false,
+                运行清除: false,
                 租约检查: None,
                 屏障: None,
                 方法,
@@ -868,6 +871,7 @@ impl 目标控制器 {
                 准备: false,
                 运行暂停: false,
                 运行更新: false,
+                运行清除: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法,
@@ -900,6 +904,7 @@ impl 目标控制器 {
                 准备: false,
                 运行暂停: true,
                 运行更新: false,
+                运行清除: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法,
@@ -932,10 +937,42 @@ impl 目标控制器 {
                 准备: false,
                 运行暂停: false,
                 运行更新: true,
+                运行清除: false,
                 租约检查: Some(租约检查),
                 屏障: Some(屏障),
                 方法: "thread/goal/set".into(),
                 参数,
+                超时,
+                回复: 发送,
+            })
+            .await
+            .map_err(|_| 恢复请求错误::已关闭)?;
+        接收.await.map_err(|_| 恢复请求错误::已关闭)?
+    }
+
+    /// 清除正在跟踪的 Goal，绑定操作代次、租约和事件消费屏障。
+    pub async fn 运行清除请求绑定(
+        &self,
+        目标身份 {
+            操作, 线程, 代次
+        }: 目标身份,
+        超时: Duration,
+        租约检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        屏障: oneshot::Sender<()>,
+    ) -> Result<Value, 恢复请求错误> {
+        let (发送, 接收) = oneshot::channel();
+        self.命令
+            .send(命令::恢复请求 {
+                线程: 线程.clone(),
+                绑定: Some((操作, 代次)),
+                准备: false,
+                运行暂停: false,
+                运行更新: false,
+                运行清除: true,
+                租约检查: Some(租约检查),
+                屏障: Some(屏障),
+                方法: "thread/goal/clear".into(),
+                参数: json!({"threadId":线程,"origin":"user"}),
                 超时,
                 回复: 发送,
             })
@@ -994,6 +1031,7 @@ impl 目标控制器 {
                 准备: true,
                 运行暂停: false,
                 运行更新: false,
+                运行清除: false,
                 租约检查,
                 屏障: Some(屏障),
                 方法,
@@ -1258,6 +1296,10 @@ async fn 运行(
                 continue;
             };
             项.恢复请求中 = false;
+            let 清除完成 = 响应.方法 == "thread/goal/clear";
+            if 清除完成 {
+                项.清除请求中 = false;
+            }
             项.恢复取消.take();
             let Some(回复) = 项.恢复回复.take() else {
                 continue;
@@ -1394,12 +1436,27 @@ async fn 运行(
             {
                 break '控制循环;
             }
-            if 回复.send(结果).is_err() {
+            let 清除成功 = 清除完成 && 结果.is_ok();
+            let 回复成功 = 回复.send(结果).is_ok();
+            if !回复成功 {
                 不确定线程.insert(响应.线程.clone());
             }
             if 目标明确缺失 || 运行暂停不确定 {
                 活动.remove(&响应.线程);
                 路由.结束跟踪(&响应.线程);
+            }
+            if 清除成功
+                && 回复成功
+                && !输出(
+                    &mut 活动,
+                    &mut 不确定线程,
+                    &mut 路由,
+                    &事件,
+                    &响应.线程,
+                    false,
+                )
+            {
+                break '控制循环;
             }
         }
         while let Some(位置) = 待应用响应.iter().position(|响应| {
@@ -1638,7 +1695,7 @@ async fn 运行(
                         目标操作::恢复跟踪 => (None, Value::Null),
                     };
                     let (取消, 取消接收) = tokio::sync::watch::channel(false);
-                    活动.insert(参数.线程.clone(), 运行中 { 暂停就绪: tokio::sync::watch::channel(false).0, 租约检查: None, 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 最近目标通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 待派发, 完成超时: 参数.完成超时, 恢复请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
+                    活动.insert(参数.线程.clone(), 运行中 { 暂停就绪: tokio::sync::watch::channel(false).0, 租约检查: None, 操作: 参数.操作, 代次, 截止, 已响应: false, 最近快照相关通知序号: 0, 最近目标通知序号: 0, 请求超时: 参数.请求超时, 补充回读次数: 0, 恢复准备中, 待派发, 完成超时: 参数.完成超时, 恢复请求中: false, 清除请求中: false, 恢复回复: None, 恢复屏障: None, 恢复取消: None, 请求取消: 方法.map(|_| 取消), 激活周期已开始: false, 激活写入已发: false });
                     if let Some(方法) = 方法 { 未完成请求 += 1; 派发请求(连接.clone(), 请求发送.clone(),(参数.线程.clone(), 下个代次), (参数.请求超时, 方法), 请求参数, 取消接收, None); }
                     if 回复.send(Ok(下个代次)).is_err() {
                         不确定线程.insert(参数.线程.clone());
@@ -1703,16 +1760,24 @@ async fn 运行(
                     if 事件.屏障(屏障).is_err() { break '控制循环; }
                     let _ = 回复.send(Ok(()));
                 }
-                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 运行更新, 租约检查, 屏障, 方法, mut 参数, 超时, 回复 }) => {
+                Some(命令::恢复请求 { 线程, 绑定, 准备, 运行暂停, 运行更新, 运行清除, 租约检查, 屏障, 方法, mut 参数, 超时, 回复 }) => {
                     if 回复.is_closed() { continue; }
                     if 租约检查.as_ref().is_some_and(|检查| !检查()) { let _ = 回复.send(Err(恢复请求错误::租约失权)); continue; }
                     if 不确定线程.contains(&线程) { let _ = 回复.send(Err(恢复请求错误::结果未知)); continue; }
-                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 运行暂停 || 运行更新 { !项.恢复准备中 && !项.待派发 && 项.已响应 } else if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
+                    let Some(项) = 活动.get_mut(&线程).filter(|项| if 运行暂停 || 运行更新 || 运行清除 { !项.恢复准备中 && !项.待派发 && 项.已响应 } else if 准备 { 项.待派发 } else { 项.恢复准备中 }) else { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; };
                     if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
                         || (运行暂停 && (!matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set") || (方法 == "thread/goal/set" && 参数["status"] != "paused")))
                         || (运行更新 && (方法 != "thread/goal/set" || 参数.as_object().is_none_or(|对象| 对象.len() != 2) || 参数["objective"].as_str().is_none_or(str::is_empty) || 路由.获取(&线程).is_none_or(|投影| 投影.目标状态() != Some("active"))))
-                        || if 准备 { !matches!(方法.as_str(), "thread/read" | "thread/resume" | "thread/settings/update") } else { !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/resume" | "thread/settings/update") }
+                        || (运行清除 && (方法 != "thread/goal/clear"
+                            || 参数.as_object().is_none_or(|对象| 对象.len() != 2 || 对象.keys().any(|键| !matches!(键.as_str(), "threadId" | "origin")) || 参数["origin"] != "user")
+                            || 路由.获取(&线程).is_none_or(|投影| 投影.目标已清除())))
+                        || (方法 == "thread/goal/clear" && !运行清除)
+                        || if 准备 {
+                            !matches!(方法.as_str(), "thread/read" | "thread/resume" | "thread/settings/update")
+                        } else {
+                            !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/goal/clear" | "thread/resume" | "thread/settings/update")
+                        }
                         || 参数.get("threadId").and_then(Value::as_str) != Some(线程.as_str())
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
                         || (方法 == "thread/goal/set" && !运行更新 && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active"))
@@ -1725,6 +1790,7 @@ async fn 运行(
                     }
                     if 方法 == "thread/goal/set" && 参数["status"] == "active" { 项.激活写入已发 = true; }
                     项.恢复请求中 = true;
+                    项.清除请求中 = 运行清除;
                     项.恢复回复 = Some(回复);
                     项.恢复屏障 = 屏障;
                     let (取消, 取消接收) = tokio::sync::watch::channel(false);
@@ -2307,6 +2373,9 @@ fn 输出(
     if !项.已响应 || 等待轮次请求 {
         return true;
     }
+    if 项.清除请求中 {
+        return true;
+    }
     let 终态 = if 投影.目标已清除() {
         Some((
             "cleared".to_owned(),
@@ -2745,7 +2814,7 @@ mod tests {
     async fn 终态等待在途轮次请求成功后交付() {
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}'); [Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.id -ne 'approval'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'; IFS= read -r c; case "$c" in *approval*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{}}'; exec sleep 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *thread/goal/get*) printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r b; shift_dummy=1;; esac; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'; IFS= read -r c; case "$c" in *approval*) ;; *) exit 3 ;; esac; printf '%s\n' "{\"id\":$((2+${shift_dummy:-0})),\"result\":{}}"; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
@@ -3157,11 +3226,11 @@ mod tests {
     async fn 暂停空响应迟到不覆盖已输出的清除终态() {
         let 线程 = "pause-cleared";
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='pause-cleared';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=$null}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine('{"method":"thread/goal/cleared","params":{"threadId":"pause-cleared"}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"pause-cleared","status":"active"}}}'; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"goal":null}}' '{"method":"thread/goal/cleared","params":{"threadId":"pause-cleared"}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='pause-cleared';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=$null}}|ConvertTo-Json -Compress)); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"thread/goal/cleared","params":{"threadId":"pause-cleared"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"pause-cleared","status":"active"}}}'; IFS= read -r b; printf '%s\n' '{"id":2,"result":{"goal":null}}'; IFS= read -r c; printf '%s\n' '{"method":"thread/goal/cleared","params":{"threadId":"pause-cleared"}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
-        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
         let mut 启动 = 参数(线程, "op", Duration::from_secs(5));
         启动.动作 = 目标操作::获取;
         let 代次 = 控制.开始带代次(启动).await.unwrap();
@@ -3197,6 +3266,10 @@ mod tests {
                     .await
             });
             到达.await.unwrap();
+            连接
+                .发送原始(json!({"method":"fixture/release"}))
+                .await
+                .unwrap();
             loop {
                 match 事件.recv().await.unwrap() {
                     目标控制事件::结果 { 状态, .. } => {
@@ -3232,11 +3305,11 @@ mod tests {
     #[tokio::test]
     async fn 终态等待在途轮次请求并在超时时报告未知() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/ready'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}'); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r ready; case "$ready" in *fixture/ready*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"thread/goal/updated","params":{"threadId":"t","goal":{"threadId":"t","status":"paused"}}}' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"interrupted"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
-        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
         let mut 启动 = 参数("t", "op", Duration::from_secs(10));
         启动.动作 = 目标操作::获取;
         let 代次 = 控制.开始带代次(启动).await.unwrap();
@@ -3247,7 +3320,13 @@ mod tests {
                     目标控制事件::目标变化 {
                         来源: 目标更新来源::快照,
                         ..
-                    } => 快照 = true,
+                    } => {
+                        快照 = true;
+                        连接
+                            .发送原始(json!({"method":"fixture/ready"}))
+                            .await
+                            .unwrap();
+                    }
                     目标控制事件::轮次开始 { .. } => 开始 = true,
                     目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
                     _ => {}
@@ -3319,18 +3398,18 @@ mod tests {
             )));
         std::fs::create_dir(&目录.0).unwrap();
         let 放行 = 目录.0.join("release");
-        let 脚本 = r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='write-test';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"write-test","turn":{"id":"turn"}}}'); $stream=[Console]::OpenStandardInput(); $buf=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$stream.Read($buf,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"method":"fixture/partial"}'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); [Console]::Out.WriteLine('{"id":2,"result":{"turnId":"turn"}}'); [Console]::Out.WriteLine('{"method":"fixture/late"}'); Start-Sleep -Seconds 60"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
-        let 脚本_unix = r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"write-test","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"write-test","turn":{"id":"turn"}}}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/partial"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; printf '%s\n' '{"id":2,"result":{"turnId":"turn"}}' '{"method":"fixture/late"}'; exec sleep 60"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
+        let 脚本 = r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='write-test';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/ready'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"write-test","turn":{"id":"turn"}}}'); $stream=[Console]::OpenStandardInput(); $buf=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$stream.Read($buf,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"method":"fixture/partial"}'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); [Console]::Out.WriteLine('{"id":2,"result":{"turnId":"turn"}}'); [Console]::Out.WriteLine('{"method":"fixture/late"}'); Start-Sleep -Seconds 60"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "''"));
+        let 脚本_unix = r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"write-test","status":"active"}}}'; IFS= read -r ready; case "$ready" in *fixture/ready*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"write-test","turn":{"id":"turn"}}}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/partial"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; printf '%s\n' '{"id":2,"result":{"turnId":"turn"}}' '{"method":"fixture/late"}'; exec sleep 60"#.replace("RELEASE", &放行.to_string_lossy().replace("'", "'\\''"));
         let 进程 = test_app_server(&脚本, &脚本_unix).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
-        let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
         let mut 启动 = 参数("write-test", "op", Duration::from_secs(10));
         启动.动作 = 目标操作::获取;
         let 代次 = 控制.开始带代次(启动).await.unwrap();
         tokio::time::timeout(Duration::from_secs(15), async {
             let (mut 快照, mut 开始) = (false, false);
             while !快照 || !开始 { match 事件.recv().await.unwrap() {
-                目标控制事件::目标变化 { 来源: 目标更新来源::快照, .. } => 快照 = true,
+                目标控制事件::目标变化 { 来源: 目标更新来源::快照, .. } => { 快照 = true; 连接.发送原始(json!({"method":"fixture/ready"})).await.unwrap(); },
                 目标控制事件::轮次开始 { .. } => 开始 = true,
                 目标控制事件::失败 { 原因, .. } => panic!("{原因}"), _ => {}
             }}
@@ -3372,8 +3451,8 @@ mod tests {
             let 放行 = 目录.0.join("release");
             let 已读 = 目录.0.join("next");
             let 路径 = 放行.to_string_lossy();
-            let 脚本 = r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $stream=[Console]::OpenStandardInput(); $buf=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$stream.Read($buf,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"method":"fixture/blocked"}'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); $next=$reader.ReadLine()|ConvertFrom-Json; [IO.File]::WriteAllText('SEEN',$next.method); Start-Sleep -Seconds 60"#.replace("RELEASE", &路径.replace("'", "''")).replace("SEEN", &已读.to_string_lossy().replace("'", "''"));
-            let 脚本_unix = r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/blocked"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; IFS= read -r next; case "$next" in *fixture/probe*) printf 'fixture/probe' > 'SEEN';; *) printf 'unexpected' > 'SEEN';; esac; exec sleep 60"#.replace("RELEASE", &路径.replace("'", "'\\''")).replace("SEEN", &已读.to_string_lossy().replace("'", "'\\''"));
+            let 脚本 = r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $stream=[Console]::OpenStandardInput(); $buf=New-Object byte[] 4096; $n=0; while($n -lt 4096){$v=$stream.Read($buf,$n,4096-$n); if($v -eq 0){exit 2}; $n += $v}; [Console]::Out.WriteLine('{"method":"fixture/blocked"}'); while(!(Test-Path -LiteralPath 'RELEASE')){Start-Sleep -Milliseconds 10}; $reader=[IO.StreamReader]::new($stream); $null=$reader.ReadLine(); $next=$reader.ReadLine()|ConvertFrom-Json; [IO.File]::WriteAllText('SEEN',$next.method); Start-Sleep -Seconds 60"#.replace("RELEASE", &路径.replace("'", "''")).replace("SEEN", &已读.to_string_lossy().replace("'", "''"));
+            let 脚本_unix = r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r ready; printf '%s\n' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; dd bs=4096 count=1 of=/dev/null 2>/dev/null; printf '%s\n' '{"method":"fixture/blocked"}'; while [ ! -f 'RELEASE' ]; do sleep 0.01; done; IFS= read -r rest; IFS= read -r next; case "$next" in *fixture/probe*) printf 'fixture/probe' > 'SEEN';; *) printf 'unexpected' > 'SEEN';; esac; exec sleep 60"#.replace("RELEASE", &路径.replace("'", "'\\''")).replace("SEEN", &已读.to_string_lossy().replace("'", "'\\''"));
             let 进程 = test_app_server(&脚本, &脚本_unix).await;
             let (连接, 上游) = Codex连接::启动带空位(进程);
             let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
@@ -3385,7 +3464,7 @@ mod tests {
                 let (mut 快照, mut 开始) = (false, false);
                 while !快照 || !开始 {
                     match 事件.recv().await.unwrap() {
-                        目标控制事件::目标变化 { 来源: 目标更新来源::快照, .. } => 快照 = true,
+                        目标控制事件::目标变化 { 来源: 目标更新来源::快照, .. } => { 快照 = true; 连接.发送原始(json!({"method":"fixture/ready"})).await.unwrap(); },
                         目标控制事件::轮次开始 { .. } => 开始 = true,
                         目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
                         _ => {}
@@ -3403,6 +3482,9 @@ mod tests {
                 let (停止回复, 停止结果) = oneshot::channel();
                 let 命令 = if 绑定失权 { 命令::租约失权绑定("op".into(), "t".into(), 代次, 停止回复) } else { 命令::停止("t".into(), 停止回复) };
                 控制.命令.send(命令).await.unwrap();
+                let (确认回复, 确认结果) = oneshot::channel();
+                控制.命令.send(命令::订阅暂停就绪(目标身份 { 操作: "op".into(), 线程: "t".into(), 代次 }, 确认回复)).await.unwrap();
+                assert!(确认结果.await.unwrap().is_err());
                 std::fs::write(&放行, "release").unwrap();
                 大帧.await.unwrap().unwrap();
                 连接.发送原始(json!({"method":"fixture/probe"})).await.unwrap();
@@ -3418,9 +3500,11 @@ mod tests {
 
     #[tokio::test]
     async fn 取消已发送轮次请求后迟到响应不影响其他线程() {
+        // 快照与 turn/started 相邻时，控制器可能先消费通知并补发一次只读回读。
+        // 夹具必须接受该合法顺序，同时保持后续响应编号与真实请求一致。
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"test/seen","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine((@{id=$c.id;result=@{goal=@{threadId='u';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"test/seen","params":{"threadId":"t"}}'; IFS= read -r c; printf '%s\n' '{"id":2,"result":{}}' '{"id":3,"result":{"goal":{"threadId":"u","status":"active"}}}'; exec sleep 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *thread/goal/get*) printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r b; shift_dummy=1;; esac; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"test/seen","params":{"threadId":"t"}}'; IFS= read -r c; printf '%s\n' "{\"id\":$((2+${shift_dummy:-0})),\"result\":{}}" "{\"id\":$((3+${shift_dummy:-0})),\"result\":{\"goal\":{\"threadId\":\"u\",\"status\":\"active\"}}}"; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
@@ -3509,7 +3593,7 @@ mod tests {
     async fn 绑定轮次请求在审批和通知之间按序交付() {
         let 进程 = test_app_server(
             r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/steer'){exit 2}; [Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.id -ne 'approval'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{turnId='turn'}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *turn/steer*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'; IFS= read -r c; case "$c" in *approval*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"turnId":"turn"}}' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}'; exec sleep 60"#,
+            r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *thread/goal/get*) printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r b; shift_dummy=1;; esac; case "$b" in *turn/steer*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'; IFS= read -r c; case "$c" in *approval*) ;; *) exit 3 ;; esac; printf '%s\n' "{\"id\":$((2+${shift_dummy:-0})),\"result\":{\"turnId\":\"turn\"}}" '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
@@ -3645,6 +3729,7 @@ mod tests {
                 待派发: false,
                 完成超时: Duration::ZERO,
                 恢复请求中: false,
+                清除请求中: false,
                 恢复回复: None,
                 恢复屏障: None,
                 恢复取消: None,
@@ -5665,6 +5750,66 @@ mod tests {
                         assert_eq!(状态, "complete");
                         assert_eq!(轮次.as_deref(), Some("new"));
                         assert_eq!(轮次状态.as_deref(), Some("completed"));
+                        break;
+                    }
+                    目标控制事件::失败 { 原因, .. } => panic!("{原因}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(控制.关闭().await, Ok(())));
+    }
+
+    #[tokio::test]
+    async fn 历史轮次重放不重复开始且暂停等待当前轮次() {
+        let 进程 = test_app_server(
+            r#"$request=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$request.id;result=@{goal=@{threadId='a';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/ready'){exit 2}; @('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"old"}}}','{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"old","status":"completed"}}}','{"method":"turn/started","params":{"threadId":"a","turn":{"id":"new"}}}','{"method":"turn/started","params":{"threadId":"a","turn":{"id":"old"}}}','{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"old","status":"completed"}}}','{"method":"turn/started","params":{"threadId":"a","turn":{"id":"new"}}}','{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"paused"}}}','{"method":"fixture/waiting"}') | ForEach-Object {[Console]::Out.WriteLine($_)}; $release=[Console]::In.ReadLine()|ConvertFrom-Json; if($release.method -ne 'fixture/release'){exit 3}; [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"new","status":"interrupted"}}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r request; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"a","status":"active"}}}'; IFS= read -r ready; case "$ready" in *fixture/ready*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"old"}}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"old","status":"completed"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"new"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"old"}}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"old","status":"completed"}}}' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"new"}}}' '{"method":"thread/goal/updated","params":{"threadId":"a","goal":{"threadId":"a","status":"paused"}}}' '{"method":"fixture/waiting"}'; IFS= read -r release; case "$release" in *fixture/release*) ;; *) exit 3 ;; esac; printf '%s\n' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"new","status":"interrupted"}}}'; exec sleep 60"#,
+        ).await;
+        let (连接, 上游) = Codex连接::启动(进程);
+        let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
+        控制
+            .开始(参数("a", "op", Duration::from_secs(10)))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut 开始 = Vec::new();
+            let mut 已放行 = false;
+            loop {
+                match 事件.recv().await.expect("事件流提前关闭") {
+                    目标控制事件::目标变化 {
+                        来源: 目标更新来源::快照,
+                        ..
+                    } => 连接
+                        .发送原始(json!({"method":"fixture/ready"}))
+                        .await
+                        .unwrap(),
+                    目标控制事件::轮次开始 { 轮次, .. } => 开始.push(轮次),
+                    目标控制事件::上游 {
+                        事件: AppServerEvent::Notification(值),
+                        ..
+                    } if 值["method"] == "fixture/waiting" => {
+                        assert_eq!(开始, ["old", "new"]);
+                        已放行 = true;
+                        连接
+                            .发送原始(json!({"method":"fixture/release"}))
+                            .await
+                            .unwrap();
+                    }
+                    目标控制事件::结果 {
+                        状态,
+                        轮次,
+                        轮次状态,
+                        ..
+                    } => {
+                        assert!(已放行, "不能在当前轮次完成前确认暂停");
+                        assert_eq!(开始, ["old", "new"]);
+                        assert_eq!(
+                            (状态.as_str(), 轮次.as_deref(), 轮次状态.as_deref()),
+                            ("paused", Some("new"), Some("interrupted"))
+                        );
                         break;
                     }
                     目标控制事件::失败 { 原因, .. } => panic!("{原因}"),

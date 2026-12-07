@@ -190,6 +190,7 @@ pub struct AppServerProcess {
     stdout_open: bool,
     stderr_open: bool,
     exit_drain: Option<(ExitStatus, tokio::time::Instant)>,
+    exit_drain_usage: (usize, usize),
     #[cfg(test)]
     delay_reads_until_exit: bool,
     queued_events: VecDeque<StreamEvent>,
@@ -229,6 +230,7 @@ struct StreamReadParts<'a> {
     stdout_open: &'a mut bool,
     stderr_open: &'a mut bool,
     exit_drain: &'a mut Option<(ExitStatus, tokio::time::Instant)>,
+    exit_drain_usage: &'a mut (usize, usize),
     #[cfg(test)]
     delay_reads_until_exit: bool,
 }
@@ -245,18 +247,11 @@ async fn read_stream_event_parts(
         stdout_open,
         stderr_open,
         exit_drain,
+        exit_drain_usage,
         #[cfg(test)]
         delay_reads_until_exit,
     } = parts;
     loop {
-        if let Some((status, deadline)) = *exit_drain
-            && tokio::time::Instant::now() >= deadline
-        {
-            return Ok(StreamEvent {
-                event: AppServerEvent::Exited(status),
-                encoded_bytes: 0,
-            });
-        }
         if !*stdout_open && !*stderr_open {
             if let Some((status, _)) = *exit_drain {
                 return Ok(StreamEvent {
@@ -303,6 +298,17 @@ async fn read_stream_event_parts(
             }
             ReadResult::Stdout(Ok(Some(line))) => {
                 let encoded_bytes = line.len();
+                if exit_drain.is_some() {
+                    if exit_drain_usage.0 >= MAX_QUEUED_EVENTS
+                        || encoded_bytes > MAX_QUEUED_EVENT_BYTES - exit_drain_usage.1
+                    {
+                        return Err(AppServerError::EventBufferLimit {
+                            termination_error: None,
+                        });
+                    }
+                    exit_drain_usage.0 += 1;
+                    exit_drain_usage.1 += encoded_bytes;
+                }
                 Ok(StreamEvent {
                     event: classify_message(serde_json::from_str(&line)?),
                     encoded_bytes,
@@ -326,6 +332,17 @@ async fn read_stream_event_parts(
             ReadResult::Stdout(Err(LimitedLineError::Io(error))) => Err(AppServerError::Io(error)),
             ReadResult::Stderr(Ok(Some(line))) => {
                 let encoded_bytes = line.len();
+                if exit_drain.is_some() {
+                    if exit_drain_usage.0 >= MAX_QUEUED_EVENTS
+                        || encoded_bytes > MAX_QUEUED_EVENT_BYTES - exit_drain_usage.1
+                    {
+                        return Err(AppServerError::EventBufferLimit {
+                            termination_error: None,
+                        });
+                    }
+                    exit_drain_usage.0 += 1;
+                    exit_drain_usage.1 += encoded_bytes;
+                }
                 Ok(StreamEvent {
                     event: AppServerEvent::Stderr(line),
                     encoded_bytes,
@@ -442,6 +459,7 @@ impl AppServerProcess {
             stdout_open: true,
             stderr_open: true,
             exit_drain: None,
+            exit_drain_usage: (0, 0),
             #[cfg(test)]
             delay_reads_until_exit: false,
             queued_events: VecDeque::new(),
@@ -595,6 +613,7 @@ impl AppServerProcess {
                             stdout_open: &mut self.stdout_open,
                             stderr_open: &mut self.stderr_open,
                             exit_drain: &mut self.exit_drain,
+                            exit_drain_usage: &mut self.exit_drain_usage,
                             #[cfg(test)] delay_reads_until_exit: self.delay_reads_until_exit,
                         }), if pending.is_none() && !written => match event {
                             Err(error) => SendResult::StreamError(error),
@@ -1085,6 +1104,7 @@ impl AppServerProcess {
             stdout_open: &mut self.stdout_open,
             stderr_open: &mut self.stderr_open,
             exit_drain: &mut self.exit_drain,
+            exit_drain_usage: &mut self.exit_drain_usage,
             #[cfg(test)]
             delay_reads_until_exit: self.delay_reads_until_exit,
         })
@@ -1093,6 +1113,9 @@ impl AppServerProcess {
             Ok(event) => event,
             Err(AppServerError::StreamLineTooLarge { .. }) => {
                 return Err(self.fail_stream_line_too_large().await);
+            }
+            Err(AppServerError::EventBufferLimit { .. }) => {
+                return Err(self.fail_event_buffer_limit().await);
             }
             Err(error) => {
                 self.record_cleanup_failure(&error);
@@ -1632,6 +1655,66 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn exit_drain_delivers_ready_terminal_after_consumer_backpressure() {
+        let mut process = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"first"}'); [Console]::Out.WriteLine('{"method":"turn/completed"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"first"}' '{"method":"turn/completed"}'; exit 7"#,
+        ).await;
+        process.delay_reads_until_exit = true;
+        let first = process.next_event().await.unwrap();
+        assert!(
+            matches!(first, AppServerEvent::Notification(ref value) if value["method"] == "first")
+        );
+        tokio::time::sleep(super::EXIT_DRAIN_TIMEOUT + Duration::from_millis(50)).await;
+        let terminal = process.next_event().await.unwrap();
+        assert!(
+            matches!(terminal, AppServerEvent::Notification(ref value) if value["method"] == "turn/completed")
+        );
+        let exit = process.next_event().await.unwrap();
+        assert!(matches!(exit, AppServerEvent::Exited(status) if status.code() == Some(7)));
+    }
+
+    #[tokio::test]
+    async fn exit_drain_stops_at_event_budget_even_with_ready_frames() {
+        let mut process = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"first"}'); [Console]::Out.WriteLine('{"method":"second"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"first"}' '{"method":"second"}'; exit 7"#,
+        ).await;
+        process.delay_reads_until_exit = true;
+        process.exit_drain_usage.0 = super::MAX_QUEUED_EVENTS - 1;
+        assert!(
+            matches!(process.next_event().await.unwrap(), AppServerEvent::Notification(ref value) if value["method"] == "first")
+        );
+        assert!(matches!(
+            process.next_event().await,
+            Err(AppServerError::EventBufferLimit { .. })
+        ));
+        assert!(matches!(
+            process.next_event().await,
+            Err(AppServerError::SessionUnusable)
+        ));
+    }
+
+    #[tokio::test]
+    async fn exit_drain_exact_budget_allows_clean_eof() {
+        let mut process = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"last"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"last"}'; exit 7"#,
+        )
+        .await;
+        process.delay_reads_until_exit = true;
+        process.exit_drain_usage.0 = super::MAX_QUEUED_EVENTS - 1;
+        assert!(matches!(
+            process.next_event().await.unwrap(),
+            AppServerEvent::Notification(ref value) if value["method"] == "last"
+        ));
+        assert!(matches!(
+            process.next_event().await.unwrap(),
+            AppServerEvent::Exited(status) if status.code() == Some(7)
+        ));
+    }
+
+    #[tokio::test]
     async fn write_error_preserves_already_observed_root_exit() {
         let mut process = test_app_server("exit 7", "exit 7").await;
         let status = process.child.wait_root().await.unwrap();
@@ -1654,10 +1737,9 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn exit_drain_has_a_fixed_deadline_with_open_pipes() {
-        let mut process = test_app_server(
-            r#"$info=[Diagnostics.ProcessStartInfo]::new('pwsh.exe'); $info.UseShellExecute=$false; $info.CreateNoWindow=$true; foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 60')) { $info.ArgumentList.Add($arg) }; $null=[Diagnostics.Process]::Start($info); exit 7"#,
-            r#"sleep 60 & exit 7"#,
-        ).await;
+        let mut process = test_app_server("exit 7", "exit 7").await;
+        let mut holder = test_app_server("Start-Sleep -Seconds 60", "sleep 60").await;
+        std::mem::swap(&mut process.stdout, &mut holder.stdout);
         process.delay_reads_until_exit = true;
         let event = tokio::time::timeout(Duration::from_secs(10), process.next_event())
             .await
@@ -1669,6 +1751,7 @@ pub(super) mod tests {
             "test requires an inherited pipe to stay open"
         );
         process.清理报告().await;
+        holder.清理报告().await;
     }
 
     async fn test_app_server_with_unix_shell(
@@ -1703,6 +1786,7 @@ pub(super) mod tests {
             stdout_open: true,
             stderr_open: true,
             exit_drain: None,
+            exit_drain_usage: (0, 0),
             delay_reads_until_exit: false,
             queued_events: VecDeque::new(),
             queued_event_bytes: 0,

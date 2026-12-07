@@ -6,8 +6,6 @@ import {
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
-import * as properLockfile from "proper-lockfile";
 import { execa } from "execa";
 import { TwinnyError } from "../errors.js";
 import { createSafeStderrLogger } from "../observability/credentials.js";
@@ -27,12 +25,6 @@ import { CodexBashContext } from "./bash-context.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 import {
-  clearCodexThreadGoal,
-  getCodexThreadGoal,
-  resumeCodexThreadGoal,
-  runCodexThreadGoal,
-  setCodexThreadGoal,
-  setCodexThreadGoalStatus,
   type GoalResumeOptions,
   type GoalRunOptions,
   type ThreadGoal
@@ -556,48 +548,30 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
-    if (this.options.nativeBridgeBinary) {
-      if (!this.nativeGoal) throw new TwinnyError("Native Goal update is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
-      return this.nativeGoal.更新目标(threadId, objective, this.options.requestTimeoutMs);
-    }
-    this.requireLegacyGoalApi();
-    return setCodexThreadGoal(this.protocol, { threadId, objective }, { requestTimeoutMs: this.options.requestTimeoutMs });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal update is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    return this.nativeGoal.更新目标(threadId, objective, this.options.requestTimeoutMs);
   }
 
   async getThreadGoal(threadId: string): Promise<ThreadGoal | null> {
-    if (this.options.nativeBridgeBinary) {
-      if (!this.nativeGoal) throw new TwinnyError("Native Goal read is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
-      return this.nativeGoal.读取目标(threadId, this.options.requestTimeoutMs);
-    }
-    this.requireLegacyGoalApi();
-    return getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal read is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    return this.nativeGoal.读取目标(threadId, this.options.requestTimeoutMs);
   }
 
   async pauseThreadGoal(threadId: string): Promise<ThreadGoal | null> {
-    if (this.options.nativeBridgeBinary) {
-      if (!this.nativeGoal) throw new TwinnyError("Native Goal pause is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
-      return this.nativeGoal.暂停目标(threadId, this.options.requestTimeoutMs);
-    }
-    this.requireLegacyGoalApi();
-    return this.withGoalResumeLock(threadId, async () => {
-      const goal = await getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
-      // Remove recovery intent before pausing so a lost response cannot reactivate it.
-      await this.clearPendingGoalResume(threadId);
-      if (!goal || goal.status !== "active") return goal;
-      return setCodexThreadGoalStatus(this.protocol, threadId, "paused", { requestTimeoutMs: this.options.requestTimeoutMs });
-    });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal pause is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    return this.nativeGoal.暂停目标(threadId, this.options.requestTimeoutMs);
   }
 
   async clearThreadGoal(threadId: string): Promise<void> {
-    this.requireLegacyGoalApi();
-    await clearCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal clear is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    await this.nativeGoal.清除目标(threadId, this.options.requestTimeoutMs);
   }
 
   async runGoal(options: GoalRunOptions): Promise<import("../types.js").CodexTurnResult> {
-    if (this.options.nativeBridgeBinary && !this.nativeGoal) {
+    if (!this.nativeGoal) {
       throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
     }
-    this.nativeGoal?.确认可运行(options.threadId);
+    this.nativeGoal.确认可运行(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
@@ -606,7 +580,7 @@ export class CodexAppServer extends EventEmitter {
     const reuseLoaded = this.freshThreads.delete(options.threadId) &&
       this.appliedThreadModelSettings.get(options.threadId) === JSON.stringify({ ...modelSettings, config });
     return this.requireBashContext().run({ ...options, ...modelSettings }, async (tracked) => {
-      if (this.options.nativeBridgeBinary) {
+      {
         if (!this.nativeGoal) {
           throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
         }
@@ -629,26 +603,11 @@ export class CodexAppServer extends EventEmitter {
           ...(reuseLoaded ? { reuseLoaded: true } : {})
         });
       }
-      return runCodexThreadGoal(this.protocol, {
-        ...tracked,
-        beforeRun: async () => {
-          await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
-          await this.setGoalDefaultMode(options.threadId, modelSettings);
-        },
-        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
-        sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
-      }, { requestTimeoutMs: this.options.requestTimeoutMs });
     });
   }
 
-  private requireLegacyGoalApi(): void {
-    if (this.options.nativeBridgeBinary) {
-      throw new TwinnyError("Native Goal setup is unavailable until tracking precedes thread resume.", "CODEX_THREAD_GOAL_UNAVAILABLE");
-    }
-  }
-
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
-    if (this.options.nativeBridgeBinary) {
+    {
       if (!this.nativeGoal) throw new TwinnyError("Native Goal recovery is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
       this.nativeGoal.确认可运行(options.threadId);
       if (options.cwd) await this.prepareThreadWorkspace(options.cwd);
@@ -670,47 +629,6 @@ export class CodexAppServer extends EventEmitter {
           model: modelSettings.model, modelProvider: modelSettings.modelProvider, reasoningEffort: modelSettings.effort
         }, true));
     }
-    return this.withGoalResumeLock(options.threadId, () =>
-      this.withGoalResumeLock(options.threadId, (release) => this.resumeGoalLocked(options, release)), "running");
-  }
-
-  private async resumeGoalLocked(options: GoalResumeOptions, release: () => Promise<void>): Promise<import("../types.js").CodexTurnResult> {
-    if (options.cwd) {
-      await this.prepareThreadWorkspace(options.cwd);
-    }
-    const modelSettings = await this.currentModelSettings(options.cwd);
-    const config = await this.threadModelConfig(options.cwd, modelSettings);
-    const goalResumePausedAt = await this.pendingGoalResumeAt(options.threadId);
-    return this.requireBashContext().run({
-      ...options,
-      ...modelSettings,
-      config
-    }, (tracked) =>
-      resumeCodexThreadGoal(this.protocol, {
-        ...tracked,
-        beforeThreadResume: (threadId) => this.appliedThreadModelSettings.delete(threadId),
-        onThreadResumed: (threadId) => this.appliedThreadModelSettings.delete(threadId),
-        goalResumeWasPending: goalResumePausedAt !== undefined,
-        goalResumePausedAt,
-        beforeGoalPause: () => this.markPendingGoalResume(options.threadId, -1),
-        afterGoalPaused: (goal) => this.markPendingGoalResume(options.threadId, goal.updatedAt),
-        afterGoalActivated: () => this.clearPendingGoalResume(options.threadId),
-        afterResumeSetup: release,
-        afterResume: async () => {
-          const updated = await this.updateThreadModelSettings(options.threadId, modelSettings);
-          if (!updated && this.threadSettingsUpdateSupported === false) {
-            return false;
-          }
-          if (!updated) throw new TwinnyError("Could not apply the active model settings to the resumed Goal.", "CODEX_MODEL_SETTINGS_UNCONFIRMED");
-          return true;
-        },
-        afterSettingsValidated: async () => {
-          await this.setGoalDefaultMode(options.threadId, modelSettings);
-          this.rememberThreadModelSettings(options.threadId, modelSettings, config);
-        },
-        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
-        sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
-      }, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
@@ -863,23 +781,6 @@ export class CodexAppServer extends EventEmitter {
     }
   }
 
-  private async setGoalDefaultMode(
-    threadId: string,
-    modelSettings: { model: string; effort: string | null }
-  ): Promise<void> {
-    await updateCodexThreadSettings(this.protocol, {
-      threadId,
-      collaborationMode: {
-        mode: "default",
-        settings: {
-          model: modelSettings.model,
-          reasoning_effort: modelSettings.effort,
-          developer_instructions: null
-        }
-      }
-    });
-  }
-
   private async updateThreadModelSettings(
     threadId: string,
     modelSettings: { model: string; effort: string | null; modelProvider: string }
@@ -901,120 +802,6 @@ export class CodexAppServer extends EventEmitter {
       }
       return false;
     }
-  }
-
-  private pendingGoalResumeFile(): string {
-    return path.join(this.options.codexHome, "twinny-pending-goal-resumes.json");
-  }
-
-  private async withGoalResumeLock<T>(threadId: string, run: (release: () => Promise<void>) => Promise<T>, scope: "resume" | "running" = "resume"): Promise<T> {
-    await fs.mkdir(this.options.codexHome, { recursive: true });
-    const key = createHash("sha256").update(threadId).digest("hex");
-    const target = path.join(this.options.codexHome, `twinny-goal-${scope}-${key}.locktarget`);
-    await fs.appendFile(target, "", { mode: 0o600 });
-    let release: () => Promise<void>;
-    try {
-      release = await properLockfile.lock(target, { realpath: false });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
-        throw new TwinnyError("This Goal is already being recovered.", "CODEX_GOAL_RECOVERY_IN_PROGRESS", error);
-      }
-      throw error;
-    }
-    let released = false;
-    const releaseOnce = async (): Promise<void> => {
-      if (!released) {
-        await release();
-        released = true;
-      }
-    };
-    try {
-      return await run(releaseOnce);
-    } finally {
-      await releaseOnce();
-    }
-  }
-
-  private async readPendingGoalResumeState(): Promise<{ pending: Record<string, number>; legacy: string[]; file: string }> {
-    const original = this.pendingGoalResumeFile();
-    const separate = `${original}.v2`;
-    const read = async (file: string): Promise<unknown> => {
-      try {
-        return JSON.parse(await fs.readFile(file, "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
-      }
-    };
-    const primary = await read(original);
-    const secondary = await read(separate);
-    const legacy = Array.isArray(primary) && primary.every((value) => typeof value === "string") ? primary : [];
-    const hasLegacy = Array.isArray(primary) && primary.every((value) => typeof value === "string");
-    if (!hasLegacy && primary !== undefined && secondary !== undefined) {
-      throw new Error("Conflicting pending Goal recovery state files");
-    }
-    const file = hasLegacy || secondary !== undefined ? separate : original;
-    const parsed = file === separate ? secondary : primary;
-    if (parsed === undefined) return { pending: {}, legacy, file };
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
-        Object.values(parsed).some((value) => typeof value !== "number" || !Number.isFinite(value))) {
-      throw new Error("Invalid pending Goal recovery state");
-    }
-    return { pending: parsed as Record<string, number>, legacy, file };
-  }
-
-  private assertGoalNotInLegacyRecords(threadId: string, legacy: string[]): void {
-    if (legacy.includes(threadId)) {
-      throw new TwinnyError(
-        "This Goal has a legacy recovery record requiring manual review; the original file was preserved.",
-        "CODEX_GOAL_RECOVERY_LEGACY"
-      );
-    }
-  }
-
-  private async pendingGoalResumeAt(threadId: string): Promise<number | undefined> {
-    const state = await this.readPendingGoalResumeState();
-    this.assertGoalNotInLegacyRecords(threadId, state.legacy);
-    return state.pending[threadId];
-  }
-
-  private async updatePendingGoalResumes(threadId: string, update: (pending: Record<string, number>) => void): Promise<void> {
-    await fs.mkdir(this.options.codexHome, { recursive: true });
-    const lockTarget = path.join(this.options.codexHome, "twinny-goal-resume-state.locktarget");
-    await fs.appendFile(lockTarget, "", { mode: 0o600 });
-    const release = await properLockfile.lock(lockTarget, {
-      realpath: false,
-      retries: { retries: 100, minTimeout: 20, maxTimeout: 100 }
-    });
-    let temporary: string | undefined;
-    try {
-      const state = await this.readPendingGoalResumeState();
-      this.assertGoalNotInLegacyRecords(threadId, state.legacy);
-      temporary = `${state.file}.${randomUUID()}.tmp`;
-      update(state.pending);
-      const handle = await fs.open(temporary, "wx", 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(state.pending), "utf8");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await fs.rename(temporary, state.file);
-    } finally {
-      try {
-        if (temporary) await fs.rm(temporary, { force: true });
-      } finally {
-        await release();
-      }
-    }
-  }
-
-  private async markPendingGoalResume(threadId: string, pausedAt: number): Promise<void> {
-    await this.updatePendingGoalResumes(threadId, (pending) => { pending[threadId] = pausedAt; });
-  }
-
-  private async clearPendingGoalResume(threadId: string): Promise<void> {
-    await this.updatePendingGoalResumes(threadId, (pending) => { delete pending[threadId]; });
   }
 
   private requireBashContext(): CodexBashContext {

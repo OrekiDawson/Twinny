@@ -1016,7 +1016,7 @@ async fn 运行(
                 },
                 Some(目标控制事件::协调响应 { 帧 }) => {
                     if let Some(编号) = 帧["requestId"].as_str() { 恢复请求编号.remove(编号); 命令预算.释放(编号); }
-                    if matches!(帧["type"].as_str(), Some("goal/pauseResponse" | "goal/updateResponse")) && 帧["error"]["outcomeUnknown"] == true
+                    if matches!(帧["type"].as_str(), Some("goal/pauseResponse" | "goal/updateResponse" | "goal/clearResponse")) && 帧["error"]["outcomeUnknown"] == true
                         && let Some(线程) = 帧["threadId"].as_str() {
                         原始隔离.标记未知(Some(线程.to_owned()));
                         if let Some(项) = 运行租约表.get_mut(线程) { 项.待交付 = None; 项.已终态 = false; }
@@ -1232,6 +1232,7 @@ async fn 运行(
                                     while 目录.join("hold").exists() && Instant::now() < 截止 {
                                         std::thread::sleep(Duration::from_millis(5));
                                     }
+                                    let _ = std::fs::write(目录.join("exited"), b"");
                                 }
                                 let 根 = 解析主目录(home.as_deref().map(std::path::Path::as_os_str), &cwd, dirs::home_dir());
                                 !matches!(根.map(|根| goal_unknown_store::is_blocked(&根, &线程)), Some(Ok(false)))
@@ -1626,7 +1627,7 @@ async fn 运行(
                         };
                         if let Err(e) = 输出(输出队列, 字节, 值) { break Err(e.into()); }
                     },
-                    Some(种类 @ ("goal/pause" | "goal/update")) => {
+                    Some(种类 @ ("goal/pause" | "goal/update" | "goal/clear")) => {
                         let 字符串 = |键: &str| 消息.get(键).and_then(Value::as_str).unwrap_or("").to_owned();
                         let 操作 = 字符串("operationId");
                         let 线程 = 字符串("threadId");
@@ -1640,11 +1641,12 @@ async fn 运行(
                         let 等待初始响应 = 运行协调表.contains_key(&线程);
                         let 守卫 = 运行租约表.get(&线程).map(|项| 项.守卫.clone());
                         let 更新 = 种类 == "goal/update";
+                        let 清除 = 种类 == "goal/clear";
                         let objective = 消息.get("objective").and_then(Value::as_str).filter(|值| !值.is_empty()).map(str::to_owned);
                         let 有效 = 消息.as_object().is_some_and(|值| 值.len() == if 更新 { 6 } else { 5 }) && (!更新 || objective.is_some()) && !操作.is_empty() && !线程.is_empty()
                             && 代次.is_some() && 恢复请求编号.len() < 64
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
-                        let mut 帧 = json!({"type":if 更新 { "goal/updateResponse" } else { "goal/pauseResponse" },"requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本});
+                        let mut 帧 = json!({"type":if 更新 { "goal/updateResponse" } else if 清除 { "goal/clearResponse" } else { "goal/pauseResponse" },"requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本});
                         if let (true, Some(服务), Some(守卫)) = (有效, 服务, 守卫)
                             && 命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len())) {
                             暂停守卫表.insert(编号.clone(), (服务.clone(), 守卫));
@@ -1666,10 +1668,17 @@ async fn 运行(
                                 if !就绪 {
                                     帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal preparation ended before command"});
                                 } else {
-                                    let 结果 = if 更新 { 服务.更新目标(objective.expect("validated objective")).await.map(|值| 值.map(Some)) } else { 服务.暂停().await };
+                                    let 结果 = if 更新 {
+                                        服务.更新目标(objective.expect("validated objective")).await.map(|值| 值.map(Some))
+                                    } else if 清除 {
+                                        服务.清除().await.map(|值| 值.map(|()| None::<Value>))
+                                    } else {
+                                        服务.暂停().await
+                                    };
                                     match 结果 {
+                                        Ok(Ok(_)) if 清除 => 帧["result"] = json!({}),
                                         Ok(Ok(目标)) => 帧["result"] = json!({"goal":目标}),
-                                        Ok(Err(编排错误::请求(恢复请求错误::不可用))) if 更新 => 帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal command was not dispatched"}),
+                                        Ok(Err(编排错误::请求(恢复请求错误::不可用))) if 更新 || 清除 => 帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal command was not dispatched"}),
                                         _ => 帧["error"] = json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal command outcome is unknown"}),
                                     }
                                 }
@@ -2255,6 +2264,7 @@ mod tests {
         assert_eq!(桥.读取()["message"]["id"], 42);
 
         std::fs::remove_file(目录.join("entered")).unwrap();
+        std::fs::remove_file(目录.join("exited")).unwrap();
         std::fs::write(目录.join("hold"), b"").unwrap();
         桥.发送(json!({"type":"sendCancelable","ticket":1,"message":{"id":43,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         等待进入();
@@ -2269,6 +2279,11 @@ mod tests {
             "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
         );
         std::fs::remove_file(目录.join("hold")).unwrap();
+        let 截止 = Instant::now() + Duration::from_secs(5);
+        while !目录.join("exited").exists() {
+            assert!(Instant::now() < 截止, "cancelled check did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         桥.发送(json!({"type":"goal/run","operationId":"lease","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
         loop {
             let 帧 = 桥.读取();

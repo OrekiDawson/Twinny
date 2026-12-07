@@ -290,6 +290,16 @@ mod tests {
             fs::read_to_string(目录.0.join("twinny-pending-goal-resumes.json")).unwrap(),
             原文
         );
+        fs::rename(
+            目录.0.join("twinny-pending-goal-resumes.json"),
+            目录.0.join("twinny-pending-goal-resumes.json.backup"),
+        )
+        .unwrap();
+        assert_eq!(读取状态(&目录.0).unwrap().标记("other").unwrap(), Some(7.0));
+        assert_eq!(
+            fs::read_to_string(目录.0.join("twinny-pending-goal-resumes.json.backup")).unwrap(),
+            原文
+        );
     }
 
     #[test]
@@ -305,6 +315,10 @@ mod tests {
             assert!(读取状态(&目录.0).is_err());
             assert_eq!(fs::read_to_string(目录.0.join(文件)).unwrap(), 内容);
         }
+        fs::remove_file(目录.0.join(文件)).unwrap();
+        fs::create_dir(目录.0.join(文件)).unwrap();
+        assert!(读取状态(&目录.0).is_err());
+        assert!(目录.0.join(文件).is_dir());
     }
 
     #[tokio::test]
