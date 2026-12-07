@@ -4687,7 +4687,7 @@ mod tests {
         assert!(is_blocked(&目录, "t").unwrap());
         assert!(锁.is_dir());
         let 进程 = test_app_server(
-            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"$线程读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$线程读取请求.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $目标读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$目标读取请求.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
             r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
         )
         .await;
