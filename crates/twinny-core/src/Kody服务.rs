@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -154,7 +153,6 @@ pub struct Kody服务 {
     gh程序: PathBuf,
     git程序: PathBuf,
     审查协调器: Arc<Mutex<审查协调器>>,
-    已见意见: Arc<Mutex<HashSet<String>>>,
 }
 
 struct 审查触发锁 {
@@ -265,7 +263,6 @@ impl Default for Kody服务 {
             gh程序: PathBuf::from(if cfg!(windows) { "gh.exe" } else { "gh" }),
             git程序: PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }),
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
-            已见意见: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 }
@@ -277,7 +274,6 @@ impl Kody服务 {
             gh程序: gh,
             git程序: git,
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
-            已见意见: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -672,10 +668,6 @@ impl Kody服务 {
     ) -> Result<Value, Kody执行错误> {
         let 同步 = self.同步(目标, 上下文).await?;
         let mut 意见 = Vec::new();
-        let mut 已见意见 = self
-            .已见意见
-            .lock()
-            .map_err(|_| Kody执行错误::协调状态不可用)?;
         if let Some(线程) = 同步.get("threads").and_then(Value::as_array) {
             for 项 in 线程 {
                 let Some(线程标识) = 项.get("id").and_then(Value::as_str) else {
@@ -713,7 +705,7 @@ impl Kody服务 {
                         "threadId":线程标识,
                         "kind":"thread",
                         "status":状态,
-                        "new":!已见意见.contains(&标识),
+                        "new":null,
                         "severity":严重度.名称(),
                         "path":项.get("path").and_then(Value::as_str),
                         "line":项.get("line").and_then(Value::as_u64),
@@ -739,7 +731,7 @@ impl Kody服务 {
                     "id":标识,
                     "kind":"root-comment",
                     "status":"unknown",
-                    "new":!已见意见.contains(&标识),
+                    "new":null,
                     "severity":严重度.名称(),
                     "author":项.pointer("/author/login").and_then(Value::as_str),
                     "body":正文,
@@ -763,7 +755,7 @@ impl Kody服务 {
                     "id":标识,
                     "kind":"review",
                     "status":项.get("state").and_then(Value::as_str).unwrap_or("unknown").to_ascii_lowercase(),
-                    "new":!已见意见.contains(&标识),
+                    "new":null,
                     "severity":严重度.名称(),
                     "commitSha":项.pointer("/commit/oid").and_then(Value::as_str),
                     "author":项.pointer("/author/login").and_then(Value::as_str),
@@ -775,7 +767,6 @@ impl Kody服务 {
         }
         let 筛选后: Vec<Value> = 意见
             .into_iter()
-            .filter(|项| !筛选.仅新增 || 项.get("new").and_then(Value::as_bool) == Some(true))
             .filter(|项| {
                 !筛选.仅未解决 || 项.get("status").and_then(Value::as_str) == Some("unresolved")
             })
@@ -788,11 +779,6 @@ impl Kody服务 {
                         .is_some_and(|等级| 筛选.严重度.contains(&等级))
             })
             .collect();
-        for 项 in &筛选后 {
-            if let Some(标识) = 项.get("id").and_then(Value::as_str) {
-                已见意见.insert(标识.to_owned());
-            }
-        }
         Ok(json!({
             "repository":同步.get("repository"),
             "pullRequest":同步.get("pullRequest"),
@@ -800,6 +786,7 @@ impl Kody服务 {
             "paginationComplete":同步.get("paginationComplete"),
             "findings":筛选后,
             "count":筛选后.len(),
+            "deliveryStatus":"unknown",
         }))
     }
 
@@ -1416,6 +1403,9 @@ fn 显示意见(结果: &Value) -> String {
             .map_or(String::new(), |值| format!(" {值}"));
         行.push(format!("- [{严重度}/{状态}] {路径}{行号}{链接}"));
     }
+    if 结果.get("deliveryStatus").and_then(Value::as_str) == Some("unknown") {
+        行.push("投递状态未知，--new 包含所有未确认意见。".to_string());
+    }
     行.join("\n")
 }
 
@@ -1755,6 +1745,81 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn 意见查询和未确认发送不会消费后续查询() {
+        struct 临时目录守卫(std::path::PathBuf);
+        impl Drop for 临时目录守卫 {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let 临时目录 = 临时目录守卫(std::env::temp_dir().join(format!(
+            "twinny-kody-findings-{}-{编号}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&临时目录.0).unwrap();
+        let 源码 = 临时目录.0.join("fixture.rs");
+        let 程序 = 临时目录.0.join(if cfg!(windows) {
+            "fixture.exe"
+        } else {
+            "fixture"
+        });
+        std::fs::write(&源码, r####"
+use std::env;
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.iter().any(|x| x == "graphql") {
+        let nodes = (0..21).map(|i| format!(r#"{{"id":"comment{}","body":"issue","url":"https://example.com/{}"}}"#, i, i)).collect::<Vec<_>>().join(",");
+        println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}]}},"reviews":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}}}}}}}}}}"#, nodes);
+    } else if args.iter().any(|x| x == "view") {
+        println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
+    } else { println!("fixture"); }
+}
+"####).unwrap();
+        let 编译 = std::process::Command::new("rustc")
+            .arg(&源码)
+            .arg("-o")
+            .arg(&程序)
+            .output()
+            .unwrap();
+        assert!(
+            编译.status.success(),
+            "{}",
+            String::from_utf8_lossy(&编译.stderr)
+        );
+        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序);
+        let 上下文 = Kody运行上下文 {
+            工作树: 临时目录.0.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + std::time::Duration::from_secs(60),
+        };
+        let 命令 = "/kody findings --repo example/repo --pr 108 --new";
+        let 首次 = 服务.执行(命令, &上下文).await.unwrap();
+        assert_eq!(首次["count"], 21);
+        assert_eq!(首次["deliveryStatus"], "unknown");
+        assert!(
+            首次["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|项| 项["new"].is_null())
+        );
+        let 展示 = 显示意见(&首次);
+        assert!(展示.contains("https://example.com/19"));
+        assert!(!展示.contains("https://example.com/20"));
+        // No delivery receipt is provided after the first query.
+        let 再次 = 服务.执行(命令, &上下文).await.unwrap();
+        assert_eq!(再次["findings"], 首次["findings"]);
+        assert_eq!(再次["count"], 21);
+        assert_eq!(再次["deliveryStatus"], "unknown");
+    }
+
     #[test]
     fn 审查流程成功但代码审查跳过或缺失时不确认覆盖或触发复审() {
         for 阶段 in [
@@ -1869,6 +1934,17 @@ mod tests {
         assert!(显示.contains("Kody 意见：1"));
         assert!(显示.contains("[high/unresolved] src/example.ts:42"));
         assert!(!显示.contains("外部评论正文不得进入展示"));
+    }
+
+    #[test]
+    fn 意见展示明确说明投递状态未知() {
+        let 显示 = 显示意见(&json!({
+            "findings": [{"severity":"high", "status":"unresolved"}],
+            "count": 1,
+            "deliveryStatus": "unknown"
+        }));
+        assert!(显示.contains("投递状态未知"));
+        assert!(显示.contains("--new"));
     }
 
     #[test]
