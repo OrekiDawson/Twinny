@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +23,15 @@ const stage = mkdtempSync(path.join(root, ".release-stage-"));
 try {
   for (const entry of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "dist", "migrations", "configs", "README.md", "LICENSE"]) {
     cpSync(path.join(root, entry), path.join(stage, entry), { recursive: true });
+  }
+  const nativeDir = process.env.TWINNY_NATIVE_ARTIFACTS;
+  if (!nativeDir) throw new Error("TWINNY_NATIVE_ARTIFACTS must contain native bridge builds");
+  for (const target of ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin"]) {
+    const executable = `twinny-app-server-bridge${target.includes("windows") ? ".exe" : ""}`;
+    const destination = path.join(stage, "dist", "native", target, executable);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyFileSync(path.join(nativeDir, `native-${target}`, executable), destination, constants.COPYFILE_EXCL);
+    if (!target.includes("windows")) chmodSync(destination, 0o755);
   }
   const 换行检查 = spawnSync("uv", ["run", "--locked", "python", "-B", "scripts/检查换行.py", "--prepare-release", stage], { cwd: root, stdio: "inherit", windowsHide: process.platform === "win32" });
   if (换行检查.error) throw 换行检查.error;
