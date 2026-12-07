@@ -900,9 +900,27 @@ impl Kody服务 {
                     .all(|键| 项.结果.get(*键) == 结果.get(*键))
             }) {
                 项.有效截止 = 当前 + 意见快照有效期;
-                let 结果 = Arc::clone(&项.结果);
+                let 续页匹配 = 当前页["nextOffset"]
+                    .as_u64()
+                    .and_then(|值| usize::try_from(值).ok())
+                    .is_some_and(|值| 项.续页.contains(&(2, 值)));
+                let 旧结果 = Arc::clone(&项.结果);
+                let 旧标识 = 项.标识.clone();
                 drop(缓存);
-                return 意见分页结果(&结果, 1, 0);
+                if 续页匹配
+                    && 旧标识.len() == 快照.len()
+                    && let Some((前缀, 尾部)) = 当前页["nextPage"]
+                        .as_str()
+                        .and_then(|值| 值.rsplit_once(" --snapshot "))
+                    && 尾部 == 快照
+                {
+                    let 下一页 = format!("{前缀} --snapshot {旧标识}");
+                    let mut 当前页 = 当前页;
+                    当前页["snapshot"] = json!(旧标识);
+                    当前页["nextPage"] = json!(下一页);
+                    return Ok(当前页);
+                }
+                return 意见分页结果(&旧结果, 1, 0);
             }
             if 缓存.len() >= 意见快照数量上限
                 || 字节 > 意见快照字节上限.saturating_sub(缓存.iter().map(|项| 项.字节).sum())
@@ -1673,6 +1691,7 @@ fn 意见分页结果(
     };
     预算页["findings"] = json!([]);
     if let Some(模板) = 快照["nextPage"].as_str() {
+        // 此片段须与首页生成的续页命令一致；最大整数预留页码和偏移的最长编码。
         预算页["nextPage"] = json!(模板.replace(
             " --page 2 --snapshot ",
             &format!(" --page {} --offset {} --snapshot ", usize::MAX, usize::MAX)
@@ -1712,6 +1731,10 @@ fn 意见分页结果(
         let 新增字节 = 条目字节(项)?;
         if 已用字节.saturating_add(新增字节) > 意见响应字节上限 {
             if 条目.is_empty() {
+                if 符合响应字节上限(&构造(std::slice::from_ref(项))?)? {
+                    条目.push(项.clone());
+                    break;
+                }
                 let 链接 = 项
                     .get("url")
                     .and_then(Value::as_str)
@@ -2224,6 +2247,28 @@ fi
     }
 
     #[test]
+    fn 末条意见在实际字节边界内保留正文() {
+        let mut 快照 = json!({"findings":[{"id":"first"},{"id":"last","body":"","url":"https://example.com/last"}],"count":2,"nextPage":"/kody findings --page 2 --snapshot a"});
+        let 空页 = 意见分页结果(&快照, 2, 1).unwrap();
+        let 基础 = serde_json::to_vec(&空页).unwrap().len()
+            + serde_json::to_vec(&显示意见(&空页)).unwrap().len();
+        快照["findings"][1]["body"] = json!("x".repeat(意见响应字节上限 - 基础));
+        let 页 = 意见分页结果(&快照, 2, 1).unwrap();
+        assert!(页["findings"][0]["body"].is_string());
+        assert!(页["findings"][0].get("bodyOmitted").is_none());
+        assert_eq!(
+            serde_json::to_vec(&页).unwrap().len()
+                + serde_json::to_vec(&显示意见(&页)).unwrap().len(),
+            意见响应字节上限
+        );
+        快照["findings"][1]["body"] = json!("x".repeat(意见响应字节上限 - 基础 + 1));
+        assert_eq!(
+            意见分页结果(&快照, 2, 1).unwrap()["findings"][0]["bodyOmitted"],
+            true
+        );
+    }
+
+    #[test]
     fn 字节限制按实际偏移分页且不丢意见() {
         let 大 = "x".repeat(意见响应字节上限 / 2 + 100);
         let 超大 = "y".repeat(意见响应字节上限);
@@ -2324,7 +2369,7 @@ fn main() {
         let 创建时间 = 服务.意见快照.lock().unwrap()[0].创建时间;
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
-            缓存[0].有效截止 = Instant::now() + Duration::from_secs(1);
+            缓存[0].有效截止 = Instant::now() + Duration::from_secs(5 * 60);
         }
         let (并发一, 并发二) = tokio::join!(服务.执行(命令, &上下文), 服务.执行(命令, &上下文));
         assert_eq!(并发一.unwrap()["snapshot"], 首次["snapshot"]);
