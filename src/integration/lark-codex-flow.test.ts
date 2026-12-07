@@ -2059,7 +2059,15 @@ function writeActionFiles(action, message) {
 function emitAction(action, message) {
   writeActionFiles(action, message);
   if (action.notify) {
-    send({ method: action.notify.method, params: materialize(action.notify.params, message) }, action.delayMs ?? 0);
+    const notification = { method: action.notify.method, params: materialize(action.notify.params, message) };
+    const emitNotification = () => {
+      if (notification.method === "thread/goal/updated" && notification.params.goal?.threadId) {
+        goals.set(notification.params.goal.threadId, notification.params.goal);
+      }
+      send(notification);
+    };
+    if ((action.delayMs ?? 0) > 0) setTimeout(emitNotification, action.delayMs);
+    else emitNotification();
   }
   if (action.request) {
     send({ id: action.request.id, method: action.request.method, params: materialize(action.request.params, message) }, action.delayMs ?? 0);
@@ -2104,11 +2112,11 @@ function handleRequest(message) {
   if (custom?.error) {
     send({ id: message.id, error: custom.error });
   } else {
-    const result = custom?.reply ?? defaultResult(message, method, nth);
-    if (custom && method === "thread/goal/set" && result?.goal) {
-      goals.set(message.params.threadId, result.goal);
+    const 响应结果 = custom?.reply ?? defaultResult(message, method, nth);
+    if (custom && method === "thread/goal/set" && 响应结果?.goal) {
+      goals.set(message.params.threadId, 响应结果.goal);
     }
-    send({ id: message.id, result });
+    send({ id: message.id, result: 响应结果 });
   }
   if (!custom && method === "thread/goal/set") {
     emitDefaultGoalCompletion(message);
