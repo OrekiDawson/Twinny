@@ -17,7 +17,14 @@ pub fn read_workspace_file(root: &Path, relative: &Path, max_bytes: usize) -> io
         ));
     }
     let dir = Dir::open_ambient_dir(root, ambient_authority())?;
-    let file = dir.open(relative)?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK);
+    }
+    let file = dir.open_with(relative, &options)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -61,6 +68,39 @@ mod tests {
         assert!(read_workspace_file(&root, Path::new("inside"), 5).is_err());
         assert!(read_workspace_file(&root, Path::new("../outside"), 32).is_err());
         assert!(read_workspace_file(&root, &root.join("inside"), 32).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_without_waiting_for_writer() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-fifo-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(root.join("pipe"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let test_root = root.clone();
+        std::thread::spawn(move || {
+            send.send(read_workspace_file(&test_root, Path::new("pipe"), 32).is_err())
+                .unwrap()
+        });
+        assert!(
+            receive
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -125,6 +165,14 @@ mod tests {
         assert_eq!(fs::read(swap.join("file")).unwrap(), b"outside secret");
         assert!(read_workspace_file(&root, Path::new("swap/file"), 128).is_err());
         fs::remove_dir(&swap).unwrap();
+        fs::create_dir(&swap).unwrap();
+        fs::write(swap.join("file"), b"inside").unwrap();
+        assert_eq!(
+            read_workspace_file(&root, Path::new("swap/file"), 128).unwrap(),
+            b"inside"
+        );
+        fs::remove_file(swap.join("file")).unwrap();
+        fs::remove_dir(&swap).unwrap();
         let stop = Arc::new(AtomicBool::new(true));
         let running = stop.clone();
         let count = Arc::new(AtomicUsize::new(0));
@@ -153,11 +201,9 @@ mod tests {
         started
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let mut reads = 0;
         for _ in 0..5000 {
             if let Ok(bytes) = read_workspace_file(&root, Path::new("swap/file"), 128) {
                 assert!(bytes.is_empty() || bytes == b"inside");
-                reads += 1;
             }
         }
         stop.store(false, Ordering::Relaxed);
@@ -166,7 +212,6 @@ mod tests {
             count.load(Ordering::Relaxed) > 0,
             "race did not create a junction"
         );
-        assert!(reads > 0, "race did not observe an inside file");
         fs::remove_dir_all(base).unwrap();
     }
 }
