@@ -16043,7 +16043,7 @@ async function resolveWorkspaceFileForLark(
 
 function isPathInside(candidate: string, base: string): boolean {
   const relative = path.relative(base, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 function formatSendToLarkError(reason: string): string {

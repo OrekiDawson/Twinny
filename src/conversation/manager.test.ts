@@ -17819,6 +17819,31 @@ describe("ConversationManager", () => {
     expect(lark.replyPost).toHaveBeenCalledWith("m1", [[{ tag: "md", text: "see attachment\n📎 report.txt" }]]);
   });
 
+  it("允许工作区内双点前缀文件并拒绝父目录穿越", async () => {
+    const 根目录 = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-upload-boundary-"));
+    const 工作区 = path.join(根目录, "workspace");
+    fs.mkdirSync(工作区);
+    const 读取文件 = vi.fn(async (_工作区: string, 相对路径: string) => Buffer.from(相对路径));
+    const 上传文件 = vi.fn(async () => ({ fileKey: "uploaded" }));
+    const 会话管理器 = createManager({
+      readWorkspaceFile: 读取文件,
+      larkFiles: { downloadMessageResource: vi.fn(), uploadFile: 上传文件 }
+    });
+    const 准备回复 = 会话管理器 as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<unknown> };
+    const 合法路径 = path.join(工作区, "..report.txt");
+    const 外部路径 = path.join(根目录, "private.txt");
+
+    await 准备回复.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${合法路径}"></file>`, 工作区);
+    expect(读取文件).toHaveBeenCalledWith(工作区, "..report.txt");
+    expect(上传文件).toHaveBeenCalledWith(expect.objectContaining({ body: Buffer.from("..report.txt") }));
+
+    const 结果 = await 准备回复.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${外部路径}"></file>`, 工作区);
+    expect(读取文件).toHaveBeenCalledTimes(1);
+    expect(上传文件).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(结果)).toContain("文件不在 workspace 内");
+    fs.rmSync(根目录, { recursive: true, force: true });
+  });
+
   it("rejects workspace uploads when the restricted bridge is missing", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-no-reader-"));
     const filePath = path.join(root, "report.txt");
