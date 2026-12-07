@@ -120,7 +120,10 @@ describe("原生桥接传输", () => {
     const 已写入: Record<string, unknown>[] = [];
     输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
     const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
-    const 结果 = 调用.执行("/kody status --pr 63", "C:/work");
+    await expect(调用.执行("/kody status", "C:/work", 25_000, undefined as never))
+      .rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
+    expect(已写入).toHaveLength(0);
+    const 结果 = 调用.执行("/kody status --pr 63", "C:/work", 25_000, "host");
     const 请求编号 = 已写入[0]!.requestId;
     expect(已写入[0]).toMatchObject({
       type: "command/execute",
@@ -151,14 +154,14 @@ describe("原生桥接传输", () => {
     输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
     const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
     try {
-      const 无效 = 调用.执行("/kody help", "C:/work", 1_000);
+      const 无效 = 调用.执行("/kody help", "C:/work", 1_000, "guest");
       调用.处理事件({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
       await expect(无效).rejects.toMatchObject({ code: "COMMAND_PROTOCOL_INVALID" });
-      const 超时 = 调用.执行("/kody status", "C:/work", 1_000);
+      const 超时 = 调用.执行("/kody status", "C:/work", 1_000, "guest");
       const 超时检查 = expect(超时).rejects.toMatchObject({ code: "COMMAND_TIMEOUT" });
       await vi.advanceTimersByTimeAsync(1_000);
       await 超时检查;
-      const 关闭 = 调用.执行("/kody sync", "C:/work", 1_000);
+      const 关闭 = 调用.执行("/kody sync", "C:/work", 1_000, "guest");
       const 关闭检查 = expect(关闭).rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
       调用.关闭();
       await 关闭检查;

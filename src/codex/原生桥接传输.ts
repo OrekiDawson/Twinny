@@ -247,11 +247,12 @@ export class 原生命令调用 {
   执行(
     输入: string,
     工作树: string,
-    超时 = 25_000,
-    调用者: "host" | "guest" = "host"
+    超时: number,
+    调用者: "host" | "guest"
   ): Promise<Kody执行结果> {
     if (!输入 || Buffer.byteLength(输入) > 命令输入上限 || !工作树 ||
-        !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 30_000) {
+        !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 30_000 ||
+        (调用者 !== "host" && 调用者 !== "guest")) {
       return Promise.reject(new TwinnyError("Kody command input is unavailable", "COMMAND_INVALID_ARGUMENT"));
     }
     if (this.等待中.size >= 命令等待上限) {

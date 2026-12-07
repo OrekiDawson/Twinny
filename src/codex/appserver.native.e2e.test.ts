@@ -85,6 +85,27 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     }
   }, 30000);
 
+  it("denies guest Kody operations over the real native bridge", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-guest-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({
+      profile: "guest", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace.txt") }, requestTimeoutMs: 5000
+    });
+    try {
+      await server.start();
+      await expect(server.执行原生命令("/kody help", dir)).resolves.toMatchObject({ command: { namespace: "kody" } });
+      for (const command of ["/kody status", "/kody findings", "/kody sync", "/kody review"]) {
+        await expect(server.执行原生命令(command, dir)).rejects.toMatchObject({ code: "COMMAND_PERMISSION_DENIED" });
+      }
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it("probes configuration and Goal events over the real bridge with a simulated upstream", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-appserver-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
