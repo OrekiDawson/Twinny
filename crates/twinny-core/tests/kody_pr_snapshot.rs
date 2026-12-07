@@ -43,10 +43,11 @@ case "$1 $2" in
   '--version '|'auth status') exit 0 ;;
   'pr view')
     printf 'view\n' >> gh.log
-    if [ "$(wc -l < gh.log)" -eq 2 ]; then
+    views=$(wc -l < gh.log)
+    if [ "$views" -eq 2 ] || { [ "$views" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
-      printf 'contended\n' > lock-probe
-      if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
+      printf 'contended\n' >> lock-probe
+      if [ "$views" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
     fi
     head=old-head
     if [ -f changed ] || { [ -f seen ] && [ -f change-on-lock ]; }; then head=new-head; fi
@@ -97,7 +98,11 @@ esac
     let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
     assert_eq!(
         std::fs::read_to_string(根.0.join("lock-probe")).unwrap(),
-        "contended\n"
+        if matches!(变化, "lock" | "timeout") {
+            "contended\n"
+        } else {
+            "contended\ncontended\n"
+        }
     );
     let 探测 = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "探测预留", "--ignored"])
