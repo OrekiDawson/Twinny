@@ -189,6 +189,8 @@ impl Drop for 审查触发锁 {
         if !self.保留 {
             let _ = std::fs::remove_dir_all(&self.路径);
         }
+        // 显式解锁，避免 fork 或复制的文件句柄延长锁的生命周期。
+        let _ = self._拥有锁.unlock();
     }
 }
 
@@ -2902,6 +2904,26 @@ fn main() {
         let 新锁 = 获取审查触发锁于根(&仓库, 编号, &根).unwrap();
         assert!(新锁.is_some());
         drop(新锁);
+        std::fs::remove_dir_all(根).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 拥有者释放后句柄副本不能延长锁的生命周期() {
+        let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let 根 = std::env::temp_dir().join(format!("Kody服务-锁副本测试-{编号}"));
+        let 锁 = 获取审查触发锁于根(&仓库, 108, &根).unwrap().unwrap();
+        let 副本 = 锁._拥有锁.try_clone().unwrap();
+        assert!(获取审查触发锁于根(&仓库, 108, &根).unwrap().is_none());
+        drop(锁);
+        let 新锁 = 获取审查触发锁于根(&仓库, 108, &根).unwrap();
+        assert!(新锁.is_some(), "锁句柄副本使释放后的锁仍被占用");
+        drop(新锁);
+        drop(副本);
         std::fs::remove_dir_all(根).unwrap();
     }
 
