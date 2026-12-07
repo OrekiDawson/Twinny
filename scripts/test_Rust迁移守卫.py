@@ -86,7 +86,7 @@ class GuardTests(unittest.TestCase):
             "legacyPaths": [], "forbiddenImports": ["legacy"], "forbiddenDependencies": [],
             "forbiddenPackageEntries": []}]
         self.save()
-        self.write("src/large.ts", "const text = `" + "a" * 1000000 + "`;\n")
+        self.write("src/大型模板.ts", "const 模板文本 = `" + "a" * 1000000 + "`;\n")
         with mock.patch.object(guard, "明确的字符串范围", wraps=guard.明确的字符串范围) as 扫描:
             self.assertEqual(guard.检查迁移守卫(self.root), [])
             扫描.assert_not_called()
