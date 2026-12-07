@@ -456,7 +456,7 @@ test("双父合并后的主干边界仍拒绝未授权增长", (t) => 隔离Git�
 test("范围核验保留早期违规并在快照读取失败后继续", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
   const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
   写入(适配器, "export const 首次未获授权 = true;\n");
-  const 坏提交 = 提交();
+  提交();
   const 路径字节 = Buffer.concat([
     Buffer.from(path.join(仓库根目录, "src") + path.sep),
     Buffer.from("无效-UTF-8-"),
@@ -464,10 +464,10 @@ test("范围核验保留早期违规并在快照读取失败后继续", { skip: 
     Buffer.from(".ts"),
   ]);
   writeFileSync(路径字节, "export {};\n");
-  提交();
+  const 坏提交 = 提交();
   rmSync(路径字节);
   const 清理提交 = 提交();
-  写入(适配器, "export const 后续未获授权 = true;\n");
+  写入(适配器, "export const 后续再次未获授权 = true;\n");
   const 头提交 = 提交();
   const 报告 = [];
 
