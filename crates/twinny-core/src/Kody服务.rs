@@ -1453,6 +1453,9 @@ fn 显示审查(结果: &Value) -> String {
         format!("审查覆盖：{覆盖}"),
         format!("已发送：{}", if 已提交 { "是" } else { "否" }),
     ];
+    if 状态 == "coordination_busy" {
+        行.push("审查触发协调繁忙，请稍后重试。".to_owned());
+    }
     if let Some(提交) = 结果.get("headSha").and_then(Value::as_str) {
         行.push(format!("HEAD：{提交}"));
     }
@@ -1724,6 +1727,18 @@ mod tests {
         let 当前失败 = vec![json!({"status":"partial_error","reviewedCommitSha":"head"})];
         assert_eq!(覆盖状态("head", &当前失败, None, None), "failed");
         assert_eq!(覆盖状态("head", &[], None, None), "unknown");
+    }
+
+    #[test]
+    fn 协调繁忙的审查展示明确提示重试且不声称已有审查() {
+        let 显示 = 显示审查(&json!({
+            "status": "coordination_busy",
+            "coverage": "unknown",
+            "submitted": false,
+        }));
+        assert!(显示.contains("审查触发协调繁忙，请稍后重试"));
+        assert!(显示.contains("已发送：否"));
+        assert!(!显示.contains("已有审查"));
     }
 
     #[test]
