@@ -524,6 +524,14 @@ mod 命令命名空间测试 {
             解析斜杠命令("/kody status").unwrap()
         );
         assert!(解析斜杠命令("/KODYx status").is_err());
+        for 空白 in ['\u{00a0}', '\u{2028}', '\u{feff}', '\u{000b}'] {
+            let 命令 = format!("{空白}/KODY{空白}status{空白}");
+            assert_eq!(
+                解析斜杠命令(&命令).unwrap(),
+                解析斜杠命令("/kody status").unwrap()
+            );
+        }
+        assert!(解析斜杠命令("/KODY\u{0085}status").is_err());
     }
 }
 
@@ -718,7 +726,7 @@ fn 分词(输入: &str) -> Result<Vec<String>, 命令错误> {
     let mut 当前 = String::new();
     let mut 引号: Option<char> = None;
     let mut 转义 = false;
-    for 字符 in 输入.trim().chars() {
+    for 字符 in 输入.trim_matches(是消息空白).chars() {
         if 转义 {
             当前.push(字符);
             转义 = false;
@@ -738,7 +746,7 @@ fn 分词(输入: &str) -> Result<Vec<String>, 命令错误> {
         }
         match 字符 {
             '\'' | '"' => 引号 = Some(字符),
-            ' ' | '\t' | '\r' | '\n' => {
+            字符 if 是消息空白(字符) => {
                 if !当前.is_empty() {
                     词.push(std::mem::take(&mut 当前));
                 }
@@ -756,6 +764,10 @@ fn 分词(输入: &str) -> Result<Vec<String>, 命令错误> {
         词.push(当前);
     }
     Ok(词)
+}
+
+fn 是消息空白(字符: char) -> bool {
+    matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
