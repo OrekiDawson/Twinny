@@ -515,9 +515,14 @@ impl Kody服务 {
     ) -> Result<Value, Kody执行错误> {
         let 定位 = self.定位(目标, 上下文).await?;
         let 历史 = self.审查历史(&定位, 上下文).await?;
-        let 当前 = 当前覆盖(&定位.拉取请求.头提交, &历史);
+        let 当前判定 = 可复用覆盖(&历史, &定位.拉取请求.头提交);
+        let 当前 = 当前判定.as_ref().ok().and_then(Clone::clone);
         let 活动 = 活动审查(&历史);
-        let 覆盖 = 覆盖状态(&定位.拉取请求.头提交, &历史, 活动.as_ref(), 当前.as_ref());
+        let 覆盖 = if 当前判定.is_err() && 活动.is_none() {
+            "unknown"
+        } else {
+            覆盖状态(&定位.拉取请求.头提交, &历史, 活动.as_ref(), 当前.as_ref())
+        };
         Ok(json!({
             "status":覆盖,
             "repository":定位.仓库.全名(),
@@ -1607,6 +1612,10 @@ fn 可复用覆盖(历史: &[Value], 头提交: &str) -> Result<Option<Value>, K
                 "Kody 审查阶段状态未知，未触发审查",
             ));
         }
+        if matches!(状态, Some("error" | "failed" | "partial_error")) && 提交 == Some(头提交)
+        {
+            return Ok(None);
+        }
         if 状态 == Some("success") && 提交 == Some(头提交) {
             return Ok(Some(项.clone()));
         }
@@ -1618,14 +1627,6 @@ fn 活动审查(历史: &[Value]) -> Option<Value> {
     历史.iter().find_map(|项| {
         let 状态 = 项.get("status")?.as_str()?;
         matches!(状态, "in_progress" | "pending").then(|| 项.clone())
-    })
-}
-
-fn 当前覆盖(头提交: &str, 历史: &[Value]) -> Option<Value> {
-    历史.iter().find_map(|项| {
-        let 状态 = 项.get("status")?.as_str()?;
-        let 已审提交 = 项.get("reviewedCommitSha")?.as_str()?;
-        (状态 == "success" && 已审提交 == 头提交).then(|| 项.clone())
     })
 }
 
@@ -1690,7 +1691,6 @@ mod tests {
                 json!({"automationExecution":{"status":"success"},"codeReviewTimeline":阶段});
             let 状态 = 审查运行状态(&运行);
             let 历史 = vec![json!({"status":状态,"reviewedCommitSha":"head"})];
-            assert!(当前覆盖("head", &历史).is_none());
             assert!(可复用覆盖(&历史, "head").is_err());
             assert!(可复用覆盖(&历史, "new-head").unwrap().is_none());
         }
@@ -1714,6 +1714,9 @@ mod tests {
                 .is_some()
         );
         assert!(可复用覆盖(&[旧未知, 已完成], "head").is_err());
+        let 失败 = json!({"status":"failed","reviewedCommitSha":"head"});
+        let 旧成功 = json!({"status":"success","reviewedCommitSha":"head"});
+        assert!(可复用覆盖(&[失败, 旧成功], "head").unwrap().is_none());
     }
 
     #[test]
@@ -1736,7 +1739,8 @@ mod tests {
             json!({"status":"success","reviewedCommitSha":"current","url":"current"}),
         ];
         assert_eq!(
-            当前覆盖("current", &历史)
+            可复用覆盖(&历史, "current")
+                .unwrap()
                 .and_then(|值| 值["url"].as_str().map(str::to_owned))
                 .as_deref(),
             Some("current")
