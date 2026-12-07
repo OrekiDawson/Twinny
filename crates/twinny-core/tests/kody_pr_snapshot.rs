@@ -55,7 +55,7 @@ case "$1 $2" in
     if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' >> 预留锁竞争结果
-      if [ "$pr_view_count" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then sleep 10; fi
+      if [ "$pr_view_count" -eq 2 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = timeout ]; then : > query-ready; sleep 120; fi
     fi
     head=old-head
     if [ -f changed ] || { [ -f seen ] && [ -f change-on-lock ]; }; then head=new-head; fi
@@ -101,10 +101,24 @@ esac
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
         截止时间: Instant::now()
-            + Duration::from_secs(if 变化 == "timeout" { 2 } else { 30 }),
+            + Duration::from_secs(if 变化 == "timeout" { 10 } else { 30 }),
     };
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
-    let 结果 = 服务.执行(&命令, &上下文).await;
+    let 结果 = if 变化 == "timeout" {
+        let 任务 = tokio::spawn(async move { 服务.执行(&命令, &上下文).await });
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !根.0.join("query-ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("锁内查询未就绪");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        任务.await.unwrap()
+    } else {
+        服务.执行(&命令, &上下文).await
+    };
     let 调用 = std::fs::read_to_string(根.0.join("gh.log")).unwrap();
     let 历史调用 = std::fs::read_to_string(根.0.join("kodus.log")).unwrap();
     assert_eq!(
