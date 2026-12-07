@@ -78,7 +78,7 @@ case "$1 $2" in
   '--version ') printf '1.0\n' ;;
   'pr reviews')
     printf 'reviews\n' >> kodus.log
-    count=$(wc -l < kodus.log)
+    count=$(wc -l < kodus.log | tr -d '[:space:]')
     if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$count" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$count" -eq 3 ]; }; then : > changed; fi
     case "$TWINNY_TEST_SNAPSHOT_CHANGE:$count" in
       active:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n' ;;
