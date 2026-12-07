@@ -6691,7 +6691,9 @@ describe("ConversationManager", () => {
 
     await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["g_kody_error"]));
     expect(lark.sendTextToOpenId).toHaveBeenCalledWith("ou_guest", "Kody 命令执行失败：私有仓库错误");
-    expect(lark.replyText).toHaveBeenCalledWith("g_kody_error", "Kody 结果私信投递失败，请到私聊查询状态。");
+    expect(vi.mocked(lark.replyText).mock.calls).toEqual([
+      ["g_kody_error", "Kody 结果私信投递失败，请到私聊查询状态。"]
+    ]);
     expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
   });
 
