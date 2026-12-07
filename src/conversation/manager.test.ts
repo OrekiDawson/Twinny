@@ -6664,6 +6664,21 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["g_kody"]);
   });
 
+  it.each([false, true])("keeps topic group Kody result private (error: %s)", async (失败) => {
+    const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({ 执行原生命令: vi.fn(async () => {
+      if (失败) throw new Error("私有仓库错误");
+      return { display: "私有仓库审查结果" };
+    }) });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
+    manager.submitIncoming(groupMessage("topic_kody", "/kody status", { chatType: "topic_group", larkThreadId: "topic_1" }));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["topic_kody"]));
+    expect(lark.sendTextToOpenId).toHaveBeenCalledWith("ou_guest", 失败 ? "Kody 命令执行失败：私有仓库错误" : "私有仓库审查结果");
+    expect(lark.replyText).not.toHaveBeenCalled();
+  });
+
   it("does not expose Kody errors to the group when direct delivery fails", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);
@@ -6676,7 +6691,8 @@ describe("ConversationManager", () => {
 
     await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["g_kody_error"]));
     expect(lark.sendTextToOpenId).toHaveBeenCalledWith("ou_guest", "Kody 命令执行失败：私有仓库错误");
-    expect(lark.replyText).not.toHaveBeenCalled();
+    expect(lark.replyText).toHaveBeenCalledWith("g_kody_error", "Kody 结果私信投递失败，请到私聊查询状态。");
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
   });
 
   it("formats native Kody findings filters without exposing executable actions", async () => {

@@ -6037,9 +6037,18 @@ export class ConversationManager {
     message: IncomingLarkMessage,
     text: string
   ): Promise<void> {
-    const 发送结果 = (内容: string) => context.type === "group"
-      ? this.sendDirectControlBestEffort(message.senderOpenId, 内容)
-      : this.replyControlBestEffort(message.messageId, 内容);
+    const 发送结果 = async (内容: string) => {
+      if (!isGroupConversationType(context.type)) {
+        await this.replyControlBestEffort(message.messageId, 内容);
+        return;
+      }
+      try {
+        await this.options.lark.sendTextToOpenId(message.senderOpenId, 内容);
+      } catch (error) {
+        this.log.warn({ error, openId: message.senderOpenId }, "failed to send direct lark control message");
+        await this.replyControlBestEffort(message.messageId, "Kody 结果私信投递失败，请到私聊查询状态。");
+      }
+    };
     if (!this.options.codex.执行原生命令) {
       await 发送结果("Kody 原生命令路由不可用，未执行任何审查请求。");
       await this.markMessagesCompletedBestEffort([message.messageId]);
