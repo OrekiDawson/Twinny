@@ -258,7 +258,8 @@ class GuardTests(unittest.TestCase):
         前导零 = "0" * 100000
         self.assertTrue(guard.匹配退役说明符("'leg\\u{" + 前导零 + "61}cy'", 0, "legacy"))
         self.assertTrue(guard.匹配退役说明符("'\\u{" + 前导零 + "}'", 0, "\0"))
-        for 数字 in (前导零 + "110000", 前导零 + "1234567", 前导零 + "61x", ""):
+        self.assertFalse(guard.匹配退役说明符(r"'\u{}'", 0, "\0"))
+        for 数字 in (前导零 + "110000", 前导零 + "1234567", 前导零 + "61x"):
             with self.subTest(结尾=数字[-10:]):
                 self.assertFalse(guard.匹配退役说明符("'\\u{" + 数字 + "}'", 0, "a"))
 
