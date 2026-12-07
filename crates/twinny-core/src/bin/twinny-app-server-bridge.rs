@@ -128,6 +128,11 @@ fn kody错误协议值(错误: &Kody执行错误) -> Value {
             "outcomeUnknown":false,
             "message":错误.to_string(),
         }),
+        Kody执行错误::拉取请求状态已变化 => json!({
+            "code":"PR_STATE_CHANGED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
         Kody执行错误::协调状态不可用 => json!({
             "code":"COMMAND_FAILED",
             "outcomeUnknown":false,
@@ -2125,6 +2130,15 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 状态变化与超时使用不同错误代码() {
+        let 状态变化 = kody错误协议值(&Kody执行错误::拉取请求状态已变化);
+        let 超时 = kody错误协议值(&Kody执行错误::请求过期("查询"));
+        assert_eq!(状态变化["code"], "PR_STATE_CHANGED");
+        assert_eq!(状态变化["outcomeUnknown"], false);
+        assert_eq!(超时["code"], "COMMAND_TIMEOUT");
+    }
 
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {

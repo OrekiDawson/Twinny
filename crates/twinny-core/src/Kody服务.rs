@@ -123,6 +123,8 @@ pub enum Kody执行错误 {
     权限拒绝,
     #[error("Kody 工程操作在开始副作用前已过期：{0}")]
     请求过期(&'static str),
+    #[error("Pull Request 状态已变化，未发送审查请求")]
+    拉取请求状态已变化,
     #[error("Kody 本地协调状态不可用")]
     协调状态不可用,
 }
@@ -377,7 +379,7 @@ impl Kody服务 {
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内 Pull Request 查询"))??;
                         if 最新拉取请求 != 定位.拉取请求 {
-                            return Err(Kody执行错误::请求过期("Pull Request 状态已变化"));
+                            return Err(Kody执行错误::拉取请求状态已变化);
                         }
                         let 历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
@@ -448,7 +450,7 @@ impl Kody服务 {
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内 Pull Request 查询"))??;
                         if 最新拉取请求 != 定位.拉取请求 {
-                            return Err(Kody执行错误::请求过期("Pull Request 状态已变化"));
+                            return Err(Kody执行错误::拉取请求状态已变化);
                         }
                         let 最终历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),

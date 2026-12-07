@@ -123,10 +123,7 @@ esac
         assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
         assert_eq!(历史调用.lines().count(), 3);
     } else if 变化 != "none" {
-        assert_eq!(
-            结果.unwrap_err(),
-            Kody执行错误::请求过期("Pull Request 状态已变化")
-        );
+        assert_eq!(结果.unwrap_err(), Kody执行错误::拉取请求状态已变化);
         if 变化 == "lock" {
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
             assert_eq!(历史调用.lines().count(), 1);
