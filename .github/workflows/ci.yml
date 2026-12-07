@@ -56,6 +56,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version-file: "pyproject.toml"
+          enable-cache: true
+          cache-python: true
+      - name: 同步 Python 工具链
+        run: uv sync --locked
+      - name: 核验 Rust 迁移和旧 Node 后端增长
+        shell: bash
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            uv run --locked python -B scripts/check_rust_migration_guard.py --backend-base HEAD^1
+          else
+            uv run --locked python -B scripts/check_rust_migration_guard.py --backend-range "$PUSH_BASE"
+          fi
+
       - uses: pnpm/action-setup@v6.1.1
         with:
           version: 10.17.1
@@ -65,24 +83,6 @@ jobs:
           node-version: "22.18.0"
           cache: pnpm
 
-      - name: 核验 Rust 迁移和旧 Node 后端增长
-        shell: bash
-        env:
-          PUSH_BASE: ${{ github.event.before }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            node scripts/check-rust-migration-guard.mjs --backend-base HEAD^1
-          else
-            node scripts/check-rust-migration-guard.mjs --backend-range "$PUSH_BASE"
-          fi
-
-      - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version-file: "pyproject.toml"
-          enable-cache: true
-          cache-python: true
-      - name: 同步 Python 工具链
-        run: uv sync --locked
       - name: 检查索引 LF 与 Windows 脚本兼容换行
         run: uv run --locked python -B scripts/检查换行.py
 
@@ -137,7 +137,7 @@ jobs:
           TWINNY_TEST_BRIDGE: ${{ github.workspace }}/native-artifacts/native-x86_64-unknown-linux-gnu/twinny-app-server-bridge
         run: |
           pnpm test
-          node --test scripts/生成Alpha版本.test.mjs scripts/check-rust-migration-guard.test.mjs
+          node --test scripts/生成Alpha版本.test.mjs
           uv run --locked python -B -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Dry Run 构建并校验发行归档
@@ -271,6 +271,8 @@ jobs:
           cache-python: true
       - name: 同步 Python 工具链
         run: uv sync --locked
+      - name: 验证 Rust 迁移守卫
+        run: uv run --locked python -B -m unittest discover -s scripts -p test_rust_migration_guard.py
       - name: 检查索引 LF 与 Windows 脚本兼容换行
         run: uv run --locked python -B scripts/检查换行.py
       - uses: actions/setup-node@v7
