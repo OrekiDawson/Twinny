@@ -4,6 +4,40 @@ import { TWINNY_VERSION } from "../version.js";
 import { CodexProtocolClient, createInitializeParams } from "./protocol.js";
 
 describe("CodexProtocolClient", () => {
+  it("读取循环未启动时不声称已排空", async () => {
+    const protocol = new CodexProtocolClient(new PassThrough(), new PassThrough());
+    await expect(protocol.waitForDrain()).rejects.toMatchObject({ code: "CODEX_PROTOCOL_NOT_STARTED" });
+  });
+
+  it("本地关闭后读取失败不能被当作已排空", async () => {
+    const readable = new PassThrough();
+    const protocol = new CodexProtocolClient(readable, new PassThrough());
+    protocol.start();
+    protocol.close();
+    readable.destroy(new Error("read failed"));
+    await expect(protocol.waitForDrain()).rejects.toMatchObject({ code: "CODEX_PROTOCOL_READ_ERROR" });
+  });
+
+  it("本地关闭后仅继续分发桥接清理状态直到流排空", async () => {
+    const readable = new PassThrough();
+    const 控制事件 = vi.fn();
+    const 通知 = vi.fn();
+    const protocol = new CodexProtocolClient(readable, new PassThrough(), {
+      bridgeControl: { method: "bridge/control", onEvent: 控制事件 }
+    });
+    protocol.on("notification", 通知);
+    protocol.start();
+    protocol.close();
+    readable.write(`${JSON.stringify({ method: "bridge/control", params: { type: "goal/event" } })}\n`);
+    readable.write(`${JSON.stringify({ method: "turn/started", params: {} })}\n`);
+    readable.end(`${JSON.stringify({ method: "bridge/control", params: { type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" } })}\n`);
+    await protocol.waitForDrain();
+    expect(控制事件).toHaveBeenCalledOnce();
+    expect(控制事件).toHaveBeenCalledWith({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
+    expect(通知).not.toHaveBeenCalled();
+    await expect(protocol.request("next")).rejects.toMatchObject({ code: "CODEX_PROTOCOL_CLOSED" });
+  });
+
   it("does not close the connection when one request cannot be serialized", async () => {
     const readable = new PassThrough();
     const protocol = new CodexProtocolClient(readable, new PassThrough(), { requestTimeoutMs: 0 });

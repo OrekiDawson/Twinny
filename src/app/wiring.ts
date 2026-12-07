@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createRuntimePaths,
   createDefaultSecretStore,
@@ -160,6 +161,7 @@ export class TwinnyRuntime {
       }
       this.codexPool = new ProfileCodexAppServerPool({
         binary: this.config.codex.binary,
+        nativeBridgeBinary: resolveNativeBridgeBinary(),
         profiles: this.config.profiles,
         masqueradeAsCodexCli: this.config.codex.masqueradeAsCodexCli,
         requestTimeoutMs: this.options.requestTimeoutMs ?? 10 * 60 * 1000
@@ -441,6 +443,9 @@ export class TwinnyRuntime {
   private attachCodexAppServerListeners(profile: ProfileName, server: CodexAppServer): void {
     server.on("stderr", (chunk) => {
       this.log.debug({ profile, stream: "stderr", chunk }, "codex app-server stderr");
+    });
+    server.on("goalDiagnostic", ({ threadId, report }) => {
+      this.log.warn({ profile, threadId, report }, "codex goal short-turn diagnostic");
     });
     server.on("versionProbeFailed", (failure) => {
       this.log.warn({ profile, ...failure }, "failed to read Codex binary version; using best-effort fallback");
@@ -838,6 +843,19 @@ export class TwinnyRuntime {
       this.log.warn({ error }, "failed to shutdown telemetry");
     }
   }
+}
+
+function resolveNativeBridgeBinary(): string {
+  const targets: Record<string, string> = {
+    "linux:x64": "x86_64-unknown-linux-gnu",
+    "win32:x64": "x86_64-pc-windows-msvc",
+    "darwin:x64": "x86_64-apple-darwin",
+    "darwin:arm64": "aarch64-apple-darwin"
+  };
+  const target = targets[`${process.platform}:${process.arch}`];
+  if (!target) throw new Error(`Unsupported native bridge platform: ${process.platform}:${process.arch}`);
+  const name = `twinny-app-server-bridge${process.platform === "win32" ? ".exe" : ""}`;
+  return fileURLToPath(new URL(`../../dist/native/${target}/${name}`, import.meta.url));
 }
 
 export async function createRuntime(config: TwinnyConfig, options: TwinnyRuntimeOptions = {}): Promise<TwinnyRuntime> {

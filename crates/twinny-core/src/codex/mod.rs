@@ -1,1 +1,12 @@
 pub mod app_server;
+pub mod connection;
+pub mod goal_controller;
+pub mod goal_diagnostic;
+pub mod goal_projection;
+pub mod goal_resume;
+pub mod goal_resume_lock;
+pub mod goal_resume_store;
+pub mod goal_short_turn;
+pub mod goal_unknown_store;
+pub mod thread;
+pub mod turn;

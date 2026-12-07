@@ -65,6 +65,19 @@ describe("TwinnyRuntime Codex app-server exit telemetry", () => {
     }
   });
 
+  it("records native Goal diagnostic evidence in the runtime log", () => {
+    const logger = createLogger();
+    const { server } = createRuntimeWithServer({ telemetry: createTelemetry(), logger });
+    const report = { confirmedModel: "model", turns: [{ durationMs: 1000, status: "completed" }] };
+
+    server.emit("goalDiagnostic", { threadId: "thread", report });
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      { profile: "guest", threadId: "thread", report },
+      "codex goal short-turn diagnostic"
+    );
+  });
+
   it("reports unexpected Codex app-server exits", () => {
     const telemetry = createTelemetry();
     const logger = createLogger();
