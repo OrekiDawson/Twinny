@@ -906,8 +906,7 @@ impl Kody服务 {
             };
             if let Some(项) = 缓存
                 .iter_mut()
-                .filter(等价)
-                .find(|项| 当前 + 意见快照有效期 <= 项.创建时间 + 意见快照绝对寿命)
+                .find(|项| 当前 + 意见快照有效期 <= 项.创建时间 + 意见快照绝对寿命 && 等价(项))
             {
                 项.有效截止 = 当前 + 意见快照有效期;
                 let 续页匹配 = 当前页["nextOffset"]
@@ -959,6 +958,7 @@ impl Kody服务 {
                 缓存.push(新项);
                 return Ok(当前页);
             }
+            // 结果容量按共享载荷计数，租约数量另行限制。
             let mut 已计结果: Vec<&Arc<Value>> = Vec::new();
             let mut 已用字节 = 0usize;
             for 项 in 缓存.iter() {
