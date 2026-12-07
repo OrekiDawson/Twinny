@@ -98,6 +98,8 @@ pub struct 意见筛选 {
     pub 仅新增: bool,
     pub 仅未解决: bool,
     pub 严重度: Vec<严重度>,
+    pub 页码: Option<usize>,
+    pub 快照: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +336,8 @@ fn kody命令协议值(命令: &Kody命令) -> Value {
             "filter": {
                 "newOnly": 筛选.仅新增,
                 "unresolvedOnly": 筛选.仅未解决,
+                "page": 筛选.页码,
+                "snapshot": 筛选.快照,
                 "severity": 筛选.严重度.iter().map(|等级| match 等级 {
                     严重度::严重 => "critical",
                     严重度::高 => "high",
@@ -676,6 +680,43 @@ fn 解析意见筛选(参数: &[String]) -> Result<意见筛选, 命令错误> {
     let mut 索引 = 0;
     while 索引 < 参数.len() {
         match 参数[索引].as_str() {
+            "--page" => {
+                let 值 = 参数
+                    .get(索引 + 1)
+                    .ok_or_else(|| 命令错误::参数错误("--page 缺少值".into()))?;
+                if 筛选.页码.is_some()
+                    || 值.starts_with('0')
+                    || !值.bytes().all(|字节| 字节.is_ascii_digit())
+                {
+                    return Err(命令错误::参数错误(
+                        "--page 必须指定一次正整数".into(),
+                    ));
+                }
+                筛选.页码 = Some(
+                    值.parse::<usize>()
+                        .ok()
+                        .filter(|值| *值 > 0)
+                        .ok_or_else(|| 命令错误::参数错误("--page 必须为正整数".into()))?,
+                );
+                索引 += 2;
+            }
+            "--snapshot" => {
+                let 值 = 参数
+                    .get(索引 + 1)
+                    .ok_or_else(|| 命令错误::参数错误("--snapshot 缺少值".into()))?;
+                if 筛选.快照.is_some()
+                    || 值.len() != 64
+                    || !值
+                        .bytes()
+                        .all(|字节| 字节.is_ascii_digit() || (b'a'..=b'f').contains(&字节))
+                {
+                    return Err(命令错误::参数错误(
+                        "--snapshot 必须指定一次 64 位小写十六进制指纹".into(),
+                    ));
+                }
+                筛选.快照 = Some(值.clone());
+                索引 += 2;
+            }
             "--new" => {
                 if 筛选.仅新增 {
                     return Err(命令错误::参数错误("--new 只能指定一次".into()));
@@ -717,6 +758,11 @@ fn 解析意见筛选(参数: &[String]) -> Result<意见筛选, 命令错误> {
                 return Err(命令错误::参数错误(format!("未知参数：{未知}")));
             }
         }
+    }
+    if (筛选.页码.unwrap_or(1) > 1) != 筛选.快照.is_some() {
+        return Err(命令错误::参数错误(
+            "第二页起必须提供快照，第一页不能指定快照".into(),
+        ));
     }
     Ok(筛选)
 }
@@ -841,6 +887,7 @@ mod tests {
                     仅新增: false,
                     仅未解决: true,
                     严重度: vec![严重度::严重, 严重度::高, 严重度::未知],
+                    ..意见筛选::default()
                 },
             })
         );
@@ -848,6 +895,23 @@ mod tests {
 
     #[test]
     fn 拒绝未知参数和无效目标() {
+        for 参数 in [
+            "--page 0",
+            "--page 01",
+            "--page -1",
+            "--page 999999999999999999999999999999999999",
+            "--page 2",
+            "--page",
+            "--snapshot abc",
+            "--page 1 --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--page 2 --page 2 --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--page 2 --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert!(
+                解析斜杠命令(&format!("/kody findings {参数}")).is_err(),
+                "{参数}"
+            );
+        }
         assert!(matches!(
             解析斜杠命令("/kody status --repo ../Twinny"),
             Err(命令错误::无效仓库(_))

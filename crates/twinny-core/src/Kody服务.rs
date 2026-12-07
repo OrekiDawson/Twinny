@@ -780,6 +780,43 @@ impl Kody服务 {
                         .is_some_and(|等级| 筛选.严重度.contains(&等级))
             })
             .collect();
+        let 页码 = 筛选.页码.unwrap_or(1);
+        let 严重度: Vec<_> = 筛选.严重度.iter().map(|等级| 等级.名称()).collect();
+        let 快照输入 = json!({"repository":同步.get("repository"), "pullRequest":同步.get("pullRequest"), "headSha":同步.get("headSha"), "newOnly":筛选.仅新增, "unresolvedOnly":筛选.仅未解决, "severity":严重度, "findings":筛选后});
+        let 快照 = 十六进制摘要(快照输入.to_string().as_bytes());
+        if 筛选.快照.as_ref().is_some_and(|值| 值 != &快照) {
+            return Err(命令错误::参数错误("意见快照已变化，请从第一页重新查询".into()).into());
+        }
+        let 起点 = (页码 - 1)
+            .checked_mul(20)
+            .ok_or_else(|| 命令错误::参数错误("页码超出范围".into()))?;
+        if 页码 > 1 && 起点 >= 筛选后.len() {
+            return Err(命令错误::参数错误("页码超出范围".into()).into());
+        }
+        let 下一页 = if 起点.saturating_add(20) < 筛选后.len() {
+            let 仓库 = 同步
+                .get("repository")
+                .and_then(Value::as_str)
+                .ok_or(Kody执行错误::输出无效("仓库"))?;
+            let 编号 = 同步
+                .pointer("/pullRequest/number")
+                .and_then(Value::as_u64)
+                .ok_or(Kody执行错误::输出无效("Pull Request 编号"))?;
+            let mut 命令 = format!("/kody findings --repo {仓库} --pr {编号}");
+            if 筛选.仅新增 {
+                命令.push_str(" --new");
+            }
+            if 筛选.仅未解决 {
+                命令.push_str(" --unresolved");
+            }
+            if !严重度.is_empty() {
+                命令.push_str(&format!(" --severity {}", 严重度.join(",")));
+            }
+            命令.push_str(&format!(" --page {} --snapshot {快照}", 页码 + 1));
+            Some(命令)
+        } else {
+            None
+        };
         Ok(json!({
             "repository":同步.get("repository"),
             "pullRequest":同步.get("pullRequest"),
@@ -787,6 +824,9 @@ impl Kody服务 {
             "paginationComplete":同步.get("paginationComplete"),
             "findings":筛选后,
             "count":筛选后.len(),
+            "page":页码,
+            "snapshot":快照,
+            "nextPage":下一页,
             "deliveryStatus":"unknown",
         }))
     }
@@ -1412,7 +1452,13 @@ fn 显示意见(结果: &Value) -> String {
         .and_then(Value::as_u64)
         .map_or(意见.len(), |值| usize::try_from(值).unwrap_or(usize::MAX));
     let mut 行 = vec![format!("Kody 意见：{数量}")];
-    for 项 in 意见.iter().take(20) {
+    let 页码 = 结果
+        .get("page")
+        .and_then(Value::as_u64)
+        .and_then(|值| usize::try_from(值).ok())
+        .unwrap_or(1);
+    let 起点 = 页码.saturating_sub(1).saturating_mul(20);
+    for 项 in 意见.iter().skip(起点).take(20) {
         let 严重度 = 项
             .get("severity")
             .and_then(Value::as_str)
@@ -1431,6 +1477,9 @@ fn 显示意见(结果: &Value) -> String {
             .and_then(Value::as_str)
             .map_or(String::new(), |值| format!(" {值}"));
         行.push(format!("- [{严重度}/{状态}] {路径}{行号}{链接}"));
+    }
+    if let Some(下一页) = 结果.get("nextPage").and_then(Value::as_str) {
+        行.push(format!("下一页：{下一页}"));
     }
     if 结果.get("deliveryStatus").and_then(Value::as_str) == Some("unknown") {
         行.push("投递状态未知，--new 包含所有未确认意见。".to_string());
@@ -1864,7 +1913,8 @@ use std::env;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|x| x == "graphql") {
-        let nodes = (0..21).map(|i| format!(r#"{{"id":"comment{}","body":"issue","url":"https://example.com/{}"}}"#, i, i)).collect::<Vec<_>>().join(",");
+        let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
+        let nodes = (0..21).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
         println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}]}},"reviews":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}}}}}}}}}}"#, nodes);
     } else if args.iter().any(|x| x == "view") {
         println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
@@ -1904,11 +1954,50 @@ fn main() {
         let 展示 = 显示意见(&首次);
         assert!(展示.contains("https://example.com/19"));
         assert!(!展示.contains("https://example.com/20"));
+        let 下一页 = 首次["nextPage"].as_str().unwrap();
+        assert!(下一页.contains("--new --page 2 --snapshot "));
+        let 第二页 = 服务.执行(下一页, &上下文).await.unwrap();
+        assert!(显示意见(&第二页).contains("https://example.com/20"));
+        assert!(!显示意见(&第二页).contains("https://example.com/19"));
+        assert_eq!(第二页["findings"][20]["body"], "issue");
+        assert!(第二页["nextPage"].is_null());
+        let 筛选首次 = 服务
+            .执行(
+                "/kody findings --repo example/repo --pr 108 --new --severity unknown",
+                &上下文,
+            )
+            .await
+            .unwrap();
+        let 筛选续页 = 筛选首次["nextPage"].as_str().unwrap();
+        assert!(筛选续页.contains("--new --severity unknown --page 2"));
+        assert!(
+            显示意见(&服务.执行(筛选续页, &上下文).await.unwrap())
+                .contains("https://example.com/20")
+        );
+        assert!(
+            服务
+                .执行(&筛选续页.replace(" --new", ""), &上下文)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("快照已变化")
+        );
+        let 越界 = 下一页.replace("--page 2", "--page 3");
+        assert!(服务.执行(&越界, &上下文).await.is_err());
         // No delivery receipt is provided after the first query.
         let 再次 = 服务.执行(命令, &上下文).await.unwrap();
         assert_eq!(再次["findings"], 首次["findings"]);
         assert_eq!(再次["count"], 21);
         assert_eq!(再次["deliveryStatus"], "unknown");
+        std::fs::write(临时目录.0.join("changed"), "").unwrap();
+        assert!(
+            服务
+                .执行(下一页, &上下文)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("快照已变化")
+        );
     }
 
     #[test]
