@@ -708,10 +708,16 @@ impl 目标控制器 {
             let _ = self.关闭独立窗口(线程.clone()).await;
             return Err(恢复请求错误::快照无效);
         }
-        let 剩余 = 截止
+        let 剩余 = match 截止
             .checked_duration_since(Instant::now())
             .filter(|剩余| !剩余.is_zero())
-            .ok_or(恢复请求错误::结果未知)?;
+        {
+            Some(剩余) => 剩余,
+            None => {
+                let _ = self.关闭独立窗口(线程.clone()).await;
+                return Err(恢复请求错误::结果未知);
+            }
+        };
         let (目标快照, 守卫, _) = self
             .独立读取值(
                 线程.clone(),
@@ -1733,7 +1739,13 @@ async fn 运行(
                     Err(恢复请求错误::快照无效)
                 }
                 Ok(值) if 清除完成 && 值.get("cleared") == Some(&Value::Bool(true)) => Ok(值),
-                Ok(_) if 清除完成 => Err(恢复请求错误::拒绝),
+                Ok(值) if 清除完成 && 值.get("cleared") == Some(&Value::Bool(false)) => {
+                    Err(恢复请求错误::拒绝)
+                }
+                Ok(_) if 清除完成 => {
+                    不确定线程.insert(响应.线程.clone());
+                    Err(恢复请求错误::结果未知)
+                }
                 结果 => 结果,
             };
             let 目标明确缺失 = matches!(结果, Err(恢复请求错误::目标缺失));
@@ -1967,7 +1979,8 @@ async fn 运行(
                     };
                     if 回复.is_closed() || 守卫.check().is_err() || 超时.is_zero()
                         || Instant::now().checked_add(超时).is_none() || 活动.contains_key(&线程)
-                        || !窗口有效 || 不确定线程.contains(&线程) || 独立线程.len() >= 64 {
+                        || !窗口有效 || 不确定线程.contains(&线程)
+                        || (窗口 != 独立窗口::继续 && 独立线程.len() >= 64) {
                         let _ = 回复.send(Err(恢复请求错误::不可用));
                         continue;
                     }
@@ -4688,7 +4701,7 @@ mod tests {
         assert!(锁.is_dir());
         let 进程 = test_app_server(
             r#"$线程读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$线程读取请求.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $目标读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$目标读取请求.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
+            r#"IFS= read -r thread_read_request; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r goal_read_request; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
         )
         .await;
         let (连接, 上游) = Codex连接::启动(进程);
@@ -4748,23 +4761,23 @@ mod tests {
         }
 
         运行反例(
-            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='inProgress'})}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"inProgress"}]}}}'; exec sleep 60"#,
+            r#"$线程读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$线程读取请求.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='inProgress'})}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r thread_read_request; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"inProgress"}]}}}'; exec sleep 60"#,
         )
         .await;
         运行反例(
-            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":null}}'; exec sleep 60"#,
+            r#"$线程读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$线程读取请求.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $目标读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$目标读取请求.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r thread_read_request; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r goal_read_request; printf '%s\n' '{"id":2,"result":{"goal":null}}'; exec sleep 60"#,
         )
         .await;
         运行反例(
-            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=@{threadId='t';status='unexpected'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"unexpected"}}}'; exec sleep 60"#,
+            r#"$线程读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$线程读取请求.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $目标读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$目标读取请求.id;result=@{goal=@{threadId='t';status='unexpected'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r thread_read_request; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r goal_read_request; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"unexpected"}}}'; exec sleep 60"#,
         )
         .await;
         运行反例(
-            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"new-turn"}}}'); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"new-turn"}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
+            r#"$线程读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$线程读取请求.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"new-turn"}}}'); $目标读取请求=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$目标读取请求.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r thread_read_request; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"new-turn"}}}'; IFS= read -r goal_read_request; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; exec sleep 60"#,
         )
         .await;
     }
