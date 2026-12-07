@@ -114,7 +114,7 @@ jobs:
             const suite = report.testResults.find(result => result.name.endsWith('/' + name));
             const unexpected = suite?.assertionResults.filter(test =>
               test.status !== 'passed' &&
-              !(name === 'appserver.native.e2e.test.ts' && test.title === 'starts Windows command shims through the native bridge' && test.status === 'pending'));
+              !(name === 'appserver.native.e2e.test.ts' && test.title === 'starts Windows command shims through the native bridge' && test.status === 'skipped'));
             if (!suite || suite.assertionResults.length === 0 || unexpected.length !== 0) {
               throw new Error(`原生桥接测试未全部实际通过: ${name}`);
             }
