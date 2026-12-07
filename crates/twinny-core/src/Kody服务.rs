@@ -310,6 +310,7 @@ impl Kody服务 {
                 Kody命令::审查(请求) => {
                     let 定位 = self.定位(&请求.目标, 上下文).await?;
                     let 历史 = self.审查历史(&定位, 上下文).await?;
+                    确认审查历史可判定(&历史, &定位.拉取请求.头提交)?;
                     let 键 = 拉取请求键 {
                         仓库: 定位.仓库.clone(),
                         编号: 定位.拉取请求.编号,
@@ -370,6 +371,7 @@ impl Kody服务 {
                             }));
                         }
                         let 历史 = self.审查历史(&定位, 上下文).await?;
+                        确认审查历史可判定(&历史, &定位.拉取请求.头提交)?;
                         if let Some(活动) = 活动审查(&历史) {
                             return Ok(json!({
                                 "status":"existing_review",
@@ -1025,7 +1027,7 @@ impl Kody服务 {
         Ok(列表
             .iter()
             .filter_map(|项| {
-                let 状态 = 项.pointer("/automationExecution/status")?.as_str()?;
+                let 状态 = 审查运行状态(项)?;
                 let 已审提交 = 项.get("reviewedCommitSha").and_then(Value::as_str);
                 Some(json!({
                     "reviewedCommitSha":已审提交,
@@ -1571,6 +1573,42 @@ fn 拉取请求协议值(拉取请求: &拉取请求快照) -> Value {
     })
 }
 
+fn 审查运行状态(运行: &Value) -> Option<&str> {
+    let 状态 = 运行.pointer("/automationExecution/status")?.as_str()?;
+    if 状态 != "success" {
+        return Some(状态);
+    }
+    let 实际审查完成 = 运行
+        .get("codeReviewTimeline")
+        .and_then(Value::as_array)
+        .is_some_and(|阶段| {
+            阶段.iter().any(|项| {
+                项.get("stageName").and_then(Value::as_str) == Some("AgentReviewStage")
+                    && 项.get("status").and_then(Value::as_str) == Some("success")
+            })
+        });
+    Some(if 实际审查完成 {
+        "success"
+    } else {
+        "unknown"
+    })
+}
+
+fn 确认审查历史可判定(历史: &[Value], 头提交: &str) -> Result<(), Kody执行错误> {
+    if 历史.iter().any(|项| {
+        项.get("status").and_then(Value::as_str) == Some("unknown")
+            && 项
+                .get("reviewedCommitSha")
+                .and_then(Value::as_str)
+                .is_none_or(|提交| 提交 == 头提交)
+    }) {
+        return Err(Kody执行错误::输出无效(
+            "Kody 审查阶段状态未知，未触发审查",
+        ));
+    }
+    Ok(())
+}
+
 fn 活动审查(历史: &[Value]) -> Option<Value> {
     历史.iter().find_map(|项| {
         let 状态 = 项.get("status")?.as_str()?;
@@ -1636,6 +1674,26 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 审查流程成功但代码审查跳过或缺失时不确认覆盖或触发复审() {
+        for 阶段 in [
+            json!([]),
+            json!([{"stageName":"AgentReviewStage","status":"skipped"}]),
+        ] {
+            let 运行 =
+                json!({"automationExecution":{"status":"success"},"codeReviewTimeline":阶段});
+            let 状态 = 审查运行状态(&运行).unwrap();
+            let 历史 = vec![json!({"status":状态,"reviewedCommitSha":"head"})];
+            assert!(当前覆盖("head", &历史).is_none());
+            assert!(确认审查历史可判定(&历史, "head").is_err());
+            assert!(确认审查历史可判定(&历史, "new-head").is_ok());
+        }
+        let 完成 = json!({"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]});
+        assert_eq!(审查运行状态(&完成), Some("success"));
+        let 运行中 = json!({"automationExecution":{"status":"in_progress"}});
+        assert_eq!(审查运行状态(&运行中), Some("in_progress"));
+    }
 
     #[test]
     fn 识别常见远端并拒绝其他主机() {
@@ -1856,8 +1914,11 @@ mod tests {
         std::fs::create_dir_all(&根).unwrap();
         let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
         let 占位 = 根.join(标识);
-        std::os::unix::fs::symlink(根.join("missing"), &占位).unwrap();
-        assert!(获取审查触发锁于根(&仓库, 编号, &根).is_err());
+        std::os::unix::fs::symlink(根.join("不存在的目标"), &占位).unwrap();
+        assert_eq!(
+            获取审查触发锁于根(&仓库, 编号, &根).err().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
         assert!(std::fs::symlink_metadata(&占位).is_ok());
         std::fs::remove_dir_all(根).unwrap();
     }
