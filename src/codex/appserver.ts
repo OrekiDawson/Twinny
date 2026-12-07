@@ -556,11 +556,19 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
+    if (this.options.nativeBridgeBinary) {
+      if (!this.nativeGoal) throw new TwinnyError("Native Goal update is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+      return this.nativeGoal.更新目标(threadId, objective, this.options.requestTimeoutMs);
+    }
     this.requireLegacyGoalApi();
     return setCodexThreadGoal(this.protocol, { threadId, objective }, { requestTimeoutMs: this.options.requestTimeoutMs });
   }
 
   async getThreadGoal(threadId: string): Promise<ThreadGoal | null> {
+    if (this.options.nativeBridgeBinary) {
+      if (!this.nativeGoal) throw new TwinnyError("Native Goal read is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+      return this.nativeGoal.读取目标(threadId, this.options.requestTimeoutMs);
+    }
     this.requireLegacyGoalApi();
     return getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
   }

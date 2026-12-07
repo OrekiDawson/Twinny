@@ -5,6 +5,58 @@ import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
 describe("原生目标调用", () => {
+  it("只读目标超时后隔离线程并忽略迟到响应", async () => {
+    vi.useFakeTimers();
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    try {
+      const 读取 = 调用.读取目标("thread", 1000);
+      const 检查 = expect(读取).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await vi.advanceTimersByTimeAsync(1000);
+      await 检查;
+      调用.处理事件({ type: "goal/readResponse", requestId: 命令[0]!.requestId, threadId: "thread", result: { goal: null } });
+      await expect(调用.读取目标("thread", 1000)).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      const 其他 = 调用.读取目标("other", 1000);
+      调用.处理事件({ type: "goal/readResponse", requestId: 命令[1]!.requestId, threadId: "other", result: { goal: null } });
+      await expect(其他).resolves.toBeNull();
+    } finally {
+      协议.close();
+      输出.end();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["valid", "mismatch", "closed"])("只读目标响应按请求与线程关联 (%s)", async (场景) => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    const 读取 = 调用.读取目标("thread", 1000);
+    const requestId = 命令[0]!.requestId;
+    expect(命令[0]).toMatchObject({ type: "goal/read", threadId: "thread", requestTimeoutMs: 1000 });
+    expect(调用.是否跟踪("thread")).toBe(false);
+    expect(() => 调用.确认可运行("thread")).toThrowError(expect.objectContaining({ code: "CODEX_THREAD_GOAL_BUSY" }));
+    await expect(调用.读取目标("thread", 1000)).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    if (场景 === "closed") 调用.关闭();
+    else 调用.处理事件({ type: "goal/readResponse", requestId, threadId: 场景 === "valid" ? "thread" : "other", result: { goal: null } });
+    if (场景 === "valid") await expect(读取).resolves.toBeNull();
+    else {
+      await expect(读取).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      调用.处理事件({ type: "goal/readResponse", requestId, threadId: "thread", result: { goal: null } });
+      await expect(调用.读取目标("thread", 1000)).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    }
+    协议.close();
+    输出.end();
+  });
+
   it.each(["sent", "blocked"])("登记%s但未确认时隔离结果并忽略迟到事件", async (模式) => {
     vi.useFakeTimers();
     const 输出 = new PassThrough();
@@ -92,6 +144,42 @@ describe("原生目标调用", () => {
       await expect(暂停).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
       await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
       await expect(调用.暂停目标("thread")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+    }
+    协议.close();
+    输出.end();
+  });
+
+  it.each(["valid", "wrong-type", "wrong-thread", "wrong-generation", "missing-goal", "closed"])("更新目标关联响应并隔离未知写入 (%s)", async (场景) => {
+    const 输出 = new PassThrough();
+    const 输入 = new PassThrough();
+    const 命令: Record<string, unknown>[] = [];
+    输入.on("data", (块) => 命令.push(JSON.parse(块.toString())));
+    const 传输 = new 原生桥接传输(输出, 输入);
+    const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出);
+    const 调用 = new 原生目标调用(传输, 协议);
+    await expect(调用.更新目标("thread", "new")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+    const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }, 1000, undefined, {
+      resumeParams: {}, settingsParams: {}, model: "model", modelProvider: "provider", reasoningEffort: null
+    }, true);
+    const operationId = 命令[0]!.operationId;
+    调用.处理事件({ type: "goal/started", operationId, threadId: "thread", generation: "7" });
+    const 更新 = 调用.更新目标("thread", "new", 1000);
+    const requestId = 命令[1]!.requestId;
+    expect(命令[1]).toMatchObject({ type: "goal/update", operationId, threadId: "thread", generation: "7", objective: "new" });
+    const goal = { threadId: "thread", objective: "new", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 };
+    if (场景 === "closed") 调用.关闭();
+    else 调用.处理事件({ type: 场景 === "wrong-type" ? "goal/pauseResponse" : "goal/updateResponse", requestId, operationId,
+      threadId: 场景 === "wrong-thread" ? "other" : "thread", generation: 场景 === "wrong-generation" ? "8" : "7",
+      result: { goal: 场景 === "missing-goal" ? null : goal } });
+    if (场景 === "valid") {
+      await expect(更新).resolves.toEqual(goal);
+      调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+      await expect(结果).resolves.toMatchObject({ status: "completed" });
+    } else {
+      await expect(更新).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      if (场景 !== "closed") 调用.处理事件({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } });
+      await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
+      await expect(调用.更新目标("thread", "new")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     }
     协议.close();
     输出.end();

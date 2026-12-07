@@ -14,6 +14,7 @@ fn main() {
     let mut autorun_started = false;
     let recovery = std::env::var_os("TWINNY_FIXTURE_RECOVERY").is_some();
     let mut goal_status = "active";
+    let mut goal_objective = "recover";
     let mut goal_updated_at = 1u64;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
@@ -30,10 +31,11 @@ fn main() {
                 .split(|c: char| !c.is_ascii_digit()).next().unwrap();
             if line.contains("\"method\":\"thread/goal/set\"") {
                 goal_status = if line.contains("\"status\":\"paused\"") { "paused" } else { "active" };
+                if line.contains("\"objective\":\"new objective\"") { goal_objective = "new objective"; }
                 goal_updated_at += 1;
             }
-            writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"objective\":\"recover\",\"status\":\"{goal_status}\",\"tokenBudget\":null,\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":{goal_updated_at}}}}}}}").unwrap();
-            if line.contains("\"method\":\"thread/goal/set\"") && goal_status == "active" {
+            writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"objective\":\"{goal_objective}\",\"status\":\"{goal_status}\",\"tokenBudget\":null,\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":{goal_updated_at}}}}}}}").unwrap();
+            if line.contains("\"method\":\"thread/goal/set\"") && line.contains("\"status\":\"active\"") {
                 writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"current\",\"status\":\"inProgress\"}}}}}}").unwrap();
                 writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"current\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
             }

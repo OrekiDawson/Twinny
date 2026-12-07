@@ -333,16 +333,32 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace }, requestTimeoutMs: 5000 });
     try {
       await server.start();
-      for (const call of [() => server.getThreadGoal("t"), () => server.setThreadGoal("t", "objective"),
-        () => server.clearThreadGoal("t")]) {
-        await expect(call()).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
-      }
+      await expect(server.setThreadGoal("t", "objective")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
+      await expect(server.clearThreadGoal("t")).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_UNAVAILABLE" });
       await expect(server.pauseThreadGoal("t")).rejects.toMatchObject({ code: "GOAL_RECOVERY_UNAVAILABLE" });
       await server.stop();
       const recorded = readFileSync(trace, "utf8");
       expect(recorded).not.toContain('"method":"thread/resume"');
       expect(recorded).not.toContain('"method":"hooks/list"');
       expect(recorded).not.toContain('"method":"thread/goal/');
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("reads a Goal through the native production entry under the Rust lease", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-goal-read-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1" }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      await expect(server.getThreadGoal("t")).resolves.toMatchObject({ threadId: "t", objective: "recover", status: "active" });
+      const recorded = readFileSync(trace, "utf8");
+      expect(recorded).toContain('"method":"thread/goal/get"');
+      expect(recorded).not.toContain('"method":"thread/goal/set"');
+      expect(recorded).not.toContain('"method":"thread/resume"');
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
@@ -425,6 +441,33 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
           expect.objectContaining({ status: "active", origin: "automatic" }),
           expect.objectContaining({ status: "paused", origin: "user" })
         ]);
+    } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
+  }, 30000);
+
+  it("updates a running Goal through the native production entry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-run-update-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const trace = join(dir, "trace.txt");
+    writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1" }, requestTimeoutMs: 5000 });
+    let updated: ReturnType<typeof server.setThreadGoal> | undefined;
+    try {
+      await server.start();
+      const result = await server.runGoal({ threadId: "t", cwd: dir, objective: "run",
+        onRequestUserInput: async (_request, responder) => {
+          updated = server.setThreadGoal("t", "new objective");
+          try { await updated; } finally { responder.respond({ answers: {} }); }
+        }
+      });
+      expect(result).toMatchObject({ threadId: "t", status: "interrupted" });
+      expect(await updated).toMatchObject({ threadId: "t", objective: "new objective" });
+      const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
+        .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
+      expect(requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params))
+        .toContainEqual(expect.objectContaining({ threadId: "t", objective: "new objective" }));
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
