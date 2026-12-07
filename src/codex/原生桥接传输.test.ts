@@ -121,7 +121,7 @@ describe("原生桥接传输", () => {
     输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
     const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
     const 结果 = 调用.执行("/kody status --pr 63", "C:/work");
-    const requestId = 已写入[0]!.requestId;
+    const 请求编号 = 已写入[0]!.requestId;
     expect(已写入[0]).toMatchObject({
       type: "command/execute",
       input: "/kody status --pr 63",
@@ -136,7 +136,7 @@ describe("原生桥接传输", () => {
     })).toBe(true);
     expect(调用.处理事件({
       type: "command/executeResponse",
-      requestId,
+      requestId: 请求编号,
       result: { status: "current", pullRequest: { number: 63 } }
     })).toBe(true);
     await expect(结果).resolves.toMatchObject({ status: "current", pullRequest: { number: 63 } });

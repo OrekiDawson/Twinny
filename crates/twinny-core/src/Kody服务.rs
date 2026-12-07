@@ -108,6 +108,8 @@ pub enum Kody执行错误 {
     命令超时(&'static str),
     #[error("外部命令输出无法解析：{0}")]
     输出无效(&'static str),
+    #[error("外部命令启动后结果未知：{0}")]
+    命令结果未知(&'static str),
     #[error("工作树不是有效的 Git 仓库")]
     工作树无效,
     #[error("无法从 origin 识别 GitHub 仓库")]
@@ -168,9 +170,16 @@ impl Drop for 审查触发锁 {
 fn 获取审查触发锁(
     仓库: &仓库身份, 编号: u64
 ) -> std::io::Result<Option<审查触发锁>> {
-    let 根 = std::env::temp_dir().join("twinny-kody-review-locks");
+    let 根 = 用户状态目录()?.join("kody-review-locks");
     std::fs::create_dir_all(&根)?;
-    let 路径 = 根.join(format!("{}-{}-{}", 仓库.所有者(), 仓库.名称(), 编号));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&根, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let 路径 = 根.join(十六进制摘要(
+        format!("{}\0{编号}", 仓库.全名()).as_bytes(),
+    ));
     match std::fs::create_dir(&路径) {
         Ok(()) => Ok(Some(审查触发锁 {
             路径, 保留: false
@@ -195,6 +204,23 @@ fn 获取审查触发锁(
         }
         Err(错误) => Err(错误),
     }
+}
+
+fn 用户状态目录() -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    if let Some(根) = std::env::var_os("LOCALAPPDATA") {
+        return Ok(PathBuf::from(根).join("Twinny").join("state"));
+    }
+    if let Some(根) = std::env::var_os("XDG_STATE_HOME") {
+        return Ok(PathBuf::from(根).join("twinny"));
+    }
+    if let Some(家目录) = std::env::var_os("HOME") {
+        return Ok(PathBuf::from(家目录)
+            .join(".local")
+            .join("state")
+            .join("twinny"));
+    }
+    Err(std::io::Error::other("用户状态目录不可用"))
 }
 
 impl Default for Kody服务 {
@@ -252,14 +278,6 @@ impl Kody服务 {
                 Kody命令::审查(请求) => {
                     let 定位 = self.定位(&请求.目标, 上下文).await?;
                     let 历史 = self.审查历史(&定位, 上下文).await?;
-                    let 配置指纹 = self.配置指纹(&定位, 上下文).await?;
-                    let 范围指纹 = self.范围指纹(&定位, &历史, 请求.类型, 上下文).await?;
-                    let 签名 = 审查请求签名 {
-                        头提交: 定位.拉取请求.头提交.clone(),
-                        配置指纹,
-                        范围指纹,
-                        类型: 请求.类型,
-                    };
                     let 键 = 拉取请求键 {
                         仓库: 定位.仓库.clone(),
                         编号: 定位.拉取请求.编号,
@@ -278,6 +296,7 @@ impl Kody服务 {
                         }))
                     } else if let Some(完成) = 当前覆盖(&定位.拉取请求.头提交, &历史)
                     {
+                        let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
                         let 已审提交 = 完成
                             .get("reviewedCommitSha")
                             .and_then(Value::as_str)
@@ -330,6 +349,28 @@ impl Kody服务 {
                         }
                         if let Some(完成) = 当前覆盖(&定位.拉取请求.头提交, &历史)
                         {
+                            let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
+                            let 已审提交 = 完成
+                                .get("reviewedCommitSha")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&定位.拉取请求.头提交)
+                                .to_owned();
+                            let 来源链接 = 完成
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            self.审查协调器
+                                .lock()
+                                .map_err(|_| Kody执行错误::协调状态不可用)?
+                                .标记完成(
+                                    &键,
+                                    完成审查 {
+                                        签名,
+                                        已审提交,
+                                        来源链接,
+                                    },
+                                );
                             return Ok(json!({
                                 "status":"reused",
                                 "submitted":false,
@@ -342,6 +383,7 @@ impl Kody服务 {
                             .lock()
                             .map_err(|_| Kody执行错误::协调状态不可用)?
                             .清除失配活动(&键);
+                        let 签名 = self.构建审查签名(&定位, &历史, 请求.类型, 上下文).await?;
                         let 决定 = self
                             .审查协调器
                             .lock()
@@ -503,7 +545,15 @@ impl Kody服务 {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or(Kody执行错误::输出无效("审查线程标识"))?;
-            let 评论 = self.读取线程评论全部分页(标识, 上下文).await?;
+            let 游标 = 项
+                .pointer("/comments/pageInfo/endCursor")
+                .and_then(Value::as_str);
+            let mut 评论 = 项
+                .pointer("/comments/nodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            评论.extend(self.读取线程评论全部分页(标识, 游标, 上下文).await?);
             项["comments"] = json!({"nodes":评论});
         }
         Ok(json!({
@@ -718,11 +768,15 @@ impl Kody服务 {
     async fn 读取线程评论全部分页(
         &self,
         线程标识: &str,
+        首个游标: Option<&str>,
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
         let mut 结果 = Vec::new();
-        let mut 游标: Option<String> = None;
+        let mut 游标: Option<String> = 首个游标.map(str::to_owned);
         for _ in 0..同步页数上限 {
+            if Instant::now() >= 上下文.截止时间 {
+                return Err(Kody执行错误::请求过期("线程评论分页"));
+            }
             let mut 参数 = vec![
                 "api".to_owned(),
                 "graphql".to_owned(),
@@ -796,21 +850,30 @@ impl Kody服务 {
             .await?
             .trim()
             .to_owned();
-        let origin = self
-            .运行文本(
-                &self.git程序,
-                &[
-                    "-C",
-                    路径文本(&上下文.工作树)?,
-                    "remote",
-                    "get-url",
-                    "origin",
-                ],
-                None,
-            )
-            .await?;
-        let 本地仓库 = 解析远端仓库(&origin).ok_or(Kody执行错误::GitHub仓库无效)?;
-        let 仓库 = 目标.仓库.clone().unwrap_or_else(|| 本地仓库.clone());
+        let 需要本地仓库 = 目标.仓库.is_none() || 目标.拉取请求.is_none();
+        let 本地仓库 = if 需要本地仓库 {
+            let origin = self
+                .运行文本(
+                    &self.git程序,
+                    &[
+                        "-C",
+                        路径文本(&上下文.工作树)?,
+                        "remote",
+                        "get-url",
+                        "origin",
+                    ],
+                    None,
+                )
+                .await?;
+            Some(解析远端仓库(&origin).ok_or(Kody执行错误::GitHub仓库无效)?)
+        } else {
+            None
+        };
+        let 仓库 = 目标
+            .仓库
+            .clone()
+            .or_else(|| 本地仓库.clone())
+            .ok_or(Kody执行错误::GitHub仓库无效)?;
         let 拉取请求 = if let Some(编号) = 目标.拉取请求 {
             self.读取拉取请求(&仓库, 编号, None, 上下文).await?
         } else {
@@ -842,9 +905,12 @@ impl Kody服务 {
             let 匹配本地来源: Vec<&Value> = 列表
                 .iter()
                 .filter(|项| {
+                    let Some(本地仓库) = &本地仓库 else {
+                        return false;
+                    };
                     解析拉取请求(项)
                         .and_then(|拉取请求| 拉取请求.来源仓库)
-                        .is_some_and(|来源| 来源 == 本地仓库)
+                        .is_some_and(|来源| &来源 == 本地仓库)
                 })
                 .collect();
             match 匹配本地来源.as_slice() {
@@ -956,6 +1022,21 @@ impl Kody服务 {
         Ok(十六进制摘要(
             &serde_json::to_vec(&值).unwrap_or_default(),
         ))
+    }
+
+    async fn 构建审查签名(
+        &self,
+        定位: &定位结果,
+        历史: &[Value],
+        审查类型: 审查类型,
+        上下文: &Kody运行上下文,
+    ) -> Result<审查请求签名, Kody执行错误> {
+        Ok(审查请求签名 {
+            头提交: 定位.拉取请求.头提交.clone(),
+            配置指纹: self.配置指纹(定位, 上下文).await?,
+            范围指纹: self.范围指纹(定位, 历史, 审查类型, 上下文).await?,
+            类型: 审查类型,
+        })
     }
 
     async fn 范围指纹(
@@ -1072,24 +1153,24 @@ impl Kody服务 {
             let mut 错误缓冲 = [0_u8; 1024];
             while 状态.is_none() || !输出结束 || !错误结束 {
                 tokio::select! {
-                    result = 标准输出.read(&mut 输出缓冲), if !输出结束 => {
-                        let 数量 = result.map_err(|错误| 错误.to_string())?;
+                    读取结果 = 标准输出.read(&mut 输出缓冲), if !输出结束 => {
+                        let 数量 = 读取结果.map_err(|错误| 错误.to_string())?;
                         输出结束 = 数量 == 0;
                         if 输出.len().saturating_add(数量) > 标准输出上限 {
                             return Err(format!("{} 标准输出超过字节上限", 程序名称(程序)));
                         }
                         输出.extend_from_slice(&输出缓冲[..数量]);
                     }
-                    result = 标准错误.read(&mut 错误缓冲), if !错误结束 => {
-                        let 数量 = result.map_err(|错误| 错误.to_string())?;
+                    读取结果 = 标准错误.read(&mut 错误缓冲), if !错误结束 => {
+                        let 数量 = 读取结果.map_err(|错误| 错误.to_string())?;
                         错误结束 = 数量 == 0;
                         if 错误.len().saturating_add(数量) > 错误输出上限 {
                             return Err(format!("{} 标准错误超过字节上限", 程序名称(程序)));
                         }
                         错误.extend_from_slice(&错误缓冲[..数量]);
                     }
-                    result = 子进程.wait(), if 状态.is_none() => {
-                        状态 = Some(result.map_err(|错误| 错误.to_string())?);
+                    读取结果 = 子进程.wait(), if 状态.is_none() => {
+                        状态 = Some(读取结果.map_err(|错误| 错误.to_string())?);
                     }
                 }
             }
@@ -1097,7 +1178,7 @@ impl Kody服务 {
         })
         .await
         .map_err(|_| Kody执行错误::命令超时(程序名称(程序)))?
-        .map_err(|_| Kody执行错误::输出无效(程序名称(程序)))?;
+        .map_err(|_| Kody执行错误::命令结果未知(程序名称(程序)))?;
         if !状态.success() {
             let 退出码 = 状态
                 .code()
@@ -1592,6 +1673,20 @@ mod tests {
         assert!(获取审查触发锁(&仓库, 编号).unwrap().is_none());
         drop(锁);
         assert!(获取审查触发锁(&仓库, 编号).unwrap().is_some());
+    }
+
+    #[test]
+    fn 不同仓库同号评审使用互不冲突的预留键() {
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+        let 第一仓库 = 仓库身份::解析("team-tools/app").unwrap();
+        let 第二仓库 = 仓库身份::解析("team/tools-app").unwrap();
+        let 第一锁 = 获取审查触发锁(&第一仓库, 编号).unwrap();
+        let 第二锁 = 获取审查触发锁(&第二仓库, 编号).unwrap();
+        assert!(第一锁.is_some());
+        assert!(第二锁.is_some());
     }
 
     #[tokio::test]

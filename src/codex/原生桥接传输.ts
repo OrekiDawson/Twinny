@@ -257,23 +257,23 @@ export class 原生命令调用 {
     if (this.等待中.size >= 命令等待上限) {
       return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
     }
-    const requestId = randomUUID();
+    const 请求编号 = randomUUID();
     const 截止时间 = Date.now() + 超时;
     return new Promise((完成, 拒绝) => {
       const 结束 = setTimeout(() => {
-        this.等待中.delete(requestId);
+        this.等待中.delete(请求编号);
         拒绝(new TwinnyError("Kody command parsing timed out", "COMMAND_TIMEOUT"));
       }, 超时);
-      this.等待中.set(requestId, { 结束, 完成, 拒绝 });
+      this.等待中.set(请求编号, { 结束, 完成, 拒绝 });
       void this.传输.发送控制({
         type: "command/execute",
-        requestId,
+        requestId: 请求编号,
         input: 输入,
         cwd: 工作树,
         actorProfile: 调用者,
         deadlineEpochMs: 截止时间
       }).catch((错误) => {
-        this.结束(requestId, new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误));
+        this.结束(请求编号, new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误));
       });
     });
   }
@@ -303,10 +303,10 @@ export class 原生命令调用 {
     this.等待中.clear();
   }
 
-  private 结束(requestId: string, 结果: Kody执行结果 | Error): void {
-    const 等待 = this.等待中.get(requestId);
+  private 结束(请求编号: string, 结果: Kody执行结果 | Error): void {
+    const 等待 = this.等待中.get(请求编号);
     if (!等待) return;
-    this.等待中.delete(requestId);
+    this.等待中.delete(请求编号);
     clearTimeout(等待.结束);
     if (结果 instanceof Error) 等待.拒绝(结果);
     else 等待.完成(结果);

@@ -6049,7 +6049,7 @@ export class ConversationManager {
       });
       const 显示 = typeof 结果.display === "string" && 结果.display.trim()
         ? 结果.display
-        : JSON.stringify(结果, null, 2);
+        : "Kody 命令已完成，但当前原生桥接未返回兼容展示；请更新 Twinny。";
       await this.replyControlBestEffort(message.messageId, 显示);
     } catch (错误) {
       await this.replyControlBestEffort(message.messageId, `Kody 命令执行失败：${toErrorMessage(错误)}`);

@@ -147,6 +147,11 @@ fn kody错误协议值(错误: &Kody执行错误) -> Value {
             "outcomeUnknown":true,
             "message":错误.to_string(),
         }),
+        Kody执行错误::命令结果未知(_) => json!({
+            "code":"COMMAND_OUTCOME_UNKNOWN",
+            "outcomeUnknown":true,
+            "message":错误.to_string(),
+        }),
     }
 }
 
