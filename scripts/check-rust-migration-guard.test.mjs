@@ -422,10 +422,59 @@ test("双父合并只按第一父链核验主干边界", (t) => 隔离Git环境(
   assert.match(边界报告[1], new RegExp(合并提交));
 }));
 
+test("第二父提交基线按实际第一父快照核验", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 执行Git, 适配器, 写入, 提交 } = 后端增长快照(t);
+  const 主分支 = 执行Git("branch", "--show-current");
+  写入("src/主干存量.ts", "export const 主干旧实现 = 1;\n".repeat(100));
+  const 分叉提交 = 提交();
+  执行Git("checkout", "-q", "-b", "side");
+  rmSync(path.join(仓库根目录, "src", "主干存量.ts"));
+  写入("src/侧支清理.ts", "export {};\n");
+  const 第二父提交 = 提交();
+  执行Git("checkout", "-q", 主分支);
+  写入("src/主干增长.ts", "export const 主干增长 = 1;\n".repeat(10));
+  const 第一父提交 = 提交();
+  执行Git("merge", "--no-ff", "side", "-m", "以第二父为基线");
+  const 合并提交 = 执行Git("rev-parse", "HEAD");
+  const 报告 = [];
+
+  const 错误 = 检查旧后端提交范围(仓库根目录, 第二父提交, "HEAD", (项) => 报告.push(项)).join("\n");
+  assert.match(错误, /src\/主干增长\.ts/);
+  assert.doesNotMatch(错误, /src\/主干存量\.ts/);
+  assert.ok(报告.includes(`核验主干边界：${分叉提交}..${第一父提交}`));
+  assert.ok(报告.includes(`核验主干边界：${第一父提交}..${合并提交}`));
+  assert.notEqual(第二父提交, 第一父提交);
+  assert.notEqual(分叉提交, 第一父提交);
+}));
+
 test("双父合并后的主干边界仍拒绝未授权增长", (t) => 隔离Git环境(() => {
   const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
-  写入(适配器, "export const unauthorized = true;\n");
+  写入(适配器, "export const 未获授权 = true;\n");
   assert.match(检查旧后端提交范围(仓库根目录, 基线提交, 提交()).join("\n"), /旧 Node 生产后端净增长/);
+}));
+
+test("范围核验保留早期违规并在快照读取失败后继续", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 适配器, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  写入(适配器, "export const 首次未获授权 = true;\n");
+  提交();
+  const 路径字节 = Buffer.concat([
+    Buffer.from(path.join(仓库根目录, "src") + path.sep),
+    Buffer.from("invalid-utf8-"),
+    Buffer.from([0xff]),
+    Buffer.from(".ts"),
+  ]);
+  writeFileSync(路径字节, "export {};\n");
+  提交();
+  rmSync(路径字节);
+  提交();
+  写入(适配器, "export const 后续未获授权 = true;\n");
+  const 头提交 = 提交();
+  const 报告 = [];
+
+  const 错误 = 检查旧后端提交范围(仓库根目录, 基线提交, "HEAD", (项) => 报告.push(项));
+  assert.equal(错误.filter((项) => /旧 Node 生产后端净增长/.test(项)).length, 2);
+  assert.ok(错误.some((项) => /Git 路径不是有效 UTF-8/.test(项)));
+  assert.ok(报告.some((项) => 项.endsWith(`..${头提交}`)));
 }));
 
 test("含行终止符的旧后端路径仍计入增长且日志保持单行", { skip: process.platform === "win32" }, (t) => 隔离Git环境(() => {

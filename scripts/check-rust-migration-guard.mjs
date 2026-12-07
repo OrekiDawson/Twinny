@@ -392,21 +392,53 @@ function 检查旧后端快照(仓库根目录, 旧, 新, 报告) {
 
 export function 检查旧后端提交范围(仓库根目录, 基线, 头提交 = "HEAD", 报告 = () => {}) {
   try {
+    const 解析提交 = (引用) => execFileSync(
+      "git",
+      ["rev-parse", "--verify", "--end-of-options", 引用 + "^{commit}"],
+      { cwd: 仓库根目录, encoding: "utf8" },
+    ).trim();
+    const 基线提交 = 解析提交(基线);
+    const 目标头提交 = 解析提交(头提交);
     const 提交列表 = execFileSync(
       "git",
-      ["rev-list", "--first-parent", "--reverse", `${基线}..${头提交}`],
+      ["rev-list", "--first-parent", "--reverse", `${基线提交}..${目标头提交}`],
       { cwd: 仓库根目录, encoding: "utf8" },
     ).trim().split(/\r?\n/).filter(Boolean);
     const 错误 = [];
-    let 上个快照 = 后端快照(仓库根目录, 基线);
+    let 上个快照;
     for (const 提交 of 提交列表) {
-      const 父提交 = execFileSync("git", ["rev-parse", `${提交}^1`], {
-        cwd: 仓库根目录, encoding: "utf8",
-      }).trim();
-      报告(`核验主干边界：${父提交}..${提交}`);
-      const 当前快照 = 后端快照(仓库根目录, 提交);
-      错误.push(...检查旧后端快照(仓库根目录, 上个快照, 当前快照, 报告));
-      上个快照 = 当前快照;
+      try {
+        const 父提交 = execFileSync("git", ["rev-parse", `${提交}^1`], {
+          cwd: 仓库根目录, encoding: "utf8",
+        }).trim();
+        报告(`核验主干边界：${父提交}..${提交}`);
+        let 旧快照;
+        try {
+          旧快照 = 上个快照?.提交 === 父提交
+            ? 上个快照
+            : 后端快照(仓库根目录, 父提交);
+        } catch (错误信息) {
+          错误.push(`无法核验旧 Node 后端主干父提交 ${父提交}：${错误信息.message}`);
+        }
+        let 当前快照;
+        try {
+          当前快照 = 后端快照(仓库根目录, 提交);
+          上个快照 = 当前快照;
+        } catch (错误信息) {
+          错误.push(`无法核验旧 Node 后端主干提交 ${提交}：${错误信息.message}`);
+        }
+        if (旧快照 && 当前快照) {
+          错误.push(...检查旧后端快照(仓库根目录, 旧快照, 当前快照, 报告));
+        }
+      } catch (错误信息) {
+        错误.push(`无法核验旧 Node 后端主干边界 ${提交}：${错误信息.message}`);
+      }
+    }
+    const 已核验头提交 = 提交列表.length > 0
+      ? 提交列表.at(-1) === 目标头提交
+      : 基线提交 === 目标头提交;
+    if (!已核验头提交) {
+      错误.push(`无法核验旧 Node 后端主干边界：范围未到达请求头 ${目标头提交}`);
     }
     return 错误;
   } catch (错误) {
