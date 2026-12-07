@@ -59,12 +59,14 @@ export interface PendingRequest {
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timeout: NodeJS.Timeout | undefined;
+  cleanupAbort?: () => void;
 }
 
 export interface CodexProtocolClientOptions {
   requestTimeoutMs?: number;
   requestIdPrefix?: string;
   logger?: Pick<Logger, "warn">;
+  bridgeControl?: { method: string; onEvent: (event: unknown) => void };
 }
 
 export interface CodexProtocolClientEvents {
@@ -100,8 +102,11 @@ export class CodexProtocolClient extends EventEmitter {
   private readonly requestTimeoutMs: number;
   private readonly requestIdPrefix: string;
   private readonly log: Pick<Logger, "warn">;
+  private readonly bridgeControl: CodexProtocolClientOptions["bridgeControl"];
+  private readonly responseTicketKey: string | undefined;
   private nextRequestId = 1;
   private readLoopDone: Promise<void> | undefined;
+  private readLoopError: TwinnyError | undefined;
   private closed = false;
   private resolveClosed!: () => void;
   private readonly closedSignal = new Promise<void>((resolve) => { this.resolveClosed = resolve; });
@@ -115,6 +120,9 @@ export class CodexProtocolClient extends EventEmitter {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
     this.requestIdPrefix = options.requestIdPrefix ?? "twinny";
     this.log = options.logger ?? defaultLogger;
+    this.bridgeControl = options.bridgeControl;
+    const bridge = this.writable as Writable & { enableResponseTickets?: () => string };
+    this.responseTicketKey = bridge.enableResponseTickets?.();
     this.writable.on("error", (error: Error) => this.failWritable(error));
     this.writable.on("close", () => this.failWritable(new Error("Codex stdin closed")));
   }
@@ -124,20 +132,32 @@ export class CodexProtocolClient extends EventEmitter {
       return;
     }
     this.readLoopDone = this.readLoop().catch((error: unknown) => {
-      if (this.closed) return;
-      this.closed = true;
-      this.resolveClosed();
       const parsedError = error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_CALLBACK_ERROR"
         ? error
         : new TwinnyError("Codex protocol read failed", "CODEX_PROTOCOL_READ_ERROR", error);
+      this.readLoopError = parsedError;
+      if (this.closed) return;
+      this.closed = true;
+      this.resolveClosed();
       this.failAllPending(parsedError);
       if (this.listenerCount("error") > 0) this.emit("error", parsedError);
       this.emit("close");
+    }).finally(() => {
+      (this.writable as Writable & { releaseResponseTickets?: () => void }).releaseResponseTickets?.();
     });
   }
 
   async waitForClose(): Promise<void> {
     if (this.readLoopDone || this.closed) await this.closedSignal;
+  }
+
+  /** 等待读取循环排空；桥接清理状态可能晚于本地关闭请求。 */
+  async waitForDrain(): Promise<void> {
+    if (!this.readLoopDone) {
+      throw new TwinnyError("Codex protocol read loop was not started", "CODEX_PROTOCOL_NOT_STARTED");
+    }
+    await this.readLoopDone;
+    if (this.readLoopError) throw this.readLoopError;
   }
 
   async initialize(params: InitializeParams): Promise<InitializeResponse> {
@@ -149,34 +169,54 @@ export class CodexProtocolClient extends EventEmitter {
   request<TResult = unknown, TParams = unknown>(
     method: string,
     params?: TParams,
-    options: { timeoutMs?: number } = {}
+    options: { timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<TResult> {
     if (this.closed) {
       return Promise.reject(new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED"));
     }
+    if (options.signal?.aborted) return Promise.reject(new TwinnyError("Codex request cancelled", "CODEX_REQUEST_CANCELLED"));
 
     const id = this.allocateRequestId();
     const message: CodexRequestMessage<TParams> =
       params === undefined ? { id, method } : { id, method, params };
+    let sent = false;
 
     const promise = new Promise<unknown>((resolve, reject) => {
       const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
+      const cancel = (code: string, message: string) => {
+        const item = this.pending.get(id);
+        if (!item) return;
+        this.pending.delete(id);
+        if (item.timeout) clearTimeout(item.timeout);
+        item.cleanupAbort?.();
+        const writable = this.writable as Writable & { cancelRequest?: (id: CodexRequestId) => void };
+        if (sent) {
+          try { writable.cancelRequest?.(id); } catch (error) { this.failWritable(error); }
+        }
+        reject(new TwinnyError(message, code));
+      };
       const timeout =
         timeoutMs > 0
           ? setTimeout(() => {
-              this.pending.delete(id);
-              reject(new TwinnyError(`Timed out waiting for Codex response to ${method}`, "CODEX_REQUEST_TIMEOUT"));
+              cancel("CODEX_REQUEST_TIMEOUT", `Timed out waiting for Codex response to ${method}; outcome may be unknown`);
             }, timeoutMs)
           : undefined;
-      this.pending.set(id, { method, resolve, reject, timeout });
+      const onAbort = () => cancel("CODEX_REQUEST_CANCELLED", "Codex request cancelled; outcome may be unknown");
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, { method, resolve, reject, timeout, cleanupAbort: () => options.signal?.removeEventListener("abort", onAbort) });
     });
 
     try {
-      this.writeJson(message);
+      this.writeJson(message, () => {
+        if (!this.pending.has(id)) return false;
+        sent = true;
+        return true;
+      });
     } catch (error) {
       if (error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_SERIALIZATION_ERROR") {
         const pending = this.pending.get(id);
         if (pending?.timeout) clearTimeout(pending.timeout);
+        pending?.cleanupAbort?.();
         this.pending.delete(id);
         pending?.reject(error);
       } else {
@@ -248,7 +288,7 @@ export class CodexProtocolClient extends EventEmitter {
   }
 
   private handleLine(line: string): void {
-    if (this.closed) {
+    if (this.closed && !this.bridgeControl) {
       return;
     }
 
@@ -261,6 +301,7 @@ export class CodexProtocolClient extends EventEmitter {
     try {
       parsed = JSON.parse(trimmed);
     } catch (error) {
+      if (this.closed) return;
       this.emit(
         "error",
         new TwinnyError(`Invalid Codex protocol JSON line: ${toErrorMessage(error)}`, "CODEX_PROTOCOL_PARSE_ERROR")
@@ -269,17 +310,37 @@ export class CodexProtocolClient extends EventEmitter {
     }
 
     if (!isRecord(parsed)) {
+      if (this.closed) return;
       this.emit("error", new TwinnyError("Codex protocol message is not an object", "CODEX_PROTOCOL_PARSE_ERROR"));
       return;
     }
 
-    const message = parsed as unknown as CodexIncomingMessage;
-    this.emit("message", message);
+    if (this.closed) {
+      if (this.bridgeControl && parsed.method === this.bridgeControl.method &&
+          isRecord(parsed.params) && parsed.params.type === "cleanup") {
+        this.bridgeControl.onEvent(parsed.params);
+      }
+      return;
+    }
 
+    if (this.responseTicketKey && Object.hasOwn(parsed, this.responseTicketKey)) {
+      const ticket = parsed[this.responseTicketKey];
+      delete parsed[this.responseTicketKey];
+      const bridge = this.writable as Writable & { acceptResponseTicket?: (id: CodexRequestId, ticket: unknown) => boolean };
+      if ((typeof parsed.id !== "string" && typeof parsed.id !== "number") || !bridge.acceptResponseTicket?.(parsed.id, ticket)) return;
+    }
+
+    const message = parsed as unknown as CodexIncomingMessage;
+    if (this.bridgeControl && isNotificationMessage(message) && message.method === this.bridgeControl.method) {
+      this.bridgeControl.onEvent(message.params);
+      return;
+    }
     if (isResponseMessage(message)) {
       this.handleResponse(message);
       return;
     }
+
+    this.emit("message", message);
 
     if (isRequestMessage(message)) {
       this.emit("serverRequest", message);
@@ -297,6 +358,7 @@ export class CodexProtocolClient extends EventEmitter {
   private handleResponse(message: CodexResponseMessage): void {
     const pending = this.pending.get(message.id);
     if (!pending) {
+      this.emit("message", message);
       if (this.wasIssuedRequestId(message.id)) {
         this.log.warn(
           { requestId: message.id, responseHasError: message.error !== undefined },
@@ -311,17 +373,19 @@ export class CodexProtocolClient extends EventEmitter {
       return;
     }
 
-    this.emit("response", message);
     if (pending.timeout) {
       clearTimeout(pending.timeout);
     }
+    pending.cleanupAbort?.();
     this.pending.delete(message.id);
 
     if (message.error) {
       pending.reject(new TwinnyError(message.error.message, "CODEX_REQUEST_FAILED", message.error));
-      return;
+    } else {
+      pending.resolve(message.result);
     }
-    pending.resolve(message.result);
+    this.emit("message", message);
+    this.emit("response", message);
   }
 
   private wasIssuedRequestId(id: CodexRequestId): boolean {
@@ -340,7 +404,7 @@ export class CodexProtocolClient extends EventEmitter {
     return Number.isSafeInteger(ordinal) && ordinal < this.nextRequestId;
   }
 
-  private writeJson(message: unknown): void {
+  private writeJson(message: unknown, shouldWrite?: () => boolean): void {
     if (this.closed) {
       throw new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED");
     }
@@ -350,6 +414,7 @@ export class CodexProtocolClient extends EventEmitter {
     } catch (error) {
       throw new TwinnyError("Codex protocol message serialization failed", "CODEX_PROTOCOL_SERIALIZATION_ERROR", error);
     }
+    if (shouldWrite && !shouldWrite()) return;
     this.writable.write(line, "utf8", (error) => {
       if (error) this.failWritable(error);
     });
@@ -370,6 +435,7 @@ export class CodexProtocolClient extends EventEmitter {
       if (pending.timeout) {
         clearTimeout(pending.timeout);
       }
+      pending.cleanupAbort?.();
       pending.reject(error);
     }
     this.pending.clear();

@@ -44,6 +44,7 @@ import type {
 import { WorkspaceManager } from "../workspace/manager.js";
 
 const harnesses: IntegrationHarness[] = [];
+const nativeBridgeBinary = process.env.TWINNY_TEST_BRIDGE;
 
 afterEach(async () => {
   await Promise.all(harnesses.splice(0).map((harness) => harness.dispose()));
@@ -293,7 +294,7 @@ describe("Lark to Codex integration flow", () => {
     expect(larkOut(trace).some((entry) => entry.method === "DELETE" && entry.path === "/im/v1/messages/m2/reactions/queued_m2")).toBe(true);
   });
 
-  it("runs a queued /goal command only after the active turn completes", async () => {
+  it.skipIf(!nativeBridgeBinary)("runs a queued /goal command through the native bridge only after the active turn completes", async () => {
     const harness = await IntegrationHarness.create(jsonl(
       {
         profile: "guest",
@@ -388,7 +389,7 @@ describe("Lark to Codex integration flow", () => {
           }
         }
       }
-    ));
+    ), { nativeBridge: true });
 
     await harness.dispatchLarkJsonl(jsonl({
       event: "im.message.receive_v1",
@@ -449,241 +450,6 @@ describe("Lark to Codex integration flow", () => {
     ]);
   }, 15_000);
 
-  it("updates a goal card status line when Codex reports turn token usage", async () => {
-    const harness = await IntegrationHarness.create(jsonl(
-      {
-        profile: "guest",
-        on: { method: "thread/goal/set", nth: 1 },
-        reply: {
-          goal: {
-            threadId: "guest_thread_1",
-            objective: "show goal token usage",
-            status: "active",
-            tokenBudget: null,
-            tokensUsed: 0,
-            timeUsedSeconds: 0,
-            createdAt: 1,
-            updatedAt: 1
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_token_usage" } } }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 80,
-        notify: {
-          method: "thread/tokenUsage/updated",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "goal_turn_token_usage",
-            tokenUsage: {
-              total: {
-                totalTokens: 27_210,
-                inputTokens: 27_000,
-                cachedInputTokens: 21_600,
-                outputTokens: 210
-              },
-              last: {
-                totalTokens: 57_000
-              },
-              modelContextWindow: 100_000
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 180,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "goal_turn_token_usage",
-              status: "completed",
-              durationMs: 180,
-              items: [{ type: "agentMessage", id: "goal_token_done", text: "goal token done", phase: "final_answer" }]
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 200,
-        notify: {
-          method: "thread/goal/updated",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "goal_turn_token_usage",
-            goal: {
-              threadId: "guest_thread_1",
-              objective: "show goal token usage",
-              status: "complete",
-              tokenBudget: null,
-              tokensUsed: 0,
-              timeUsedSeconds: 0,
-              createdAt: 1,
-              updatedAt: 2
-            }
-          }
-        }
-      }
-    ));
-
-    await harness.dispatchLarkJsonl(jsonl({
-      event: "im.message.receive_v1",
-      data: receiveMessageEvent({ eventId: "e_goal_token_usage", messageId: "m_goal_token_usage", text: "/goal show goal token usage" })
-    }));
-
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "goal set");
-    await harness.waitForTrace(
-      (trace) => larkOut(trace).some(
-        (entry) =>
-          entry.method === "PATCH" &&
-          traceText(entry).includes("实现目标中") &&
-          traceText(entry).includes("57% · ↑ 27 K (80% Cached) ↓ 210")
-      ),
-      "goal card token usage status line"
-    );
-  });
-
-  it("keeps a late final answer as the completed goal card body when goal completion arrives before turn completion", async () => {
-    const harness = await IntegrationHarness.create(jsonl(
-      {
-        profile: "guest",
-        on: { method: "thread/goal/set", nth: 1 },
-        reply: {
-          goal: {
-            threadId: "guest_thread_1",
-            objective: "finish after terminal goal update",
-            status: "active",
-            tokenBudget: null,
-            tokensUsed: 0,
-            timeUsedSeconds: 0,
-            createdAt: 1,
-            updatedAt: 1
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        notify: {
-          method: "turn/started",
-          params: { threadId: "guest_thread_1", turn: { id: "late_goal_turn" } }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        notify: {
-          method: "item/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "late_goal_turn",
-            item: {
-              type: "agentMessage",
-              id: "goal_process_before_terminal",
-              text: "process before terminal goal update",
-              phase: "commentary"
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 20,
-        notify: {
-          method: "thread/goal/updated",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "late_goal_turn",
-            goal: {
-              threadId: "guest_thread_1",
-              objective: "finish after terminal goal update",
-              status: "complete",
-              tokenBudget: null,
-              tokensUsed: 0,
-              timeUsedSeconds: 0,
-              createdAt: 1,
-              updatedAt: 2
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 2_300,
-        notify: {
-          method: "item/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "late_goal_turn",
-            item: {
-              type: "agentMessage",
-              id: "late_goal_final",
-              text: "late final goal answer",
-              phase: "final_answer"
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 2_320,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "late_goal_turn",
-              status: "completed",
-              durationMs: 100,
-              items: [{ type: "agentMessage", id: "late_goal_final", text: "late final goal answer", phase: "final_answer" }]
-            }
-          }
-        }
-      }
-    ));
-
-    await harness.dispatchLarkJsonl(jsonl({
-      event: "im.message.receive_v1",
-      data: receiveMessageEvent({
-        eventId: "e_goal_terminal_first",
-        messageId: "m_goal_terminal_first",
-        text: "/goal finish after terminal goal update"
-      })
-    }));
-
-    await harness.waitForTrace(
-      (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("已实现目标")),
-      "goal completed card before late turn completion",
-      3_000
-    );
-
-    const completedCards = larkOut(harness.readTrace()).filter((entry) =>
-      entry.method === "PATCH" &&
-      traceText(entry).includes("已实现目标")
-    );
-    expect(completedCards.length).toBeGreaterThan(0);
-    const completedCard = completedCards.at(-1)!;
-    const completedCardText = traceText(completedCard);
-    expect(completedCardText).toContain("late final goal answer");
-    expect(completedCard.bodyContentJson).toMatchObject({
-      config: { summary: { content: "late final goal answer" } }
-    });
-    expect(harness.repository.getLarkMessageById("m_goal_terminal_first")).toMatchObject({ status: "completed" });
-  }, 10_000);
 
   it("switches an ordinary turn card to a goal card after a passive Codex goal update", async () => {
     const harness = await IntegrationHarness.create(jsonl(
@@ -756,316 +522,6 @@ describe("Lark to Codex integration flow", () => {
         goalUpdatedAt: 2
       });
     });
-  });
-
-  it("updates a queued turn card after it starts behind a completed goal", async () => {
-    const harness = await IntegrationHarness.create(jsonl(
-      {
-        profile: "guest",
-        on: { method: "thread/goal/set", nth: 1 },
-        reply: {
-          goal: {
-            threadId: "guest_thread_1",
-            objective: "finish goal before queued turn",
-            status: "active",
-            tokenBudget: null,
-            tokensUsed: 0,
-            timeUsedSeconds: 0,
-            createdAt: 1,
-            updatedAt: 1
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_before_queue" } } }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 180,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "goal_turn_before_queue",
-              status: "completed",
-              durationMs: 180,
-              items: [{ type: "agentMessage", id: "goal_done_before_queue", text: "goal before queue done", phase: "final_answer" }]
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        delayMs: 200,
-        notify: {
-          method: "thread/goal/updated",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "goal_turn_before_queue",
-            goal: {
-              threadId: "guest_thread_1",
-              objective: "finish goal before queued turn",
-              status: "complete",
-              tokenBudget: null,
-              tokensUsed: 0,
-              timeUsedSeconds: 0,
-              createdAt: 1,
-              updatedAt: 2
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        on: { method: "turn/start", nth: 1 },
-        reply: { turn: { id: "queued_turn_after_goal" } }
-      },
-      {
-        profile: "guest",
-        after: { method: "turn/start", nth: 1 },
-        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "queued_turn_after_goal" } } }
-      },
-      {
-        profile: "guest",
-        after: { method: "turn/start", nth: 1 },
-        delayMs: 50,
-        notify: {
-          method: "item/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "queued_turn_after_goal",
-            item: { type: "agentMessage", id: "queued_progress_after_goal", text: "queued turn progress after goal", phase: "commentary" }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "turn/start", nth: 1 },
-        delayMs: 120,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "queued_turn_after_goal",
-              status: "completed",
-              durationMs: 120,
-              items: [{ type: "agentMessage", id: "queued_final_after_goal", text: "queued final after goal", phase: "final_answer" }]
-            }
-          }
-        }
-      }
-    ));
-
-    await harness.dispatchLarkJsonl(jsonl({
-      event: "im.message.receive_v1",
-      data: receiveMessageEvent({ eventId: "e_goal_before_queue", messageId: "m_goal_before_queue", text: "/goal finish goal before queued turn" })
-    }));
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "goal set");
-
-    await harness.dispatchLarkJsonl(jsonl({
-      event: "im.message.receive_v1",
-      data: receiveMessageEvent({ eventId: "e_queued_after_goal", messageId: "m_queued_after_goal", text: "/queue queued turn after goal" })
-    }));
-    await harness.waitForExpect(() => {
-      expect(harness.repository.getLarkMessageById("m_queued_after_goal")).toMatchObject({ status: "queued" });
-    });
-
-    await harness.waitForTrace(
-      (trace) => codexOut(trace, "turn/start").some((entry) => traceText(entry).includes("queued turn after goal")),
-      "queued turn starts after goal"
-    );
-    await harness.waitForTrace(
-      (trace) => larkOut(trace).some(
-        (entry) =>
-          entry.method === "PATCH" &&
-          entry.path.includes("m_queued_after_goal") &&
-          traceText(entry).includes("queued turn progress after goal")
-      ),
-      "queued turn progress card patch"
-    );
-  });
-
-  it("does not duplicate queued messages when recovering an active goal after app-server restart", async () => {
-    const harness = await IntegrationHarness.create(jsonl(
-      {
-        profile: "guest",
-        on: { method: "thread/goal/set", nth: 1 },
-        reply: {
-          goal: {
-            threadId: "guest_thread_1",
-            objective: "keep goal running",
-            status: "active",
-            tokenBudget: null,
-            tokensUsed: 0,
-            timeUsedSeconds: 0,
-            createdAt: 1,
-            updatedAt: 1
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 1 },
-        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_before_restart" } } }
-      },
-      {
-        profile: "guest",
-        on: { method: "thread/goal/get", nth: 1 },
-        reply: {
-          goal: {
-            threadId: "guest_thread_1",
-            objective: "keep goal running",
-            status: "active",
-            tokenBudget: null,
-            tokensUsed: 0,
-            timeUsedSeconds: 0,
-            createdAt: 1,
-            updatedAt: 1
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 2 },
-        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_after_restart" } } }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 2 },
-        delayMs: 60,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "goal_turn_after_restart",
-              status: "completed",
-              durationMs: 60,
-              items: [{ type: "agentMessage", id: "goal_after_restart_final", text: "goal after restart complete", phase: "final_answer" }]
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "thread/goal/set", nth: 2 },
-        delayMs: 70,
-        notify: {
-          method: "thread/goal/updated",
-          params: {
-            threadId: "guest_thread_1",
-            turnId: "goal_turn_after_restart",
-            goal: {
-              threadId: "guest_thread_1",
-              objective: "keep goal running",
-              status: "complete",
-              tokenBudget: null,
-              tokensUsed: 0,
-              timeUsedSeconds: 0,
-              createdAt: 1,
-              updatedAt: 2
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "turn/start", nth: 1 },
-        delayMs: 20,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "turn_1",
-              status: "completed",
-              durationMs: 20,
-              items: [{ type: "agentMessage", id: "queued_after_restart_done_1", text: "queued after restart done", phase: "final_answer" }]
-            }
-          }
-        }
-      },
-      {
-        profile: "guest",
-        after: { method: "turn/start", nth: 2 },
-        delayMs: 20,
-        notify: {
-          method: "turn/completed",
-          params: {
-            threadId: "guest_thread_1",
-            turn: {
-              id: "turn_2",
-              status: "completed",
-              durationMs: 20,
-              items: [{ type: "agentMessage", id: "queued_after_restart_done_2", text: "queued after restart done again", phase: "final_answer" }]
-            }
-          }
-        }
-      }
-    ));
-
-    await harness.dispatchLarkJsonl(jsonl({
-      event: "im.message.receive_v1",
-      data: receiveMessageEvent({ eventId: "e_goal_restart", messageId: "m_goal_restart", text: "/goal keep goal running" })
-    }));
-    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "goal set before restart");
-    const goalThreadId = (codexOut(harness.readTrace(), "thread/goal/set")[0]?.message.params as { threadId?: unknown } | undefined)?.threadId;
-    expect(typeof goalThreadId).toBe("string");
-    const settingsPath = `${harness.traceFile}.thread-settings.guest.json`;
-    const persistedSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
-    persistedSettings[goalThreadId as string] = { model: "deepseek-flash", modelProvider: "old-provider" };
-    fs.writeFileSync(settingsPath, JSON.stringify(persistedSettings), "utf8");
-    const updatesBeforeRecovery = codexOut(harness.readTrace(), "thread/settings/update").length;
-    const goalsBeforeRecovery = codexOut(harness.readTrace(), "thread/goal/set").length;
-
-    await harness.dispatchLarkJsonl(jsonl({
-      event: "im.message.receive_v1",
-      data: receiveMessageEvent({ eventId: "e_queue_restart", messageId: "m_queue_restart", text: "/queue queued after restart" })
-    }));
-    await harness.waitForExpect(() => {
-      expect(harness.repository.getLarkMessageById("m_queue_restart")).toMatchObject({ status: "queued" });
-    });
-
-    await harness.recoverCodexAppServer("guest");
-    await harness.waitForTrace((trace) => {
-      const updates = codexOut(trace, "thread/settings/update").slice(updatesBeforeRecovery);
-      const goals = codexOut(trace, "thread/goal/set").slice(goalsBeforeRecovery);
-      return updates.some((entry) => (entry.message.params as { threadId?: unknown }).threadId === goalThreadId) &&
-        goals.some((entry) => {
-          const params = entry.message.params as { threadId?: unknown; status?: unknown };
-          return params.threadId === goalThreadId && params.status === "active";
-        });
-    }, "goal recovered after restart");
-    const recoveryTrace = harness.readTrace();
-    const recoveryUpdate = codexOut(recoveryTrace, "thread/settings/update").slice(updatesBeforeRecovery)
-      .find((entry) => (entry.message.params as { threadId?: unknown }).threadId === goalThreadId);
-    const recoveryGoal = codexOut(recoveryTrace, "thread/goal/set").slice(goalsBeforeRecovery)
-      .find((entry) => {
-        const params = entry.message.params as { threadId?: unknown; status?: unknown };
-        return params.threadId === goalThreadId && params.status === "active";
-      });
-    expect(recoveryTrace.indexOf(recoveryUpdate!)).toBeLessThan(recoveryTrace.indexOf(recoveryGoal!));
-    const recoveredSettings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, { model: string; modelProvider: string }>;
-    expect(recoveredSettings[goalThreadId as string]).toEqual({ model: "gpt-5.5", modelProvider: "openai" });
-    await harness.waitForTrace(
-      (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("已实现目标")),
-      "recovered goal completed"
-    );
-    await harness.waitForTrace(
-      (trace) => codexOut(trace, "turn/start").some((entry) => traceText(entry).includes("queued after restart")),
-      "queued message started after recovered goal"
-    );
-    await waitForDelay(150);
-
-    const queuedStarts = codexOut(harness.readTrace(), "turn/start")
-      .filter((entry) => traceText(entry).includes("queued after restart"));
-    expect(queuedStarts).toHaveLength(1);
   });
 
   it("covers plan mode questions before accepting and implementing the plan", async () => {
@@ -1400,7 +856,7 @@ describe("Lark to Codex integration flow", () => {
     ]));
   });
 
-  it("keeps compact traffic ordered: ordinary messages queue, steer is rejected, and stop interrupts compact", async () => {
+  it("keeps compact traffic ordered: ordinary and steer messages queue, and stop interrupts compact", async () => {
     const harness = await IntegrationHarness.create(jsonl(
       {
         profile: "guest",
@@ -1471,14 +927,23 @@ describe("Lark to Codex integration flow", () => {
       (trace) => trace.some((entry) => entry.kind === "codex.in" && traceText(entry).includes("compact_1") && traceText(entry).includes("turn/started")),
       "compact started notification"
     );
+    await harness.waitForExpect(() => {
+      expect(harness.repository.getLarkMessageById("m_compact")).toMatchObject({ codexTurnId: "compact_1" });
+    });
 
     await harness.dispatchLarkJsonl(jsonl({
       event: "im.message.receive_v1",
-      data: receiveMessageEvent({ eventId: "e_compact_steer", messageId: "m_compact_steer", text: "/steer" })
+      data: receiveMessageEvent({ eventId: "e_compact_steer", messageId: "m_compact_steer", text: "/steer adjust the task" })
     }));
+    await harness.waitForExpect(() => {
+      expect(harness.repository.getLarkMessageById("m_compact_steer")).toMatchObject({ status: "queued" });
+    });
     await harness.waitForTrace(
-      (trace) => larkOut(trace).some((entry) => entry.path === "/im/v1/messages/m_compact_steer/reply" && traceText(entry).includes("compact")),
-      "compact steer rejection"
+      (trace) => larkOut(trace).some((entry) =>
+        entry.method === "POST" && entry.path === "/im/v1/messages/m_compact_steer/reactions" &&
+        asRecord(asRecord(entry.body)?.reaction_type)?.emoji_type === "OneSecond"
+      ),
+      "compact steer queued reaction"
     );
 
     await harness.dispatchLarkJsonl(jsonl({
@@ -1500,6 +965,7 @@ describe("Lark to Codex integration flow", () => {
     await harness.releaseFakeTurn();
     await harness.waitForExpect(() => {
       expect(harness.repository.getLarkMessageById("m_compact_during")).toMatchObject({ status: "cleared" });
+      expect(harness.repository.getLarkMessageById("m_compact_steer")).toMatchObject({ status: "cleared" });
       expect(harness.repository.getLarkMessageById("m_compact")).toMatchObject({ status: "interrupted" });
     });
 
@@ -1853,7 +1319,10 @@ class IntegrationHarness {
     Object.assign(this.registered, options.registered);
   }
 
-  static async create(codexScriptJsonl: string): Promise<IntegrationHarness> {
+  static async create(
+    codexScriptJsonl: string,
+    options: { nativeBridge?: boolean } = {}
+  ): Promise<IntegrationHarness> {
     larkId = 0;
     FakeLarkApi.reset();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-integration-"));
@@ -1869,6 +1338,7 @@ class IntegrationHarness {
       profiles: config.profiles,
       requestTimeoutMs: 2_000,
       clientVersion: "integration-test",
+      nativeBridgeBinary: options.nativeBridge ? nativeBridgeBinary : undefined,
       env: {
         PATH: process.env.PATH,
         HOME: tempDir

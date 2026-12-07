@@ -57,7 +57,7 @@ describe("Codex Bash turn context", () => {
       tracked.onTurnStarted!("turn-1");
       expect(await readEnv(context, input.threadId, "turn-1")).toEqual([input.threadId, "turn-1", input.triggerOpenId]);
     })));
-    expect(fs.readdirSync(context.directory)).toEqual(["hook.cjs"]);
+    expect(fs.readdirSync(context.directory).filter((file) => !file.endsWith(".managed"))).toEqual(["hook.cjs"]);
   });
 
   it.skipIf(process.platform === "win32")("waits for the exact turn callback and updates the trigger on the next turn", async () => {
@@ -107,6 +107,71 @@ describe("Codex Bash turn context", () => {
     });
   });
 
+  it("holds the Bash hook until the asynchronous turn callback completes", async () => {
+    const context = createContext();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await context.run({ threadId: "thread", triggerOpenId: "ou_user", onTurnStarted: () => gate }, async (tracked) => {
+      const callback = tracked.onTurnStarted("turn");
+      let settled = false;
+      const output = hook(context, "thread", "turn").then((value) => { settled = true; return value; });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(settled).toBe(false);
+      release();
+      await callback;
+      const decision = await output;
+      expect(decision.permissionDecision).toBe("allow");
+      expect(decision.updatedInput.command).toContain("ou_user");
+    });
+  }, 10000);
+
+  it("denies Bash after a callback fails or finishes after its run has ended", async () => {
+    const context = createContext();
+    await expect(context.run({ threadId: "failed", onTurnStarted: async () => { throw new Error("callback failure"); } }, async (tracked) => {
+      await tracked.onTurnStarted("turn");
+    })).rejects.toThrow("callback failure");
+    expect((await hook(context, "failed", "turn")).permissionDecision).toBe("deny");
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let callback!: Promise<void>;
+    await context.run({ threadId: "stopped", onTurnStarted: () => gate }, async (tracked) => {
+      callback = Promise.resolve(tracked.onTurnStarted("turn"));
+    });
+    release();
+    await expect(callback).rejects.toThrow("already ended");
+    expect((await hook(context, "stopped", "turn")).permissionDecision).toBe("deny");
+  }, 10000);
+
+  it("denies a waiting hook immediately when the callback rejects", async () => {
+    const context = createContext();
+    let reject!: (error: Error) => void;
+    const gate = new Promise<void>((_resolve, fail) => { reject = fail; });
+    await context.run({ threadId: "rejected", onTurnStarted: () => gate }, async (tracked) => {
+      const callback = Promise.resolve(tracked.onTurnStarted("turn"));
+      const rejected = expect(callback).rejects.toThrow("callback failed");
+      const output = hook(context, "rejected", "turn");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      reject(new Error("callback failed"));
+      await rejected;
+      expect((await output).permissionDecision).toBe("deny");
+    });
+  }, 10000);
+
+  it("denies a managed Bash invocation when the callback does not finish in time", async () => {
+    const context = createContext();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await context.run({ threadId: "slow", onTurnStarted: () => gate }, async (tracked) => {
+      const callback = tracked.onTurnStarted("turn");
+      const decision = await hook(context, "slow", "turn");
+      expect(decision.permissionDecision).toBe("deny");
+      expect(decision.permissionDecisionReason).toContain("Timed out");
+      release();
+      await callback;
+    });
+  }, 12000);
+
   it("cleans up failed runs without dropping another run's active marker during an interrupt handover", async () => {
     const context = createContext();
     await expect(context.run({ threadId: "thread" }, async (tracked) => {
@@ -115,6 +180,6 @@ describe("Codex Bash turn context", () => {
       expect(fs.readdirSync(context.directory).some((file) => file.endsWith(".active"))).toBe(true);
       throw new Error("interrupted");
     })).rejects.toThrow("interrupted");
-    expect(fs.readdirSync(context.directory)).toEqual(["hook.cjs"]);
+    expect(fs.readdirSync(context.directory).filter((file) => !file.endsWith(".managed"))).toEqual(["hook.cjs"]);
   });
 });

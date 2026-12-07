@@ -59,7 +59,10 @@ export class CodexBashContext {
     execute: (options: T & { onTurnStarted: (turnId: string) => Promise<void> | void }) => Promise<R>
   ): Promise<R> {
     const marker = path.join(this.directory, `${contextKey([options.threadId])}.active`);
+    const managed = path.join(this.directory, `${contextKey([options.threadId])}.managed`);
     const files = new Set<string>();
+    let active = true;
+    fs.writeFileSync(managed, "", { mode: 0o600 });
     fs.writeFileSync(marker, "", { mode: 0o600 });
     this.activeRuns.set(options.threadId, (this.activeRuns.get(options.threadId) ?? 0) + 1);
     try {
@@ -67,14 +70,30 @@ export class CodexBashContext {
         ...options,
         onTurnStarted: (turnId: string) => {
           const file = path.join(this.directory, `${contextKey([options.threadId, turnId])}.json`);
+          const failed = `${file}.failed`;
           const temporary = `${file}.tmp`;
-          fs.writeFileSync(temporary, JSON.stringify({ triggerOpenId: options.triggerOpenId ?? "" }), { mode: 0o600 });
-          fs.renameSync(temporary, file);
-          files.add(file);
-          return options.onTurnStarted?.(turnId);
+          const publish = () => {
+            if (!active || !fs.existsSync(this.directory)) throw new Error("Bash context run already ended");
+            fs.writeFileSync(temporary, JSON.stringify({ triggerOpenId: options.triggerOpenId ?? "" }), { mode: 0o600 });
+            fs.renameSync(temporary, file);
+            files.add(file);
+          };
+          const fail = (error: unknown): never => {
+            if (active && fs.existsSync(this.directory)) {
+              fs.writeFileSync(failed, "", { mode: 0o600 });
+              files.add(failed);
+            }
+            throw error;
+          };
+          try {
+            const result = options.onTurnStarted?.(turnId);
+            if (result && typeof result.then === "function") return Promise.resolve(result).then(publish).catch(fail);
+            publish();
+          } catch (error) { fail(error); }
         }
       });
     } finally {
+      active = false;
       for (const file of files) fs.rmSync(file, { force: true });
       const remaining = (this.activeRuns.get(options.threadId) ?? 1) - 1;
       if (remaining > 0) {
@@ -126,6 +145,7 @@ async function main() {
   }
   const file = path.join(__dirname, key([threadId, turnId]) + ".json");
   const marker = path.join(__dirname, key([threadId]) + ".active");
+  const managed = path.join(__dirname, key([threadId]) + ".managed");
   let triggerOpenId = "";
   // The hook process can start before Twinny consumes turn/started. Wait for
   // the exact turn's atomic context file, never fall back to a previous user.
@@ -136,8 +156,13 @@ async function main() {
       break;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      // Unmanaged turns/subagents have no known Lark trigger.
-      if (!fs.existsSync(marker)) break;
+      if (!fs.existsSync(__dirname) || fs.existsSync(file + ".failed")) throw new Error("Twinny turn context unavailable");
+      // Previously managed threads must never become unmanaged while a late
+      // hook is still executing after its run ends.
+      if (!fs.existsSync(marker)) {
+        if (fs.existsSync(managed)) throw new Error("Twinny turn context no longer active");
+        break;
+      }
       if (Date.now() >= deadline) throw new Error("Timed out waiting for Twinny turn context");
       await new Promise(resolve => setTimeout(resolve, 25));
     }

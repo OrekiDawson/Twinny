@@ -6,8 +6,6 @@ import {
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
-import * as properLockfile from "proper-lockfile";
 import { execa } from "execa";
 import { TwinnyError } from "../errors.js";
 import { createSafeStderrLogger } from "../observability/credentials.js";
@@ -24,17 +22,13 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
+import { 原生桥接传输 } from "./原生桥接传输.js";
+import { 原生目标调用 } from "./原生目标调用.js";
 import {
-  clearCodexThreadGoal,
-  getCodexThreadGoal,
-  resumeCodexThreadGoal,
-  runCodexThreadGoal,
-  setCodexThreadGoal,
-  setCodexThreadGoalStatus,
   type GoalResumeOptions,
   type GoalRunOptions,
   type ThreadGoal
-} from "./goal.js";
+} from "./原生目标协议.js";
 import {
   forkCodexThread,
   injectCodexThreadItems,
@@ -78,6 +72,9 @@ export interface CodexAppServerOptions {
   clientVersion?: string;
   masqueradeAsCodexCli?: boolean;
   stopTimeoutMs?: number;
+  /** Experimental: use one Rust bridge and its single App Server connection. */
+  nativeBridgeBinary?: string;
+  nativeBridgeCodexVersion?: string;
 }
 
 export interface CodexAppServerProcessTreeTarget {
@@ -107,10 +104,13 @@ export interface ProfileCodexAppServerPoolOptions {
   clientVersion?: string;
   masqueradeAsCodexCli?: boolean;
   env?: NodeJS.ProcessEnv;
+  nativeBridgeBinary?: string;
+  nativeBridgeCodexVersion?: string;
 }
 
 export interface CodexAppServerEvents {
   stderr: [chunk: string];
+  goalDiagnostic: [event: { threadId: string; report: unknown }];
   versionProbeFailed: [failure: CodexVersionProbeFailure];
   notification: [message: CodexNotificationMessage];
   threadNameUpdated: [update: CodexThreadNameUpdate];
@@ -149,7 +149,9 @@ export class CodexAppServer extends EventEmitter {
   private startPromise: Promise<InitializeResponse> | undefined;
   private codexVersion: string | undefined;
   private bashContext: CodexBashContext | undefined;
+  private nativeGoal: 原生目标调用 | undefined;
   private readonly appliedThreadModelSettings = new Map<string, string>();
+  private readonly freshThreads = new Set<string>();
   private threadSettingsUpdateSupported: boolean | undefined;
 
   constructor(private readonly options: CodexAppServerOptions) {
@@ -188,7 +190,12 @@ export class CodexAppServer extends EventEmitter {
   }
 
   private async startFresh(): Promise<InitializeResponse> {
-    const codexVersion = await this.readCodexBinaryVersionBestEffort();
+    const codexVersion = this.options.nativeBridgeCodexVersion ??
+      (this.options.nativeBridgeBinary && !this.options.masqueradeAsCodexCli
+        ? "不可用" : await this.readCodexBinaryVersionBestEffort());
+    if (this.options.nativeBridgeBinary && this.options.masqueradeAsCodexCli && !resolveCodexTuiClientInfoVersion(codexVersion)) {
+      throw new Error("Native bridge requires a valid Codex version when masquerading as the CLI");
+    }
 
     if (this.protocolClient) {
       this.initializeResponse = await this.protocolClient.initialize(this.createInitializeParams(codexVersion));
@@ -198,7 +205,13 @@ export class CodexAppServer extends EventEmitter {
 
     const bashContext = new CodexBashContext();
     this.bashContext = bashContext;
-    const invocation = commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
+    const cwd = this.options.cwd ?? process.cwd();
+    const invocation = this.options.nativeBridgeBinary
+      ? commandForPlatform(this.options.nativeBridgeBinary, [
+          "--codex", this.options.binary, "--cwd", cwd,
+          "--codex-home", path.resolve(this.options.codexHome), "--bash-hook", bashContext.command
+        ])
+      : commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
     const spawnOptions = {
       ...buildCodexAppServerSpawnOptions({
         cwd: this.options.cwd ?? process.cwd(),
@@ -211,13 +224,32 @@ export class CodexAppServer extends EventEmitter {
 
     child.stderr.setEncoding("utf8");
     const stderr = createSafeStderrLogger((line) => this.emit("stderr", line));
+    const upstreamStderr = createSafeStderrLogger((line) => this.emit("stderr", line));
     child.stderr.on("data", (chunk: string) => stderr.write(chunk));
     child.stderr.on("end", () => stderr.end());
 
-    const protocol = new CodexProtocolClient(child.stdout, child.stdin, {
+    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin) : undefined;
+    let nativeGoal: 原生目标调用 | undefined;
+    const protocol = new CodexProtocolClient(transport?.协议输入 ?? child.stdout, transport?.协议输出 ?? child.stdin, {
       requestTimeoutMs: this.options.requestTimeoutMs,
-      requestIdPrefix: `twinny-${this.profileName()}`
+      requestIdPrefix: `twinny-${this.profileName()}`,
+      bridgeControl: transport ? { method: transport.控制方法, onEvent: (event) => {
+        if (typeof event !== "object" || event === null) return;
+        const frame = event as { type?: unknown; message?: unknown; code?: unknown };
+        if (frame.type === "stderr" && typeof frame.message === "string") upstreamStderr.write(`${frame.message}\n`);
+        else if (frame.type === "error" && typeof frame.message === "string") upstreamStderr.write(`Native bridge: ${frame.message}\n`);
+        else if (frame.type === "exit") {
+          upstreamStderr.end();
+          nativeGoal?.关闭();
+          protocol.close();
+        } else nativeGoal?.处理事件(event);
+      } } : undefined
     });
+    if (transport) nativeGoal = new 原生目标调用(transport, protocol, (threadId, report) => {
+      this.emit("stderr", "GOAL_SHORT_TURN_DIAGNOSTIC: inspect model, provider, network, and harness evidence");
+      this.emit("goalDiagnostic", { threadId, report });
+    });
+    this.nativeGoal = nativeGoal;
     this.attachProtocolNotifications(protocol);
     this.child = child;
     this.processTree = processTree;
@@ -225,6 +257,8 @@ export class CodexAppServer extends EventEmitter {
     this.initializeResponse = undefined;
     this.attachProtocolHealth(protocol, child, processTree);
     child.on("exit", (code, signal) => {
+      upstreamStderr.end();
+      nativeGoal?.关闭();
       bashContext.close();
       if (this.bashContext === bashContext) this.bashContext = undefined;
       const isCurrent = this.child === child && this.processTree === processTree;
@@ -235,6 +269,7 @@ export class CodexAppServer extends EventEmitter {
       }
       this.child = undefined;
       this.protocolClient = undefined;
+      this.nativeGoal = undefined;
       this.initializeResponse = undefined;
       this.appliedThreadModelSettings.clear();
       this.threadSettingsUpdateSupported = undefined;
@@ -253,6 +288,7 @@ export class CodexAppServer extends EventEmitter {
       return this.initializeResponse;
     } catch (error) {
       bashContext.close();
+      nativeGoal?.关闭();
       protocol.close();
       await this.terminateProcessTreeBestEffort(processTree, "SIGTERM", "start failure");
       await this.terminateProcessTreeBestEffort(processTree, "SIGKILL", "start failure");
@@ -264,6 +300,7 @@ export class CodexAppServer extends EventEmitter {
       }
       if (this.protocolClient === protocol) {
         this.protocolClient = undefined;
+        this.nativeGoal = undefined;
         this.initializeResponse = undefined;
         this.appliedThreadModelSettings.clear();
       }
@@ -339,6 +376,7 @@ export class CodexAppServer extends EventEmitter {
       config
     });
     this.rememberThreadModelSettings(response.thread.id, modelSettings, config);
+    this.freshThreads.add(response.thread.id);
     return response;
   }
 
@@ -347,6 +385,7 @@ export class CodexAppServer extends EventEmitter {
     cwd: string,
     options: { model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadResumeResponse> {
+    this.freshThreads.delete(threadId);
     await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
@@ -455,6 +494,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async startTurn(options: TurnStartOptions): Promise<import("../types.js").CodexTurnResult> {
+    this.freshThreads.delete(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
@@ -470,6 +510,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async compactThread(options: ThreadCompactStartOptions & { cwd?: string }): Promise<import("../types.js").CodexTurnResult> {
+    this.freshThreads.delete(options.threadId);
     const threadCwd = options.cwd ?? (await this.readThread(options.threadId, { includeTurns: false })).thread.cwd;
     if (!threadCwd) {
       throw new TwinnyError("Cannot compact this Codex thread because its workspace is unavailable.", "CODEX_THREAD_CWD_MISSING");
@@ -489,10 +530,16 @@ export class CodexAppServer extends EventEmitter {
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
+    if (this.nativeGoal?.是否跟踪(options.threadId)) {
+      return this.nativeGoal.引导轮次(options, this.options.requestTimeoutMs);
+    }
     await steerCodexTurn(this.protocol, options);
   }
 
   async interruptTurn(options: { threadId: string; turnId: string }): Promise<void> {
+    if (this.nativeGoal?.是否跟踪(options.threadId)) {
+      return this.nativeGoal.中断轮次(options, this.options.requestTimeoutMs);
+    }
     await interruptCodexTurn(this.protocol, options);
   }
 
@@ -501,96 +548,99 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
-    return setCodexThreadGoal(this.protocol, { threadId, objective }, { requestTimeoutMs: this.options.requestTimeoutMs });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal update is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    return this.nativeGoal.更新目标(threadId, objective, this.options.requestTimeoutMs);
   }
 
   async getThreadGoal(threadId: string): Promise<ThreadGoal | null> {
-    return getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal read is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    return this.nativeGoal.读取目标(threadId, this.options.requestTimeoutMs);
   }
 
   async pauseThreadGoal(threadId: string): Promise<ThreadGoal | null> {
-    return this.withGoalResumeLock(threadId, async () => {
-      const goal = await getCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
-      // Remove recovery intent before pausing so a lost response cannot reactivate it.
-      await this.clearPendingGoalResume(threadId);
-      if (!goal || goal.status !== "active") return goal;
-      return setCodexThreadGoalStatus(this.protocol, threadId, "paused", { requestTimeoutMs: this.options.requestTimeoutMs });
-    });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal pause is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+    return this.nativeGoal.暂停目标(threadId, this.options.requestTimeoutMs);
   }
 
   async clearThreadGoal(threadId: string): Promise<void> {
-    await clearCodexThreadGoal(this.protocol, threadId, { requestTimeoutMs: this.options.requestTimeoutMs });
+    if (!this.nativeGoal) throw new TwinnyError("Native Goal clear is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
+    await this.nativeGoal.清除目标(threadId, this.options.requestTimeoutMs);
   }
 
   async runGoal(options: GoalRunOptions): Promise<import("../types.js").CodexTurnResult> {
+    if (!this.nativeGoal) {
+      throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
+    }
+    this.nativeGoal.确认可运行(options.threadId);
     if (options.cwd) {
       await this.prepareThreadWorkspace(options.cwd);
     }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
-    return this.requireBashContext().run({ ...options, ...modelSettings }, (tracked) =>
-      runCodexThreadGoal(this.protocol, {
-        ...tracked,
-        beforeRun: async () => {
-          await this.ensureThreadModelSettings(options.threadId, options.cwd, modelSettings, config);
-          await this.setGoalDefaultMode(options.threadId, modelSettings);
-        },
-        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
-        sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
-      }, { requestTimeoutMs: this.options.requestTimeoutMs }));
+    const reuseLoaded = this.freshThreads.delete(options.threadId) &&
+      this.appliedThreadModelSettings.get(options.threadId) === JSON.stringify({ ...modelSettings, config });
+    return this.requireBashContext().run({ ...options, ...modelSettings }, async (tracked) => {
+      {
+        if (!this.nativeGoal) {
+          throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
+        }
+        return this.nativeGoal.运行目标(tracked, this.options.requestTimeoutMs, undefined, {
+          resumeParams: {
+            threadId: options.threadId, cwd: options.cwd, model: modelSettings.model,
+            modelProvider: modelSettings.modelProvider, config,
+            ...(this.options.profile === HOST_PROFILE_NAME ? { sandbox: "danger-full-access" } : {})
+          },
+          settingsParams: {
+            threadId: options.threadId,
+            collaborationMode: {
+              mode: "default",
+              settings: { model: modelSettings.model, reasoning_effort: modelSettings.effort, developer_instructions: null }
+            }
+          },
+          model: modelSettings.model,
+          modelProvider: modelSettings.modelProvider,
+          reasoningEffort: modelSettings.effort,
+          ...(reuseLoaded ? { reuseLoaded: true } : {})
+        });
+      }
+    });
   }
 
   async resumeGoal(options: GoalResumeOptions): Promise<import("../types.js").CodexTurnResult> {
-    return this.withGoalResumeLock(options.threadId, () =>
-      this.withGoalResumeLock(options.threadId, (release) => this.resumeGoalLocked(options, release)), "running");
-  }
-
-  private async resumeGoalLocked(options: GoalResumeOptions, release: () => Promise<void>): Promise<import("../types.js").CodexTurnResult> {
-    if (options.cwd) {
-      await this.prepareThreadWorkspace(options.cwd);
+    {
+      if (!this.nativeGoal) throw new TwinnyError("Native Goal recovery is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
+      this.nativeGoal.确认可运行(options.threadId);
+      if (options.cwd) await this.prepareThreadWorkspace(options.cwd);
+      const modelSettings = await this.currentModelSettings(options.cwd);
+      const config = await this.threadModelConfig(options.cwd, modelSettings);
+      this.freshThreads.delete(options.threadId);
+      this.appliedThreadModelSettings.delete(options.threadId);
+      return this.requireBashContext().run({ ...options, ...modelSettings, config }, (tracked) =>
+        this.nativeGoal!.运行目标(tracked, this.options.requestTimeoutMs, undefined, {
+          resumeParams: {
+            threadId: options.threadId, cwd: options.cwd, model: modelSettings.model,
+            modelProvider: modelSettings.modelProvider, config,
+            ...(this.options.profile === HOST_PROFILE_NAME ? { sandbox: "danger-full-access" } : {})
+          },
+          settingsParams: {
+            threadId: options.threadId,
+            collaborationMode: { mode: "default", settings: { model: modelSettings.model, reasoning_effort: modelSettings.effort, developer_instructions: null } }
+          },
+          model: modelSettings.model, modelProvider: modelSettings.modelProvider, reasoningEffort: modelSettings.effort
+        }, true));
     }
-    const modelSettings = await this.currentModelSettings(options.cwd);
-    const config = await this.threadModelConfig(options.cwd, modelSettings);
-    const goalResumePausedAt = await this.pendingGoalResumeAt(options.threadId);
-    return this.requireBashContext().run({
-      ...options,
-      ...modelSettings,
-      config
-    }, (tracked) =>
-      resumeCodexThreadGoal(this.protocol, {
-        ...tracked,
-        beforeThreadResume: (threadId) => this.appliedThreadModelSettings.delete(threadId),
-        onThreadResumed: (threadId) => this.appliedThreadModelSettings.delete(threadId),
-        goalResumeWasPending: goalResumePausedAt !== undefined,
-        goalResumePausedAt,
-        beforeGoalPause: () => this.markPendingGoalResume(options.threadId, -1),
-        afterGoalPaused: (goal) => this.markPendingGoalResume(options.threadId, goal.updatedAt),
-        afterGoalActivated: () => this.clearPendingGoalResume(options.threadId),
-        afterResumeSetup: release,
-        afterResume: async () => {
-          const updated = await this.updateThreadModelSettings(options.threadId, modelSettings);
-          if (!updated && this.threadSettingsUpdateSupported === false) {
-            return false;
-          }
-          if (!updated) throw new TwinnyError("Could not apply the active model settings to the resumed Goal.", "CODEX_MODEL_SETTINGS_UNCONFIRMED");
-          return true;
-        },
-        afterSettingsValidated: async () => {
-          await this.setGoalDefaultMode(options.threadId, modelSettings);
-          this.rememberThreadModelSettings(options.threadId, modelSettings, config);
-        },
-        sandbox: this.options.profile === HOST_PROFILE_NAME ? "danger-full-access" : undefined,
-        sandboxPolicy: this.options.profile === HOST_PROFILE_NAME ? DANGER_FULL_ACCESS_SANDBOX_POLICY : undefined
-      }, { requestTimeoutMs: this.options.requestTimeoutMs }));
   }
 
   async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
     this.appliedThreadModelSettings.clear();
+    this.freshThreads.clear();
     this.threadSettingsUpdateSupported = undefined;
     const child = this.child;
     const processTree = this.processTree;
+    this.nativeGoal?.关闭();
     this.protocolClient?.close();
     this.protocolClient = undefined;
+    this.nativeGoal = undefined;
     this.initializeResponse = undefined;
 
     if (!child || !processTree) {
@@ -731,23 +781,6 @@ export class CodexAppServer extends EventEmitter {
     }
   }
 
-  private async setGoalDefaultMode(
-    threadId: string,
-    modelSettings: { model: string; effort: string | null }
-  ): Promise<void> {
-    await updateCodexThreadSettings(this.protocol, {
-      threadId,
-      collaborationMode: {
-        mode: "default",
-        settings: {
-          model: modelSettings.model,
-          reasoning_effort: modelSettings.effort,
-          developer_instructions: null
-        }
-      }
-    });
-  }
-
   private async updateThreadModelSettings(
     threadId: string,
     modelSettings: { model: string; effort: string | null; modelProvider: string }
@@ -769,120 +802,6 @@ export class CodexAppServer extends EventEmitter {
       }
       return false;
     }
-  }
-
-  private pendingGoalResumeFile(): string {
-    return path.join(this.options.codexHome, "twinny-pending-goal-resumes.json");
-  }
-
-  private async withGoalResumeLock<T>(threadId: string, run: (release: () => Promise<void>) => Promise<T>, scope: "resume" | "running" = "resume"): Promise<T> {
-    await fs.mkdir(this.options.codexHome, { recursive: true });
-    const key = createHash("sha256").update(threadId).digest("hex");
-    const target = path.join(this.options.codexHome, `twinny-goal-${scope}-${key}.locktarget`);
-    await fs.appendFile(target, "", { mode: 0o600 });
-    let release: () => Promise<void>;
-    try {
-      release = await properLockfile.lock(target, { realpath: false });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ELOCKED") {
-        throw new TwinnyError("This Goal is already being recovered.", "CODEX_GOAL_RECOVERY_IN_PROGRESS", error);
-      }
-      throw error;
-    }
-    let released = false;
-    const releaseOnce = async (): Promise<void> => {
-      if (!released) {
-        await release();
-        released = true;
-      }
-    };
-    try {
-      return await run(releaseOnce);
-    } finally {
-      await releaseOnce();
-    }
-  }
-
-  private async readPendingGoalResumeState(): Promise<{ pending: Record<string, number>; legacy: string[]; file: string }> {
-    const original = this.pendingGoalResumeFile();
-    const separate = `${original}.v2`;
-    const read = async (file: string): Promise<unknown> => {
-      try {
-        return JSON.parse(await fs.readFile(file, "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
-      }
-    };
-    const primary = await read(original);
-    const secondary = await read(separate);
-    const legacy = Array.isArray(primary) && primary.every((value) => typeof value === "string") ? primary : [];
-    const hasLegacy = Array.isArray(primary) && primary.every((value) => typeof value === "string");
-    if (!hasLegacy && primary !== undefined && secondary !== undefined) {
-      throw new Error("Conflicting pending Goal recovery state files");
-    }
-    const file = hasLegacy || secondary !== undefined ? separate : original;
-    const parsed = file === separate ? secondary : primary;
-    if (parsed === undefined) return { pending: {}, legacy, file };
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
-        Object.values(parsed).some((value) => typeof value !== "number" || !Number.isFinite(value))) {
-      throw new Error("Invalid pending Goal recovery state");
-    }
-    return { pending: parsed as Record<string, number>, legacy, file };
-  }
-
-  private assertGoalNotInLegacyRecords(threadId: string, legacy: string[]): void {
-    if (legacy.includes(threadId)) {
-      throw new TwinnyError(
-        "This Goal has a legacy recovery record requiring manual review; the original file was preserved.",
-        "CODEX_GOAL_RECOVERY_LEGACY"
-      );
-    }
-  }
-
-  private async pendingGoalResumeAt(threadId: string): Promise<number | undefined> {
-    const state = await this.readPendingGoalResumeState();
-    this.assertGoalNotInLegacyRecords(threadId, state.legacy);
-    return state.pending[threadId];
-  }
-
-  private async updatePendingGoalResumes(threadId: string, update: (pending: Record<string, number>) => void): Promise<void> {
-    await fs.mkdir(this.options.codexHome, { recursive: true });
-    const lockTarget = path.join(this.options.codexHome, "twinny-goal-resume-state.locktarget");
-    await fs.appendFile(lockTarget, "", { mode: 0o600 });
-    const release = await properLockfile.lock(lockTarget, {
-      realpath: false,
-      retries: { retries: 100, minTimeout: 20, maxTimeout: 100 }
-    });
-    let temporary: string | undefined;
-    try {
-      const state = await this.readPendingGoalResumeState();
-      this.assertGoalNotInLegacyRecords(threadId, state.legacy);
-      temporary = `${state.file}.${randomUUID()}.tmp`;
-      update(state.pending);
-      const handle = await fs.open(temporary, "wx", 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(state.pending), "utf8");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await fs.rename(temporary, state.file);
-    } finally {
-      try {
-        if (temporary) await fs.rm(temporary, { force: true });
-      } finally {
-        await release();
-      }
-    }
-  }
-
-  private async markPendingGoalResume(threadId: string, pausedAt: number): Promise<void> {
-    await this.updatePendingGoalResumes(threadId, (pending) => { pending[threadId] = pausedAt; });
-  }
-
-  private async clearPendingGoalResume(threadId: string): Promise<void> {
-    await this.updatePendingGoalResumes(threadId, (pending) => { delete pending[threadId]; });
   }
 
   private requireBashContext(): CodexBashContext {
@@ -977,7 +896,9 @@ export class ProfileCodexAppServerPool {
           env: options.env,
           requestTimeoutMs: options.requestTimeoutMs,
           clientVersion: options.clientVersion,
-          masqueradeAsCodexCli: options.masqueradeAsCodexCli
+          masqueradeAsCodexCli: options.masqueradeAsCodexCli,
+          nativeBridgeBinary: options.nativeBridgeBinary,
+          nativeBridgeCodexVersion: options.nativeBridgeCodexVersion
         })
       );
     }
@@ -1010,7 +931,9 @@ export class ProfileCodexAppServerPool {
       env: this.options.env,
       requestTimeoutMs: this.options.requestTimeoutMs,
       clientVersion: this.options.clientVersion,
-      masqueradeAsCodexCli: this.options.masqueradeAsCodexCli
+      masqueradeAsCodexCli: this.options.masqueradeAsCodexCli,
+      nativeBridgeBinary: this.options.nativeBridgeBinary,
+      nativeBridgeCodexVersion: this.options.nativeBridgeCodexVersion
     });
     this.servers.set(profile, server);
     return server;
