@@ -666,10 +666,15 @@ impl Kody服务 {
             )
             .await?;
         for 项 in &mut 线程 {
-            let 有下一页 = 项
-                .pointer("/comments/pageInfo/hasNextPage")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let 评论连接 = 项
+                .get("comments")
+                .ok_or(Kody执行错误::输出无效("审查线程评论"))?;
+            let (有下一页, 游标) = 解析分页信息(评论连接)?;
+            let mut 评论 = 评论连接
+                .get("nodes")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or(Kody执行错误::输出无效("审查线程评论节点"))?;
             if !有下一页 {
                 continue;
             }
@@ -677,14 +682,6 @@ impl Kody服务 {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or(Kody执行错误::输出无效("审查线程标识"))?;
-            let 游标 = 项
-                .pointer("/comments/pageInfo/endCursor")
-                .and_then(Value::as_str);
-            let mut 评论 = 项
-                .pointer("/comments/nodes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
             评论.extend(self.读取线程评论全部分页(标识, 游标, 上下文).await?);
             项["comments"] = json!({"nodes":评论});
         }
@@ -1073,20 +1070,11 @@ impl Kody服务 {
                 .and_then(Value::as_array)
                 .ok_or(Kody执行错误::输出无效("GitHub GraphQL 节点"))?;
             结果.extend(节点.iter().cloned());
-            let 有下一页 = 连接
-                .pointer("/pageInfo/hasNextPage")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let (有下一页, 下一游标) = 解析分页信息(连接)?;
             if !有下一页 {
                 return Ok(结果);
             }
-            游标 = 连接
-                .pointer("/pageInfo/endCursor")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if 游标.is_none() {
-                return Err(Kody执行错误::输出无效("GitHub GraphQL 游标"));
-            }
+            游标 = 下一游标.map(str::to_owned);
         }
         Err(Kody执行错误::输出无效("GitHub GraphQL 页数超限"))
     }
@@ -1128,22 +1116,11 @@ impl Kody服务 {
                 Kody执行错误::输出无效("GitHub GraphQL 线程评论节点"),
             )?;
             结果.extend(节点.iter().cloned());
-            if 连接
-                .pointer("/pageInfo/hasNextPage")
-                .and_then(Value::as_bool)
-                != Some(true)
-            {
+            let (有下一页, 下一游标) = 解析分页信息(连接)?;
+            if !有下一页 {
                 return Ok(结果);
             }
-            游标 = 连接
-                .pointer("/pageInfo/endCursor")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if 游标.is_none() {
-                return Err(Kody执行错误::输出无效(
-                    "GitHub GraphQL 线程评论游标",
-                ));
-            }
+            游标 = 下一游标.map(str::to_owned);
         }
         Err(Kody执行错误::输出无效(
             "GitHub GraphQL 线程评论页数超限",
@@ -1916,6 +1893,18 @@ fn 显示意见(结果: &Value) -> String {
     行.join("\n")
 }
 
+fn 解析分页信息(连接: &Value) -> Result<(bool, Option<&str>), Kody执行错误> {
+    let 有下一页 = 连接
+        .pointer("/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .ok_or(Kody执行错误::输出无效("GitHub GraphQL 分页状态"))?;
+    let 游标 = 连接.pointer("/pageInfo/endCursor").and_then(Value::as_str);
+    if 有下一页 && 游标.is_none_or(str::is_empty) {
+        return Err(Kody执行错误::输出无效("GitHub GraphQL 游标"));
+    }
+    Ok((有下一页, 游标))
+}
+
 fn 显示同步(结果: &Value) -> String {
     let 计数 = |字段: &str| 结果.get(字段).and_then(Value::as_array).map_or(0, Vec::len);
     [
@@ -2270,6 +2259,27 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn 分页状态必须可验证且下一页必须有游标() {
+        for 无效 in [
+            json!({}),
+            json!({"pageInfo":{"hasNextPage":null}}),
+            json!({"pageInfo":{"hasNextPage":"false"}}),
+            json!({"pageInfo":{"hasNextPage":true,"endCursor":null}}),
+            json!({"pageInfo":{"hasNextPage":true,"endCursor":""}}),
+        ] {
+            assert!(解析分页信息(&无效).is_err());
+        }
+        assert_eq!(
+            解析分页信息(&json!({"pageInfo":{"hasNextPage":false,"endCursor":null}})).unwrap(),
+            (false, None)
+        );
+        assert_eq!(
+            解析分页信息(&json!({"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}})).unwrap(),
+            (true, Some("cursor"))
+        );
+    }
+
     #[tokio::test]
     async fn 访客不能读取或触发审查且帮助可用() {
         let 临时路径 = std::env::temp_dir().join(format!(
@@ -2601,9 +2611,29 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|x| x == "graphql") {
         if std::path::Path::new("offline").exists() { std::process::exit(1); }
+        if std::path::Path::new("bad-root").exists() {
+            println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}"#);
+            return;
+        }
+        if std::path::Path::new("bad-thread").exists() {
+            println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviewThreads":{"nodes":[{"id":"thread","comments":{"nodes":[]}}],"pageInfo":{"hasNextPage":false}}}}}}"#);
+            return;
+        }
+        if std::path::Path::new("thread-pages").exists() {
+            if args.iter().any(|x| x == "threadId=thread") {
+                if std::path::Path::new("bad-next").exists() {
+                    println!("{}", r#"{"data":{"node":{"comments":{"nodes":[]}}}}"#);
+                } else {
+                    println!("{}", r#"{"data":{"node":{"comments":{"nodes":[{"id":"second","body":"second"}],"pageInfo":{"hasNextPage":false}}}}}"#);
+                }
+            } else {
+                println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviewThreads":{"nodes":[{"id":"thread","comments":{"nodes":[{"id":"first","body":"first"}],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}],"pageInfo":{"hasNextPage":false}}}}}}"#);
+            }
+            return;
+        }
         let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
         let nodes = (0..45).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
-        println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}]}},"reviews":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}}}}}}}}}}"#, nodes);
+        println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}],"pageInfo":{{"hasNextPage":false}}}},"reviews":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}},"reviewThreads":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#, nodes);
     } else if args.iter().any(|x| x == "view") {
         println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
     } else { println!("fixture"); }
@@ -2629,6 +2659,38 @@ fn main() {
             截止时间: Instant::now() + std::time::Duration::from_secs(60),
         };
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
+        for 场景 in ["bad-root", "bad-thread"] {
+            let 标记 = 临时目录.0.join(场景);
+            std::fs::write(&标记, "").unwrap();
+            assert_eq!(
+                服务
+                    .执行("/kody sync --repo example/repo --pr 108", &上下文)
+                    .await
+                    .unwrap_err(),
+                Kody执行错误::输出无效("GitHub GraphQL 分页状态")
+            );
+            std::fs::remove_file(标记).unwrap();
+        }
+        let 分页标记 = 临时目录.0.join("thread-pages");
+        std::fs::write(&分页标记, "").unwrap();
+        let 同步 = 服务
+            .执行("/kody sync --repo example/repo --pr 108", &上下文)
+            .await
+            .unwrap();
+        assert_eq!(同步["paginationComplete"], true);
+        assert_eq!(同步["threads"][0]["comments"]["nodes"][0]["id"], "first");
+        assert_eq!(同步["threads"][0]["comments"]["nodes"][1]["id"], "second");
+        let 续页异常 = 临时目录.0.join("bad-next");
+        std::fs::write(&续页异常, "").unwrap();
+        assert_eq!(
+            服务
+                .执行("/kody sync --repo example/repo --pr 108", &上下文)
+                .await
+                .unwrap_err(),
+            Kody执行错误::输出无效("GitHub GraphQL 分页状态")
+        );
+        std::fs::remove_file(续页异常).unwrap();
+        std::fs::remove_file(分页标记).unwrap();
         let 首次 = 服务.执行(命令, &上下文).await.unwrap();
         let 创建时间 = 服务.意见快照.lock().unwrap()[0].创建时间;
         {
