@@ -7115,7 +7115,7 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
     manager.submitIncoming(message("race_next", "/next"));
     await waitForExpect(() => expect(codex.pauseThreadGoal).toHaveBeenCalledTimes(1));
-    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", { action: "holdQueue" }));
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("race_goal", expect.stringContaining("执行结果未知")));
     pause.resolve({ threadId: "thread_1", objective: "keep", status: "paused", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 });
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("race_next", expect.stringContaining("执行结果未知")));
@@ -7136,7 +7136,7 @@ describe("ConversationManager", () => {
     manager.submitIncoming(message("late_next", "/next"));
     await waitForExpect(() => expect(codex.interruptTurn).toHaveBeenCalledTimes(1));
     await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["late_next"]));
-    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", { action: "holdQueue" }));
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("late_goal", expect.stringContaining("执行结果未知")));
     expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
     expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["late_goal"]);
@@ -11417,7 +11417,7 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(codex.runGoal).toHaveBeenCalledTimes(1));
     manager.submitIncoming(groupMessage("unknown_g2", "/queue queued"));
     await waitForExpect(() => expect(manager.queueDepth("group_oc_group")).toBe(1));
-    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"));
+    goals[0]!.reject(new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", { action: "holdQueue" }));
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("unknown_g1", expect.stringContaining("执行结果未知")));
     manager.submitIncoming(groupMessage("unknown_g3", "/deactivate", { senderOpenId: "ou_owner", senderName: "Owner" }));
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("unknown_g3", expect.stringContaining("执行结果未知")));
@@ -18004,7 +18004,7 @@ describe("ConversationManager", () => {
     const goal = { threadId: "thread_recovered", objective: "keep goal", status: "active" as const,
       tokenBudget: 200, tokensUsed: 17, timeUsedSeconds: 42, createdAt: 1, updatedAt: 2 };
     const codex = createCodex({ getThreadGoal: vi.fn(async () => goal),
-      resumeGoal: vi.fn(async () => { throw new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"); }) });
+      resumeGoal: vi.fn(async () => { throw new TwinnyError("unknown", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", { action: "holdQueue" }); }) });
     const lark = createLarkResponder();
     const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
     await manager.recoverUnfinishedMessages();

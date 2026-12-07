@@ -28,7 +28,7 @@ import {
   type GoalResumeOptions,
   type GoalRunOptions,
   type ThreadGoal
-} from "./goal.js";
+} from "./原生目标协议.js";
 import {
   forkCodexThread,
   injectCodexThreadItems,

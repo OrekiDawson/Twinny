@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { TwinnyError } from "../errors.js";
 import type { CodexTurnResult } from "../types.js";
-import { isThreadGoal, type GoalRunOptions, type ThreadGoal } from "./goal.js";
+import { isThreadGoal, type GoalRunOptions, type ThreadGoal } from "./原生目标协议.js";
 import { buildTurnInterruptParams, buildTurnSteerParams, extractTotalTokens, handleTurnServerRequest, parseCodexErrorNotification, type TurnInterruptOptions, type TurnSteerOptions } from "./turn.js";
 import type { CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
 import type { 原生桥接传输 } from "./原生桥接传输.js";
@@ -382,7 +382,11 @@ export class 原生目标调用 {
     }
     if (值.type === "goal/rejected") {
       if (值.outcomeUnknown === true) this.不确定线程.add(项.options.threadId);
-      return this.失败(值.operationId, new TwinnyError("Codex Goal tracking was rejected", 值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "CODEX_THREAD_GOAL_FAILED"));
+      return this.失败(值.operationId, new TwinnyError(
+        "Codex Goal tracking was rejected",
+        值.outcomeUnknown === true ? "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" : "CODEX_THREAD_GOAL_FAILED",
+        { action: typeof 值.action === "string" ? 值.action : undefined }
+      ));
     }
     if (值.type !== "goal/event" || !对象(值.event) || typeof 值.event.type !== "string") return;
     if ((项.要求登记 && !项.代次) || (项.代次 && 值.generation !== 项.代次)) {
@@ -403,10 +407,17 @@ export class 原生目标调用 {
         return this.失败(操作, new TwinnyError(
           typeof 事件.message === "string" ? 事件.message : 错误.message,
           typeof 事件.code === "string" ? 事件.code : "CODEX_THREAD_GOAL_FAILED",
-          事件.params
+          {
+            ...(对象(事件.params) ? 事件.params : {}),
+            action: typeof 事件.action === "string" ? 事件.action : undefined
+          }
         ));
       }
-      return this.失败(操作, new TwinnyError("Codex Goal tracking failed", typeof 事件.code === "string" ? 事件.code : "CODEX_THREAD_GOAL_FAILED"));
+      return this.失败(操作, new TwinnyError(
+        "Codex Goal tracking failed",
+        typeof 事件.code === "string" ? 事件.code : "CODEX_THREAD_GOAL_FAILED",
+        { action: typeof 事件.action === "string" ? 事件.action : undefined }
+      ));
     }
     if (事件.type === "result") {
       if (this.准备中.has(项.options.threadId)) {

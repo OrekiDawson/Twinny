@@ -52,7 +52,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
-import type { CodexGoalUpdateSource } from "../codex/goal.js";
+import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
   type LarkFeatureCheckResult,
@@ -108,7 +108,7 @@ import {
   type CodexTurnInput,
   type CodexUserInput
 } from "../codex/turn.js";
-import { isThreadGoal, type ThreadGoal } from "../codex/goal.js";
+import { isThreadGoal, type ThreadGoal } from "../codex/原生目标协议.js";
 import type {
   CodexThread,
   ThreadListParams,
@@ -8630,7 +8630,7 @@ export class ConversationManager {
         );
       } catch (error) {
         if (state.active === active && !active.cancelRequested) {
-          if (errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") {
+          if (goalActionForError(error) === "holdQueue") {
             active.stopPending = true;
             active.recoveryGoalHoldReason = "Goal 的执行结果未知；任务和队列已保留，须核对后再继续。";
             this.stopAgentCardTimer(active);
@@ -13037,7 +13037,7 @@ export class ConversationManager {
         active.resultError = result.error;
       } catch (error) {
         if (isActiveTurnCurrent(state, active) && !active.cancelRequested) {
-          if (errorCodeForTelemetry(error) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") {
+          if (goalActionForError(error) === "holdQueue") {
             active.stopPending = true;
             active.recoveryGoalHoldReason = "Goal 的执行结果未知；任务和队列已保留，须核对后再继续。";
             this.stopAgentCardTimer(active);
@@ -17001,6 +17001,16 @@ function errorCodeForTelemetry(error: unknown): string | null {
   if (typeof error === "object" && error !== null && "code" in error) {
     const code = (error as { code?: unknown }).code;
     return typeof code === "string" || typeof code === "number" ? String(code) : null;
+  }
+  return null;
+}
+
+function goalActionForError(error: unknown): string | null {
+  let current = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const value = current as { action?: unknown; cause?: unknown };
+    if (value.action === "holdQueue" || value.action === "retainTask") return value.action;
+    current = value.cause;
   }
   return null;
 }

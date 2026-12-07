@@ -557,7 +557,7 @@ fn 转换目标事件(
             线程,
             操作,
             true,
-            json!({"type":"failure","code":代码.as_str(),"message":原因,"outcomeUnknown":结果未知}),
+            json!({"type":"failure","code":代码.as_str(),"message":原因,"outcomeUnknown":结果未知,"action":if 结果未知 {"holdQueue"} else {"retainTask"}}),
         ),
         目标控制事件::可重试错误 {
             操作, 线程, 参数
@@ -581,7 +581,7 @@ fn 转换目标事件(
                 线程,
                 操作,
                 true,
-                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true}),
+                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true,"action":"holdQueue"}),
             )
         }
         目标控制事件::上游 { .. }
@@ -721,7 +721,7 @@ async fn 交付已结算租约(
                 输出(
                     发送,
                     字节,
-                    json!({"type":"goal/event","operationId":跟踪.操作,"threadId":线程,"generation":跟踪.代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal lease settlement failed; outcome unknown"}}),
+                    json!({"type":"goal/event","operationId":跟踪.操作,"threadId":线程,"generation":跟踪.代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"action":"holdQueue","message":"Goal lease settlement failed; outcome unknown"}}),
                 )?;
             }
         }
@@ -1126,7 +1126,7 @@ async fn 运行(
                     if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
                     原始隔离.标记未知(Some(线程.clone()));
                     活动.remove(&线程);
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal running lease lost; outcome unknown"}})) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"action":"holdQueue","message":"Goal running lease lost; outcome unknown"}})) { break Err(e.into()); }
                 }
             },
             Some((线程, 操作, 代次, 结果)) = 恢复完成接收.recv() => {
@@ -1151,7 +1151,7 @@ async fn 运行(
                         if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
                             活动.remove(&线程);
                             let 代码 = if matches!(错误, 编排错误::请求(恢复请求错误::目标缺失)) { "CODEX_THREAD_GOAL_MISSING" } else { "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" };
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":代码,"outcomeUnknown":true,"message":"Goal recovery failed; outcome unknown"}})) { break Err(e.into()); }
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":{"type":"upstreamError","code":代码,"outcomeUnknown":true,"action":"holdQueue","message":"Goal recovery failed; outcome unknown"}})) { break Err(e.into()); }
                         }
                     }
                 }
@@ -1386,8 +1386,8 @@ async fn 运行(
                                         }
                                         else { tokio::time::timeout_at(截止, 控制.独立读取目标(&根, 线程.clone(), 守卫, 剩余)).await.unwrap_or(Err(恢复请求错误::结果未知)).map_err(恢复错误) }
                                     },
-                                    Err(GuardError::OutcomeUnknown) => Err(json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Previous Goal outcome is unknown"})),
-                                    _ => Err(json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":true,"message":"Goal ownership unavailable or timed out"})),
+                                    Err(GuardError::OutcomeUnknown) => Err(json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"action":"holdQueue","message":"Previous Goal outcome is unknown"})),
+                                    _ => Err(json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":true,"action":"holdQueue","message":"Goal ownership unavailable or timed out"})),
                                 };
                                 let mut 帧 = json!({"type":"goal/readResponse","requestId":编号,"threadId":线程});
                                 match 结果 { Ok(值) => 帧["result"] = 值, Err(错误) => 帧["error"] = 错误 }
@@ -1460,7 +1460,7 @@ async fn 运行(
                                 continue;
                             },
                             Err(获取协调错误::协调服务) => {
-                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal recovery ownership unavailable; outcome unknown"})) { break Err(e.into()); }
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":"Goal recovery ownership unavailable; outcome unknown"})) { break Err(e.into()); }
                                 continue;
                             }
                         };
@@ -1480,7 +1480,7 @@ async fn 运行(
                         let Ok(Ok((代次, 确认))) = tokio::time::timeout(写入超时, 接收登记).await else {
                             句柄.abort();
                             原始隔离.标记未知(Some(线程.clone()));
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal recovery registration failed; outcome unknown"})) { break Err(e.into()); }
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":"goal recovery registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         };
                         let mut 失权 = 守卫.subscribe_loss();
@@ -1536,7 +1536,7 @@ async fn 运行(
                             },
                             Err(获取协调错误::协调服务) => {
                                 原始隔离.标记未知(Some(线程.clone()));
-                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal coordination unavailable; outcome unknown"})) { break Err(e.into()); }
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":"Goal coordination unavailable; outcome unknown"})) { break Err(e.into()); }
                                 continue;
                             }
                         };
@@ -1563,13 +1563,13 @@ async fn 运行(
                         let Ok(Ok((代次, 确认))) = 登记结果 else {
                             句柄.abort();
                             原始隔离.标记未知(Some(线程.clone()));
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":"goal registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         };
                         if 服务.绑定运行(控制.clone(), 操作.clone(), 代次, 暂停超时).await.is_err() {
                             句柄.abort();
                             原始隔离.标记未知(Some(线程.clone()));
-                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"message":"Goal coordination registration failed; outcome unknown"})) { break Err(e.into()); }
+                            if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"outcomeUnknown":true,"action":"holdQueue","message":"Goal coordination registration failed; outcome unknown"})) { break Err(e.into()); }
                             continue;
                         }
                         let mut 失权 = 守卫.subscribe_loss();
@@ -1679,7 +1679,7 @@ async fn 运行(
                                         Ok(Ok(_)) if 清除 => 帧["result"] = json!({}),
                                         Ok(Ok(目标)) => 帧["result"] = json!({"goal":目标}),
                                         Ok(Err(编排错误::请求(恢复请求错误::不可用))) if 更新 || 清除 => 帧["error"] = json!({"code":"GOAL_RECOVERY_UNAVAILABLE","outcomeUnknown":false,"message":"Goal command was not dispatched"}),
-                                        _ => 帧["error"] = json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"message":"Goal command outcome is unknown"}),
+                                        _ => 帧["error"] = json!({"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN","outcomeUnknown":true,"action":"holdQueue","message":"Goal command outcome is unknown"}),
                                     }
                                 }
                                 if 控制.输出协调响应(帧).await.is_err() { let _ = 失败发送.send(()).await; }
@@ -3056,6 +3056,7 @@ mod tests {
             );
             assert!(结束);
             assert_eq!(值["outcomeUnknown"], 未知);
+            assert_eq!(值["action"], if 未知 { "holdQueue" } else { "retainTask" });
         }
     }
 }

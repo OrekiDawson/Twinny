@@ -14,7 +14,7 @@ import type {
   LarkDocWatchMode
 } from "../types.js";
 import type { CodexNotificationMessage, CodexProtocolClient, CodexRequestMessage } from "./protocol.js";
-import { isThreadGoal, type CodexGoalUpdateSource, type ThreadGoal } from "./goal.js";
+import { isThreadGoal, type CodexGoalUpdateSource, type ThreadGoal } from "./原生目标协议.js";
 
 export interface TextTurnInput {
   type: "text";
