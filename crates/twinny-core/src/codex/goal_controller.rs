@@ -682,7 +682,17 @@ impl 目标控制器 {
             || 目标快照
                 .pointer("/goal/status")
                 .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
+                .is_none_or(|状态| {
+                    !matches!(
+                        状态,
+                        "active"
+                            | "paused"
+                            | "blocked"
+                            | "usageLimited"
+                            | "budgetLimited"
+                            | "complete"
+                    )
+                })
         {
             return Err(恢复请求错误::快照无效);
         }
@@ -4660,6 +4670,11 @@ mod tests {
         运行反例(
             r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=$null}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
             r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":null}}'; exec sleep 60"#,
+        )
+        .await;
+        运行反例(
+            r#"$first=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$first.id;result=@{thread=@{id='t';status=@{type='notLoaded'};turns=@(@{id='turn';status='interrupted'})}}}|ConvertTo-Json -Compress -Depth 10)); $second=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$second.id;result=@{goal=@{threadId='t';status='unexpected'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r first; printf '%s\n' '{"id":1,"result":{"thread":{"id":"t","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"interrupted"}]}}}'; IFS= read -r second; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"unexpected"}}}'; exec sleep 60"#,
         )
         .await;
     }

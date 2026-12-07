@@ -44,6 +44,7 @@ import type {
 import { WorkspaceManager } from "../workspace/manager.js";
 
 const harnesses: IntegrationHarness[] = [];
+const nativeBridgeBinary = process.env.TWINNY_TEST_BRIDGE;
 
 afterEach(async () => {
   await Promise.all(harnesses.splice(0).map((harness) => harness.dispose()));
@@ -292,6 +293,163 @@ describe("Lark to Codex integration flow", () => {
     expect(larkOut(trace).some((entry) => entry.method === "POST" && entry.path === "/im/v1/messages/m2/reactions")).toBe(true);
     expect(larkOut(trace).some((entry) => entry.method === "DELETE" && entry.path === "/im/v1/messages/m2/reactions/queued_m2")).toBe(true);
   });
+
+  it.skipIf(!nativeBridgeBinary)("runs a queued /goal command through the native bridge only after the active turn completes", async () => {
+    const harness = await IntegrationHarness.create(jsonl(
+      {
+        profile: "guest",
+        after: { method: "turn/start", nth: 1 },
+        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "turn_1" } } }
+      },
+      {
+        profile: "guest",
+        after: { method: "account/rateLimits/read" },
+        notify: {
+          method: "turn/completed",
+          params: {
+            threadId: "guest_thread_1",
+            turn: {
+              id: "turn_1",
+              status: "completed",
+              durationMs: 160,
+              items: [{ type: "agentMessage", id: "active_done", text: "active done", phase: "final_answer" }]
+            }
+          }
+        }
+      },
+      {
+        profile: "guest",
+        on: { method: "thread/goal/set", nth: 1 },
+        reply: {
+          goal: {
+            threadId: "guest_thread_1",
+            objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
+            status: "active",
+            tokenBudget: null,
+            tokensUsed: 0,
+            timeUsedSeconds: 0,
+            createdAt: 1,
+            updatedAt: 1
+          }
+        }
+      },
+      {
+        profile: "guest",
+        after: { method: "thread/goal/set", nth: 1 },
+        notify: { method: "turn/started", params: { threadId: "guest_thread_1", turn: { id: "goal_turn_queued" } } }
+      },
+      {
+        profile: "guest",
+        after: { method: "thread/goal/set", nth: 1 },
+        notify: {
+          method: "item/completed",
+          params: {
+            threadId: "guest_thread_1",
+            turnId: "goal_turn_queued",
+            item: { type: "agentMessage", id: "queued_goal_final", text: "goal complete", phase: "final_answer" }
+          }
+        }
+      },
+      {
+        profile: "guest",
+        after: { method: "thread/goal/set", nth: 1 },
+        delayMs: 500,
+        notify: {
+          method: "turn/completed",
+          params: {
+            threadId: "guest_thread_1",
+            turn: {
+              id: "goal_turn_queued",
+              status: "completed",
+              durationMs: 500,
+              items: [{ type: "agentMessage", id: "queued_goal_final", text: "goal complete", phase: "final_answer" }]
+            }
+          }
+        }
+      },
+      {
+        profile: "guest",
+        after: { method: "thread/goal/set", nth: 1 },
+        delayMs: 520,
+        notify: {
+          method: "thread/goal/updated",
+          params: {
+            threadId: "guest_thread_1",
+            turnId: "goal_turn_queued",
+            goal: {
+              threadId: "guest_thread_1",
+              objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
+              status: "complete",
+              tokenBudget: null,
+              tokensUsed: 0,
+              timeUsedSeconds: 0,
+              createdAt: 1,
+              updatedAt: 2
+            }
+          }
+        }
+      }
+    ), { nativeBridge: true });
+
+    await harness.dispatchLarkJsonl(jsonl({
+      event: "im.message.receive_v1",
+      data: receiveMessageEvent({ eventId: "e_goal_active", messageId: "m_goal_active", text: "active before queued goal" })
+    }));
+    await harness.waitForTrace((trace) => codexOut(trace, "turn/start").length === 1, "active turn/start");
+
+    await harness.dispatchLarkJsonl(jsonl({
+      event: "im.message.receive_v1",
+      data: receiveMessageEvent({
+        eventId: "e_goal_queued",
+        messageId: "m_goal_queued",
+        text: "/queue /goal ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)"
+      })
+    }));
+    await harness.waitForExpect(() => {
+      expect(harness.repository.getLarkMessageById("m_goal_queued")).toMatchObject({
+        routeKind: "goal_message",
+        status: "queued",
+        text: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)"
+      });
+    });
+    await waitForDelay(40);
+    expect(codexOut(harness.readTrace(), "thread/goal/set")).toHaveLength(0);
+    await harness.releaseFakeTurn();
+
+    await harness.waitForTrace((trace) => codexOut(trace, "thread/goal/set").length === 1, "queued goal set", 5_000);
+    await harness.waitForTrace(
+      (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("实现目标中") && traceText(entry).includes("goal complete")),
+      "queued goal final while still working"
+    );
+    expect(harness.repository.getLarkMessageById("m_goal_queued")).toMatchObject({ status: "processing" });
+    expect(
+      larkOut(harness.readTrace()).some((entry) => entry.method === "PATCH" && traceText(entry).includes("已实现目标"))
+    ).toBe(false);
+
+    await harness.waitForTrace(
+      (trace) => larkOut(trace).some((entry) => entry.method === "PATCH" && traceText(entry).includes("已实现目标") && traceText(entry).includes("goal complete")),
+      "queued goal completed card"
+    );
+
+    const trace = harness.readTrace();
+    const goalSet = codexOut(trace, "thread/goal/set")[0]!;
+    expect(goalSet.message.params).toMatchObject({
+      threadId: "guest_thread_1",
+      objective: "ship queued goal\n\n- 中文 🚀\n- [参考](https://example.com)",
+      status: "active"
+    });
+    expect(goalSet.message.params).not.toHaveProperty("tokenBudget");
+    expect(codexOut(trace, "turn/start")).toHaveLength(1);
+    expect(harness.repository.getLarkMessageById("m_goal_active")).toMatchObject({ status: "completed" });
+    expect(harness.repository.getLarkMessageById("m_goal_queued")).toMatchObject({ status: "completed" });
+    expectOrder(trace, [
+      ["active turn/start", (entry) => isCodexMethod(entry, "turn/start")],
+      ["active done card", (entry) => entry.kind === "lark.out" && entry.method === "PATCH" && traceText(entry).includes("active done")],
+      ["queued goal set", (entry) => isCodexMethod(entry, "thread/goal/set")],
+      ["queued goal complete card", (entry) => entry.kind === "lark.out" && entry.method === "PATCH" && traceText(entry).includes("已实现目标")]
+    ]);
+  }, 15_000);
+
 
   it("switches an ordinary turn card to a goal card after a passive Codex goal update", async () => {
     const harness = await IntegrationHarness.create(jsonl(
@@ -1161,7 +1319,10 @@ class IntegrationHarness {
     Object.assign(this.registered, options.registered);
   }
 
-  static async create(codexScriptJsonl: string): Promise<IntegrationHarness> {
+  static async create(
+    codexScriptJsonl: string,
+    options: { nativeBridge?: boolean } = {}
+  ): Promise<IntegrationHarness> {
     larkId = 0;
     FakeLarkApi.reset();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-integration-"));
@@ -1177,6 +1338,7 @@ class IntegrationHarness {
       profiles: config.profiles,
       requestTimeoutMs: 2_000,
       clientVersion: "integration-test",
+      nativeBridgeBinary: options.nativeBridge ? nativeBridgeBinary : undefined,
       env: {
         PATH: process.env.PATH,
         HOME: tempDir

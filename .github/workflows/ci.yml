@@ -122,6 +122,8 @@ jobs:
           NODE
 
       - name: 运行测试
+        env:
+          TWINNY_TEST_BRIDGE: ${{ github.workspace }}/native-artifacts/native-x86_64-unknown-linux-gnu/twinny-app-server-bridge
         run: |
           pnpm test
           node --test scripts/生成Alpha版本.test.mjs scripts/check-rust-migration-guard.test.mjs
