@@ -1833,7 +1833,7 @@ mod tests {
 
     #[test]
     fn 不同仓库同号评审使用互不冲突的预留键() {
-        let 唯一编号 = std::time::SystemTime::now()
+        let 临时目录时间戳 = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
@@ -1843,7 +1843,7 @@ mod tests {
         let 第一标识 = 十六进制摘要(format!("{}\0{编号}", 第一仓库.全名()).as_bytes());
         let 第二标识 = 十六进制摘要(format!("{}\0{编号}", 第二仓库.全名()).as_bytes());
         assert_ne!(&第一标识[..2], &第二标识[..2]);
-        let 根 = std::env::temp_dir().join(format!("Kody服务-仓库隔离测试-{唯一编号}"));
+        let 根 = std::env::temp_dir().join(format!("Kody服务-仓库隔离测试-{临时目录时间戳}"));
         let 第一锁 = 获取审查触发锁于根(&第一仓库, 编号, &根).unwrap();
         let 第二锁 = 获取审查触发锁于根(&第二仓库, 编号, &根).unwrap();
         assert!(第一锁.is_some());
