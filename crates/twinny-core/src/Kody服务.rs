@@ -171,11 +171,19 @@ fn 获取审查触发锁(
     仓库: &仓库身份, 编号: u64
 ) -> std::io::Result<Option<审查触发锁>> {
     let 根 = 用户状态目录()?.join("kody-review-locks");
-    std::fs::create_dir_all(&根)?;
+    获取审查触发锁于根(仓库, 编号, &根)
+}
+
+fn 获取审查触发锁于根(
+    仓库: &仓库身份,
+    编号: u64,
+    根: &Path,
+) -> std::io::Result<Option<审查触发锁>> {
+    std::fs::create_dir_all(根)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&根, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(根, std::fs::Permissions::from_mode(0o700))?;
     }
     let 路径 = 根.join(十六进制摘要(
         format!("{}\0{编号}", 仓库.全名()).as_bytes(),
@@ -852,7 +860,7 @@ impl Kody服务 {
             .to_owned();
         let 需要本地仓库 = 目标.仓库.is_none() || 目标.拉取请求.is_none();
         let 本地仓库 = if 需要本地仓库 {
-            let origin = self
+            let 远端地址 = self
                 .运行文本(
                     &self.git程序,
                     &[
@@ -865,7 +873,7 @@ impl Kody服务 {
                     None,
                 )
                 .await?;
-            Some(解析远端仓库(&origin).ok_or(Kody执行错误::GitHub仓库无效)?)
+            Some(解析远端仓库(&远端地址).ok_or(Kody执行错误::GitHub仓库无效)?)
         } else {
             None
         };
@@ -1092,7 +1100,7 @@ impl Kody服务 {
             return Err(Kody执行错误::请求过期("审查评论"));
         }
         let 编号 = 定位.拉取请求.编号.to_string();
-        self.运行文本(
+        self.运行写入文本(
             &self.gh程序,
             &[
                 "pr",
@@ -1114,6 +1122,25 @@ impl Kody服务 {
         程序: &Path,
         参数: &[&str],
         工作目录: Option<&Path>,
+    ) -> Result<String, Kody执行错误> {
+        self.运行文本内部(程序, 参数, 工作目录, false).await
+    }
+
+    async fn 运行写入文本(
+        &self,
+        程序: &Path,
+        参数: &[&str],
+        工作目录: Option<&Path>,
+    ) -> Result<String, Kody执行错误> {
+        self.运行文本内部(程序, 参数, 工作目录, true).await
+    }
+
+    async fn 运行文本内部(
+        &self,
+        程序: &Path,
+        参数: &[&str],
+        工作目录: Option<&Path>,
+        可能写入: bool,
     ) -> Result<String, Kody执行错误> {
         let mut 命令 = 构建外部命令(程序, 参数)?;
         命令
@@ -1178,7 +1205,13 @@ impl Kody服务 {
         })
         .await
         .map_err(|_| Kody执行错误::命令超时(程序名称(程序)))?
-        .map_err(|_| Kody执行错误::命令结果未知(程序名称(程序)))?;
+        .map_err(|_| {
+            if 可能写入 {
+                Kody执行错误::命令结果未知(程序名称(程序))
+            } else {
+                Kody执行错误::输出无效(程序名称(程序))
+            }
+        })?;
         if !状态.success() {
             let 退出码 = 状态
                 .code()
@@ -1668,11 +1701,13 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos() as u64;
-        let 锁 = 获取审查触发锁(&仓库, 编号).unwrap();
+        let 根 = std::env::temp_dir().join(format!("Kody服务-锁测试-{编号}"));
+        let 锁 = 获取审查触发锁于根(&仓库, 编号, &根).unwrap();
         assert!(锁.is_some());
-        assert!(获取审查触发锁(&仓库, 编号).unwrap().is_none());
+        assert!(获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_none());
         drop(锁);
-        assert!(获取审查触发锁(&仓库, 编号).unwrap().is_some());
+        assert!(获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(根);
     }
 
     #[test]
@@ -1683,10 +1718,14 @@ mod tests {
             .as_nanos() as u64;
         let 第一仓库 = 仓库身份::解析("team-tools/app").unwrap();
         let 第二仓库 = 仓库身份::解析("team/tools-app").unwrap();
-        let 第一锁 = 获取审查触发锁(&第一仓库, 编号).unwrap();
-        let 第二锁 = 获取审查触发锁(&第二仓库, 编号).unwrap();
+        let 根 = std::env::temp_dir().join(format!("Kody服务-仓库隔离测试-{编号}"));
+        let 第一锁 = 获取审查触发锁于根(&第一仓库, 编号, &根).unwrap();
+        let 第二锁 = 获取审查触发锁于根(&第二仓库, 编号, &根).unwrap();
         assert!(第一锁.is_some());
         assert!(第二锁.is_some());
+        drop(第一锁);
+        drop(第二锁);
+        let _ = std::fs::remove_dir_all(根);
     }
 
     #[tokio::test]
