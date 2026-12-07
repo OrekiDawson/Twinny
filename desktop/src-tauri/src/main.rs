@@ -149,6 +149,13 @@ impl TurnRegistry {
         Ok(())
     }
 
+    fn clear_unknown(&self, id: &str, turn: Option<&str>) -> Result<(), &'static str> {
+        // Each journal must contain an unknown record before any one is cleared.
+        // A crash partway through the clear then leaves another journal blocking.
+        self.append(id, true, turn)?;
+        self.append(id, false, None)
+    }
+
     fn begin(&self, id: &str) -> Result<TurnLease<'_>, &'static str> {
         let mut state = self.state.lock().map_err(|_| "turn_guard_unavailable")?;
         if state.active.contains(id) { return Err("turn_busy"); }
@@ -182,7 +189,7 @@ impl TurnLease<'_> {
 
     fn complete(&self) -> Result<(), &'static str> {
         let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
-        self.registry.append(&self.id, false, None)?;
+        self.registry.clear_unknown(&self.id, None)?;
         state.unknown.remove(&self.id);
         Ok(())
     }
@@ -284,7 +291,7 @@ async fn recover_turn_inner(id: String, registry: &TurnRegistry) -> Result<Sessi
     }).await.unwrap_or(Err("result_unknown"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     let history = result?;
-    registry.append(&id, false, None)?;
+    registry.clear_unknown(&id, Some(&turn))?;
     Ok(history)
 }
 
@@ -476,6 +483,36 @@ mod tests {
         lease.mark_unknown().unwrap();
         drop(lease);
         assert!(matches!(combined.begin("other"), Err("result_unknown")));
+    }
+    #[test]
+    fn interrupted_legacy_clear_remains_unknown_after_restart() {
+        use super::*;
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("twinny-clear-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("default.jsonl");
+        let b = dir.join("candidate.jsonl");
+        for (index, original) in [a.clone(), b.clone()].into_iter().enumerate() {
+            let id = format!("thread-{index}");
+            let old = TurnRegistry::load(original).unwrap();
+            let lease = old.begin(&id).unwrap();
+            lease.mark_unknown().unwrap();
+            lease.record_turn("turn").unwrap();
+            drop(lease);
+            let combined = TurnRegistry::load_many(vec![a.clone(), b.clone()]).unwrap();
+            combined.append(&id, true, Some("turn")).unwrap();
+            // Model a process crash after only the first legacy journal was cleared.
+            TurnRegistry::load(a.clone()).unwrap().append(&id, false, None).unwrap();
+            drop(combined);
+            let restarted = TurnRegistry::load_many(vec![a.clone(), b.clone()]).unwrap();
+            assert!(matches!(restarted.begin(&id), Err("result_unknown")));
+            assert_eq!(restarted.read_unknown().unwrap().get(&id).and_then(|v| v.as_deref()), Some("turn"));
+            let _locks = restarted.thread_lock(&id).unwrap();
+            restarted.clear_unknown(&id, Some("turn")).unwrap();
+            drop(_locks);
+            assert!(restarted.begin(&id).is_ok());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[tokio::test]
     #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=resume_error"]
