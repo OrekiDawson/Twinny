@@ -240,7 +240,7 @@ impl 目标租约 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "线程不能为空").into());
         }
         fs::create_dir_all(根)?;
-        let 拥有锁 = matches!(范围, 锁范围::运行)
+        let 拥有锁 = matches!(范围, 锁范围::运行 | 锁范围::恢复)
             .then(|| 获取拥有锁(根, 范围, 线程))
             .transpose()?;
         Self::获取内部持有(根, 范围, 线程, 候选时间, 拥有锁)
@@ -336,10 +336,12 @@ impl 目标租约 {
         if !matches!(范围, 锁范围::状态) && 线程.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "线程不能为空").into());
         }
-        if !matches!(范围, 锁范围::运行) {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "只有运行锁允许过期接管").into(),
-            );
+        if !matches!(范围, 锁范围::运行 | 锁范围::恢复) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "只有运行或恢复锁允许过期接管",
+            )
+            .into());
         }
         fs::create_dir_all(根)?;
         let 拥有锁 = 获取拥有锁(根, 范围, 线程)?;
@@ -718,25 +720,27 @@ mod tests {
 
     #[tokio::test]
     async fn 陈旧原生租约只能在拥有者退出后受控接管() {
-        let 目录 = 测试目录::新建();
-        let 租约 = 目标租约::获取(&目录.0, 锁范围::运行, "a").unwrap();
-        let 路径 = 锁目录(&目录.0, 锁范围::运行, "a");
-        设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 20_000).unwrap();
-        assert!(matches!(
-            目标租约::接替过期(&目录.0, 锁范围::运行, "a"),
-            Err(锁错误::忙碌)
-        ));
-        assert!(路径.is_dir());
-        drop(租约);
-        let 新租约 = 目标租约::接替过期(&目录.0, 锁范围::运行, "a").unwrap();
-        新租约.检查().unwrap();
-        assert!(路径.join(标记名).is_file());
-        assert!(matches!(
-            目标租约::获取(&目录.0, 锁范围::运行, "a"),
-            Err(锁错误::忙碌)
-        ));
-        drop(新租约);
-        assert!(!路径.exists());
+        for 范围 in [锁范围::运行, 锁范围::恢复] {
+            let 目录 = 测试目录::新建();
+            let 租约 = 目标租约::获取(&目录.0, 范围, "a").unwrap();
+            let 路径 = 锁目录(&目录.0, 范围, "a");
+            设定时间(&路径, 毫秒(SystemTime::now()).unwrap() - 20_000).unwrap();
+            assert!(matches!(
+                目标租约::接替过期(&目录.0, 范围, "a"),
+                Err(锁错误::忙碌)
+            ));
+            assert!(路径.is_dir());
+            drop(租约);
+            let 新租约 = 目标租约::接替过期(&目录.0, 范围, "a").unwrap();
+            新租约.检查().unwrap();
+            assert!(路径.join(标记名).is_file());
+            assert!(matches!(
+                目标租约::获取(&目录.0, 范围, "a"),
+                Err(锁错误::忙碌)
+            ));
+            drop(新租约);
+            assert!(!路径.exists());
+        }
     }
 
     #[tokio::test]
