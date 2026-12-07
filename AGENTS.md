@@ -6,7 +6,7 @@
 
 - **生产架构**：Rust/Tokio 是唯一目标生产业务核心，官方 Codex CLI/App Server/协议为唯一执行语义基准。采用原子迁移和同 PR 删除退役 TS/Node 业务；不得重新实现官方 Agent/Goal/审批核心，或恢复已退役后端。前端与必要 CI 基础设施允许 TypeScript/Node/Python，Android 原生客户端使用 Kotlin。
 - **范围与阶段**：宿主 Windows、Linux、macOS；入口 CLI、TUI、GUI、Web、飞书、微信、Android。Windows 日常可用 Alpha 是 P0；后续全平台目标不削减、不伪造完成。不得借文档调整修改 AD MOD 业务或抢占其会话。
-- **上游故障边界**：Codex Desktop/App Server 的消息提交、Steer 与 Turn 生命周期竞态归 OpenAI 上游修复；Twinny 仅保证自身调用官方协议正确、状态核验、错误呈现和必要的回归测试。不得为上游故障修改官方数据库、伪造 Turn、维护私有 Codex 补丁或实现替代调度器；未经证据不得归因于 DeepSeek/IKunCode。
+- **故障归因边界**：消息提交、Steer 与 Turn 生命周期竞态在证据不足时保持待归因；对照官方直连与 Twinny 桥接入口的事件时序，核查上游、Provider 和 Twinny 自身。仅将证据确认的上游缺陷报告给 OpenAI；证据指向 Twinny 时修复自身协议调用、状态核验或事件处理并补充回归测试。不得修改官方数据库、伪造 Turn、维护私有 Codex 补丁或实现替代调度器；未经证据不得归因于 DeepSeek/IKunCode。
 - **执行与安全**：Tool Call/Output 必须保持 call_id、Thread/Turn 和终态关联；Goal/Steer/取消、审批、Provider 与凭据保持官方语义及隔离。不得伪造工具结果、进度、审查或测试；未知副作用不能盲目重试。未经授权不得改变仓库所有权、可见性、重大安全策略或新增付费渠道。
 - **持续开发**：**优先由大模型在同一活动 Turn 内连续完成真实开发**，包括分析、编码、工具执行、修复、测试与交付；Active Goal 有安全且已授权的可执行工作时，禁止 Agent 主动收尾、用状态总结代替执行或自行宣布完成。官方 Codex/Harness 决定 Turn 生命周期，Twinny 不伪造或阻止合法 `turn/completed`。Goal 只保持任务意图和恢复点，在 Turn 已结束且确有未完成工作、官方接口允许时才作为受控续跑兜底，绝不以反复开新 Turn 代替模型正常执行，也不自动循环注入“继续”。用户可以在活动 Turn 中通过官方支持的 Steer 纠偏，不能为了延长运行自动重复 Steer。目标完成、用户停止、必要授权缺失、全部任务阻塞及真实宿主边界均按原生规则处理。取消最低时长、工具次数、6/1000 回合等指标，不凑数、不空转。保留原 Goal、Thread、累计计时与工作树；详见 [开发规则](docs/policies/development.md)。
 - **原子交付**：不抢占其他 Agent 的工作树；真实增量及时提交，所有新增 Git 提交标题及正文使用简体中文；仓库索引文本统一 LF。PR 超过 2 小时优先收口、4 小时强制收口；开放 PR 达到 5 个优先清队列；不通过空提交或反复审查制造绿灯。

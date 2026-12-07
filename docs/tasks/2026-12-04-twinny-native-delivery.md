@@ -51,9 +51,9 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 跨专题事项先读 [根规范](../../AGENTS.md) 的路由，按任务范围加载相关文件，不因目录拆分遗漏原有约束。
 
-### Codex Desktop 上游竞态：责任边界与验收
+### Codex Desktop 竞态：归因与验收
 
-用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态；该现象尚未完成根因定位，不能认定由 DeepSeek、IKunCode 或 Twinny 引起。将 Desktop/App Server 的消息路由、Turn 生命周期竞态归 OpenAI 上游排查修复；保留脱敏日志和复现条件供上游报告，不将其列为 Twinny Rust Core 修复任务。Twinny 只需按官方协议正确处理活动 Turn、Steer/Queue、状态变化及错误，补充自身边界的最小并发回归验收，不修改官方内部数据库、不维护私有补丁或替代调度器。该外部问题不阻塞其他可交付的 Windows Alpha 工作；若证据定位到 Twinny 自身再另立原子修复任务。
+**状态：待归因。** 用户观察到 DeepSeek 运行中的 Codex 开发线程收到消息或 Steer 时发生竞态，现有证据不足以确定根因。在尽可能一致的环境和触发条件下，对照官方 Codex Desktop 直连 App Server 与 Twinny 桥接入口，记录复现条件和脱敏日志，核查消息路由、活动 Turn 标识、Steer/Queue 请求、状态与错误事件的时序，包括迟到事件是否造成桥接状态错配。未完成对照或证据不足时保持待归因，不按上游问题结案，也不预先排除 Twinny Rust Core 的修复责任。仅将证据确认的 Desktop/App Server 上游缺陷连同脱敏证据报告给 OpenAI；若证据指向 Twinny，则另立原子修复任务。Twinny 须按官方协议处理活动 Turn、Steer/Queue、状态变化及错误，并补充自身边界的最小并发回归验收；不修改官方内部数据库，不维护私有补丁或替代调度器。诊断可与其他可独立交付的 Windows Alpha 工作并行，不降低适用验收门禁。
 
 ## 4. 同步与收口
 
