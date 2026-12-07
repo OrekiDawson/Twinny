@@ -279,8 +279,8 @@ export function checkLanguageBoundary(root = repositoryRoot, trackedFiles) {
 }
 
 // 旧 Node 后端的体积只允许单向减少。按提交树比较，不受工作区换行或文件重命名影响。
-const 旧后端扩展名 = /\.(?:[cm]?[jt]s)$/i;
-const 测试源码 = /(?:^|\/)(?:__tests__|tests|fixtures)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]s$/i;
+const 旧后端扩展名 = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const 测试源码 = /(?:^|\/)(?:__tests__|tests|fixtures)(?:\/|$)|\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 
 function 是旧后端源码(文件) {
   return 文件.startsWith("src/") && 旧后端扩展名.test(文件) && !测试源码.test(文件);

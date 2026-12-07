@@ -351,9 +351,19 @@ test("迁移清理可抵消必要适配增长，保留 UI、Rust 及跨语言测
   写入(适配器, "export const x = 1;\n");
   写入("src/recovery.e2e.test.ts", "test();\n".repeat(100));
   写入("src/core.rs", "fn main() {}\n".repeat(100));
-  mkdirSync(path.join(仓库根目录, "src", "ui"));
-  写入("src/ui/View.tsx", "export {};\n".repeat(100));
+  mkdirSync(path.join(仓库根目录, "ui"));
+  写入("ui/View.tsx", "export {};\n".repeat(100));
   assert.deepEqual(checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()), []);
+}));
+
+test("旧后端 JSX 和 TSX 生产源码增长不能绕过门禁", (t) => 隔离Git环境(() => {
+  const { 仓库根目录, 写入, 提交, 基线提交 } = 后端增长快照(t);
+  写入("src/backend.jsx", "export const value = 1;\n");
+  写入("src/backend.tsx", "export const value = 2;\n");
+  const 错误 = checkNodeBackendGrowth(仓库根目录, 基线提交, 提交()).join("\n");
+  assert.match(错误, /旧 Node 生产后端净增长/);
+  assert.match(错误, /src\/backend\.jsx/);
+  assert.match(错误, /src\/backend\.tsx/);
 }));
 
 test("必要增长例外只匹配精确的前后 blob，后续扩张不能沿用", (t) => 隔离Git环境(() => {
