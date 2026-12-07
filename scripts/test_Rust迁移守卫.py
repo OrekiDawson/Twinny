@@ -198,6 +198,17 @@ class GuardTests(unittest.TestCase):
                 self.write(".github/rust-language-boundary.policy", json.dumps(self.policy).encode(encoding))
                 self.assertTrue(guard.检查旧后端增长(self.root, self.base, self.commit()))
 
+    def test_提交范围拒绝中间提交的非UTF8策略(self):
+        self.write(".github/rust-language-boundary.policy", json.dumps(self.policy).encode("utf-16"))
+        无效提交 = self.commit()
+        self.save()
+        恢复提交 = self.commit()
+        self.assertEqual(guard.检查旧后端增长(self.root, self.base, 恢复提交), [])
+        日志 = []
+        errors = guard.检查旧后端提交范围(self.root, self.base, 恢复提交, 日志.append)
+        self.assertIn("无法核验旧 Node 后端增长", "\n".join(errors))
+        self.assertIn(f"核验主干边界：{self.base}..{无效提交}", 日志)
+
     def test_JSON整数的等价表示(self):
         self.write(".github/rust-migration-guard.json", '{"schemaVersion":1.0,"retiredModules":[]}')
         self.assertEqual(guard.检查迁移守卫(self.root), [])
@@ -294,8 +305,8 @@ class GuardTests(unittest.TestCase):
         self.base = self.commit()
         before = self.oid("src/adapter.ts")
         self.write("src/adapter.ts", "abcdef")
-        after = self.git("hash-object", "src/adapter.ts")
-        self.policy["approvedBackendGrowth"] = [{"path": "src/adapter.ts", "before": before, "after": after, "issue": 12, "reason": "required"}]
+        增长后对象标识 = self.git("hash-object", "src/adapter.ts")
+        self.policy["approvedBackendGrowth"] = [{"path": "src/adapter.ts", "before": before, "after": 增长后对象标识, "issue": 12, "reason": "required"}]
         self.save()
         accepted = self.commit()
         self.assertEqual(guard.检查旧后端增长(self.root, self.base, accepted), [])

@@ -309,11 +309,11 @@ def 读取增长例外(root, commit):
 
 
 def 增长例外键(entry):
-    values = [entry.get(key) for key in ("path", "before", "after", "issue", "reason")]
-    issue = values[3]
-    if type(issue) in (int, float) and 0 < issue <= 9007199254740991 and issue == int(issue):
-        values[3] = int(issue)
-    return json.dumps(values, ensure_ascii=True, separators=(",", ":"))
+    例外键字段值 = [entry.get(key) for key in ("path", "before", "after", "issue", "reason")]
+    议题编号 = 例外键字段值[3]
+    if type(议题编号) in (int, float) and 0 < 议题编号 <= 9007199254740991 and 议题编号 == int(议题编号):
+        例外键字段值[3] = int(议题编号)
+    return json.dumps(例外键字段值, ensure_ascii=True, separators=(",", ":"))
 
 
 def 比较旧后端快照(root, old, new, report=lambda _: None):
