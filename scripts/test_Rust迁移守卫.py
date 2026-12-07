@@ -234,6 +234,26 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.ts", 源码)
                 self.assertEqual(guard.检查迁移守卫(self.root), [])
 
+    def test_模板换行的退役说明符(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy\nmodule"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 终止符 in ("\n", "\r\n", "\r"):
+            with self.subTest(终止符=终止符):
+                self.write("src/hidden.ts", "import(`legacy" + 终止符 + "module`);")
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+                self.assertTrue(guard.匹配退役说明符("`legacy" + 终止符 + "module`", 0, "legacy\nmodule"))
+        self.assertFalse(guard.匹配退役说明符("'legacy\nmodule'", 0, "legacy\nmodule"))
+        self.assertFalse(guard.匹配退役说明符("`legacy\nmodules`", 0, "legacy\nmodule"))
+
+    def test_未闭合Unicode转义不搜索文件尾部(self):
+        class 禁止搜索字符串(str):
+            def find(self, *参数):
+                raise AssertionError("不能搜索当前转义之外的内容")
+        源码 = 禁止搜索字符串(r"'leg\u{61x" + "x" * 100000)
+        self.assertFalse(guard.匹配退役说明符(源码, 0, "legacy"))
+        self.assertTrue(guard.匹配退役说明符(r"'leg\u{00000061}cy'", 0, "legacy"))
+
     def test_字符串中的伪导入与真实导入(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]

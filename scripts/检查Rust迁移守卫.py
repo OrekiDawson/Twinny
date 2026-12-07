@@ -78,6 +78,7 @@ def 是JS标识符组成字符(字符):
 
 def 匹配退役说明符(源码, 起点, 说明符):
     引号 = 源码[起点]
+    # JavaScript 按 UTF-16 码元比较；surrogatepass 允许代理对分开编码。
     目标 = 说明符.encode("utf-16-le", "surrogatepass")
     已读 = bytearray()
     位置 = 起点 + 1
@@ -88,7 +89,12 @@ def 匹配退役说明符(源码, 起点, 说明符):
         if 引号 == "`" and 源码.startswith("${", 位置):
             return False
         if 字符 in "\r\n":
-            return False
+            if 引号 != "`":
+                return False
+            if 字符 == "\r":
+                if 位置 + 1 < len(源码) and 源码[位置 + 1] == "\n":
+                    位置 += 1
+                字符 = "\n"
         位置 += 1
         if 字符 == "\\":
             if 位置 >= len(源码):
@@ -101,10 +107,13 @@ def 匹配退役说明符(源码, 起点, 说明符):
                 continue
             if 字符 in "xu":
                 if 字符 == "u" and 位置 < len(源码) and 源码[位置] == "{":
-                    结束 = 源码.find("}", 位置 + 1)
-                    数字 = 源码[位置 + 1:结束] if 结束 >= 0 else ""
-                    if not 数字 or not re.fullmatch(r"[0-9a-fA-F]+", 数字):
+                    起始 = 位置 + 1
+                    结束 = 起始
+                    while 结束 < len(源码) and 源码[结束] in "0123456789abcdefABCDEF":
+                        结束 += 1
+                    if 结束 == 起始 or 结束 == len(源码) or 源码[结束] != "}":
                         return False
+                    数字 = 源码[起始:结束]
                     数字 = 数字.lstrip("0") or "0"
                     if len(数字) > 6 or int(数字, 16) > 0x10ffff:
                         return False
