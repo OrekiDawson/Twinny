@@ -330,6 +330,13 @@ mod tests {
             校验用户配置域(&json!({"layers":[用户层(&预期),用户层(&预期)]}), &预期),
             Err(重试配置错误::配置域不匹配)
         ));
+        std::fs::write(&预期, b"").unwrap();
+        let 硬链接 = 其他.join("config.toml");
+        std::fs::hard_link(&预期, &硬链接).unwrap();
+        assert!(matches!(
+            校验用户配置域(&json!({"layers":[用户层(&硬链接)]}), &预期),
+            Err(重试配置错误::配置域不匹配)
+        ));
         std::fs::remove_dir_all(根).unwrap();
     }
 
