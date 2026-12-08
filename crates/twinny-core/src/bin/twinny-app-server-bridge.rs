@@ -146,17 +146,28 @@ fn codex主目录(配置: &配置) -> Option<PathBuf> {
 
 struct 原始检查 {
     消息: Value,
-    结果: Pin<Box<dyn Future<Output = bool> + Send>>,
+    结果: Pin<Box<dyn Future<Output = 原始检查结果> + Send>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum 原始检查结果 {
+    可派发,
+    目标结果未知,
+    检查未完成,
+    工具配对隔离,
+    已取消,
 }
 
 async fn 有界封存检查<F>(
-    名额: Arc<tokio::sync::Semaphore>, 超时: Duration, 检查: F
-) -> bool
+    名额: Arc<tokio::sync::Semaphore>,
+    超时: Duration,
+    检查: F,
+) -> 原始检查结果
 where
-    F: FnOnce() -> bool + Send + 'static,
+    F: FnOnce() -> 原始检查结果 + Send + 'static,
 {
     let Ok(许可) = 名额.try_acquire_owned() else {
-        return true;
+        return 原始检查结果::检查未完成;
     };
     let (发送, 接收) = oneshot::channel();
     let 任务 = std::thread::Builder::new().spawn(move || {
@@ -165,9 +176,12 @@ where
         let _ = 发送.send(结果);
     });
     if 任务.is_err() {
-        return true;
+        return 原始检查结果::检查未完成;
     }
-    !matches!(tokio::time::timeout(超时, 接收).await, Ok(Ok(false)))
+    match tokio::time::timeout(超时, 接收).await {
+        Ok(Ok(结果)) => 结果,
+        _ => 原始检查结果::检查未完成,
+    }
 }
 
 #[cfg(test)]
@@ -1020,7 +1034,7 @@ async fn 运行(
         tokio::select! {
             结果 = async { 检查中.as_mut().expect("check pending").结果.as_mut().await }, if 检查中.is_some() => {
                 let 检查 = 检查中.take().expect("check pending");
-                已检查结果 = Some((结果, false));
+                已检查结果 = Some(结果);
                 待重放输入 = Some(Some(Ok(检查.消息)));
             },
             _ = 租约引用已释放.notified() => {
@@ -1283,7 +1297,7 @@ async fn 运行(
                         && 值.get("ticket").and_then(|值| 新票据(值, 0)).is_some()
                     {
                         let 检查 = 检查中.take().expect("check pending");
-                        已检查结果 = Some((true, true));
+                        已检查结果 = Some(原始检查结果::已取消);
                         待重放输入 = Some(Some(Ok(检查.消息)));
                     } else { 待处理输入 = Some(消息); }
                     continue;
@@ -1317,9 +1331,16 @@ async fn 运行(
                                     }
                                     let _ = std::fs::write(目录.join("exited"), b"");
                                 }
-                                let 根 = 解析主目录(home.as_deref().map(std::path::Path::as_os_str), &cwd, dirs::home_dir());
-                                !matches!(根.as_ref().map(|根| goal_unknown_store::is_blocked(根, &线程)), Some(Ok(false)))
-                                    || 根.as_ref().is_some_and(|根| 多会话配对协调器::检查持久化隔离(根, &线程))
+                                let Some(根) = 解析主目录(home.as_deref().map(std::path::Path::as_os_str), &cwd, dirs::home_dir()) else {
+                                    return 原始检查结果::目标结果未知;
+                                };
+                                match 多会话配对协调器::读取持久化隔离(&根, &线程) {
+                                    Ok(true) => 原始检查结果::工具配对隔离,
+                                    Ok(false) if matches!(goal_unknown_store::is_blocked(&根, &线程), Ok(false)) => {
+                                        原始检查结果::可派发
+                                    },
+                                    _ => 原始检查结果::目标结果未知,
+                                }
                             })) });
                             continue;
                         }
@@ -1333,23 +1354,10 @@ async fn 运行(
                             Some(票据)
                         } else { None };
                         let 检查 = 已检查结果.take();
-                        if 检查.is_some_and(|(_, 取消)| 取消) { continue; }
-                        let 持久封存 = if 方法.is_some() {
-                            match 目标线程.as_deref() {
-                                Some(_) => 检查.is_none_or(|(封存, _)| 封存),
-                                None => matches!(方法, Some("thread/resume" | "turn/start")),
-                            }
-                        } else { false };
-                        if 持久封存 {
-                            let Some(编号) = 原始.get("id") else { break Err("raw request blocked: Goal outcome unknown or ownership unavailable".into()); };
-                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Goal outcome unknown or ownership unavailable","data":{"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}}}});
-                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
-                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
-                            continue;
-                        }
+                        if 检查 == Some(原始检查结果::已取消) { continue; }
                         if 方法.is_some()
                             && let Some(线程) = 目标线程.as_deref()
-                            && 配对协调.内存是否已隔离(线程)
+                            && (检查 == Some(原始检查结果::工具配对隔离) || 配对协调.内存是否已隔离(线程))
                         {
                             let Some(编号) = 原始.get("id") else {
                                 let 阻断提示帧 = json!({"type":"stderr","message":"CODEX_THREAD_TOOL_CALL_ISOLATED: Tool call integrity isolated for thread; notification dropped"});
@@ -1357,6 +1365,23 @@ async fn 运行(
                                 continue;
                             };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Tool call integrity isolated for thread; session blocked","data":{"code":"CODEX_THREAD_TOOL_CALL_ISOLATED"}}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        let 目标持久封存 = if 方法.is_some() {
+                            match 目标线程.as_deref() {
+                                Some(_) => 检查 != Some(原始检查结果::可派发),
+                                None => matches!(方法, Some("thread/resume" | "turn/start")),
+                            }
+                        } else { false };
+                        if 目标持久封存 {
+                            if 检查 == Some(原始检查结果::检查未完成) && 目标线程.is_some() && 原始.get("id").is_none() {
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":"Thread isolation check unavailable; notification dropped"})) { break Err(e.into()); }
+                                continue;
+                            }
+                            let Some(编号) = 原始.get("id") else { break Err("raw request blocked: Goal outcome unknown or ownership unavailable".into()); };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Goal outcome unknown or ownership unavailable","data":{"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
@@ -2121,6 +2146,8 @@ mod tests {
 
     #[tokio::test]
     async fn 封存检查超时仍占用名额并在结束后恢复() {
+        use 原始检查结果::{可派发, 工具配对隔离, 检查未完成};
+
         let 名额 = Arc::new(tokio::sync::Semaphore::new(1));
         let (开始发送, 开始接收) = oneshot::channel();
         let (释放发送, 释放接收) = std::sync::mpsc::channel();
@@ -2130,12 +2157,15 @@ mod tests {
             move || {
                 let _ = 开始发送.send(());
                 let _ = 释放接收.recv();
-                false
+                可派发
             },
         ));
         开始接收.await.unwrap();
-        assert!(检查.await.unwrap());
-        assert!(有界封存检查(名额.clone(), Duration::from_secs(1), || false).await);
+        assert_eq!(检查.await.unwrap(), 检查未完成);
+        assert_eq!(
+            有界封存检查(名额.clone(), Duration::from_secs(1), || 可派发).await,
+            检查未完成
+        );
         释放发送.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -2147,9 +2177,21 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(!有界封存检查(名额.clone(), Duration::from_secs(1), || false).await);
-        assert!(有界封存检查(名额.clone(), Duration::from_secs(1), || true).await);
-        assert!(有界封存检查(名额, Duration::from_secs(1), || panic!("check failed")).await);
+        assert_eq!(
+            有界封存检查(名额.clone(), Duration::from_secs(1), || 可派发).await,
+            可派发
+        );
+        assert_eq!(
+            有界封存检查(名额.clone(), Duration::from_secs(1), || {
+                工具配对隔离
+            })
+            .await,
+            工具配对隔离
+        );
+        assert_eq!(
+            有界封存检查(名额, Duration::from_secs(1), || panic!("check failed")).await,
+            检查未完成
+        );
     }
 
     #[test]
@@ -2394,6 +2436,13 @@ mod tests {
         桥.发送(json!({"type":"cancelRequest","ticket":1}));
         桥.发送(json!({"type":"send","message":{"id":44,"method":"test/readonly-ping"}}));
         assert_eq!(桥.读取()["message"]["id"], 44);
+        桥.发送(json!({"type":"send","message":{"method":"test/notification","params":{"threadId":"t"}}}));
+        let 诊断 = 桥.读取();
+        assert_eq!(诊断["type"], "stderr");
+        assert_eq!(
+            诊断["message"],
+            "Thread isolation check unavailable; notification dropped"
+        );
         桥.发送(json!({"type":"send","message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         let 拒绝 = 桥.读取();
         assert_eq!(拒绝["message"]["id"], 45);
