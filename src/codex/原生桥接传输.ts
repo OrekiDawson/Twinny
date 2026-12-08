@@ -404,11 +404,11 @@ export class 原生命令调用 {
   处理事件(事件: unknown): boolean {
     if (!是对象(事件) || 事件.type !== "command/executeResponse" || typeof 事件.requestId !== "string") return false;
     if (!this.等待中.has(事件.requestId)) return true;
-    if (是对象(事件.result)) {
+    if (!("error" in 事件) && 是对象(事件.result) && typeof 事件.result.display === "string" && 事件.result.display.trim()) {
       this.结束(事件.requestId, 事件.result);
       return true;
     }
-    if (!是对象(事件.error) || typeof 事件.error.code !== "string" || typeof 事件.error.message !== "string") {
+    if ("result" in 事件 || !是对象(事件.error) || typeof 事件.error.code !== "string" || typeof 事件.error.message !== "string") {
       this.结束(事件.requestId, new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN"));
       return true;
     }

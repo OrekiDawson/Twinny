@@ -153,7 +153,7 @@ describe("原生桥接传输", () => {
     expect(调用.处理事件({
       type: "command/executeResponse",
       requestId: 请求编号,
-      result: { status: "current", pullRequest: { number: 63 } }
+      result: { status: "current", pullRequest: { number: 63 }, display: "Kody 状态" }
     })).toBe(true);
     await expect(结果).resolves.toMatchObject({ status: "current", pullRequest: { number: 63 } });
     输出.end();
@@ -170,9 +170,12 @@ describe("原生桥接传输", () => {
       const 无效 = 调用.执行("/kody help", "C:/work", 1_000, "guest");
       调用.处理事件({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
       await expect(无效).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+      const 空结果 = 调用.执行("/kody review", "C:/work", 1_000, "host");
+      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[1]!.requestId, result: {} });
+      await expect(空结果).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       const 延迟响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
       await vi.advanceTimersByTimeAsync(1_000);
-      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[1]!.requestId,
+      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[2]!.requestId,
         error: { code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" } });
       await expect(延迟响应).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" });
       const 超时 = 调用.执行("/kody status", "C:/work", 1_000, "guest");
