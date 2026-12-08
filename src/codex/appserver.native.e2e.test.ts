@@ -6,10 +6,32 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CodexAppServer } from "./appserver.js";
+import { rollbackCodexThread } from "./thread.js";
 
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it("回滚通过真实桥使用 Rust 用量判定并忽略其他线程", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-rollback-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
+    try {
+      await server.start();
+      const decisions: unknown[] = [];
+      server.protocol.on("notification", message => {
+        if (message.method === "thread/tokenUsage/updated") decisions.push(server.protocol.bridgeNotificationEvent(message));
+      });
+      const result = await rollbackCodexThread(server.protocol, { threadId: "t", numTurns: 1 });
+      expect(result.tokenUsage).toMatchObject({ threadId: "t", turnId: "turn", totalTokens: 42 });
+      expect(decisions).toEqual([{ type: "thread/tokenUsageTotal", totalTokens: 99 }, { type: "thread/tokenUsageTotal", totalTokens: 42 }]);
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
   it("delivers a near-limit name through the real bridge in order", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-large-name-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");

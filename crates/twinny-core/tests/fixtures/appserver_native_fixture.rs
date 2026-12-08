@@ -29,6 +29,14 @@ fn main() {
             out.flush().unwrap();
             continue;
         }
+        if line.contains("\"method\":\"thread/rollback\"") {
+            let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"other\",\"totalTokens\":99}}}}").unwrap();
+            writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"turn\",\"tokenUsage\":{{\"total\":{{\"totalTokens\":42}}}}}}}}").unwrap();
+            writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\",\"turns\":[]}}}}}}").unwrap();
+            out.flush().unwrap();
+            continue;
+        }
         if line.contains("\"method\":\"test/thread-name\"") {
             let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
             writeln!(out, "{{\"method\":\"thread/name/updated\",\"params\":{{\"threadId\":\" \",\"thread_id\":\" t \",\"thread_name\":\" Title \"}}}}").unwrap();

@@ -398,6 +398,36 @@ fn 上游通知帧(消息: Value, 范围协议: bool) -> Value {
     }
     // 为传输层二次封装预留空间，超大消息沿用旧桥回退。
     if 消息.get("id").is_none()
+        && 消息.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated")
+        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
+        && 消息.get("params").is_some_and(Value::is_object)
+    {
+        let 路径 = [
+            "/params/totalTokens",
+            "/params/total_tokens",
+            "/params/usage/totalTokens",
+            "/params/usage/total_tokens",
+            "/params/usage/total/totalTokens",
+            "/params/usage/total/total_tokens",
+            "/params/total/totalTokens",
+            "/params/total/total_tokens",
+            "/params/tokenUsage/totalTokens",
+            "/params/tokenUsage/total_tokens",
+            "/params/tokenUsage/total/totalTokens",
+            "/params/tokenUsage/total/total_tokens",
+        ];
+        for 路径 in 路径 {
+            match 消息.pointer(路径) {
+                Some(Value::String(_)) => break,
+                Some(Value::Number(数字)) => {
+                    let 数字 = 数字.clone();
+                    return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/tokenUsageTotal", "totalTokens":数字}});
+                }
+                _ => {}
+            }
+        }
+    }
+    if 消息.get("id").is_none()
         && 消息.get("method").and_then(Value::as_str) == Some("thread/name/updated")
         && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
     {
@@ -2283,6 +2313,19 @@ mod tests {
         assert!(帧.get("derivedEvent").is_none());
         let 请求 = json!({"id": 1, "method":"thread/name/updated"});
         assert!(上游通知帧(请求, true).get("derivedEvent").is_none());
+    }
+    #[test]
+    fn 用量数字按旧字段优先级解析并保留字符串回退() {
+        let 消息 = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","usage":{"total":{"total_tokens":42}},"tokenUsage":{"totalTokens":99}}});
+        let 帧 = 上游通知帧(消息.clone(), true);
+        assert_eq!(帧["message"], 消息);
+        assert_eq!(帧["derivedEvent"]["totalTokens"], 42);
+        let 字符串 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":"0x10","usage":{"totalTokens":42}}});
+        assert!(上游通知帧(字符串, true).get("derivedEvent").is_none());
+        let 无效值 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":false,"usage":{"totalTokens":0}}});
+        assert_eq!(上游通知帧(无效值, true)["derivedEvent"]["totalTokens"], 0);
+        let 大消息 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":42},"extra":"x".repeat(行上限 - 1000)});
+        assert!(上游通知帧(大消息, true).get("derivedEvent").is_none());
     }
     #[test]
     fn 紧凑范围帧最坏开销不超过旧信封() {
