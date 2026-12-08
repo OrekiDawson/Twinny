@@ -594,9 +594,13 @@ impl 多会话配对协调器 {
     }
 
     pub fn 确认核对解除隔离(&mut self, 会话标识: &str) {
-        self.持久隔离缓存.remove(会话标识);
+        let 确认未落盘 = self.持久隔离缓存.remove(会话标识)
+            && !self.持久隔离顺序.iter().any(|标识| 标识 == 会话标识);
         self.持久隔离顺序.retain(|标识| 标识 != 会话标识);
-        if let Some(目录) = &self.隔离持久化目录 {
+        if !确认未落盘
+            && let Some(目录) = &self.隔离持久化目录
+            && 目录.is_dir()
+        {
             let 路径 = 隔离标记路径(目录, 会话标识);
             if let Err(错误) = fs::remove_file(&路径)
                 && 错误.kind() != std::io::ErrorKind::NotFound
