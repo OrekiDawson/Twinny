@@ -77,7 +77,23 @@ class Provider验收测试(unittest.TestCase):
         self.assertIn('PROVIDER_RUN_ID: ${{ inputs.provider_run_id }}', 标签作业)
         self.assertIn('RELEASE_SHA: ${{ github.sha }}', 标签作业)
         self.assertLess(标签作业.index("scripts/Provider验收.py"), 标签作业.index("scripts/发行渠道.py tag"))
+        self.assertLess(标签作业.index("日常可用 Alpha 的生产验收门禁"), 标签作业.index("scripts/发行渠道.py tag"))
         self.assertIn('echo "daily_use=false"', 工作流)
+
+    def test_未接入生产验收时日常Alpha不得发布(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("工作流使用 bash，当前环境没有 bash")
+        工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        步骤 = re.search(r"(?ms)^      - name: 日常可用 Alpha 的生产验收门禁\n(.*?)(?=^      - name: )", 工作流)
+        self.assertIsNotNone(步骤)
+        self.assertIn("if: needs.build.outputs.daily_use == 'true'", 步骤.group(1))
+        脚本 = 步骤.group(1).split("        run: |\n", 1)[1]
+        脚本 = "\n".join(行.removeprefix("          ") for 行 in 脚本.splitlines())
+        结果 = subprocess.run([bash, "-c", 脚本], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=10)
+        self.assertNotEqual(结果.returncode, 0)
+        self.assertIn("生产链路和 Windows 安装验收尚未接入", 结果.stdout)
 
     def test_实际门禁脚本拒绝无效运行编号(self):
         bash = shutil.which("bash")

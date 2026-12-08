@@ -243,6 +243,12 @@ jobs:
           set -euo pipefail
           [[ "$PROVIDER_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::缺少有效的 Provider 验收运行编号。'; exit 1; }
           uv run --locked python -B scripts/Provider验收.py "$PROVIDER_RUN_ID" "$RELEASE_SHA"
+      - name: 日常可用 Alpha 的生产验收门禁
+        if: needs.build.outputs.daily_use == 'true'
+        shell: bash
+        run: |
+          echo '::error::日常可用 Alpha 的生产链路和 Windows 安装验收尚未接入，禁止发布。'
+          exit 1
       - name: 为可信提交创建唯一标签
         env:
           GH_TOKEN: ${{ github.token }}
