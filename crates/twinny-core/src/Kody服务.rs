@@ -1619,11 +1619,15 @@ impl Kody服务 {
             return Err(Kody执行错误::请求过期("审查评论"));
         }
         let 编号 = 定位.拉取请求.编号.to_string();
+        let 主机 = 拉取请求主机(&定位.拉取请求.来源链接)
+            .ok_or(Kody执行错误::输出无效("Pull Request 主机"))?;
         let 端点 = format!("repos/{}/issues/{编号}/comments", 定位.仓库.全名());
         self.运行评论写入(
             &self.gh程序,
             &[
                 "api",
+                "--hostname",
+                主机,
                 "--include",
                 "-X",
                 "POST",
@@ -2339,6 +2343,19 @@ fn 校验分页快照(
         return Err(Kody执行错误::拉取请求状态已变化);
     }
     Ok(())
+}
+
+fn 拉取请求主机(链接: &str) -> Option<&str> {
+    let (主机, 路径) = 链接.strip_prefix("https://")?.split_once('/')?;
+    if 路径.is_empty()
+        || 主机.is_empty()
+        || !主机
+            .bytes()
+            .all(|字节| 字节.is_ascii_alphanumeric() || matches!(字节, b'.' | b'-'))
+    {
+        return None;
+    }
+    Some(主机)
 }
 
 fn 解析拉取请求(值: &Value) -> Option<拉取请求快照> {
@@ -4141,12 +4158,14 @@ fn main() {
         return;
     }
     if 参数.get(1).map(String::as_str) == Some("api") {
-        assert_eq!(参数.get(2).map(String::as_str), Some("--include"));
-        assert_eq!(参数.get(3).map(String::as_str), Some("-X"));
-        assert_eq!(参数.get(4).map(String::as_str), Some("POST"));
-        assert!(参数.get(5).is_some_and(|值| 值.starts_with("repos/") && 值.ends_with("/issues/108/comments")));
-        assert_eq!(参数.get(6).map(String::as_str), Some("-f"));
-        assert_eq!(参数.get(7).map(String::as_str), Some("body=@kody start-review"));
+        assert_eq!(参数.get(2).map(String::as_str), Some("--hostname"));
+        assert_eq!(参数.get(3).map(String::as_str), Some("github.com"));
+        assert_eq!(参数.get(4).map(String::as_str), Some("--include"));
+        assert_eq!(参数.get(5).map(String::as_str), Some("-X"));
+        assert_eq!(参数.get(6).map(String::as_str), Some("POST"));
+        assert!(参数.get(7).is_some_and(|值| 值.starts_with("repos/") && 值.ends_with("/issues/108/comments")));
+        assert_eq!(参数.get(8).map(String::as_str), Some("-f"));
+        assert_eq!(参数.get(9).map(String::as_str), Some("body=@kody start-review"));
         let mut 日志 = std::fs::OpenOptions::new().create(true).append(true).open("post.log").unwrap();
         writeln!(日志, "post").unwrap();
         if Path::new("reject-403").exists() {
