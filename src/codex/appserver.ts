@@ -564,7 +564,7 @@ export class CodexAppServer extends EventEmitter {
     return this.protocol.request("account/rateLimits/read");
   }
 
-  async 执行原生命令(输入: string, 工作树: string, 超时 = 25_000): Promise<Kody执行结果> {
+  async 执行原生命令(输入: string, 工作树: string, 超时 = 120_000): Promise<Kody执行结果> {
     if (!this.nativeCommand) {
       throw new TwinnyError("Native command routing is unavailable.", "COMMAND_UNAVAILABLE");
     }

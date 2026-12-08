@@ -1685,7 +1685,7 @@ async fn 运行(
                             && std::path::Path::new(&工作树).is_dir()
                             && matches!(调用者.as_str(), "host" | "guest")
                             && 截止毫秒 > 当前毫秒
-                            && 截止毫秒 <= 当前毫秒.saturating_add(30_000)
+                            && 截止毫秒 <= 当前毫秒.saturating_add(120_000)
                             && !kody请求编号.contains(&编号)
                             && kody请求编号.len() < 64
                             && kody预算.预留(&编号, 大小);

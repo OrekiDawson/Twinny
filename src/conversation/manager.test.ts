@@ -6642,7 +6642,7 @@ describe("ConversationManager", () => {
       profile: "guest",
       input: "/kody status --repo OrekiDawson/Twinny --pr 63",
       cwd: expect.any(String),
-      timeoutMs: 25000
+      timeoutMs: 120000
     });
     const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
     expect(回复).toContain("仓库：OrekiDawson/Twinny");

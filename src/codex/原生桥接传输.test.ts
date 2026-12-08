@@ -135,8 +135,11 @@ describe("原生桥接传输", () => {
     const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
     await expect(调用.执行("/kody status", "C:/work", 25_000, undefined as never))
       .rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
+    await expect(调用.执行("/kody status", "C:/work", 120_001, "host"))
+      .rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
     expect(已写入).toHaveLength(0);
-    const 结果 = 调用.执行("/kody status --pr 63", "C:/work", 25_000, "host");
+    const 开始 = Date.now();
+    const 结果 = 调用.执行("/kody status --pr 63", "C:/work", 120_000, "host");
     const 请求编号 = 已写入[0]!.requestId;
     expect(已写入[0]).toMatchObject({
       type: "command/execute",
@@ -145,6 +148,7 @@ describe("原生桥接传输", () => {
       actorProfile: "host",
       deadlineEpochMs: expect.any(Number)
     });
+    expect(已写入[0]!.deadlineEpochMs).toBeGreaterThanOrEqual(开始 + 120_000);
     expect(调用.处理事件({
       type: "command/executeResponse",
       requestId: "other",

@@ -6060,7 +6060,7 @@ export class ConversationManager {
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
         cwd: 工作树,
-        timeoutMs: 25_000
+        timeoutMs: 120_000
       });
       const 显示 = typeof 结果.display === "string" && 结果.display.trim()
         ? 结果.display

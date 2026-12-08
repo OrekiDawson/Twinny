@@ -351,7 +351,7 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
-        + 10_000;
+        + 119_000;
     桥.send(json!({
         "type":"command/execute",
         "requestId":"execute",
