@@ -216,6 +216,8 @@ def 校验验收记录(记录, 候选提交):
     if len(目标) == 1:
         if 双向.get("status") not in ("not_run", "blocked") or 双向.get("reason") != "no_second_authorized_target":
             raise ValueError("缺少第二授权目标时必须明确记录未运行或阻塞")
+        if "directions" in 双向 and 双向["directions"] != []:
+            raise ValueError("缺少第二授权目标时不得包含双向验收结果")
         return 双向["status"]
     if 双向.get("status") != "passed":
         raise ValueError("双向验收未通过")

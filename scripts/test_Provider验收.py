@@ -480,6 +480,17 @@ class Provider验收测试(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "授权目标数量"):
             校验验收记录(self.记录, self.sha)
 
+    def test_缺少第二目标时拒绝矛盾的双向结果(self):
+        self.记录["authorized_targets"] = ["first"]
+        self.记录["cross_provider"] = {
+            "status": "not_run", "reason": "no_second_authorized_target",
+            "directions": [{"from": "first", "to": "second", "status": "passed"}],
+        }
+        with self.assertRaisesRegex(ValueError, "不得包含双向验收结果"):
+            校验验收记录(self.记录, self.sha)
+        self.记录["cross_provider"]["directions"] = []
+        self.assertEqual(校验验收记录(self.记录, self.sha), "not_run")
+
     def test_拒绝提交不符及失败未运行(self):
         for status in ("failed", "not_run", "blocked"):
             记录 = copy.deepcopy(self.记录)
