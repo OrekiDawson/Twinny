@@ -3025,6 +3025,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: None,
             root_wait_error: None,
+            先前根进程等待错误: None,
             tree: TreeCleanup::Unknown {
                 reason: "secret-path".into(),
             },
@@ -3057,6 +3058,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: Some(std::process::ExitStatus::from_raw(0)),
             root_wait_error: None,
+            先前根进程等待错误: None,
             tree: TreeCleanup::Unknown {
                 reason: "unverified".into(),
             },

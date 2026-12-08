@@ -1359,6 +1359,24 @@ async fn 运行连接(
             return;
         }
     }
+    if let Some((事件, 预算)) = 待入队事件
+        && !matches!(事件, AppServerEvent::Response(_))
+    {
+        let 许可 = tokio::select! {
+            许可 = 事件额度.clone().acquire_many_owned(预算 as u32) => match 许可 {
+                Ok(许可) => 许可,
+                Err(_) => return,
+            },
+            _ = 事件发送.closed() => return,
+        };
+        let Some(下一序号) = 事件序号.checked_add(1) else {
+            return;
+        };
+        事件序号 = 下一序号;
+        if 事件发送.send((事件序号, 事件, 许可)).await.is_err() {
+            return;
+        }
+    }
     // 已读取事件先排空；清理取得的状态可能来自终止，不代表进程树已确认。
     if let Some(状态) = 进程退出状态.or(清理后的退出状态)
         && 加入事件(
@@ -2742,6 +2760,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: None,
             root_wait_error: None,
+            先前根进程等待错误: None,
             tree: TreeCleanup::Unknown {
                 reason: "unverified".into(),
             },
@@ -4928,6 +4947,71 @@ mod tests {
             连接.请求("after", json!({})).await,
             Err(连接错误::已断开)
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 写入失败及背压后暂存通知按序交付() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-写入失败排空-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 放行文件 = 目录.join("放行");
+        let 完成文件 = 目录.join("写入完成");
+        let 脚本 = r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; while [ ! -f "$1" ]; do sleep 0.01; done; i=0; while [ "$i" -lt 81 ]; do printf '{"method":"notice","params":{"i":%s}}\n' "$i"; i=$((i+1)); done; : > "$2"; exec sleep 5"#;
+        let mut 进程 = crate::codex::app_server::tests::test_app_server_with_unix_args(
+            脚本,
+            &[
+                std::ffi::OsStr::new("twinny-test"),
+                放行文件.as_os_str(),
+                完成文件.as_os_str(),
+            ],
+        )
+        .await;
+        let (到达, 等待到达) = oneshot::channel();
+        let (放行, 等待放行) = oneshot::channel();
+        进程.写入失败测试钩子 = Some((到达, 等待放行));
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        assert!(
+            matches!(事件.recv().await, Some(AppServerEvent::Notification(值)) if 值["method"] == "ready")
+        );
+        let 请求 = tokio::spawn(async move { 连接.请求("test", json!({})).await });
+        tokio::time::timeout(Duration::from_secs(5), 等待到达)
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::write(&放行文件, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !完成文件.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("夹具未写完通知");
+        放行.send(()).unwrap();
+        let 结果 = tokio::time::timeout(Duration::from_secs(5), 请求)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(结果.is_err());
+        let mut 下个 = 0;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(事件) = 事件.recv().await {
+                if let AppServerEvent::Notification(值) = 事件 {
+                    assert_eq!(值["params"]["i"], 下个);
+                    下个 += 1;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(下个, 事件容量 + 事件积压上限 + 1);
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[tokio::test]
