@@ -15,12 +15,20 @@ async fn main() -> std::process::ExitCode {
     match 执行().await {
         Ok(结果) => {
             println!("{结果}");
-            std::process::ExitCode::SUCCESS
+            退出状态(&结果)
         }
         Err(错误) => {
             eprintln!("{错误}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+fn 退出状态(结果: &Value) -> std::process::ExitCode {
+    if 结果["requestedValueNotConfirmed"] == true {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
     }
 }
 
@@ -129,6 +137,22 @@ fn 展示配置(配置: Provider重试配置) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 未确认的配置写入返回失败状态() {
+        assert_eq!(
+            退出状态(&json!({"requestedValueNotConfirmed":true})),
+            std::process::ExitCode::FAILURE
+        );
+        assert_eq!(
+            退出状态(&json!({"requestedValueNotConfirmed":false})),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            退出状态(&json!({"configuredRequestMaxRetries":0})),
+            std::process::ExitCode::SUCCESS
+        );
+    }
 
     #[test]
     fn 展示配置值时不冒充实际生效次数() {
