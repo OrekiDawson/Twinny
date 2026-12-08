@@ -738,6 +738,7 @@ impl Kody服务 {
             );
             项["comments"] = json!({"nodes":评论});
         }
+        self.确认拉取请求未变化(&定位, 上下文).await?;
         Ok(json!({
             "repository":定位.仓库.全名(),
             "pullRequest":拉取请求协议值(&定位.拉取请求),
@@ -3090,6 +3091,7 @@ macro_rules! println {
         let 值 = format!($($arg)*).replace("\"pullRequest\":{", &format!("\"pullRequest\":{{{快照}"))
             .replace("\"node\":{", &format!("\"node\":{{\"pullRequest\":{{{}}},", 快照.trim_end_matches(',')));
         std::println!("{}", 值);
+        if 是续页 && std::path::Path::new("末页后切换").exists() { std::fs::write("new-head", "").unwrap(); }
     }};
 }
 fn main() {
@@ -3192,7 +3194,7 @@ fn main() {
         assert_eq!(同步["threads"][0]["comments"]["nodes"][0]["id"], "first");
         assert_eq!(同步["threads"][0]["comments"]["nodes"][1]["id"], "second");
         let 调用 = std::fs::read_to_string(临时目录.0.join("calls")).unwrap();
-        assert_eq!(调用.lines().filter(|行| *行 == "view").count(), 1);
+        assert_eq!(调用.lines().filter(|行| *行 == "view").count(), 2);
         assert_eq!(
             调用
                 .lines()
@@ -3214,7 +3216,7 @@ fn main() {
             Kody执行错误::输出无效("GitHub GraphQL 分页状态")
         );
         std::fs::remove_file(续页异常).unwrap();
-        for 场景 in ["aba-thread", "aba-reply"] {
+        for 场景 in ["aba-thread", "aba-reply", "末页后切换"] {
             let 标记 = 临时目录.0.join(场景);
             std::fs::write(&标记, "").unwrap();
             for 查询 in [
@@ -3225,6 +3227,9 @@ fn main() {
                     服务.执行(查询, &上下文).await.unwrap_err(),
                     Kody执行错误::拉取请求状态已变化
                 );
+                if 场景 == "末页后切换" {
+                    std::fs::remove_file(临时目录.0.join("new-head")).unwrap();
+                }
             }
             std::fs::remove_file(标记).unwrap();
         }
@@ -3235,7 +3240,10 @@ fn main() {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存[0].有效截止 = Instant::now() + Duration::from_secs(5 * 60);
         }
-        let (并发一, 并发二) = tokio::join!(服务.执行(命令, &上下文), 服务.执行(命令, &上下文));
+        let (并发一, 并发二) = tokio::join!(
+            Box::pin(服务.执行(命令, &上下文)),
+            Box::pin(服务.执行(命令, &上下文))
+        );
         assert_eq!(并发一.unwrap()["snapshot"], 首次["snapshot"]);
         assert_eq!(并发二.unwrap()["snapshot"], 首次["snapshot"]);
         assert_eq!(服务.意见快照.lock().unwrap().len(), 1);
