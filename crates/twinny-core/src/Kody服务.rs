@@ -3220,14 +3220,13 @@ fn main() {
             "/kody sync --repo example/repo --pr 108",
             "/kody findings --repo example/repo --pr 108",
         ] {
-            let 结果 = 服务.执行(查询, &上下文).await.unwrap();
+            let 结果 = Box::pin(服务.执行(查询, &上下文)).await.unwrap();
             assert!(结果.is_object());
         }
         let 来源变化 = 临时目录.0.join("来源变化");
         std::fs::write(&来源变化, "").unwrap();
         assert_eq!(
-            服务
-                .执行("/kody sync --repo example/repo --pr 108", &上下文)
+            Box::pin(服务.执行("/kody sync --repo example/repo --pr 108", &上下文))
                 .await
                 .unwrap_err(),
             Kody执行错误::拉取请求状态已变化
