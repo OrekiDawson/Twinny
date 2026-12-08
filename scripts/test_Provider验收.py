@@ -5,7 +5,7 @@ import json
 import unittest
 import zipfile
 
-from Provider验收 import 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
+from Provider验收 import 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -25,6 +25,34 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_读取并验证唯一验收产物元数据(self):
+        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+                "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        产物 = {"id": 78, "name": "provider-acceptance", "expired": False, "size_in_bytes": 100,
+                "workflow_run": {"id": 12, "head_sha": self.sha, "repository_id": 56,
+                                 "head_repository_id": 56}}
+
+        class 接口:
+            def __init__(self, 列表):
+                self.列表 = 列表
+                self.路径 = []
+
+            def 请求(self, 路径):
+                self.路径.append(路径)
+                return (200, {}, 运行 if 路径 == "/actions/runs/12" else self.列表)
+
+        客户端 = 接口({"total_count": 1, "artifacts": [产物]})
+        self.assertEqual(查询验收元数据(客户端, 12, self.sha, 56, 34), (运行, 产物))
+        self.assertEqual(客户端.路径, ["/actions/runs/12", "/actions/runs/12/artifacts?per_page=100"])
+        for 列表 in ({"total_count": 0, "artifacts": []},
+                   {"total_count": 2, "artifacts": [产物, 产物]},
+                   {"total_count": 101, "artifacts": [产物]}):
+            with self.subTest(count=列表["total_count"]), self.assertRaises(ValueError):
+                查询验收元数据(接口(列表), 12, self.sha, 56, 34)
+        with self.assertRaises(ValueError):
+            查询验收元数据(客户端, True, self.sha, 56, 34)
 
     def test_候选验收串联来源摘要和记录(self):
         缓冲 = io.BytesIO()

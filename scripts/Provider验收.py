@@ -46,6 +46,28 @@ def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流�
         raise ValueError("验收产物来源不可信")
 
 
+def 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号):
+    if type(运行编号) is not int or 运行编号 <= 0:
+        raise ValueError("验收运行编号无效")
+    状态, _, 运行 = 接口.请求(f"/actions/runs/{运行编号}")
+    if 状态 != 200 or not isinstance(运行, dict) or 运行.get("id") != 运行编号:
+        raise ValueError("无法读取验收运行")
+    状态, _, 列表 = 接口.请求(f"/actions/runs/{运行编号}/artifacts?per_page=100")
+    if 状态 != 200 or not isinstance(列表, dict):
+        raise ValueError("无法读取验收产物列表")
+    产物列表 = 列表.get("artifacts")
+    总数 = 列表.get("total_count")
+    if (not isinstance(产物列表, list) or type(总数) is not int
+            or 总数 != len(产物列表) or 总数 > 100
+            or any(not isinstance(项, dict) for 项 in 产物列表)):
+        raise ValueError("验收产物列表不完整")
+    候选 = [项 for 项 in 产物列表 if 项.get("name") == "provider-acceptance"]
+    if len(候选) != 1 or type(候选[0].get("id")) is not int or 候选[0]["id"] <= 0:
+        raise ValueError("验收产物缺失或重复")
+    校验工作流来源(运行, 候选[0], 候选提交, 仓库编号, 工作流编号)
+    return 运行, 候选[0]
+
+
 def 校验产物摘要(产物, 下载内容):
     """Bind downloaded bytes to metadata authenticated by the caller."""
     if not isinstance(产物, dict) or not isinstance(下载内容, bytes):
