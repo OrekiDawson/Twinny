@@ -4254,6 +4254,49 @@ fn main() {
     }
 
     #[tokio::test]
+    async fn 评论写入启动后调用期限到达时结果未知() {
+        let 夹具 = 准备评论替身夹具("Kody评论调用期限");
+        let 服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        std::fs::write(夹具.目录.join("模拟评论写入延迟"), "").unwrap();
+        let 定位 = 定位结果 {
+            仓库: 仓库身份::解析(&夹具.仓库名).unwrap(),
+            分支: String::new(),
+            本地头提交: "head".into(),
+            拉取请求: 拉取请求快照 {
+                编号: 108,
+                头提交: "head".into(),
+                基础提交: "base".into(),
+                来源仓库: None,
+                来源链接: format!("https://github.com/{}/pull/108", 夹具.仓库名),
+                草稿: false,
+                状态: "OPEN".into(),
+            },
+        };
+        let 上下文 = Kody运行上下文 {
+            工作树: 夹具.目录.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + Duration::from_secs(10),
+        };
+        let 等待写入启动 = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !夹具.目录.join("post.log").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("评论写入未启动");
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(11)).await;
+        };
+        let (结果, ()) = tokio::join!(服务.触发审查(&定位, &上下文), 等待写入启动);
+        tokio::time::resume();
+        assert_eq!(结果, Err(Kody执行错误::命令结果未知("外部命令")));
+    }
+
+    #[tokio::test]
     async fn 评论写入超过调用期限时保留未知结果() {
         let 夹具 = 准备评论替身夹具("Kody评论截止时间");
         let 服务 =
