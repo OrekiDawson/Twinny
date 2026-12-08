@@ -674,6 +674,20 @@ impl 多会话配对协调器 {
     }
 
     pub fn 记录通知(&mut self, 通知: &Value) {
+        let 会话 = 提取非空字段(&通知["params"], &["threadId", "thread_id"]);
+        let 已隔离 = 会话
+            .as_deref()
+            .is_some_and(|标识| self.内存是否已隔离(标识));
+        self.处理通知(通知);
+        if let Some(标识) = 会话
+            && !已隔离
+            && self.内存是否已隔离(&标识)
+        {
+            self.记录持久隔离(&标识);
+        }
+    }
+
+    fn 处理通知(&mut self, 通知: &Value) {
         let 方法 = 通知.get("method").and_then(Value::as_str).unwrap_or("");
         let 参数 = &通知["params"];
         let Some(会话标识) = 提取非空字段(参数, &["threadId", "thread_id"]) else {
@@ -767,8 +781,12 @@ impl 多会话配对协调器 {
         let Some(会话标识) = 提取非空字段(参数, &["threadId", "thread_id"]) else {
             return;
         };
+        let 已隔离 = self.内存是否已隔离(&会话标识);
         if let Some(追踪) = self.获取或创建(&会话标识) {
             追踪.记录服务端请求(请求);
+        }
+        if !已隔离 && self.内存是否已隔离(&会话标识) {
+            self.记录持久隔离(&会话标识);
         }
     }
 
@@ -779,10 +797,18 @@ impl 多会话配对协调器 {
     }
 
     pub fn 记录传输中断(&mut self) {
-        for 追踪 in self.追踪器.values_mut() {
+        let mut 新隔离 = Vec::new();
+        for (标识, 追踪) in &mut self.追踪器 {
+            let 已隔离 = 追踪.是否已隔离();
             if 追踪.存在未结调用() {
                 追踪.记录传输中断();
             }
+            if !已隔离 && 追踪.是否已隔离() {
+                新隔离.push(标识.clone());
+            }
+        }
+        for 标识 in 新隔离 {
+            self.记录持久隔离(&标识);
         }
     }
 
@@ -1527,6 +1553,36 @@ mod tests {
         恢复协调.确认核对解除隔离("stale-disk");
         assert!(!恢复协调.是否已隔离("stale-disk"));
         let _ = fs::remove_dir_all(&恢复根);
+    }
+
+    #[test]
+    fn 常见配对异常在重启后仍保持会话隔离() {
+        let 根目录 = std::env::temp_dir().join(format!(
+            "twinny-配对隔离重启-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&根目录).unwrap();
+        let mut 协调 = 多会话配对协调器::新建带持久化目录(根目录.clone());
+        协调.记录通知(&工具完成通知("孤立", "轮次", "调用", "completed"));
+        协调.记录通知(&工具启动通知(
+            "中断",
+            "轮次",
+            "调用2",
+            "commandExecution",
+        ));
+        协调.记录传输中断();
+        assert!(协调.内存是否已隔离("孤立"));
+        assert!(协调.内存是否已隔离("中断"));
+        drop(协调);
+        let 重启 = 多会话配对协调器::新建带持久化目录(根目录.clone());
+        assert!(重启.是否已隔离("孤立"));
+        assert!(重启.是否已隔离("中断"));
+        assert!(!重启.是否已隔离("健康"));
+        fs::remove_dir_all(根目录).unwrap();
     }
 
     #[test]
