@@ -594,11 +594,10 @@ impl 多会话配对协调器 {
     }
 
     pub fn 确认核对解除隔离(&mut self, 会话标识: &str) {
-        let 确认未落盘 = self.持久隔离缓存.remove(会话标识)
-            && !self.持久隔离顺序.iter().any(|标识| 标识 == 会话标识);
+        self.持久隔离缓存.remove(会话标识);
         self.持久隔离顺序.retain(|标识| 标识 != 会话标识);
-        if !确认未落盘
-            && let Some(目录) = &self.隔离持久化目录
+        // 缓存中缺少持久化顺序记录并不代表磁盘上不存在旧标记；目录可用时始终尝试删除对应会话的隔离标记。
+        if let Some(目录) = &self.隔离持久化目录
             && 目录.is_dir()
         {
             let 路径 = 隔离标记路径(目录, 会话标识);
@@ -1465,5 +1464,54 @@ mod tests {
             assert_eq!(写盘失败协调.持久隔离顺序.len(), 0);
         }
         let _ = fs::remove_file(&阻断路径);
+
+        // 旧标记曾落盘并被逐出缓存，之后若目录短暂不可用导致重写失败、目录恢复后再解除隔离，仍必须删掉旧磁盘标记。
+        let 恢复根 =
+            std::env::temp_dir().join(format!("twinny-iso-recover-{}", std::process::id()));
+        let 恢复备份 = std::env::temp_dir().join(format!("twinny-iso-bak-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&恢复根);
+        let _ = fs::remove_dir_all(&恢复备份);
+        let mut 恢复协调 = 多会话配对协调器::新建带持久化目录(恢复根.clone());
+        for 序号 in 0..会话追踪上限 {
+            let 会话 = format!("busy-r-{序号}");
+            恢复协调.记录通知(&工具启动通知(
+                &会话,
+                "t1",
+                &format!("br_{序号}"),
+                "mcpToolCall",
+            ));
+        }
+        恢复协调.记录通知(&工具启动通知(
+            "stale-disk",
+            "t1",
+            "sd_0",
+            "mcpToolCall",
+        ));
+        for 序号 in 0..会话追踪上限 {
+            恢复协调.记录通知(&工具启动通知(
+                &format!("evict-{序号}"),
+                "t1",
+                &format!("ev_{序号}"),
+                "mcpToolCall",
+            ));
+        }
+        assert!(!恢复协调.持久隔离缓存.contains("stale-disk"));
+        assert!(恢复协调.是否已隔离("stale-disk"));
+        let 实际隔离目录 = 恢复协调.隔离持久化目录.as_ref().unwrap().clone();
+        fs::rename(&实际隔离目录, &恢复备份).unwrap();
+        fs::write(&实际隔离目录, b"temp-blocked").unwrap();
+        恢复协调.记录通知(&工具启动通知(
+            "stale-disk",
+            "t1",
+            "sd_1",
+            "mcpToolCall",
+        ));
+        assert!(恢复协调.持久隔离缓存.contains("stale-disk"));
+        assert!(!恢复协调.持久隔离顺序.iter().any(|x| x == "stale-disk"));
+        fs::remove_file(&实际隔离目录).unwrap();
+        fs::rename(&恢复备份, &实际隔离目录).unwrap();
+        恢复协调.确认核对解除隔离("stale-disk");
+        assert!(!恢复协调.是否已隔离("stale-disk"));
+        let _ = fs::remove_dir_all(&恢复根);
     }
 }
