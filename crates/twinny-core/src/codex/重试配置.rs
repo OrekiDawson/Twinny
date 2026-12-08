@@ -216,11 +216,18 @@ fn 生成编辑参数(
     if 版本.is_empty() {
         return Err(重试配置错误::缺少用户配置版本);
     }
-    // 官方 keyPath 解析器支持双引号片段，反斜杠转义下一个字符。
-    let 供应商片段 = 供应商.replace('\\', "\\\\").replace('"', "\\\"");
+    // 简单名称保留原有路径形式，其他名称使用官方 keyPath 的双引号片段。
+    let 供应商片段 = if 供应商
+        .bytes()
+        .all(|字节| 字节.is_ascii_alphanumeric() || matches!(字节, b'_' | b'-'))
+    {
+        供应商.to_owned()
+    } else {
+        format!("\"{}\"", 供应商.replace('\\', "\\\\").replace('"', "\\\""))
+    };
     Ok(json!({
         "edits": [{
-            "keyPath": format!("model_providers.\"{供应商片段}\".{}", 类别.配置键()),
+            "keyPath": format!("model_providers.{供应商片段}.{}", 类别.配置键()),
             "mergeStrategy": "upsert",
             "value": 次数,
         }],
@@ -258,7 +265,7 @@ mod tests {
         let 参数 = 生成编辑参数("test-provider", 重试类别::流重连, 0, "sha256:1").unwrap();
         assert_eq!(
             参数["edits"][0]["keyPath"],
-            "model_providers.\"test-provider\".stream_max_retries"
+            "model_providers.test-provider.stream_max_retries"
         );
         assert_eq!(参数["edits"][0]["value"], 0);
         assert_eq!(参数["expectedVersion"], "sha256:1");
