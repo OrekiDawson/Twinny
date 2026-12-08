@@ -10,6 +10,30 @@ import { CodexAppServer } from "./appserver.js";
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it("delivers a near-limit name through the real bridge in order", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-native-large-name-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 30000 });
+    const events: Array<[string, number]> = [];
+    server.on("notification", (message) => {
+      if (message.method === "thread/name/updated") events.push(["raw", (message.params as { name: string }).name.length]);
+    });
+    server.on("threadNameUpdated", (update) => events.push([update.threadId, update.name.length]));
+    try {
+      await server.start();
+      await server.protocol.request("test/large-thread-name", {});
+      expect(events).toHaveLength(2);
+      expect(events[0][0]).toBe("raw");
+      expect(events[1]).toEqual(["t", events[0][1]]);
+      expect(events[0][1]).toBeGreaterThan(8 * 1024 * 1024 - 512);
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
   it.each([false, true])("dispatches the name update within the notification when close=%s", async (close) => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-name-order-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");

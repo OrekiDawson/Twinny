@@ -33,7 +33,7 @@ describe("原生桥接客户端请求取消", () => {
     await closed;
     expect(transport.协议输入.readableLength).toBe(0);
   });
-  it("排队的超限输入块不复制，恢复读取时拒绝且不分发", async () => {
+  it("排队的超限输入块立即拒绝且不分发", async () => {
     const output = new PassThrough();
     const input = new PassThrough();
     const transport = new 原生桥接传输(output, input);
@@ -42,14 +42,41 @@ describe("原生桥接客户端请求取消", () => {
     const 内部 = transport as unknown as { 等待排空: boolean; 输入块: Buffer[]; 消费(): void };
     内部.等待排空 = true;
     const 超限块 = Buffer.alloc(8 * 1024 * 1024 + 1, 120);
-    output.write(超限块);
-    expect(内部.输入块[0]).toBe(超限块);
     const 关闭 = new Promise<void>((resolve) => transport.协议输入.once("close", resolve));
-    内部.等待排空 = false;
-    内部.消费();
+    output.write(超限块);
     await 关闭;
     expect(transport.协议输入.readableLength).toBe(0);
     expect(内部.输入块).toHaveLength(0);
+  });
+  it("背压期间上游复用输入块不会改变排队消息", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const 内部 = transport as unknown as { 等待排空: boolean; 消费(): void };
+    内部.等待排空 = true;
+    const 块 = Buffer.from(`${JSON.stringify({ type: "upstream", message: { method: "original" } })}\n`);
+    const chunks: Buffer[] = [];
+    transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
+    output.write(块);
+    块.fill(120);
+    内部.等待排空 = false;
+    内部.消费();
+    output.end();
+    await once(transport.协议输入, "end");
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ method: "original" });
+  });
+  it("同一块在首帧背压后保留剩余帧的独立副本", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const first = { type: "upstream", message: { method: "first", params: { data: "x".repeat(32 * 1024) } } };
+    const second = { type: "upstream", message: { method: "second" } };
+    const chunk = Buffer.from(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
+    output.write(chunk);
+    chunk.fill(120);
+    const parts: Buffer[] = [];
+    transport.协议输入.on("data", (part: Buffer) => parts.push(part));
+    output.end();
+    await once(transport.协议输入, "end");
+    expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method)).toEqual(["first", "second"]);
   });
   it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
     const max = 8 * 1024 * 1024;

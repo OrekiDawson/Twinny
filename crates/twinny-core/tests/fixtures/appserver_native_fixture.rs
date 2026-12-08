@@ -19,6 +19,16 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         writeln!(file, "RPC={line}").unwrap();
+        if line.contains("\"method\":\"test/large-thread-name\"") {
+            let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
+            let prefix = "{\"method\":\"thread/name/updated\",\"params\":{\"threadId\":\" t \",\"name\":\"";
+            let suffix = "\"}}";
+            let name = "x".repeat(8 * 1024 * 1024 - 256 - prefix.len() - suffix.len());
+            writeln!(out, "{prefix}{name}{suffix}").unwrap();
+            writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
+            out.flush().unwrap();
+            continue;
+        }
         if line.contains("\"method\":\"test/thread-name\"") {
             let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
             writeln!(out, "{{\"method\":\"thread/name/updated\",\"params\":{{\"threadId\":\" \",\"thread_id\":\" t \",\"thread_name\":\" Title \"}}}}").unwrap();

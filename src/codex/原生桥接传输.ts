@@ -151,6 +151,13 @@ export class 原生桥接传输 {
       if (this.结束) return;
       this.输入块.push(块);
       this.消费();
+      const 索引 = this.输入块.indexOf(块);
+      if (索引 < 0 || this.结束) return;
+      const 起点 = 索引 === 0 ? this.块位置 : 0;
+      const 待处理 = this.输入块.reduce((总数, 项, 位置) => 总数 + 项.length - (位置 === 0 ? this.块位置 : 0), 0);
+      if (待处理 + this.帧字节 > 消息上限) return this.失败();
+      this.输入块[索引] = Buffer.from(块.subarray(起点));
+      if (索引 === 0) this.块位置 = 0;
     });
     上游输出.on("end", () => {
       this.上游已结束 = true;
