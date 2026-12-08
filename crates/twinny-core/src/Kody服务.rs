@@ -1630,7 +1630,7 @@ impl Kody服务 {
         参数: &[&str],
         工作目录: Option<&Path>,
     ) -> Result<String, Kody执行错误> {
-        let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, None).await?;
+        let (输出, 状态) = Box::pin(self.运行原始输出(程序, 参数, 工作目录, None)).await?;
         if !状态.success() {
             let 退出码 = 状态
                 .code()
@@ -1647,9 +1647,8 @@ impl Kody服务 {
         工作目录: Option<&Path>,
         截止时间: Instant,
     ) -> Result<(), Kody执行错误> {
-        let (输出, 状态) = self
-            .运行原始输出(程序, 参数, 工作目录, Some(截止时间))
-            .await?;
+        let (输出, 状态) =
+            Box::pin(self.运行原始输出(程序, 参数, 工作目录, Some(截止时间))).await?;
         match (状态.success(), 解析HTTP状态码(&输出)) {
             (true, Some(201)) => Ok(()),
             (false, Some(状态码 @ (400 | 401 | 403 | 404 | 410 | 422))) => Err(
