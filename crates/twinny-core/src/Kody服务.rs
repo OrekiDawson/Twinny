@@ -3284,7 +3284,10 @@ fn main() {
                 缓存.push(其他项);
             }
         }
-        let (更新一, 更新二) = tokio::join!(服务.执行(命令, &上下文), 服务.执行(命令, &上下文));
+        let (更新一, 更新二) = tokio::join!(
+            Box::pin(服务.执行(命令, &上下文)),
+            Box::pin(服务.执行(命令, &上下文))
+        );
         let 更新快照 = 更新一.unwrap();
         assert_eq!(更新二.unwrap()["snapshot"], 更新快照["snapshot"]);
         assert_ne!(更新快照["snapshot"], 首次["snapshot"]);
