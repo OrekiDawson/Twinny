@@ -153,6 +153,7 @@ struct 原始检查 {
 enum 原始检查结果 {
     可派发,
     目标结果未知,
+    检查未完成,
     工具配对隔离,
     已取消,
 }
@@ -166,7 +167,7 @@ where
     F: FnOnce() -> 原始检查结果 + Send + 'static,
 {
     let Ok(许可) = 名额.try_acquire_owned() else {
-        return 原始检查结果::目标结果未知;
+        return 原始检查结果::检查未完成;
     };
     let (发送, 接收) = oneshot::channel();
     let 任务 = std::thread::Builder::new().spawn(move || {
@@ -175,11 +176,11 @@ where
         let _ = 发送.send(结果);
     });
     if 任务.is_err() {
-        return 原始检查结果::目标结果未知;
+        return 原始检查结果::检查未完成;
     }
     match tokio::time::timeout(超时, 接收).await {
         Ok(Ok(结果)) => 结果,
-        _ => 原始检查结果::目标结果未知,
+        _ => 原始检查结果::检查未完成,
     }
 }
 
@@ -1375,6 +1376,10 @@ async fn 运行(
                             }
                         } else { false };
                         if 目标持久封存 {
+                            if 检查 == Some(原始检查结果::检查未完成) && 目标线程.is_some() && 原始.get("id").is_none() {
+                                if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":"Thread isolation check unavailable; notification dropped"})) { break Err(e.into()); }
+                                continue;
+                            }
                             let Some(编号) = 原始.get("id") else { break Err("raw request blocked: Goal outcome unknown or ownership unavailable".into()); };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Goal outcome unknown or ownership unavailable","data":{"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
@@ -2141,7 +2146,7 @@ mod tests {
 
     #[tokio::test]
     async fn 封存检查超时仍占用名额并在结束后恢复() {
-        use 原始检查结果::{可派发, 工具配对隔离, 目标结果未知};
+        use 原始检查结果::{可派发, 工具配对隔离, 检查未完成};
 
         let 名额 = Arc::new(tokio::sync::Semaphore::new(1));
         let (开始发送, 开始接收) = oneshot::channel();
@@ -2156,10 +2161,10 @@ mod tests {
             },
         ));
         开始接收.await.unwrap();
-        assert_eq!(检查.await.unwrap(), 目标结果未知);
+        assert_eq!(检查.await.unwrap(), 检查未完成);
         assert_eq!(
             有界封存检查(名额.clone(), Duration::from_secs(1), || 可派发).await,
-            目标结果未知
+            检查未完成
         );
         释放发送.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -2185,7 +2190,7 @@ mod tests {
         );
         assert_eq!(
             有界封存检查(名额, Duration::from_secs(1), || panic!("check failed")).await,
-            目标结果未知
+            检查未完成
         );
     }
 
@@ -2431,6 +2436,13 @@ mod tests {
         桥.发送(json!({"type":"cancelRequest","ticket":1}));
         桥.发送(json!({"type":"send","message":{"id":44,"method":"test/readonly-ping"}}));
         assert_eq!(桥.读取()["message"]["id"], 44);
+        桥.发送(json!({"type":"send","message":{"method":"test/notification","params":{"threadId":"t"}}}));
+        let 诊断 = 桥.读取();
+        assert_eq!(诊断["type"], "stderr");
+        assert_eq!(
+            诊断["message"],
+            "Thread isolation check unavailable; notification dropped"
+        );
         桥.发送(json!({"type":"send","message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         let 拒绝 = 桥.读取();
         assert_eq!(拒绝["message"]["id"], 45);
