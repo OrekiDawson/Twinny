@@ -11,19 +11,17 @@ vi.mock("../app/wiring.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../app/wiring.js")>();
   return { ...actual, uploadNativeMultipart: (native: Parameters<typeof actual.uploadNativeMultipart>[0], ...args: Parameters<typeof actual.uploadNativeMultipart> extends [unknown, ...infer Rest] ? Rest : never) =>
     actual.uploadNativeMultipart({ ...native, binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`) }, ...args),
-    createNativeLarkFiles: (options: Parameters<typeof actual.createNativeLarkFiles>[0]) =>
-    actual.createNativeLarkFiles({ ...options,
-      binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`)
-    }) };
+    resolveNativeBridgeBinary: () => path.resolve("target/debug", `twinny-app-server-bridge${process.platform === "win32" ? ".exe" : ""}`) };
 });
 
 import { uploadBundledAssets } from "./install-wizard.js";
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_upload_fixture"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
+  execFileSync("cargo", ["build", "-p", "twinny-core", "--bin", "twinny-app-server-bridge"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
 }, 130_000);
 
-it("uploads bundled assets through the install entry and reuses cached keys", async () => {
+it("uses the asset IPC from the install entry and preserves the multipart entry", async () => {
   const requests: { authorization?: string; body: Buffer }[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -37,6 +35,8 @@ it("uploads bundled assets through the install entry and reuses cached keys", as
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("missing fixture address");
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-install-native-"));
+  const runtime = path.join(home, "runtime");
+  fs.mkdirSync(runtime);
   const oldUrl = process.env.TWINNY_TEST_LARK_URL;
   process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
   const tokenFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -48,28 +48,34 @@ it("uploads bundled assets through the install entry and reuses cached keys", as
   try {
     const config = createTwinnyConfig({ home, homeRandom: "1234567890abcdef1234567890abcdef", auth: { larkAppId: "cli_test", larkBrand: "feishu", ownerOpenId: "ou_test", displayName: "Test" } });
     const warn = vi.fn();
+    await expect(uploadBundledAssets(config, "app-secret", { logger: { warn } })).rejects.toThrow("migration_blocked");
+    fs.writeFileSync(path.join(runtime, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+    fs.writeFileSync(path.join(runtime, "lark-assets.json"), JSON.stringify({ version: 1, assets: { logo: { outcomeUnknown: true } } }));
+    await expect(uploadBundledAssets(config, "app-secret", { logger: { warn } })).rejects.toThrow("unknown");
+    fs.writeFileSync(path.join(runtime, "lark-assets.json"), JSON.stringify({ version: 1, assets: { logo: { imageKey: "logo" }, banner: { imageKey: "banner" } } }));
     await uploadBundledAssets(config, "app-secret", { logger: { warn } });
     await uploadBundledAssets(config, "app-secret", { logger: { warn } });
     expect(warn).not.toHaveBeenCalled();
-    expect(requests).toHaveLength(2);
-    expect(tokenFetch).toHaveBeenCalledTimes(1);
-    expect(requests.every((request) => request.authorization === "Bearer fixture-token")).toBe(true);
-    expect(requests[0]!.body.toString()).toContain('filename="logo.png"');
-    expect(requests[1]!.body.toString()).toContain('filename="banner.png"');
+    expect(requests).toHaveLength(0);
     const tokenManager = new TenantAccessTokenManager({ appId: "cli_test", appSecret: "app-secret" });
     const publicClient = new LarkOpenApiClient({ tokenManager });
     const response = await publicClient.uploadMultipart("/drive/v1/upload", { enabled: true }, [
       { fieldName: "file", fileName: "a.txt", body: Buffer.from("public entry"), contentType: "text/plain" }
     ], { query: { mode: "test" } });
     expect(response).toMatchObject({ code: 0 });
-    expect(requests).toHaveLength(3);
-    expect(requests[2]!.body.toString()).toContain("public entry");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.authorization).toBe("Bearer fixture-token");
+    expect(requests[0]!.body.toString()).toContain("public entry");
   } finally {
     vi.unstubAllGlobals();
     if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(home, { recursive: true, force: true });
+    for (const name of ["lark-assets.json", "lark-assets.json.owner", "lark-assets-migration-v1"]) {
+      try { fs.unlinkSync(path.join(runtime, name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    }
+    fs.rmdirSync(runtime);
+    fs.rmdirSync(home);
   }
 }, 30_000);
 

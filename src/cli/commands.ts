@@ -44,6 +44,7 @@ export async function runCli(argv: string[]): Promise<void> {
     .option("--start <value>", "Whether to start Twinny after installing: true or false.", "true")
     .option("--disable-keychain", "Store the Lark app secret in auth.json instead of macOS Keychain.")
     .option("--system-daemon", "Install the macOS service as a sudo-managed system LaunchDaemon.")
+    .option("--confirm-old-instances-stopped", "Assert all old Twinny instances are stopped and cannot restart for this home.")
     .action(async (options: {
       envMode: string;
       envKey: string[];
@@ -51,6 +52,7 @@ export async function runCli(argv: string[]): Promise<void> {
       start: string;
       disableKeychain?: boolean;
       systemDaemon?: boolean;
+      confirmOldInstancesStopped?: boolean;
     }, command: Command) => {
       const parentOptions = command.parent?.opts<{ disableKeychain?: boolean; systemDaemon?: boolean }>() ?? {};
       const { runInstallAgent } = await import("./install-wizard.js");
@@ -60,7 +62,8 @@ export async function runCli(argv: string[]): Promise<void> {
         installCodex: parseChoice(options.installCodex, ["auto", "never"], "--install-codex"),
         start: parseBooleanOption(options.start, "--start"),
         disableKeychain: Boolean(options.disableKeychain || parentOptions.disableKeychain),
-        systemDaemon: Boolean(options.systemDaemon || parentOptions.systemDaemon)
+        systemDaemon: Boolean(options.systemDaemon || parentOptions.systemDaemon),
+        confirmOldInstancesStopped: Boolean(options.confirmOldInstancesStopped)
       });
     });
 

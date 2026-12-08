@@ -47,7 +47,10 @@ export async function provisionNativeLarkAssets(options: {
         if (error) { child.kill(); reject(error); } else resolve(value!);
       };
       child.on("error", () => finish(new Error(`Lark asset ${asset} result unknown`)));
-      child.stdin.on("error", () => finish(new Error(`Lark asset ${asset} result unknown`)));
+      child.stdin.on("error", () => {
+        // The child can reject the header before consuming the body; its reply
+        // or the deadline determines the result, not the broken pipe.
+      });
       child.stdout.on("error", () => finish(new Error(`Lark asset ${asset} result unknown`)));
       child.stdout.on("data", (chunk: Buffer) => {
         if (output.length + chunk.length > 16384) return finish(new Error(`Lark asset ${asset} result unknown`));

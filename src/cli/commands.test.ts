@@ -14,6 +14,10 @@ afterEach(() => {
 });
 
 describe("CLI command parsing", () => {
+  it("passes the explicit old-instance assertion to the agent installer", async () => {
+    await runCli(["node", "codex-twinny-bridge", "install", "agent", "--confirm-old-instances-stopped"]);
+    expect(runInstallAgent).toHaveBeenCalledWith(expect.objectContaining({ confirmOldInstancesStopped: true }));
+  });
   it("passes system-daemon to the agent installer when set on the parent install command", async () => {
     await runCli(["node", "codex-twinny-bridge", "install", "--system-daemon", "agent", "--start", "false"]);
 

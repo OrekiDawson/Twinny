@@ -164,6 +164,7 @@ export type InstallAgentEvent =
     };
 
 export interface RunInstallAgentOptions {
+  confirmOldInstancesStopped?: boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   disableKeychain?: boolean;
@@ -324,6 +325,11 @@ export async function runInstallWizard(options: RunInstallWizardOptions = {}): P
 
     p.intro(installWizardIntro);
     await assertInstallHomeIsEmpty(home);
+    const confirmed = await cancelable(p.confirm({
+      message: "请确认此 home 的所有旧版 Twinny、安装向导、服务和计划任务均已停止且不会再次启动。确认后才能安全上传资源。",
+      initialValue: false
+    }));
+    if (!confirmed) throw new Error("资源上传需要先停止并禁用所有使用此 home 的旧实例");
     const codexSetup = await promptCodexInstallOptions(env);
     if (!codexSetup.env.CODEX_BINARY) delete env.CODEX_BINARY;
     Object.assign(env, codexSetup.env);
@@ -368,6 +374,7 @@ export async function runInstallWizard(options: RunInstallWizardOptions = {}): P
       telemetry: installTelemetry,
       platform,
       serviceKind,
+      confirmOldInstancesStopped: true,
       disableKeychain: options.disableKeychain
     });
 
@@ -529,6 +536,9 @@ export async function runInstallAgent(options: RunInstallAgentOptions = {}): Pro
     });
     const serviceKind = await resolveManagedServiceKind({ platform, runCommand: options.runCommand });
     await assertInstallHomeIsEmpty(home);
+    if (!options.confirmOldInstancesStopped) {
+      throw new Error("Stop and disable all old Twinny instances for this home, then pass --confirm-old-instances-stopped");
+    }
     progress("init", "completed");
 
     progress("codex_detection", "started");
@@ -615,6 +625,7 @@ export async function runInstallAgent(options: RunInstallAgentOptions = {}): Pro
       onProgress: progress,
       platform,
       serviceKind,
+      confirmOldInstancesStopped: options.confirmOldInstancesStopped === true,
       disableKeychain: options.disableKeychain
     });
 
@@ -1628,6 +1639,7 @@ async function finalizeInstall(input: {
   ) => void;
   platform?: NodeJS.Platform;
   serviceKind?: ManagedServiceKind;
+  confirmOldInstancesStopped?: boolean;
   disableKeychain?: boolean;
 }): Promise<void> {
   const interactive = input.interactive !== false;
@@ -1645,6 +1657,9 @@ async function finalizeInstall(input: {
     const paths = createRuntimePaths(input.config.home);
     const configForAuth = useKeychain ? input.config : configWithLarkAppSecret(input.config, input.appSecret);
     const bootstrap = await bootstrapTwinnyHome(configForAuth);
+    if (input.confirmOldInstancesStopped) {
+      await fs.writeFile(path.join(paths.runtimeDir, "lark-assets-migration-v1"), "old-instances-stopped-v1\n", { flag: "wx", mode: 0o600 });
+    }
     input.result.homeCreated = true;
     input.result.wroteHomeRandom = bootstrap.wroteHomeRandom;
     input.result.wroteConfig = bootstrap.wroteConfig;

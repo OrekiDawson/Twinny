@@ -30,6 +30,9 @@ locked by the new process.
 The marker records an operator assertion; it cannot prevent an old binary from
 being launched afterwards. Before rollback, stop all new instances and remove
 the marker. Do not run either version concurrently with an unlocked old client.
+The interactive installer requests this assertion. The agent installer accepts
+it only through `--confirm-old-instances-stopped`; an empty or newly created
+home alone is not proof that an old service cannot start.
 Inspect and reconcile unknown results before making any retry decision.
 The native command also retains an unknown entry after a server rejection;
 verify the remote outcome before an operator changes that entry. A stopped

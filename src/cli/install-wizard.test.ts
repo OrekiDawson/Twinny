@@ -46,6 +46,10 @@ type LarkCliProfileRunner = NonNullable<Parameters<typeof ensureLarkCliProfile>[
 type LarkCliDetectRunner = NonNullable<Parameters<typeof detectLarkCliBinary>[0]>["runCommand"];
 
 afterEach(async () => {
+  if (process.env.TWINNY_TEST_PRESERVE_TEMP === "1") {
+    tempDirs.splice(0);
+    return;
+  }
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
@@ -424,6 +428,7 @@ describe("install wizard helpers", () => {
     };
 
     await runInstallAgent({
+      confirmOldInstancesStopped: true,
       env: {
         TWINNY_HOME: home,
         FOO: "bar",
@@ -473,6 +478,7 @@ describe("install wizard helpers", () => {
     });
 
     const rawOutput = output.raw();
+    expect(await fs.readFile(path.join(home, "runtime", "lark-assets-migration-v1"), "utf8")).toBe("old-instances-stopped-v1\n");
     expect(rawOutput).not.toContain("app_secret");
     expect(rawOutput).not.toContain("owner_token");
     const events = output.events();
@@ -662,6 +668,7 @@ describe("install wizard helpers", () => {
     const runCommand = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 1 }));
 
     await expect(runInstallAgent({
+      confirmOldInstancesStopped: true,
       env: { TWINNY_HOME: home },
       platform: "linux",
       telemetry,
@@ -687,6 +694,18 @@ describe("install wizard helpers", () => {
       }),
       expect.any(Object)
     );
+  });
+
+  it("requires an explicit old-instance assertion before initializing the home", async () => {
+    const home = await tempHome();
+    const output = createNdjsonOutput();
+    const installService = vi.fn(async () => undefined);
+    await expect(runInstallAgent({
+      env: { TWINNY_HOME: home }, platform: "win32", telemetry: createTelemetry(),
+      stdout: output.writer, installManagedService: installService
+    })).rejects.toThrow("--confirm-old-instances-stopped");
+    expect(await fs.readdir(home)).toEqual([]);
+    expect(installService).not.toHaveBeenCalled();
   });
 
   it("builds the install guide permission import JSON from required and recommended scopes", () => {
@@ -824,6 +843,7 @@ async function runAgentInstallForSecretStorage(input: {
   });
 
   await runInstallAgent({
+    confirmOldInstancesStopped: true,
     env: input.env ?? { TWINNY_HOME: input.home },
     platform: input.platform,
     disableKeychain: input.disableKeychain,
