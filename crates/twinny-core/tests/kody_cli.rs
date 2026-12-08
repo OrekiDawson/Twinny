@@ -109,8 +109,12 @@ fn 工作树路径排在前面时仍能发现外部安装() {
     )
     .unwrap();
     std::fs::write(
+        安装目录.join("node.cmd"),
+        "@if not \"%~1\"==\"--version\" exit /b 1\r\n@echo executed > \"%TWINNY_INSTALLED_MARKER%.node\" || exit /b 1\r\n@exit /b 0\r\n",
+    ).unwrap();
+    std::fs::write(
         安装目录.join("kodus.cmd"),
-        "@echo executed > \"%TWINNY_INSTALLED_MARKER%\"\r\n@node --version > nul 2>&1\r\n@echo 1.0\r\n",
+        "@call node --version > nul 2>&1 || exit /b 1\r\n@echo executed > \"%TWINNY_INSTALLED_MARKER%\"\r\n@echo 1.0\r\n",
     ).unwrap();
     let 搜索路径 = std::env::join_paths([&工作树, &安装目录]).unwrap();
     let _ = Command::new(env!("CARGO_BIN_EXE_twinny-kody"))
@@ -125,6 +129,7 @@ fn 工作树路径排在前面时仍能发现外部安装() {
         .unwrap();
     assert!(!恶意标记.exists());
     assert!(!伪造运行时标记.exists());
+    assert!(根目录.join("installed.txt.node").exists());
     assert!(安装标记.exists());
     std::fs::remove_dir_all(根目录).unwrap();
 }

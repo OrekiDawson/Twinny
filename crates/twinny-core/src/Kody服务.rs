@@ -326,7 +326,11 @@ impl Kody服务 {
     ) -> Result<Value, Kody执行错误> {
         #[cfg(windows)]
         if self.默认程序 && 上下文.调用者 == Kody调用者::宿主 {
-            if matches!(解析斜杠命令(输入)?, 命令::Kody(Kody命令::帮助 { .. })) {
+            let 命令::Kody(命令) = 解析斜杠命令(输入)?;
+            if matches!(&命令, Kody命令::帮助 { .. })
+                || matches!(&命令, Kody命令::意见 { 筛选, .. } if 筛选.快照.is_some())
+                || Instant::now() >= 上下文.截止时间
+            {
                 return self.执行内部(输入, 上下文).await;
             }
             let 解析 = 解析Windows程序(Some(上下文.工作树.clone()));
@@ -2805,6 +2809,24 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn 快照续页无需解析外部程序() {
+        let 服务 = Kody服务::default();
+        let 上下文 = Kody运行上下文 {
+            工作树: PathBuf::from("不存在的工作树"),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + Duration::from_secs(5),
+        };
+        let 错误 = 服务.执行(
+            "/kody findings --page 2 --snapshot aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            &上下文,
+        ).await.unwrap_err();
+        assert!(错误.to_string().contains("意见快照不存在"));
+    }
 
     #[test]
     fn 历史索引保持失败排序和标识校验() {
