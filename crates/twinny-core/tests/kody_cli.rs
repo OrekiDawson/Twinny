@@ -55,11 +55,17 @@ fn 工作树中的同名命令不能用于能力探测() {
         目录.join("kodus.cmd"),
         "@echo executed > \"%TWINNY_TEST_MARKER%\"\r\n",
     ).unwrap();
+    std::fs::create_dir(目录.join("System32")).unwrap();
+    std::fs::write(
+        目录.join("System32").join("cmd.exe"),
+        "伪造的命令解释器",
+    ).unwrap();
     let 系统目录 = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
     for 搜索路径 in [&目录, &系统目录] {
         let 输出 = Command::new(env!("CARGO_BIN_EXE_twinny-kody"))
             .current_dir(&目录)
             .env("PATH", 搜索路径)
+            .env("SystemRoot", &目录)
             .env("TWINNY_TEST_MARKER", &标记)
             .arg("status")
             .output()
@@ -82,6 +88,8 @@ fn 工作树路径排在前面时仍能发现外部安装() {
     let 安装目录 = 根目录.join("外部安装");
     std::fs::create_dir_all(&工作树).unwrap();
     std::fs::create_dir_all(&安装目录).unwrap();
+    std::fs::create_dir(工作树.join("System32")).unwrap();
+    std::fs::write(工作树.join("System32").join("cmd.exe"), "伪造的命令解释器").unwrap();
     let 恶意标记 = 根目录.join("untrusted.txt");
     let 安装标记 = 根目录.join("installed.txt");
     std::fs::write(工作树.join("kodus.cmd"), "@echo executed > \"%TWINNY_UNTRUSTED_MARKER%\"\r\n@echo 1.0\r\n").unwrap();
@@ -98,6 +106,7 @@ fn 工作树路径排在前面时仍能发现外部安装() {
     let _ = Command::new(env!("CARGO_BIN_EXE_twinny-kody"))
         .current_dir(&工作树)
         .env("PATH", 搜索路径)
+        .env("SystemRoot", &工作树)
         .env("TWINNY_UNTRUSTED_MARKER", &恶意标记)
         .env("TWINNY_INSTALLED_MARKER", &安装标记)
         .env("TWINNY_RUNTIME_MARKER", &伪造运行时标记)

@@ -2317,8 +2317,7 @@ fn 显示审查(结果: &Value) -> String {
 
 #[cfg(windows)]
 fn Windows系统目录() -> Option<PathBuf> {
-    let 根 = PathBuf::from(std::env::var_os("SystemRoot")?);
-    根.is_absolute().then(|| 根.join("System32"))
+    twinny_win_process::系统目录()
 }
 
 #[cfg(windows)]
