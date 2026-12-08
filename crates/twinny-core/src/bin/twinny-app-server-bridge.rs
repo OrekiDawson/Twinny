@@ -175,9 +175,9 @@ struct 配置 {
     测试闸门: Option<Arc<测试闸门>>,
 }
 
-fn 解析会话名称通知(
-    消息: &Value,
-) -> Option<((usize, usize, usize), (usize, usize, usize))> {
+type 名称字段范围 = (usize, usize, usize);
+
+fn 解析会话名称通知(消息: &Value) -> Option<(名称字段范围, 名称字段范围)> {
     if 消息.get("id").is_some() || 消息.get("method")?.as_str()? != "thread/name/updated" {
         return None;
     }
