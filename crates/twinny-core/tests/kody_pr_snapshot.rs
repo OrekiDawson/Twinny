@@ -62,7 +62,9 @@ case "$1 $2" in
   'pr reviews')
     if [ ! -f seen ]; then
       : > seen
-      printf '{"runs":[{"reviewedCommitSha":"head","createdAt":"2026-12-08T00:00:02Z","url":"https://example.test/success","automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n'
+      printf '{"runs":[{"reviewedCommitSha":"head","createdAt":"2026-12-08T00:00:02Z","url":"https://example.test/success","automationExecution":{"uuid":"success-id","status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n'
+    elif [ -f newer ]; then
+      printf '{"runs":[{"reviewedCommitSha":"head","automationExecution":{"uuid":"failure-id","status":"error"}},{"reviewedCommitSha":"head","url":"https://example.test/success","automationExecution":{"uuid":"success-id","status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n'
     else
       printf '{"runs":[{"reviewedCommitSha":"head","createdAt":"2026-12-08T00:00:01Z","url":"https://example.test/failure","automationExecution":{"status":"error"}}],"truncated":false}\n'
     fi ;;
@@ -93,8 +95,20 @@ esac
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
     let 首次 = 服务.执行(&命令, &上下文).await.unwrap();
     assert_eq!(首次["status"], "reused");
-    assert!(服务.执行(&命令, &上下文).await.is_err());
+    assert!(matches!(
+        服务.执行(&命令, &上下文).await,
+        Err(Kody执行错误::输出无效(
+            "同一提交存在成功缓存与失败记录，无法确认先后，未触发审查"
+        ))
+    ));
     assert!(!根.0.join("comments").exists());
+    std::fs::write(根.0.join("newer"), "yes").unwrap();
+    let 重试 = 服务.执行(&命令, &上下文).await.unwrap();
+    assert_eq!(重试["status"], "accepted");
+    assert_eq!(
+        std::fs::read_to_string(根.0.join("comments")).unwrap(),
+        "comment\n"
+    );
 }
 
 async fn 执行场景(变化: &str) {
