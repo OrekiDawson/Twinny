@@ -136,6 +136,12 @@ class Provider验收测试(unittest.TestCase):
             with self.assertRaises(ValueError):
                 获取并校验候选验收(接口(), "test-token", 12, "b" * 40, 56)
             下载.assert_not_called()
+            for 无效尝试 in (None, True, 0):
+                运行["run_attempt"] = 无效尝试
+                with self.subTest(attempt=无效尝试), self.assertRaises(ValueError):
+                    获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
+                下载.assert_not_called()
+            运行["run_attempt"] = 1
 
             class 停用接口(接口):
                 def 请求(self, 路径):
@@ -224,7 +230,7 @@ class Provider验收测试(unittest.TestCase):
                 下载验收产物执行("secret", 123, 5, 请求器(地址))
 
     def test_读取并验证唯一验收产物元数据(self):
-        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+        运行 = {"id": 12, "run_attempt": 1, "workflow_id": 34, "repository": {"id": 56},
                 "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
                 "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
         产物 = {"id": 78, "name": "provider-acceptance", "expired": False, "size_in_bytes": 100,
@@ -271,7 +277,7 @@ class Provider验收测试(unittest.TestCase):
         with self.assertRaises(ValueError):
             校验候选验收(运行, 产物, 数据, "b" * 40, 56, 34)
         for 尝试 in (2, True, None):
-            with self.subTest(attempt=尝试), self.assertRaisesRegex(ValueError, "运行尝试不匹配"):
+            with self.subTest(attempt=尝试), self.assertRaises(ValueError):
                 校验候选验收({**运行, "run_attempt": 尝试}, 产物, 数据, self.sha, 56, 34)
         for 编号 in (13, True, None):
             错误记录 = {**self.记录, "run_id": 编号}
@@ -320,7 +326,7 @@ class Provider验收测试(unittest.TestCase):
                 读取验收产物(*打包(条目))
 
     def test_验证可信工作流和产物来源(self):
-        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+        运行 = {"id": 12, "run_attempt": 1, "workflow_id": 34, "repository": {"id": 56},
                 "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
                 "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
         产物 = {"name": "provider-acceptance", "expired": False, "size_in_bytes": 100,
@@ -344,7 +350,7 @@ class Provider验收测试(unittest.TestCase):
             校验工作流来源(运行, 错误产物, self.sha, 56, 34)
 
     def test_来源编号不能使用布尔值冒充整数(self):
-        运行 = {"id": 1, "workflow_id": 1, "repository": {"id": 1},
+        运行 = {"id": 1, "run_attempt": 1, "workflow_id": 1, "repository": {"id": 1},
                 "head_repository": {"id": 1}, "head_branch": "main", "head_sha": self.sha,
                 "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
         产物 = {"name": "provider-acceptance", "expired": False, "size_in_bytes": 100,

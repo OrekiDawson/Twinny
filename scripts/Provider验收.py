@@ -27,6 +27,7 @@ def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流�
     头仓库 = 运行.get("head_repository")
     if (
         type(运行编号) is not int or 运行编号 <= 0
+        or type(运行.get("run_attempt")) is not int or 运行["run_attempt"] <= 0
         or type(运行.get("workflow_id")) is not int or 运行.get("workflow_id") != 工作流编号
         or not isinstance(仓库, dict) or type(仓库.get("id")) is not int or 仓库.get("id") != 仓库编号
         or not isinstance(头仓库, dict) or type(头仓库.get("id")) is not int or 头仓库.get("id") != 仓库编号
