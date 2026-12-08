@@ -48,7 +48,7 @@ export class 原生桥接传输 {
   readonly 协议输入 = new PassThrough();
   readonly 协议输出: Writable;
   readonly 控制方法 = `$/twinny-bridge/${randomUUID()}`;
-  private 输入块: Buffer[] = [];
+  private 输入块: Array<{ 数据: Buffer; 已持有: boolean }> = [];
   private 块位置 = 0;
   private 帧片段: Buffer[] = [];
   private 帧字节 = 0;
@@ -149,15 +149,9 @@ export class 原生桥接传输 {
     this.协议输出.once("close", () => this.排队请求.clear());
     上游输出.on("data", (块: Buffer) => {
       if (this.结束) return;
-      this.输入块.push(块);
+      this.输入块.push({ 数据: 块, 已持有: false });
       this.消费();
-      const 索引 = this.输入块.indexOf(块);
-      if (索引 < 0 || this.结束) return;
-      const 起点 = 索引 === 0 ? this.块位置 : 0;
-      const 待处理 = this.输入块.reduce((总数, 项, 位置) => 总数 + 项.length - (位置 === 0 ? this.块位置 : 0), 0);
-      if (待处理 + this.帧字节 > 消息上限) return this.失败();
-      this.输入块[索引] = Buffer.from(块.subarray(起点));
-      if (索引 === 0) this.块位置 = 0;
+      this.固定输入块();
     });
     上游输出.on("end", () => {
       this.上游已结束 = true;
@@ -188,8 +182,8 @@ export class 原生桥接传输 {
 
   private 消费(): void {
     while (!this.等待排空 && !this.结束) {
-      const 块 = this.输入块[0];
-      if (!块) {
+      const 项 = this.输入块[0];
+      if (!项) {
         if (this.上游已结束 && this.帧字节 !== 0) this.失败();
         else if (this.上游已结束) {
           this.结束 = true;
@@ -197,6 +191,7 @@ export class 原生桥接传输 {
         }
         return;
       }
+      const 块 = 项.数据;
       const 末尾 = 块.indexOf(10, this.块位置);
       const 片段末尾 = 末尾 < 0 ? 块.length : 末尾;
       const 片段 = 块.subarray(this.块位置, 片段末尾);
@@ -248,6 +243,7 @@ export class 原生桥接传输 {
         if (派生事件 !== undefined) {
           消息 = { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 派生事件 } };
         }
+        if (!this.固定输入块()) return;
         if (!this.协议输入.write(`${JSON.stringify(消息)}\n`)) {
           this.等待排空 = true;
           this.上游输出.pause();
@@ -256,6 +252,22 @@ export class 原生桥接传输 {
         return this.失败();
       }
     }
+  }
+
+  private 固定输入块(): boolean {
+    if (this.结束) return false;
+    const 待处理 = this.输入块.reduce((总数, 项, 位置) => 总数 + 项.数据.length - (位置 === 0 ? this.块位置 : 0), 0);
+    if (待处理 + this.帧字节 > 消息上限) {
+      this.失败();
+      return false;
+    }
+    for (const [位置, 项] of this.输入块.entries()) {
+      if (项.已持有) continue;
+      项.数据 = Buffer.from(项.数据.subarray(位置 === 0 ? this.块位置 : 0));
+      项.已持有 = true;
+      if (位置 === 0) this.块位置 = 0;
+    }
+    return true;
   }
 
   private 缓存帧片段(片段: Buffer): void {

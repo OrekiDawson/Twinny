@@ -78,6 +78,31 @@ describe("原生桥接客户端请求取消", () => {
     await once(transport.协议输入, "end");
     expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method)).toEqual(["first", "second"]);
   });
+  it("重入时重复发出同一块并复用内存，保留每次排队的内容", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const 内部 = transport as unknown as { 等待排空: boolean; 消费(): void };
+    const frame = (method: string) => `${JSON.stringify({ type: "upstream", message: { method } })}\n`;
+    const chunk = Buffer.from(frame("first") + frame("second"));
+    const parts: Buffer[] = [];
+    transport.协议输入.on("data", (part: Buffer) => {
+      parts.push(part);
+      if (parts.length === 1) {
+        内部.等待排空 = true;
+        output.emit("data", chunk);
+        chunk.fill(120);
+      }
+    });
+    transport.协议输入.on("error", () => {});
+    transport.协议输出.on("error", () => {});
+    output.emit("data", chunk);
+    内部.等待排空 = false;
+    内部.消费();
+    output.end();
+    await once(transport.协议输入, "end");
+    expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method))
+      .toEqual(["first", "second", "first", "second"]);
+  });
   it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
     const max = 8 * 1024 * 1024;
     for (const [compact, extra] of [[false, 0], [false, 1], [true, 0], [true, 1]] as const) {
