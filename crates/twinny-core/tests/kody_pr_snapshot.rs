@@ -142,6 +142,7 @@ case "$1 $2" in
     printf '{"number":108,"headRefOid":"%s","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' "$head"
     ;;
   'pr comment')
+    [ "$3" = 108 ] && [ "$4" = --repo ] && [ "$5" = "$(cat repo)" ] && [ "$6" = --body ] && [ "$7" = '@kody start-review' ] && [ "$#" -eq 7 ] || exit 11
     TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe-comment.log 2>&1 || exit 10
     printf 'contended\n' > 评论时锁竞争结果
     printf 'comment\n' >> gh.log ;;
