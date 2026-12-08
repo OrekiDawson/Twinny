@@ -28,6 +28,13 @@ pub enum 配置验证阶段 {
     已实测请求确认,
 }
 
+/// 手动压缩 RPC 响应的确认状态，明确区分受理确认与模型配置确认。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 压缩响应状态 {
+    请求已受理待事件确认,
+    模型配置已确认,
+}
+
 impl 配置验证阶段 {
     pub fn 协议名称(self) -> &'static str {
         match self {
@@ -44,6 +51,7 @@ pub enum 切换失败分类 {
     缺少跨供应商转发授权,
     配置域不匹配,
     压缩模型不一致,
+    未确认目标配置即压缩,
     上游确认不匹配,
     残留旧供应商参数,
     认证失败,
@@ -58,6 +66,7 @@ impl 切换失败分类 {
             Self::缺少跨供应商转发授权 => "CODEX_CROSS_PROVIDER_CONSENT_REQUIRED",
             Self::配置域不匹配 => "CODEX_HOME_DOMAIN_MISMATCH",
             Self::压缩模型不一致 => "CODEX_COMPACTION_MODEL_MISMATCH",
+            Self::未确认目标配置即压缩 => "CODEX_COMPACTION_UNCONFIRMED_TARGET",
             Self::上游确认不匹配 => "CODEX_PROVIDER_CONFIRMATION_MISMATCH",
             Self::残留旧供应商参数 => "CODEX_STALE_PROVIDER_PARAMS",
             Self::认证失败 => "CODEX_PROVIDER_AUTH_FAILED",
@@ -70,7 +79,9 @@ impl 切换失败分类 {
     pub fn 责任归属(self) -> &'static str {
         match self {
             Self::缺少跨供应商转发授权 => "user_consent",
-            Self::配置域不匹配 | Self::残留旧供应商参数 => "local_config",
+            Self::配置域不匹配 | Self::残留旧供应商参数 | Self::未确认目标配置即压缩 => {
+                "local_config"
+            }
             Self::压缩模型不一致 | Self::上游确认不匹配 => "codex_resume",
             Self::认证失败 => "auth",
             Self::端点不兼容 | Self::额度不足 => "provider_upstream",
@@ -85,7 +96,10 @@ impl 切换失败分类 {
             }
             Self::配置域不匹配 => "配置域 CODEX_HOME 不一致，已拒绝跨配置域读取或回退",
             Self::压缩模型不一致 => {
-                "上下文压缩引用的模型或供应商与当前有效目标不一致，未改写历史且已阻断"
+                "上下文压缩使用的模型或供应商与当前有效目标不一致（执行前已阻断或执行后已拒绝采信，需以恢复快照确认上下文未被污染）"
+            }
+            Self::未确认目标配置即压缩 => {
+                "发起上下文压缩前须先通过恢复或实测请求确认当前有效目标供应商与模型，已阻断远端压缩避免旧模型改写上下文"
             }
             Self::上游确认不匹配 => {
                 "上游确认的会话供应商、模型或推理档位与目标切换配置不一致"
@@ -164,8 +178,10 @@ pub struct 跨供应商转发授权 {
 pub struct 切换核验器 {
     基线: 历史会话基线,
     目标: 供应商目标配置,
-    规范化端点: String,
+    目标端点身份: String,
+    脱敏端点: String,
     验证阶段: 配置验证阶段,
+    历史曾实测成功: bool,
     已核验转发授权: bool,
     已获授权范围: Vec<转发数据范围>,
     最近错误: Option<切换错误详情>,
@@ -184,7 +200,13 @@ impl 切换核验器 {
                 "会话标识、目标供应商和目标模型不能为空",
             ));
         }
-        let 规范化端点 = 规范化并脱敏端点(&目标.端点).ok_or_else(|| {
+        let 目标端点身份 = 规范化目标端点身份(&目标.端点).ok_or_else(|| {
+            切换错误详情::新建(
+                切换失败分类::端点不兼容,
+                "目标端点须为合法的 http/https 地址",
+            )
+        })?;
+        let 脱敏端点 = 规范化并脱敏端点(&目标.端点).ok_or_else(|| {
             切换错误详情::新建(
                 切换失败分类::端点不兼容,
                 "目标端点须为合法的 http/https 地址",
@@ -201,8 +223,10 @@ impl 切换核验器 {
         Ok(Self {
             基线,
             目标,
-            规范化端点,
+            目标端点身份,
+            脱敏端点,
             验证阶段: 配置验证阶段::仅配置写入,
+            历史曾实测成功: false,
             已核验转发授权: !需要转发授权,
             已获授权范围: Vec::new(),
             最近错误: None,
@@ -214,7 +238,17 @@ impl 切换核验器 {
     }
 
     pub fn 切换已实测成功(&self) -> bool {
-        self.验证阶段 == 配置验证阶段::已实测请求确认
+        self.验证阶段 == 配置验证阶段::已实测请求确认 && self.最近错误.is_none()
+    }
+
+    pub fn 曾经实测通过(&self) -> bool {
+        self.历史曾实测成功
+    }
+
+    pub fn 撤销转发授权(&mut self) {
+        self.已核验转发授权 = !self.需要跨供应商转发授权();
+        self.已获授权范围.clear();
+        self.验证阶段 = 配置验证阶段::仅配置写入;
     }
 
     pub fn 需要跨供应商转发授权(&self) -> bool {
@@ -231,29 +265,56 @@ impl 切换核验器 {
             self.已获授权范围 = 所需范围.to_vec();
             return Ok(());
         }
+        // 默认拒绝语义：重新校验前先使既有跨供应商授权失效。
+        self.已核验转发授权 = false;
+        self.已获授权范围.clear();
         let Some(凭证) = 授权 else {
             return self.记录失败(
                 切换失败分类::缺少跨供应商转发授权,
                 切换失败分类::缺少跨供应商转发授权.默认说明(),
             );
         };
-        let 凭证端点 = 规范化并脱敏端点(&凭证.目标端点).unwrap_or_default();
+        let 凭证端点 = 规范化目标端点身份(&凭证.目标端点);
         if !凭证.已明确授权
+            || 所需范围.is_empty()
+            || 凭证.授权范围.is_empty()
             || 凭证.会话标识 != self.基线.会话标识
             || 凭证.目标供应商 != self.目标.供应商
             || 凭证.目标模型 != self.目标.模型
-            || 凭证端点 != self.规范化端点
+            || 凭证端点.as_deref() != Some(self.目标端点身份.as_str())
             || !所需范围
                 .iter()
                 .all(|项| 凭证.授权范围.iter().any(|已授| 已授 == 项))
         {
             return self.记录失败(
                 切换失败分类::缺少跨供应商转发授权,
-                "跨 Provider 转发授权缺失或与目标会话、端点、模型及数据范围不匹配",
+                "跨 Provider 转发授权缺失、已失效或与目标会话、端点、模型及数据范围不匹配",
             );
         }
         self.已核验转发授权 = true;
         self.已获授权范围 = 凭证.授权范围.clone();
+        Ok(())
+    }
+
+    fn 确保操作已获授权(
+        &mut self,
+        所需范围: &[转发数据范围],
+        阻断说明: &str,
+    ) -> Result<(), 切换错误详情> {
+        if !self.需要跨供应商转发授权() {
+            return Ok(());
+        }
+        let 范围有效 = self.已核验转发授权
+            && !所需范围.is_empty()
+            && !self.已获授权范围.is_empty()
+            && 所需范围
+                .iter()
+                .all(|项| self.已获授权范围.iter().any(|已授| 已授 == 项));
+        if !范围有效 {
+            self.已核验转发授权 = false;
+            self.已获授权范围.clear();
+            return self.记录失败(切换失败分类::缺少跨供应商转发授权, 阻断说明);
+        }
         Ok(())
     }
 
@@ -262,14 +323,10 @@ impl 切换核验器 {
         工作目录: &str,
         附加参数: Option<&Map<String, Value>>,
     ) -> Result<Value, 切换错误详情> {
-        if !self.已核验转发授权 {
-            return Err(self
-                .记录失败(
-                    切换失败分类::缺少跨供应商转发授权,
-                    切换失败分类::缺少跨供应商转发授权.默认说明(),
-                )
-                .unwrap_err());
-        }
+        self.确保操作已获授权(
+            &[转发数据范围::历史提示],
+            切换失败分类::缺少跨供应商转发授权.默认说明(),
+        )?;
         let mut 参数 = Map::new();
         if let Some(额外) = 附加参数 {
             for (键, 值) in 额外 {
@@ -291,8 +348,8 @@ impl 切换核验器 {
                             .unwrap_err());
                     }
                     "baseUrl" | "base_url" | "gatewayUrl" => {
-                        let 规范 = 值.as_str().and_then(规范化并脱敏端点).unwrap_or_default();
-                        if 规范 != self.规范化端点 {
+                        let 规范 = 值.as_str().and_then(规范化目标端点身份);
+                        if 规范.as_deref() != Some(self.目标端点身份.as_str()) {
                             return Err(self
                                 .记录失败(
                                     切换失败分类::残留旧供应商参数,
@@ -321,11 +378,15 @@ impl 切换核验器 {
     }
 
     pub fn 构造安全手动压缩参数(&mut self) -> Result<Value, 切换错误详情> {
-        if !self.已核验转发授权 {
+        self.确保操作已获授权(
+            &[转发数据范围::历史提示, 转发数据范围::历史摘要],
+            "未取得包含历史提示与摘要范围的跨 Provider 转发授权前禁止发起上下文压缩",
+        )?;
+        if self.验证阶段 == 配置验证阶段::仅配置写入 {
             return Err(self
                 .记录失败(
-                    切换失败分类::缺少跨供应商转发授权,
-                    "未取得跨 Provider 转发授权前禁止发起上下文压缩",
+                    切换失败分类::未确认目标配置即压缩,
+                    切换失败分类::未确认目标配置即压缩.默认说明(),
                 )
                 .unwrap_err());
         }
@@ -337,12 +398,10 @@ impl 切换核验器 {
     }
 
     pub fn 核验恢复响应(&mut self, 响应: &Value) -> Result<(), 切换错误详情> {
-        if !self.已核验转发授权 {
-            return self.记录失败(
-                切换失败分类::缺少跨供应商转发授权,
-                切换失败分类::缺少跨供应商转发授权.默认说明(),
-            );
-        }
+        self.确保操作已获授权(
+            &[转发数据范围::历史提示],
+            切换失败分类::缺少跨供应商转发授权.默认说明(),
+        )?;
         let 会话 = 响应
             .pointer("/thread/id")
             .or_else(|| 响应.get("threadId"))
@@ -364,31 +423,33 @@ impl 切换核验器 {
                 "恢复响应中的会话、供应商或模型与当前切换目标不一致",
             );
         }
-        if let Some(期望强度) = self.目标.推理强度.as_deref()
-            && let Some(实际强度) = 响应
+        if let Some(期望强度) = self.目标.推理强度.as_deref() {
+            let 实际强度 = 响应
                 .pointer("/thread/reasoningEffort")
                 .or_else(|| 响应.get("reasoningEffort"))
-                .and_then(Value::as_str)
-            && 实际强度 != 期望强度
-        {
-            return self.记录失败(
-                切换失败分类::上游确认不匹配,
-                "恢复响应中的推理强度与当前目标配置不一致",
-            );
+                .and_then(Value::as_str);
+            if 实际强度 != Some(期望强度) {
+                return self.记录失败(
+                    切换失败分类::上游确认不匹配,
+                    "恢复响应中的推理强度缺失或与当前目标配置不一致",
+                );
+            }
         }
         if self.验证阶段 == 配置验证阶段::仅配置写入 {
             self.验证阶段 = 配置验证阶段::已恢复确认;
         }
+        self.最近错误 = None;
         Ok(())
     }
 
-    pub fn 核验压缩响应(&mut self, 响应: &Value) -> Result<(), 切换错误详情> {
-        if !self.已核验转发授权 {
-            return self.记录失败(
-                切换失败分类::缺少跨供应商转发授权,
-                "未取得跨 Provider 转发授权前禁止采信上下文压缩响应",
-            );
-        }
+    pub fn 核验压缩响应(
+        &mut self,
+        响应: &Value,
+    ) -> Result<压缩响应状态, 切换错误详情> {
+        self.确保操作已获授权(
+            &[转发数据范围::历史提示, 转发数据范围::历史摘要],
+            "未取得包含历史提示与摘要范围的跨 Provider 转发授权前禁止采信上下文压缩响应",
+        )?;
         let 包含模型或供应商 = 提取文本字段(
             响应,
             &[
@@ -407,21 +468,20 @@ impl 切换核验器 {
         )
         .is_some();
         if 包含模型或供应商 {
-            return self.核验压缩事件模型一致(响应);
+            self.核验压缩事件模型一致(响应)?;
+            return Ok(压缩响应状态::模型配置已确认);
         }
-        Ok(())
+        Ok(压缩响应状态::请求已受理待事件确认)
     }
 
     pub fn 核验压缩事件模型一致(
         &mut self,
         载荷: &Value,
     ) -> Result<(), 切换错误详情> {
-        if !self.已核验转发授权 {
-            return self.记录失败(
-                切换失败分类::缺少跨供应商转发授权,
-                "未取得跨 Provider 转发授权前拒绝执行或采信上下文压缩",
-            );
-        }
+        self.确保操作已获授权(
+            &[转发数据范围::历史提示, 转发数据范围::历史摘要],
+            "未取得包含历史提示与摘要范围的跨 Provider 转发授权前拒绝执行或采信上下文压缩",
+        )?;
         let 线程 = 提取文本字段(载荷, &["/params/threadId", "/threadId", "/thread/id"]);
         if let Some(标识) = 线程
             && 标识 != self.基线.会话标识
@@ -455,18 +515,24 @@ impl 切换核验器 {
         if 实际模型 != Some(self.目标.模型.as_str()) {
             return self.记录失败(
                 切换失败分类::压缩模型不一致,
-                "预采样或手动压缩使用的模型与当前有效目标模型不一致",
+                "预采样或手动压缩使用的模型与当前有效目标模型不一致，已拒绝采信后续结果",
             );
         }
-        if let Some(供应商) = 实际供应商
-            && 供应商 != self.目标.供应商
-        {
+        if 实际供应商 != Some(self.目标.供应商.as_str()) {
             return self.记录失败(
                 切换失败分类::压缩模型不一致,
-                "预采样或手动压缩使用的供应商与当前有效目标供应商不一致",
+                "预采样或手动压缩缺少供应商确认信息，或确认的供应商与当前有效目标供应商不一致",
             );
         }
         Ok(())
+    }
+
+    pub fn 记录上游请求错误(
+        &mut self,
+        分类: 切换失败分类,
+        脱敏摘要: &str,
+    ) -> 切换错误详情 {
+        self.记录失败(分类, 脱敏摘要).unwrap_err()
     }
 
     pub fn 记录实际请求结果(
@@ -476,17 +542,16 @@ impl 切换核验器 {
         确认模型: Option<&str>,
         失败分类: Option<切换失败分类>,
     ) -> Result<(), 切换错误详情> {
-        if !self.已核验转发授权 {
-            return self.记录失败(
-                切换失败分类::缺少跨供应商转发授权,
-                切换失败分类::缺少跨供应商转发授权.默认说明(),
-            );
-        }
+        self.确保操作已获授权(
+            &[转发数据范围::历史提示],
+            切换失败分类::缺少跨供应商转发授权.默认说明(),
+        )?;
         if 成功 {
             if 确认供应商 == Some(self.目标.供应商.as_str())
                 && 确认模型 == Some(self.目标.模型.as_str())
             {
                 self.验证阶段 = 配置验证阶段::已实测请求确认;
+                self.历史曾实测成功 = true;
                 self.最近错误 = None;
                 return Ok(());
             }
@@ -518,11 +583,12 @@ impl 切换核验器 {
             "threadId": self.基线.会话标识,
             "stage": self.验证阶段.协议名称(),
             "requestVerified": self.切换已实测成功(),
+            "everRequestVerified": self.历史曾实测成功,
             "fromProvider": self.基线.原供应商,
             "fromModel": self.基线.原模型,
             "targetProvider": self.目标.供应商,
             "targetModel": self.目标.模型,
-            "targetEndpoint": self.规范化端点,
+            "targetEndpoint": self.脱敏端点,
             "requiresForwardConsent": self.需要跨供应商转发授权(),
             "consentVerified": self.已核验转发授权,
             "approvedScopes": 范围列表,
@@ -533,6 +599,18 @@ impl 切换核验器 {
     fn 记录失败(
         &mut self, 分类: 切换失败分类, 摘要: &str
     ) -> Result<(), 切换错误详情> {
+        if self.验证阶段 == 配置验证阶段::已实测请求确认 {
+            self.历史曾实测成功 = true;
+            self.验证阶段 = 配置验证阶段::已恢复确认;
+        }
+        if matches!(
+            分类,
+            切换失败分类::缺少跨供应商转发授权
+                | 切换失败分类::配置域不匹配
+                | 切换失败分类::上游确认不匹配
+        ) {
+            self.验证阶段 = 配置验证阶段::仅配置写入;
+        }
         let 详情 = 切换错误详情::新建(分类, 摘要);
         self.最近错误 = Some(详情.clone());
         Err(详情)
@@ -556,6 +634,33 @@ fn 规范化配置域(路径: &Path) -> String {
     #[cfg(not(windows))]
     {
         去除尾斜杠.to_owned()
+    }
+}
+
+fn 规范化目标端点身份(原始: &str) -> Option<String> {
+    let 修剪 = 原始.trim();
+    let (协议, 余下) = if let Some(rest) = 修剪.strip_prefix("https://") {
+        ("https", rest)
+    } else {
+        ("http", 修剪.strip_prefix("http://")?)
+    };
+    let 无查询片段 = 余下.split(['?', '#']).next().unwrap_or("");
+    let (权威段, 路径段) = 无查询片段
+        .split_once('/')
+        .map_or((无查询片段, ""), |(authority, path)| (authority, path));
+    let 主机端口 = 权威段.rsplit('@').next().unwrap_or("");
+    if 主机端口.is_empty() || 主机端口.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let 规范路径 = 路径段.trim_end_matches('/');
+    if 规范路径.is_empty() {
+        Some(format!("{协议}://{}", 主机端口.to_ascii_lowercase()))
+    } else {
+        Some(format!(
+            "{协议}://{}/{}",
+            主机端口.to_ascii_lowercase(),
+            规范路径
+        ))
     }
 }
 
@@ -735,6 +840,41 @@ mod tests {
             .记录实际请求结果(true, Some("deepseek"), Some("deepseek-chat"), None)
             .unwrap();
         assert!(跨源.切换已实测成功());
+        assert!(跨源.曾经实测通过());
+
+        // 后续校验失败后，仅保留历史曾通过标记，当前切换成功状态须降级
+        let 无供应商 = 跨源
+            .核验压缩响应(&json!({"model": "deepseek-chat"}))
+            .unwrap_err();
+        assert_eq!(无供应商.分类, 切换失败分类::压缩模型不一致);
+        assert!(!跨源.切换已实测成功());
+        assert!(跨源.曾经实测通过());
+        let 降级证据 = 跨源.脱敏证据();
+        assert_eq!(降级证据["requestVerified"], false);
+        assert_eq!(降级证据["everRequestVerified"], true);
+
+        // 撤销或无效重授权会立即废止此前授权，采用默认拒绝语义
+        let 未授压缩 = 切换核验器::新建(
+            测试基线("ikuncode", "gpt-6.1-terra", true),
+            测试目标(
+                "deepseek",
+                "deepseek-chat",
+                "https://api.deepseek.example/v1",
+            ),
+        )
+        .unwrap();
+        let _ = 跨源.核验恢复与转发授权(
+            Some(&跨供应商转发授权 {
+                目标端点: "https://api.deepseek.example/v2".into(),
+                ..授权.clone()
+            }),
+            &[转发数据范围::历史提示],
+        );
+        assert_eq!(
+            跨源.构造安全手动压缩参数().unwrap_err().分类,
+            切换失败分类::缺少跨供应商转发授权
+        );
+        drop(未授压缩);
     }
 
     #[test]

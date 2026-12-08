@@ -2,7 +2,9 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 
 use super::connection::{Codex连接, 连接错误};
-use super::provider_switch::{切换核验器, 切换错误详情};
+use super::provider_switch::{
+    切换失败分类, 切换核验器, 切换错误详情, 压缩响应状态
+};
 
 #[derive(Debug, Error)]
 pub enum 会话错误 {
@@ -266,7 +268,14 @@ impl Codex会话 {
             .filter(|标识| !标识.is_empty())
             .ok_or(会话错误::会话标识无效)?
             .to_owned();
-        let 响应 = 连接.请求("thread/resume", 参数).await?;
+        let 响应 = match 连接.请求("thread/resume", 参数).await {
+            Ok(响应) => 响应,
+            Err(错误) => {
+                let (分类, 摘要) = 分类连接错误(&错误);
+                核验器.记录上游请求错误(分类, 摘要);
+                return Err(错误.into());
+            }
+        };
         核验器.核验恢复响应(&响应)?;
         Ok((Self { 连接, 标识 }, 响应))
     }
@@ -278,14 +287,21 @@ impl Codex会话 {
     pub async fn 按核验器手动压缩(
         &self,
         核验器: &mut 切换核验器,
-    ) -> Result<Value, 会话错误> {
+    ) -> Result<(Value, 压缩响应状态), 会话错误> {
         let 参数 = 核验器.构造安全手动压缩参数()?;
         if 参数.get("threadId").and_then(Value::as_str) != Some(self.标识.as_str()) {
             return Err(会话错误::会话参数冲突);
         }
-        let 响应 = self.连接.请求("thread/compact/start", 参数).await?;
-        核验器.核验压缩响应(&响应)?;
-        Ok(响应)
+        let 响应 = match self.连接.请求("thread/compact/start", 参数).await {
+            Ok(响应) => 响应,
+            Err(错误) => {
+                let (分类, 摘要) = 分类连接错误(&错误);
+                核验器.记录上游请求错误(分类, 摘要);
+                return Err(错误.into());
+            }
+        };
+        let 状态 = 核验器.核验压缩响应(&响应)?;
+        Ok((响应, 状态))
     }
 
     pub async fn 开始轮次(&self, 参数: Map<String, Value>) -> Result<Value, 会话错误> {
@@ -417,6 +433,51 @@ impl 预期模型设置 {
             });
         }
         Ok(())
+    }
+}
+
+fn 分类连接错误(错误: &连接错误) -> (切换失败分类, &'static str) {
+    match 错误 {
+        连接错误::远端(载荷) => {
+            let 状态码 = 载荷.get("code").and_then(Value::as_i64);
+            let 文本 = [
+                载荷.get("message").and_then(Value::as_str).unwrap_or(""),
+                载荷
+                    .pointer("/data/code")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            ]
+            .join(" ")
+            .to_ascii_lowercase();
+            if matches!(状态码, Some(401 | 403))
+                || 文本.contains("unauthorized")
+                || 文本.contains("invalid_api_key")
+                || 文本.contains("auth")
+            {
+                (切换失败分类::认证失败, 切换失败分类::认证失败.默认说明())
+            } else if matches!(状态码, Some(402 | 429))
+                || 文本.contains("quota")
+                || 文本.contains("billing")
+                || 文本.contains("credit")
+                || 文本.contains("rate limit")
+            {
+                (切换失败分类::额度不足, 切换失败分类::额度不足.默认说明())
+            } else if matches!(状态码, Some(400 | 404 | -32601 | -32602))
+                || 文本.contains("endpoint")
+                || 文本.contains("unsupported")
+            {
+                (
+                    切换失败分类::端点不兼容,
+                    切换失败分类::端点不兼容.默认说明(),
+                )
+            } else {
+                (
+                    切换失败分类::网络失败,
+                    "上游请求失败，已记录脱敏失败原因并保留原会话",
+                )
+            }
+        }
+        _ => (切换失败分类::网络失败, 切换失败分类::网络失败.默认说明()),
     }
 }
 
@@ -1527,8 +1588,8 @@ mod tests {
         use std::path::PathBuf;
 
         let 进程 = test_app_server(
-            r#"if ($null -ne [Console]::In.ReadLine()) { exit 9 }"#,
-            r#"if IFS= read -r _; then exit 9; fi"#,
+            r#"if ($null -ne ($unexpectedRequest = [Console]::In.ReadLine())) { exit 9 }"#,
+            r#"if IFS= read -r unexpected_request; then exit 9; fi"#,
         )
         .await;
         let (连接, _事件) = Codex连接::启动(进程);
@@ -1565,8 +1626,8 @@ mod tests {
         use std::path::PathBuf;
 
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; if ($a.method -ne 'thread/resume' -or $a.params.threadId -ne 'thread-switch-1' -or $a.params.model -ne 'deepseek-chat' -or $a.params.modelProvider -ne 'deepseek') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"thread-switch-1"},"model":"deepseek-chat","modelProvider":"deepseek","reasoningEffort":"medium"}}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; if ($b.method -ne 'thread/compact/start' -or $b.params.threadId -ne 'thread-switch-1' -or $b.params.model -ne 'deepseek-chat' -or $b.params.modelProvider -ne 'deepseek') { exit 3 }; [Console]::Out.WriteLine('{"id":2,"result":{"model":"deepseek-chat","modelProvider":"deepseek"}}'); $c=[Console]::In.ReadLine() | ConvertFrom-Json; if ($c.method -ne 'thread/compact/start') { exit 4 }; [Console]::Out.WriteLine('{"id":3,"result":{"model":"gpt-6.1-terra","modelProvider":"ikuncode"}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; case "$a" in *'"method":"thread/resume"'*'"model":"deepseek-chat"'*'"modelProvider":"deepseek"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"thread-switch-1"},"model":"deepseek-chat","modelProvider":"deepseek","reasoningEffort":"medium"}}'; IFS= read -r b; case "$b" in *'"method":"thread/compact/start"'*'"model":"deepseek-chat"'*'"modelProvider":"deepseek"'*) ;; *) exit 3;; esac; printf '%s\n' '{"id":2,"result":{"model":"deepseek-chat","modelProvider":"deepseek"}}'; IFS= read -r c; case "$c" in *'"method":"thread/compact/start"'*) ;; *) exit 4;; esac; printf '%s\n' '{"id":3,"result":{"model":"gpt-6.1-terra","modelProvider":"ikuncode"}}'; exec sleep 60"#,
+            r#"$resumeRequest=[Console]::In.ReadLine() | ConvertFrom-Json; if ($resumeRequest.method -ne 'thread/resume' -or $resumeRequest.params.threadId -ne 'thread-switch-1' -or $resumeRequest.params.model -ne 'deepseek-chat' -or $resumeRequest.params.modelProvider -ne 'deepseek') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"thread-switch-1"},"model":"deepseek-chat","modelProvider":"deepseek","reasoningEffort":"medium"}}'); $ackCompactRequest=[Console]::In.ReadLine() | ConvertFrom-Json; if ($ackCompactRequest.method -ne 'thread/compact/start') { exit 3 }; [Console]::Out.WriteLine('{"id":2,"result":{}}'); $firstCompactRequest=[Console]::In.ReadLine() | ConvertFrom-Json; if ($firstCompactRequest.method -ne 'thread/compact/start' -or $firstCompactRequest.params.threadId -ne 'thread-switch-1' -or $firstCompactRequest.params.model -ne 'deepseek-chat' -or $firstCompactRequest.params.modelProvider -ne 'deepseek') { exit 4 }; [Console]::Out.WriteLine('{"id":3,"result":{"model":"deepseek-chat","modelProvider":"deepseek"}}'); $secondCompactRequest=[Console]::In.ReadLine() | ConvertFrom-Json; if ($secondCompactRequest.method -ne 'thread/compact/start') { exit 5 }; [Console]::Out.WriteLine('{"id":4,"result":{"model":"gpt-6.1-terra","modelProvider":"ikuncode"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r resume_request; case "$resume_request" in *'"method":"thread/resume"'*'"model":"deepseek-chat"'*'"modelProvider":"deepseek"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"thread-switch-1"},"model":"deepseek-chat","modelProvider":"deepseek","reasoningEffort":"medium"}}'; IFS= read -r ack_compact_request; case "$ack_compact_request" in *'"method":"thread/compact/start"'*) ;; *) exit 3;; esac; printf '%s\n' '{"id":2,"result":{}}'; IFS= read -r first_compact_request; case "$first_compact_request" in *'"method":"thread/compact/start"'*'"model":"deepseek-chat"'*'"modelProvider":"deepseek"'*) ;; *) exit 4;; esac; printf '%s\n' '{"id":3,"result":{"model":"deepseek-chat","modelProvider":"deepseek"}}'; IFS= read -r second_compact_request; case "$second_compact_request" in *'"method":"thread/compact/start"'*) ;; *) exit 5;; esac; printf '%s\n' '{"id":4,"result":{"model":"gpt-6.1-terra","modelProvider":"ikuncode"}}'; exec sleep 60"#,
         )
         .await;
         let (连接, _事件) = Codex连接::启动(进程);
@@ -1599,7 +1660,10 @@ mod tests {
             已明确授权: true,
         };
         核验器
-            .核验恢复与转发授权(Some(&授权), &[转发数据范围::历史提示])
+            .核验恢复与转发授权(
+                Some(&授权),
+                &[转发数据范围::历史提示, 转发数据范围::历史摘要],
+            )
             .unwrap();
 
         let (会话, _) = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None)
@@ -1607,8 +1671,12 @@ mod tests {
             .unwrap();
         assert_eq!(会话.标识(), "thread-switch-1");
 
-        let 压缩成功 = 会话.按核验器手动压缩(&mut 核验器).await.unwrap();
+        let (_, 待事件状态) = 会话.按核验器手动压缩(&mut 核验器).await.unwrap();
+        assert_eq!(待事件状态, 压缩响应状态::请求已受理待事件确认);
+
+        let (压缩成功, 已确认状态) = 会话.按核验器手动压缩(&mut 核验器).await.unwrap();
         assert_eq!(压缩成功["model"], "deepseek-chat");
+        assert_eq!(已确认状态, 压缩响应状态::模型配置已确认);
 
         let 压缩错模型 = 会话.按核验器手动压缩(&mut 核验器).await;
         assert!(matches!(
@@ -1616,6 +1684,55 @@ mod tests {
             Err(会话错误::切换被拒绝(ref 详情))
                 if 详情.分类 == 切换失败分类::压缩模型不一致
         ));
+        assert!(matches!(连接.关闭().await, Ok(())));
+    }
+
+    #[tokio::test]
+    async fn 恢复请求远端失败时同步记录核验器分类和诊断证据() {
+        use super::super::provider_switch::{
+            供应商目标配置, 切换失败分类, 历史会话基线, 跨供应商转发授权, 转发数据范围,
+        };
+        use std::path::PathBuf;
+
+        let 进程 = test_app_server(
+            r#"$resumeRequest=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":1,"error":{"code":429,"message":"insufficient quota"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r resume_request; printf '%s\n' '{"id":1,"error":{"code":429,"message":"insufficient quota"}}'; exec sleep 60"#,
+        )
+        .await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 基线 = 历史会话基线 {
+            会话标识: "thread-switch-1".into(),
+            原供应商: "ikuncode".into(),
+            原模型: "gpt-6.1-terra".into(),
+            包含历史上下文: true,
+            配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
+        };
+        let 目标 = 供应商目标配置 {
+            供应商: "deepseek".into(),
+            模型: "deepseek-chat".into(),
+            端点: "https://api.deepseek.com/v1".into(),
+            推理强度: Some("medium".into()),
+            上下文窗口: Some(128_000),
+            配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
+        };
+        let mut 核验器 = 切换核验器::新建(基线, 目标).unwrap();
+        let 授权 = 跨供应商转发授权 {
+            会话标识: "thread-switch-1".into(),
+            目标供应商: "deepseek".into(),
+            目标模型: "deepseek-chat".into(),
+            目标端点: "https://api.deepseek.com/v1".into(),
+            授权范围: vec![转发数据范围::历史提示],
+            已明确授权: true,
+        };
+        核验器
+            .核验恢复与转发授权(Some(&授权), &[转发数据范围::历史提示])
+            .unwrap();
+
+        let 结果 = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None).await;
+        assert!(matches!(结果, Err(会话错误::连接(_))));
+        let 证据 = 核验器.脱敏证据();
+        assert_eq!(证据["lastError"]["code"], 切换失败分类::额度不足.错误码());
+        assert_eq!(证据["lastError"]["owner"], "provider_upstream");
         assert!(matches!(连接.关闭().await, Ok(())));
     }
 }
