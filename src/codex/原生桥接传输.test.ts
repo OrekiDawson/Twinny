@@ -173,9 +173,13 @@ describe("原生桥接传输", () => {
       const 空结果 = 调用.执行("/kody review", "C:/work", 1_000, "host");
       调用.处理事件({ type: "command/executeResponse", requestId: 已写入[1]!.requestId, result: {} });
       await expect(空结果).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+      const 冲突响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
+      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[2]!.requestId,
+        result: { display: "已提交" }, error: { code: "COMMAND_UNAVAILABLE", message: "unavailable" } });
+      await expect(冲突响应).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       const 延迟响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
       await vi.advanceTimersByTimeAsync(1_000);
-      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[2]!.requestId,
+      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[3]!.requestId,
         error: { code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" } });
       await expect(延迟响应).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" });
       const 超时 = 调用.执行("/kody status", "C:/work", 1_000, "guest");
