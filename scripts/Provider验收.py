@@ -1,5 +1,7 @@
 """Validate provider acceptance records before a daily-use Alpha release."""
 
+import hashlib
+import hmac
 import re
 
 
@@ -39,6 +41,21 @@ def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流�
         or 产物运行.get("head_repository_id") != 仓库编号
     ):
         raise ValueError("验收产物来源不可信")
+
+
+def 校验产物摘要(产物, 下载内容):
+    """Bind downloaded bytes to metadata authenticated by the caller."""
+    if not isinstance(产物, dict) or not isinstance(下载内容, bytes):
+        raise ValueError("验收产物无效")
+    大小 = 产物.get("size_in_bytes")
+    摘要 = 产物.get("digest")
+    if type(大小) is not int or not 0 < 大小 <= 65536 or len(下载内容) != 大小:
+        raise ValueError("验收产物大小不匹配")
+    if not isinstance(摘要, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", 摘要):
+        raise ValueError("验收产物摘要无效")
+    实际 = "sha256:" + hashlib.sha256(下载内容).hexdigest()
+    if not hmac.compare_digest(摘要, 实际):
+        raise ValueError("验收产物摘要不匹配")
 
 
 def 校验验收记录(记录, 候选提交):

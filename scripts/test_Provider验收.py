@@ -1,7 +1,8 @@
 import copy
+import hashlib
 import unittest
 
-from Provider验收 import 校验工作流来源, 校验验收记录
+from Provider验收 import 校验工作流来源, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -21,6 +22,19 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_产物内容必须匹配可信摘要和大小(self):
+        内容 = b"acceptance archive"
+        元数据 = {"size_in_bytes": len(内容), "digest": "sha256:" + hashlib.sha256(内容).hexdigest()}
+        self.assertIsNone(校验产物摘要(元数据, 内容))
+        with self.assertRaisesRegex(ValueError, "摘要不匹配"):
+            校验产物摘要(元数据, b"Acceptance archive")
+        with self.assertRaisesRegex(ValueError, "大小不匹配"):
+            校验产物摘要(元数据, 内容 + b"x")
+        for 摘要 in (None, "sha256:" + "A" * 64, "md5:" + "a" * 32):
+            错误元数据 = {**元数据, "digest": 摘要}
+            with self.subTest(digest=摘要), self.assertRaisesRegex(ValueError, "摘要无效"):
+                校验产物摘要(错误元数据, 内容)
 
     def test_验证可信工作流和产物来源(self):
         运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
