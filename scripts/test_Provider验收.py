@@ -9,9 +9,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import unittest
 import urllib.error
+import urllib.request
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from Provider验收 import main, 下载验收产物执行, 获取并校验候选验收, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
@@ -114,6 +117,56 @@ class Provider验收测试(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "工作流缺失或不可用"):
                 获取并校验候选验收(停用接口(), "test-token", 12, self.sha, 56)
             下载.assert_not_called()
+
+    def test_真实接口封装从隔离服务读取验收元数据(self):
+        from 发行渠道 import GitHub接口
+        缓冲 = io.BytesIO()
+        with zipfile.ZipFile(缓冲, "w") as 归档:
+            归档.writestr("provider-acceptance.json", json.dumps(self.记录))
+        数据 = 缓冲.getvalue()
+        运行 = {"id": 12, "run_attempt": 1, "workflow_id": 34, "repository": {"id": 56},
+                "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        产物 = {"id": 78, "name": "provider-acceptance", "expired": False, "size_in_bytes": len(数据),
+                "digest": "sha256:" + hashlib.sha256(数据).hexdigest(),
+                "workflow_run": {"id": 12, "head_sha": self.sha, "repository_id": 56,
+                                 "head_repository_id": 56}}
+        响应 = {
+            "/actions/workflows/provider-acceptance.yml": {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"},
+            "/actions/runs/12": 运行,
+            "/actions/runs/12/artifacts?per_page=100": {"total_count": 1, "artifacts": [产物]},
+        }
+        请求 = []
+
+        class 处理器(BaseHTTPRequestHandler):
+            def log_message(self, *参数):
+                pass
+
+            def do_GET(self):
+                请求.append((self.path, self.headers.get("Authorization")))
+                if self.path not in 响应:
+                    self.send_error(404)
+                    return
+                内容 = json.dumps(响应[self.path]).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(内容)))
+                self.end_headers()
+                self.wfile.write(内容)
+
+        服务器 = ThreadingHTTPServer(("127.0.0.1", 0), 处理器)
+        线程 = threading.Thread(target=服务器.serve_forever, daemon=True)
+        线程.start()
+        try:
+            接口 = GitHub接口("isolated-test", 请求器=urllib.request.build_opener())
+            接口._基址 = f"http://127.0.0.1:{服务器.server_port}"
+            with patch("Provider验收.下载验收产物", return_value=数据):
+                self.assertEqual(获取并校验候选验收(接口, "isolated-test", 12, self.sha, 56), "passed")
+            self.assertEqual([路径 for 路径, _ in 请求], list(响应))
+            self.assertTrue(all(令牌 == "Bearer isolated-test" for _, 令牌 in 请求))
+        finally:
+            服务器.shutdown()
+            服务器.server_close()
+            线程.join()
 
     def test_下载产物不向存储端发送凭据(self):
         class 响应(io.BytesIO):
