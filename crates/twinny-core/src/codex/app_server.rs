@@ -1836,7 +1836,8 @@ pub(super) mod tests {
             进程.next_event().await.unwrap(),
             AppServerEvent::Notification(值) if 值["method"] == "ready"
         ));
-        let mut 发送 = Box::pin(进程.send(&serde_json::json!({"method": "test"})));
+        let 请求 = serde_json::json!({"method": "test"});
+        let mut 发送 = Box::pin(进程.send(&请求));
         tokio::select! {
             biased;
             结果 = &mut 发送 => panic!("等待关闭的流阻塞了其他任务：{结果:?}"),
