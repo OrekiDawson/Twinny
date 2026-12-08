@@ -75,7 +75,10 @@ esac
 case "$3" in
   branch) printf 'branch\n'; exit 0 ;;
   rev-parse) printf 'local-head\n'; exit 0 ;;
-  diff) printf 'diff\n' >> "$2/diff.log" ;;
+  diff)
+    [ "$4" = --name-only ] && [ "$5" = "2222222222222222222222222222222222222222..1111111111111111111111111111111111111111" ] || exit 41
+    printf 'diff\n' >> "$2/diff.log"
+    exit 42 ;;
 esac
 exec git "$@"
 "##,
@@ -98,13 +101,19 @@ exec git "$@"
     assert!(!根.0.join("comments").exists());
 
     std::fs::write(根.0.join("complete"), "").unwrap();
-    assert!(服务.执行(&命令, &上下文).await.is_err());
+    assert!(matches!(
+        服务.执行(&命令, &上下文).await.unwrap_err(),
+        Kody执行错误::命令失败("外部命令", 退出码) if 退出码 == "42"
+    ));
     assert_eq!(
         std::fs::read_to_string(根.0.join("diff.log")).unwrap(),
         "diff\n"
     );
     std::fs::write(根.0.join("empty"), "").unwrap();
-    assert!(服务.执行(&命令, &上下文).await.is_err());
+    assert!(matches!(
+        服务.执行(&命令, &上下文).await.unwrap_err(),
+        Kody执行错误::命令失败("外部命令", 退出码) if 退出码 == "42"
+    ));
     assert_eq!(
         std::fs::read_to_string(根.0.join("diff.log")).unwrap(),
         "diff\ndiff\n"

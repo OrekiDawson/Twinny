@@ -3055,9 +3055,15 @@ fi
         );
         std::fs::remove_file(目录.0.join("pending-truncated")).unwrap();
         std::fs::write(目录.0.join("empty-truncated"), "").unwrap();
-        assert!(服务.审查历史(&定位, &上下文).await.is_err());
-        let 限额 = std::fs::read_to_string(目录.0.join("limits")).unwrap();
-        assert!(限额.ends_with("20\n40\n80\n100\n"));
+        std::fs::write(目录.0.join("limits"), "").unwrap();
+        assert_eq!(
+            服务.审查历史(&定位, &上下文).await.unwrap_err(),
+            Kody执行错误::输出无效("Kody 审查历史可能被截断，未触发审查")
+        );
+        assert_eq!(
+            std::fs::read_to_string(目录.0.join("limits")).unwrap(),
+            "20\n40\n80\n100\n"
+        );
         let (历史, 截断) = 服务.读取审查历史从(&定位, &上下文, 20, true).await.unwrap();
         assert!(截断);
         assert_eq!(状态历史覆盖(&历史, "head", 截断).0, "unknown");
