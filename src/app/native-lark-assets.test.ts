@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 import { beforeAll, expect, it } from "vitest";
 import { provisionNativeLarkAssets } from "./native-lark-assets.js";
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--bin", "twinny-app-server-bridge"], { windowsHide: true, timeout: 120_000 });
+  execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_asset_fixture"], { windowsHide: true, timeout: 120_000 });
 }, 130_000);
 
 it("uses the production IPC to block migration and unknown results and reuse legacy keys", async () => {
@@ -45,3 +47,52 @@ it("uses the production IPC to block migration and unknown results and reuse leg
     await fs.rmdir(home);
   }
 });
+
+it("persists an unknown result after a dispatched request disconnects and blocks a new process", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-asset-disconnect-"));
+  const runtime = path.join(home, "runtime");
+  const image = path.join(home, "image.png");
+  await fs.mkdir(runtime);
+  await fs.writeFile(image, "fixture-image-body");
+  await fs.writeFile(path.join(runtime, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+  const requests: Buffer[] = [];
+  const server = createServer((request) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      requests.push(Buffer.concat(chunks));
+      request.socket.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  const options = {
+    home, logoFilePath: image, bannerFilePath: image,
+    binary: path.resolve("target/debug/examples", `lark_asset_fixture${process.platform === "win32" ? ".exe" : ""}`),
+    baseUrl: "https://open.feishu.cn/open-apis",
+    tokenManager: { getTenantAccessToken: async () => "fixture-token" }
+  };
+  try {
+    await expect(provisionNativeLarkAssets(options)).rejects.toThrow("unknown");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.toString()).toContain("fixture-image-body");
+    const cache = JSON.parse(await fs.readFile(path.join(runtime, "lark-assets.json"), "utf8"));
+    expect(cache.assets.logo).toEqual({ outcomeUnknown: true });
+    await expect(provisionNativeLarkAssets(options)).rejects.toThrow("unknown");
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(await fs.readFile(path.join(runtime, "lark-assets.json"), "utf8"))).toEqual(cache);
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const file of ["lark-assets.json", "lark-assets.json.owner", "lark-assets-migration-v1"]) {
+      await fs.unlink(path.join(runtime, file)).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+    }
+    await fs.unlink(image);
+    await fs.rmdir(runtime);
+    await fs.rmdir(home);
+  }
+}, 30_000);
