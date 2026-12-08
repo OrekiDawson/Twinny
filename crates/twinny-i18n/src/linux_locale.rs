@@ -1,6 +1,11 @@
 use crate::{LocaleCode, try_normalize_locale};
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "linux")]
+const 宿主探测时限: Duration = Duration::from_secs(1);
 
 /// 宿主操作系统类别，用于统一决策各平台自动语言策略。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +103,10 @@ impl LogindSessionRecord {
         if !is_graphical {
             return false;
         }
-        let is_user_class = matches!(self.class.as_deref(), Some("user" | "user-early"));
+        let is_user_class = matches!(
+            self.class.as_deref(),
+            Some("user" | "user-early" | "user-light" | "user-early-light")
+        );
         if !is_user_class {
             return false;
         }
@@ -330,7 +338,7 @@ pub fn probe_linux_graphical_session() -> (LinuxGraphicalSession, LinuxSessionPr
     #[cfg(target_os = "linux")]
     {
         // loginctl 也支持 elogind；优先读取实时状态而非运行目录中的缓存。
-        if let Some(session) = probe_logind_via_loginctl() {
+        if let Some(session) = probe_logind_via_loginctl(Instant::now() + 宿主探测时限) {
             return (session, LinuxSessionProbeSource::Logind);
         }
         for dir in ["/run/systemd/sessions", "/run/elogind/sessions"] {
@@ -357,23 +365,30 @@ pub fn probe_linux_graphical_session() -> (LinuxGraphicalSession, LinuxSessionPr
 #[cfg(any(target_os = "linux", test))]
 fn probe_logind_sessions_from_dir(sessions_dir: &Path) -> Option<LinuxGraphicalSession> {
     let entries = std::fs::read_dir(sessions_dir).ok()?;
-    let mut records = Vec::new();
     let mut saw_unreadable_entry = false;
     for entry_result in entries {
         let Ok(entry) = entry_result else {
             saw_unreadable_entry = true;
             continue;
         };
-        let path = entry.path();
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
-        if name.ends_with(".ref") || !path.is_file() {
+        if name.ends_with(".ref") {
             continue;
         }
-        match std::fs::read_to_string(&path) {
+        let Ok(文件类型) = entry.file_type() else {
+            saw_unreadable_entry = true;
+            continue;
+        };
+        if !文件类型.is_file() {
+            continue;
+        }
+        match std::fs::read_to_string(entry.path()) {
             Ok(content) => {
-                if let Some(record) = parse_logind_session_kv(&content) {
-                    records.push(record);
+                if parse_logind_session_kv(&content)
+                    .is_some_and(|记录| 记录.is_active_host_graphical_user_session())
+                {
+                    return Some(LinuxGraphicalSession::ActiveWaylandOrX11);
                 }
             }
             Err(_) => {
@@ -381,30 +396,23 @@ fn probe_logind_sessions_from_dir(sessions_dir: &Path) -> Option<LinuxGraphicalS
             }
         }
     }
-    let session = classify_logind_sessions(&records);
-    if saw_unreadable_entry && session == LinuxGraphicalSession::None {
-        return None;
-    }
-    Some(session)
+    (!saw_unreadable_entry).then_some(LinuxGraphicalSession::None)
 }
 
 #[cfg(target_os = "linux")]
-fn probe_logind_via_loginctl() -> Option<LinuxGraphicalSession> {
-    let output = std::process::Command::new("loginctl")
-        .args(["list-sessions", "--no-legend"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let listing = String::from_utf8_lossy(&output.stdout);
-    let mut records = Vec::new();
-    for line in listing.lines() {
-        let Some(session_id) = line.split_whitespace().next() else {
-            continue;
-        };
-        let Ok(detail) = std::process::Command::new("loginctl")
-            .args([
+fn probe_logind_via_loginctl(截止: Instant) -> Option<LinuxGraphicalSession> {
+    let 登录工具 = 系统探测工具("loginctl")?;
+    let 列表 = 执行系统探测(
+        &登录工具,
+        &["--no-pager", "list-sessions", "--no-legend"],
+        截止,
+    )?;
+    let 列表 = std::str::from_utf8(&列表).ok()?;
+    判定在线会话(列表, |会话编号| {
+        let 详情 = 执行系统探测(
+            &登录工具,
+            &[
+                "--no-pager",
                 "show-session",
                 "-p",
                 "Type",
@@ -417,20 +425,97 @@ fn probe_logind_via_loginctl() -> Option<LinuxGraphicalSession> {
                 "-p",
                 "Remote",
                 "--",
-                session_id,
-            ])
-            .output()
-        else {
+                会话编号,
+            ],
+            截止,
+        )?;
+        parse_logind_session_kv(std::str::from_utf8(&详情).ok()?)
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn 判定在线会话(
+    列表: &str,
+    mut 查询详情: impl FnMut(&str) -> Option<LogindSessionRecord>,
+) -> Option<LinuxGraphicalSession> {
+    let mut 有缺失记录 = false;
+    for 会话编号 in 列表.lines().filter_map(|行| 行.split_whitespace().next()) {
+        let Some(记录) = 查询详情(会话编号) else {
+            有缺失记录 = true;
             continue;
         };
-        if !detail.status.success() {
-            continue;
+        if 记录.is_active_host_graphical_user_session() {
+            return Some(LinuxGraphicalSession::ActiveWaylandOrX11);
         }
-        if let Some(record) = parse_logind_session_kv(&String::from_utf8_lossy(&detail.stdout)) {
-            records.push(record);
-        }
+        有缺失记录 |= 记录.remote.is_none()
+            || 记录.session_type.is_none()
+            || 记录.class.is_none()
+            || (记录.active.is_none() && 记录.state.is_none());
     }
-    Some(classify_logind_sessions(&records))
+    (!有缺失记录).then_some(LinuxGraphicalSession::None)
+}
+
+#[cfg(target_os = "linux")]
+fn 系统探测工具(名称: &str) -> Option<std::path::PathBuf> {
+    ["/usr/bin", "/bin", "/run/current-system/sw/bin"]
+        .into_iter()
+        .map(|目录| Path::new(目录).join(名称))
+        .find(|路径| 路径.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn 执行系统探测(工具: &Path, 参数: &[&str], 截止: Instant) -> Option<Vec<u8>> {
+    use std::io::{ErrorKind, Read};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+
+    if Instant::now() >= 截止 {
+        return None;
+    }
+    let (mut 读取端, 写入端) = UnixStream::pair().ok()?;
+    读取端.set_nonblocking(true).ok()?;
+    let mut 子进程 = Command::new(工具)
+        .args(参数)
+        .env_clear()
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(OwnedFd::from(写入端))
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    // 同时排空标准输出和检查期限，避免子进程因写满缓冲区卡住。
+    let 结果 = (|| {
+        let mut 输出 = Vec::new();
+        let mut 缓冲 = [0; 8192];
+        loop {
+            let 剩余 = 截止.checked_duration_since(Instant::now())?;
+            match 读取端.read(&mut 缓冲) {
+                Ok(0) => {
+                    if let Some(状态) = 子进程.try_wait().ok()? {
+                        return 状态.success().then_some(输出);
+                    }
+                }
+                Ok(长度) => {
+                    if 输出.len() + 长度 > 256 * 1024 {
+                        return None;
+                    }
+                    输出.extend_from_slice(&缓冲[..长度]);
+                    continue;
+                }
+                Err(错误) if 错误.kind() == ErrorKind::Interrupted => continue,
+                Err(错误) if 错误.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => return None,
+            }
+            std::thread::sleep(剩余.min(Duration::from_millis(5)));
+        }
+    })();
+    if 结果.is_none() {
+        let _ = 子进程.kill();
+        let _ = 子进程.wait();
+    }
+    结果
 }
 
 /// 按发行版标准顺序读取宿主系统默认 Locale，不读取进程环境变量。
@@ -464,15 +549,12 @@ fn read_linux_host_locale() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn read_locale_via_localectl() -> Option<String> {
-    let output = std::process::Command::new("localectl")
-        .arg("status")
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let 输出 = 执行系统探测(
+        &系统探测工具("localectl")?,
+        &["--no-pager", "status"],
+        Instant::now() + 宿主探测时限,
+    )?;
+    let text = std::str::from_utf8(&输出).ok()?;
     let mut cleaned = String::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -494,6 +576,62 @@ fn read_locale_via_localectl() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 轻量本地用户会话可以是活跃图形会话() {
+        for 类型 in ["wayland", "x11"] {
+            for 类别 in ["user-light", "user-early-light"] {
+                let 会话 = parse_logind_session_kv(&format!(
+                    "TYPE={类型}\nACTIVE=yes\nCLASS={类别}\nREMOTE=no\n"
+                ))
+                .unwrap();
+                assert!(会话.is_active_host_graphical_user_session());
+            }
+        }
+    }
+
+    #[test]
+    fn 在线会话详情不完整时保留回退机会并在确认图形会话后停止查询() {
+        let 终端 = parse_logind_session_kv("TYPE=tty\nACTIVE=yes\nCLASS=user\nREMOTE=no\n");
+        let 图形 = parse_logind_session_kv("TYPE=x11\nACTIVE=yes\nCLASS=user\nREMOTE=no\n");
+        let 不完整 = parse_logind_session_kv("TYPE=x11\nACTIVE=yes\nCLASS=user\n");
+        assert_eq!(
+            判定在线会话("1\n2", |编号| match 编号 {
+                "1" => 终端.clone(),
+                "2" => 不完整.clone(),
+                _ => unreachable!(),
+            }),
+            None
+        );
+        assert_eq!(
+            判定在线会话("1\n", |_| 终端.clone()),
+            Some(LinuxGraphicalSession::None)
+        );
+        assert_eq!(
+            判定在线会话("1\n2\n3\n", |编号| match 编号 {
+                "1" => None,
+                "2" => 图形.clone(),
+                _ => panic!("已确认图形会话，不应继续查询"),
+            }),
+            Some(LinuxGraphicalSession::ActiveWaylandOrX11)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 系统探测排空输出并在到期时回收子进程() {
+        let 期限 = Duration::from_secs(5);
+        let 终端 = 系统探测工具("sh").expect("缺少测试用 POSIX shell");
+        let 睡眠 = 系统探测工具("sleep").expect("缺少测试用 sleep");
+        assert_eq!(
+            执行系统探测(&终端, &["-c", "printf ready"], Instant::now() + 期限,).as_deref(),
+            Some(b"ready".as_slice())
+        );
+        let 开始 = Instant::now();
+        let 限时 = Duration::from_millis(100);
+        assert_eq!(执行系统探测(&睡眠, &["30"], 开始 + 限时), None);
+        assert!((限时..期限).contains(&开始.elapsed()));
+    }
 
     #[test]
     fn explicit_locale_overrides_headless_and_graphical_sessions() {
