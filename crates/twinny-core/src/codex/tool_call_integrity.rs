@@ -576,10 +576,14 @@ impl 多会话配对协调器 {
     }
 
     pub fn 检查持久化隔离(根目录: &Path, 会话标识: &str) -> bool {
+        // 持久化存储读取异常时保守保持隔离。
+        Self::读取持久化隔离(根目录, 会话标识).unwrap_or(true)
+    }
+
+    pub fn 读取持久化隔离(根目录: &Path, 会话标识: &str) -> std::io::Result<bool> {
         let 目录 = 根目录.join("twinny-tool-call-isolated-v1");
         let 路径 = 隔离标记路径(&目录, 会话标识);
-        // 持久化存储读取异常时保守保持隔离。
-        路径.try_exists().unwrap_or(true)
+        路径.try_exists()
     }
 
     pub fn 是否已隔离(&self, 会话标识: &str) -> bool {

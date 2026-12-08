@@ -355,6 +355,20 @@ fn 磁盘工具隔离只阻止受影响线程并保留请求票据() {
     let 结果 = 桥.next();
     assert_eq!(结果["message"]["id"], 3);
     assert_eq!(结果["message"]["result"], "pong");
+    #[cfg(unix)]
+    {
+        let 不可读会话 = "unreadable-marker";
+        let 摘要 = Sha256::digest(不可读会话.as_bytes());
+        let 标记 = 隔离目录.join(format!("{摘要:x}.marker"));
+        std::os::unix::fs::symlink(&标记, &标记).unwrap();
+        桥.send(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping","params":{"threadId":不可读会话}}}));
+        let 错误 = 桥.next();
+        assert_eq!(错误["message"]["id"], 4);
+        assert_eq!(
+            错误["message"]["error"]["data"]["code"],
+            "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+        );
+    }
     关闭并等待(&mut 桥);
     drop(桥);
     fs::remove_dir_all(目录).unwrap();

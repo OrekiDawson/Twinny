@@ -1333,12 +1333,12 @@ async fn 运行(
                                 let Some(根) = 解析主目录(home.as_deref().map(std::path::Path::as_os_str), &cwd, dirs::home_dir()) else {
                                     return 原始检查结果::目标结果未知;
                                 };
-                                if 多会话配对协调器::检查持久化隔离(&根, &线程) {
-                                    原始检查结果::工具配对隔离
-                                } else if matches!(goal_unknown_store::is_blocked(&根, &线程), Ok(false)) {
-                                    原始检查结果::可派发
-                                } else {
-                                    原始检查结果::目标结果未知
+                                match 多会话配对协调器::读取持久化隔离(&根, &线程) {
+                                    Ok(true) => 原始检查结果::工具配对隔离,
+                                    Ok(false) if matches!(goal_unknown_store::is_blocked(&根, &线程), Ok(false)) => {
+                                        原始检查结果::可派发
+                                    },
+                                    _ => 原始检查结果::目标结果未知,
                                 }
                             })) });
                             continue;
