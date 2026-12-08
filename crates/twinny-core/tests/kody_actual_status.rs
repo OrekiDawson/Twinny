@@ -5,14 +5,21 @@ use twinny_core::Kody服务::{Kody服务, Kody调用者, Kody运行上下文};
 #[ignore = "requires configured GitHub and Kodus access"]
 async fn actual_kody_status() {
     let 上下文 = Kody运行上下文 {
-        工作树: std::env::var_os("TWINNY_KODY_TEST_WORKSPACE").unwrap().into(),
+        工作树: std::env::var_os("TWINNY_KODY_TEST_WORKSPACE")
+            .unwrap()
+            .into(),
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
         截止时间: Instant::now() + Duration::from_secs(120),
     };
-    let pr: u64 = std::env::var("TWINNY_KODY_TEST_PR").unwrap().parse().unwrap();
-    let 结果 = Kody服务::default().执行(&format!("/kody status --pr {pr}"), &上下文).await;
+    let pr: u64 = std::env::var("TWINNY_KODY_TEST_PR")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let 结果 = Kody服务::default()
+        .执行(&format!("/kody status --pr {pr}"), &上下文)
+        .await;
     match 结果 {
         Ok(状态) => {
             assert_eq!(状态["pullRequest"]["number"], pr);
