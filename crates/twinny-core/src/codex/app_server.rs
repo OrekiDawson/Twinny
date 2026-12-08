@@ -602,25 +602,22 @@ impl AppServerProcess {
                         Err(error) => break Err(self.fail_event_handling(error).await),
                     }
                 }
-                if write_error.is_some()
-                    && pending.is_none()
+                if pending.is_none()
                     && !self.stdout_open
                     && !self.stderr_open
                     && self.exit_drain.is_none()
+                    && let Some(写入错误) = write_error.take()
                 {
                     let status = tokio::select! {
-                        status = self.child.wait_root() => status.map_err(AppServerError::Io),
-                        _ = tokio::time::sleep_until(write_error_deadline.expect("write error deadline")) => {
-                            break Err(AppServerError::Io(write_error.expect("write error")));
-                        }
+                        status = self.child.wait_root() => Some(status),
+                        _ = tokio::time::sleep_until(write_error_deadline.expect("write error deadline")) => None,
                     };
                     match status {
-                        Ok(status) => {
-                            self.写入时退出状态 = Some(status);
-                            break Err(AppServerError::Io(write_error.expect("write error")));
-                        }
-                        Err(error) => break Err(error),
+                        Some(Ok(status)) => self.写入时退出状态 = Some(status),
+                        Some(Err(error)) => break Err(AppServerError::Io(error)),
+                        None => {}
                     }
+                    break Err(AppServerError::Io(写入错误));
                 }
                 let step = {
                     let child = &mut self.child;
@@ -1839,15 +1836,14 @@ pub(super) mod tests {
             进程.next_event().await.unwrap(),
             AppServerEvent::Notification(值) if 值["method"] == "ready"
         ));
-        let 心跳 = tokio::spawn(async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            std::time::Instant::now()
-        });
-        let 开始 = std::time::Instant::now();
-        let 结果 = 进程.send(&serde_json::json!({"method": "test"})).await;
-        let 心跳时间 = 心跳.await.unwrap();
+        let mut 发送 = Box::pin(进程.send(&serde_json::json!({"method": "test"})));
+        tokio::select! {
+            biased;
+            结果 = &mut 发送 => panic!("等待关闭的流阻塞了其他任务：{结果:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        let 结果 = 发送.await;
         assert!(matches!(结果, Err(super::AppServerError::Io(_))));
-        assert!(心跳时间.duration_since(开始) < Duration::from_millis(500));
         进程.清理报告().await;
     }
 
