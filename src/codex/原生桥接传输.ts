@@ -34,13 +34,13 @@ function 解码名称范围(帧: unknown): { message: Record<string, unknown>; e
   }
   if (位置 !== 标记.length || !是对象(帧[1].params)) return;
   const event = { type: "thread/nameRange", field: 字段, range: 范围 };
-  if (!还原名称范围(帧[1], event)) return;
+  if (!校验名称范围(帧[1], event)) return;
   return { message: 帧[1], event };
 }
 
-export function 还原名称范围(message: Record<string, unknown>, event: unknown): unknown {
-  if (!是对象(event) || event.type !== "thread/nameRange") return event;
-  if (!是对象(message.params) || typeof event.field !== "number" || !Number.isInteger(event.field)
+function 校验名称范围(message: Record<string, unknown>, event: unknown): [string, string, number, number, number, number] | undefined {
+  if (!是对象(event) || event.type !== "thread/nameRange" || !是对象(message.params)
+      || typeof event.field !== "number" || !Number.isInteger(event.field)
       || event.field < 0 || event.field >= 6 || !Array.isArray(event.range) || event.range.length !== 4
       || !event.range.every((value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0)) return undefined;
   const thread = message.params[["threadId", "thread_id"][Math.floor(event.field / 3)]];
@@ -48,6 +48,14 @@ export function 还原名称范围(message: Record<string, unknown>, event: unkn
   const [threadStart, threadEnd, nameStart, nameEnd] = event.range as number[];
   if (typeof thread !== "string" || typeof name !== "string" || threadStart >= threadEnd || threadEnd > thread.length
       || nameStart >= nameEnd || nameEnd > name.length) return undefined;
+  return [thread, name, threadStart, threadEnd, nameStart, nameEnd];
+}
+
+export function 还原名称范围(message: Record<string, unknown>, event: unknown): unknown {
+  if (!是对象(event) || event.type !== "thread/nameRange") return event;
+  const 范围 = 校验名称范围(message, event);
+  if (!范围) return undefined;
+  const [thread, name, threadStart, threadEnd, nameStart, nameEnd] = 范围;
   return { type: "thread/nameUpdated", threadId: thread.slice(threadStart, threadEnd), name: name.slice(nameStart, nameEnd) };
 }
 
