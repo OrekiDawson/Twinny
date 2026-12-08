@@ -325,6 +325,26 @@ class Provider验收测试(unittest.TestCase):
             with self.subTest(entries=条目[0][0]), self.assertRaises(ValueError):
                 读取验收产物(*打包(条目))
 
+    def test_拒绝损坏或不支持的验收归档(self):
+        缓冲 = io.BytesIO()
+        with zipfile.ZipFile(缓冲, "w", compression=zipfile.ZIP_STORED) as 归档:
+            归档.writestr("provider-acceptance.json", '{"candidate_sha":"abc"}')
+        数据 = bytearray(缓冲.getvalue())
+        偏移 = 30 + len("provider-acceptance.json")
+        数据[偏移] ^= 1
+        数据 = bytes(数据)
+        元数据 = {"size_in_bytes": len(数据), "digest": "sha256:" + hashlib.sha256(数据).hexdigest()}
+        with self.assertRaisesRegex(ValueError, "无法读取验收产物"):
+            读取验收产物(元数据, 数据)
+
+        缓冲 = io.BytesIO()
+        with zipfile.ZipFile(缓冲, "w", compression=zipfile.ZIP_BZIP2) as 归档:
+            归档.writestr("provider-acceptance.json", "{}")
+        数据 = 缓冲.getvalue()
+        元数据 = {"size_in_bytes": len(数据), "digest": "sha256:" + hashlib.sha256(数据).hexdigest()}
+        with self.assertRaisesRegex(ValueError, "验收产物内容无效"):
+            读取验收产物(元数据, 数据)
+
     def test_验证可信工作流和产物来源(self):
         运行 = {"id": 12, "run_attempt": 1, "workflow_id": 34, "repository": {"id": 56},
                 "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,

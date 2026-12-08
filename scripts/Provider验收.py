@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 
 def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流编号):
@@ -164,11 +165,13 @@ def 读取验收产物(产物, 下载内容):
             条目 = 归档.infolist()
             if (len(条目) != 1 or 条目[0].filename != "provider-acceptance.json"
                     or 条目[0].is_dir() or 条目[0].flag_bits & 1
+                    or 条目[0].compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                     or not 0 < 条目[0].file_size <= 32768):
                 raise ValueError("验收产物内容无效")
             正文 = 归档.read(条目[0]).decode("utf-8")
         记录 = json.loads(正文, object_pairs_hook=唯一字段, parse_constant=拒绝非常数)
-    except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError, RuntimeError) as 错误:
+    except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError, RuntimeError,
+            EOFError, NotImplementedError, zlib.error) as 错误:
         raise ValueError("无法读取验收产物") from 错误
     if not isinstance(记录, dict):
         raise ValueError("验收记录必须是对象")
