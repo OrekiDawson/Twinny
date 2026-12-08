@@ -34,6 +34,7 @@ const 根评论查询: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      number headRefOid baseRefOid headRepository { nameWithOwner } url isDraft state
       comments(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes { id body createdAt url author { login } }
@@ -47,6 +48,7 @@ const 审查正文查询: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      number headRefOid baseRefOid headRepository { nameWithOwner } url isDraft state
       reviews(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes { id body state submittedAt url commit { oid } author { login } }
@@ -60,6 +62,7 @@ const 审查线程查询: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      number headRefOid baseRefOid headRepository { nameWithOwner } url isDraft state
       reviewThreads(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -79,6 +82,7 @@ const 线程评论查询: &str = r#"
 query($threadId: ID!, $cursor: String) {
   node(id: $threadId) {
     ... on PullRequestReviewThread {
+      pullRequest { number headRefOid baseRefOid headRepository { nameWithOwner } url isDraft state }
       comments(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes { id body createdAt url commit { oid } author { login } }
@@ -687,6 +691,7 @@ impl Kody服务 {
                 "comments",
                 &定位.仓库,
                 定位.拉取请求.编号,
+                &定位.拉取请求,
                 上下文,
             )
             .await?;
@@ -696,6 +701,7 @@ impl Kody服务 {
                 "reviews",
                 &定位.仓库,
                 定位.拉取请求.编号,
+                &定位.拉取请求,
                 上下文,
             )
             .await?;
@@ -705,6 +711,7 @@ impl Kody服务 {
                 "reviewThreads",
                 &定位.仓库,
                 定位.拉取请求.编号,
+                &定位.拉取请求,
                 上下文,
             )
             .await?;
@@ -725,10 +732,12 @@ impl Kody服务 {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or(Kody执行错误::输出无效("审查线程标识"))?;
-            评论.extend(self.读取线程评论全部分页(标识, 游标, 上下文).await?);
+            评论.extend(
+                self.读取线程评论全部分页(标识, 游标, &定位.拉取请求, 上下文)
+                    .await?,
+            );
             项["comments"] = json!({"nodes":评论});
         }
-        self.确认拉取请求未变化(&定位, 上下文).await?;
         Ok(json!({
             "repository":定位.仓库.全名(),
             "pullRequest":拉取请求协议值(&定位.拉取请求),
@@ -1117,6 +1126,7 @@ impl Kody服务 {
         路径: &str,
         仓库: &仓库身份,
         编号: u64,
+        快照: &拉取请求快照,
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
         let mut 结果 = Vec::new();
@@ -1144,6 +1154,7 @@ impl Kody服务 {
                 .await?;
             let 值 = serde_json::from_str::<Value>(&输出)
                 .map_err(|_| Kody执行错误::输出无效("GitHub GraphQL"))?;
+            校验分页快照(值.pointer("/data/repository/pullRequest"), 快照)?;
             let 连接 = 值
                 .pointer(&format!("/data/repository/pullRequest/{路径}"))
                 .ok_or(Kody执行错误::输出无效("GitHub GraphQL 分页"))?;
@@ -1165,6 +1176,7 @@ impl Kody服务 {
         &self,
         线程标识: &str,
         首个游标: Option<&str>,
+        快照: &拉取请求快照,
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
         let mut 结果 = Vec::new();
@@ -1191,6 +1203,7 @@ impl Kody服务 {
                 .await?;
             let 值 = serde_json::from_str::<Value>(&输出)
                 .map_err(|_| Kody执行错误::输出无效("GitHub GraphQL"))?;
+            校验分页快照(值.pointer("/data/node/pullRequest"), 快照)?;
             let 连接 = 值
                 .pointer("/data/node/comments")
                 .ok_or(Kody执行错误::输出无效("GitHub GraphQL 线程评论"))?;
@@ -2208,6 +2221,30 @@ pub fn 解析远端仓库(远端: &str) -> Option<仓库身份> {
     仓库身份::解析(路径.trim_end_matches(".git")).ok()
 }
 
+fn 校验分页快照(
+    值: Option<&Value>, 预期: &拉取请求快照
+) -> Result<(), Kody执行错误> {
+    let 值 = 值.ok_or(Kody执行错误::输出无效("GitHub GraphQL PR 快照"))?;
+    if !值.get("isDraft").is_some_and(Value::is_boolean)
+        || !值.get("state").is_some_and(Value::is_string)
+        || !值.get("headRepository").is_some_and(|仓库| {
+            仓库.is_null()
+                || 仓库
+                    .get("nameWithOwner")
+                    .and_then(Value::as_str)
+                    .and_then(|名称| 仓库身份::解析(名称).ok())
+                    .is_some()
+        })
+    {
+        return Err(Kody执行错误::输出无效("GitHub GraphQL PR 快照"));
+    }
+    let 快照 = 解析拉取请求(值).ok_or(Kody执行错误::输出无效("GitHub GraphQL PR 快照"))?;
+    if &快照 != 预期 {
+        return Err(Kody执行错误::拉取请求状态已变化);
+    }
+    Ok(())
+}
+
 fn 解析拉取请求(值: &Value) -> Option<拉取请求快照> {
     Some(拉取请求快照 {
         编号: 值.get("number")?.as_u64().filter(|值| *值 > 0)?,
@@ -2663,6 +2700,35 @@ mod tests {
     }
 
     #[test]
+    fn 分页快照缺失或变化时拒绝() {
+        let 值 = json!({"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/repo"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"});
+        let 预期 = 解析拉取请求(&值).unwrap();
+        assert!(校验分页快照(Some(&值), &预期).is_ok());
+        for 字段 in [
+            "number",
+            "headRefOid",
+            "baseRefOid",
+            "headRepository",
+            "url",
+            "isDraft",
+            "state",
+        ] {
+            let mut 不完整 = 值.clone();
+            不完整.as_object_mut().unwrap().remove(字段);
+            assert_eq!(
+                校验分页快照(Some(&不完整), &预期),
+                Err(Kody执行错误::输出无效("GitHub GraphQL PR 快照"))
+            );
+        }
+        let mut 变化 = 值.clone();
+        变化["headRefOid"] = json!("other");
+        assert_eq!(
+            校验分页快照(Some(&变化), &预期),
+            Err(Kody执行错误::拉取请求状态已变化)
+        );
+    }
+
+    #[test]
     fn 分页状态必须可验证且下一页必须有游标() {
         for 无效 in [
             json!({}),
@@ -3010,8 +3076,32 @@ fi
         });
         std::fs::write(&源码, r####"
 use std::env;
+use std::io::Write;
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        let 参数: Vec<String> = env::args().collect();
+        let 是续页 = 参数.iter().any(|值| 值 == "threadId=thread");
+        let 是线程 = 参数.iter().any(|值| 值.contains("reviewThreads(first"));
+        let 已变化 = std::path::Path::new("change-on-read").exists()
+            || (std::path::Path::new("aba-thread").exists() && 是线程)
+            || (std::path::Path::new("aba-reply").exists() && 是续页);
+        let 头提交 = if 已变化 { "new-head" } else { "head" };
+        let 快照 = format!(r#""number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN","#, 头提交);
+        let 值 = format!($($arg)*).replace("\"pullRequest\":{", &format!("\"pullRequest\":{{{快照}"))
+            .replace("\"node\":{", &format!("\"node\":{{\"pullRequest\":{{{}}},", 快照.trim_end_matches(',')));
+        std::println!("{}", 值);
+    }};
+}
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|x| x == "graphql") {
+        let mut 日志 = std::fs::OpenOptions::new().create(true).append(true).open("calls").unwrap();
+        let 查询 = args.iter().find(|x| x.starts_with("query=")).unwrap();
+        writeln!(日志, "graphql:{}:{}", args.iter().any(|x| x == "threadId=thread"), 查询.contains("headRefOid baseRefOid headRepository")).unwrap();
+    } else if args.iter().any(|x| x == "view") {
+        let mut 日志 = std::fs::OpenOptions::new().create(true).append(true).open("calls").unwrap();
+        writeln!(日志, "view").unwrap();
+    }
     if args.iter().any(|x| x == "graphql") {
         if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
         if std::path::Path::new("offline").exists() { std::process::exit(1); }
@@ -3093,6 +3183,7 @@ fn main() {
         }
         let 分页标记 = 临时目录.0.join("thread-pages");
         std::fs::write(&分页标记, "").unwrap();
+        std::fs::write(临时目录.0.join("calls"), "").unwrap();
         let 同步 = 服务
             .执行("/kody sync --repo example/repo --pr 108", &上下文)
             .await
@@ -3100,6 +3191,19 @@ fn main() {
         assert_eq!(同步["paginationComplete"], true);
         assert_eq!(同步["threads"][0]["comments"]["nodes"][0]["id"], "first");
         assert_eq!(同步["threads"][0]["comments"]["nodes"][1]["id"], "second");
+        let 调用 = std::fs::read_to_string(临时目录.0.join("calls")).unwrap();
+        assert_eq!(调用.lines().filter(|行| *行 == "view").count(), 1);
+        assert_eq!(
+            调用
+                .lines()
+                .filter(|行| *行 == "graphql:false:true")
+                .count(),
+            3
+        );
+        assert_eq!(
+            调用.lines().filter(|行| *行 == "graphql:true:true").count(),
+            1
+        );
         let 续页异常 = 临时目录.0.join("bad-next");
         std::fs::write(&续页异常, "").unwrap();
         assert_eq!(
@@ -3110,6 +3214,20 @@ fn main() {
             Kody执行错误::输出无效("GitHub GraphQL 分页状态")
         );
         std::fs::remove_file(续页异常).unwrap();
+        for 场景 in ["aba-thread", "aba-reply"] {
+            let 标记 = 临时目录.0.join(场景);
+            std::fs::write(&标记, "").unwrap();
+            for 查询 in [
+                "/kody sync --repo example/repo --pr 108",
+                "/kody findings --repo example/repo --pr 108 --new",
+            ] {
+                assert_eq!(
+                    服务.执行(查询, &上下文).await.unwrap_err(),
+                    Kody执行错误::拉取请求状态已变化
+                );
+            }
+            std::fs::remove_file(标记).unwrap();
+        }
         std::fs::remove_file(分页标记).unwrap();
         let 首次 = 服务.执行(命令, &上下文).await.unwrap();
         let 创建时间 = 服务.意见快照.lock().unwrap()[0].创建时间;
