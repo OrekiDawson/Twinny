@@ -1586,6 +1586,26 @@ mod tests {
     }
 
     #[test]
+    fn 首次隔离写盘失败时仅阻断受影响会话() {
+        let 根目录 = std::env::temp_dir().join(format!(
+            "twinny-隔离写盘失败-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(&根目录, "阻断目录创建").unwrap();
+        let mut 协调 = 多会话配对协调器::新建带持久化目录(根目录.clone());
+        协调.记录通知(&工具完成通知("受影响", "轮次", "调用", "completed"));
+        assert!(协调.内存是否已隔离("受影响"));
+        assert!(!协调.内存是否已隔离("健康"));
+        assert!(协调.持久隔离缓存.contains("受影响"));
+        assert!(!协调.持久隔离顺序.iter().any(|标识| 标识 == "受影响"));
+        fs::remove_file(根目录).unwrap();
+    }
+
+    #[test]
     fn 解除隔离删除标记失败时仅保留单会话隔离不触发全局降级() {
         let 唯一后缀 = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
