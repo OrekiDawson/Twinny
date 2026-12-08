@@ -2,11 +2,14 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 
 use super::connection::{Codex连接, 连接错误};
+use super::provider_switch::{切换核验器, 切换错误详情};
 
 #[derive(Debug, Error)]
 pub enum 会话错误 {
     #[error(transparent)]
     连接(#[from] 连接错误),
+    #[error("{0}")]
+    切换被拒绝(#[from] 切换错误详情),
     #[error("Codex returned a missing or unexpected thread ID")]
     会话标识无效,
     #[error("Thread-bound parameters cannot override threadId")]
@@ -249,8 +252,40 @@ impl Codex会话 {
         ))
     }
 
+    /// 跨 Provider 恢复旧会话前先校验授权与参数干净度，再用目标配置校对响应。
+    pub async fn 按核验器恢复(
+        连接: Codex连接,
+        核验器: &mut 切换核验器,
+        工作目录: &str,
+        附加参数: Option<&Map<String, Value>>,
+    ) -> Result<(Self, Value), 会话错误> {
+        let 参数 = 核验器.构造安全恢复参数(工作目录, 附加参数)?;
+        let 标识 = 参数
+            .get("threadId")
+            .and_then(Value::as_str)
+            .filter(|标识| !标识.is_empty())
+            .ok_or(会话错误::会话标识无效)?
+            .to_owned();
+        let 响应 = 连接.请求("thread/resume", 参数).await?;
+        核验器.核验恢复响应(&响应)?;
+        Ok((Self { 连接, 标识 }, 响应))
+    }
+
     pub fn 标识(&self) -> &str {
         &self.标识
+    }
+
+    pub async fn 按核验器手动压缩(
+        &self,
+        核验器: &mut 切换核验器,
+    ) -> Result<Value, 会话错误> {
+        let 参数 = 核验器.构造安全手动压缩参数()?;
+        if 参数.get("threadId").and_then(Value::as_str) != Some(self.标识.as_str()) {
+            return Err(会话错误::会话参数冲突);
+        }
+        let 响应 = self.连接.请求("thread/compact/start", 参数).await?;
+        核验器.核验压缩响应(&响应)?;
+        Ok(响应)
     }
 
     pub async fn 开始轮次(&self, 参数: Map<String, Value>) -> Result<Value, 会话错误> {
@@ -1482,5 +1517,105 @@ mod tests {
         assert!(会话.查询目标().await.unwrap()["goal"].is_null());
         assert!(matches!(连接.关闭().await, Ok(())));
         消费者.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn 跨供应商未授权恢复在发送请求前即被本地阻断() {
+        use super::super::provider_switch::{
+            供应商目标配置, 切换失败分类, 历史会话基线
+        };
+        use std::path::PathBuf;
+
+        let 进程 = test_app_server(
+            r#"if ($null -ne [Console]::In.ReadLine()) { exit 9 }"#,
+            r#"if IFS= read -r _; then exit 9; fi"#,
+        )
+        .await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 基线 = 历史会话基线 {
+            会话标识: "thread-switch-1".into(),
+            原供应商: "ikuncode".into(),
+            原模型: "gpt-6.1-terra".into(),
+            包含历史上下文: true,
+            配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
+        };
+        let 目标 = 供应商目标配置 {
+            供应商: "deepseek".into(),
+            模型: "deepseek-chat".into(),
+            端点: "https://api.deepseek.com/v1".into(),
+            推理强度: Some("medium".into()),
+            上下文窗口: Some(128_000),
+            配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
+        };
+        let mut 核验器 = 切换核验器::新建(基线, 目标).unwrap();
+        let 结果 = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None).await;
+        assert!(matches!(
+            结果,
+            Err(会话错误::切换被拒绝(ref 详情))
+                if 详情.分类 == 切换失败分类::缺少跨供应商转发授权
+        ));
+        assert!(matches!(连接.关闭().await, Ok(())));
+    }
+
+    #[tokio::test]
+    async fn 跨供应商已授权恢复与手动压缩核验目标模型和供应商() {
+        use super::super::provider_switch::{
+            供应商目标配置, 切换失败分类, 历史会话基线, 跨供应商转发授权, 转发数据范围,
+        };
+        use std::path::PathBuf;
+
+        let 进程 = test_app_server(
+            r#"$a=[Console]::In.ReadLine() | ConvertFrom-Json; if ($a.method -ne 'thread/resume' -or $a.params.threadId -ne 'thread-switch-1' -or $a.params.model -ne 'deepseek-chat' -or $a.params.modelProvider -ne 'deepseek') { exit 2 }; [Console]::Out.WriteLine('{"id":1,"result":{"thread":{"id":"thread-switch-1"},"model":"deepseek-chat","modelProvider":"deepseek","reasoningEffort":"medium"}}'); $b=[Console]::In.ReadLine() | ConvertFrom-Json; if ($b.method -ne 'thread/compact/start' -or $b.params.threadId -ne 'thread-switch-1' -or $b.params.model -ne 'deepseek-chat' -or $b.params.modelProvider -ne 'deepseek') { exit 3 }; [Console]::Out.WriteLine('{"id":2,"result":{"model":"deepseek-chat","modelProvider":"deepseek"}}'); $c=[Console]::In.ReadLine() | ConvertFrom-Json; if ($c.method -ne 'thread/compact/start') { exit 4 }; [Console]::Out.WriteLine('{"id":3,"result":{"model":"gpt-6.1-terra","modelProvider":"ikuncode"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *'"method":"thread/resume"'*'"model":"deepseek-chat"'*'"modelProvider":"deepseek"'*) ;; *) exit 2;; esac; printf '%s\n' '{"id":1,"result":{"thread":{"id":"thread-switch-1"},"model":"deepseek-chat","modelProvider":"deepseek","reasoningEffort":"medium"}}'; IFS= read -r b; case "$b" in *'"method":"thread/compact/start"'*'"model":"deepseek-chat"'*'"modelProvider":"deepseek"'*) ;; *) exit 3;; esac; printf '%s\n' '{"id":2,"result":{"model":"deepseek-chat","modelProvider":"deepseek"}}'; IFS= read -r c; case "$c" in *'"method":"thread/compact/start"'*) ;; *) exit 4;; esac; printf '%s\n' '{"id":3,"result":{"model":"gpt-6.1-terra","modelProvider":"ikuncode"}}'; exec sleep 60"#,
+        )
+        .await;
+        let (连接, _事件) = Codex连接::启动(进程);
+        let 基线 = 历史会话基线 {
+            会话标识: "thread-switch-1".into(),
+            原供应商: "ikuncode".into(),
+            原模型: "gpt-6.1-terra".into(),
+            包含历史上下文: true,
+            配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
+        };
+        let 目标 = 供应商目标配置 {
+            供应商: "deepseek".into(),
+            模型: "deepseek-chat".into(),
+            端点: "https://api.deepseek.com/v1".into(),
+            推理强度: Some("medium".into()),
+            上下文窗口: Some(128_000),
+            配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
+        };
+        let mut 核验器 = 切换核验器::新建(基线, 目标).unwrap();
+        let 授权 = 跨供应商转发授权 {
+            会话标识: "thread-switch-1".into(),
+            目标供应商: "deepseek".into(),
+            目标模型: "deepseek-chat".into(),
+            目标端点: "https://api.deepseek.com/v1".into(),
+            授权范围: vec![
+                转发数据范围::历史提示,
+                转发数据范围::工具输出,
+                转发数据范围::历史摘要,
+            ],
+            已明确授权: true,
+        };
+        核验器
+            .核验恢复与转发授权(Some(&授权), &[转发数据范围::历史提示])
+            .unwrap();
+
+        let (会话, _) = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None)
+            .await
+            .unwrap();
+        assert_eq!(会话.标识(), "thread-switch-1");
+
+        let 压缩成功 = 会话.按核验器手动压缩(&mut 核验器).await.unwrap();
+        assert_eq!(压缩成功["model"], "deepseek-chat");
+
+        let 压缩错模型 = 会话.按核验器手动压缩(&mut 核验器).await;
+        assert!(matches!(
+            压缩错模型,
+            Err(会话错误::切换被拒绝(ref 详情))
+                if 详情.分类 == 切换失败分类::压缩模型不一致
+        ));
+        assert!(matches!(连接.关闭().await, Ok(())));
     }
 }

@@ -119,6 +119,14 @@ impl 切换错误详情 {
     }
 }
 
+impl std::fmt::Display for 切换错误详情 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.分类.错误码(), self.脱敏摘要)
+    }
+}
+
+impl std::error::Error for 切换错误详情 {}
+
 /// 切换目标 Provider 与模型配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct 供应商目标配置 {
@@ -374,6 +382,36 @@ impl 切换核验器 {
         Ok(())
     }
 
+    pub fn 核验压缩响应(&mut self, 响应: &Value) -> Result<(), 切换错误详情> {
+        if !self.已核验转发授权 {
+            return self.记录失败(
+                切换失败分类::缺少跨供应商转发授权,
+                "未取得跨 Provider 转发授权前禁止采信上下文压缩响应",
+            );
+        }
+        let 包含模型或供应商 = 提取文本字段(
+            响应,
+            &[
+                "/model",
+                "/params/model",
+                "/contextCompaction/model",
+                "/params/contextCompaction/model",
+                "/turn/model",
+                "/params/turn/model",
+                "/modelProvider",
+                "/params/modelProvider",
+                "/contextCompaction/modelProvider",
+                "/params/contextCompaction/modelProvider",
+                "/params/provider",
+            ],
+        )
+        .is_some();
+        if 包含模型或供应商 {
+            return self.核验压缩事件模型一致(响应);
+        }
+        Ok(())
+    }
+
     pub fn 核验压缩事件模型一致(
         &mut self,
         载荷: &Value,
@@ -398,7 +436,9 @@ impl 切换核验器 {
             &[
                 "/params/model",
                 "/params/contextCompaction/model",
+                "/contextCompaction/model",
                 "/params/turn/model",
+                "/turn/model",
                 "/model",
             ],
         );
@@ -407,6 +447,7 @@ impl 切换核验器 {
             &[
                 "/params/modelProvider",
                 "/params/contextCompaction/modelProvider",
+                "/contextCompaction/modelProvider",
                 "/params/provider",
                 "/modelProvider",
             ],
