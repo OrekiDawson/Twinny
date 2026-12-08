@@ -501,6 +501,8 @@ fn 执行系统探测(mut 命令: Command, 截止: Instant) -> Option<Vec<u8>> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Command 持有可供重复 spawn 的输出端；只保留子进程中的写入端，读取侧才能收到 EOF。
+    drop(命令);
 
     // 同时排空标准输出和检查期限，避免子进程因写满缓冲区卡住。
     let 结果 = (|| {
