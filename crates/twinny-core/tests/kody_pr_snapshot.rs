@@ -435,7 +435,19 @@ fn 探测预留() {
                 Err(std::fs::TryLockError::WouldBlock)
             ));
         }
-        "free" => 文件.try_lock().unwrap(),
+        "free" => {
+            文件.try_lock().unwrap();
+            let 场景 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
+            if matches!(
+                场景.as_str(),
+                "lock" | "读取历史时头提交变化" | "最终历史时头提交变化"
+            ) {
+                assert!(
+                    matches!(std::fs::symlink_metadata(根.join(&标识)), Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound),
+                    "快照冲突后预留目录仍存在"
+                );
+            }
+        }
         _ => panic!("unexpected probe mode"),
     }
 }
