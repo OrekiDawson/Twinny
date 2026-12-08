@@ -604,7 +604,9 @@ impl 多会话配对协调器 {
             if let Err(错误) = fs::remove_file(&路径)
                 && 错误.kind() != std::io::ErrorKind::NotFound
             {
-                self.全局保守隔离 = true;
+                // 删除持久化隔离标记失败时仅保留单会话内存隔离，避免误伤其他健康会话；仅当缓存无处淘汰时再升级为全局保守隔离。
+                self.保留单会话缓存隔离(会话标识);
+                return;
             }
         }
         if let Some(追踪) = self.追踪器.get_mut(会话标识) {
@@ -814,30 +816,38 @@ impl 多会话配对协调器 {
         self.追踪器.get_mut(会话标识)
     }
 
+    fn 保留单会话缓存隔离(&mut self, 会话标识: &str) {
+        let 缓存 = &self.持久隔离缓存;
+        self.持久隔离顺序.retain(|标识| 缓存.contains(标识));
+        if self.持久隔离缓存.contains(会话标识) {
+            return;
+        }
+        if self.持久隔离缓存.len() >= 会话追踪上限 {
+            let Some(最旧) = self.持久隔离顺序.pop_front() else {
+                self.全局保守隔离 = true;
+                return;
+            };
+            self.持久隔离缓存.remove(&最旧);
+        }
+        self.持久隔离缓存.insert(会话标识.to_owned());
+    }
+
     fn 记录持久隔离(&mut self, 会话标识: &str) {
         let 已持久化 = if let Some(目录) = &self.隔离持久化目录 {
             写入隔离标记(目录, 会话标识).is_ok()
         } else {
             false
         };
+        if !已持久化 {
+            self.保留单会话缓存隔离(会话标识);
+            return;
+        }
         let 缓存 = &self.持久隔离缓存;
         self.持久隔离顺序.retain(|标识| 缓存.contains(标识));
         if self.持久隔离缓存.contains(会话标识) {
-            if 已持久化 && !self.持久隔离顺序.iter().any(|标识| 标识 == 会话标识)
-            {
+            if !self.持久隔离顺序.iter().any(|标识| 标识 == 会话标识) {
                 self.持久隔离顺序.push_back(会话标识.to_owned());
             }
-            return;
-        }
-        if !已持久化 {
-            if self.持久隔离缓存.len() >= 会话追踪上限 {
-                let Some(最旧) = self.持久隔离顺序.pop_front() else {
-                    self.全局保守隔离 = true;
-                    return;
-                };
-                self.持久隔离缓存.remove(&最旧);
-            }
-            self.持久隔离缓存.insert(会话标识.to_owned());
             return;
         }
         if self.持久隔离缓存.len() >= 会话追踪上限 {
@@ -1513,5 +1523,41 @@ mod tests {
         恢复协调.确认核对解除隔离("stale-disk");
         assert!(!恢复协调.是否已隔离("stale-disk"));
         let _ = fs::remove_dir_all(&恢复根);
+    }
+
+    #[test]
+    fn 解除隔离删除标记失败时仅保留单会话隔离不触发全局降级() {
+        let 唯一后缀 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let 根目录 = std::env::temp_dir().join(format!(
+            "twinny-unquarantine-fail-{}-{}",
+            std::process::id(),
+            唯一后缀
+        ));
+        let _ = fs::remove_dir_all(&根目录);
+        fs::create_dir_all(&根目录).expect("create root dir");
+
+        let 隔离目录 = 根目录.join("twinny-tool-call-isolated-v1");
+        let 阻塞路径 = 隔离标记路径(&隔离目录, "delete-fail");
+        fs::create_dir_all(&阻塞路径).expect("create blocking dir");
+        fs::write(阻塞路径.join("nested"), b"locked").expect("write child file");
+
+        let mut 协调 = 多会话配对协调器::新建带持久化目录(根目录.clone());
+        assert!(协调.是否已隔离("delete-fail"));
+
+        协调.确认核对解除隔离("delete-fail");
+        assert!(协调.内存是否已隔离("delete-fail"));
+        assert!(协调.是否已隔离("delete-fail"));
+        assert!(!协调.内存是否已隔离("healthy-other"));
+        assert!(!协调.是否已隔离("healthy-other"));
+
+        fs::remove_dir_all(&阻塞路径).expect("remove blocking dir");
+        协调.确认核对解除隔离("delete-fail");
+        assert!(!协调.内存是否已隔离("delete-fail"));
+        assert!(!协调.是否已隔离("delete-fail"));
+
+        let _ = fs::remove_dir_all(&根目录);
     }
 }
