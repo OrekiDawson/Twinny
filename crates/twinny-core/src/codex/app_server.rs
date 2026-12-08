@@ -1782,6 +1782,28 @@ pub(super) mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 写端关闭但根进程仍运行时有限等待并保留写入错误() {
+        let mut 进程 = test_app_server(
+            "",
+            r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; sleep 60"#,
+        )
+        .await;
+        assert!(matches!(
+            进程.next_event().await.unwrap(),
+            AppServerEvent::Notification(值) if 值["method"] == "ready"
+        ));
+        let 结果 = tokio::time::timeout(
+            Duration::from_secs(3),
+            进程.send(&serde_json::json!({"method": "test"})),
+        )
+        .await
+        .expect("写入失败后的等待必须有界");
+        assert!(matches!(结果, Err(super::AppServerError::Io(_))));
+        进程.清理报告().await;
+    }
+
     #[tokio::test]
     async fn exit_drain_has_a_fixed_deadline_with_open_pipes() {
         let mut process = test_app_server("exit 7", "exit 7").await;
