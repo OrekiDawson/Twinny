@@ -9,6 +9,7 @@ use super::connection::{
 use super::thread::{
     会话错误, 构造轮次启动, 构造轮次引导, 构造轮次请求, 轮次动作, 轮次启动选项, 轮次输入,
 };
+use super::tool_call_integrity::工具配对追踪器;
 use serde_json::Map;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -332,6 +333,7 @@ pub struct 轮次聚合 {
     回退期限: Option<Instant>,
     最终消息序号: u64,
     开始时间: Instant,
+    配对追踪: 工具配对追踪器,
 }
 
 impl 轮次聚合 {
@@ -340,6 +342,7 @@ impl 轮次聚合 {
             return Err(轮次聚合错误::会话标识无效);
         }
         Ok(Self {
+            配对追踪: 工具配对追踪器::新建(会话.clone()),
             会话,
             轮次: None,
             已确认: false,
@@ -417,7 +420,9 @@ impl 轮次聚合 {
             }
             let 轮次 = match 方法 {
                 "turn/started" | "turn/completed" => 参数.pointer("/turn/id"),
-                "item/completed" | "error" => 参数.get("turnId").or_else(|| 参数.get("turn_id")),
+                "item/started" | "item/completed" | "error" => {
+                    参数.get("turnId").or_else(|| 参数.get("turn_id"))
+                }
                 "thread/tokenUsage/updated" | "thread/goal/updated" | "thread/goal/cleared" => {
                     参数.get("turnId")
                 }
@@ -475,6 +480,27 @@ impl 轮次聚合 {
 
     pub fn 错误(&self) -> Option<&Value> {
         self.失败.as_ref()
+    }
+
+    pub fn 工具配对已隔离(&self) -> bool {
+        self.配对追踪.是否已隔离()
+    }
+
+    pub fn 工具配对诊断(&self) -> Option<Value> {
+        (self.配对追踪.诊断条数() > 0 || self.配对追踪.是否已隔离())
+            .then(|| self.配对追踪.脱敏诊断报告())
+    }
+
+    pub fn 记录工具服务端请求(&mut self, 请求: &Value) {
+        self.配对追踪.记录服务端请求(请求);
+    }
+
+    pub fn 完成工具服务端请求(&mut self, 请求标识: &Value) -> bool {
+        self.配对追踪.完成服务端请求(请求标识)
+    }
+
+    pub fn 记录工具传输中断(&mut self) {
+        self.配对追踪.记录传输中断();
     }
 
     pub fn 结果(&self) -> Option<Value> {
@@ -563,6 +589,7 @@ impl 轮次聚合 {
             {
                 return Ok(());
             }
+            self.配对追踪.记录通知(通知);
             事件.push(json!({"type":"error","params":参数}));
             if 参数.get("willRetry") != Some(&Value::Bool(true)) {
                 self.失败 = Some(参数.clone());
@@ -571,6 +598,10 @@ impl 轮次聚合 {
             return Ok(());
         }
         if 线程 != Some(self.会话.as_str()) {
+            return Ok(());
+        }
+        if matches!(方法, "thread/compacted" | "context/compacted") {
+            self.配对追踪.记录通知(通知);
             return Ok(());
         }
         let 轮次 = if 方法 == "turn/started" || 方法 == "turn/completed" {
@@ -583,8 +614,13 @@ impl 轮次聚合 {
         }
         match 方法 {
             "turn/started" => self.绑定通知轮次(轮次, 事件),
+            "item/started" => {
+                self.绑定通知轮次(轮次, 事件);
+                self.配对追踪.记录通知(通知);
+            }
             "item/completed" => {
                 self.绑定通知轮次(轮次, 事件);
+                self.配对追踪.记录通知(通知);
                 self.记录条目(&参数["item"], 轮次, true, 事件)?;
                 if 参数["item"]["type"] == "agentMessage"
                     && 参数["item"]["phase"] == "final_answer"
@@ -601,6 +637,7 @@ impl 轮次聚合 {
                     return Err(轮次聚合错误::轮次终态无效);
                 }
                 self.绑定通知轮次(轮次, 事件);
+                self.配对追踪.记录通知(通知);
                 if let Some(条目) = 参数["turn"]["items"].as_array() {
                     for 项 in 条目 {
                         self.记录条目(项, 轮次, false, 事件)?;
@@ -1075,5 +1112,57 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn 轮次聚合同步追踪工具配对并在缺失输出时隔离诊断() {
+        let mut 正常 = 轮次聚合::新建("a".into()).unwrap();
+        正常.记录通知(json!({
+            "method": "item/started",
+            "params": { "threadId": "a", "turnId": "t", "item": { "type": "commandExecution", "id": "call_ok", "callId": "call_ok" } }
+        })).unwrap();
+        正常.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        正常.记录通知(json!({
+            "method": "item/completed",
+            "params": { "threadId": "a", "turnId": "t", "item": { "type": "commandExecution", "id": "call_ok", "callId": "call_ok", "status": "completed" } }
+        })).unwrap();
+        正常.记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}})).unwrap();
+        assert!(!正常.工具配对已隔离());
+        assert!(正常.工具配对诊断().is_none());
+
+        let mut 异常 = 轮次聚合::新建("a".into()).unwrap();
+        异常.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        异常.记录通知(json!({
+            "method": "item/started",
+            "params": { "threadId": "a", "turnId": "t", "item": { "type": "mcpToolCall", "id": "call_lost", "callId": "call_lost" } }
+        })).unwrap();
+        异常.记录工具服务端请求(&json!({
+            "id": 9,
+            "method": "item/tool/call",
+            "params": { "threadId": "a", "turnId": "t", "callId": "call_lost" }
+        }));
+        assert!(异常.完成工具服务端请求(&json!(9)));
+        异常
+            .记录通知(json!({"method":"thread/compacted","params":{"threadId":"a"}}))
+            .unwrap();
+        异常.记录通知(json!({
+            "method": "error",
+            "params": { "threadId": "a", "turnId": "t", "willRetry": false, "error": { "message": "private-payload: No tool output found for tool call call_lost." } }
+        })).unwrap();
+        assert!(异常.工具配对已隔离());
+        let 诊断 = 异常.工具配对诊断().unwrap();
+        assert_eq!(诊断["isolated"], true);
+        assert_eq!(诊断["anomalies"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            诊断["anomalies"][0]["anomalyKind"],
+            "compaction_with_unpaired_calls"
+        );
+        assert_eq!(
+            诊断["anomalies"][1]["anomalyKind"],
+            "upstream_missing_tool_output"
+        );
+        assert_eq!(诊断["anomalies"][1]["callId"], "call_lost");
+        assert!(!诊断.to_string().contains("private-payload"));
+        异常.记录工具传输中断();
     }
 }

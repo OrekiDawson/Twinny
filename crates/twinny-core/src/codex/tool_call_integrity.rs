@@ -1,0 +1,887 @@
+use std::collections::{HashMap, VecDeque};
+
+use serde_json::{Value, json};
+
+const 在途调用上限: usize = 4096;
+const 已终态记录上限: usize = 4096;
+const 服务端请求上限: usize = 4096;
+const 全局归属上限: usize = 8192;
+const 诊断记录上限: usize = 256;
+const 标识长度上限: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 调用阶段 {
+    已启动,
+    已完成,
+    已失败,
+    已取消,
+    缺失输出,
+}
+
+impl 调用阶段 {
+    pub fn 协议名称(self) -> &'static str {
+        match self {
+            Self::已启动 => "started",
+            Self::已完成 => "completed",
+            Self::已失败 => "failed",
+            Self::已取消 => "cancelled",
+            Self::缺失输出 => "missing_output",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 配对异常类型 {
+    跨会话串用,
+    重复启动,
+    重复输出,
+    孤立或迟到输出,
+    轮次结束未配对,
+    压缩期存在未配对调用,
+    上游报告缺失工具输出,
+    状态超限保守隔离,
+    传输中断存在未配对调用,
+}
+
+impl 配对异常类型 {
+    pub fn 协议名称(self) -> &'static str {
+        match self {
+            Self::跨会话串用 => "cross_session_mismatch",
+            Self::重复启动 => "duplicate_start",
+            Self::重复输出 => "duplicate_output",
+            Self::孤立或迟到输出 => "orphan_or_late_output",
+            Self::轮次结束未配对 => "turn_ended_unpaired",
+            Self::压缩期存在未配对调用 => "compaction_with_unpaired_calls",
+            Self::上游报告缺失工具输出 => "upstream_missing_tool_output",
+            Self::状态超限保守隔离 => "capacity_limit_isolated",
+            Self::传输中断存在未配对调用 => "transport_interrupted_unpaired",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct 工具配对诊断 {
+    pub 会话标识: String,
+    pub 轮次标识: Option<String>,
+    pub 调用标识: Option<String>,
+    pub 请求标识: Option<String>,
+    pub 异常类型: 配对异常类型,
+    pub 观测阶段: Option<调用阶段>,
+    pub 已隔离: bool,
+    pub 可安全重放: bool,
+}
+
+impl 工具配对诊断 {
+    pub fn 协议值(&self) -> Value {
+        json!({
+            "threadId": self.会话标识,
+            "turnId": self.轮次标识,
+            "callId": self.调用标识,
+            "rpcRequestId": self.请求标识,
+            "anomalyKind": self.异常类型.协议名称(),
+            "observedStage": self.观测阶段.map(调用阶段::协议名称),
+            "isolated": self.已隔离,
+            "safeToReplay": self.可安全重放,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct 在途调用 {
+    轮次标识: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct 服务端请求关联 {
+    轮次标识: Option<String>,
+    调用标识: Option<String>,
+}
+
+/// 单会话工具调用与输出配对完整性追踪器，检测到配对异常时保守隔离当前会话。
+#[derive(Debug, Clone)]
+pub struct 工具配对追踪器 {
+    会话: String,
+    在途: HashMap<String, 在途调用>,
+    已终态: HashMap<String, 调用阶段>,
+    终态顺序: VecDeque<String>,
+    服务端请求: HashMap<String, 服务端请求关联>,
+    诊断: VecDeque<工具配对诊断>,
+    已隔离: bool,
+}
+
+impl 工具配对追踪器 {
+    pub fn 新建(会话: String) -> Self {
+        Self {
+            会话,
+            在途: HashMap::new(),
+            已终态: HashMap::new(),
+            终态顺序: VecDeque::new(),
+            服务端请求: HashMap::new(),
+            诊断: VecDeque::new(),
+            已隔离: false,
+        }
+    }
+
+    pub fn 会话标识(&self) -> &str {
+        &self.会话
+    }
+
+    pub fn 是否已隔离(&self) -> bool {
+        self.已隔离
+    }
+
+    pub fn 在途调用数(&self) -> usize {
+        self.在途.len()
+    }
+
+    pub fn 诊断条数(&self) -> usize {
+        self.诊断.len()
+    }
+
+    pub fn 确认核对解除隔离(&mut self) {
+        self.已隔离 = false;
+    }
+
+    pub fn 脱敏诊断报告(&self) -> Value {
+        let 记录: Vec<Value> = self.诊断.iter().map(工具配对诊断::协议值).collect();
+        let 在途列表: Vec<&str> = self.在途.keys().map(String::as_str).collect();
+        json!({
+            "threadId": self.会话,
+            "isolated": self.已隔离,
+            "inFlightCount": self.在途.len(),
+            "inFlightCallIds": 在途列表,
+            "anomalies": 记录,
+        })
+    }
+
+    pub fn 记录通知(&mut self, 通知: &Value) {
+        let 方法 = 通知.get("method").and_then(Value::as_str).unwrap_or("");
+        let 参数 = &通知["params"];
+        if let Some(线程) = 提取非空字段(参数, &["threadId", "thread_id"])
+            && 线程 != self.会话
+        {
+            return;
+        }
+        match 方法 {
+            "item/started" => self.处理调用启动(参数),
+            "item/completed" => self.处理调用完成(参数),
+            "turn/completed" => self.处理轮次完成(参数),
+            "thread/compacted" | "context/compacted" => self.处理上下文压缩(参数),
+            "error" => self.处理错误通知(参数),
+            _ => {}
+        }
+    }
+
+    pub fn 记录服务端请求(&mut self, 请求: &Value) {
+        let 参数 = &请求["params"];
+        let 请求标识 = 提取请求标识(请求.get("id"));
+        if let Some(线程) = 提取非空字段(参数, &["threadId", "thread_id"])
+            && 线程 != self.会话
+        {
+            self.隔离并记录(
+                None,
+                提取工具标识(参数),
+                请求标识,
+                配对异常类型::跨会话串用,
+                None,
+            );
+            return;
+        }
+        let Some(请求键) = 请求标识.clone() else {
+            return;
+        };
+        if self.服务端请求.len() >= 服务端请求上限 && !self.服务端请求.contains_key(&请求键)
+        {
+            self.隔离并记录(
+                提取轮次标识(参数),
+                提取工具标识(参数),
+                Some(请求键),
+                配对异常类型::状态超限保守隔离,
+                None,
+            );
+            return;
+        }
+        self.服务端请求.insert(
+            请求键,
+            服务端请求关联 {
+                轮次标识: 提取轮次标识(参数),
+                调用标识: 提取工具标识(参数),
+            },
+        );
+    }
+
+    pub fn 完成服务端请求(&mut self, 请求标识: &Value) -> bool {
+        let Some(请求键) = 提取请求标识(Some(请求标识)) else {
+            return false;
+        };
+        self.服务端请求.remove(&请求键).is_some()
+    }
+
+    pub fn 记录传输中断(&mut self) {
+        if self.在途.is_empty() && self.服务端请求.is_empty() {
+            return;
+        }
+        let 待记录: Vec<(String, Option<String>)> = self
+            .在途
+            .iter()
+            .map(|(调用标识, 项)| (调用标识.clone(), 项.轮次标识.clone()))
+            .collect();
+        for (调用标识, 轮次标识) in 待记录 {
+            self.隔离并记录(
+                轮次标识,
+                Some(调用标识),
+                None,
+                配对异常类型::传输中断存在未配对调用,
+                Some(调用阶段::已启动),
+            );
+        }
+        let 未结请求: Vec<(String, Option<String>, Option<String>)> = self
+            .服务端请求
+            .iter()
+            .map(|(请求键, 关联)| (请求键.clone(), 关联.轮次标识.clone(), 关联.调用标识.clone()))
+            .collect();
+        for (请求键, 轮次标识, 调用标识) in 未结请求 {
+            self.隔离并记录(
+                轮次标识,
+                调用标识,
+                Some(请求键),
+                配对异常类型::传输中断存在未配对调用,
+                None,
+            );
+        }
+    }
+
+    fn 处理调用启动(&mut self, 参数: &Value) {
+        let Some((调用标识, _)) = 提取工具调用条目(&参数["item"]) else {
+            return;
+        };
+        let 轮次标识 = 提取轮次标识(参数);
+        if let Some(旧记录) = self.在途.get(&调用标识) {
+            let 异常 = if 旧记录.轮次标识 != 轮次标识 {
+                配对异常类型::跨会话串用
+            } else {
+                配对异常类型::重复启动
+            };
+            self.隔离并记录(轮次标识, Some(调用标识), None, 异常, Some(调用阶段::已启动));
+            return;
+        }
+        if let Some(&旧阶段) = self.已终态.get(&调用标识) {
+            self.隔离并记录(
+                轮次标识,
+                Some(调用标识),
+                None,
+                配对异常类型::重复启动,
+                Some(旧阶段),
+            );
+            return;
+        }
+        if self.在途.len() >= 在途调用上限 {
+            self.隔离并记录(
+                轮次标识,
+                Some(调用标识),
+                None,
+                配对异常类型::状态超限保守隔离,
+                None,
+            );
+            return;
+        }
+        self.在途.insert(调用标识, 在途调用 { 轮次标识 });
+    }
+
+    fn 处理调用完成(&mut self, 参数: &Value) {
+        let Some((调用标识, 终态)) = 提取工具调用条目(&参数["item"]) else {
+            return;
+        };
+        let 轮次标识 = 提取轮次标识(参数);
+        if let Some(在途项) = self.在途.remove(&调用标识) {
+            if 在途项.轮次标识.is_some() && 轮次标识.is_some() && 在途项.轮次标识 != 轮次标识
+            {
+                self.记录终态(&调用标识, 调用阶段::缺失输出);
+                self.隔离并记录(
+                    轮次标识,
+                    Some(调用标识),
+                    None,
+                    配对异常类型::跨会话串用,
+                    Some(调用阶段::已启动),
+                );
+                return;
+            }
+            self.记录终态(&调用标识, 终态);
+            return;
+        }
+        if let Some(&既有阶段) = self.已终态.get(&调用标识) {
+            self.隔离并记录(
+                轮次标识,
+                Some(调用标识),
+                None,
+                配对异常类型::重复输出,
+                Some(既有阶段),
+            );
+            return;
+        }
+        self.记录终态(&调用标识, 终态);
+        self.隔离并记录(
+            轮次标识,
+            Some(调用标识),
+            None,
+            配对异常类型::孤立或迟到输出,
+            None,
+        );
+    }
+
+    fn 处理轮次完成(&mut self, 参数: &Value) {
+        let 轮次标识 = 参数
+            .pointer("/turn/id")
+            .and_then(Value::as_str)
+            .filter(|值| !值.is_empty() && 值.len() <= 标识长度上限)
+            .map(str::to_owned)
+            .or_else(|| 提取轮次标识(参数));
+        let Some(轮次) = 轮次标识 else {
+            return;
+        };
+        let 未配对: Vec<String> = self
+            .在途
+            .iter()
+            .filter(|(_, 项)| 项.轮次标识.as_deref() == Some(轮次.as_str()))
+            .map(|(调用标识, _)| 调用标识.clone())
+            .collect();
+        for 调用标识 in 未配对 {
+            self.在途.remove(&调用标识);
+            self.记录终态(&调用标识, 调用阶段::缺失输出);
+            self.隔离并记录(
+                Some(轮次.clone()),
+                Some(调用标识),
+                None,
+                配对异常类型::轮次结束未配对,
+                Some(调用阶段::已启动),
+            );
+        }
+        let 未结请求: Vec<String> = self
+            .服务端请求
+            .iter()
+            .filter(|(_, 关联)| 关联.轮次标识.as_deref() == Some(轮次.as_str()))
+            .map(|(请求键, _)| 请求键.clone())
+            .collect();
+        for 请求键 in 未结请求 {
+            if let Some(关联) = self.服务端请求.remove(&请求键) {
+                self.隔离并记录(
+                    关联.轮次标识,
+                    关联.调用标识,
+                    Some(请求键),
+                    配对异常类型::轮次结束未配对,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn 处理上下文压缩(&mut self, 参数: &Value) {
+        if self.在途.is_empty() {
+            return;
+        }
+        let 轮次标识 = 提取轮次标识(参数);
+        let 待记录: Vec<(String, Option<String>)> = self
+            .在途
+            .iter()
+            .map(|(调用标识, 项)| {
+                (
+                    调用标识.clone(),
+                    项.轮次标识.clone().or_else(|| 轮次标识.clone()),
+                )
+            })
+            .collect();
+        for (调用标识, 轮次) in 待记录 {
+            self.隔离并记录(
+                轮次,
+                Some(调用标识),
+                None,
+                配对异常类型::压缩期存在未配对调用,
+                Some(调用阶段::已启动),
+            );
+        }
+    }
+
+    fn 处理错误通知(&mut self, 参数: &Value) {
+        let 文本 = 参数
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .or_else(|| 参数.get("message").and_then(Value::as_str))
+            .unwrap_or("");
+        let Some(调用标识) = 提取缺失输出调用标识(文本) else {
+            return;
+        };
+        let 轮次标识 = 提取轮次标识(参数);
+        let 观测阶段 = if self.在途.remove(&调用标识).is_some() {
+            self.记录终态(&调用标识, 调用阶段::缺失输出);
+            Some(调用阶段::已启动)
+        } else {
+            self.已终态.get(&调用标识).copied()
+        };
+        self.隔离并记录(
+            轮次标识,
+            Some(调用标识),
+            None,
+            配对异常类型::上游报告缺失工具输出,
+            观测阶段,
+        );
+    }
+
+    fn 记录终态(&mut self, 调用标识: &str, 阶段: 调用阶段) {
+        if !self.已终态.contains_key(调用标识) {
+            if self.已终态.len() >= 已终态记录上限
+                && let Some(最旧) = self.终态顺序.pop_front()
+            {
+                self.已终态.remove(&最旧);
+            }
+            self.终态顺序.push_back(调用标识.to_owned());
+        }
+        self.已终态.insert(调用标识.to_owned(), 阶段);
+    }
+
+    fn 隔离并记录(
+        &mut self,
+        轮次标识: Option<String>,
+        调用标识: Option<String>,
+        请求标识: Option<String>,
+        异常类型: 配对异常类型,
+        观测阶段: Option<调用阶段>,
+    ) {
+        self.已隔离 = true;
+        if self.诊断.len() >= 诊断记录上限 {
+            self.诊断.pop_front();
+        }
+        self.诊断.push_back(工具配对诊断 {
+            会话标识: self.会话.clone(),
+            轮次标识,
+            调用标识,
+            请求标识,
+            异常类型,
+            观测阶段,
+            已隔离: true,
+            可安全重放: false,
+        });
+    }
+}
+
+/// 多会话工具调用配对协调器，确保单会话隔离与跨 Thread `call_id` 串用检测。
+#[derive(Debug, Default)]
+pub struct 多会话配对协调器 {
+    追踪器: HashMap<String, 工具配对追踪器>,
+    全局调用归属: HashMap<String, String>,
+    归属顺序: VecDeque<String>,
+}
+
+impl 多会话配对协调器 {
+    pub fn 新建() -> Self {
+        Self::default()
+    }
+
+    pub fn 会话(&self, 会话标识: &str) -> Option<&工具配对追踪器> {
+        self.追踪器.get(会话标识)
+    }
+
+    pub fn 是否已隔离(&self, 会话标识: &str) -> bool {
+        self.追踪器
+            .get(会话标识)
+            .is_some_and(工具配对追踪器::是否已隔离)
+    }
+
+    pub fn 记录通知(&mut self, 通知: &Value) {
+        let 方法 = 通知.get("method").and_then(Value::as_str).unwrap_or("");
+        let 参数 = &通知["params"];
+        let Some(会话标识) = 提取非空字段(参数, &["threadId", "thread_id"]) else {
+            return;
+        };
+        if matches!(方法, "item/started" | "item/completed")
+            && let Some((调用标识, _)) = 提取工具调用条目(&参数["item"])
+        {
+            if let Some(原会话) = self.全局调用归属.get(&调用标识)
+                && 原会话 != &会话标识
+            {
+                let 追踪 = self.获取或创建(&会话标识);
+                追踪.隔离并记录(
+                    提取轮次标识(参数),
+                    Some(调用标识),
+                    None,
+                    配对异常类型::跨会话串用,
+                    None,
+                );
+                return;
+            }
+            self.登记全局归属(&调用标识, &会话标识);
+        }
+        self.获取或创建(&会话标识).记录通知(通知);
+    }
+
+    pub fn 记录服务端请求(&mut self, 请求: &Value) {
+        let 参数 = &请求["params"];
+        let Some(会话标识) = 提取非空字段(参数, &["threadId", "thread_id"]) else {
+            return;
+        };
+        self.获取或创建(&会话标识).记录服务端请求(请求);
+    }
+
+    pub fn 完成服务端请求(&mut self, 会话标识: &str, 请求标识: &Value) -> bool {
+        self.追踪器
+            .get_mut(会话标识)
+            .is_some_and(|追踪| 追踪.完成服务端请求(请求标识))
+    }
+
+    pub fn 记录传输中断(&mut self) {
+        for 追踪 in self.追踪器.values_mut() {
+            追踪.记录传输中断();
+        }
+    }
+
+    fn 获取或创建(&mut self, 会话标识: &str) -> &mut 工具配对追踪器 {
+        self.追踪器
+            .entry(会话标识.to_owned())
+            .or_insert_with(|| 工具配对追踪器::新建(会话标识.to_owned()))
+    }
+
+    fn 登记全局归属(&mut self, 调用标识: &str, 会话标识: &str) {
+        if !self.全局调用归属.contains_key(调用标识) {
+            if self.全局调用归属.len() >= 全局归属上限
+                && let Some(最旧) = self.归属顺序.pop_front()
+            {
+                self.全局调用归属.remove(&最旧);
+            }
+            self.归属顺序.push_back(调用标识.to_owned());
+            self.全局调用归属
+                .insert(调用标识.to_owned(), 会话标识.to_owned());
+        }
+    }
+}
+
+pub fn 提取缺失输出调用标识(消息: &str) -> Option<String> {
+    const 前缀: &str = "No tool output found for tool call ";
+    let (_, 余下) = 消息.split_once(前缀)?;
+    let 原始 = 余下
+        .split(|字符: char| {
+            字符.is_whitespace() || matches!(字符, '.' | ',' | ';' | ':' | ')' | ']' | '"' | '\'')
+        })
+        .next()
+        .unwrap_or("");
+    if 原始.is_empty() || 原始.len() > 标识长度上限 {
+        return None;
+    }
+    Some(原始.to_owned())
+}
+
+fn 提取非空字段(对象: &Value, 候选键: &[&str]) -> Option<String> {
+    候选键.iter().find_map(|键| {
+        对象
+            .get(*键)
+            .and_then(Value::as_str)
+            .filter(|值| !值.is_empty() && 值.len() <= 标识长度上限)
+            .map(str::to_owned)
+    })
+}
+
+fn 提取轮次标识(参数: &Value) -> Option<String> {
+    提取非空字段(参数, &["turnId", "turn_id"])
+}
+
+fn 提取工具标识(参数: &Value) -> Option<String> {
+    提取非空字段(参数, &["callId", "call_id", "itemId", "item_id"])
+}
+
+fn 提取请求标识(标识: Option<&Value>) -> Option<String> {
+    let 值 = 标识?;
+    match 值 {
+        Value::String(文本) if !文本.is_empty() && 文本.len() <= 标识长度上限 => {
+            Some(文本.clone())
+        }
+        Value::Number(数字) => Some(数字.to_string()),
+        _ => None,
+    }
+}
+
+fn 是工具调用类型(类型: &str) -> bool {
+    matches!(
+        类型,
+        "commandExecution"
+            | "fileChange"
+            | "mcpToolCall"
+            | "dynamicToolCall"
+            | "webSearch"
+            | "customToolCall"
+            | "toolCall"
+            | "functionCall"
+            | "function_call"
+    )
+}
+
+fn 提取工具调用条目(条目: &Value) -> Option<(String, 调用阶段)> {
+    if !条目.is_object() {
+        return None;
+    }
+    let 类型 = 提取非空字段(条目, &["type", "kind"]).unwrap_or_default();
+    let 显式调用标识 = 提取非空字段(条目, &["callId", "call_id"]);
+    if !是工具调用类型(&类型) && 显式调用标识.is_none() {
+        return None;
+    }
+    let 调用标识 = 显式调用标识.or_else(|| 提取非空字段(条目, &["id"]))?;
+    let 阶段 = match 条目.get("status").and_then(Value::as_str) {
+        Some("failed" | "error") => 调用阶段::已失败,
+        Some("cancelled" | "canceled" | "declined" | "interrupted") => 调用阶段::已取消,
+        _ => 调用阶段::已完成,
+    };
+    Some((调用标识, 阶段))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn 工具启动通知(线程: &str, 轮次: &str, 调用: &str, 类型: &str) -> Value {
+        json!({
+            "method": "item/started",
+            "params": {
+                "threadId": 线程,
+                "turnId": 轮次,
+                "item": { "type": 类型, "id": 调用, "callId": 调用 }
+            }
+        })
+    }
+
+    fn 工具完成通知(线程: &str, 轮次: &str, 调用: &str, 状态: &str) -> Value {
+        json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": 线程,
+                "turnId": 轮次,
+                "item": { "type": "commandExecution", "id": 调用, "callId": 调用, "status": 状态 }
+            }
+        })
+    }
+
+    #[test]
+    fn 并行乱序工具调用正常配对时不误报隔离() {
+        let mut 追踪 = 工具配对追踪器::新建("t1".into());
+        追踪.记录通知(&工具启动通知(
+            "t1",
+            "turn1",
+            "call_1",
+            "commandExecution",
+        ));
+        追踪.记录通知(&工具启动通知("t1", "turn1", "call_2", "mcpToolCall"));
+        assert_eq!(追踪.在途调用数(), 2);
+        追踪.记录通知(&工具完成通知("t1", "turn1", "call_2", "completed"));
+        追踪.记录通知(&工具完成通知("t1", "turn1", "call_1", "completed"));
+        追踪.记录通知(&json!({
+            "method": "turn/completed",
+            "params": { "threadId": "t1", "turn": { "id": "turn1", "status": "completed" } }
+        }));
+        assert!(!追踪.是否已隔离());
+        assert_eq!(追踪.在途调用数(), 0);
+        assert_eq!(追踪.诊断条数(), 0);
+    }
+
+    #[test]
+    fn 轮次结束仍有未配对工具调用时隔离会话并输出脱敏诊断() {
+        let mut 追踪 = 工具配对追踪器::新建("t1".into());
+        追踪.记录通知(&工具启动通知(
+            "t1",
+            "turn1",
+            "call_a",
+            "commandExecution",
+        ));
+        追踪.记录通知(&工具启动通知("t1", "turn1", "call_b", "fileChange"));
+        追踪.记录通知(&工具完成通知("t1", "turn1", "call_a", "completed"));
+        追踪.记录通知(&json!({
+            "method": "turn/completed",
+            "params": { "threadId": "t1", "turn": { "id": "turn1", "status": "completed" } }
+        }));
+        assert!(追踪.是否已隔离());
+        assert_eq!(追踪.在途调用数(), 0);
+        let 报告 = 追踪.脱敏诊断报告();
+        assert_eq!(报告["isolated"], true);
+        assert_eq!(报告["anomalies"].as_array().unwrap().len(), 1);
+        assert_eq!(报告["anomalies"][0]["callId"], "call_b");
+        assert_eq!(报告["anomalies"][0]["anomalyKind"], "turn_ended_unpaired");
+        assert_eq!(报告["anomalies"][0]["observedStage"], "started");
+        assert_eq!(报告["anomalies"][0]["safeToReplay"], false);
+    }
+
+    #[test]
+    fn 重复启动重复输出和孤立输出均触发隔离() {
+        let mut 重复启动 = 工具配对追踪器::新建("t1".into());
+        重复启动.记录通知(&工具启动通知(
+            "t1",
+            "turn1",
+            "call_dup",
+            "commandExecution",
+        ));
+        重复启动.记录通知(&工具启动通知(
+            "t1",
+            "turn1",
+            "call_dup",
+            "commandExecution",
+        ));
+        assert!(重复启动.是否已隔离());
+        assert_eq!(
+            重复启动.脱敏诊断报告()["anomalies"][0]["anomalyKind"],
+            "duplicate_start"
+        );
+
+        let mut 重复输出 = 工具配对追踪器::新建("t1".into());
+        重复输出.记录通知(&工具启动通知(
+            "t1",
+            "turn1",
+            "call_x",
+            "commandExecution",
+        ));
+        重复输出.记录通知(&工具完成通知("t1", "turn1", "call_x", "completed"));
+        重复输出.记录通知(&工具完成通知("t1", "turn1", "call_x", "completed"));
+        assert!(重复输出.是否已隔离());
+        assert_eq!(
+            重复输出.脱敏诊断报告()["anomalies"][0]["anomalyKind"],
+            "duplicate_output"
+        );
+
+        let mut 孤立输出 = 工具配对追踪器::新建("t1".into());
+        孤立输出.记录通知(&工具完成通知(
+            "t1",
+            "turn1",
+            "call_orphan",
+            "completed",
+        ));
+        assert!(孤立输出.是否已隔离());
+        assert_eq!(
+            孤立输出.脱敏诊断报告()["anomalies"][0]["anomalyKind"],
+            "orphan_or_late_output"
+        );
+    }
+
+    #[test]
+    fn 提取并脱敏记录上游缺失工具输出错误() {
+        assert_eq!(
+            提取缺失输出调用标识(
+                "Invalid request: No tool output found for tool call call_abc_123."
+            )
+            .as_deref(),
+            Some("call_abc_123")
+        );
+        assert_eq!(提取缺失输出调用标识("unrelated error"), None);
+
+        let mut 追踪 = 工具配对追踪器::新建("t1".into());
+        追踪.记录通知(&工具启动通知(
+            "t1",
+            "turn1",
+            "call_secret_1",
+            "dynamicToolCall",
+        ));
+        追踪.记录通知(&json!({
+            "method": "error",
+            "params": {
+                "threadId": "t1",
+                "turnId": "turn1",
+                "error": { "message": "secret-token-xyz: No tool output found for tool call call_secret_1." }
+            }
+        }));
+        assert!(追踪.是否已隔离());
+        let 报告 = 追踪.脱敏诊断报告();
+        assert_eq!(
+            报告["anomalies"][0]["anomalyKind"],
+            "upstream_missing_tool_output"
+        );
+        assert_eq!(报告["anomalies"][0]["callId"], "call_secret_1");
+        assert_eq!(报告["anomalies"][0]["observedStage"], "started");
+        assert!(!报告.to_string().contains("secret-token-xyz"));
+    }
+
+    #[test]
+    fn 多会话协调器隔离跨线程串用且保留独立健康会话() {
+        let mut 协调 = 多会话配对协调器::新建();
+        协调.记录通知(&工具启动通知(
+            "thread-a",
+            "turn1",
+            "call_shared",
+            "commandExecution",
+        ));
+        协调.记录通知(&工具启动通知(
+            "thread-b",
+            "turn1",
+            "call_b_ok",
+            "webSearch",
+        ));
+        协调.记录通知(&工具完成通知(
+            "thread-a",
+            "turn1",
+            "call_shared",
+            "completed",
+        ));
+        // thread-c 异常收到曾属于 thread-a 的 call_id
+        协调.记录通知(&工具完成通知(
+            "thread-c",
+            "turn9",
+            "call_shared",
+            "completed",
+        ));
+        assert!(!协调.是否已隔离("thread-a"));
+        assert!(!协调.是否已隔离("thread-b"));
+        assert!(协调.是否已隔离("thread-c"));
+        assert_eq!(
+            协调.会话("thread-c").unwrap().脱敏诊断报告()["anomalies"][0]["anomalyKind"],
+            "cross_session_mismatch"
+        );
+    }
+
+    #[test]
+    fn 压缩与传输中断及服务端请求关联按在途状态精确隔离() {
+        let mut 协调 = 多会话配对协调器::新建();
+        协调.记录通知(&工具启动通知(
+            "active",
+            "turn1",
+            "call_in_flight",
+            "mcpToolCall",
+        ));
+        协调.记录服务端请求(&json!({
+            "id": 77,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "active", "turnId": "turn1", "callId": "call_in_flight" }
+        }));
+        协调.记录通知(&工具启动通知(
+            "idle",
+            "turn1",
+            "call_done",
+            "commandExecution",
+        ));
+        协调.记录通知(&工具完成通知(
+            "idle",
+            "turn1",
+            "call_done",
+            "completed",
+        ));
+        协调.记录通知(&json!({
+            "method": "thread/compacted",
+            "params": { "threadId": "active" }
+        }));
+        assert!(协调.是否已隔离("active"));
+        assert!(!协调.是否已隔离("idle"));
+        协调.记录传输中断();
+        assert!(!协调.是否已隔离("idle"));
+        assert!(协调.完成服务端请求("active", &json!(77)));
+        assert!(!协调.完成服务端请求("active", &json!(77)));
+    }
+
+    #[test]
+    fn 状态超过上限时保守隔离不无限增长() {
+        let mut 追踪 = 工具配对追踪器::新建("t-cap".into());
+        for 序号 in 0..=在途调用上限 {
+            追踪.记录通知(&工具启动通知(
+                "t-cap",
+                "turn1",
+                &format!("call_{序号}"),
+                "commandExecution",
+            ));
+        }
+        assert!(追踪.是否已隔离());
+        assert_eq!(追踪.在途调用数(), 在途调用上限);
+        assert_eq!(
+            追踪.脱敏诊断报告()["anomalies"][0]["anomalyKind"],
+            "capacity_limit_isolated"
+        );
+    }
+}
