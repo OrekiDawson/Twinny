@@ -512,7 +512,7 @@ use std::env;
 fn main() {
     let a: Vec<String> = env::args().collect();
     if a.iter().any(|v| v == "graphql") {
-        println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[{"id":"comment","body":"original review","author":{"login":"reviewer"}}],"pageInfo":{"hasNextPage":false}},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#);
+        println!("{}", r#"{"data":{"repository":{"pullRequest":{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/repo"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN","comments":{"nodes":[{"id":"comment","body":"original review","author":{"login":"reviewer"}}],"pageInfo":{"hasNextPage":false}},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#);
     } else if a.iter().any(|v| v == "view") {
         println!("{}", r#"{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/repo"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}"#);
     } else if a.iter().any(|v| v == "reviews") {
