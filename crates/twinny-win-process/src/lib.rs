@@ -22,5 +22,7 @@ pub fn 系统目录() -> Option<std::path::PathBuf> {
     if 长度 == 0 || 长度 >= 缓冲.len() {
         return None;
     }
-    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&缓冲[..长度])))
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+        &缓冲[..长度],
+    )))
 }
