@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from Provider验收 import 校验验收记录
+from Provider验收 import 校验工作流来源, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -21,6 +21,30 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_验证可信工作流和产物来源(self):
+        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+                "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        产物 = {"name": "provider-acceptance", "expired": False, "size_in_bytes": 100,
+                "workflow_run": {"id": 12, "head_sha": self.sha, "repository_id": 56,
+                                 "head_repository_id": 56}}
+        self.assertIsNone(校验工作流来源(运行, 产物, self.sha, 56, 34))
+        for 字段, 值 in (("head_sha", "b" * 40), ("head_branch", "other"),
+                        ("event", "pull_request"), ("conclusion", "failure"), ("workflow_id", 35)):
+            错误运行 = copy.deepcopy(运行)
+            错误运行[字段] = 值
+            with self.subTest(field=字段), self.assertRaises(ValueError):
+                校验工作流来源(错误运行, 产物, self.sha, 56, 34)
+        for 字段, 值 in (("expired", True), ("size_in_bytes", 65537), ("name", "other")):
+            错误产物 = copy.deepcopy(产物)
+            错误产物[字段] = 值
+            with self.subTest(field=字段), self.assertRaises(ValueError):
+                校验工作流来源(运行, 错误产物, self.sha, 56, 34)
+        错误产物 = copy.deepcopy(产物)
+        错误产物["workflow_run"]["id"] = 13
+        with self.assertRaises(ValueError):
+            校验工作流来源(运行, 错误产物, self.sha, 56, 34)
 
     def test_缺少第二目标不计通过(self):
         self.记录["authorized_targets"] = ["first"]

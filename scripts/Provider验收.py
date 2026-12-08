@@ -3,6 +3,44 @@
 import re
 
 
+def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流编号):
+    """Check metadata obtained from the GitHub API; caller must authenticate it."""
+    if not isinstance(候选提交, str) or not re.fullmatch(r"[0-9a-f]{40}", 候选提交):
+        raise ValueError("候选提交无效")
+    if any(type(值) is not int or 值 <= 0 for 值 in (仓库编号, 工作流编号)):
+        raise ValueError("可信来源配置无效")
+    if not isinstance(运行, dict) or not isinstance(产物, dict):
+        raise ValueError("验收来源无效")
+    运行编号 = 运行.get("id")
+    仓库 = 运行.get("repository")
+    头仓库 = 运行.get("head_repository")
+    if (
+        type(运行编号) is not int or 运行编号 <= 0
+        or 运行.get("workflow_id") != 工作流编号
+        or not isinstance(仓库, dict) or 仓库.get("id") != 仓库编号
+        or not isinstance(头仓库, dict) or 头仓库.get("id") != 仓库编号
+        or 运行.get("head_branch") != "main"
+        or 运行.get("head_sha") != 候选提交
+        or 运行.get("event") != "workflow_dispatch"
+        or 运行.get("status") != "completed"
+        or 运行.get("conclusion") != "success"
+    ):
+        raise ValueError("验收工作流来源不可信")
+    产物运行 = 产物.get("workflow_run")
+    大小 = 产物.get("size_in_bytes")
+    if (
+        产物.get("name") != "provider-acceptance"
+        or 产物.get("expired") is not False
+        or type(大小) is not int or not 0 < 大小 <= 65536
+        or not isinstance(产物运行, dict)
+        or 产物运行.get("id") != 运行编号
+        or 产物运行.get("head_sha") != 候选提交
+        or 产物运行.get("repository_id") != 仓库编号
+        or 产物运行.get("head_repository_id") != 仓库编号
+    ):
+        raise ValueError("验收产物来源不可信")
+
+
 def 校验验收记录(记录, 候选提交):
     if not isinstance(候选提交, str) or not re.fullmatch(r"[0-9a-f]{40}", 候选提交):
         raise ValueError("候选提交无效")
