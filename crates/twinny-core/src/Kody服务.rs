@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -379,6 +380,10 @@ impl Kody服务 {
                                     签名: 签名.clone(),
                                     已审提交,
                                     来源链接,
+                                    远端运行标识: 完成
+                                        .get("executionId")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
                                 },
                             );
                         Ok(json!({
@@ -451,6 +456,10 @@ impl Kody服务 {
                                         签名,
                                         已审提交,
                                         来源链接,
+                                        远端运行标识: 完成
+                                            .get("executionId")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
                                     },
                                 );
                             return Ok(json!({
@@ -462,15 +471,16 @@ impl Kody服务 {
                             }));
                         }
                         {
+                            let 历史协调 = 分析历史协调状态(&历史, &定位.拉取请求.头提交)?;
                             let mut 协调器 = self
                                 .审查协调器
                                 .lock()
                                 .map_err(|_| Kody执行错误::协调状态不可用)?;
-                            更新历史后的协调状态(
+                            应用历史协调状态(
                                 &mut 协调器,
                                 &键,
-                                &历史,
                                 &定位.拉取请求.头提交,
+                                &历史协调,
                             )?;
                         }
                         let 签名 = tokio::time::timeout_at(
@@ -522,6 +532,30 @@ impl Kody服务 {
                         })??;
                         if 写入前快照 != 定位.拉取请求 {
                             return Err(Kody执行错误::拉取请求状态已变化);
+                        }
+                        let 写入前历史 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.审查历史从(&定位, 上下文, 最终历史.len().saturating_add(1)),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("写入前审查历史查询"))??;
+                        if let Some(活动) = 活动审查(&写入前历史) {
+                            return Ok(json!({
+                                "status":"existing_review",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "active":活动,
+                                "pullRequest":拉取请求协议值(&定位.拉取请求),
+                            }));
+                        }
+                        if 写入前历史 != 最终历史 {
+                            return Ok(json!({
+                                "status":"coordination_busy",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "message":"审查历史已变化，请重新查询",
+                                "pullRequest":拉取请求协议值(&定位.拉取请求),
+                            }));
                         }
                         let 决定 = self
                             .审查协调器
@@ -624,6 +658,7 @@ impl Kody服务 {
         let (历史, 截断) = self
             .读取审查历史从(&定位, 上下文, 审查历史初始上限, true)
             .await?;
+        self.确认拉取请求未变化(&定位, 上下文).await?;
         let (覆盖, 活动, 当前) = 状态历史覆盖(&历史, &定位.拉取请求.头提交, 截断);
         Ok(json!({
             "status":覆盖,
@@ -693,6 +728,7 @@ impl Kody服务 {
             评论.extend(self.读取线程评论全部分页(标识, 游标, 上下文).await?);
             项["comments"] = json!({"nodes":评论});
         }
+        self.确认拉取请求未变化(&定位, 上下文).await?;
         Ok(json!({
             "repository":定位.仓库.全名(),
             "pullRequest":拉取请求协议值(&定位.拉取请求),
@@ -1310,6 +1346,20 @@ impl Kody服务 {
         解析拉取请求(&值).ok_or(Kody执行错误::输出无效("Pull Request"))
     }
 
+    async fn 确认拉取请求未变化(
+        &self,
+        定位: &定位结果,
+        上下文: &Kody运行上下文,
+    ) -> Result<(), Kody执行错误> {
+        let 最新 = self
+            .读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文)
+            .await?;
+        if 最新 != 定位.拉取请求 {
+            return Err(Kody执行错误::拉取请求状态已变化);
+        }
+        Ok(())
+    }
+
     async fn 审查历史(
         &self,
         定位: &定位结果,
@@ -1393,6 +1443,7 @@ impl Kody服务 {
                         "reviewedCommitSha":已审提交,
                         "status":状态,
                         "createdAt":项.get("createdAt").and_then(Value::as_str),
+                        "executionId":项.pointer("/automationExecution/uuid").and_then(Value::as_str),
                         "url":项.get("url").and_then(Value::as_str),
                     })
                 })
@@ -2247,27 +2298,109 @@ fn 可复用覆盖(历史: &[Value], 头提交: &str) -> Result<Option<Value>, K
     Ok(None)
 }
 
+struct 历史协调状态<'a> {
+    已覆盖: bool,
+    当前失败: bool,
+    运行位置: HashMap<&'a str, (usize, usize)>,
+    首个可确认失败: Option<usize>,
+    历史: &'a [Value],
+}
+
+fn 分析历史协调状态<'a>(
+    历史: &'a [Value],
+    头提交: &str,
+) -> Result<历史协调状态<'a>, Kody执行错误> {
+    let 已覆盖 = 可复用覆盖(历史, 头提交)?.is_some();
+    let 当前失败 = !已覆盖
+        && 历史.iter().any(|项| {
+            matches!(
+                项.get("status").and_then(Value::as_str),
+                Some("error" | "failed" | "partial_error")
+            ) && 项.get("reviewedCommitSha").and_then(Value::as_str) == Some(头提交)
+        });
+    let mut 运行位置 = HashMap::new();
+    if 当前失败 {
+        for (位置, 项) in 历史.iter().enumerate() {
+            if let Some(标识) = 项
+                .get("executionId")
+                .and_then(Value::as_str)
+                .filter(|值| !值.is_empty())
+            {
+                let 条目 = 运行位置.entry(标识).or_insert((位置, 0));
+                条目.1 += 1;
+            }
+        }
+    }
+    let 首个可确认失败 = if 当前失败 {
+        历史.iter().enumerate().find_map(|(位置, 项)| {
+            let 标识 = 项
+                .get("executionId")
+                .and_then(Value::as_str)
+                .filter(|值| !值.is_empty())?;
+            (matches!(
+                项.get("status").and_then(Value::as_str),
+                Some("error" | "failed" | "partial_error")
+            ) && 项.get("reviewedCommitSha").and_then(Value::as_str) == Some(头提交)
+                && 运行位置.get(标识).is_some_and(|条目| 条目.1 == 1))
+            .then_some(位置)
+        })
+    } else {
+        None
+    };
+    Ok(历史协调状态 {
+        已覆盖,
+        当前失败,
+        运行位置,
+        首个可确认失败,
+        历史,
+    })
+}
+
+fn 应用历史协调状态(
+    协调器: &mut 审查协调器,
+    键: &拉取请求键,
+    头提交: &str,
+    状态: &历史协调状态<'_>,
+) -> Result<(), Kody执行错误> {
+    if 状态.已覆盖 {
+        return Ok(());
+    }
+    if 状态.当前失败 {
+        for 完成 in 协调器.已完成(键).iter().filter(|项| 项.已审提交 == 头提交) {
+            let 标识 = 完成.远端运行标识.as_deref().filter(|项| !项.is_empty());
+            let 可确认 = 标识
+                .and_then(|值| 状态.运行位置.get(值))
+                .is_some_and(|&(位置, 次数)| {
+                    次数 == 1
+                        && 状态.历史[位置].get("status").and_then(Value::as_str) == Some("success")
+                        && 状态.历史[位置]
+                            .get("reviewedCommitSha")
+                            .and_then(Value::as_str)
+                            == Some(头提交)
+                        && 状态.首个可确认失败.is_some_and(|失败位置| 失败位置 < 位置)
+                });
+            if !可确认 {
+                return Err(Kody执行错误::输出无效(
+                    "同一提交存在成功缓存与失败记录，无法确认先后，未触发审查",
+                ));
+            }
+        }
+        协调器.清除提交的完成记录(键, 头提交);
+    } else {
+        协调器.标记失败(键);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn 更新历史后的协调状态(
     协调器: &mut 审查协调器,
     键: &拉取请求键,
     历史: &[Value],
     头提交: &str,
 ) -> Result<(), Kody执行错误> {
-    if 可复用覆盖(历史, 头提交)?.is_some() {
-        return Ok(());
-    }
-    let 当前失败 = 历史.iter().any(|项| {
-        matches!(
-            项.get("status").and_then(Value::as_str),
-            Some("error" | "failed" | "partial_error")
-        ) && 项.get("reviewedCommitSha").and_then(Value::as_str) == Some(头提交)
-    });
-    if 当前失败 {
-        协调器.清除未确认状态(键);
-    } else {
-        协调器.标记失败(键);
-    }
-    Ok(())
+    let 状态 = 分析历史协调状态(历史, 头提交)?;
+    应用历史协调状态(协调器, 键, 头提交, &状态)
 }
 
 fn 活动审查(历史: &[Value]) -> Option<Value> {
@@ -2349,7 +2482,142 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 历史缺失时保留成功缓存但当前失败时清除() {
+    fn 历史索引保持失败排序和标识校验() {
+        let 键 = 拉取请求键 {
+            仓库: 仓库身份::解析("example/repo").unwrap(),
+            编号: 108,
+        };
+        let 签名 = 审查请求签名 {
+            头提交: "head".into(),
+            配置指纹: "config".into(),
+            范围指纹: "scope".into(),
+            类型: 审查类型::增量,
+        };
+        let 成功 = json!({"status":"success", "reviewedCommitSha":"head", "executionId":"success"});
+        let 失败 = json!({"status":"failed", "reviewedCommitSha":"head", "executionId":"failure"});
+        let 情况 = [
+            (vec![失败.clone(), 成功.clone()], Some("success"), true),
+            (
+                vec![失败.clone(), 成功.clone(), 失败.clone()],
+                Some("success"),
+                false,
+            ),
+            (
+                vec![失败.clone(), 成功.clone(), 成功.clone()],
+                Some("success"),
+                false,
+            ),
+            (
+                vec![
+                    json!({"status":"failed", "reviewedCommitSha":"head"}),
+                    成功.clone(),
+                ],
+                Some("success"),
+                false,
+            ),
+            (
+                vec![
+                    json!({"status":"failed", "reviewedCommitSha":"head", "executionId":""}),
+                    成功.clone(),
+                ],
+                Some("success"),
+                false,
+            ),
+            (
+                vec![
+                    失败.clone(),
+                    json!({"status":"success", "reviewedCommitSha":"other", "executionId":"success"}),
+                ],
+                Some("success"),
+                false,
+            ),
+            (
+                vec![
+                    json!({"status":"failed", "reviewedCommitSha":"other", "executionId":"other"}),
+                    失败.clone(),
+                    成功.clone(),
+                ],
+                Some("success"),
+                true,
+            ),
+            (vec![失败.clone(), 成功.clone()], None, false),
+            (vec![失败.clone(), 成功.clone()], Some(""), false),
+            (
+                vec![
+                    失败.clone(),
+                    成功.clone(),
+                    json!({"status":"failed", "reviewedCommitSha":"other", "executionId":"failure"}),
+                ],
+                Some("success"),
+                false,
+            ),
+        ];
+        for (历史, 标识, 可重试) in 情况 {
+            let mut 协调器 = 审查协调器::default();
+            协调器.标记完成(
+                &键,
+                完成审查 {
+                    签名: 签名.clone(),
+                    已审提交: "head".into(),
+                    来源链接: String::new(),
+                    远端运行标识: 标识.map(str::to_owned),
+                },
+            );
+            assert_eq!(
+                更新历史后的协调状态(&mut 协调器, &键, &历史, "head").is_ok(),
+                可重试,
+                "{历史:?}"
+            );
+            let 决定 = 协调器.请求审查(键.clone(), 签名.clone());
+            assert!(
+                if 可重试 {
+                    matches!(决定, 审查请求决定::开始请求)
+                } else {
+                    matches!(决定, 审查请求决定::复用完成(_))
+                },
+                "{历史:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn 多个完成记录必须全部可确认才能清理() {
+        let 键 = 拉取请求键 {
+            仓库: 仓库身份::解析("example/repo").unwrap(),
+            编号: 108,
+        };
+        let 签名 = 审查请求签名 {
+            头提交: "head".into(),
+            配置指纹: "config".into(),
+            范围指纹: "scope".into(),
+            类型: 审查类型::增量,
+        };
+        let mut 协调器 = 审查协调器::default();
+        for 标识 in [Some("success"), None] {
+            协调器.标记完成(
+                &键,
+                完成审查 {
+                    签名: 签名.clone(),
+                    已审提交: "head".into(),
+                    来源链接: String::new(),
+                    远端运行标识: 标识.map(str::to_owned),
+                },
+            );
+        }
+        let 历史 = vec![
+            json!({"status":"failed", "reviewedCommitSha":"head", "executionId":"failure"}),
+            json!({"status":"success", "reviewedCommitSha":"head", "executionId":"success"}),
+        ];
+        assert!(更新历史后的协调状态(&mut 协调器, &键, &历史, "head").is_err());
+        assert_eq!(协调器.已完成(&键).len(), 2);
+        assert!(matches!(
+            协调器.请求审查(键, 签名),
+            审查请求决定::复用完成(_)
+        ));
+    }
+
+    #[test]
+    fn 远端历史回退时保留缓存并阻止重试() {
         let 键 = 拉取请求键 {
             仓库: 仓库身份::解析("example/repo").unwrap(),
             编号: 108,
@@ -2367,6 +2635,7 @@ mod tests {
                 签名: 签名.clone(),
                 已审提交: "head".into(),
                 来源链接: "https://example.test/review".into(),
+                远端运行标识: Some("success-id".into()),
             },
         );
         let 其他历史 = vec![json!({"status":"failed", "reviewedCommitSha":"other"})];
@@ -2378,7 +2647,18 @@ mod tests {
         let 未知 = vec![json!({"status":"unknown", "reviewedCommitSha":"head"})];
         assert!(更新历史后的协调状态(&mut 协调器, &键, &未知, "head").is_err());
         let 当前失败 = vec![json!({"status":"failed", "reviewedCommitSha":"head"})];
-        更新历史后的协调状态(&mut 协调器, &键, &当前失败, "head").unwrap();
+        assert!(更新历史后的协调状态(&mut 协调器, &键, &当前失败, "head").is_err());
+        assert!(matches!(
+            协调器.请求审查(键.clone(), 签名.clone()),
+            审查请求决定::复用完成(_)
+        ));
+        let 新失败 = vec![
+            json!({"status":"failed", "reviewedCommitSha":"head", "executionId":"failure-id"}),
+            json!({"status":"success", "reviewedCommitSha":"head", "executionId":"success-id"}),
+        ];
+        let 重复 = vec![新失败[0].clone(), 新失败[1].clone(), 新失败[1].clone()];
+        assert!(更新历史后的协调状态(&mut 协调器, &键, &重复, "head").is_err());
+        更新历史后的协调状态(&mut 协调器, &键, &新失败, "head").unwrap();
         assert_eq!(协调器.请求审查(键, 签名), 审查请求决定::开始请求);
     }
 
@@ -2733,6 +3013,7 @@ use std::env;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|x| x == "graphql") {
+        if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
         if std::path::Path::new("offline").exists() { std::process::exit(1); }
         if std::path::Path::new("bad-root").exists() {
             println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}"#);
@@ -2757,8 +3038,12 @@ fn main() {
         let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
         let nodes = (0..45).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
         println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}],"pageInfo":{{"hasNextPage":false}}}},"reviews":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}},"reviewThreads":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#, nodes);
+    } else if args.iter().any(|x| x == "reviews") {
+        if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
+        println!(r#"{{"runs":[{{"reviewedCommitSha":"head","automationExecution":{{"status":"success"}},"codeReviewTimeline":[{{"stageName":"AgentReviewStage","status":"success"}}]}}],"truncated":false}}"#);
     } else if args.iter().any(|x| x == "view") {
-        println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
+        let head = if std::path::Path::new("new-head").exists() { "new-head" } else { "head" };
+        println!(r#"{{"number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#, head);
     } else { println!("fixture"); }
 }
 "####).unwrap();
@@ -2782,6 +3067,18 @@ fn main() {
             截止时间: Instant::now() + std::time::Duration::from_secs(60),
         };
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
+        for 查询 in [
+            "/kody status --repo example/repo --pr 108",
+            "/kody sync --repo example/repo --pr 108",
+        ] {
+            std::fs::write(临时目录.0.join("change-on-read"), "").unwrap();
+            assert_eq!(
+                服务.执行(查询, &上下文).await.unwrap_err(),
+                Kody执行错误::拉取请求状态已变化
+            );
+            std::fs::remove_file(临时目录.0.join("change-on-read")).unwrap();
+            std::fs::remove_file(临时目录.0.join("new-head")).unwrap();
+        }
         for 场景 in ["bad-root", "bad-thread"] {
             let 标记 = 临时目录.0.join(场景);
             std::fs::write(&标记, "").unwrap();
@@ -2892,6 +3189,25 @@ fn main() {
                 .contains("容量已满")
         );
         std::fs::remove_file(临时目录.0.join("changed")).unwrap();
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
+            assert_eq!(缓存.len(), 2);
+            assert!(Arc::ptr_eq(&缓存[0].结果, &缓存[1].结果));
+            for 项 in 缓存.iter_mut() {
+                项.字节 = 意见快照字节上限 / 2;
+            }
+        }
+        let 独立快照 = 服务.执行(命令, &隔离上下文).await.unwrap();
+        assert_ne!(独立快照["snapshot"], 更新快照["snapshot"]);
+        for 快照 in [&首次, &更新快照] {
+            assert!(
+                服务
+                    .执行(快照["nextPage"].as_str().unwrap(), &上下文)
+                    .await
+                    .is_ok()
+            );
+        }
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);

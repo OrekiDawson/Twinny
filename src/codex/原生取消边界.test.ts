@@ -9,6 +9,133 @@ import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
 describe("原生桥接客户端请求取消", () => {
+  it("紧凑范围帧使用 Rust 指定的 UTF-16 范围并保持原始通知", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const transport = new 原生桥接传输(output, input);
+    const chunks: Buffer[] = [];
+    transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const ended = new Promise<void>((resolve) => transport.协议输入.once("end", resolve));
+    const message = { method: "thread/name/updated", params: { threadId: " t ", name: " 😀 " } };
+    output.end(`${JSON.stringify(["NABCBD", message])}\n`);
+    await ended;
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ method: transport.控制方法, params: {
+      type: "upstream/notification", message, event: { type: "thread/nameRange", field: 0, range: [1, 2, 1, 3] }
+    } });
+  });
+  it("拒绝无效的紧凑范围帧", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    transport.协议输入.on("error", () => {});
+    transport.协议输出.on("error", () => {});
+    const closed = new Promise<void>((resolve) => transport.协议输入.once("close", resolve));
+    output.end(`${JSON.stringify(["NABCBE", { params: { threadId: " t ", name: "x" } }])}\n`);
+    await closed;
+    expect(transport.协议输入.readableLength).toBe(0);
+  });
+  it("排队的超限输入块立即拒绝且不分发", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const transport = new 原生桥接传输(output, input);
+    transport.协议输入.on("error", () => {});
+    transport.协议输出.on("error", () => {});
+    const 内部 = transport as unknown as { 等待排空: boolean; 输入块: Buffer[]; 消费(): void };
+    内部.等待排空 = true;
+    const 超限块 = Buffer.alloc(8 * 1024 * 1024 + 1, 120);
+    const 关闭 = new Promise<void>((resolve) => transport.协议输入.once("close", resolve));
+    output.write(超限块);
+    await 关闭;
+    expect(transport.协议输入.readableLength).toBe(0);
+    expect(内部.输入块).toHaveLength(0);
+  });
+  it("背压期间上游复用输入块不会改变排队消息", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const 内部 = transport as unknown as { 等待排空: boolean; 消费(): void };
+    内部.等待排空 = true;
+    const 块 = Buffer.from(`${JSON.stringify({ type: "upstream", message: { method: "original" } })}\n`);
+    const chunks: Buffer[] = [];
+    transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
+    output.write(块);
+    块.fill(120);
+    内部.等待排空 = false;
+    内部.消费();
+    output.end();
+    await once(transport.协议输入, "end");
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ method: "original" });
+  });
+  it("同一块在首帧背压后保留剩余帧的独立副本", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const first = { type: "upstream", message: { method: "first", params: { data: "x".repeat(32 * 1024) } } };
+    const second = { type: "upstream", message: { method: "second" } };
+    const chunk = Buffer.from(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
+    output.write(chunk);
+    chunk.fill(120);
+    const parts: Buffer[] = [];
+    transport.协议输入.on("data", (part: Buffer) => parts.push(part));
+    output.end();
+    await once(transport.协议输入, "end");
+    expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method)).toEqual(["first", "second"]);
+  });
+  it("重入时重复发出同一块并复用内存，保留每次排队的内容", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const 内部 = transport as unknown as { 等待排空: boolean; 消费(): void };
+    const frame = (method: string) => `${JSON.stringify({ type: "upstream", message: { method } })}\n`;
+    const chunk = Buffer.from(frame("first") + frame("second"));
+    const parts: Buffer[] = [];
+    transport.协议输入.on("data", (part: Buffer) => {
+      parts.push(part);
+      if (parts.length === 1) {
+        内部.等待排空 = true;
+        output.emit("data", chunk);
+        chunk.fill(120);
+      }
+    });
+    transport.协议输入.on("error", () => {});
+    transport.协议输出.on("error", () => {});
+    output.emit("data", chunk);
+    内部.等待排空 = false;
+    内部.消费();
+    output.end();
+    await once(transport.协议输入, "end");
+    expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method))
+      .toEqual(["first", "second", "first", "second"]);
+  });
+  it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
+    const max = 8 * 1024 * 1024;
+    for (const [compact, extra] of [[false, 0], [false, 1], [true, 0], [true, 1]] as const) {
+      const output = new PassThrough();
+      const input = new PassThrough();
+      const transport = new 原生桥接传输(output, input);
+      const chunks: Buffer[] = [];
+      transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
+      const name = "n".repeat(4 * 1024 * 1024);
+      const message = { method: "thread/name/updated", params: { threadId: " t ", name: ` ${name} `, padding: "" } };
+      const marker = "NABCBhgggE";
+      const encode = () => JSON.stringify(compact ? [marker, message] : { type: "name/00_", message });
+      const empty = `${encode()}\n`;
+      message.params.padding = "x".repeat(max - Buffer.byteLength(empty) + extra);
+      const frame = `${encode()}\n`;
+      expect(Buffer.byteLength(frame)).toBe(max + extra);
+      transport.协议输入.on("error", () => {});
+      transport.协议输出.on("error", () => {});
+      const finished = new Promise<void>((resolve) => transport.协议输入.once(extra ? "close" : "end", resolve));
+      output.end(frame);
+      await finished;
+      const lines = Buffer.concat(chunks).toString().trimEnd().split("\n");
+      if (extra) expect(chunks).toHaveLength(0);
+      else {
+        expect(lines).toHaveLength(1);
+        const event = compact
+          ? { type: "thread/nameRange", field: 0, range: [1, 2, 1, name.length + 1] }
+          : { type: "thread/nameUpdated", threadId: "t", name };
+        expect(JSON.parse(lines[0])).toEqual({ method: transport.控制方法, params: { type: "upstream/notification", message, event } });
+        if (compact) expect(Buffer.byteLength(lines[0])).toBeLessThan(max + 512);
+      }
+    }
+  }, 30000);
   it("上游 EOF 后仍交付已缓冲的有效票据响应", async () => {
     const output = new PassThrough();
     const input = new PassThrough();

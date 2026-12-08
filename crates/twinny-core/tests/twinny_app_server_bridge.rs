@@ -315,6 +315,76 @@ fn 旧目标入口拒绝请求且不写入上游() {
 }
 
 #[test]
+fn 桥接统一解析kody命令且无效目标返回稳定错误() {
+    let (mut 桥, dir) = 启动();
+    桥.send(json!({
+        "type":"command/parse",
+        "requestId":"parse",
+        "input":"/kody status --repo OrekiDawson/Twinny --pr 63"
+    }));
+    let 解析 = 桥.next();
+    assert_eq!(解析["type"], "command/parseResponse", "{解析}");
+    assert_eq!(解析["requestId"], "parse", "{解析}");
+    assert_eq!(解析["result"]["command"]["namespace"], "kody", "{解析}");
+    assert_eq!(
+        解析["result"]["command"]["command"]["action"], "status",
+        "{解析}"
+    );
+    assert_eq!(
+        解析["result"]["command"]["command"]["target"]["repository"], "OrekiDawson/Twinny",
+        "{解析}"
+    );
+    assert_eq!(
+        解析["result"]["command"]["command"]["target"]["pullRequest"], 63,
+        "{解析}"
+    );
+
+    桥.send(json!({
+        "type":"command/parse",
+        "requestId":"invalid",
+        "input":"/kody status --repo ../Twinny"
+    }));
+    let 错误 = 桥.next();
+    assert_eq!(错误["type"], "command/parseResponse", "{错误}");
+    assert_eq!(错误["error"]["code"], "COMMAND_INVALID_ARGUMENT", "{错误}");
+    let 截止毫秒 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 10_000;
+    桥.send(json!({
+        "type":"command/execute",
+        "requestId":"execute",
+        "input":"/kody help",
+        "cwd":dir,
+        "actorProfile":"host",
+        "deadlineEpochMs":截止毫秒,
+    }));
+    let 执行 = 桥.next();
+    assert_eq!(执行["type"], "command/executeResponse", "{执行}");
+    assert_eq!(执行["requestId"], "execute", "{执行}");
+    assert_eq!(
+        执行["result"]["command"]["command"]["action"], "help",
+        "{执行}"
+    );
+    桥.send(json!({
+        "type":"command/execute",
+        "requestId":"guest",
+        "input":"/kody status",
+        "cwd":dir,
+        "actorProfile":"guest",
+        "deadlineEpochMs":截止毫秒,
+    }));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["error"]["code"], "COMMAND_PERMISSION_DENIED", "{拒绝}");
+    assert!(!dir.join("unexpected-goal-request.log").exists());
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 独立读取经过事件屏障且不绕过未知标记() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));

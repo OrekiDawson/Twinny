@@ -17,10 +17,11 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
@@ -32,6 +33,7 @@ use twinny_core::codex::goal_resume::{
 };
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
+use twinny_core::command_router::{命令协议值, 解析斜杠命令};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -98,6 +100,66 @@ fn 输出停滞原因(
     }
 }
 
+fn kody错误协议值(错误: &Kody执行错误) -> Value {
+    match 错误 {
+        Kody执行错误::命令无效(_) => json!({
+            "code":"COMMAND_INVALID_ARGUMENT",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::未选择拉取请求(候选) => json!({
+            "code":"PR_NOT_UNIQUE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+            "candidates":候选,
+        }),
+        Kody执行错误::程序缺失(_) => json!({
+            "code":"COMMAND_CAPABILITY_UNAVAILABLE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::权限拒绝 => json!({
+            "code":"COMMAND_PERMISSION_DENIED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::请求过期(_) => json!({
+            "code":"COMMAND_TIMEOUT",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::拉取请求状态已变化 => json!({
+            "code":"PR_STATE_CHANGED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::协调状态不可用 => json!({
+            "code":"COMMAND_FAILED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令失败(_, _)
+        | Kody执行错误::输出无效(_)
+        | Kody执行错误::工作树无效
+        | Kody执行错误::GitHub仓库无效
+        | Kody执行错误::尚未支持(_) => json!({
+            "code":"COMMAND_FAILED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令超时(_) => json!({
+            "code":"COMMAND_OUTCOME_UNKNOWN",
+            "outcomeUnknown":true,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令结果未知(_) => json!({
+            "code":"COMMAND_OUTCOME_UNKNOWN",
+            "outcomeUnknown":true,
+            "message":错误.to_string(),
+        }),
+    }
+}
+
 #[derive(Default)]
 struct 输出状态 {
     已结束: bool,
@@ -111,6 +173,30 @@ struct 配置 {
     hook: Option<String>,
     #[cfg(test)]
     测试闸门: Option<Arc<测试闸门>>,
+}
+
+type 名称字段范围 = (usize, usize, usize);
+
+fn 解析会话名称通知(消息: &Value) -> Option<(名称字段范围, 名称字段范围)> {
+    if 消息.get("id").is_some() || 消息.get("method")?.as_str()? != "thread/name/updated" {
+        return None;
+    }
+    let 参数 = 消息.get("params")?.as_object()?;
+    let 首个非空字符串 = |键: &[&str]| {
+        键.iter().enumerate().find_map(|(位置, 键)| {
+            let 文本 = 参数.get(*键)?.as_str()?;
+            let 文本 = 文本.trim_matches(|字符: char| matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'));
+            if 文本.is_empty() { return None; }
+            let 原文 = 参数.get(*键)?.as_str()?;
+            let 起点 = 原文[..原文.len() - 原文.trim_start_matches(|字符: char| matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')).len()].encode_utf16().count();
+            let 终点 = 起点 + 文本.encode_utf16().count();
+            Some((位置, 起点, 终点))
+        })
+    };
+    Some((
+        首个非空字符串(&["threadId", "thread_id"])?,
+        首个非空字符串(&["name", "threadName", "thread_name"])?,
+    ))
 }
 
 fn 解析主目录(
@@ -284,6 +370,70 @@ fn 输出(
         return Err("output unavailable or backlog full");
     }
     Ok(())
+}
+
+fn 上游通知帧(消息: Value, 范围协议: bool) -> Value {
+    if let Some((线程, 名称)) = 解析会话名称通知(&消息) {
+        if 范围协议
+            && [线程.1, 线程.2, 名称.1, 名称.2]
+                .iter()
+                .all(|值| *值 < (1 << 25))
+        {
+            const 字母: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut 标记 = String::from("N");
+            标记.push(字母[线程.0 * 3 + 名称.0] as char);
+            for mut 值 in [线程.1, 线程.2, 名称.1, 名称.2] {
+                loop {
+                    let 末段 = 值 < 32;
+                    标记.push(字母[(值 & 31) | if 末段 { 0 } else { 32 }] as char);
+                    值 >>= 5;
+                    if 末段 {
+                        break;
+                    }
+                }
+            }
+            return json!([标记, 消息]);
+        }
+        return json!({"type":format!("name/{}{}_", 线程.0, 名称.0), "message":消息});
+    }
+    // 为传输层二次封装预留空间，超大消息沿用旧桥回退。
+    if 消息.get("id").is_none()
+        && 消息.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated")
+        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
+        && 消息.get("params").is_some_and(Value::is_object)
+    {
+        let 路径 = [
+            "/params/totalTokens",
+            "/params/total_tokens",
+            "/params/usage/totalTokens",
+            "/params/usage/total_tokens",
+            "/params/usage/total/totalTokens",
+            "/params/usage/total/total_tokens",
+            "/params/total/totalTokens",
+            "/params/total/total_tokens",
+            "/params/tokenUsage/totalTokens",
+            "/params/tokenUsage/total_tokens",
+            "/params/tokenUsage/total/totalTokens",
+            "/params/tokenUsage/total/total_tokens",
+        ];
+        for 路径 in 路径 {
+            match 消息.pointer(路径) {
+                Some(Value::String(_)) => break,
+                Some(Value::Number(数字)) => {
+                    let 数字 = 数字.clone();
+                    return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/tokenUsageTotal", "totalTokens":数字}});
+                }
+                _ => {}
+            }
+        }
+    }
+    if 消息.get("id").is_none()
+        && 消息.get("method").and_then(Value::as_str) == Some("thread/name/updated")
+        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
+    {
+        return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/nameIgnored"}});
+    }
+    json!({"type":"upstream", "message":消息})
 }
 
 fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
@@ -918,6 +1068,10 @@ async fn 运行(
     let mut 恢复请求编号 = HashSet::<String>::new();
     let 独立读取额度 = Arc::new(tokio::sync::Semaphore::new(8));
     let mut 命令预算 = 在途命令预算::default();
+    let kody服务 = Arc::new(Kody服务::default());
+    let (kody发送, mut kody接收) = mpsc::channel::<(String, Value)>(8);
+    let mut kody预算 = 在途命令预算::default();
+    let mut kody请求编号 = HashSet::<String>::new();
     #[cfg(test)]
     if 配置.测试闸门.is_some()
         && let Ok(值) = std::env::var("TWINNY_TEST_COMMAND_BUDGET")
@@ -1056,7 +1210,7 @@ async fn 运行(
                         && let Some(项) = 活动.get_mut(线程) {
                         项.诊断.结束轮次(轮次, 状态);
                     }
-                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v, std::env::var_os("TWINNY_NAME_RANGE_V1").as_deref() == Some(std::ffi::OsStr::new("1")))) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
@@ -1171,6 +1325,11 @@ async fn 运行(
             },
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
+            },
+            Some((编号, 帧)) = kody接收.recv() => {
+                kody请求编号.remove(&编号);
+                kody预算.释放(&编号);
+                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
             },
             Some((线程, 操作, 代次)) = 失权接收.recv() => {
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
@@ -1407,6 +1566,100 @@ async fn 运行(
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
                             }
                         }
+                    },
+                    Some("command/parse") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("");
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("");
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 3)
+                            && !编号.is_empty()
+                            && 编号.len() <= 1024
+                            && !输入.is_empty()
+                            && 输入.len() <= 64 * 1024;
+                        let mut 帧 = json!({"type":"command/parseResponse","requestId":编号});
+                        if 有效 {
+                            match 解析斜杠命令(输入) {
+                                Ok(命令) => 帧["result"] = json!({"command":命令协议值(&命令)}),
+                                Err(错误) => 帧["error"] = json!({
+                                    "code":"COMMAND_INVALID_ARGUMENT",
+                                    "message":错误.to_string(),
+                                }),
+                            }
+                        } else {
+                            帧["error"] = json!({
+                                "code":"COMMAND_INVALID_ARGUMENT",
+                                "message":"invalid command parse request",
+                            });
+                        }
+                        if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                        continue;
+                    },
+                    Some("command/execute") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 工作树 = 消息.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 调用者 = 消息.get("actorProfile").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 截止毫秒 = 消息.get("deadlineEpochMs").and_then(Value::as_u64).unwrap_or(0);
+                        let 当前毫秒 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                        let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 6)
+                            && !编号.is_empty()
+                            && 编号.len() <= 1024
+                            && !输入.is_empty()
+                            && 输入.len() <= 64 * 1024
+                            && !工作树.is_empty()
+                            && 工作树.len() <= 4096
+                            && std::path::Path::new(&工作树).is_dir()
+                            && matches!(调用者.as_str(), "host" | "guest")
+                            && 截止毫秒 > 当前毫秒
+                            && 截止毫秒 <= 当前毫秒.saturating_add(30_000)
+                            && !kody请求编号.contains(&编号)
+                            && kody请求编号.len() < 64
+                            && kody预算.预留(&编号, 大小);
+                        if !有效 {
+                            if let Err(e) = 输出(输出队列, 字节, json!({
+                                "type":"command/executeResponse",
+                                "requestId":编号,
+                                "error":{
+                                    "code":"COMMAND_INVALID_REQUEST",
+                                    "outcomeUnknown":false,
+                                    "message":"invalid or duplicate command execution request",
+                                }
+                            })) { break Err(e.into()); }
+                            continue;
+                        }
+                        kody请求编号.insert(编号.clone());
+                        let 服务 = Arc::clone(&kody服务);
+                        let 发送 = kody发送.clone();
+                        let 响应编号 = 编号.clone();
+                        tokio::spawn(async move {
+                            let 上下文 = Kody运行上下文 {
+                                工作树: PathBuf::from(&工作树),
+                                配置指纹: "native-context-v1".into(),
+                                范围指纹: "changed-files".into(),
+                                调用者: if 调用者 == "host" {
+                                    Kody调用者::宿主
+                                } else {
+                                    Kody调用者::访客
+                                },
+                                截止时间: Instant::now()
+                                    + Duration::from_millis(截止毫秒.saturating_sub(当前毫秒)),
+                            };
+                            let 结果 = 服务.执行(&输入, &上下文).await;
+                            let 帧 = match 结果 {
+                                Ok(结果) => json!({
+                                    "type":"command/executeResponse",
+                                    "requestId":响应编号,
+                                    "result":结果,
+                                }),
+                                Err(错误) => json!({
+                                    "type":"command/executeResponse",
+                                    "requestId":响应编号,
+                                    "error":kody错误协议值(&错误),
+                                }),
+                            };
+                            let _ = 发送.send((响应编号, 帧)).await;
+                        });
+                        continue;
                     },
                     Some("goal/read") => {
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -1909,6 +2162,35 @@ async fn 运行(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-workspace-file"))
+        || first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image"))
+    {
+        let result = match (args.next(), args.next(), args.next()) {
+            (Some(root), Some(relative), None) => {
+                (if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image")) {
+                    twinny_core::workspace_file::read_generated_image
+                } else {
+                    twinny_core::workspace_file::read_workspace_file
+                })(
+                    std::path::Path::new(&root),
+                    std::path::Path::new(&relative),
+                    30 * 1024 * 1024,
+                )
+                .and_then(|bytes| std::io::stdout().lock().write_all(&bytes))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid workspace read arguments",
+            )),
+        };
+        if let Err(error) = result {
+            eprintln!("workspace read failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let (输入发送, 输入) = mpsc::channel(队列上限);
     输入线程(输入发送);
     let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
@@ -1964,7 +2246,114 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 名称帧不增加原始信封的长度() {
+        use super::*;
+        let 消息 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"x".repeat(1024 * 1024)}});
+        let 原始 = json!({"type":"upstream","message":消息.clone()});
+        let 帧 = 上游通知帧(消息, true);
+        assert!(serde_json::to_vec(&帧).unwrap().len() <= serde_json::to_vec(&原始).unwrap().len());
+        assert!(帧[0].as_str().unwrap().starts_with('N'));
+    }
+    #[test]
+    fn 名称通知在队列和字节边界整体交付() {
+        use super::*;
+        let 原始 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"n"}});
+        let 帧 = 上游通知帧(原始.clone(), true);
+        let 大小 = serde_json::to_vec(&帧).unwrap().len();
+        let (发送, mut 接收) = mpsc::channel(1);
+        let 字节 = AtomicUsize::new(0);
+        输出(&发送, &字节, 帧.clone()).unwrap();
+        assert_eq!(字节.load(Ordering::Acquire), 大小);
+        assert!(输出(&发送, &字节, 帧.clone()).is_err());
+        assert_eq!(字节.load(Ordering::Acquire), 大小);
+        let 收到: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
+        assert_eq!(收到[1], 原始);
+        assert!(收到[0].as_str().unwrap().starts_with('N'));
+        assert!(接收.try_recv().is_err());
+        字节.store(输出字节上限 - 大小 + 1, Ordering::Release);
+        assert!(输出(&发送, &字节, 帧).is_err());
+        assert_eq!(字节.load(Ordering::Acquire), 输出字节上限 - 大小 + 1);
+        assert!(接收.try_recv().is_err());
+    }
+    #[test]
+    fn 会话名称通知兼容字段和空白并忽略无效消息() {
+        use super::*;
+        assert_eq!(
+            解析会话名称通知(
+                &json!({"method":"thread/name/updated","params":{"threadId":"  ","thread_id":"\u{feff} t ","name":null,"threadName":" 标题 ","thread_name":"other"}})
+            ),
+            Some(((1, 2, 3), (1, 1, 3)))
+        );
+        assert_eq!(
+            解析会话名称通知(
+                &json!({"method":"thread/name/updated","params":{"threadId":"\u{0085}","name":"x"}})
+            )
+            .unwrap(),
+            ((0, 0, 1), (0, 0, 1))
+        );
+        for 消息 in [
+            json!({"method":"thread/name/updated","id":null,"params":{"threadId":"t","name":"n"}}),
+            json!({"method":"thread/name/updated","params":[]}),
+            json!({"method":"thread/name/updated","params":{"threadId":" ","name":"n"}}),
+            json!({"method":"other","params":{"threadId":"t","name":"n"}}),
+        ] {
+            assert!(解析会话名称通知(&消息).is_none());
+        }
+    }
+    #[test]
+    fn 无效名称通知携带判定并保留大消息回退() {
+        let 消息 = json!({"method":"thread/name/updated","params":{"threadId":" ","name":"x"}});
+        let 帧 = 上游通知帧(消息.clone(), true);
+        assert_eq!(帧["message"], 消息);
+        assert_eq!(帧["derivedEvent"]["type"], "thread/nameIgnored");
+        let 大消息 = json!({"method":"thread/name/updated","params":{"threadId":" ","name":"x"},"extra":"x".repeat(行上限 - 1000)});
+        let 帧 = 上游通知帧(大消息.clone(), true);
+        assert_eq!(帧["message"], 大消息);
+        assert!(帧.get("derivedEvent").is_none());
+        let 请求 = json!({"id": 1, "method":"thread/name/updated"});
+        assert!(上游通知帧(请求, true).get("derivedEvent").is_none());
+    }
+    #[test]
+    fn 用量数字按旧字段优先级解析并保留字符串回退() {
+        let 消息 = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","usage":{"total":{"total_tokens":42}},"tokenUsage":{"totalTokens":99}}});
+        let 帧 = 上游通知帧(消息.clone(), true);
+        assert_eq!(帧["message"], 消息);
+        assert_eq!(帧["derivedEvent"]["totalTokens"], 42);
+        let 字符串 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":"0x10","usage":{"totalTokens":42}}});
+        assert!(上游通知帧(字符串, true).get("derivedEvent").is_none());
+        let 无效值 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":false,"usage":{"totalTokens":0}}});
+        assert_eq!(上游通知帧(无效值, true)["derivedEvent"]["totalTokens"], 0);
+        let 大消息 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":42},"extra":"x".repeat(行上限 - 1000)});
+        assert!(上游通知帧(大消息, true).get("derivedEvent").is_none());
+    }
+    #[test]
+    fn 紧凑范围帧最坏开销不超过旧信封() {
+        use super::*;
+        let 消息 = json!({"method":"thread/name/updated","params":{"threadId":format!("{}😀{}", " ".repeat(500_000), " ".repeat(500_000)),"name":format!("{}x{}", " ".repeat(500_000), " ".repeat(500_000))}});
+        let 旧帧 = json!({"type":"upstream","message":消息.clone()});
+        assert!(
+            serde_json::to_vec(&上游通知帧(消息.clone(), true))
+                .unwrap()
+                .len()
+                <= serde_json::to_vec(&旧帧).unwrap().len()
+        );
+        assert_eq!(
+            解析会话名称通知(&消息),
+            Some(((0, 500_000, 500_002), (0, 500_000, 500_001)))
+        );
+        assert_eq!(上游通知帧(消息, false)["type"], "name/00_");
+    }
     use super::*;
+
+    #[test]
+    fn 状态变化与超时使用不同错误代码() {
+        let 状态变化 = kody错误协议值(&Kody执行错误::拉取请求状态已变化);
+        let 超时 = kody错误协议值(&Kody执行错误::请求过期("查询"));
+        assert_eq!(状态变化["code"], "PR_STATE_CHANGED");
+        assert_eq!(状态变化["outcomeUnknown"], false);
+        assert_eq!(超时["code"], "COMMAND_TIMEOUT");
+    }
 
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {

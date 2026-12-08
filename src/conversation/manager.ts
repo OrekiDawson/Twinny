@@ -52,6 +52,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
+import type { Kody执行结果 } from "../codex/原生桥接传输.js";
 import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
@@ -562,9 +563,10 @@ export interface LarkFileDownloader {
     size: number;
     contentType?: string;
   }>;
-  uploadImage?(params: { filePath: string; fileName?: string; contentType?: string }): Promise<{ imageKey: string; raw?: unknown }>;
+  uploadImage?(params: { filePath: string; body?: Buffer; fileName?: string; contentType?: string }): Promise<{ imageKey: string; raw?: unknown }>;
   uploadFile?(params: {
     filePath: string;
+    body?: Buffer;
     fileName?: string;
     fileType?: string;
     contentType?: string;
@@ -841,6 +843,12 @@ export interface CodexBridge {
     onSetThreadName?: (request: CodexSetThreadNameToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
     onDynamicToolCall?: (request: CodexTwinnyDynamicToolRequest) => Promise<CodexDynamicToolCallResponse> | CodexDynamicToolCallResponse;
   }): Promise<CodexTurnResult>;
+  执行原生命令?(params: {
+    profile: ProfileName;
+    input: string;
+    cwd: string;
+    timeoutMs?: number;
+  }): Promise<Kody执行结果>;
 }
 
 export interface LarkResponder {
@@ -905,6 +913,8 @@ export interface ConversationManagerOptions {
   config: TwinnyConfig;
   repository: ConversationRepository;
   workspaces: WorkspaceManagerLike;
+  readWorkspaceFile?: (workspace: string, relative: string) => Promise<Buffer>;
+  readGeneratedImage?: (codexHome: string, relative: string) => Promise<Buffer>;
   codex: CodexBridge;
   lark: LarkResponder;
   larkUsers?: LarkUserDirectory;
@@ -2875,6 +2885,20 @@ export class ConversationManager {
     }
 
     message.text = routed.text;
+    const 原生命令输入 = 原生命令命名空间输入(message.text);
+    if (原生命令输入) {
+      if (await this.rejectUnauthorizedP2pBestEffort(context, message)) {
+        return;
+      }
+      const 控制路由: ParsedCommand = { kind: "help" };
+      const route = await this.recordIncomingMessage(state, context, message, 控制路由);
+      try {
+        await this.handleKodyCommand(state, context, message, 原生命令输入);
+      } finally {
+        this.captureMessageReceived(state, context, message, route, state.pendingBatch.length);
+      }
+      return;
+    }
     const parseOptions = commandParseOptionsForMessage(message);
     const initialProgram = parseCommandProgram(message.text, parseOptions);
     const parsed = firstParsedCommand(initialProgram) ?? routed.parsed;
@@ -6003,6 +6027,47 @@ export class ConversationManager {
       await this.replyStatusCardBestEffort(anchorMessageId, card, { replyInThread: true });
     } else {
       await this.replyStatusCardBestEffort(message.messageId, card);
+    }
+    await this.markMessagesCompletedBestEffort([message.messageId]);
+  }
+
+  private async handleKodyCommand(
+    state: ConversationState,
+    context: MessageContext,
+    message: IncomingLarkMessage,
+    text: string
+  ): Promise<void> {
+    const 发送结果 = async (内容: string) => {
+      if (!isGroupConversationType(context.type)) {
+        await this.replyControlBestEffort(message.messageId, 内容);
+        return;
+      }
+      try {
+        await this.options.lark.sendTextToOpenId(message.senderOpenId, 内容);
+      } catch (error) {
+        this.log.warn({ error, openId: message.senderOpenId }, "failed to send direct lark control message");
+        await this.replyControlBestEffort(message.messageId, "Kody 结果私信投递失败，请到私聊查询状态。");
+      }
+    };
+    if (!this.options.codex.执行原生命令) {
+      await 发送结果("Kody 原生命令路由不可用，未执行任何审查请求。");
+      await this.markMessagesCompletedBestEffort([message.messageId]);
+      return;
+    }
+    try {
+      const 工作树 = state.active?.workspace ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
+      const 结果 = await this.options.codex.执行原生命令({
+        profile: profileForSender(this.options.config, message.senderOpenId),
+        input: text,
+        cwd: 工作树,
+        timeoutMs: 25_000
+      });
+      const 显示 = typeof 结果.display === "string" && 结果.display.trim()
+        ? 结果.display
+        : "Kody 命令已完成，但当前原生桥接未返回兼容展示；请更新 Twinny。";
+      await 发送结果(显示);
+    } catch (错误) {
+      await 发送结果(`Kody 命令执行失败：${toErrorMessage(错误)}`);
     }
     await this.markMessagesCompletedBestEffort([message.messageId]);
   }
@@ -14300,7 +14365,7 @@ export class ConversationManager {
             active.finalAgentMessageText,
             active.sawAgentMessagePhase === true
           );
-      const output = await this.prepareAgentFinalCardOutputForLark(final.text, active.workspace, active.generatedImagePaths);
+      const output = await this.prepareAgentFinalCardOutputForLark(final.text, active.workspace, active.profile, active.generatedImagePaths);
       if (active.kind === "side") {
         this.rememberSideSessionTerminalOutput(state, active, "finished", final.processMessages, {
           finalText: final.text,
@@ -15341,13 +15406,14 @@ export class ConversationManager {
       }
 
       try {
-        const file = await resolveWorkspaceFileForLark(directive.path, workspace);
+        const file = await resolveWorkspaceFileForLark(directive.path, workspace, this.options.readWorkspaceFile);
         if (directive.tag === "img") {
           if (!this.options.larkFiles?.uploadImage) {
             throw new Error("Lark image uploader is not configured");
           }
           const uploaded = await this.options.larkFiles.uploadImage({
             filePath: file.filePath,
+            body: file.body,
             fileName: file.fileName,
             contentType: contentTypeForFileName(file.fileName)
           });
@@ -15360,6 +15426,7 @@ export class ConversationManager {
         }
         const uploaded = await this.options.larkFiles.uploadFile({
           filePath: file.filePath,
+          body: file.body,
           fileName: file.fileName,
           fileType: directive.tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName),
           contentType: contentTypeForFileName(file.fileName)
@@ -15384,6 +15451,7 @@ export class ConversationManager {
   private async prepareAgentFinalCardOutputForLark(
     text: string,
     workspace: string,
+    profile: ProfileName,
     generatedImagePaths: string[] = []
   ): Promise<PreparedAgentCardReply> {
     const larkMarkdown = renderLocalPathMarkdownLinksAsCode(text);
@@ -15440,13 +15508,14 @@ export class ConversationManager {
       }
 
       try {
-        const file = await resolveWorkspaceFileForLark(directive.path, workspace);
+        const file = await resolveWorkspaceFileForLark(directive.path, workspace, this.options.readWorkspaceFile);
         if (directive.tag === "img") {
           if (!this.options.larkFiles?.uploadImage) {
             throw new Error("Lark image uploader is not configured");
           }
           const uploaded = await this.options.larkFiles.uploadImage({
             filePath: file.filePath,
+            body: file.body,
             fileName: file.fileName,
             contentType: contentTypeForFileName(file.fileName)
           });
@@ -15459,6 +15528,7 @@ export class ConversationManager {
         }
         const uploaded = await this.options.larkFiles.uploadFile({
           filePath: file.filePath,
+          body: file.body,
           fileName: file.fileName,
           fileType: directive.tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName),
           contentType: contentTypeForFileName(file.fileName)
@@ -15480,10 +15550,21 @@ export class ConversationManager {
           if (!this.options.larkFiles?.uploadImage) {
             throw new Error("Lark image uploader is not configured");
           }
+          const codexHome = this.options.profiles.codexHomeFor(profile);
+          const generatedRoot = path.join(codexHome, "generated_images");
+          const inWorkspace = isPathInside(path.resolve(imagePath), path.resolve(workspace));
+          if (!inWorkspace && !isPathInside(path.resolve(imagePath), path.resolve(generatedRoot))) {
+            throw new Error("生成图片不在允许的目录内");
+          }
+          const file = inWorkspace
+            ? await resolveWorkspaceFileForLark(imagePath, workspace, this.options.readWorkspaceFile)
+            : await resolveWorkspaceFileForLark(imagePath, generatedRoot, this.options.readGeneratedImage &&
+                ((_root, relative) => this.options.readGeneratedImage!(codexHome, relative)));
           const uploaded = await this.options.larkFiles.uploadImage({
-            filePath: imagePath,
-            fileName: path.basename(imagePath),
-            contentType: contentTypeForFileName(imagePath)
+            filePath: file.filePath,
+            body: file.body,
+            fileName: file.fileName,
+            contentType: contentTypeForFileName(file.fileName)
           });
           elements.push(imageElement(uploaded.imageKey));
         } catch (error) {
@@ -15583,9 +15664,10 @@ export class ConversationManager {
       if (!this.options.larkFiles?.uploadImage) {
         throw new Error("Lark image uploader is not configured");
       }
-      const file = await resolveWorkspaceFileForLark(resolvedTarget.filePath, workspace);
+      const file = await resolveWorkspaceFileForLark(resolvedTarget.filePath, workspace, this.options.readWorkspaceFile);
       const uploaded = await this.options.larkFiles.uploadImage({
         filePath: file.filePath,
+        body: file.body,
         fileName: file.fileName,
         contentType: contentTypeForFileName(file.fileName)
       });
@@ -15846,7 +15928,7 @@ function resolveMarkdownImageTargetPath(target: string, workspace: string): Mark
   if (trimmed.length === 0) {
     return { kind: "invalid", reason: "图片路径为空" };
   }
-  if (isRemoteMarkdownImageTarget(trimmed)) {
+  if (!path.isAbsolute(trimmed) && isRemoteMarkdownImageTarget(trimmed)) {
     return { kind: "remote" };
   }
   if (trimmed.startsWith("#")) {
@@ -15936,8 +16018,9 @@ function parseXmlAttribute(attributes: string, name: string): string | undefined
 
 async function resolveWorkspaceFileForLark(
   filePath: string,
-  workspace: string
-): Promise<{ filePath: string; realPath: string; fileName: string; size: number }> {
+  workspace: string,
+  readWorkspaceFile: ConversationManagerOptions["readWorkspaceFile"]
+): Promise<{ filePath: string; fileName: string; body: Buffer }> {
   if (!path.isAbsolute(filePath)) {
     throw new Error("文件路径必须是绝对路径");
   }
@@ -15948,34 +16031,19 @@ async function resolveWorkspaceFileForLark(
     throw new Error("文件不在 workspace 内");
   }
 
-  let realPath: string;
-  try {
-    realPath = await fs.realpath(requestedPath);
-  } catch {
-    throw new Error("文件不存在");
-  }
-
-  const realWorkspace = await fs.realpath(workspacePath).catch(() => workspacePath);
-  if (!isPathInside(realPath, realWorkspace)) {
-    throw new Error("真实文件不在 workspace 内");
-  }
-
-  const stat = await fs.stat(realPath);
-  if (!stat.isFile()) {
-    throw new Error("路径不是普通文件");
-  }
+  if (!readWorkspaceFile) throw new Error("受限文件读取桥不可用");
+  const body = await readWorkspaceFile(workspacePath, path.relative(workspacePath, requestedPath));
 
   return {
     filePath: requestedPath,
-    realPath,
     fileName: path.basename(requestedPath),
-    size: stat.size
+    body
   };
 }
 
 function isPathInside(candidate: string, base: string): boolean {
   const relative = path.relative(base, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 function formatSendToLarkError(reason: string): string {
@@ -16008,6 +16076,11 @@ function commandParseOptionsForMessage(
 
 function parseSlashCommand(text: string, options: ParseCommandProgramOptions = {}): ParsedCommand {
   return firstParsedCommand(parseCommandProgram(text, options)) ?? { kind: "message", text };
+}
+
+function 原生命令命名空间输入(text: string): string | undefined {
+  const 输入 = text.trimStart();
+  return /^\/kody(?:\s|$)/i.test(输入) ? 输入 : undefined;
 }
 
 function parseQueuedAwareSlashCommand(text: string, options: ParseCommandProgramOptions = {}): ParsedCommand {

@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import os from "node:os";
 import path from "node:path";
 import { parse, type TomlTable } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CodexProtocolClient } from "./protocol.js";
+import { 原生桥接传输 } from "./原生桥接传输.js";
 import {
   CodexAppServer,
   ProfileCodexAppServerPool,
@@ -181,6 +184,68 @@ describe("Codex app-server process tree", () => {
 });
 
 describe("CodexAppServer", () => {
+  it.each([
+    ["A", "threadId", "name"], ["B", "threadId", "threadName"], ["C", "threadId", "thread_name"],
+    ["D", "thread_id", "name"], ["E", "thread_id", "threadName"], ["F", "thread_id", "thread_name"]
+  ])("紧凑名称帧恢复字段组合 %s", async (marker, threadField, nameField) => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      bridgeControl: { method: transport.控制方法, onEvent: () => {} }
+    });
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir() });
+    (server as unknown as { attachProtocolNotifications: (protocol: CodexProtocolClient, native: boolean) => void })
+      .attachProtocolNotifications(protocol, true);
+    const updates: unknown[] = [];
+    server.on("threadNameUpdated", (update) => updates.push(update));
+    protocol.start();
+    output.end(`${JSON.stringify([`N${marker}BCBD`, { method: "thread/name/updated", params: {
+      [threadField]: " t ", [nameField]: " 😀 "
+    } }])}\n`);
+    await protocol.waitForDrain();
+    expect(updates).toEqual([{ threadId: "t", name: "😀" }]);
+  });
+  it("旧桥和紧凑帧均先分发原始通知且只更新一次", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      bridgeControl: { method: transport.控制方法, onEvent: () => {} }
+    });
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir() });
+    (server as unknown as { attachProtocolNotifications: (protocol: CodexProtocolClient, native: boolean) => void })
+      .attachProtocolNotifications(protocol, true);
+    const events: unknown[] = [];
+    server.on("notification", (message) => events.push(["raw", message]));
+    server.on("threadNameUpdated", (update) => events.push(["name", update]));
+    protocol.start();
+    const message = { method: "thread/name/updated", params: { thread_id: " t ", thread_name: " Title " } };
+    output.write(`${JSON.stringify({ type: "upstream", message })}\n`);
+    output.write(`${JSON.stringify({ type: "name/12_", message })}\n`);
+    output.end(`${JSON.stringify(["NFBCBG", message])}\n`);
+    await protocol.waitForDrain();
+    expect(events).toEqual(Array.from({ length: 3 }, () => [
+      ["raw", message], ["name", { threadId: "t", name: "Title" }]
+    ]).flat());
+  });
+  it("原生无效判定跳过名称解析，旧桥仍回退", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      bridgeControl: { method: transport.控制方法, onEvent: () => {} }
+    });
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir() });
+    (server as unknown as { attachProtocolNotifications: (protocol: CodexProtocolClient, native: boolean) => void })
+      .attachProtocolNotifications(protocol, true);
+    const events: string[] = [];
+    server.on("notification", () => events.push("raw"));
+    server.on("threadNameUpdated", () => events.push("name"));
+    protocol.start();
+    const message = { method: "thread/name/updated", params: { threadId: "t", name: "title" } };
+    output.write(`${JSON.stringify({ type: "upstream", message, derivedEvent: { type: "thread/nameIgnored" } })}\n`);
+    output.end(`${JSON.stringify({ type: "upstream", message })}\n`);
+    await protocol.waitForDrain();
+    expect(events).toEqual(["raw", "raw", "name"]);
+  });
   it("retries model settings after loading a cold thread", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");

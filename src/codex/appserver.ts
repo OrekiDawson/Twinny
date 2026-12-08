@@ -22,7 +22,7 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
-import { 原生桥接传输 } from "./原生桥接传输.js";
+import { 原生桥接传输, 原生命令调用, type Kody执行结果 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 import {
   type GoalResumeOptions,
@@ -150,6 +150,7 @@ export class CodexAppServer extends EventEmitter {
   private codexVersion: string | undefined;
   private bashContext: CodexBashContext | undefined;
   private nativeGoal: 原生目标调用 | undefined;
+  private nativeCommand: 原生命令调用 | undefined;
   private readonly appliedThreadModelSettings = new Map<string, string>();
   private readonly freshThreads = new Set<string>();
   private threadSettingsUpdateSupported: boolean | undefined;
@@ -219,6 +220,7 @@ export class CodexAppServer extends EventEmitter {
       }, process.platform),
       windowsVerbatimArguments: invocation.windowsVerbatimArguments
     };
+    if (this.options.nativeBridgeBinary) spawnOptions.env = { ...spawnOptions.env, TWINNY_NAME_RANGE_V1: "1" };
     const child = spawn(invocation.command, invocation.args, spawnOptions);
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 
@@ -228,29 +230,35 @@ export class CodexAppServer extends EventEmitter {
     child.stderr.on("data", (chunk: string) => stderr.write(chunk));
     child.stderr.on("end", () => stderr.end());
 
-    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin) : undefined;
+    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin, true) : undefined;
     let nativeGoal: 原生目标调用 | undefined;
+    let nativeCommand: 原生命令调用 | undefined;
     const protocol = new CodexProtocolClient(transport?.协议输入 ?? child.stdout, transport?.协议输出 ?? child.stdin, {
       requestTimeoutMs: this.options.requestTimeoutMs,
       requestIdPrefix: `twinny-${this.profileName()}`,
       bridgeControl: transport ? { method: transport.控制方法, onEvent: (event) => {
         if (typeof event !== "object" || event === null) return;
-        const frame = event as { type?: unknown; message?: unknown; code?: unknown };
+        const frame = event as { type?: unknown; message?: unknown; code?: unknown; threadId?: unknown; name?: unknown };
         if (frame.type === "stderr" && typeof frame.message === "string") upstreamStderr.write(`${frame.message}\n`);
         else if (frame.type === "error" && typeof frame.message === "string") upstreamStderr.write(`Native bridge: ${frame.message}\n`);
-        else if (frame.type === "exit") {
+        else if (frame.type === "thread/nameUpdated" && typeof frame.threadId === "string" && typeof frame.name === "string") {
+          this.emit("threadNameUpdated", { threadId: frame.threadId, name: frame.name });
+        } else if (frame.type === "exit") {
           upstreamStderr.end();
+          nativeCommand?.关闭();
           nativeGoal?.关闭();
           protocol.close();
-        } else nativeGoal?.处理事件(event);
+        } else if (!nativeCommand?.处理事件(event)) nativeGoal?.处理事件(event);
       } } : undefined
     });
+    if (transport) nativeCommand = new 原生命令调用(transport);
     if (transport) nativeGoal = new 原生目标调用(transport, protocol, (threadId, report) => {
       this.emit("stderr", "GOAL_SHORT_TURN_DIAGNOSTIC: inspect model, provider, network, and harness evidence");
       this.emit("goalDiagnostic", { threadId, report });
     });
+    this.nativeCommand = nativeCommand;
     this.nativeGoal = nativeGoal;
-    this.attachProtocolNotifications(protocol);
+    this.attachProtocolNotifications(protocol, !!transport);
     this.child = child;
     this.processTree = processTree;
     this.protocolClient = protocol;
@@ -258,6 +266,7 @@ export class CodexAppServer extends EventEmitter {
     this.attachProtocolHealth(protocol, child, processTree);
     child.on("exit", (code, signal) => {
       upstreamStderr.end();
+      nativeCommand?.关闭();
       nativeGoal?.关闭();
       bashContext.close();
       if (this.bashContext === bashContext) this.bashContext = undefined;
@@ -269,6 +278,7 @@ export class CodexAppServer extends EventEmitter {
       }
       this.child = undefined;
       this.protocolClient = undefined;
+      this.nativeCommand = undefined;
       this.nativeGoal = undefined;
       this.initializeResponse = undefined;
       this.appliedThreadModelSettings.clear();
@@ -288,6 +298,7 @@ export class CodexAppServer extends EventEmitter {
       return this.initializeResponse;
     } catch (error) {
       bashContext.close();
+      nativeCommand?.关闭();
       nativeGoal?.关闭();
       protocol.close();
       await this.terminateProcessTreeBestEffort(processTree, "SIGTERM", "start failure");
@@ -300,6 +311,7 @@ export class CodexAppServer extends EventEmitter {
       }
       if (this.protocolClient === protocol) {
         this.protocolClient = undefined;
+        this.nativeCommand = undefined;
         this.nativeGoal = undefined;
         this.initializeResponse = undefined;
         this.appliedThreadModelSettings.clear();
@@ -319,10 +331,15 @@ export class CodexAppServer extends EventEmitter {
     });
   }
 
-  private attachProtocolNotifications(protocol: CodexProtocolClient): void {
+  private attachProtocolNotifications(protocol: CodexProtocolClient, native: boolean): void {
     protocol.on("notification", (message) => {
       this.emit("notification", message);
-      const update = parseCodexThreadNameUpdatedNotification(message);
+      const event = native ? protocol.bridgeNotificationEvent(message) : undefined;
+      const frame = event as { type?: unknown; threadId?: unknown; name?: unknown } | undefined;
+      const update = frame?.type === "thread/nameUpdated"
+        ? typeof frame.threadId === "string" && typeof frame.name === "string"
+          ? { threadId: frame.threadId, name: frame.name } : undefined
+        : frame?.type === "thread/nameIgnored" ? undefined : parseCodexThreadNameUpdatedNotification(message);
       if (update) {
         this.emit("threadNameUpdated", update);
       }
@@ -547,6 +564,13 @@ export class CodexAppServer extends EventEmitter {
     return this.protocol.request("account/rateLimits/read");
   }
 
+  async 执行原生命令(输入: string, 工作树: string, 超时 = 25_000): Promise<Kody执行结果> {
+    if (!this.nativeCommand) {
+      throw new TwinnyError("Native command routing is unavailable.", "COMMAND_UNAVAILABLE");
+    }
+    return this.nativeCommand.执行(输入, 工作树, 超时, this.profileName() === "host" ? "host" : "guest");
+  }
+
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
     if (!this.nativeGoal) throw new TwinnyError("Native Goal update is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
     return this.nativeGoal.更新目标(threadId, objective, this.options.requestTimeoutMs);
@@ -637,9 +661,11 @@ export class CodexAppServer extends EventEmitter {
     this.threadSettingsUpdateSupported = undefined;
     const child = this.child;
     const processTree = this.processTree;
+    this.nativeCommand?.关闭();
     this.nativeGoal?.关闭();
     this.protocolClient?.close();
     this.protocolClient = undefined;
+    this.nativeCommand = undefined;
     this.nativeGoal = undefined;
     this.initializeResponse = undefined;
 

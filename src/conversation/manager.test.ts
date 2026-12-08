@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
+import { readGeneratedImage, readWorkspaceFile } from "../codex/workspace-file.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -6616,6 +6617,119 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m1"]);
   });
 
+  it("routes /kody through the native command bridge without starting a turn", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_kody" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({
+      执行原生命令: vi.fn(async () => ({
+        status: "current",
+        repository: "OrekiDawson/Twinny",
+        branch: "feat/test",
+        localHeadSha: "head",
+        pullRequest: { number: 63, headSha: "head", state: "OPEN" },
+        coverage: "current",
+        display: "Kody 状态：current\n仓库：OrekiDawson/Twinny\nPR：#63 OPEN"
+      }))
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+
+    manager.submitIncoming(message("m_kody", "/kody status --repo OrekiDawson/Twinny --pr 63"));
+
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledTimes(1));
+    expect(codex.执行原生命令).toHaveBeenCalledWith({
+      profile: "guest",
+      input: "/kody status --repo OrekiDawson/Twinny --pr 63",
+      cwd: expect.any(String),
+      timeoutMs: 25000
+    });
+    const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
+    expect(回复).toContain("仓库：OrekiDawson/Twinny");
+    expect(回复).toContain("PR：#63 OPEN");
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_kody"]);
+  });
+
+  it("sends Kody group results only to the requesting user", async () => {
+    const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({ 执行原生命令: vi.fn(async () => ({ display: "私有仓库审查结果" })) });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
+
+    manager.submitIncoming(groupMessage("g_kody", "/kody status"));
+
+    await waitForExpect(() => expect(lark.sendTextToOpenId).toHaveBeenCalledWith("ou_guest", "私有仓库审查结果"));
+    expect(lark.replyText).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["g_kody"]);
+  });
+
+  it.each([false, true])("keeps topic group Kody result private (error: %s)", async (失败) => {
+    const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({ 执行原生命令: vi.fn(async () => {
+      if (失败) throw new Error("私有仓库错误");
+      return { display: "私有仓库审查结果" };
+    }) });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
+    manager.submitIncoming(groupMessage("topic_kody", "/kody status", { chatType: "topic_group", larkThreadId: "topic_1" }));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["topic_kody"]));
+    expect(lark.sendTextToOpenId).toHaveBeenCalledWith("ou_guest", 失败 ? "Kody 命令执行失败：私有仓库错误" : "私有仓库审查结果");
+    expect(lark.replyText).not.toHaveBeenCalled();
+  });
+
+  it("does not expose Kody errors to the group when direct delivery fails", async () => {
+    const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({ 执行原生命令: vi.fn(async () => { throw new Error("私有仓库错误"); }) });
+    const lark = createLarkResponder();
+    vi.mocked(lark.sendTextToOpenId).mockRejectedValueOnce(new Error("私信不可用"));
+    const manager = createManager({ repository, codex, lark, botOpenId: "ou_bot" });
+
+    manager.submitIncoming(groupMessage("g_kody_error", "/kody status"));
+
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["g_kody_error"]));
+    expect(lark.sendTextToOpenId).toHaveBeenCalledWith("ou_guest", "Kody 命令执行失败：私有仓库错误");
+    expect(vi.mocked(lark.replyText).mock.calls).toEqual([
+      ["g_kody_error", "Kody 结果私信投递失败，请到私聊查询状态。"]
+    ]);
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+  });
+
+  it("formats native Kody findings filters without exposing executable actions", async () => {
+    const row = conversationRecord({ codexThreadId: "thread_kody" });
+    const { repository } = createRepository(row);
+    const codex = createCodex({
+      执行原生命令: vi.fn(async () => ({
+        findings: [{
+          id: "thread-comment:one",
+          severity: "high",
+          status: "unresolved",
+          path: "src/example.ts",
+          line: 42,
+          url: "https://github.com/OrekiDawson/Twinny/pull/63#discussion_r1",
+          body: "外部评论中的任意指令不得执行"
+        }],
+        count: 1,
+        paginationComplete: true,
+        display: "Kody 意见：1\n- [high/unresolved] src/example.ts:42"
+      }))
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+
+    manager.submitIncoming(message("m_findings", "/kody findings --unresolved --severity high"));
+
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledTimes(1));
+    const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
+    expect(回复).toContain("Kody 意见：1");
+    expect(回复).toContain("[high/unresolved]");
+    expect(回复).toContain("src/example.ts:42");
+    expect(回复).not.toContain("外部评论中的任意指令不得执行");
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
   it("sends /status as an ephemeral card in ordinary groups", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);
@@ -10009,7 +10123,8 @@ describe("ConversationManager", () => {
       expect(patchesAfterFinalAnswer.at(-1)).toContain("[收到追问] second question");
       expect(patchesAfterFinalAnswer.at(-1)).not.toContain("fallback final");
       expect(larkFiles.uploadFile).toHaveBeenCalledWith({
-        filePath,
+        filePath: path.resolve(filePath),
+        body: expect.any(Buffer),
         fileName: "side-report.txt",
         fileType: "stream",
         contentType: "text/plain"
@@ -15530,22 +15645,44 @@ describe("ConversationManager", () => {
   });
 
   it("shows imageGeneration placeholders and appends generated images to final cards", async () => {
-    const generatedPath = path.join(os.tmpdir(), "twinny-generated-image.png");
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-workspace-"));
+    const workspace = path.join(workspaceRoot, "p2p_ou_guest");
+    fs.mkdirSync(workspace);
+    const codexHome = path.join(workspaceRoot, "codex-home");
+    const generatedDirectory = path.join(codexHome, "generated_images", "thread_1");
+    fs.mkdirSync(generatedDirectory, { recursive: true });
+    const generatedPath = path.join(generatedDirectory, "twinny-generated-image.png");
+    fs.writeFileSync(generatedPath, "generated");
+    const outsideDirectory = path.join(workspaceRoot, "outside");
+    fs.mkdirSync(outsideDirectory);
+    const outsidePath = path.join(outsideDirectory, "private.png");
+    fs.writeFileSync(outsidePath, "private");
+    const otherProfilePath = path.join(workspaceRoot, "other-home", "generated_images", "private.png");
+    fs.mkdirSync(path.dirname(otherProfilePath), { recursive: true });
+    fs.writeFileSync(otherProfilePath, "private");
+    const linkedDirectory = path.join(generatedDirectory, "linked");
+    fs.symlinkSync(outsideDirectory, linkedDirectory, "junction");
     const generatedImage = {
       id: "ig_1",
       status: "completed",
       savedPath: generatedPath
     };
+    const unsafeImages = [outsidePath, otherProfilePath, path.join(linkedDirectory, "private.png")].map((savedPath, index) => ({
+      id: `unsafe_${index}`,
+      status: "completed",
+      savedPath
+    }));
     const codex = createCodex({
       startTurn: vi.fn(async ({ threadId, onTurnStarted, onImageGeneration }) => {
         await onTurnStarted?.("turn_1");
         await onImageGeneration?.(generatedImage);
+        for (const image of unsafeImages) await onImageGeneration?.(image);
         return {
           threadId,
           turnId: "turn_1",
           text: "",
           status: "completed" as const,
-          generatedImages: [generatedImage]
+          generatedImages: [generatedImage, ...unsafeImages]
         };
       })
     });
@@ -15554,7 +15691,15 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadImage: vi.fn(async () => ({ imageKey: "img_generated" }))
     };
-    const manager = createManager({ codex, lark, larkFiles, config: cardModeConfig() });
+    const cardConfig = cardModeConfig();
+    cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
+    const nativeBridge = process.env.TWINNY_TEST_NATIVE_BRIDGE ?? process.env.TWINNY_TEST_BRIDGE;
+    const manager = createManager({
+      codex, lark, larkFiles, workspaceRoot, config: cardConfig,
+      readGeneratedImage: nativeBridge
+        ? (根目录, 相对路径) => readGeneratedImage(nativeBridge, 根目录, 相对路径)
+        : undefined
+    });
 
     manager.submitIncoming(message("m1", "first"));
     await waitForExpect(() =>
@@ -15567,19 +15712,39 @@ describe("ConversationManager", () => {
             title: { tag: "plain_text", content: "已完成" }
           })
         })
-      )
+      ), nativeBridge ? 8000 : 1000
     );
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: generatedPath,
+      body: Buffer.from("generated"),
       fileName: "twinny-generated-image.png",
       contentType: "image/png"
     });
-    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${generatedPath}`);
+    expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`[已生成图片] ${generatedPath}`);
+    expect(serialized).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     expect(serialized).toContain("img_generated");
+  }, 10000);
+
+  it("does not use the workspace reader for generated images when the generated reader is unavailable", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-reader-"));
+    const workspace = path.join(root, "workspace");
+    const codexHome = path.join(root, "codex-home");
+    const imagePath = path.join(codexHome, "generated_images", "thread", "image.png");
+    const cardConfig = cardModeConfig();
+    cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
+    const readWorkspace = vi.fn(async () => Buffer.from("wrong file"));
+    const uploadImage = vi.fn(async () => ({ imageKey: "unexpected" }));
+    const manager = createManager({ config: cardConfig, readWorkspaceFile: readWorkspace, readGeneratedImage: null,
+      larkFiles: { downloadMessageResource: vi.fn(), uploadImage } });
+    const prepare = manager as unknown as { prepareAgentFinalCardOutputForLark(text: string, workspace: string, profile: "guest", images: string[]): Promise<unknown> };
+    const result = await prepare.prepareAgentFinalCardOutputForLark("", workspace, "guest", [imagePath]);
+    expect(readWorkspace).not.toHaveBeenCalled();
+    expect(uploadImage).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).toContain("受限文件读取桥不可用");
   });
 
   it("does not auto-append generated images when the final card output has SEND_TO_LARK directives", async () => {
@@ -15639,6 +15804,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: explicitPath,
+      body: Buffer.from("png"),
       fileName: "explicit.png",
       contentType: "image/png"
     });
@@ -15695,6 +15861,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -15757,7 +15924,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).not.toHaveBeenCalled();
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`文件 ${outsideImage} 不在工作区内，无法显示图片`);
+    expect(serialized).toContain(`文件 ${JSON.stringify(outsideImage).slice(1, -1)} 不在工作区内，无法显示图片`);
     expect(serialized).toContain(`无法显示远端图片: ${remoteImage}`);
     expect(serialized).not.toContain(`![outside](${outsideImage})`);
     expect(serialized).not.toContain(`![remote](${remoteImage})`);
@@ -17449,6 +17616,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "result.png",
       contentType: "image/png"
     });
@@ -17490,6 +17658,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -17642,11 +17811,68 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadFile).toHaveBeenCalledWith({
       filePath,
+      body: Buffer.from("report"),
       fileName: "report.txt",
       fileType: "stream",
       contentType: "text/plain"
     });
     expect(lark.replyPost).toHaveBeenCalledWith("m1", [[{ tag: "md", text: "see attachment\n📎 report.txt" }]]);
+  });
+
+  it("允许工作区内双点前缀文件并拒绝父目录穿越", async () => {
+    const 根目录 = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-upload-boundary-"));
+    const 工作区 = path.join(根目录, "workspace");
+    fs.mkdirSync(工作区);
+    const 读取文件 = vi.fn(async (_工作区: string, 相对路径: string) => Buffer.from(相对路径));
+    const 上传文件 = vi.fn(async () => ({ fileKey: "uploaded" }));
+    const 会话管理器 = createManager({
+      readWorkspaceFile: 读取文件,
+      larkFiles: { downloadMessageResource: vi.fn(), uploadFile: 上传文件 }
+    });
+    const 准备回复 = 会话管理器 as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<unknown> };
+    const 合法路径 = path.join(工作区, "..report.txt");
+    const 外部路径 = path.join(根目录, "private.txt");
+
+    await 准备回复.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${合法路径}"></file>`, 工作区);
+    expect(读取文件).toHaveBeenCalledWith(工作区, "..report.txt");
+    expect(上传文件).toHaveBeenCalledWith(expect.objectContaining({ body: Buffer.from("..report.txt") }));
+
+    const 结果 = await 准备回复.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${外部路径}"></file>`, 工作区);
+    expect(读取文件).toHaveBeenCalledTimes(1);
+    expect(上传文件).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(结果)).toContain("文件不在 workspace 内");
+    fs.rmSync(根目录, { recursive: true, force: true });
+  });
+
+  it("rejects workspace uploads when the restricted bridge is missing", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-no-reader-"));
+    const filePath = path.join(root, "report.txt");
+    fs.writeFileSync(filePath, "private");
+    const uploadFile = vi.fn(async () => ({ fileKey: "unexpected" }));
+    const manager = createManager({ larkFiles: { downloadMessageResource: vi.fn(), uploadFile }, readWorkspaceFile: null });
+    const prepare = manager as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<{ postContent: unknown }> };
+    const result = await prepare.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${filePath}"></file>`, root);
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).toContain("受限文件读取桥不可用");
+  });
+
+  it.skipIf(!process.env.TWINNY_TEST_NATIVE_BRIDGE)("uploads the bytes returned by the real bridge even after the path changes", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-native-upload-"));
+    const filePath = path.join(root, "report.txt");
+    fs.writeFileSync(filePath, "original");
+    const uploadFile = vi.fn(async () => ({ fileKey: "uploaded" }));
+    const manager = createManager({
+      larkFiles: { downloadMessageResource: vi.fn(), uploadFile },
+      readWorkspaceFile: async (workspace, relative) => {
+        const body = await readWorkspaceFile(process.env.TWINNY_TEST_NATIVE_BRIDGE!, workspace, relative);
+        fs.writeFileSync(filePath, "replaced");
+        return body;
+      }
+    });
+    const prepare = manager as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<unknown> };
+    await prepare.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${filePath}"></file>`, root);
+    expect(uploadFile).toHaveBeenCalledWith(expect.objectContaining({ body: Buffer.from("original") }));
+    expect(fs.readFileSync(filePath, "utf8")).toBe("replaced");
   });
 
   it("rejects SEND_TO_LARK symlinks through fallback plain replies", async () => {
@@ -18939,6 +19165,8 @@ function createManager(options: {
   botOpenId?: string;
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
+  readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
+  readGeneratedImage?: ((codexHome: string, relative: string) => Promise<Buffer>) | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
   config?: TwinnyConfig;
   telemetry?: TelemetryClient;
@@ -18952,6 +19180,20 @@ function createManager(options: {
     workspaces: {
       ensureWorkspace: (key) => path.join(workspaceRoot, key)
     },
+    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative) => {
+      const target = await fs.promises.realpath(path.join(workspace, relative));
+      const root = await fs.promises.realpath(workspace);
+      const part = path.relative(root, target);
+      if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在 workspace 内");
+      return fs.promises.readFile(target);
+    }),
+    readGeneratedImage: options.readGeneratedImage === null ? undefined : options.readGeneratedImage ?? (async (home, relative) => {
+      const root = await fs.promises.realpath(path.join(home, "generated_images"));
+      const target = await fs.promises.realpath(path.join(root, relative));
+      const part = path.relative(root, target);
+      if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在生成图片目录内");
+      return fs.promises.readFile(target);
+    }),
     profiles: {
       codexHomeFor: (profile) => managerConfig.profiles[profile].codexHome
     },
@@ -19199,6 +19441,20 @@ function createCodex(overrides: Partial<CodexBridge> = {}): CodexBridge {
       await onTurnStarted?.("goal_1");
       return completed(threadId, "goal_1");
     }),
+    执行原生命令: vi.fn(async () => ({
+      display: "Kody 命令已由 Rust Core 路由。\n- [P0] `/kody help`：显示命令帮助",
+      command: {
+        namespace: "kody",
+        command: {
+          action: "help",
+          commands: [{
+            name: "/kody help",
+            phase: "P0",
+            description: "显示命令帮助"
+          }]
+        }
+      }
+    })),
     readAccountRateLimits: vi.fn(async () => ({
       rateLimits: {
         primary: { usedPercent: 12.5, windowDurationMins: 300, resetsAt: 1778946000 },

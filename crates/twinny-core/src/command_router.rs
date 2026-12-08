@@ -416,6 +416,7 @@ pub struct 完成审查 {
     pub 签名: 审查请求签名,
     pub 已审提交: String,
     pub 来源链接: String,
+    pub 远端运行标识: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,6 +504,17 @@ impl 审查协调器 {
 
     pub fn 活动签名(&self, 键: &拉取请求键) -> Option<&审查请求签名> {
         self.活动.get(键).map(|活动| &活动.签名)
+    }
+
+    pub fn 已完成(&self, 键: &拉取请求键) -> &[完成审查] {
+        self.完成.get(键).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn 清除提交的完成记录(&mut self, 键: &拉取请求键, 头提交: &str) {
+        self.活动.remove(键);
+        if let Some(完成) = self.完成.get_mut(键) {
+            完成.retain(|项| 项.已审提交 != 头提交);
+        }
     }
 }
 
@@ -1039,6 +1051,7 @@ mod tests {
                 签名: 签名.clone(),
                 已审提交: "head".into(),
                 来源链接: "https://example.test/review".into(),
+                远端运行标识: None,
             },
         );
         assert!(matches!(
@@ -1071,6 +1084,7 @@ mod tests {
                 签名: 签名.clone(),
                 已审提交: "head".into(),
                 来源链接: "https://example.test/review".into(),
+                远端运行标识: None,
             },
         );
         协调器.清除未确认状态(&键);
