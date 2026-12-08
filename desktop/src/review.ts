@@ -19,3 +19,18 @@ export function coverageKey(coverage: string): "current" | "running" | "failed" 
     default: return "unknown";
   }
 }
+
+const 中文审查字段: Record<string, string> = {
+  critical: "严重", high: "高", medium: "中", low: "低", unknown: "未知",
+  resolved: "已解决", unresolved: "未解决", outdated: "已过期",
+  thread: "审查线程", "root-comment": "PR 评论", review: "审查正文",
+  success: "已完成", failed: "失败", error: "失败", pending: "排队中",
+  in_progress: "进行中", skipped: "已跳过", paused_retryable: "已暂停",
+  approved: "已批准", changes_requested: "要求修改", commented: "已评论", dismissed: "已撤销"
+};
+
+export function reviewField(value: string | null | undefined, locale: "zh-CN" | "en-US"): string {
+  if (!value) return locale === "zh-CN" ? "未知" : "Unknown";
+  if (locale === "en-US") return value;
+  return 中文审查字段[value] ?? `未知（${value}）`;
+}
