@@ -440,6 +440,10 @@ fn 分类连接错误(错误: &连接错误) -> (切换失败分类, &'static st
     match 错误 {
         连接错误::远端(载荷) => {
             let 状态码 = 载荷.get("code").and_then(Value::as_i64);
+            let 允许文本回退 = !matches!(
+                状态码,
+                Some(401 | 403 | 402 | 429 | 400 | 404 | -32601 | -32602)
+            );
             let 文本 = [
                 载荷.get("message").and_then(Value::as_str).unwrap_or(""),
                 载荷
@@ -450,21 +454,22 @@ fn 分类连接错误(错误: &连接错误) -> (切换失败分类, &'static st
             .join(" ")
             .to_ascii_lowercase();
             if matches!(状态码, Some(401 | 403))
-                || 文本.contains("unauthorized")
-                || 文本.contains("invalid_api_key")
-                || 文本.contains("auth")
+                || (允许文本回退
+                    && (文本.contains("unauthorized")
+                        || 文本.contains("invalid_api_key")
+                        || 文本.contains("auth")))
             {
                 (切换失败分类::认证失败, 切换失败分类::认证失败.默认说明())
             } else if matches!(状态码, Some(402 | 429))
-                || 文本.contains("quota")
-                || 文本.contains("billing")
-                || 文本.contains("credit")
-                || 文本.contains("rate limit")
+                || (允许文本回退
+                    && (文本.contains("quota")
+                        || 文本.contains("billing")
+                        || 文本.contains("credit")
+                        || 文本.contains("rate limit")))
             {
                 (切换失败分类::额度不足, 切换失败分类::额度不足.默认说明())
             } else if matches!(状态码, Some(400 | 404 | -32601 | -32602))
-                || 文本.contains("endpoint")
-                || 文本.contains("unsupported")
+                || (允许文本回退 && (文本.contains("endpoint") || 文本.contains("unsupported")))
             {
                 (
                     切换失败分类::端点不兼容,
@@ -1695,8 +1700,8 @@ mod tests {
         use std::path::PathBuf;
 
         let 进程 = test_app_server(
-            r#"$resumeRequest=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":1,"error":{"code":429,"message":"insufficient quota"}}'); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r resume_request; printf '%s\n' '{"id":1,"error":{"code":429,"message":"insufficient quota"}}'; exec sleep 60"#,
+            r#"$resumeRequest=[Console]::In.ReadLine() | ConvertFrom-Json; [Console]::Out.WriteLine('{"id":1,"error":{"code":429,"message":"auth quota exhausted"}}'); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r resume_request; printf '%s\n' '{"id":1,"error":{"code":429,"message":"auth quota exhausted"}}'; exec sleep 60"#,
         )
         .await;
         let (连接, _事件) = Codex连接::启动(进程);
