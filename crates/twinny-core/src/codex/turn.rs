@@ -35,6 +35,8 @@ pub enum 轮次执行错误 {
     响应归属无效,
     #[error("Response event watermark has not been applied or event order is invalid")]
     水位不匹配,
+    #[error("Tool call integrity isolated for thread; session blocked")]
+    工具配对已隔离,
 }
 
 enum 操作 {
@@ -155,6 +157,9 @@ impl 轮次执行 {
         &mut self,
         选项: 轮次启动选项,
     ) -> Result<(轮次操作, 写入终结屏障), 轮次执行错误> {
+        if self.聚合.工具配对已隔离() {
+            return Err(轮次执行错误::工具配对已隔离);
+        }
         if self.启动已发送 || self.已封存() {
             return Err(轮次执行错误::状态无效);
         }
@@ -167,6 +172,9 @@ impl 轮次执行 {
         &mut self,
         输入: 轮次输入,
     ) -> Result<(轮次操作, 写入终结屏障), 轮次执行错误> {
+        if self.聚合.工具配对已隔离() {
+            return Err(轮次执行错误::工具配对已隔离);
+        }
         if self.引导中 {
             return Err(轮次执行错误::状态无效);
         }
@@ -295,6 +303,21 @@ impl 轮次执行 {
             self.聚合.错误()
         }
     }
+    pub fn 工具配对已隔离(&self) -> bool {
+        self.聚合.工具配对已隔离()
+    }
+    pub fn 工具配对诊断(&self) -> Option<Value> {
+        self.聚合.工具配对诊断()
+    }
+    pub fn 记录工具服务端请求(&mut self, 请求: &Value) {
+        self.聚合.记录工具服务端请求(请求);
+    }
+    pub fn 完成工具服务端请求(&mut self, 请求标识: &Value) -> bool {
+        self.聚合.完成工具服务端请求(请求标识)
+    }
+    pub fn 记录工具传输中断(&mut self) {
+        self.聚合.记录工具传输中断();
+    }
 }
 
 #[derive(Debug, Error)]
@@ -418,21 +441,23 @@ impl 轮次聚合 {
             {
                 return Ok(Vec::new());
             }
-            let 轮次 = match 方法 {
-                "turn/started" | "turn/completed" => 参数.pointer("/turn/id"),
-                "item/started" | "item/completed" | "error" => {
-                    参数.get("turnId").or_else(|| 参数.get("turn_id"))
+            if !matches!(方法, "thread/compacted" | "context/compacted") {
+                let 轮次 = match 方法 {
+                    "turn/started" | "turn/completed" => 参数.pointer("/turn/id"),
+                    "item/started" | "item/completed" | "error" => {
+                        参数.get("turnId").or_else(|| 参数.get("turn_id"))
+                    }
+                    "thread/tokenUsage/updated" | "thread/goal/updated" | "thread/goal/cleared" => {
+                        参数.get("turnId")
+                    }
+                    _ => None,
+                };
+                if !轮次
+                    .and_then(Value::as_str)
+                    .is_some_and(|值| !值.is_empty())
+                {
+                    return Ok(Vec::new());
                 }
-                "thread/tokenUsage/updated" | "thread/goal/updated" | "thread/goal/cleared" => {
-                    参数.get("turnId")
-                }
-                _ => None,
-            };
-            if !轮次
-                .and_then(Value::as_str)
-                .is_some_and(|值| !值.is_empty())
-            {
-                return Ok(Vec::new());
             }
             let 字节 = serde_json::to_vec(&通知).map_or(待确认字节上限 + 1, |v| v.len());
             if self.等待.len() >= 待确认事件上限
@@ -508,10 +533,17 @@ impl 轮次聚合 {
             return None;
         }
         let 完成 = self.完成.as_ref()?;
+        let 已隔离 = self.配对追踪.是否已隔离();
         let 状态 = match 完成.get("status").and_then(Value::as_str) {
             Some("failed") => "failed",
             Some("interrupted") => "interrupted",
-            Some("completed") => "completed",
+            Some("completed") => {
+                if 已隔离 {
+                    "failed"
+                } else {
+                    "completed"
+                }
+            }
             _ => return None,
         };
         let 文本 = self.最终文本.clone().unwrap_or_else(|| {
@@ -541,6 +573,12 @@ impl 轮次聚合 {
                     _ => 错误.to_string(),
                 });
             结果["error"] = json!(文本);
+        }
+        if 已隔离 {
+            if 结果.get("error").is_none() {
+                结果["error"] = json!("Tool call integrity isolated for thread; session blocked");
+            }
+            结果["toolCallIntegrity"] = self.配对追踪.脱敏诊断报告();
         }
         if !self.图片.is_empty() {
             结果["generatedImages"] =
@@ -600,7 +638,10 @@ impl 轮次聚合 {
         if 线程 != Some(self.会话.as_str()) {
             return Ok(());
         }
-        if matches!(方法, "thread/compacted" | "context/compacted") {
+        if matches!(
+            方法,
+            "thread/compacted" | "context/compacted" | "serverRequest/resolved"
+        ) {
             self.配对追踪.记录通知(通知);
             return Ok(());
         }
@@ -610,6 +651,10 @@ impl 轮次聚合 {
             参数.get("turnId").and_then(Value::as_str)
         };
         if !self.匹配轮次(轮次) {
+            if matches!(方法, "item/started" | "item/completed") && self.配对追踪.关注通知(通知)
+            {
+                self.配对追踪.记录通知(通知);
+            }
             return Ok(());
         }
         match 方法 {
@@ -1164,5 +1209,69 @@ mod tests {
         assert_eq!(诊断["anomalies"][1]["callId"], "call_lost");
         assert!(!诊断.to_string().contains("private-payload"));
         异常.记录工具传输中断();
+    }
+
+    #[tokio::test]
+    async fn 启动前压缩缓冲与跨轮完成串用均隔离且阻止成功结果与后续派发() {
+        use crate::codex::app_server::tests::test_app_server;
+        let mut 压缩缓冲 = 轮次聚合::新建("a".into()).unwrap();
+        压缩缓冲
+            .记录通知(json!({
+                "method": "item/started",
+                "params": { "threadId": "a", "turnId": "t", "item": { "type": "commandExecution", "id": "call_pre", "callId": "call_pre" } }
+            }))
+            .unwrap();
+        压缩缓冲
+            .记录通知(json!({"method":"thread/compacted","params":{"threadId":"a"}}))
+            .unwrap();
+        压缩缓冲.确认启动(&json!({"turn":{"id":"t"}})).unwrap();
+        压缩缓冲
+            .记录通知(json!({
+                "method": "item/completed",
+                "params": { "threadId": "a", "turnId": "t", "item": { "type": "commandExecution", "id": "call_pre", "callId": "call_pre", "status": "completed" } }
+            }))
+            .unwrap();
+        assert!(压缩缓冲.工具配对已隔离());
+        assert_eq!(
+            压缩缓冲.工具配对诊断().unwrap()["anomalies"][0]["anomalyKind"],
+            "compaction_with_unpaired_calls"
+        );
+
+        let mut 跨轮 = 轮次聚合::新建("a".into()).unwrap();
+        跨轮.确认启动(&json!({"turn":{"id":"t1"}})).unwrap();
+        跨轮
+            .记录通知(json!({
+                "method": "item/started",
+                "params": { "threadId": "a", "turnId": "t1", "item": { "type": "mcpToolCall", "id": "call_cross", "callId": "call_cross" } }
+            }))
+            .unwrap();
+        跨轮
+            .记录通知(json!({
+                "method": "item/completed",
+                "params": { "threadId": "a", "turnId": "t2", "item": { "type": "mcpToolCall", "id": "call_cross", "callId": "call_cross", "status": "completed" } }
+            }))
+            .unwrap();
+        跨轮
+            .记录通知(json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t1","status":"completed"}}}))
+            .unwrap();
+        assert!(跨轮.工具配对已隔离());
+        let 结果 = 跨轮.结果().unwrap();
+        assert_eq!(结果["status"], "failed");
+        assert!(结果["toolCallIntegrity"]["isolated"].as_bool() == Some(true));
+
+        let 进程 = test_app_server(r#"Start-Sleep -Seconds 5"#, r#"exec sleep 5"#).await;
+        let (连接, _) = Codex连接::启动带空位(进程);
+        let mut 执行 = 轮次执行::新建(连接, "a".into(), "op".into(), 1).unwrap();
+        执行.记录工具服务端请求(&json!({
+            "id": 42,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "a", "turnId": "t", "callId": "call_x" }
+        }));
+        执行.记录工具传输中断();
+        assert!(执行.工具配对已隔离());
+        assert!(matches!(
+            执行.引导(轮次输入::文本("hi".into())),
+            Err(轮次执行错误::工具配对已隔离)
+        ));
     }
 }

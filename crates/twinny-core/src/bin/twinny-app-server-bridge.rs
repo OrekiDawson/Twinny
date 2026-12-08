@@ -32,6 +32,7 @@ use twinny_core::codex::goal_resume::{
 };
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
+use twinny_core::codex::tool_call_integrity::多会话配对协调器;
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -931,6 +932,7 @@ async fn 运行(
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 原始隔离 = 原始隔离::default();
+    let mut 配对协调 = 多会话配对协调器::新建();
     let mut 创建 = None::<创建预留>;
     let mut 最大票据 = 0_u64;
     let mut 取消待交付 = HashSet::<u64>::new();
@@ -1045,8 +1047,17 @@ async fn 运行(
                     if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
                     if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                 },
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v) | AppServerEvent::ServerRequest(v), .. })
+                Some(目标控制事件::上游 { 事件: AppServerEvent::ServerRequest(v), .. })
                 | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
+                    配对协调.记录服务端请求(&v);
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
+                },
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v), .. }) => {
+                    if v.get("id").is_some() && v.get("method").is_some() {
+                        配对协调.记录服务端请求(&v);
+                    } else {
+                        配对协调.记录通知(&v);
+                    }
                     if v["method"] == "turn/completed"
                         && let (Some(线程), Some(轮次), Some(状态)) = (
                             v.pointer("/params/threadId").and_then(Value::as_str),
@@ -1062,8 +1073,11 @@ async fn 运行(
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StderrClosed, .. }) => {},
-                Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {},
+                Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {
+                    配对协调.记录传输中断();
+                },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
+                    配对协调.记录传输中断();
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
                 },
@@ -1136,6 +1150,16 @@ async fn 运行(
                     }
                     if 内容["type"] == "shortTurnDiagnostic" {
                         内容["diagnostic"] = 跟踪.诊断.报告();
+                    }
+                    if 内容["type"] == "result" && 配对协调.是否已隔离(&线程) {
+                        if 内容["result"]["status"] == "completed" {
+                            内容["result"]["status"] = json!("failed");
+                            内容["result"]["error"] =
+                                json!("Tool call integrity isolated for thread; session blocked");
+                        }
+                        if let Some(报告) = 配对协调.脱敏诊断报告(&线程) {
+                            内容["result"]["toolCallIntegrity"] = 报告;
+                        }
                     }
                     if 官方终态 {
                         运行协调表.remove(&线程);
@@ -1316,6 +1340,18 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
                         }
+                        if 方法.is_some()
+                            && let Some(线程) = 目标线程.as_deref()
+                            && 配对协调.是否已隔离(线程)
+                        {
+                            let Some(编号) = 原始.get("id") else {
+                                break Err("tool call integrity isolated for thread; session blocked".into());
+                            };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Tool call integrity isolated for thread; session blocked","data":{"code":"CODEX_THREAD_TOOL_CALL_ISOLATED"}}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
                         if 方法.is_some() && (原始隔离.创建预留 || (!活动.is_empty() && 目标线程.as_ref().is_none_or(|线程| 活动.contains_key(线程)))
                             || (!原始隔离.只读中.is_empty() && 目标线程.as_ref().is_none_or(|线程| 原始隔离.只读中.contains(线程)))
                             || (!停止中.is_empty() && 目标线程.as_ref().is_none_or(|线程| 停止中.contains(线程)))
@@ -1489,6 +1525,7 @@ async fn 运行(
                         let 参数 = 解析恢复参数(&消息);
                         let 错误 = if !已初始化 { Some("connection is not initialized") }
                             else if !原始隔离.可跟踪(&线程) { Some("thread has a pending request or unknown outcome") }
+                            else if 配对协调.是否已隔离(&线程) { Some("tool call integrity isolated for thread; session blocked") }
                             else if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) { Some("operation id is already used or session limit reached") }
                             else if 活动.contains_key(&线程) || 停止中.contains(&线程) || 准备任务.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) { Some("operation or thread is already tracked") }
                             else if 准备任务.len() >= 8 || 准备字节.checked_add(大小).is_none_or(|值| 值 > 16 * 1024 * 1024) { Some("goal preparation backlog is full") }
@@ -1579,6 +1616,7 @@ async fn 运行(
                         let 参数 = 解析目标运行参数(&消息);
                         let 错误 = if !已初始化 { Some("connection is not initialized") }
                             else if !原始隔离.可跟踪(&线程) { Some("thread has a pending request or unknown outcome") }
+                            else if 配对协调.是否已隔离(&线程) { Some("tool call integrity isolated for thread; session blocked") }
                             else if 已用目标操作.len() >= 4096 || 已用目标操作.contains(&操作) { Some("operation id is already used or session limit reached") }
                             else if 活动.contains_key(&线程) || 停止中.contains(&线程) || 准备任务.contains_key(&线程) || 活动.values().any(|项| 项.操作 == 操作) { Some("operation or thread is already tracked") }
                             else if 准备任务.len() >= 8 || 准备字节.checked_add(大小).is_none_or(|值| 值 > 16 * 1024 * 1024) { Some("goal preparation backlog is full") }
@@ -1780,6 +1818,7 @@ async fn 运行(
                             && !操作.is_empty() && !线程.is_empty() && !轮次.is_empty()
                             && 代次.is_some() && 超时.is_some() && 有效参数
                             && 恢复请求编号.len() < 64
+                            && (方法 == "turn/interrupt" || !配对协调.是否已隔离(&线程))
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
                         let mut 帧 = json!({"type":"goal/turnResponse","requestId":编号,"operationId":操作,"threadId":线程,"generation":代次文本,"turnId":轮次,"command":方法});
                         if !有效 || !命令预算.预留(&编号, serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len())) {
