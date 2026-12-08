@@ -660,6 +660,9 @@ impl AppServerProcess {
                     }
                     SendResult::Written(Err(error)) => {
                         // 写端关闭可能早于退出状态可见；在有限时间内继续读取前序事件。
+                        if let Some((status, _)) = self.exit_drain {
+                            self.写入时退出状态 = Some(status);
+                        }
                         write_error = Some(error);
                         write_error_deadline =
                             Some(tokio::time::Instant::now() + EXIT_DRAIN_TIMEOUT);
