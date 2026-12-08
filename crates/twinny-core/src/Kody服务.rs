@@ -658,6 +658,7 @@ impl Kody服务 {
         let (历史, 截断) = self
             .读取审查历史从(&定位, 上下文, 审查历史初始上限, true)
             .await?;
+        self.确认拉取请求未变化(&定位, 上下文).await?;
         let (覆盖, 活动, 当前) = 状态历史覆盖(&历史, &定位.拉取请求.头提交, 截断);
         Ok(json!({
             "status":覆盖,
@@ -727,6 +728,7 @@ impl Kody服务 {
             评论.extend(self.读取线程评论全部分页(标识, 游标, 上下文).await?);
             项["comments"] = json!({"nodes":评论});
         }
+        self.确认拉取请求未变化(&定位, 上下文).await?;
         Ok(json!({
             "repository":定位.仓库.全名(),
             "pullRequest":拉取请求协议值(&定位.拉取请求),
@@ -1342,6 +1344,20 @@ impl Kody服务 {
         let 值 = serde_json::from_str::<Value>(&输出)
             .map_err(|_| Kody执行错误::输出无效("Pull Request"))?;
         解析拉取请求(&值).ok_or(Kody执行错误::输出无效("Pull Request"))
+    }
+
+    async fn 确认拉取请求未变化(
+        &self,
+        定位: &定位结果,
+        上下文: &Kody运行上下文,
+    ) -> Result<(), Kody执行错误> {
+        let 最新 = self
+            .读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文)
+            .await?;
+        if 最新 != 定位.拉取请求 {
+            return Err(Kody执行错误::拉取请求状态已变化);
+        }
+        Ok(())
     }
 
     async fn 审查历史(
@@ -2997,6 +3013,7 @@ use std::env;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|x| x == "graphql") {
+        if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
         if std::path::Path::new("offline").exists() { std::process::exit(1); }
         if std::path::Path::new("bad-root").exists() {
             println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}"#);
@@ -3021,8 +3038,12 @@ fn main() {
         let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
         let nodes = (0..45).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
         println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}],"pageInfo":{{"hasNextPage":false}}}},"reviews":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}},"reviewThreads":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#, nodes);
+    } else if args.iter().any(|x| x == "reviews") {
+        if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
+        println!(r#"{{"runs":[{{"reviewedCommitSha":"head","automationExecution":{{"status":"success"}},"codeReviewTimeline":[{{"stageName":"AgentReviewStage","status":"success"}}]}}],"truncated":false}}"#);
     } else if args.iter().any(|x| x == "view") {
-        println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
+        let head = if std::path::Path::new("new-head").exists() { "new-head" } else { "head" };
+        println!(r#"{{"number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#, head);
     } else { println!("fixture"); }
 }
 "####).unwrap();
@@ -3046,6 +3067,18 @@ fn main() {
             截止时间: Instant::now() + std::time::Duration::from_secs(60),
         };
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
+        for 查询 in [
+            "/kody status --repo example/repo --pr 108",
+            "/kody sync --repo example/repo --pr 108",
+        ] {
+            std::fs::write(临时目录.0.join("change-on-read"), "").unwrap();
+            assert_eq!(
+                服务.执行(查询, &上下文).await.unwrap_err(),
+                Kody执行错误::拉取请求状态已变化
+            );
+            std::fs::remove_file(临时目录.0.join("change-on-read")).unwrap();
+            std::fs::remove_file(临时目录.0.join("new-head")).unwrap();
+        }
         for 场景 in ["bad-root", "bad-thread"] {
             let 标记 = 临时目录.0.join(场景);
             std::fs::write(&标记, "").unwrap();
