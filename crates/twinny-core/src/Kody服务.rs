@@ -4280,20 +4280,20 @@ fn main() {
             调用者: Kody调用者::宿主,
             截止时间: Instant::now() + Duration::from_secs(10),
         };
-        let 等待写入启动 = async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !夹具.目录.join("post.log").exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("评论写入未启动");
-            tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(11)).await;
-        };
-        let (结果, ()) = tokio::join!(服务.触发审查(&定位, &上下文), 等待写入启动);
+        let mut 写入 = Box::pin(服务.触发审查(&定位, &上下文));
+        let 启动期限 = Instant::now() + Duration::from_secs(5);
+        while !夹具.目录.join("post.log").exists() {
+            assert!(Instant::now() < 启动期限, "评论写入未启动");
+            tokio::select! {
+                结果 = &mut 写入 => panic!("评论写入提前结束：{结果:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let 结果 = tokio::time::timeout(Duration::from_millis(100), 写入.as_mut()).await;
         tokio::time::resume();
-        assert_eq!(结果, Err(Kody执行错误::命令结果未知("外部命令")));
+        assert_eq!(结果, Ok(Err(Kody执行错误::命令结果未知("外部命令"))));
     }
 
     #[tokio::test]
