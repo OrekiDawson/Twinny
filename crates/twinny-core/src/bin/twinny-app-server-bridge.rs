@@ -2108,12 +2108,7 @@ async fn main() {
         } else {
             None
         };
-        let response = match result {
-            Some(Ok(raw)) => json!({"status":"ok","raw":raw}),
-            Some(Err(twinny_core::lark_upload::上传错误::参数无效)) => json!({"status":"invalid"}),
-            Some(Err(twinny_core::lark_upload::上传错误::服务端拒绝)) => json!({"status":"rejected"}),
-            _ => json!({"status":"unknown"}),
-        };
+        let response = twinny_core::lark_upload_ipc::协议响应(result.unwrap_or(Err(twinny_core::lark_upload::上传错误::结果未知)));
         let _ = writeln!(std::io::stdout().lock(), "{response}");
         return;
     }

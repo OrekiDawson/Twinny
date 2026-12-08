@@ -13,6 +13,15 @@ pub fn 执行上传(输入: impl BufRead) -> Result<Value, 上传错误> {
     执行上传使用(输入, 上传已验证文件)
 }
 
+pub fn 协议响应(result: Result<Value, 上传错误>) -> Value {
+    match result {
+        Ok(raw) => serde_json::json!({"status": "ok", "raw": raw}),
+        Err(上传错误::参数无效) => serde_json::json!({"status": "invalid"}),
+        Err(上传错误::服务端拒绝) => serde_json::json!({"status": "rejected"}),
+        Err(上传错误::结果未知) => serde_json::json!({"status": "unknown"}),
+    }
+}
+
 fn 执行上传使用(
     mut 输入: impl BufRead,
     upload: impl FnOnce(

@@ -1,16 +1,141 @@
 import { EventEmitter } from "node:events";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Logger } from "pino";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTwinnyConfig } from "../config/index.js";
 import type { CodexAppServer, ProfileCodexAppServerPool } from "../codex/index.js";
 import type { TelemetryClient } from "../telemetry/index.js";
 import type { ProfileName } from "../types.js";
-import { LarkMessageSender, type LarkOpenApiClient } from "../lark/index.js";
-import { adaptConversationRepository, adaptLarkSender, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
+import { LarkFileDownloader, LarkMessageSender, TenantAccessTokenManager, type LarkOpenApiClient } from "../lark/index.js";
+import { adaptConversationRepository, adaptLarkSender, NativeUploadClient, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
 import type { ConversationRepository } from "../store/repositories.js";
+import { readWorkspaceFile } from "../codex/workspace-file.js";
+import { provisionLarkAssetImageKeys } from "./lark-assets.js";
+
+beforeAll(() => {
+  execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_upload_fixture", "--bin", "twinny-app-server-bridge"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
+}, 130_000);
+
+it("uploads images and files through the Node entry and test-only Rust bridge", async () => {
+  const requests: { url?: string; authorization?: string; body: Buffer }[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      requests.push({ url: req.url, authorization: req.headers.authorization, body: Buffer.concat(chunks) });
+      const sequence = requests.length;
+      const response = sequence === 3 ? { code: 42, msg: "denied" } : sequence === 2
+        ? { code: 0, data: { file_key: "file-key" }, extra: "kept" }
+        : { code: 0, data: { image_key: "image-key" }, extra: "kept" };
+      const send = () => { if (!res.destroyed) res.end(JSON.stringify(response)); };
+      if (sequence === 4) setTimeout(send, 350); else send();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  const oldShort = process.env.TWINNY_TEST_SHORT_TIMEOUT;
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-upload-"));
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const binary = path.resolve("target/debug/examples", `lark_upload_fixture${ext}`);
+  const reader = path.resolve("target/debug", `twinny-app-server-bridge${ext}`);
+  let now = 0;
+  let tokenCount = 0;
+  const fetchToken = vi.fn(async () => ({ ok: true, status: 200, statusText: "OK", json: async () => ({ code: 0, tenant_access_token: `fixture-secret-${++tokenCount}`, expire: 3600 }) }));
+  const tokenManager = new TenantAccessTokenManager({ appId: "fixture", appSecret: "fixture-app-secret", fetch: fetchToken, now: () => now });
+  const client = new NativeUploadClient({ tokenManager,
+    baseUrl: "https://open.feishu.cn/open-apis", binary });
+  const files = new LarkFileDownloader({ openApiClient: client });
+  try {
+    const imagePath = path.join(temp, "image.png");
+    fs.writeFileSync(imagePath, "verified-image");
+    const body = await readWorkspaceFile(reader, temp, "image.png");
+    fs.writeFileSync(imagePath, "replacement");
+    const image = await files.uploadImage({ filePath: imagePath, body });
+    expect(image).toEqual({ imageKey: "image-key", raw: { code: 0, data: { image_key: "image-key" }, extra: "kept" } });
+    const filePath = path.join(temp, "report.pdf");
+    fs.writeFileSync(filePath, "path-file");
+    const file = await files.uploadFile({ filePath, durationMs: 123 });
+    expect(file.fileKey).toBe("file-key");
+    expect(file.raw).toMatchObject({ extra: "kept" });
+    now = 3_600_000;
+    await expect(files.uploadImage({ filePath: imagePath })).rejects.toMatchObject({ message: "Native Lark upload rejected", detail: { retryable: false, dispatched: true } });
+    process.env.TWINNY_TEST_SHORT_TIMEOUT = "1";
+    await expect(files.uploadImage({ filePath: imagePath })).rejects.toMatchObject({ message: "Native Lark upload result unknown", detail: { retryable: false, dispatched: true } });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(fetchToken).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(4);
+    expect(requests.map((r) => r.url)).toEqual(["/im/v1/images", "/im/v1/files", "/im/v1/images", "/im/v1/images"]);
+    expect(requests.map((r) => r.authorization)).toEqual(["Bearer fixture-secret-1", "Bearer fixture-secret-1", "Bearer fixture-secret-2", "Bearer fixture-secret-2"]);
+    const imageRequest = requests[0]!.body.toString();
+    expect(imageRequest).toContain("verified-image");
+    expect(imageRequest).not.toContain("replacement");
+    expect(imageRequest).toContain("image/png");
+    const fileRequest = requests[1]!.body.toString();
+    for (const value of ["file_type", "pdf", "file_name", "report.pdf", "duration", "123", "application/pdf", "path-file"]) expect(fileRequest).toContain(value);
+    delete process.env.TWINNY_TEST_SHORT_TIMEOUT;
+    const assets = await provisionLarkAssetImageKeys({ cacheFile: path.join(temp, "assets.json"), logoFilePath: imagePath, bannerFilePath: imagePath, uploader: files });
+    expect(assets).toEqual({ logoImageKey: "image-key", bannerImageKey: "image-key" });
+    expect(requests).toHaveLength(6);
+    expect(requests[4]!.body.toString()).toContain('filename="logo.png"');
+    expect(requests[5]!.body.toString()).toContain('filename="banner.png"');
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    if (oldShort === undefined) delete process.env.TWINNY_TEST_SHORT_TIMEOUT; else process.env.TWINNY_TEST_SHORT_TIMEOUT = oldShort;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("delegates resource downloads to the configured runtime client", async () => {
+  const download = vi.fn().mockResolvedValue({ body: Buffer.from("downloaded"), contentType: "image/png" });
+  const client = new NativeUploadClient({ tokenManager: {} as TenantAccessTokenManager, baseUrl: "https://open.feishu.cn/open-apis", binary: "unused", downloadClient: { download } as unknown as LarkOpenApiClient });
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-download-"));
+  try {
+    const result = await new LarkFileDownloader({ openApiClient: client }).downloadMessageResource({ messageId: "message", fileKey: "file", resourceType: "image", outputDir: temp });
+    expect(download).toHaveBeenCalledWith("/im/v1/messages/message/resources/file", { method: "GET", query: { type: "image" } });
+    expect(fs.readFileSync(result.path, "utf8")).toBe("downloaded");
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+it("rejects an untrusted upload endpoint before obtaining credentials", async () => {
+  const getTenantAccessToken = vi.fn().mockResolvedValue("test-secret");
+  const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager,
+    baseUrl: "https://example.invalid/open-apis", binary: "unused" });
+  const files = new LarkFileDownloader({ openApiClient: client });
+  await expect(files.uploadImage({ filePath: "image.png", body: Buffer.from("image") })).rejects.toMatchObject({
+    detail: { dispatched: false, retryable: false }
+  });
+  expect(getTenantAccessToken).not.toHaveBeenCalled();
+});
+
+it("rejects unsupported upload signals before acquiring a token", async () => {
+  const getTenantAccessToken = vi.fn().mockResolvedValue("test-secret");
+  const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager,
+    baseUrl: "https://open.feishu.cn/open-apis", binary: "unused" });
+  await expect(client.uploadMultipart("/im/v1/images", { image_type: "message" },
+    [{ fieldName: "image", fileName: "a.png", body: Buffer.from("x") }], { signal: new AbortController().signal }))
+    .rejects.toMatchObject({ detail: { dispatched: false, retryable: false } });
+  expect(getTenantAccessToken).not.toHaveBeenCalled();
+});
+
+it("uses the independent native process and does not expose credentials on invalid upload", async () => {
+  const token = "test-only-sensitive-token";
+  const binary = path.resolve("target/debug", `twinny-app-server-bridge${process.platform === "win32" ? ".exe" : ""}`);
+  const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken: async () => token } as TenantAccessTokenManager,
+    baseUrl: "https://open.feishu.cn/open-apis", binary });
+  const files = new LarkFileDownloader({ openApiClient: client });
+  const error = await files.uploadImage({ filePath: "image.png", body: Buffer.from("image"), contentType: "not a mime" }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ detail: { dispatched: false, retryable: false } });
+  expect(String(error)).not.toContain(token);
+});
 
 it("exposes transactional completion and conditional checkpoint writes", () => {
   const complete = vi.fn();
