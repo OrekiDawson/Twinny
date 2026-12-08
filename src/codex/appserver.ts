@@ -339,7 +339,7 @@ export class CodexAppServer extends EventEmitter {
       const update = frame?.type === "thread/nameUpdated"
         ? typeof frame.threadId === "string" && typeof frame.name === "string"
           ? { threadId: frame.threadId, name: frame.name } : undefined
-        : parseCodexThreadNameUpdatedNotification(message);
+        : frame?.type === "thread/nameIgnored" ? undefined : parseCodexThreadNameUpdatedNotification(message);
       if (update) {
         this.emit("threadNameUpdated", update);
       }

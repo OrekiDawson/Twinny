@@ -396,6 +396,13 @@ fn 上游通知帧(消息: Value, 范围协议: bool) -> Value {
         }
         return json!({"type":format!("name/{}{}_", 线程.0, 名称.0), "message":消息});
     }
+    // 为传输层二次封装预留空间，超大消息沿用旧桥回退。
+    if 消息.get("id").is_none()
+        && 消息.get("method").and_then(Value::as_str) == Some("thread/name/updated")
+        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
+    {
+        return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/nameIgnored"}});
+    }
     json!({"type":"upstream", "message":消息})
 }
 
@@ -2263,6 +2270,19 @@ mod tests {
         ] {
             assert!(解析会话名称通知(&消息).is_none());
         }
+    }
+    #[test]
+    fn 无效名称通知携带判定并保留大消息回退() {
+        let 消息 = json!({"method":"thread/name/updated","params":{"threadId":" ","name":"x"}});
+        let 帧 = 上游通知帧(消息.clone(), true);
+        assert_eq!(帧["message"], 消息);
+        assert_eq!(帧["derivedEvent"]["type"], "thread/nameIgnored");
+        let 大消息 = json!({"method":"thread/name/updated","params":{"threadId":" ","name":"x"},"extra":"x".repeat(行上限 - 1000)});
+        let 帧 = 上游通知帧(大消息.clone(), true);
+        assert_eq!(帧["message"], 大消息);
+        assert!(帧.get("derivedEvent").is_none());
+        let 请求 = json!({"id": 1, "method":"thread/name/updated"});
+        assert!(上游通知帧(请求, true).get("derivedEvent").is_none());
     }
     #[test]
     fn 紧凑范围帧最坏开销不超过旧信封() {

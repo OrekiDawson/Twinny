@@ -227,6 +227,25 @@ describe("CodexAppServer", () => {
       ["raw", message], ["name", { threadId: "t", name: "Title" }]
     ]).flat());
   });
+  it("原生无效判定跳过名称解析，旧桥仍回退", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      bridgeControl: { method: transport.控制方法, onEvent: () => {} }
+    });
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir() });
+    (server as unknown as { attachProtocolNotifications: (protocol: CodexProtocolClient, native: boolean) => void })
+      .attachProtocolNotifications(protocol, true);
+    const events: string[] = [];
+    server.on("notification", () => events.push("raw"));
+    server.on("threadNameUpdated", () => events.push("name"));
+    protocol.start();
+    const message = { method: "thread/name/updated", params: { threadId: "t", name: "title" } };
+    output.write(`${JSON.stringify({ type: "upstream", message, derivedEvent: { type: "thread/nameIgnored" } })}\n`);
+    output.end(`${JSON.stringify({ type: "upstream", message })}\n`);
+    await protocol.waitForDrain();
+    expect(events).toEqual(["raw", "raw", "name"]);
+  });
   it("retries model settings after loading a cold thread", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");

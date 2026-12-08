@@ -83,7 +83,13 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
       nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
     const events: unknown[] = [];
-    server.on("notification", (message) => { if (message.method === "thread/name/updated") events.push(message); });
+    const decisions: unknown[] = [];
+    server.on("notification", (message) => {
+      if (message.method === "thread/name/updated") {
+        events.push(message);
+        decisions.push(server.protocol.bridgeNotificationEvent(message));
+      }
+    });
     server.on("threadNameUpdated", (update) => events.push(update));
     try {
       await server.start();
@@ -92,6 +98,10 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
         { method: "thread/name/updated", params: { threadId: " ", thread_id: " t ", thread_name: " Title " } },
         { threadId: "t", name: "Title" },
         { method: "thread/name/updated", params: { threadId: " ", name: "bad" } },
+      ]);
+      expect(decisions).toEqual([
+        { type: "thread/nameUpdated", threadId: "t", name: "Title" },
+        { type: "thread/nameIgnored" }
       ]);
     } finally {
       await server.stop();
