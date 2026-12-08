@@ -2328,11 +2328,22 @@ mod tests {
         assert_eq!(帧["message"], 消息);
         assert_eq!(帧["derivedEvent"]["totalTokens"], 42);
         let 字符串 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":"0x10","usage":{"totalTokens":42}}});
-        assert!(上游通知帧(字符串, true, false).get("derivedEvent").is_none());
+        assert!(
+            上游通知帧(字符串, true, false)
+                .get("derivedEvent")
+                .is_none()
+        );
         let 无效值 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":false,"usage":{"totalTokens":0}}});
-        assert_eq!(上游通知帧(无效值, true, false)["derivedEvent"]["totalTokens"], 0);
+        assert_eq!(
+            上游通知帧(无效值, true, false)["derivedEvent"]["totalTokens"],
+            0
+        );
         let 大消息 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":42},"extra":"x".repeat(行上限 - 1000)});
-        assert!(上游通知帧(大消息, true, false).get("derivedEvent").is_none());
+        assert!(
+            上游通知帧(大消息, true, false)
+                .get("derivedEvent")
+                .is_none()
+        );
     }
     #[test]
     fn 紧凑范围帧最坏开销不超过旧信封() {
