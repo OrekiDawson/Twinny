@@ -35,6 +35,23 @@ pub enum 资源错误 {
     迁移阻断,
 }
 
+/// Read existing keys without changing the legacy cache or dispatching uploads.
+pub fn 读取已有资源(目录: &Dir, 资源名: 资源) -> Result<String, 资源错误> {
+    let 缓存 = 读取缓存(目录, Path::new("lark-assets.json"))
+        .map_err(|_| 资源错误::存储不可用)?;
+    let Some(条目) = 缓存["assets"].get(资源名.名称()) else {
+        return Err(资源错误::迁移阻断);
+    };
+    if 条目.get("outcomeUnknown") == Some(&Value::Bool(true)) {
+        return Err(资源错误::结果未知);
+    }
+    条目.get("imageKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_owned())
+        .ok_or(资源错误::存储不可用)
+}
+
 struct 旧协议锁<'a> {
     目录: &'a Dir,
     名称: PathBuf,

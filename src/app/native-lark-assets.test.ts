@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { beforeAll, expect, it, vi } from "vitest";
 import { provisionNativeLarkAssets, provisionRuntimeLarkAssets } from "./native-lark-assets.js";
+import { provisionLarkAssetImageKeys } from "./lark-assets.js";
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--bin", "twinny-app-server-bridge"], { windowsHide: true, timeout: 120_000 });
@@ -94,6 +95,73 @@ it("persists an unknown result after a dispatched request disconnects and blocks
     await fs.unlink(image);
     await fs.rmdir(runtime);
     await fs.rmdir(home);
+  }
+}, 30_000);
+
+it("reuses legacy keys without a migration marker while an old instance is active", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-legacy-active-"));
+  const runtime = path.join(home, "runtime");
+  const image = path.join(home, "image.png");
+  const cache = path.join(runtime, "lark-assets.json");
+  await fs.mkdir(runtime);
+  await fs.writeFile(image, "fixture");
+  let nativeRequests = 0;
+  const server = createServer((request, response) => {
+    nativeRequests++;
+    request.resume();
+    response.end(JSON.stringify({ code: 0, data: { image_key: "unexpected" } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  let started!: () => void;
+  let release!: () => void;
+  const inFlight = new Promise<void>((resolve) => { started = resolve; });
+  const continueUpload = new Promise<void>((resolve) => { release = resolve; });
+  const uploads: string[] = [];
+  const legacy = provisionLarkAssetImageKeys({
+    cacheFile: cache, logoFilePath: image, bannerFilePath: image,
+    uploader: { uploadImage: async ({ fileName }) => {
+      uploads.push(fileName!);
+      if (fileName === "logo.png") { started(); await continueUpload; }
+      return { imageKey: `legacy-${fileName}` };
+    } }
+  });
+  const options = {
+    home, logoFilePath: image, bannerFilePath: image,
+    binary: path.resolve("target/debug/examples", `lark_asset_fixture${process.platform === "win32" ? ".exe" : ""}`),
+    baseUrl: "https://open.feishu.cn/open-apis",
+    tokenManager: { getTenantAccessToken: async () => "fixture-token" }
+  };
+  try {
+    await inFlight;
+    await expect(provisionNativeLarkAssets(options)).rejects.toThrow("migration_blocked");
+    await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(uploads).toEqual(["logo.png"]);
+    release();
+    await expect(legacy).resolves.toEqual({ logoImageKey: "legacy-logo.png", bannerImageKey: "legacy-banner.png" });
+    const before = await fs.readFile(cache, "utf8");
+    await expect(provisionNativeLarkAssets(options)).resolves.toEqual({ logoImageKey: "legacy-logo.png", bannerImageKey: "legacy-banner.png" });
+    expect(await fs.readFile(cache, "utf8")).toBe(before);
+    await expect(fs.stat(path.join(runtime, "lark-assets-migration-v1"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(uploads).toEqual(["logo.png", "banner.png"]);
+    await fs.writeFile(path.join(runtime, "lark-assets-migration-v1"), "invalid\n");
+    await expect(provisionNativeLarkAssets(options)).rejects.toThrow("migration_blocked");
+    await fs.unlink(path.join(runtime, "lark-assets-migration-v1"));
+    await fs.writeFile(cache, JSON.stringify({ version: 1, assets: { logo: { imageKey: "legacy-logo.png" } } }));
+    await expect(provisionNativeLarkAssets(options)).rejects.toMatchObject({ partialKeys: { logoImageKey: "legacy-logo.png" }, message: expect.stringContaining("migration_blocked") });
+    await fs.writeFile(cache, JSON.stringify({ version: 1, assets: { logo: { outcomeUnknown: true }, banner: { imageKey: "legacy-banner.png" } } }));
+    await expect(provisionNativeLarkAssets(options)).rejects.toThrow("unknown");
+    expect(nativeRequests).toBe(0);
+  } finally {
+    release();
+    await legacy;
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(home, { recursive: true, force: true });
   }
 }, 30_000);
 

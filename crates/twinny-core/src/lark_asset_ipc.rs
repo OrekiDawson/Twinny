@@ -55,6 +55,11 @@ fn 处理(input: &mut impl BufRead) -> Result<String, 资源错误> {
         cap_primitives::fs::open_dir_nofollow(&root, Path::new("runtime"))
             .map_err(|_| 资源错误::存储不可用)?,
     );
+    let asset = match string("asset")? {
+        "logo" => 资源::Logo,
+        "banner" => 资源::Banner,
+        _ => return Err(资源错误::未派发),
+    };
     let mut opts = OpenOptions::new();
     opts.read(true)._cap_fs_ext_follow(FollowSymlinks::No);
     #[cfg(windows)]
@@ -68,9 +73,13 @@ fn 处理(input: &mut impl BufRead) -> Result<String, 资源错误> {
         use cap_std::fs::OpenOptionsExt;
         opts.custom_flags(nix::libc::O_NONBLOCK);
     }
-    let mut marker = runtime
-        .open_with("lark-assets-migration-v1", &opts)
-        .map_err(|_| 资源错误::迁移阻断)?;
+    let mut marker = match runtime.open_with("lark-assets-migration-v1", &opts) {
+        Ok(marker) => marker,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return lark_asset_store::读取已有资源(&runtime, asset);
+        }
+        Err(_) => return Err(资源错误::迁移阻断),
+    };
     if !marker
         .metadata()
         .map_err(|_| 资源错误::存储不可用)?
@@ -86,11 +95,6 @@ fn 处理(input: &mut impl BufRead) -> Result<String, 资源错误> {
     if marker_bytes != b"old-instances-stopped-v1\n" {
         return Err(资源错误::迁移阻断);
     }
-    let asset = match string("asset")? {
-        "logo" => 资源::Logo,
-        "banner" => 资源::Banner,
-        _ => return Err(资源错误::未派发),
-    };
     let name = match asset {
         资源::Logo => "logo.png",
         资源::Banner => "banner.png",
