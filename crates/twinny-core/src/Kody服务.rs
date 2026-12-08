@@ -30,6 +30,16 @@ const 意见快照数量上限: usize = 8;
 const 意见快照字节上限: usize = 16 * 1024 * 1024;
 const 意见响应字节上限: usize = 8 * 1024 * 1024 - 16 * 1024;
 
+const 末次快照查询: &str = r#"
+query ReviewSnapshot($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number headRefOid baseRefOid headRepository { nameWithOwner } url isDraft state
+    }
+  }
+}
+"#;
+
 const 根评论查询: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -760,11 +770,31 @@ impl Kody服务 {
             );
             项["comments"] = json!({"nodes":评论});
         }
-        self.确认拉取请求未变化(&定位, 上下文).await?;
+        let 输出 = self
+            .运行文本(
+                &self.gh程序,
+                &[
+                    "api",
+                    "graphql",
+                    "-f",
+                    &format!("query={末次快照查询}"),
+                    "-f",
+                    &format!("owner={}", 定位.仓库.所有者()),
+                    "-f",
+                    &format!("name={}", 定位.仓库.名称()),
+                    "-F",
+                    &format!("number={}", 分页快照.编号),
+                ],
+                Some(&上下文.工作树),
+            )
+            .await?;
+        let 最新 = serde_json::from_str::<Value>(&输出)
+            .map_err(|_| Kody执行错误::输出无效("GitHub GraphQL PR 快照"))?;
+        校验分页快照(最新.pointer("/data/repository/pullRequest"), &分页快照)?;
         Ok(json!({
             "repository":定位.仓库.全名(),
-            "pullRequest":拉取请求协议值(&定位.拉取请求),
-            "headSha":定位.拉取请求.头提交,
+            "pullRequest":拉取请求协议值(&分页快照),
+            "headSha":分页快照.头提交,
             "rootComments":根评论,
             "reviews":审查正文,
             "threads":线程,
@@ -1178,6 +1208,7 @@ impl Kody服务 {
             let 值 = serde_json::from_str::<Value>(&输出)
                 .map_err(|_| Kody执行错误::输出无效("GitHub GraphQL"))?;
             let 页面快照 = 值.pointer("/data/repository/pullRequest");
+            // 旧版 gh 可缺省来源仓库字段，仅在读取根评论首页时补全。
             if 允许补全来源 && 页号 == 0 && 快照.来源仓库.is_none() {
                 let 来源 = 页面快照
                     .and_then(|值| 值.pointer("/headRepository/nameWithOwner"))
@@ -3164,11 +3195,14 @@ macro_rules! println {
         let 参数: Vec<String> = env::args().collect();
         let 是续页 = 参数.iter().any(|值| 值 == "threadId=thread");
         let 是线程 = 参数.iter().any(|值| 值.contains("reviewThreads(first"));
+        let 是末次快照 = 参数.iter().any(|值| 值.contains("query ReviewSnapshot("));
+        let 路径存在 = |名称| std::path::Path::new(名称).exists();
         let 已变化 = std::path::Path::new("change-on-read").exists()
             || (std::path::Path::new("aba-thread").exists() && 是线程)
-            || (std::path::Path::new("aba-reply").exists() && 是续页);
+            || (std::path::Path::new("aba-reply").exists() && 是续页)
+            || (是末次快照 && 路径存在("new-head"));
         let 头提交 = if 已变化 { "new-head" } else { "head" };
-        let 来源 = if 是续页 && std::path::Path::new("来源变化").exists() { "other/repo" } else { "example/repo" };
+        let 来源 = if (是续页 && 路径存在("来源变化")) || (是末次快照 && 路径存在("末次来源变化")) { "other/repo" } else { "example/repo" };
         let 快照 = format!(r#""number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"{}"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN","#, 头提交, 来源);
         let 值 = format!($($arg)*).replace("\"pullRequest\":{", &format!("\"pullRequest\":{{{快照}"))
             .replace("\"node\":{", &format!("\"node\":{{\"pullRequest\":{{{}}},", 快照.trim_end_matches(',')));
@@ -3189,6 +3223,10 @@ fn main() {
     if args.iter().any(|x| x == "graphql") {
         if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
         if std::path::Path::new("意见查询不可用").exists() { std::process::exit(1); }
+        if args.iter().any(|值| 值.contains("query ReviewSnapshot(")) {
+            println!("{}", r#"{"data":{"repository":{"pullRequest":{"__typename":"PullRequest"}}}}"#);
+            return;
+        }
         if std::path::Path::new("bad-root").exists() {
             println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}"#);
             return;
@@ -3278,7 +3316,20 @@ fn main() {
         ] {
             let 结果 = Box::pin(服务.执行(查询, &上下文)).await.unwrap();
             assert!(结果.is_object());
+            assert_eq!(结果["pullRequest"]["headRepository"], "example/repo");
         }
+        let 末次来源变化 = 临时目录.0.join("末次来源变化");
+        std::fs::write(&末次来源变化, "").unwrap();
+        for 查询 in [
+            "/kody sync --repo example/repo --pr 108",
+            "/kody findings --repo example/repo --pr 108",
+        ] {
+            assert_eq!(
+                Box::pin(服务.执行(查询, &上下文)).await.unwrap_err(),
+                Kody执行错误::拉取请求状态已变化
+            );
+        }
+        std::fs::remove_file(末次来源变化).unwrap();
         let 来源变化 = 临时目录.0.join("来源变化");
         std::fs::write(&来源变化, "").unwrap();
         assert_eq!(
@@ -3298,13 +3349,13 @@ fn main() {
         assert_eq!(同步["threads"][0]["comments"]["nodes"][0]["id"], "first");
         assert_eq!(同步["threads"][0]["comments"]["nodes"][1]["id"], "second");
         let 调用 = std::fs::read_to_string(临时目录.0.join("calls")).unwrap();
-        assert_eq!(调用.lines().filter(|行| *行 == "view").count(), 2);
+        assert_eq!(调用.lines().filter(|行| *行 == "view").count(), 1);
         assert_eq!(
             调用
                 .lines()
                 .filter(|行| *行 == "graphql:false:true")
                 .count(),
-            3
+            4
         );
         assert_eq!(
             调用.lines().filter(|行| *行 == "graphql:true:true").count(),
