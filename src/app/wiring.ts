@@ -82,7 +82,7 @@ import type {
 import type { ThreadListParams, ThreadSearchParams } from "../codex/thread.js";
 import { WorkspaceManager } from "../workspace/index.js";
 import { MacIdleSleepPreventer, type IdleSleepPreventer } from "./caffeinate.js";
-import { provisionNativeLarkAssets } from "./native-lark-assets.js";
+import { provisionRuntimeLarkAssets } from "./native-lark-assets.js";
 import type { LarkAssetImageKeys } from "./lark-assets.js";
 import { recordStartupErrorTelemetryAttempt } from "./startup-error-telemetry.js";
 
@@ -205,14 +205,11 @@ export class TwinnyRuntime {
         downloadClient: openApiClient
       });
       const larkDocs = new LarkDocClient({ openApiClient });
-      const assetImageKeys: LarkAssetImageKeys = await provisionNativeLarkAssets({
+      const assetImageKeys: LarkAssetImageKeys = await provisionRuntimeLarkAssets({
         home: this.config.home, logoFilePath: this.options.logoFilePath ?? resolveBundledLogoPath(),
         bannerFilePath: this.options.bannerFilePath ?? resolveBundledBannerPath(),
         binary: resolveNativeBridgeBinary(), baseUrl: resolveLarkEndpoints(this.config.auth.larkBrand).openApi, tokenManager
-      }).catch((error: unknown) => {
-        this.log.warn({ error }, "Lark asset initialization failed; resources unavailable");
-        return {};
-      });
+      }, this.log);
       const larkFeatureConfig = new LarkFeatureConfigurationChecker({
         appId: this.config.auth.larkAppId,
         openApiClient,

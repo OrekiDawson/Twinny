@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { beforeAll, expect, it } from "vitest";
-import { provisionNativeLarkAssets } from "./native-lark-assets.js";
+import { beforeAll, expect, it, vi } from "vitest";
+import { provisionNativeLarkAssets, provisionRuntimeLarkAssets } from "./native-lark-assets.js";
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--bin", "twinny-app-server-bridge"], { windowsHide: true, timeout: 120_000 });
@@ -94,6 +94,57 @@ it("persists an unknown result after a dispatched request disconnects and blocks
     await fs.unlink(image);
     await fs.rmdir(runtime);
     await fs.rmdir(home);
+  }
+}, 30_000);
+
+it("keeps a confirmed logo in runtime when the banner result is unknown", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-asset-partial-"));
+  const runtime = path.join(home, "runtime");
+  const logo = path.join(home, "logo.png");
+  const banner = path.join(home, "banner.png");
+  await fs.mkdir(runtime);
+  await fs.writeFile(logo, "logo bytes");
+  await fs.writeFile(banner, "banner bytes");
+  await fs.writeFile(path.join(runtime, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      requests.push(Buffer.concat(chunks).toString());
+      if (requests.length === 1) response.end(JSON.stringify({ code: 0, data: { image_key: "confirmed-logo" } }));
+      else request.socket.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  const options = {
+    home, logoFilePath: logo, bannerFilePath: banner,
+    binary: path.resolve("target/debug/examples", `lark_asset_fixture${process.platform === "win32" ? ".exe" : ""}`),
+    baseUrl: "https://open.feishu.cn/open-apis",
+    tokenManager: { getTenantAccessToken: async () => "fixture-token" }
+  };
+  const logger = { warn: vi.fn() };
+  try {
+    await expect(provisionRuntimeLarkAssets(options, logger)).resolves.toEqual({ logoImageKey: "confirmed-logo" });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toContain("logo bytes");
+    expect(requests[1]).toContain("banner bytes");
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const cache = JSON.parse(await fs.readFile(path.join(runtime, "lark-assets.json"), "utf8"));
+    expect(cache.assets.logo.imageKey).toBe("confirmed-logo");
+    expect(cache.assets.banner).toEqual({ outcomeUnknown: true });
+    await expect(provisionNativeLarkAssets(options)).rejects.toMatchObject({ partialKeys: { logoImageKey: "confirmed-logo" }, message: expect.stringContaining("unknown") });
+    await expect(provisionRuntimeLarkAssets(options, logger)).resolves.toEqual({ logoImageKey: "confirmed-logo" });
+    expect(requests).toHaveLength(2);
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(home, { recursive: true, force: true });
   }
 }, 30_000);
 

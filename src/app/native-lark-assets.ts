@@ -5,11 +5,29 @@ import type { LarkAssetImageKeys } from "./lark-assets.js";
 
 const limit = 30 * 1024 * 1024;
 
-export async function provisionNativeLarkAssets(options: {
+export class LarkAssetProvisionError extends Error {
+  constructor(readonly partialKeys: LarkAssetImageKeys, cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Lark asset initialization failed", { cause });
+    this.name = "LarkAssetProvisionError";
+  }
+}
+
+interface NativeLarkAssetOptions {
   home: string; logoFilePath: string; bannerFilePath: string; binary: string;
   baseUrl: string; tokenManager: Pick<TenantAccessTokenManager, "getTenantAccessToken">;
-}): Promise<LarkAssetImageKeys> {
+}
+
+export async function provisionNativeLarkAssets(options: NativeLarkAssetOptions): Promise<LarkAssetImageKeys> {
   const result: LarkAssetImageKeys = {};
+  try {
+    await provisionAssets(options, result);
+    return result;
+  } catch (error) {
+    throw new LarkAssetProvisionError({ ...result }, error);
+  }
+}
+
+async function provisionAssets(options: NativeLarkAssetOptions, result: LarkAssetImageKeys): Promise<void> {
   for (const [asset, filePath, key] of [
     ["logo", options.logoFilePath, "logoImageKey"],
     ["banner", options.bannerFilePath, "bannerImageKey"]
@@ -69,5 +87,16 @@ export async function provisionNativeLarkAssets(options: {
       child.stdin.end(body);
     });
   }
-  return result;
+}
+
+export async function provisionRuntimeLarkAssets(
+  options: Parameters<typeof provisionNativeLarkAssets>[0],
+  logger: { warn: (context: { error: unknown }, message: string) => void }
+): Promise<LarkAssetImageKeys> {
+  try {
+    return await provisionNativeLarkAssets(options);
+  } catch (error) {
+    logger.warn({ error }, "Lark asset initialization failed; some resources may be unavailable");
+    return error instanceof LarkAssetProvisionError ? error.partialKeys : {};
+  }
 }
