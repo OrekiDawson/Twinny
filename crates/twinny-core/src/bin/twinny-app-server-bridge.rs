@@ -1880,20 +1880,25 @@ async fn 运行(
                             let 等待初始响应 = 运行协调表.contains_key(&线程);
                             tokio::spawn(async move {
                                 let 超时 = Duration::from_millis(超时.unwrap());
-                                let 开始 = std::time::Instant::now();
+                                let Some(截止) = tokio::time::Instant::now().checked_add(超时) else {
+                                    帧["error"] = 恢复错误(恢复请求错误::不可用);
+                                    let _ = 发送.send((编号, 帧)).await;
+                                    return;
+                                };
                                 let 身份 = || twinny_core::codex::goal_controller::目标身份 {
                                     操作: 操作.clone(), 线程: 线程.clone(), 代次: 代次.unwrap(),
                                 };
-                                if 等待初始响应 && !matches!(tokio::time::timeout(超时, 控制.等待运行暂停就绪(身份())).await, Ok(Ok(()))) {
+                                if 等待初始响应 && !matches!(tokio::time::timeout_at(截止, 控制.等待运行暂停就绪(身份())).await, Ok(Ok(()))) {
                                     帧["error"] = 恢复错误(恢复请求错误::不可用);
                                     let _ = 发送.send((编号, 帧)).await;
                                     return;
                                 }
-                                let Some(剩余) = 超时.checked_sub(开始.elapsed()).filter(|剩余| !剩余.is_zero()) else {
+                                let 剩余 = 截止.saturating_duration_since(tokio::time::Instant::now());
+                                if 剩余.is_zero() {
                                     帧["error"] = 恢复错误(恢复请求错误::不可用);
                                     let _ = 发送.send((编号, 帧)).await;
                                     return;
-                                };
+                                }
                                 if 控制.轮次请求有序(编号.clone(), 身份(), 轮次, 方法, 参数, 剩余).await.is_err() {
                                     帧["error"] = 恢复错误(恢复请求错误::结果未知);
                                     let _ = 发送.send((编号, 帧)).await;
