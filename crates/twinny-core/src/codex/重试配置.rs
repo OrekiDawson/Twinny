@@ -45,6 +45,8 @@ pub enum 重试配置错误 {
     配置域不可用,
     #[error("读取官方重试配置失败")]
     读取失败,
+    #[error("官方引擎配置域与选定配置域不一致或无法确认")]
+    配置域不匹配,
     #[error("当前引擎未返回此 Provider 的可编辑重试配置")]
     Provider不支持,
     #[error("内置 Provider 的重试覆盖无法确认生效")]
@@ -95,6 +97,7 @@ impl<'a> Codex重试配置<'a> {
             .await
             .map_err(|_| 重试配置错误::读取失败)?
             .map_err(|_| 重试配置错误::读取失败)?;
+        校验用户配置域(&响应, &self.用户配置文件)?;
         读取配置快照(&响应, 供应商, &self.用户配置文件)
     }
 
@@ -143,10 +146,42 @@ impl<'a> Codex重试配置<'a> {
     }
 }
 
+fn 校验用户配置域(响应: &Value, 预期: &Path) -> Result<(), 重试配置错误> {
+    let 层 = 响应["layers"]
+        .as_array()
+        .ok_or(重试配置错误::配置域不匹配)?;
+    let mut 用户层 = 层
+        .iter()
+        .filter(|项| 项.pointer("/name/type").and_then(Value::as_str) == Some("user"));
+    let 路径 = 用户层
+        .next()
+        .and_then(|项| 项.pointer("/name/file"))
+        .and_then(Value::as_str)
+        .ok_or(重试配置错误::配置域不匹配)?;
+    if 用户层.next().is_some() || !核对配置文件(Path::new(路径), 预期) {
+        return Err(重试配置错误::配置域不匹配);
+    }
+    Ok(())
+}
+
 fn 核对配置文件(路径: &Path, 预期: &Path) -> bool {
     // 不接受指向另一配置域的链接，即使官方当前能够读取该文件。
-    let Ok(真实) = 路径.canonicalize() else {
-        return false;
+    let 真实 = match 路径.canonicalize() {
+        Ok(真实) => 真实,
+        Err(_) if matches!(std::fs::symlink_metadata(路径), Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            let Some(父目录) = 路径.parent() else {
+                return false;
+            };
+            let Some(名称) = 路径.file_name() else {
+                return false;
+            };
+            let Ok(父目录) = 父目录.canonicalize() else {
+                return false;
+            };
+            父目录.join(名称)
+        }
+        Err(_) => return false,
     };
     #[cfg(windows)]
     {
@@ -156,7 +191,10 @@ fn 核对配置文件(路径: &Path, 预期: &Path) -> bool {
                 .and_then(|名称| 名称.to_str())
                 .zip(预期.file_name().and_then(|名称| 名称.to_str()))
                 .is_some_and(|(实际, 预期)| 实际.eq_ignore_ascii_case(预期))
-            && same_file::is_same_file(&真实, 预期).unwrap_or(false)
+            && match std::fs::symlink_metadata(&真实) {
+                Ok(_) => same_file::is_same_file(&真实, 预期).unwrap_or(false),
+                Err(错误) => 错误.kind() == std::io::ErrorKind::NotFound && 真实 == 预期,
+            }
     }
     #[cfg(not(windows))]
     {
@@ -250,6 +288,50 @@ fn 检查内置供应商(供应商: &str) -> Result<(), 重试配置错误> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 用户配置层必须属于选定配置域() {
+        let 根 = std::env::temp_dir().join(format!(
+            "twinny-重试域-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let 选定 = 根.join("selected");
+        let 其他 = 根.join("other");
+        std::fs::create_dir_all(&选定).unwrap();
+        std::fs::create_dir_all(&其他).unwrap();
+        let 选定 = 选定.canonicalize().unwrap();
+        let 其他 = 其他.canonicalize().unwrap();
+        let 预期 = 选定.join("config.toml");
+        let 用户层 = |路径: &Path| json!({"name":{"type":"user","file":路径}});
+        assert!(校验用户配置域(&json!({"layers":[用户层(&预期)]}), &预期).is_ok());
+        assert!(matches!(
+            校验用户配置域(
+                &json!({"layers":[用户层(&其他.join("config.toml"))]}),
+                &预期
+            ),
+            Err(重试配置错误::配置域不匹配)
+        ));
+        assert!(matches!(
+            校验用户配置域(
+                &json!({"layers":[用户层(&选定.join("CONFIG.toml"))]}),
+                &预期
+            ),
+            Err(重试配置错误::配置域不匹配)
+        ));
+        assert!(matches!(
+            校验用户配置域(&json!({"layers":[]}), &预期),
+            Err(重试配置错误::配置域不匹配)
+        ));
+        assert!(matches!(
+            校验用户配置域(&json!({"layers":[用户层(&预期),用户层(&预期)]}), &预期),
+            Err(重试配置错误::配置域不匹配)
+        ));
+        std::fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     fn 配置缺省与零次重试分别保留() {
