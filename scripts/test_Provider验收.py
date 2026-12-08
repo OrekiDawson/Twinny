@@ -109,12 +109,14 @@ class Provider验收测试(unittest.TestCase):
                     raise urllib.error.HTTPError(请求.full_url, 302, "redirect", 头, None)
                 return 响应(b"zip")
 
-        客户端 = 请求器("https://example.blob.core.windows.net/file?signature=test")
+        客户端 = 请求器("https://productionresultssa1.blob.core.windows.net/file?signature=test")
         self.assertEqual(下载验收产物执行("secret", 123, 5, 客户端), b"zip")
         self.assertEqual(客户端.请求[0].get_header("Authorization"), "Bearer secret")
         self.assertIsNone(客户端.请求[1].get_header("Authorization"))
-        for 地址 in ("http://example.blob.core.windows.net/file", "https://evil.example/file",
-                   "https://example.blob.core.windows.net.evil.example/file", "https://user@example.blob.core.windows.net/file"):
+        for 地址 in ("http://productionresultssa1.blob.core.windows.net/file", "https://evil.example/file",
+                   "https://example.blob.core.windows.net/file",
+                   "https://productionresultssa1.blob.core.windows.net.evil.example/file",
+                   "https://user@productionresultssa1.blob.core.windows.net/file"):
             with self.subTest(url=地址), self.assertRaises(ValueError):
                 下载验收产物执行("secret", 123, 5, 请求器(地址))
 

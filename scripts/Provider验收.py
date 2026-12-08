@@ -101,7 +101,7 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
         解析 = urllib.parse.urlsplit(地址)
         主机 = (解析.hostname or "").lower()
         if (解析.scheme != "https" or 解析.username or 解析.password or 解析.port
-                or not re.fullmatch(r"[a-z0-9-]+\.blob\.core\.windows\.net", 主机)):
+                or not re.fullmatch(r"productionresultssa[0-9]+\.blob\.core\.windows\.net", 主机)):
             raise ValueError("验收产物下载地址不可信")
     except ValueError:
         raise ValueError("验收产物下载地址不可信") from None
