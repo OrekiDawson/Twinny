@@ -44,14 +44,24 @@ class Provider验收测试(unittest.TestCase):
 
         class 接口:
             def 请求(self, 路径):
+                if 路径 == "/actions/workflows/provider-acceptance.yml":
+                    return 200, {}, {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"}
                 return (200, {}, 运行 if 路径 == "/actions/runs/12" else {"total_count": 1, "artifacts": [产物]})
 
         with patch("Provider验收.下载验收产物", return_value=数据) as 下载:
-            self.assertEqual(获取并校验候选验收(接口(), "test-token", 12, self.sha, 56, 34), "passed")
+            self.assertEqual(获取并校验候选验收(接口(), "test-token", 12, self.sha, 56), "passed")
             下载.assert_called_once_with("test-token", 78)
             下载.reset_mock()
             with self.assertRaises(ValueError):
-                获取并校验候选验收(接口(), "test-token", 12, "b" * 40, 56, 34)
+                获取并校验候选验收(接口(), "test-token", 12, "b" * 40, 56)
+            下载.assert_not_called()
+
+            class 停用接口(接口):
+                def 请求(self, 路径):
+                    return 200, {}, {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "disabled_manually"}
+
+            with self.assertRaisesRegex(ValueError, "工作流缺失或不可用"):
+                获取并校验候选验收(停用接口(), "test-token", 12, self.sha, 56)
             下载.assert_not_called()
 
     def test_下载产物不向存储端发送凭据(self):

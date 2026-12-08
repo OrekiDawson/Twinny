@@ -215,10 +215,21 @@ def 校验候选验收(运行, 产物, 下载内容, 候选提交, 仓库编号,
     return 校验验收记录(记录, 候选提交)
 
 
-def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓库编号, 工作流编号):
+def 读取验收工作流编号(接口):
+    路径 = ".github/workflows/provider-acceptance.yml"
+    状态, _, 工作流 = 接口.请求("/actions/workflows/provider-acceptance.yml")
+    if (状态 != 200 or not isinstance(工作流, dict) or 工作流.get("path") != 路径
+            or 工作流.get("state") != "active" or type(工作流.get("id")) is not int
+            or 工作流["id"] <= 0):
+        raise ValueError("验收工作流缺失或不可用")
+    return 工作流["id"]
+
+
+def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓库编号):
     """Fetch through the authenticated API and verify the resulting artifact."""
     if not isinstance(令牌, str) or not 令牌:
         raise ValueError("缺少验收产物下载凭据")
+    工作流编号 = 读取验收工作流编号(接口)
     运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号)
     内容 = 下载验收产物(令牌, 产物["id"])
     return 校验候选验收(运行, 产物, 内容, 候选提交, 仓库编号, 工作流编号)
