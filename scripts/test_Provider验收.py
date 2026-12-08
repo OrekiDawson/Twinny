@@ -17,7 +17,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-from Provider验收 import main, 下载验收产物执行, 获取并校验候选验收, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
+from Provider验收 import main, 下载验收产物, 下载验收产物执行, 获取并校验候选验收, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -54,6 +54,20 @@ class Provider验收测试(unittest.TestCase):
     def test_命令行缺少令牌时拒绝(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, "缺少 GitHub 令牌"):
             main(["12", self.sha])
+
+    def test_拒绝控制字符令牌且不调用网络(self):
+        for 令牌 in ("fixture-secret\nheader", "fixture-secret\r", "fixture-secret\x00", "fixture-secret "):
+            with self.subTest(kind=repr(令牌[-1])):
+                if "\x00" not in 令牌:
+                    with patch.dict(os.environ, {"GH_TOKEN": 令牌}), patch("发行渠道.GitHub接口") as 接口:
+                        with self.assertRaisesRegex(ValueError, "令牌格式无效") as 错误:
+                            main(["12", self.sha])
+                        self.assertNotIn("fixture-secret", str(错误.exception))
+                        接口.assert_not_called()
+                with patch("发行网络.执行网络操作") as 网络:
+                    with self.assertRaisesRegex(ValueError, "令牌格式无效"):
+                        下载验收产物(令牌, 12)
+                    网络.assert_not_called()
 
     def test_日常可用发行必须在标签前执行验收校验(self):
         工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")

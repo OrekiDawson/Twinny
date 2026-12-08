@@ -15,6 +15,13 @@ import zipfile
 import zlib
 
 
+def 校验GitHub令牌(令牌):
+    if not 令牌:
+        raise ValueError("缺少 GitHub 令牌")
+    if not isinstance(令牌, str) or not re.fullmatch(r"[\x21-\x7e]{1,4096}", 令牌, re.ASCII):
+        raise ValueError("GitHub 令牌格式无效")
+
+
 def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流编号):
     """Check metadata obtained from the GitHub API; caller must authenticate it."""
     if not isinstance(候选提交, str) or not re.fullmatch(r"[0-9a-f]{40}", 候选提交):
@@ -78,7 +85,8 @@ def 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工�
 
 def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
     """Fetch a GitHub Actions artifact without forwarding credentials to storage."""
-    if not isinstance(令牌, str) or not 令牌 or type(产物编号) is not int or 产物编号 <= 0 or 超时 <= 0:
+    校验GitHub令牌(令牌)
+    if type(产物编号) is not int or 产物编号 <= 0 or 超时 <= 0:
         raise ValueError("验收产物下载参数无效")
     from 发行渠道 import 禁止重定向
     请求器 = 请求器 or urllib.request.build_opener(禁止重定向())
@@ -125,6 +133,7 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
 
 
 def 下载验收产物(令牌, 产物编号, 超时=30):
+    校验GitHub令牌(令牌)
     from 发行网络 import 执行网络操作
     _, 内容 = 执行网络操作({"operation": "provider_artifact", "token": 令牌,
                       "artifact_id": 产物编号, "timeout": 超时}, 超时)
@@ -239,8 +248,7 @@ def 读取验收工作流编号(接口):
 
 def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓库编号):
     """Fetch through the authenticated API and verify the resulting artifact."""
-    if not isinstance(令牌, str) or not 令牌:
-        raise ValueError("缺少验收产物下载凭据")
+    校验GitHub令牌(令牌)
     工作流编号 = 读取验收工作流编号(接口)
     运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号)
     内容 = 下载验收产物(令牌, 产物["id"])
@@ -261,8 +269,7 @@ def main(参数=None):
     解析器.add_argument("candidate_sha")
     选项 = 解析器.parse_args(参数)
     令牌 = os.environ.get("GH_TOKEN")
-    if not 令牌:
-        raise ValueError("缺少 GitHub 令牌")
+    校验GitHub令牌(令牌)
     结果 = 获取并校验候选验收(GitHub接口(令牌), 令牌, 选项.run_id, 选项.candidate_sha, 1475715305)
     print(f"Provider 验收状态：{结果}")
 
