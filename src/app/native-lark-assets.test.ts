@@ -96,3 +96,49 @@ it("persists an unknown result after a dispatched request disconnects and blocks
     await fs.rmdir(home);
   }
 }, 30_000);
+
+it("does not persist or return an echoed credential and never resends the unknown upload", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-asset-secret-"));
+  const runtime = path.join(home, "runtime");
+  const image = path.join(home, "image.png");
+  await fs.mkdir(runtime);
+  await fs.writeFile(image, "image bytes");
+  await fs.writeFile(path.join(runtime, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+  const token = 'fixture"secret';
+  let requests = 0;
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      requests++;
+      response.end(JSON.stringify({ code: 0, data: { image_key: `echo-${token}` } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  const options = {
+    home, logoFilePath: image, bannerFilePath: image,
+    binary: path.resolve("target/debug/examples", `lark_asset_fixture${process.platform === "win32" ? ".exe" : ""}`),
+    baseUrl: "https://open.feishu.cn/open-apis",
+    tokenManager: { getTenantAccessToken: async () => token }
+  };
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const error = await provisionNativeLarkAssets(options).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toContain("unknown");
+      expect(String(error)).not.toContain(token);
+    }
+    expect(requests).toBe(1);
+    const cache = await fs.readFile(path.join(runtime, "lark-assets.json"), "utf8");
+    expect(cache).not.toContain(token);
+    expect(JSON.parse(cache).assets.logo).toEqual({ outcomeUnknown: true });
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(home, { recursive: true, force: true });
+  }
+}, 30_000);

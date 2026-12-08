@@ -177,6 +177,9 @@ fn 上传到指定地址(
         return Err(上传错误::结果未知);
     }
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| 上传错误::结果未知)?;
+    if 包含令牌(&body, 令牌) {
+        return Err(上传错误::结果未知);
+    }
     match body.get("code").and_then(Value::as_i64) {
         Some(0) => {}
         Some(_) => return Err(上传错误::服务端拒绝),
@@ -188,6 +191,17 @@ fn 上传到指定地址(
         .filter(|v| !v.trim().is_empty())
         .ok_or(上传错误::结果未知)?;
     Ok(body)
+}
+
+fn 包含令牌(value: &Value, token: &str) -> bool {
+    match value {
+        Value::String(s) => s.contains(token),
+        Value::Array(items) => items.iter().any(|item| 包含令牌(item, token)),
+        Value::Object(items) => items
+            .iter()
+            .any(|(key, value)| key.contains(token) || 包含令牌(value, token)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
