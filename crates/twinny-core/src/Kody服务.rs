@@ -694,13 +694,14 @@ impl Kody服务 {
         上下文: &Kody运行上下文,
     ) -> Result<Value, Kody执行错误> {
         let 定位 = self.定位(目标, 上下文).await?;
+        let mut 分页快照 = 定位.拉取请求.clone();
         let 根评论 = self
             .读取全部分页(
                 根评论查询,
                 "comments",
                 &定位.仓库,
-                定位.拉取请求.编号,
-                &定位.拉取请求,
+                &mut 分页快照,
+                true,
                 上下文,
             )
             .await?;
@@ -709,8 +710,8 @@ impl Kody服务 {
                 审查正文查询,
                 "reviews",
                 &定位.仓库,
-                定位.拉取请求.编号,
-                &定位.拉取请求,
+                &mut 分页快照,
+                false,
                 上下文,
             )
             .await?;
@@ -719,8 +720,8 @@ impl Kody服务 {
                 审查线程查询,
                 "reviewThreads",
                 &定位.仓库,
-                定位.拉取请求.编号,
-                &定位.拉取请求,
+                &mut 分页快照,
+                false,
                 上下文,
             )
             .await?;
@@ -742,7 +743,7 @@ impl Kody服务 {
                 .and_then(Value::as_str)
                 .ok_or(Kody执行错误::输出无效("审查线程标识"))?;
             评论.extend(
-                self.读取线程评论全部分页(标识, 游标, &定位.拉取请求, 上下文)
+                self.读取线程评论全部分页(标识, 游标, &分页快照, 上下文)
                     .await?,
             );
             项["comments"] = json!({"nodes":评论});
@@ -1135,13 +1136,13 @@ impl Kody服务 {
         查询: &str,
         路径: &str,
         仓库: &仓库身份,
-        编号: u64,
-        快照: &拉取请求快照,
+        快照: &mut 拉取请求快照,
+        允许补全来源: bool,
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
         let mut 结果 = Vec::new();
         let mut 游标: Option<String> = None;
-        for _ in 0..同步页数上限 {
+        for 页号 in 0..同步页数上限 {
             let mut 参数 = vec![
                 "api".to_owned(),
                 "graphql".to_owned(),
@@ -1152,7 +1153,7 @@ impl Kody服务 {
                 "-f".to_owned(),
                 format!("name={}", 仓库.名称()),
                 "-F".to_owned(),
-                format!("number={编号}"),
+                format!("number={}", 快照.编号),
             ];
             if let Some(游标) = &游标 {
                 参数.push("-f".to_owned());
@@ -1164,7 +1165,19 @@ impl Kody服务 {
                 .await?;
             let 值 = serde_json::from_str::<Value>(&输出)
                 .map_err(|_| Kody执行错误::输出无效("GitHub GraphQL"))?;
-            校验分页快照(值.pointer("/data/repository/pullRequest"), 快照)?;
+            let 页面快照 = 值.pointer("/data/repository/pullRequest");
+            if 允许补全来源 && 页号 == 0 && 快照.来源仓库.is_none() {
+                let 来源 = 页面快照
+                    .and_then(|值| 值.pointer("/headRepository/nameWithOwner"))
+                    .and_then(Value::as_str)
+                    .and_then(|名称| 仓库身份::解析(名称).ok());
+                let mut 补全快照 = 快照.clone();
+                补全快照.来源仓库 = 来源;
+                校验分页快照(页面快照, &补全快照)?;
+                *快照 = 补全快照;
+            } else {
+                校验分页快照(页面快照, 快照)?;
+            }
             let 连接 = 值
                 .pointer(&format!("/data/repository/pullRequest/{路径}"))
                 .ok_or(Kody执行错误::输出无效("GitHub GraphQL 分页"))?;
@@ -3101,7 +3114,8 @@ macro_rules! println {
             || (std::path::Path::new("aba-thread").exists() && 是线程)
             || (std::path::Path::new("aba-reply").exists() && 是续页);
         let 头提交 = if 已变化 { "new-head" } else { "head" };
-        let 快照 = format!(r#""number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN","#, 头提交);
+        let 来源 = if 是续页 && std::path::Path::new("来源变化").exists() { "other/repo" } else { "example/repo" };
+        let 快照 = format!(r#""number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"{}"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN","#, 头提交, 来源);
         let 值 = format!($($arg)*).replace("\"pullRequest\":{", &format!("\"pullRequest\":{{{快照}"))
             .replace("\"node\":{", &format!("\"node\":{{\"pullRequest\":{{{}}},", 快照.trim_end_matches(',')));
         std::println!("{}", 值);
@@ -3149,7 +3163,8 @@ fn main() {
         println!(r#"{{"runs":[{{"reviewedCommitSha":"head","automationExecution":{{"status":"success"}},"codeReviewTimeline":[{{"stageName":"AgentReviewStage","status":"success"}}]}}],"truncated":false}}"#);
     } else if args.iter().any(|x| x == "view") {
         let head = if std::path::Path::new("new-head").exists() { "new-head" } else { "head" };
-        println!(r#"{{"number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/repo"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#, head);
+        let 来源 = if std::path::Path::new("旧版gh").exists() { "" } else { "example/repo" };
+        println!(r#"{{"number":108,"headRefOid":"{}","baseRefOid":"base","headRepository":{{"nameWithOwner":"{}"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#, head, 来源);
     } else { println!("fixture"); }
 }
 "####).unwrap();
@@ -3199,6 +3214,26 @@ fn main() {
         }
         let 分页标记 = 临时目录.0.join("thread-pages");
         std::fs::write(&分页标记, "").unwrap();
+        let 旧版标记 = 临时目录.0.join("旧版gh");
+        std::fs::write(&旧版标记, "").unwrap();
+        for 查询 in [
+            "/kody sync --repo example/repo --pr 108",
+            "/kody findings --repo example/repo --pr 108",
+        ] {
+            let 结果 = 服务.执行(查询, &上下文).await.unwrap();
+            assert!(结果.is_object());
+        }
+        let 来源变化 = 临时目录.0.join("来源变化");
+        std::fs::write(&来源变化, "").unwrap();
+        assert_eq!(
+            服务
+                .执行("/kody sync --repo example/repo --pr 108", &上下文)
+                .await
+                .unwrap_err(),
+            Kody执行错误::拉取请求状态已变化
+        );
+        std::fs::remove_file(来源变化).unwrap();
+        std::fs::remove_file(旧版标记).unwrap();
         std::fs::write(临时目录.0.join("calls"), "").unwrap();
         let 同步 = 服务
             .执行("/kody sync --repo example/repo --pr 108", &上下文)
