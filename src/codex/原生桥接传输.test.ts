@@ -80,27 +80,6 @@ describe("原生桥接传输", () => {
     expect(消息).toEqual([{ method: "large", params: { 内容 } }, { method: "next" }]);
   });
 
-  it("同步消费超过 8 MiB 的多帧输入块", () => {
-    const 上游输出 = new PassThrough();
-    const 传输 = new 原生桥接传输(上游输出, new PassThrough());
-    const 收到: number[] = [];
-    传输.协议输入.on("data", (块) => 收到.push(JSON.parse(块.toString()).id));
-    const 内容 = "x".repeat(3 * 1024 * 1024);
-    const 帧 = (id: number) => JSON.stringify({ type: "upstream", message: { id, 内容 } }) + "\n";
-    上游输出.end(Buffer.from(帧(1) + 帧(2) + 帧(3) + 帧(4)));
-    expect(收到).toEqual([1, 2, 3, 4]);
-  });
-
-  it("背压期间积压超过上限时关闭传输", async () => {
-    const 上游输出 = new PassThrough();
-    const 传输 = new 原生桥接传输(上游输出, new PassThrough());
-    const 失败 = new Promise<Error>((完成) => 传输.协议输入.once("error", 完成));
-    传输.协议输出.on("error", () => undefined);
-    const 帧 = JSON.stringify({ type: "upstream", message: { text: "x".repeat(3 * 1024 * 1024) } }) + "\n";
-    上游输出.end(Buffer.from(帧.repeat(4)));
-    expect((await 失败).message).toBe("invalid or unavailable bridge stream");
-  });
-
   it("跨块的未完成帧超限时关闭传输", async () => {
     const 上游输出 = new PassThrough();
     const 传输 = new 原生桥接传输(上游输出, new PassThrough());

@@ -299,7 +299,7 @@ export class 原生桥接传输 {
   private 固定输入块(): boolean {
     if (this.结束) return false;
     const 待处理 = this.输入块.reduce((总数, 项, 位置) => 总数 + 项.数据.length - (位置 === 0 ? this.块位置 : 0), 0);
-    if (this.等待排空 && 待处理 + this.帧字节 > 消息上限) {
+    if (待处理 + this.帧字节 > 消息上限) {
       this.失败();
       return false;
     }
