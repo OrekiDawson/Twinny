@@ -4953,7 +4953,7 @@ mod tests {
     #[tokio::test]
     async fn 写入失败及背压后暂存通知按序交付() {
         let 目录 = std::env::temp_dir().join(format!(
-            "twinny-write-failure-drain-{}-{}",
+            "twinny-写入失败排空-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4961,8 +4961,8 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir(&目录).unwrap();
-        let 放行文件 = 目录.join("release");
-        let 完成文件 = 目录.join("written");
+        let 放行文件 = 目录.join("放行");
+        let 完成文件 = 目录.join("写入完成");
         let 脚本 = format!(
             r#"exec 0<&-; printf '%s\n' '{{"method":"ready"}}'; while [ ! -f '{}' ]; do sleep 0.01; done; i=0; while [ "$i" -lt 81 ]; do printf '{{"method":"notice","params":{{"i":%s}}}}\n' "$i"; i=$((i+1)); done; : > '{}'; exec sleep 5"#,
             放行文件.to_string_lossy().replace('\'', "'\\''"),
