@@ -1345,7 +1345,9 @@ async fn 运行(
                             && 配对协调.是否已隔离(线程)
                         {
                             let Some(编号) = 原始.get("id") else {
-                                break Err("tool call integrity isolated for thread; session blocked".into());
+                                let 帧 = json!({"type":"stderr","message":"CODEX_THREAD_TOOL_CALL_ISOLATED: Tool call integrity isolated for thread; notification dropped"});
+                                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                                continue;
                             };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Tool call integrity isolated for thread; session blocked","data":{"code":"CODEX_THREAD_TOOL_CALL_ISOLATED"}}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
