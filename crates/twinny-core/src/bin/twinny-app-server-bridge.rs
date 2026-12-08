@@ -822,6 +822,7 @@ impl Drop for 租约检查引用 {
 async fn 尝试结算租约(
     租约: &mut HashMap<String, 运行租约>,
     线程: &str,
+    保留未知标记: bool,
 ) -> Result<Option<Value>, &'static str> {
     let Some(项) = 租约.get(线程) else {
         return Ok(None);
@@ -842,10 +843,16 @@ async fn 尝试结算租约(
     项.监督.abort();
     let 守卫 =
         Arc::try_unwrap(项.守卫).map_err(|_| "Goal lease settlement lost exclusive ownership")?;
-    tokio::task::spawn_blocking(move || 守卫.resolve())
-        .await
-        .map_err(|_| "Goal lease settlement failed")?
-        .map_err(|_| "Goal lease settlement failed")?;
+    if 保留未知标记 {
+        tokio::task::spawn_blocking(move || drop(守卫))
+            .await
+            .map_err(|_| "Goal lease settlement failed")?;
+    } else {
+        tokio::task::spawn_blocking(move || 守卫.resolve())
+            .await
+            .map_err(|_| "Goal lease settlement failed")?
+            .map_err(|_| "Goal lease settlement failed")?;
+    }
     Ok(项.待交付)
 }
 
@@ -854,6 +861,7 @@ async fn 交付已结算租约(
     线程: &str,
     活动: &mut HashMap<String, 跟踪>,
     隔离: &mut 原始隔离,
+    配对已隔离: bool,
     发送: &mpsc::Sender<Vec<u8>>,
     字节: &AtomicUsize,
 ) -> Result<(), &'static str> {
@@ -870,7 +878,7 @@ async fn 交付已结算租约(
         项.待交付 = None;
         项.已终态 = false;
     }
-    match 尝试结算租约(租约, 线程).await {
+    match 尝试结算租约(租约, 线程, 配对已隔离).await {
         Ok(Some(帧)) => {
             活动.remove(线程);
             输出(发送, 字节, 帧)?;
@@ -1135,7 +1143,7 @@ async fn 运行(
             _ = 租约引用已释放.notified() => {
                 let 线程: Vec<_> = 运行租约表.keys().cloned().collect();
                 for 线程 in 线程 {
-                    if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break '运行 Err(e.into()); }
+                    if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 配对协调.内存是否已隔离(&线程), 输出队列, 字节).await { break '运行 Err(e.into()); }
                 }
             },
             _ = async { tokio::time::sleep_until(创建.as_ref().expect("reservation").截止).await }, if 创建.is_some() => {
@@ -1312,7 +1320,7 @@ async fn 运行(
                             let 项 = 恢复跟踪表.remove(&线程).expect("recovery exists");
                             if let Some(结果) = 项.结果 { 结果.跟踪.确认终结(); }
                         }
-                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 配对协调.内存是否已隔离(&线程), 输出队列, 字节).await { break Err(e.into()); }
                         continue;
                     }
                     if 已结束 && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作) { 活动.remove(&线程); }
@@ -1356,7 +1364,7 @@ async fn 运行(
                         } else if let Some(项) = 恢复跟踪表.get_mut(&线程) {
                             项.结果 = Some(结果);
                         }
-                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 配对协调.内存是否已隔离(&线程), 输出队列, 字节).await { break Err(e.into()); }
                     },
                     Err(错误) => {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.待交付 = None; 项.已终态 = false; }
@@ -1391,7 +1399,7 @@ async fn 运行(
                     }
                     if 结果.is_ok() {
                         if let Some(项) = 运行租约表.get_mut(&线程) { 项.准备完成 = true; }
-                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 输出队列, 字节).await { break Err(e.into()); }
+                        if let Err(e) = 交付已结算租约(&mut 运行租约表, &线程, &mut 活动, &mut 原始隔离, 配对协调.内存是否已隔离(&线程), 输出队列, 字节).await { break Err(e.into()); }
                     }
                     if 结果.is_err() {
                         运行协调表.remove(&线程);
@@ -3030,7 +3038,7 @@ mod tests {
             let (发送, mut 接收) = mpsc::channel(4);
             let 字节 = AtomicUsize::new(0);
             let mut 隔离 = 原始隔离::default();
-            交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, &发送, &字节)
+            交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, false, &发送, &字节)
                 .await
                 .unwrap();
             assert!(接收.try_recv().is_err());
@@ -3039,7 +3047,7 @@ mod tests {
                 活动.remove(线程);
             }
             drop(引用);
-            交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, &发送, &字节)
+            交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, false, &发送, &字节)
                 .await
                 .unwrap();
             if 有效 {
@@ -3102,7 +3110,7 @@ mod tests {
         let (发送, mut 接收) = mpsc::channel(4);
         let 字节 = AtomicUsize::new(0);
         let mut 隔离 = 原始隔离::default();
-        交付已结算租约(&mut 表, "t", &mut 活动, &mut 隔离, &发送, &字节)
+        交付已结算租约(&mut 表, "t", &mut 活动, &mut 隔离, false, &发送, &字节)
             .await
             .unwrap();
         let 帧: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
@@ -3113,6 +3121,42 @@ mod tests {
         assert!(goal_unknown_store::is_blocked(&目录, "t").unwrap());
         assert!(表.is_empty() && 活动.is_empty());
         drop(引用);
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 配对隔离结算后保留跨进程未知标记() {
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-isolated-goal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&目录).unwrap();
+        let 守卫 = Arc::new(RunningGuard::acquire(&目录, "受影响").unwrap());
+        let 监督 = tokio::spawn(std::future::pending());
+        let mut 表 = HashMap::from([(
+            "受影响".to_owned(),
+            运行租约 {
+                守卫,
+                监督,
+                已终态: true,
+                准备完成: true,
+                待交付: Some(json!({"type": "result"})),
+            },
+        )]);
+        assert_eq!(
+            尝试结算租约(&mut 表, "受影响", true).await.unwrap(),
+            Some(json!({"type": "result"}))
+        );
+        assert!(goal_unknown_store::is_blocked(&目录, "受影响").unwrap());
+        assert!(!goal_unknown_store::is_blocked(&目录, "健康").unwrap());
+        assert!(matches!(
+            RunningGuard::acquire(&目录, "受影响"),
+            Err(GuardError::OutcomeUnknown)
+        ));
         std::fs::remove_dir_all(目录).unwrap();
     }
 
@@ -3145,21 +3189,21 @@ mod tests {
                     待交付: Some(json!({"type":"result"})),
                 },
             )]);
-            assert_eq!(尝试结算租约(&mut 表, "t").await.unwrap(), None);
+            assert_eq!(尝试结算租约(&mut 表, "t", false).await.unwrap(), None);
             assert!(twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
             {
                 let 项 = 表.get_mut("t").unwrap();
                 项.已终态 = true;
                 项.准备完成 = true;
             }
-            assert_eq!(尝试结算租约(&mut 表, "t").await.unwrap(), None);
+            assert_eq!(尝试结算租约(&mut 表, "t", false).await.unwrap(), None);
             assert!(表.contains_key("t"));
             drop(引用);
             tokio::time::timeout(Duration::from_secs(1), 通知.notified())
                 .await
                 .unwrap();
             assert_eq!(
-                尝试结算租约(&mut 表, "t").await.unwrap(),
+                尝试结算租约(&mut 表, "t", false).await.unwrap(),
                 Some(json!({"type":"result"}))
             );
             assert!(!表.contains_key("t"));
@@ -3200,7 +3244,7 @@ mod tests {
             },
         )]);
         assert_eq!(
-            尝试结算租约(&mut 表, "t").await,
+            尝试结算租约(&mut 表, "t", false).await,
             Err("Goal lease settlement failed")
         );
         assert!(twinny_core::codex::goal_unknown_store::is_blocked(&目录, "t").unwrap());
