@@ -2102,6 +2102,21 @@ async fn 运行(
 async fn main() {
     let mut args = std::env::args_os().skip(1);
     let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--upload-lark")) {
+        let result = if args.next().is_none() {
+            std::thread::spawn(|| twinny_core::lark_upload_ipc::执行上传(BufReader::new(std::io::stdin()))).join().ok()
+        } else {
+            None
+        };
+        let response = match result {
+            Some(Ok(raw)) => json!({"status":"ok","raw":raw}),
+            Some(Err(twinny_core::lark_upload::上传错误::参数无效)) => json!({"status":"invalid"}),
+            Some(Err(twinny_core::lark_upload::上传错误::服务端拒绝)) => json!({"status":"rejected"}),
+            _ => json!({"status":"unknown"}),
+        };
+        let _ = writeln!(std::io::stdout().lock(), "{response}");
+        return;
+    }
     if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-workspace-file"))
         || first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image"))
     {

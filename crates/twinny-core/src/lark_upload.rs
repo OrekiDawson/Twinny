@@ -9,7 +9,7 @@ use crate::workspace_file;
 const 文件上限: usize = 30 * 1024 * 1024;
 const 响应上限: u64 = 1024 * 1024;
 
-/// 只能通过受限文件读取构造；上传时不再打开原路径。
+/// 上传时不再打开原路径。字节构造函数的调用方须保证读取权限。
 pub struct 已验证文件(Vec<u8>);
 
 impl 已验证文件 {
@@ -19,6 +19,14 @@ impl 已验证文件 {
 
     pub fn 生成图片(root: &Path, relative: &Path) -> std::io::Result<Self> {
         workspace_file::read_generated_image(root, relative, 文件上限).map(Self)
+    }
+
+    /// 接收调用方已经通过受限读取取得的字节，不重新打开文件。
+    pub fn 已读取字节(bytes: Vec<u8>) -> Result<Self, 上传错误> {
+        if bytes.len() > 文件上限 {
+            return Err(上传错误::参数无效);
+        }
+        Ok(Self(bytes))
     }
 }
 
@@ -49,7 +57,7 @@ pub fn 上传已验证文件(
     文件: 已验证文件,
     类型: 上传类型,
     超时: Duration,
-) -> Result<String, 上传错误> {
+) -> Result<Value, 上传错误> {
     if !可信地址(基础地址) {
         return Err(上传错误::参数无效);
     }
@@ -63,6 +71,19 @@ fn 可信地址(地址: &str) -> bool {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn 测试上传到指定地址(
+    地址: &str,
+    令牌: &str,
+    文件名: &str,
+    内容类型: &str,
+    文件: 已验证文件,
+    类型: 上传类型,
+    超时: Duration,
+) -> Result<Value, 上传错误> {
+    上传到指定地址(地址, 令牌, 文件名, 内容类型, 文件, 类型, 超时)
+}
+
 fn 上传到指定地址(
     基础地址: &str,
     令牌: &str,
@@ -71,7 +92,7 @@ fn 上传到指定地址(
     文件: 已验证文件,
     类型: 上传类型,
     超时: Duration,
-) -> Result<String, 上传错误> {
+) -> Result<Value, 上传错误> {
     use std::io::Read;
     if 令牌.is_empty()
         || 文件名.is_empty()
@@ -158,10 +179,10 @@ fn 上传到指定地址(
         .and_then(|v| v.get(键))
         .and_then(Value::as_str)
         .filter(|v| !v.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or(上传错误::结果未知)
+        .ok_or(上传错误::结果未知)?;
+    Ok(body)
 }
 
 #[cfg(test)]
 #[path = "lark_upload_tests.rs"]
-mod tests;
+pub(crate) mod tests;

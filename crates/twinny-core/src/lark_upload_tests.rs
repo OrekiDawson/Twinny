@@ -7,7 +7,10 @@ use super::{
     上传到指定地址, 上传已验证文件, 上传类型, 上传错误, 可信地址, 已验证文件
 };
 
-fn fixture(response: &'static str, delay: Duration) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+pub(crate) fn fixture(
+    response: &'static str,
+    delay: Duration,
+) -> (String, std::thread::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
@@ -78,7 +81,7 @@ fn 上传图片使用读取时字节及显式令牌() {
         Duration::from_secs(5),
     )
     .unwrap();
-    assert_eq!(key, "key-1");
+    assert_eq!(key["data"]["image_key"], "key-1");
     let request = String::from_utf8(server.join().unwrap()).unwrap();
     assert!(request.starts_with("POST /im/v1/images "));
     assert!(
@@ -111,7 +114,7 @@ fn 文件上传和超时不会伪造成功() {
             kind,
             Duration::from_secs(5)
         )
-        .unwrap(),
+        .unwrap()["data"]["file_key"],
         "key-2"
     );
     let request = String::from_utf8(server.join().unwrap()).unwrap();
