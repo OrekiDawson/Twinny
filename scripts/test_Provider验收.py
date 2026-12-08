@@ -1,14 +1,16 @@
 import copy
+import contextlib
 import email.message
 import hashlib
 import io
 import json
+import os
 import unittest
 import urllib.error
 import zipfile
 from unittest.mock import patch
 
-from Provider验收 import 下载验收产物执行, 获取并校验候选验收, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
+from Provider验收 import main, 下载验收产物执行, 获取并校验候选验收, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -28,6 +30,21 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_命令行固定仓库并且不输出令牌(self):
+        输出 = io.StringIO()
+        with patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                patch("发行渠道.GitHub接口") as 接口, \
+                patch("Provider验收.获取并校验候选验收", return_value="passed") as 校验, \
+                contextlib.redirect_stdout(输出):
+            main(["12", self.sha])
+        接口.assert_called_once_with("test-token")
+        校验.assert_called_once_with(接口.return_value, "test-token", 12, self.sha, 1475715305)
+        self.assertEqual(输出.getvalue(), "Provider 验收状态：passed\n")
+
+    def test_命令行缺少令牌时拒绝(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, "缺少 GitHub 令牌"):
+            main(["12", self.sha])
 
     def test_仅下载来源已验证的候选验收产物(self):
         缓冲 = io.BytesIO()

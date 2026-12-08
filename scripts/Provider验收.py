@@ -1,9 +1,11 @@
 """Validate provider acceptance records before a daily-use Alpha release."""
 
+import argparse
 import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import time
 import urllib.error
@@ -233,3 +235,20 @@ def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓�
     运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号)
     内容 = 下载验收产物(令牌, 产物["id"])
     return 校验候选验收(运行, 产物, 内容, 候选提交, 仓库编号, 工作流编号)
+
+
+def main(参数=None):
+    from 发行渠道 import GitHub接口
+    解析器 = argparse.ArgumentParser(description="校验候选提交的 Provider 验收证据")
+    解析器.add_argument("run_id", type=int)
+    解析器.add_argument("candidate_sha")
+    选项 = 解析器.parse_args(参数)
+    令牌 = os.environ.get("GH_TOKEN")
+    if not 令牌:
+        raise ValueError("缺少 GitHub 令牌")
+    结果 = 获取并校验候选验收(GitHub接口(令牌), 令牌, 选项.run_id, 选项.candidate_sha, 1475715305)
+    print(f"Provider 验收状态：{结果}")
+
+
+if __name__ == "__main__":
+    main()
