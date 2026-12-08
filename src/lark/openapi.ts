@@ -127,6 +127,7 @@ export class LarkOpenApiClient {
     if (!new URL(url).pathname.startsWith("/open-apis/")) throw new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
     for (let attempt = 0; ; attempt++) {
       let dispatched = false;
+      let rejection: LarkOpenApiError | undefined;
       try {
         return await this.withTimeout(options.signal, async (signal) => {
           signal.throwIfAborted();
@@ -141,11 +142,18 @@ export class LarkOpenApiClient {
           if (JSON.stringify(body)?.includes(token)) throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
           const record = toRecord(body);
           const code = typeof record.code === "number" ? record.code : undefined;
-          if (!response.ok || (code !== undefined && code !== 0)) throw new LarkOpenApiError("Native Lark upload rejected", { status: response.status, code, responseBody: body, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()), dispatched: true, retryable: false });
+          if (!response.ok || (code !== undefined && code !== 0)) {
+            rejection = new LarkOpenApiError("Native Lark upload rejected", { status: response.status, code, responseBody: body, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()), dispatched: true, retryable: false });
+            throw rejection;
+          }
           return body;
         }, () => dispatched);
       } catch (error) {
-        if (dispatched || !options.retry || attempt >= this.maxRetries || !isRetryableError(error)) throw error;
+        if (dispatched) {
+          if (rejection && error === rejection) throw error;
+          throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
+        }
+        if (!options.retry || attempt >= this.maxRetries || !isRetryableError(error)) throw error;
         const delay = this.retryDelay(error, attempt);
         if (delay === undefined) throw error;
         await sleep(delay, options.signal);

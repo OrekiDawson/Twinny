@@ -81,3 +81,27 @@ it("uses a custom fetch for multipart uploads", async () => {
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(getTenantAccessToken).toHaveBeenCalledTimes(1);
 });
+
+it.each(["network", "timeout", "abort", "undefined"]) ("does not expose a retryable %s failure after dispatch", async (failure) => {
+  const controller = new AbortController();
+  const fetch = vi.fn(async () => {
+    if (failure === "network") throw new TypeError("fetch failed");
+    if (failure === "undefined") throw undefined;
+    if (failure === "abort") controller.abort();
+    return await new Promise<Response>(() => {});
+  });
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as unknown as TenantAccessTokenManager, fetch, requestTimeoutMs: 30, maxRetries: 2, retryBaseDelayMs: 1 });
+  const error = await client.uploadMultipart("/im/v1/images", {}, [], { retry: true, signal: controller.signal }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ message: "Native Lark upload result unknown", detail: { dispatched: true, retryable: false } });
+  expect(String(error)).not.toContain("fetch failed");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("retains explicit server rejection details from an injected fetch", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response('{"code":42,"msg":"denied"}', { status: 429, headers: { "retry-after": "2" } }));
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as unknown as TenantAccessTokenManager, fetch });
+  await expect(client.uploadMultipart("/im/v1/images", {}, [], { retry: true })).rejects.toMatchObject({
+    detail: { status: 429, code: 42, responseBody: { code: 42, msg: "denied" }, retryAfterMs: 2000, dispatched: true, retryable: false }
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
