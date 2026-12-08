@@ -14,8 +14,12 @@ Older unknown turns without an ID remain blocked and require separate recovery.
 Cold threads may report `notLoaded`; recovery does not resume them because a
 resume can dispatch persisted queued work. They remain blocked until a safe
 way to verify the result without dispatch is available.
-The app-server process is closed after each request. Kody and release readiness
-are not connected. Failures and missing status remain explicitly unavailable.
+The app-server process is closed after each request. Kody review status and
+original comments can be loaded for a local Git worktree and an optional pull
+request number. The read-only view uses the native Kody service and requires
+the Kodus and GitHub CLIs and their configured access. Status and comments
+can fail independently; unavailable data is reported rather than inferred.
+Release readiness is not connected.
 
 On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
 C++ build tools and WebView2. From a Visual Studio x64 developer prompt:

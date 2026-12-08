@@ -9,6 +9,44 @@ use serde_json::{json, Value};
 use tauri::Manager;
 use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
+use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
+use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
+
+#[tauri::command]
+async fn read_kody(
+    workspace: String,
+    pr: Option<u64>,
+    kind: String,
+    next: Option<String>,
+    service: tauri::State<'_, Kody服务>,
+) -> Result<Value, &'static str> {
+    read_kody_inner(workspace, pr, kind, next, &service).await
+}
+
+async fn read_kody_inner(
+    workspace: String,
+    pr: Option<u64>,
+    kind: String,
+    next: Option<String>,
+    service: &Kody服务,
+) -> Result<Value, &'static str> {
+    let 根目录 = PathBuf::from(workspace);
+    if !根目录.is_absolute() || !根目录.is_dir() || pr == Some(0) { return Err("invalid_target"); }
+    let 输入 = match (kind.as_str(), next) {
+        ("status", None) => format!("/kody status{}", pr.map(|n| format!(" --pr {n}")).unwrap_or_default()),
+        ("findings", None) => format!("/kody findings{}", pr.map(|n| format!(" --pr {n}")).unwrap_or_default()),
+        ("findings", Some(续页)) if matches!(解析斜杠命令(&续页), Ok(命令::Kody(Kody命令::意见 { 筛选, .. })) if 筛选.快照.is_some()) => 续页,
+        _ => return Err("invalid_request"),
+    };
+    let 上下文 = Kody运行上下文 {
+        工作树: 根目录,
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: std::time::Instant::now() + Duration::from_secs(120),
+    };
+    service.执行(&输入, &上下文).await.map_err(|_| "review_unavailable")
+}
 
 #[derive(serde::Serialize)]
 struct DesktopInfo {
@@ -452,6 +490,60 @@ async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static s
 #[cfg(test)]
 mod tests {
     #[tokio::test]
+    #[ignore = "requires configured GitHub and Kodus access"]
+    async fn actual_kody_status() {
+        use super::*;
+        let workspace = std::env::var("TWINNY_KODY_TEST_WORKSPACE").unwrap();
+        let pr = std::env::var("TWINNY_KODY_TEST_PR").unwrap().parse().unwrap();
+        let status = read_kody_inner(workspace, Some(pr), "status".into(), None, &Kody服务::default()).await.unwrap();
+        assert_eq!(status["pullRequest"]["number"], pr);
+        assert!(!status["pullRequest"]["headSha"].as_str().unwrap().is_empty());
+        println!("coverage={} prHead={} reviewedHead={}", status["coverage"], status["pullRequest"]["headSha"], status["currentEvidence"]["reviewedCommitSha"]);
+    }
+    #[tokio::test]
+    async fn 审查入口返回真实服务的状态和原始意见() {
+        use super::*;
+        let 根 = std::env::temp_dir().join(format!("twinny-desktop-review-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&根).unwrap();
+        let 源码 = 根.join("fixture.rs");
+        let 程序 = 根.join(if cfg!(windows) { "fixture.exe" } else { "fixture" });
+        std::fs::write(&源码, r####"
+use std::env;
+fn main() {
+    let a: Vec<String> = env::args().collect();
+    if a.iter().any(|v| v == "graphql") {
+        println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[{"id":"comment","body":"original review","author":{"login":"reviewer"}}],"pageInfo":{"hasNextPage":false}},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#);
+    } else if a.iter().any(|v| v == "view") {
+        println!("{}", r#"{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/repo"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}"#);
+    } else if a.iter().any(|v| v == "reviews") {
+        println!("{}", r#"{"runs":[{"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}],"reviewedCommitSha":"head"}],"truncated":false}"#);
+    } else if a.iter().any(|v| v == "remote") { println!("https://github.com/example/repo.git"); }
+    else { println!("fixture"); }
+}
+"####).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&源码).arg("-o").arg(&程序).output().unwrap().status.success());
+        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序);
+        let 路径 = 根.to_string_lossy().into_owned();
+        let 状态 = read_kody_inner(路径.clone(), Some(108), "status".into(), None, &服务).await.unwrap();
+        assert_eq!(状态["pullRequest"]["headSha"], "head");
+        assert_eq!(状态["coverage"], "current");
+        let 意见 = read_kody_inner(路径, Some(108), "findings".into(), None, &服务).await.unwrap();
+        assert_eq!(意见["headSha"], "head");
+        assert_eq!(意见["findings"][0]["body"], "original review");
+        std::fs::remove_dir_all(根).unwrap();
+    }
+    #[tokio::test]
+    async fn 审查入口拒绝写入命令并明确报告服务不可用() {
+        use super::*;
+        let 根目录 = std::env::temp_dir().to_string_lossy().into_owned();
+        let 不存在 = PathBuf::from("twinny-nonexistent-kody-test-executable");
+        let 服务 = Kody服务::使用程序(不存在.clone(), 不存在.clone(), 不存在);
+        assert_eq!(read_kody_inner(根目录.clone(), Some(1), "status".into(), None, &服务).await.unwrap_err(), "review_unavailable");
+        assert_eq!(read_kody_inner(根目录.clone(), Some(1), "findings".into(), None, &服务).await.unwrap_err(), "review_unavailable");
+        assert_eq!(read_kody_inner(根目录.clone(), Some(1), "findings".into(), Some("/kody review".into()), &服务).await.unwrap_err(), "invalid_request");
+        assert_eq!(read_kody_inner(根目录, Some(0), "status".into(), None, &服务).await.unwrap_err(), "invalid_target");
+    }
+    #[tokio::test]
     #[ignore = "requires fixture codex.exe, TWINNY_FIXTURE_MODE=resume_dispatch and TWINNY_FIXTURE_PIDS"]
     async fn resume_dispatched_turn_blocks_new_turn() {
         use super::*;
@@ -831,7 +923,8 @@ fn main() {
             app.manage(registry);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal])
+        .manage(Kody服务::default())
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

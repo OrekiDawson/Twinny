@@ -21,5 +21,6 @@ ol { list-style: none; padding: 0; }
 .message { white-space: pre-wrap; overflow-wrap: anywhere; }
 form { display: grid; gap: 8px; }
 textarea { font: inherit; min-height: 90px; resize: vertical; width: 100%; }
+input { font: inherit; min-width: 0; width: 100%; padding: 6px; }
 form button { justify-self: start; }
 @media (max-width: 700px) { main { display: block; } aside, section { border: 0 !important; border-bottom: 1px solid #d6dcd4 !important; } }

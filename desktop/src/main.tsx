@@ -9,6 +9,56 @@ const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" 
 const t = messages[locale];
 document.documentElement.lang = locale;
 type History = { id: string; status: string | null; recovered_turn_status: string | null; entries: { kind: string; text: string }[] };
+type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; currentEvidence: { reviewedCommitSha?: string | null } | null; pullRequest: { number: number; headSha: string } };
+type Finding = { id: string; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
+type Findings = { headSha: string; findings: Finding[]; count: number; nextPage: string | null };
+
+function ReviewPanel() {
+  const [workspace, setWorkspace] = useState("");
+  const [pr, setPr] = useState("");
+  const [status, setStatus] = useState<ReviewStatus | null>(null);
+  const [findings, setFindings] = useState<Findings | null>(null);
+  const [statusError, setStatusError] = useState(false);
+  const [findingsError, setFindingsError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [target, setTarget] = useState<{workspace: string; pr: number | null} | null>(null);
+  async function refresh(event: React.FormEvent) {
+    event.preventDefault();
+    const number = pr ? Number(pr) : null;
+    if (number !== null && (!Number.isSafeInteger(number) || number < 1)) return;
+    const selected = { workspace: workspace.trim(), pr: number };
+    setTarget(selected); setStatus(null); setFindings(null); setStatusError(false); setFindingsError(false); setLoading(true);
+    const [review, opinions] = await Promise.allSettled([
+      invoke<ReviewStatus>("read_kody", { ...selected, kind: "status", next: null }),
+      invoke<Findings>("read_kody", { ...selected, kind: "findings", next: null })
+    ]);
+    if (review.status === "fulfilled") setStatus(review.value); else setStatusError(true);
+    if (opinions.status === "fulfilled") setFindings(opinions.value); else setFindingsError(true);
+    setLoading(false);
+  }
+  async function more() {
+    if (!target || !findings?.nextPage) return;
+    setLoading(true); setFindingsError(false);
+    try {
+      const page = await invoke<Findings>("read_kody", { ...target, kind: "findings", next: findings.nextPage });
+      if (page.headSha !== findings.headSha) throw new Error("snapshot changed");
+      setFindings({ ...page, findings: [...findings.findings, ...page.findings] });
+    } catch { setFindingsError(true); }
+    finally { setLoading(false); }
+  }
+  return <><h2>{t.review}</h2><form onSubmit={refresh}>
+    <label htmlFor="review-workspace">{t.reviewWorkspace}</label><input id="review-workspace" value={workspace} onChange={e => setWorkspace(e.target.value)} disabled={loading} required />
+    <label htmlFor="review-pr">{t.reviewPr}</label><input id="review-pr" type="number" min="1" step="1" value={pr} onChange={e => setPr(e.target.value)} disabled={loading} />
+    <button disabled={loading || !workspace.trim()}>{t.reviewRefresh}</button>
+  </form>
+    {loading && <p role="status">{t.reviewLoading}</p>}
+    {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
+    {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {status.coverage}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnavailable}</p>{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
+    {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
+    {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && status.pullRequest.headSha !== findings.headSha && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><strong>{item.author || t.sessionUnknown}</strong><small>{item.status} · {item.severity}{item.path ? ` · ${item.path}${item.line ? `:${item.line}` : ""}` : ""}</small><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
+    {!loading && !status && !findings && !statusError && !findingsError && <p>{t.reviewUnavailable}</p>}
+  </>;
+}
 
 function App() {
   const [host, setHost] = useState<{ version: string } | null>(null);
@@ -110,7 +160,7 @@ function App() {
         {loadingSessions && <p role="status">{t.sessionLoading}</p>}{sessionError && <p role="alert">{t.sessionFailed}</p>}{nextCursor && <button disabled={loadingSessions} onClick={() => void refreshSessions(nextCursor)}>{t.loadMore}</button>}
       </aside>
       <section><h1>{t.activity}</h1>{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{goal.status}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{history.status || t.sessionUnknown}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus}: {history.recovered_turn_status}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} /><button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && <p>{t.activityUnavailable}</p>}</section>
-      <aside><h2>{t.review}</h2><p>{t.reviewUnavailable}</p><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>
+      <aside><ReviewPanel /><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>
     </main>
   </div>;
 }
