@@ -19,7 +19,7 @@ use crate::command_router::{
 
 const 外部命令超时: Duration = Duration::from_secs(20);
 const 审查历史初始上限: usize = 20;
-const 审查历史最大上限: usize = 1280;
+const 审查历史最大上限: usize = 100;
 const 错误输出上限: usize = 2 * 1024;
 const 标准输出上限: usize = 8 * 1024 * 1024;
 const 同步页数上限: usize = 20;
@@ -2932,6 +2932,11 @@ fi
         std::fs::remove_file(目录.0.join("pending-truncated")).unwrap();
         std::fs::write(目录.0.join("empty-truncated"), "").unwrap();
         assert!(服务.审查历史(&定位, &上下文).await.is_err());
+        let 限额 = std::fs::read_to_string(目录.0.join("limits")).unwrap();
+        assert!(限额.ends_with("20\n40\n80\n100\n"));
+        let (历史, 截断) = 服务.读取审查历史从(&定位, &上下文, 20, true).await.unwrap();
+        assert!(截断);
+        assert_eq!(状态历史覆盖(&历史, "head", 截断).0, "unknown");
     }
 
     #[test]
