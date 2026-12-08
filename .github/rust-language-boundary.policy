@@ -20,8 +20,8 @@
     "src/codex/config.test.ts": "0c5da53b0fecd445139f3fc4767d4ee1ebbff2b0cdd9e7c72e98fe3db1086f46",
     "src/codex/config.ts": "3238b84bf5dcf64863a3ce170921fe58e3a77960e34dbb897eb7eefce2ae2403",
     "src/codex/thread-name.ts": "42b6777164aee73c2c054dbc0de27d6cc4905355612149c461d14115a8eb3520",
-    "src/codex/thread.test.ts": "bcd5227e73ffbcb75843fce676bf9b43166cb4f41a823d3046fe9a60bc9c221f",
-    "src/codex/thread.ts": "3ccc80abfb89b812dca3195cd093eedb06f9536d1c5f7e2ba272ee10558e059e",
+    "src/codex/thread.test.ts": "1ec6a60a0854f13ea5cdadc83d710d0124bb68e3af6cf799a2c238e45b70df0b",
+    "src/codex/thread.ts": "f51bbbc20833c9cd3f2b5b10e9dbdc0f279a8c4b3ef24f7bca16b54101f17cef",
     "src/config/bootstrap.ts": "85035ec603b7cf60f33de0e2376cc7008747d1e0bcbb3394fc432bcb2270c815",
     "src/config/index.ts": "8c9b07944b6364e44206eca1a82f93840ab8f544f2313dbbde6c53b14e486649",
     "src/config/loader.test.ts": "39a68229a059172b1977ea613c39144fe9e292149923fa94cd3e4249b1766dec",
@@ -49,8 +49,8 @@
     "src/lark/events.ts": "8e232518eee8df5dce24cd86500043bc71f202a4855da8a87cf3176ded6ee186",
     "src/lark/feature-config.test.ts": "cb5b18e07118622d6cb74466fc0d92898e0450f3f525489c754d8970b2e58652",
     "src/lark/feature-config.ts": "48a9161beec094c9f8d4383537562629149021d3cc76958f4b31de0e1b3efdb7",
-    "src/lark/files.test.ts": "8aec792ae27541109f4c390a364cdf1578ba8adda20ec8afac7a38d4fbc9f5dc",
-    "src/lark/files.ts": "d588bc56a9788018d52954bfaeb9ba8ab9eed2177c783ee7ba5293894b3c512e",
+    "src/lark/files.test.ts": "1ca00cd85a2ec135dcb3c9d086947923a8c435e3cc4d6d6c9be8a2a0f7e8cc64",
+    "src/lark/files.ts": "c79e02184d8b61450c6eab10924220d475e2f7a5cb699adba0ac9efb65acf11d",
     "src/lark/filters.test.ts": "814635b10790d908565f698781c8901337f20a9a6cc4191318cc1e7cd5197174",
     "src/lark/filters.ts": "00bb634881a9d429fba2864b656948b1213c203ccd104d5ce4354d7af66eb219",
     "src/lark/index.ts": "7bab47d438570b490a8a56f64df69ccdadc102c50eb4737aea05b42e8fd0eb1e",
@@ -173,5 +173,49 @@
       "kind": "text",
       "sha256": "213f719b23cf77069c6dcc6936b2ad41319044e417f41d89ecc84647418f420e"
     }
-  }
+  },
+  "approvedBackendGrowth": [
+    {
+      "path": "src/app/wiring.ts",
+      "before": "5113994cea6371921bbb6814cbc3cfed31179e6b",
+      "after": "83a71a0aea09d13dc03c3853c192922f4d86c688",
+      "issue": 107,
+      "reason": "所有者授权接入 Rust 原生 Kody 命令路由器与受限文件读取封装 (#107)"
+    },
+    {
+      "path": "src/codex/appserver.ts",
+      "before": "333aa3baf77fa0b430139665ad8784b205e58dc0",
+      "after": "483df70118eac0cbdcaac99956d3f7fb7ba6edd5",
+      "issue": 107,
+      "reason": "所有者授权转发 Rust bridgeNotificationEvent 与原生命令桥接通道 (#107)"
+    },
+    {
+      "path": "src/codex/protocol.ts",
+      "before": "3d9682c30032d717d31c8e99911304f470bdf44e",
+      "after": "7ca0f5aa00ff992affd40e3e943506a805089938",
+      "issue": 107,
+      "reason": "所有者授权暴露受控命令桥接接口类型与通知转发 (#107)"
+    },
+    {
+      "path": "src/codex/原生桥接传输.ts",
+      "before": "51f41942b10aa23831b72448bf1f6c335bb97053",
+      "after": "d3af6c6437c7881a120dbc31af50ad1f38cfe4a6",
+      "issue": 107,
+      "reason": "所有者授权扩展原生桥接传输以执行受限命令响应与工作区安全读取 (#107)"
+    },
+    {
+      "path": "src/conversation/manager.ts",
+      "before": "586e49d24788bad06e99844db50ca540c6399fce",
+      "after": "22cc0c56394e3a3b8037e36daacb343b42cd8d3b",
+      "issue": 107,
+      "reason": "所有者授权将 Kody 与命名空间命令路由至 Rust 原生核心并消费已验证缓冲结果 (#107)"
+    },
+    {
+      "path": "src/lark/files.ts",
+      "before": "eab85b8453eb74e5eabbb8ed93e61382a3ec4053",
+      "after": "f238a83619e8a7d8e3554def010c56826688658e",
+      "issue": 107,
+      "reason": "所有者授权在上传边界使用 Rust 验证传入的独立字节快照以避免 TOCTOU (#107)"
+    }
+  ]
 }
