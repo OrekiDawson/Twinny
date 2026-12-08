@@ -61,13 +61,22 @@ def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流�
         raise ValueError("验收产物来源不可信")
 
 
-def 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号):
+def 剩余时间(截止):
+    剩余 = 截止 - time.monotonic()
+    if 剩余 <= 0:
+        raise TimeoutError("Provider 验收读取超时")
+    return 剩余
+
+
+def 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号, 截止=None):
     if type(运行编号) is not int or 运行编号 <= 0:
         raise ValueError("验收运行编号无效")
-    状态, _, 运行 = 接口.请求(f"/actions/runs/{运行编号}")
+    if 截止 is None:
+        截止 = time.monotonic() + 30
+    状态, _, 运行 = 接口.请求(f"/actions/runs/{运行编号}", 超时=剩余时间(截止))
     if 状态 != 200 or not isinstance(运行, dict) or 运行.get("id") != 运行编号:
         raise ValueError("无法读取验收运行")
-    状态, _, 列表 = 接口.请求(f"/actions/runs/{运行编号}/artifacts?per_page=100")
+    状态, _, 列表 = 接口.请求(f"/actions/runs/{运行编号}/artifacts?per_page=100", 超时=剩余时间(截止))
     if 状态 != 200 or not isinstance(列表, dict):
         raise ValueError("无法读取验收产物列表")
     产物列表 = 列表.get("artifacts")
@@ -236,9 +245,11 @@ def 校验候选验收(运行, 产物, 下载内容, 候选提交, 仓库编号,
     return 校验验收记录(记录, 候选提交)
 
 
-def 读取验收工作流编号(接口):
+def 读取验收工作流编号(接口, 截止=None):
     路径 = ".github/workflows/provider-acceptance.yml"
-    状态, _, 工作流 = 接口.请求("/actions/workflows/provider-acceptance.yml")
+    if 截止 is None:
+        截止 = time.monotonic() + 30
+    状态, _, 工作流 = 接口.请求("/actions/workflows/provider-acceptance.yml", 超时=剩余时间(截止))
     if (状态 != 200 or not isinstance(工作流, dict) or 工作流.get("path") != 路径
             or 工作流.get("state") != "active" or type(工作流.get("id")) is not int
             or 工作流["id"] <= 0):
@@ -249,17 +260,20 @@ def 读取验收工作流编号(接口):
 def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓库编号):
     """Fetch through the authenticated API and verify the resulting artifact."""
     校验GitHub令牌(令牌)
-    工作流编号 = 读取验收工作流编号(接口)
-    运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号)
-    内容 = 下载验收产物(令牌, 产物["id"])
-    if 读取验收工作流编号(接口) != 工作流编号:
+    截止 = time.monotonic() + 30
+    工作流编号 = 读取验收工作流编号(接口, 截止)
+    运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号, 截止)
+    内容 = 下载验收产物(令牌, 产物["id"], 剩余时间(截止))
+    if 读取验收工作流编号(接口, 截止) != 工作流编号:
         raise ValueError("验收工作流已变化")
-    状态, _, 复核 = 接口.请求(f"/actions/runs/{运行编号}")
+    状态, _, 复核 = 接口.请求(f"/actions/runs/{运行编号}", 超时=剩余时间(截止))
     if (状态 != 200 or not isinstance(复核, dict) or type(复核.get("id")) is not int
             or 复核["id"] != 运行编号 or type(复核.get("run_attempt")) is not int
             or 复核["run_attempt"] != 运行["run_attempt"]):
         raise ValueError("验收工作流运行已变化")
-    return 校验候选验收(复核, 产物, 内容, 候选提交, 仓库编号, 工作流编号)
+    结果 = 校验候选验收(复核, 产物, 内容, 候选提交, 仓库编号, 工作流编号)
+    剩余时间(截止)
+    return 结果
 
 
 def main(参数=None):

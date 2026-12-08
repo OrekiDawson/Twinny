@@ -139,14 +139,15 @@ class Provider验收测试(unittest.TestCase):
         工作流 = {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"}
 
         class 接口:
-            def 请求(self, 路径):
+            def 请求(self, 路径, 超时=30):
                 if 路径 == "/actions/workflows/provider-acceptance.yml":
                     return 200, {}, copy.deepcopy(工作流)
                 return (200, {}, copy.deepcopy(运行) if 路径 == "/actions/runs/12" else {"total_count": 1, "artifacts": [产物]})
 
         with patch("Provider验收.下载验收产物", return_value=数据) as 下载:
             self.assertEqual(获取并校验候选验收(接口(), "test-token", 12, self.sha, 56), "passed")
-            下载.assert_called_once_with("test-token", 78)
+            self.assertEqual(下载.call_args.args[:2], ("test-token", 78))
+            self.assertTrue(0 < 下载.call_args.args[2] <= 30)
             下载.reset_mock()
             with self.assertRaises(ValueError):
                 获取并校验候选验收(接口(), "test-token", 12, "b" * 40, 56)
@@ -171,12 +172,31 @@ class Provider验收测试(unittest.TestCase):
             下载.reset_mock()
 
             class 停用接口(接口):
-                def 请求(self, 路径):
+                def 请求(self, 路径, 超时=30):
                     return 200, {}, {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "disabled_manually"}
 
             with self.assertRaisesRegex(ValueError, "工作流缺失或不可用"):
                 获取并校验候选验收(停用接口(), "test-token", 12, self.sha, 56)
             下载.assert_not_called()
+
+    def test_总时限到期后不继续下载(self):
+        class 接口:
+            def __init__(self):
+                self.路径 = []
+
+            def 请求(self, 路径, 超时=30):
+                self.路径.append(路径)
+                if 路径 == "/actions/workflows/provider-acceptance.yml":
+                    return 200, {}, {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"}
+                return 200, {}, {"id": 12}
+
+        客户端 = 接口()
+        with patch("Provider验收.time.monotonic", side_effect=[100, 100, 100, 131]), \
+                patch("Provider验收.下载验收产物") as 下载:
+            with self.assertRaisesRegex(TimeoutError, "验收读取超时"):
+                获取并校验候选验收(客户端, "test-token", 12, self.sha, 56)
+        self.assertEqual(客户端.路径, ["/actions/workflows/provider-acceptance.yml", "/actions/runs/12"])
+        下载.assert_not_called()
 
     def test_真实接口封装从隔离服务读取验收元数据(self):
         from 发行渠道 import GitHub接口
@@ -269,7 +289,7 @@ class Provider验收测试(unittest.TestCase):
                 self.列表 = 列表
                 self.路径 = []
 
-            def 请求(self, 路径):
+            def 请求(self, 路径, 超时=30):
                 self.路径.append(路径)
                 return (200, {}, 运行 if 路径 == "/actions/runs/12" else self.列表)
 
