@@ -315,6 +315,28 @@ class GuardTests(unittest.TestCase):
                 self.write("src/hidden.tsx", 源码)
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
+    def test_加法比较后的文案和真实导入(self):
+        self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
+                                           "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
+        self.save()
+        for 前缀 in ("if (left + right < limit) {}", "if(left+right<=limit){}"):
+            for 文案 in ("const text = \"import 'legacy'\";", "const text = `import('legacy')`;"):
+                with self.subTest(前缀=前缀, 文案=文案):
+                    self.write("src/hidden.tsx", 前缀 + 文案)
+                    self.assertEqual(guard.检查迁移守卫(self.root), [])
+                    for 导入 in ("import('legacy');", "const x = `${import('legacy')}`;",
+                               "const x = <div>\" {import('legacy')} </div>;",
+                               "const x = /[\"']/; import('legacy');"):
+                        self.write("src/hidden.tsx", 前缀 + 文案 + 导入)
+                        self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
+        for 源码 in ("async function f(){if (left + await <div>\" {import('legacy')} </div>) {}}",
+                   "function* f(){if (left + yield <div>\" {import('legacy')} </div>) {}}",
+                   "const x = <div>if (left + right < limit) \" {import('legacy')} </div>;"):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.tsx", 源码)
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
     def test_条件比较及函数体除法后的模板(self):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
