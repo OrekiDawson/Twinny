@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { TwinnyError } from "../errors.js";
 
 const 消息上限 = 8 * 1024 * 1024;
+const 拉取上限 = 64 * 1024;
 const 命令等待上限 = 64;
 const 命令输入上限 = 64 * 1024;
 
@@ -57,6 +58,7 @@ export class 原生桥接传输 {
   private 结束 = false;
   private 上游已结束 = false;
   private 等待排空 = false;
+  private 正在拉取 = false;
   private readonly 取消方法 = `$/twinny-cancel/${randomUUID()}`;
   private readonly 响应票据键 = `__twinny_ticket_${randomUUID()}`;
   private 检查分发票据 = false;
@@ -66,7 +68,8 @@ export class 原生桥接传输 {
 
   constructor(
     private readonly 上游输出: Readable,
-    private readonly 上游输入: Writable
+    private readonly 上游输入: Writable,
+    private readonly 独占拉取 = false
   ) {
     this.协议输出 = new Writable({
       write: (块: Buffer, _编码, 完成) => {
@@ -147,12 +150,17 @@ export class 原生桥接传输 {
       return true;
     } });
     this.协议输出.once("close", () => this.排队请求.clear());
-    上游输出.on("data", (块: Buffer) => {
-      if (this.结束) return;
-      this.输入块.push({ 数据: 块, 已持有: false });
-      this.消费();
-      this.固定输入块();
-    });
+    if (this.独占拉取) {
+      // 仅用于独占且生产者不复用缓冲区的字节流，例如子进程 stdout。
+      上游输出.on("readable", () => this.拉取());
+    } else {
+      上游输出.on("data", (块: Buffer) => {
+        if (this.结束) return;
+        this.输入块.push({ 数据: 块, 已持有: false });
+        this.消费();
+        this.固定输入块();
+      });
+    }
     上游输出.on("end", () => {
       this.上游已结束 = true;
       this.消费();
@@ -163,8 +171,27 @@ export class 原生桥接传输 {
     this.协议输入.on("drain", () => {
       this.等待排空 = false;
       this.消费();
-      if (!this.等待排空 && !this.结束) this.上游输出.resume();
+      if (!this.等待排空 && !this.结束) {
+        if (this.独占拉取) this.拉取();
+        else this.上游输出.resume();
+      }
     });
+  }
+
+  private 拉取(): void {
+    if (this.正在拉取 || this.结束 || this.等待排空) return;
+    this.正在拉取 = true;
+    try {
+      while (!this.结束 && !this.等待排空 && this.上游输出.readableLength > 0) {
+        const 块: Buffer | null = this.上游输出.read(Math.min(拉取上限, this.上游输出.readableLength));
+        if (!块) break;
+        this.输入块.push({ 数据: Buffer.from(块), 已持有: true });
+        this.消费();
+      }
+      if (!this.结束 && !this.等待排空) this.上游输出.read(0);
+    } finally {
+      this.正在拉取 = false;
+    }
   }
 
   发送控制(命令: Record<string, unknown>): Promise<void> {

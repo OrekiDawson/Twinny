@@ -230,7 +230,7 @@ export class CodexAppServer extends EventEmitter {
     child.stderr.on("data", (chunk: string) => stderr.write(chunk));
     child.stderr.on("end", () => stderr.end());
 
-    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin) : undefined;
+    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin, true) : undefined;
     let nativeGoal: 原生目标调用 | undefined;
     let nativeCommand: 原生命令调用 | undefined;
     const protocol = new CodexProtocolClient(transport?.协议输入 ?? child.stdout, transport?.协议输出 ?? child.stdin, {
