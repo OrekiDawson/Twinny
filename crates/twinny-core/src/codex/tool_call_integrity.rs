@@ -546,6 +546,7 @@ pub struct 多会话配对协调器 {
     持久隔离缓存: HashSet<String>,
     持久隔离顺序: VecDeque<String>,
     全局保守隔离: bool,
+    后台待写入: Option<Vec<String>>,
     全局调用归属: HashMap<String, String>,
     可回收归属: VecDeque<String>,
 }
@@ -562,6 +563,21 @@ impl 多会话配对协调器 {
         }
     }
 
+    /// 调用方须在每次处理事件后取走待写入会话。
+    pub fn 新建后台持久化() -> Self {
+        Self {
+            后台待写入: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    pub fn 取出待写入隔离(&mut self) -> Vec<String> {
+        self.后台待写入
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     /// 后台持久化确认后，允许已落盘的缓存项在容量受限时被淘汰。
     pub fn 确认隔离标记已写入(&mut self, 会话标识: &str) {
         if self.持久隔离缓存.contains(会话标识)
@@ -569,16 +585,6 @@ impl 多会话配对协调器 {
         {
             self.持久隔离顺序.push_back(会话标识.to_owned());
         }
-    }
-
-    pub fn 内存隔离会话(&self) -> Vec<String> {
-        let mut 会话: HashSet<String> = self.持久隔离缓存.clone();
-        会话.extend(
-            self.追踪器
-                .iter()
-                .filter_map(|(标识, 追踪)| 追踪.是否已隔离().then_some(标识.clone())),
-        );
-        会话.into_iter().collect()
     }
 
     pub fn 写入持久隔离标记(根目录: &Path, 会话标识: &str) -> std::io::Result<()> {
@@ -590,8 +596,11 @@ impl 多会话配对协调器 {
     }
 
     pub fn 内存是否已隔离(&self, 会话标识: &str) -> bool {
-        self.全局保守隔离
-            || self.持久隔离缓存.contains(会话标识)
+        self.全局保守隔离 || self.单会话内存已隔离(会话标识)
+    }
+
+    fn 单会话内存已隔离(&self, 会话标识: &str) -> bool {
+        self.持久隔离缓存.contains(会话标识)
             || self
                 .追踪器
                 .get(会话标识)
@@ -700,11 +709,11 @@ impl 多会话配对协调器 {
         let 会话 = 提取非空字段(&通知["params"], &["threadId", "thread_id"]);
         let 已隔离 = 会话
             .as_deref()
-            .is_some_and(|标识| self.内存是否已隔离(标识));
+            .is_some_and(|标识| self.单会话内存已隔离(标识));
         self.处理通知(通知);
         if let Some(标识) = 会话
             && !已隔离
-            && self.内存是否已隔离(&标识)
+            && self.单会话内存已隔离(&标识)
         {
             self.记录持久隔离(&标识);
         }
@@ -804,11 +813,11 @@ impl 多会话配对协调器 {
         let Some(会话标识) = 提取非空字段(参数, &["threadId", "thread_id"]) else {
             return;
         };
-        let 已隔离 = self.内存是否已隔离(&会话标识);
+        let 已隔离 = self.单会话内存已隔离(&会话标识);
         if let Some(追踪) = self.获取或创建(&会话标识) {
             追踪.记录服务端请求(请求);
         }
-        if !已隔离 && self.内存是否已隔离(&会话标识) {
+        if !已隔离 && self.单会话内存已隔离(&会话标识) {
             self.记录持久隔离(&会话标识);
         }
     }
@@ -886,6 +895,9 @@ impl 多会话配对协调器 {
     }
 
     fn 记录持久隔离(&mut self, 会话标识: &str) {
+        if let Some(待写入) = &mut self.后台待写入 {
+            待写入.push(会话标识.to_owned());
+        }
         let 已持久化 = if let Some(目录) = &self.隔离持久化目录 {
             写入隔离标记(目录, 会话标识).is_ok()
         } else {
@@ -1606,6 +1618,18 @@ mod tests {
         assert!(重启.是否已隔离("中断"));
         assert!(!重启.是否已隔离("健康"));
         fs::remove_dir_all(根目录).unwrap();
+    }
+
+    #[test]
+    fn 全局保守隔离后仍提交新会话的持久标记() {
+        let mut 协调 = 多会话配对协调器::新建后台持久化();
+        for 序号 in 0..会话追踪上限 {
+            协调.保留单会话缓存隔离(&format!("未落盘-{序号}"));
+        }
+        协调.保留单会话缓存隔离("溢出");
+        assert!(协调.全局保守隔离);
+        协调.记录通知(&工具完成通知("新增", "轮次", "调用", "completed"));
+        assert!(协调.取出待写入隔离().contains(&"新增".to_owned()));
     }
 
     #[test]

@@ -93,40 +93,16 @@ impl 配对隔离写入器 {
     }
 }
 
-fn 提交事件隔离(
-    写入器: &mut Option<配对隔离写入器>,
-    协调: &多会话配对协调器,
-    线程: Option<&str>,
-    之前已隔离: bool,
-) -> bool {
-    let (Some(写入器), Some(线程)) = (写入器, 线程) else {
-        return true;
-    };
-    之前已隔离 || !协调.内存是否已隔离(线程) || 写入器.提交(线程.to_owned())
-}
-
-fn 事件线程(消息: &Value) -> Option<&str> {
-    ["/params/threadId", "/params/thread_id"]
-        .into_iter()
-        .find_map(|路径| {
-            消息
-                .pointer(路径)
-                .and_then(Value::as_str)
-                .filter(|线程| !线程.is_empty())
-        })
-}
-
 fn 提交新隔离(
-    写入器: &mut Option<配对隔离写入器>,
-    协调: &多会话配对协调器,
-    之前: &HashSet<String>,
+    写入器: &mut Option<配对隔离写入器>, 协调: &mut 多会话配对协调器
 ) -> bool {
+    let 新隔离 = 协调.取出待写入隔离();
     let Some(写入器) = 写入器 else {
         return true;
     };
     let mut 全部提交 = true;
-    for 线程 in 协调.内存隔离会话() {
-        if !之前.contains(&线程) && !写入器.提交(线程) {
+    for 线程 in 新隔离 {
+        if !写入器.提交(线程) {
             全部提交 = false;
         }
     }
@@ -1055,7 +1031,7 @@ async fn 运行(
         .transpose()
         .map_err(|_| "tool call isolation persistence unavailable".to_owned())?;
     // 文件查询已经在独立线程执行；标记写入也通过后台写入器处理。
-    let mut 配对协调 = 多会话配对协调器::新建();
+    let mut 配对协调 = 多会话配对协调器::新建后台持久化();
     let mut 创建 = None::<创建预留>;
     let mut 最大票据 = 0_u64;
     let mut 取消待交付 = HashSet::<u64>::new();
@@ -1180,22 +1156,18 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::ServerRequest(v), .. })
                 | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
-                    let 线程 = 事件线程(&v);
-                    let 之前已隔离 = 线程.is_some_and(|线程| 配对协调.内存是否已隔离(线程));
                     配对协调.记录服务端请求(&v);
-                    if !提交事件隔离(&mut 配对写入器, &配对协调, 线程, 之前已隔离)
+                    if !提交新隔离(&mut 配对写入器, &mut 配对协调)
                         && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v), .. }) => {
-                    let 线程 = 事件线程(&v);
-                    let 之前已隔离 = 线程.is_some_and(|线程| 配对协调.内存是否已隔离(线程));
                     if v.get("id").is_some() && v.get("method").is_some() {
                         配对协调.记录服务端请求(&v);
                     } else {
                         配对协调.记录通知(&v);
                     }
-                    if !提交事件隔离(&mut 配对写入器, &配对协调, 线程, 之前已隔离)
+                    if !提交新隔离(&mut 配对写入器, &mut 配对协调)
                         && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                     if v["method"] == "turn/completed"
                         && let (Some(线程), Some(轮次), Some(状态)) = (
@@ -1213,15 +1185,13 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StderrClosed, .. }) => {},
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {
-                    let 之前: HashSet<_> = 配对协调.内存隔离会话().into_iter().collect();
                     配对协调.记录传输中断();
-                    if !提交新隔离(&mut 配对写入器, &配对协调, &之前)
+                    if !提交新隔离(&mut 配对写入器, &mut 配对协调)
                         && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
-                    let 之前: HashSet<_> = 配对协调.内存隔离会话().into_iter().collect();
                     配对协调.记录传输中断();
-                    if !提交新隔离(&mut 配对写入器, &配对协调, &之前)
+                    if !提交新隔离(&mut 配对写入器, &mut 配对协调)
                         && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
@@ -2208,12 +2178,10 @@ mod tests {
         ));
         std::fs::create_dir(&根目录).unwrap();
         let mut 写入器 = Some(配对隔离写入器::新建(根目录.clone()).unwrap());
-        let mut 协调 = 多会话配对协调器::新建();
+        let mut 协调 = 多会话配对协调器::新建后台持久化();
         let 通知 = json!({"method":"item/completed","params":{"threadId":"受影响","turnId":"轮次","item":{"type":"commandExecution","id":"调用","callId":"调用","status":"completed"}}});
-        let 线程 = 事件线程(&通知);
-        let 之前已隔离 = 线程.is_some_and(|线程| 协调.内存是否已隔离(线程));
         协调.记录通知(&通知);
-        assert!(提交事件隔离(&mut 写入器, &协调, 线程, 之前已隔离));
+        assert!(提交新隔离(&mut 写入器, &mut 协调));
         assert!(协调.内存是否已隔离("受影响"));
         assert!(!协调.内存是否已隔离("健康"));
         let 写入器 = 写入器.as_mut().unwrap();
