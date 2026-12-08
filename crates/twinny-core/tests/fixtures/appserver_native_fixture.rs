@@ -62,6 +62,13 @@ fn main() {
             } else if line.contains("initialize") {
                 writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
             } else {
+                if std::env::var_os("TWINNY_FIXTURE_TURN_BEFORE_GOAL").is_some() {
+                    for 轮次标识 in ["old", "current"] {
+                        writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{轮次标识}\",\"status\":\"inProgress\"}}}}}}").unwrap();
+                    }
+                    out.flush().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
             }
         } else if line.contains("\"method\":\"turn/steer\"") || line.contains("\"method\":\"turn/interrupt\"") {
@@ -98,8 +105,10 @@ fn main() {
             writeln!(out, "{{\"id\":\"finish-id\",\"method\":\"item/tool/requestUserInput\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"three\",\"itemId\":\"i\",\"questions\":[]}}}}").unwrap();
         } else if line.contains("test/errors") || (line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_AUTORUN").is_some() && !autorun_started) {
             autorun_started = true;
-            for turn in ["old", "current"] {
-                writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{turn}\",\"status\":\"inProgress\"}}}}}}").unwrap();
+            if std::env::var_os("TWINNY_FIXTURE_TURN_BEFORE_GOAL").is_none() {
+                for 轮次标识 in ["old", "current"] {
+                    writeln!(out, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"t\",\"turn\":{{\"id\":\"{轮次标识}\",\"status\":\"inProgress\"}}}}}}").unwrap();
+                }
             }
             for (thread, turn, message) in [
                 ("other", "current", "other-thread"),
