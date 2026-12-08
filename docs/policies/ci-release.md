@@ -1,6 +1,6 @@
 # CI、审查与发行规则
 
-与 [根规范](../../AGENTS.md) 同为强制治理要求；当前分支保护请读 [main 分支保护与验收](../main分支保护验收.md)，故障现场按 [CI 故障排查](../runbooks/ci-stalls.md)。
+与 [根规范](../../AGENTS.md) 同为强制治理要求；当前分支保护请读 [main 分支保护与验收](../main分支保护验收.md)，故障现场按 [CI 故障排查](../runbooks/CI故障排查.md)。
 
 ## 长期规范：变更、审查与交付
 
@@ -137,9 +137,9 @@ WSL 不替代原生平台正式验收或 GitHub Actions。
 
 跟踪 [#114](https://github.com/OrekiDawson/Twinny/issues/114) 及其实现 PR [#115](https://github.com/OrekiDawson/Twinny/pull/115)，其前置 [#110](https://github.com/OrekiDawson/Twinny/pull/110) 已合并。
 
-#110 引入了 `scripts/check-rust-migration-guard.mjs` / `.test.mjs` 的 Node.js 检查器属于 CI 工具，不等同于未迁移的生产后端，**不得为了语言迁移扩大 #110 或延误现有 PR 收口**。
+#110 引入了 `scripts/check-rust-migration-guard.mjs` / `.test.mjs` 的 Node.js 检查器属于 CI 工具，不等同于未迁移的生产后端；#110 已合并，**不得重复开发或为了语言迁移延误现有 PR 收口**。
 
-在 #110 合并后以新原子 PR 单向替换成 Python 3.14 标准库实现及 Python 回归测试，并更新 workflow 中的对应调用和文档；替换验收后删除旧 mjs 检查器、测试及废弃引用，不保留双实现或 fallback。
+继续跟踪并验收 #115，将其单向替换成 Python 3.14 标准库实现及 Python 回归测试，并更新 workflow 中的对应调用和文档；替换验收后删除旧 mjs 检查器、测试及废弃引用，不保留双实现或 fallback。
 
 实现必须原样保持 #110 的可验证业务语义：使用原始 Git blob 字节识别 `src/` 旧 Node 生产后端，保留 JS/TS/JSX/TSX 与测试排除、冻结/退役清单、授权例外绑定精确前后 blob、PR 合并快照与 main 第一父链的逐边界核验、缓存父提交校验、路径原始字节/非法 UTF-8 处理及出错时拒绝通过。
 
