@@ -1,8 +1,10 @@
 import copy
 import hashlib
+import io
 import unittest
+import zipfile
 
-from Provider验收 import 校验工作流来源, 校验产物摘要, 校验验收记录
+from Provider验收 import 读取验收产物, 校验工作流来源, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -35,6 +37,28 @@ class Provider验收测试(unittest.TestCase):
             错误元数据 = {**元数据, "digest": 摘要}
             with self.subTest(digest=摘要), self.assertRaisesRegex(ValueError, "摘要无效"):
                 校验产物摘要(错误元数据, 内容)
+
+    def test_验收产物只接受单个有界且无重复字段的记录(self):
+        def 打包(条目):
+            缓冲 = io.BytesIO()
+            with zipfile.ZipFile(缓冲, "w") as 归档:
+                for 名称, 正文 in 条目:
+                    归档.writestr(名称, 正文)
+            数据 = 缓冲.getvalue()
+            return {"size_in_bytes": len(数据), "digest": "sha256:" + hashlib.sha256(数据).hexdigest()}, 数据
+
+        元数据, 数据 = 打包([("provider-acceptance.json", '{"candidate_sha":"abc"}')])
+        self.assertEqual(读取验收产物(元数据, 数据), {"candidate_sha": "abc"})
+        for 条目 in (
+            [("../provider-acceptance.json", "{}")],
+            [("provider-acceptance.json", "{}"), ("extra", "{}")],
+            [("provider-acceptance.json", '{"x":1,"x":2}')],
+            [("provider-acceptance.json", '{"x":NaN}')],
+            [("provider-acceptance.json", "x" * 32769)],
+            [("provider-acceptance.json", "[]")],
+        ):
+            with self.subTest(entries=条目[0][0]), self.assertRaises(ValueError):
+                读取验收产物(*打包(条目))
 
     def test_验证可信工作流和产物来源(self):
         运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
