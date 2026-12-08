@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// 跨 Provider 恢复既有会话时允许转发的数据范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -691,24 +692,41 @@ fn 规范化目标端点身份(原始: &str) -> Option<String> {
     } else {
         ("http", 修剪.strip_prefix("http://")?)
     };
-    let 无查询片段 = 余下.split(['?', '#']).next().unwrap_or("");
-    let (权威段, 路径段) = 无查询片段
+    let 无片段 = 余下.split('#').next().unwrap_or("");
+    let (地址, 查询) = 无片段
+        .split_once('?')
+        .map_or((无片段, None), |(地址, 查询)| (地址, Some(查询)));
+    let (权威段, 路径段) = 地址
         .split_once('/')
-        .map_or((无查询片段, ""), |(authority, path)| (authority, path));
-    let 主机端口 = 权威段.rsplit('@').next().unwrap_or("");
+        .map_or((地址, ""), |(authority, path)| (authority, path));
+    let (用户信息, 主机端口) = 权威段
+        .rsplit_once('@')
+        .map_or((None, 权威段), |(用户信息, 主机端口)| {
+            (Some(用户信息), 主机端口)
+        });
     if 主机端口.is_empty() || 主机端口.chars().any(char::is_whitespace) {
         return None;
     }
     let 规范路径 = 路径段.trim_end_matches('/');
-    if 规范路径.is_empty() {
-        Some(format!("{协议}://{}", 主机端口.to_ascii_lowercase()))
-    } else {
-        Some(format!(
-            "{协议}://{}/{}",
-            主机端口.to_ascii_lowercase(),
-            规范路径
-        ))
+    let mut 身份 = format!("{协议}://{}", 主机端口.to_ascii_lowercase());
+    if !规范路径.is_empty() {
+        身份.push('/');
+        身份.push_str(规范路径);
     }
+    // 用户信息和查询参数可能包含凭据，仅将其摘要用于身份比较。
+    if 用户信息.is_some() || 查询.is_some() {
+        let 摘要 = Sha256::digest(
+            serde_json::to_vec(&(用户信息, 查询)).expect("strings are serializable"),
+        );
+        身份.push_str(&format!(
+            "#{}",
+            摘要
+                .iter()
+                .map(|字节| format!("{字节:02x}"))
+                .collect::<String>()
+        ));
+    }
+    Some(身份)
 }
 
 fn 规范化并脱敏端点(原始: &str) -> Option<String> {
@@ -947,6 +965,13 @@ mod tests {
         assert!(已改变.需要跨供应商转发授权());
         let 相同 = 切换核验器::新建含原端点(基线, 目标, Some("https://API.EXAMPLE/v2/")).unwrap();
         assert!(!相同.需要跨供应商转发授权());
+        assert_ne!(
+            规范化目标端点身份("https://user:secret@api.example/v2?tenant=one"),
+            规范化目标端点身份("https://user:secret@api.example/v2?tenant=two"),
+        );
+        let 身份 = 规范化目标端点身份("https://user:secret@api.example/v2?token=private").unwrap();
+        assert!(!身份.contains("secret"));
+        assert!(!身份.contains("private"));
     }
 
     #[test]
