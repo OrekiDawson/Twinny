@@ -36,7 +36,7 @@ pub struct Provider重试配置 {
 #[derive(Debug, PartialEq, Eq)]
 pub struct 重试配置写入结果 {
     pub 配置: Provider重试配置,
-    pub 被其他配置层覆盖: bool,
+    pub 请求值未确认: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -138,7 +138,7 @@ impl<'a> Codex重试配置<'a> {
         };
         Ok(重试配置写入结果 {
             配置,
-            被其他配置层覆盖: 被其他配置层覆盖 || 读取次数 != Some(次数),
+            请求值未确认: 被其他配置层覆盖 || 读取次数 != Some(次数),
         })
     }
 }

@@ -99,7 +99,7 @@ async fn 异步执行(
     let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
     let 更新 = 服务.设置(供应商, 类别, 次数, &版本).await?;
     let mut 结果 = 展示配置(更新.配置);
-    结果["overridden"] = json!(更新.被其他配置层覆盖);
+    结果["requestedValueNotConfirmed"] = json!(更新.请求值未确认);
     结果["activeThreadsReloaded"] = json!(false);
     Ok(结果)
 }
@@ -118,9 +118,28 @@ fn 目录参数(目录: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::
 fn 展示配置(配置: Provider重试配置) -> Value {
     json!({
         "provider":配置.供应商,
-        "requestMaxRetries":配置.请求,
-        "streamMaxRetries":配置.流重连,
+        "configuredRequestMaxRetries":配置.请求,
+        "configuredStreamMaxRetries":配置.流重连,
         "canEditUserConfig":配置.用户配置版本.is_some(),
         "nativeDefaultsInheritedWhenUnset": true,
+        "effectiveRetriesStatus": "unverified",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 展示配置值时不冒充实际生效次数() {
+        let 展示 = 展示配置(Provider重试配置 {
+            供应商: "fixture".into(),
+            请求: Some(101),
+            流重连: None,
+            用户配置版本: Some("version".into()),
+        });
+        assert_eq!(展示["configuredRequestMaxRetries"], 101);
+        assert_eq!(展示["effectiveRetriesStatus"], "unverified");
+        assert!(展示.get("requestMaxRetries").is_none());
+    }
 }
