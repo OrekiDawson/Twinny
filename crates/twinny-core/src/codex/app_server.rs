@@ -563,6 +563,7 @@ impl AppServerProcess {
                 StdoutClosed,
                 EventBufferLimit,
                 SinkError(AppServerError),
+                WriteErrorDeadline,
             }
             let stdin = &mut self.stdin;
             let write = async {
@@ -573,6 +574,8 @@ impl AppServerProcess {
             tokio::pin!(write);
             let mut pending = initial_pending;
             let mut written = false;
+            let mut write_error = None;
+            let mut write_error_deadline = None;
             loop {
                 if written {
                     if let Some(slot) = pending_out.as_mut() {
@@ -603,7 +606,8 @@ impl AppServerProcess {
                     let child = &mut self.child;
                     tokio::select! {
                         biased;
-                        result = &mut write, if !written => SendResult::Written(result),
+                        result = &mut write, if !written && write_error.is_none() => SendResult::Written(result),
+                        _ = async { tokio::time::sleep_until(write_error_deadline.expect("write error deadline")).await }, if write_error_deadline.is_some() && self.exit_drain.is_none() => SendResult::WriteErrorDeadline,
                         event = read_stream_event_parts(StreamReadParts {
                             child,
                             stdout: &mut self.stdout,
@@ -655,10 +659,14 @@ impl AppServerProcess {
                         continue;
                     }
                     SendResult::Written(Err(error)) => {
-                        if let Some((status, _)) = self.exit_drain {
-                            self.写入时退出状态 = Some(status);
-                        }
-                        break Err(AppServerError::Io(error));
+                        // 写端关闭可能早于退出状态可见；在有限时间内继续读取前序事件。
+                        write_error = Some(error);
+                        write_error_deadline =
+                            Some(tokio::time::Instant::now() + EXIT_DRAIN_TIMEOUT);
+                        continue;
+                    }
+                    SendResult::WriteErrorDeadline => {
+                        break Err(AppServerError::Io(write_error.expect("write error")));
                     }
                     SendResult::StreamError(error) => {
                         self.record_cleanup_failure(&error);
@@ -667,11 +675,17 @@ impl AppServerProcess {
                     SendResult::Exited(status) => {
                         // 退出码必须在任何可取消的等待之前保存，交由连接按序转发。
                         self.写入时退出状态 = Some(status);
-                        break Err(AppServerError::ProcessExited(status.code()));
+                        break Err(write_error.map_or_else(
+                            || AppServerError::ProcessExited(status.code()),
+                            AppServerError::Io,
+                        ));
                     }
                     SendResult::StdoutClosed => {
                         // 清理等待可被取消，必须先记录已经消费的流事件。
                         self.写入时标准输出已关闭 = true;
+                        if write_error.is_some() {
+                            continue;
+                        }
                         break Err(AppServerError::StdoutClosed {
                             termination_error: None,
                         });
@@ -1715,8 +1729,12 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn write_error_preserves_already_observed_root_exit() {
-        let mut process = test_app_server("exit 7", "exit 7").await;
+    async fn write_error_drains_notification_before_already_observed_root_exit() {
+        let mut process = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"before-exit"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"before-exit"}'; exit 7"#,
+        )
+        .await;
         let status = process.child.wait_root().await.unwrap();
         process.exit_drain = Some((
             status,
@@ -1729,8 +1747,37 @@ pub(super) mod tests {
                 .await
                 .is_err()
         );
+        assert!(matches!(
+            super::pop_queued_event(&mut process.queued_events, &mut process.queued_event_bytes),
+            Some(AppServerEvent::Notification(value)) if value["method"] == "before-exit"
+        ));
         assert_eq!(
             process.取写入时退出状态().and_then(|status| status.code()),
+            Some(7)
+        );
+    }
+
+    #[tokio::test]
+    async fn 写入失败先于退出状态读取时仍按序排空通知() {
+        let mut 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"before-exit"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"before-exit"}'; exit 7"#,
+        )
+        .await;
+        进程.child.wait_root().await.unwrap();
+
+        assert!(
+            进程
+                .send(&serde_json::json!({"method": "test"}))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            super::pop_queued_event(&mut 进程.queued_events, &mut 进程.queued_event_bytes),
+            Some(AppServerEvent::Notification(值)) if 值["method"] == "before-exit"
+        ));
+        assert_eq!(
+            进程.取写入时退出状态().and_then(|状态| 状态.code()),
             Some(7)
         );
     }
