@@ -223,6 +223,8 @@ def 校验验收记录(记录, 候选提交):
         return 双向["status"]
     if 双向.get("status") != "passed":
         raise ValueError("双向验收未通过")
+    if 双向.get("reason") == "no_second_authorized_target":
+        raise ValueError("双向验收通过与缺少第二授权目标矛盾")
     方向 = 双向.get("directions")
     if not isinstance(方向, list) or len(方向) != 2:
         raise ValueError("双向验收记录不完整")

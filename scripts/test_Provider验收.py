@@ -40,6 +40,11 @@ class Provider验收测试(unittest.TestCase):
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
 
+    def test_双向通过不能同时声明缺少第二授权目标(self):
+        self.记录["cross_provider"]["reason"] = "no_second_authorized_target"
+        with self.assertRaisesRegex(ValueError, "与缺少第二授权目标矛盾"):
+            校验验收记录(self.记录, self.sha)
+
     def test_命令行固定仓库并且不输出令牌(self):
         输出 = io.StringIO()
         with patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
