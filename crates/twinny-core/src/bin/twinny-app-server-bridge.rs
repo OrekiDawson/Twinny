@@ -387,23 +387,6 @@ fn 输出(
     Ok(())
 }
 
-fn 通知可封装(消息: &Value) -> bool {
-    struct 限长计数器(usize);
-    impl std::io::Write for 限长计数器 {
-        fn write(&mut self, 字节: &[u8]) -> std::io::Result<usize> {
-            if 字节.len() > 行上限 - 1024 - self.0 {
-                return Err(std::io::Error::other("notification too large"));
-            }
-            self.0 += 字节.len();
-            Ok(字节.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(&mut 限长计数器(0), 消息).is_ok()
-}
-
 fn 上游通知帧(消息: Value, 范围协议: bool, 忽略协议: bool) -> Value {
     if let Some((线程, 名称)) = 解析会话名称通知(&消息) {
         if 范围协议
@@ -431,6 +414,7 @@ fn 上游通知帧(消息: Value, 范围协议: bool, 忽略协议: bool) -> Val
     // 为传输层二次封装预留空间，超大消息沿用旧桥回退。
     if 消息.get("id").is_none()
         && 消息.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated")
+        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
         && 消息.get("params").is_some_and(Value::is_object)
     {
         let 路径 = [
@@ -451,9 +435,6 @@ fn 上游通知帧(消息: Value, 范围协议: bool, 忽略协议: bool) -> Val
             match 消息.pointer(路径) {
                 Some(Value::String(_)) => break,
                 Some(Value::Number(数字)) => {
-                    if !通知可封装(&消息) {
-                        break;
-                    }
                     let 数字 = 数字.clone();
                     return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/tokenUsageTotal", "totalTokens":数字}});
                 }
@@ -467,7 +448,7 @@ fn 上游通知帧(消息: Value, 范围协议: bool, 忽略协议: bool) -> Val
         if 忽略协议 {
             return json!(["I", 消息]);
         }
-        if 通知可封装(&消息) {
+        if serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024) {
             return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/nameIgnored"}});
         }
     }
@@ -2420,16 +2401,6 @@ mod tests {
         let 帧 = 上游通知帧(大消息.clone(), true, true);
         assert_eq!(帧[0], "I");
         assert_eq!(帧[1], 大消息);
-    }
-    #[test]
-    fn 通知计数按实际序列化字节限制大小() {
-        let 上限 = 行上限 - 1024;
-        let 正好 = json!("x".repeat(上限 - 2));
-        assert!(通知可封装(&正好));
-        let 超限 = json!("x".repeat(上限 - 1));
-        assert!(!通知可封装(&超限));
-        let 转义超限 = json!("\n".repeat(上限 / 2));
-        assert!(!通知可封装(&转义超限));
     }
     #[test]
     fn 用量数字按旧字段优先级解析并保留字符串回退() {
