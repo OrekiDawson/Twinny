@@ -1,4 +1,7 @@
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -170,6 +173,10 @@ impl 工具配对追踪器 {
         self.在途.contains_key(调用标识)
     }
 
+    pub(crate) fn 已终态包含(&self, 调用标识: &str) -> bool {
+        self.已终态.contains_key(调用标识)
+    }
+
     pub(crate) fn 可回收空闲(&self) -> bool {
         self.在途.is_empty() && self.服务端请求.is_empty() && !self.已隔离
     }
@@ -191,30 +198,33 @@ impl 工具配对追踪器 {
     }
 
     pub fn 记录通知(&mut self, 通知: &Value) {
-        let _ = self.记录通知并返回已离途(通知);
+        let _ = self.记录通知并返回移出的在途调用标识(通知);
     }
 
-    pub(crate) fn 记录通知并返回已离途(&mut self, 通知: &Value) -> Vec<String> {
-        let mut 已离途 = Vec::new();
+    pub(crate) fn 记录通知并返回移出的在途调用标识(
+        &mut self,
+        通知: &Value,
+    ) -> Vec<String> {
+        let mut 移出的在途调用标识 = Vec::new();
         let 方法 = 通知.get("method").and_then(Value::as_str).unwrap_or("");
         let 参数 = &通知["params"];
         if let Some(线程) = 提取非空字段(参数, &["threadId", "thread_id"])
             && 线程 != self.会话
         {
-            return 已离途;
+            return 移出的在途调用标识;
         }
         match 方法 {
             "item/started" => self.处理调用启动(参数),
             "item/completed" => {
                 if let Some(标识) = self.处理调用完成(参数) {
-                    已离途.push(标识);
+                    移出的在途调用标识.push(标识);
                 }
             }
-            "turn/completed" => 已离途.extend(self.处理轮次完成(参数)),
+            "turn/completed" => 移出的在途调用标识.extend(self.处理轮次完成(参数)),
             "thread/compacted" | "context/compacted" => self.处理上下文压缩(参数),
             "error" => {
                 if let Some(标识) = self.处理错误通知(参数) {
-                    已离途.push(标识);
+                    移出的在途调用标识.push(标识);
                 }
             }
             "serverRequest/resolved" => {
@@ -224,7 +234,7 @@ impl 工具配对追踪器 {
             }
             _ => {}
         }
-        已离途
+        移出的在途调用标识
     }
 
     pub fn 记录服务端请求(&mut self, 请求: &Value) {
@@ -532,7 +542,10 @@ impl 工具配对追踪器 {
 pub struct 多会话配对协调器 {
     追踪器: HashMap<String, 工具配对追踪器>,
     会话顺序: VecDeque<String>,
-    持久隔离: HashSet<String>,
+    隔离持久化目录: Option<PathBuf>,
+    持久隔离缓存: HashSet<String>,
+    持久隔离顺序: VecDeque<String>,
+    全局保守隔离: bool,
     全局调用归属: HashMap<String, String>,
     可回收归属: VecDeque<String>,
 }
@@ -542,49 +555,95 @@ impl 多会话配对协调器 {
         Self::default()
     }
 
+    pub fn 新建带持久化目录(根目录: PathBuf) -> Self {
+        Self {
+            隔离持久化目录: Some(根目录.join("twinny-tool-call-isolated-v1")),
+            ..Self::default()
+        }
+    }
+
     pub fn 会话(&self, 会话标识: &str) -> Option<&工具配对追踪器> {
         self.追踪器.get(会话标识)
     }
 
     pub fn 是否已隔离(&self, 会话标识: &str) -> bool {
-        self.追踪器
-            .get(会话标识)
-            .is_some_and(工具配对追踪器::是否已隔离)
-            || self.持久隔离.contains(会话标识)
+        if self.全局保守隔离
+            || self.持久隔离缓存.contains(会话标识)
+            || self
+                .追踪器
+                .get(会话标识)
+                .is_some_and(工具配对追踪器::是否已隔离)
+        {
+            return true;
+        }
+        self.隔离持久化目录.as_deref().is_some_and(|目录| {
+            let 路径 = 隔离标记路径(目录, 会话标识);
+            // 持久化存储读取异常时保守保持隔离。
+            路径.try_exists().unwrap_or(true)
+        })
     }
 
     pub fn 确认核对解除隔离(&mut self, 会话标识: &str) {
-        self.持久隔离.remove(会话标识);
+        self.持久隔离缓存.remove(会话标识);
+        if let Some(目录) = &self.隔离持久化目录 {
+            let 路径 = 隔离标记路径(目录, 会话标识);
+            if let Err(错误) = fs::remove_file(&路径)
+                && 错误.kind() != std::io::ErrorKind::NotFound
+            {
+                self.全局保守隔离 = true;
+            }
+        }
         if let Some(追踪) = self.追踪器.get_mut(会话标识) {
             追踪.确认核对解除隔离();
         }
     }
 
+    pub fn 确认核对解除全局隔离(&mut self) {
+        self.全局保守隔离 = false;
+    }
+
     pub fn 脱敏诊断报告(&self, 会话标识: &str) -> Option<Value> {
-        self.追踪器
-            .get(会话标识)
-            .filter(|追踪| 追踪.是否已隔离() || 追踪.诊断条数() > 0)
-            .map(工具配对追踪器::脱敏诊断报告)
-            .or_else(|| {
-                self.持久隔离.contains(会话标识).then(|| {
-                    json!({
+        let 已隔离 = self.是否已隔离(会话标识);
+        if let Some(追踪) = self.追踪器.get(会话标识) {
+            if !已隔离 && 追踪.诊断条数() == 0 {
+                return None;
+            }
+            let mut 报告 = 追踪.脱敏诊断报告();
+            if 已隔离 {
+                报告["isolated"] = json!(true);
+                if 报告["anomalies"].as_array().is_some_and(Vec::is_empty) {
+                    报告["anomalies"] = json!([{
                         "threadId": 会话标识,
+                        "turnId": null,
+                        "callId": null,
+                        "rpcRequestId": null,
+                        "anomalyKind": 配对异常类型::状态超限保守隔离.协议名称(),
+                        "observedStage": null,
                         "isolated": true,
-                        "inFlightCount": 0,
-                        "inFlightCallIds": [],
-                        "anomalies": [{
-                            "threadId": 会话标识,
-                            "turnId": null,
-                            "callId": null,
-                            "rpcRequestId": null,
-                            "anomalyKind": 配对异常类型::状态超限保守隔离.协议名称(),
-                            "observedStage": null,
-                            "isolated": true,
-                            "safeToReplay": false,
-                        }],
-                    })
-                })
+                        "safeToReplay": false,
+                    }]);
+                }
+            }
+            return Some(报告);
+        }
+        已隔离.then(|| {
+            json!({
+                "threadId": 会话标识,
+                "isolated": true,
+                "inFlightCount": 0,
+                "inFlightCallIds": [],
+                "anomalies": [{
+                    "threadId": 会话标识,
+                    "turnId": null,
+                    "callId": null,
+                    "rpcRequestId": null,
+                    "anomalyKind": 配对异常类型::状态超限保守隔离.协议名称(),
+                    "observedStage": null,
+                    "isolated": true,
+                    "safeToReplay": false,
+                }],
             })
+        })
     }
 
     pub fn 记录通知(&mut self, 通知: &Value) {
@@ -609,24 +668,42 @@ impl 多会话配对协调器 {
                             配对异常类型::跨会话串用,
                             None,
                         );
-                    } else {
-                        self.持久隔离.insert(会话标识);
                     }
                     return;
                 }
+                if self.获取或创建(&会话标识).is_none() {
+                    return;
+                }
+                let 新归属 = !self.全局调用归属.contains_key(&调用标识);
                 if !self.登记全局归属(&调用标识, &会话标识, 提取轮次标识(参数))
                 {
                     return;
                 }
-                if let Some(追踪) = self.获取或创建(&会话标识) {
-                    let 已离途 = 追踪.记录通知并返回已离途(通知);
-                    self.标记可回收归属(已离途);
+                let 追踪 = self
+                    .追踪器
+                    .get_mut(&会话标识)
+                    .expect("session tracker inserted");
+                let 原先在途 = 追踪.包含在途(&调用标识);
+                let mut 移出的在途调用标识 =
+                    追踪.记录通知并返回移出的在途调用标识(通知);
+                if 追踪.包含在途(&调用标识) {
+                    if !新归属 && !原先在途 {
+                        self.可回收归属.retain(|标识| 标识 != &调用标识);
+                    }
+                } else if 新归属 && 移出的在途调用标识.is_empty() {
+                    if 追踪.已终态包含(&调用标识) {
+                        移出的在途调用标识.push(调用标识);
+                    } else {
+                        self.全局调用归属.remove(&调用标识);
+                    }
                 }
+                self.标记可回收归属(移出的在途调用标识);
             }
             "turn/completed" | "thread/compacted" | "context/compacted" => {
                 if let Some(追踪) = self.追踪器.get_mut(&会话标识) {
-                    let 已离途 = 追踪.记录通知并返回已离途(通知);
-                    self.标记可回收归属(已离途);
+                    let 移出的在途调用标识 =
+                        追踪.记录通知并返回移出的在途调用标识(通知);
+                    self.标记可回收归属(移出的在途调用标识);
                 }
             }
             "error" => {
@@ -639,8 +716,9 @@ impl 多会话配对协调器 {
                     return;
                 }
                 if let Some(追踪) = self.获取或创建(&会话标识) {
-                    let 已离途 = 追踪.记录通知并返回已离途(通知);
-                    self.标记可回收归属(已离途);
+                    let 移出的在途调用标识 =
+                        追踪.记录通知并返回移出的在途调用标识(通知);
+                    self.标记可回收归属(移出的在途调用标识);
                 }
             }
             "serverRequest/resolved" => {
@@ -702,7 +780,7 @@ impl 多会话配对协调器 {
                     self.会话顺序.push_back(候选);
                 }
                 if !已回收 {
-                    self.持久隔离.insert(会话标识.to_owned());
+                    self.记录持久隔离(会话标识);
                     return None;
                 }
             }
@@ -715,8 +793,33 @@ impl 多会话配对协调器 {
         self.追踪器.get_mut(会话标识)
     }
 
-    fn 标记可回收归属(&mut self, 已离途标识: Vec<String>) {
-        for 调用标识 in 已离途标识 {
+    fn 记录持久隔离(&mut self, 会话标识: &str) {
+        let 已持久化 = if let Some(目录) = &self.隔离持久化目录 {
+            写入隔离标记(目录, 会话标识).is_ok()
+        } else {
+            false
+        };
+        if self.隔离持久化目录.is_some() && !已持久化 {
+            self.全局保守隔离 = true;
+        }
+        if self.持久隔离缓存.contains(会话标识) {
+            return;
+        }
+        if self.持久隔离缓存.len() >= 会话追踪上限 {
+            if 已持久化 && let Some(最旧) = self.持久隔离顺序.pop_front() {
+                self.持久隔离缓存.remove(&最旧);
+            } else {
+                // 无持久化存储或持久化失败时停止扩容缓存并全局保守隔离，确保不丢失未核对隔离。
+                self.全局保守隔离 = true;
+                return;
+            }
+        }
+        self.持久隔离顺序.push_back(会话标识.to_owned());
+        self.持久隔离缓存.insert(会话标识.to_owned());
+    }
+
+    fn 标记可回收归属(&mut self, 移出的在途调用标识: Vec<String>) {
+        for 调用标识 in 移出的在途调用标识 {
             if self.全局调用归属.contains_key(&调用标识) {
                 if self.可回收归属.len() >= 全局归属上限
                     && let Some(旧) = self.可回收归属.pop_front()
@@ -739,7 +842,7 @@ impl 多会话配对协调器 {
         }
         while self.全局调用归属.len() >= 全局归属上限 {
             let Some(候选) = self.可回收归属.pop_front() else {
-                if let Some(追踪) = self.获取或创建(会话标识) {
+                if let Some(追踪) = self.追踪器.get_mut(会话标识) {
                     追踪.隔离并记录(
                         轮次标识,
                         Some(调用标识.to_owned()),
@@ -763,6 +866,27 @@ impl 多会话配对协调器 {
             .insert(调用标识.to_owned(), 会话标识.to_owned());
         true
     }
+}
+
+fn 隔离标记路径(目录: &Path, 会话标识: &str) -> PathBuf {
+    let mut 摘要 = Sha256::new();
+    摘要.update(会话标识.as_bytes());
+    let 结果 = 摘要.finalize();
+    let mut 编码 = String::with_capacity(64);
+    for 字节 in 结果 {
+        use std::fmt::Write;
+        let _ = write!(&mut 编码, "{字节:02x}");
+    }
+    目录.join(format!("{编码}.marker"))
+}
+
+fn 写入隔离标记(目录: &Path, 会话标识: &str) -> std::io::Result<()> {
+    fs::create_dir_all(目录)?;
+    let 路径 = 隔离标记路径(目录, 会话标识);
+    if !路径.exists() {
+        fs::write(路径, b"isolated\n")?;
+    }
+    Ok(())
 }
 
 pub fn 提取缺失输出调用标识(消息: &str) -> Option<String> {
@@ -1231,5 +1355,54 @@ mod tests {
         assert!(会话满.是否已隔离("overflow-session"));
         会话满.确认核对解除隔离("overflow-session");
         assert!(!会话满.是否已隔离("overflow-session"));
+
+        // 孤立完成直接进入终态与拒收通知不会残留不可回收的全局归属名额；持久隔离目录保持有界缓存并合并在途诊断。
+        let 临时根 = std::env::temp_dir().join(format!("twinny-iso-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&临时根);
+        let mut 持久化协调 = 多会话配对协调器::新建带持久化目录(临时根.clone());
+        持久化协调.记录通知(&工具完成通知(
+            "orphan-thread",
+            "t1",
+            "orphan_direct",
+            "completed",
+        ));
+        assert!(持久化协调.全局调用归属.contains_key("orphan_direct"));
+        assert!(持久化协调.可回收归属.contains(&"orphan_direct".to_owned()));
+        for 序号 in 0..会话追踪上限 {
+            let 会话 = format!("busy-p-{序号}");
+            持久化协调.记录通知(&工具启动通知(
+                &会话,
+                "t1",
+                &format!("bp_{序号}"),
+                "mcpToolCall",
+            ));
+        }
+        for 序号 in 0..(会话追踪上限 + 10) {
+            let 会话 = format!("ov-p-{序号}");
+            持久化协调.记录通知(&工具启动通知(
+                &会话,
+                "t1",
+                &format!("ovp_{序号}"),
+                "mcpToolCall",
+            ));
+            assert!(!持久化协调.全局调用归属.contains_key(&format!("ovp_{序号}")));
+        }
+        assert!(持久化协调.持久隔离缓存.len() <= 会话追踪上限);
+        assert!(持久化协调.是否已隔离("ov-p-0"));
+        持久化协调.记录通知(&工具完成通知("busy-p-0", "t1", "bp_0", "completed"));
+        assert!(!持久化协调.是否已隔离("busy-p-0"));
+        持久化协调.记录通知(&工具启动通知(
+            "ov-p-0",
+            "t1",
+            "ov_followup",
+            "mcpToolCall",
+        ));
+        let 合并报告 = 持久化协调.脱敏诊断报告("ov-p-0").unwrap();
+        assert_eq!(合并报告["isolated"], true);
+        assert_eq!(合并报告["inFlightCount"], 1);
+        assert_eq!(合并报告["inFlightCallIds"][0], "ov_followup");
+        持久化协调.确认核对解除隔离("ov-p-0");
+        assert!(!持久化协调.是否已隔离("ov-p-0"));
+        let _ = fs::remove_dir_all(&临时根);
     }
 }

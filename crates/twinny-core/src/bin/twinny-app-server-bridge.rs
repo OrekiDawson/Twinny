@@ -932,7 +932,9 @@ async fn 运行(
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 原始隔离 = 原始隔离::default();
-    let mut 配对协调 = 多会话配对协调器::新建();
+    let mut 配对协调 = codex主目录(&配置)
+        .map(多会话配对协调器::新建带持久化目录)
+        .unwrap_or_else(多会话配对协调器::新建);
     let mut 创建 = None::<创建预留>;
     let mut 最大票据 = 0_u64;
     let mut 取消待交付 = HashSet::<u64>::new();
@@ -1345,8 +1347,8 @@ async fn 运行(
                             && 配对协调.是否已隔离(线程)
                         {
                             let Some(编号) = 原始.get("id") else {
-                                let 帧 = json!({"type":"stderr","message":"CODEX_THREAD_TOOL_CALL_ISOLATED: Tool call integrity isolated for thread; notification dropped"});
-                                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                                let 阻断提示帧 = json!({"type":"stderr","message":"CODEX_THREAD_TOOL_CALL_ISOLATED: Tool call integrity isolated for thread; notification dropped"});
+                                if let Err(e) = 输出(输出队列, 字节, 阻断提示帧) { break Err(e.into()); }
                                 continue;
                             };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Tool call integrity isolated for thread; session blocked","data":{"code":"CODEX_THREAD_TOOL_CALL_ISOLATED"}}}});
