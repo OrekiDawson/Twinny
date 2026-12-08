@@ -67,6 +67,10 @@ export class LarkOpenApiClient {
     this.now = options.now ?? Date.now;
   }
 
+  get multipartBodyLimit(): number | undefined {
+    return this.hasCustomFetch ? undefined : LARK_MULTIPART_BODY_LIMIT;
+  }
+
   async request(pathname: string, options: LarkOpenApiRequestOptions = {}): Promise<unknown> {
     const retry = options.retry ?? (options.method === undefined || options.method === "GET");
     const attempts = retry ? this.maxRetries + 1 : 1;
