@@ -1676,6 +1676,40 @@ mod tests {
             .unwrap();
         assert_eq!(会话.标识(), "thread-switch-1");
 
+        let 部分授权 = 跨供应商转发授权 {
+            授权范围: vec![转发数据范围::历史提示, 转发数据范围::历史摘要],
+            ..授权.clone()
+        };
+        核验器
+            .核验恢复与转发授权(
+                Some(&部分授权),
+                &[转发数据范围::历史提示, 转发数据范围::历史摘要],
+            )
+            .unwrap();
+        assert!(matches!(
+            会话.按核验器手动压缩(&mut 核验器).await,
+            Err(会话错误::切换被拒绝(ref 详情))
+                if 详情.分类 == 切换失败分类::缺少跨供应商转发授权
+        ));
+        核验器
+            .核验恢复与转发授权(
+                Some(&授权),
+                &[
+                    转发数据范围::历史提示,
+                    转发数据范围::工具输出,
+                    转发数据范围::历史摘要,
+                ],
+            )
+            .unwrap();
+        核验器
+            .核验恢复响应(&json!({
+                "thread":{"id":"thread-switch-1"},
+                "model":"deepseek-chat",
+                "modelProvider":"deepseek",
+                "reasoningEffort":"medium"
+            }))
+            .unwrap();
+
         let (_, 待事件状态) = 会话.按核验器手动压缩(&mut 核验器).await.unwrap();
         assert_eq!(待事件状态, 压缩响应状态::请求已受理待事件确认);
 
