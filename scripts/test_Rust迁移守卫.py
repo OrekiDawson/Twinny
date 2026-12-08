@@ -331,7 +331,7 @@ class GuardTests(unittest.TestCase):
                         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
         for 源码 in ("async function f(){if (left + await <div>\" {import('legacy')} </div>) {}}",
-                   "function* f(){if (left + yield <div>\" {import('legacy')} </div>) {}}",
+                   "function* f(){if (left + (yield <div>\" {import('legacy')} </div>)) {}}",
                    "const x = <div>if (left + right < limit) \" {import('legacy')} </div>;"):
             with self.subTest(源码=源码):
                 self.write("src/hidden.tsx", 源码)

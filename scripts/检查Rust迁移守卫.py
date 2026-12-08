@@ -223,11 +223,11 @@ def 明确的字符串范围(源码):
                 continue
             加法条件 = re.search(r"(?<![\w$])if[ \t]*\([ \t]*([A-Za-z_$][\w$]*)[ \t]*\+[ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
             右操作数 = re.match(r"([A-Za-z_$][\w$]*)[ \t]*\)", 源码[右侧:右侧 + 512], re.ASCII)
-            非操作数 = ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
+            比较启发式排除词 = ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
             if (加法条件 and 右操作数
                     and (区间起点 + 加法条件.start() == 0
                          or not 是JS标识符组成字符(源码[区间起点 + 加法条件.start() - 1]))
-                    and all(名称 not in 非操作数 for 名称 in (*加法条件.groups(), 右操作数.group(1)))):
+                    and all(名称 not in 比较启发式排除词 for 名称 in (*加法条件.groups(), 右操作数.group(1)))):
                 位置 += 1
                 continue
             初始化 = re.search(r"(?<![\w$])(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*[A-Za-z_$][\w$]*[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
