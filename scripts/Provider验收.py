@@ -189,7 +189,7 @@ def 读取验收产物(产物, 下载内容):
             正文 = 归档.read(条目[0]).decode("utf-8")
         记录 = json.loads(正文, object_pairs_hook=唯一字段, parse_constant=拒绝非常数)
     except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError, RuntimeError,
-            EOFError, NotImplementedError, zlib.error) as 错误:
+            EOFError, NotImplementedError, RecursionError, zlib.error) as 错误:
         raise ValueError("无法读取验收产物") from 错误
     if not isinstance(记录, dict):
         raise ValueError("验收记录必须是对象")

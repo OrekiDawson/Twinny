@@ -387,6 +387,9 @@ class Provider验收测试(unittest.TestCase):
         ):
             with self.subTest(entries=条目[0][0]), self.assertRaises(ValueError):
                 读取验收产物(*打包(条目))
+        元数据, 数据 = 打包([("provider-acceptance.json", '{"x":' + '[' * 2000 + '0' + ']' * 2000 + '}')])
+        with patch("Provider验收.json.loads", side_effect=RecursionError), self.assertRaisesRegex(ValueError, "无法读取验收产物"):
+            读取验收产物(元数据, 数据)
 
     def test_拒绝损坏或不支持的验收归档(self):
         缓冲 = io.BytesIO()
