@@ -51,7 +51,15 @@ struct 配对隔离写入器 {
 
 impl 配对隔离写入器 {
     fn 新建(根目录: PathBuf) -> io::Result<Self> {
-        let (发送, 接收) = std::sync::mpsc::sync_channel::<String>(256);
+        #[cfg(test)]
+        let 容量 = if std::env::var_os("TWINNY_TEST_SMALL_ISOLATION_QUEUE").is_some() {
+            1
+        } else {
+            256
+        };
+        #[cfg(not(test))]
+        let 容量 = 256;
+        let (发送, 接收) = std::sync::mpsc::sync_channel::<String>(容量);
         let (结果发送, 结果) = mpsc::unbounded_channel();
         std::thread::Builder::new()
             .name("工具配对隔离写入".into())
@@ -2075,6 +2083,10 @@ async fn 运行(
     if let Some(写入器) = &mut 配对写入器 {
         let 等待 = async {
             while !写入器.待完成.is_empty() {
+                #[cfg(test)]
+                if let Some(闸门) = std::env::var_os("TWINNY_TEST_ISOLATION_GATE") {
+                    let _ = std::fs::write(PathBuf::from(闸门).join("shutdown-wait"), b"");
+                }
                 let Some((线程, 成功)) = 写入器.结果.recv().await else {
                     写入器.失败 = true;
                     break;
@@ -2514,7 +2526,10 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        结果.unwrap();
+        let 成功 = 结果.unwrap();
+        if std::env::var_os("TWINNY_TEST_SMALL_ISOLATION_QUEUE").is_some() {
+            println!("{}", json!({"type":"test/bridge-result","success":成功}));
+        }
     }
 
     struct 测试桥进程 {
@@ -2628,7 +2643,14 @@ mod tests {
         桥.发送(json!({"type":"send","message":{"id":3,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
         assert_eq!(桥.读取()["message"]["result"], "pong");
         桥.发送(json!({"type":"close"}));
-        std::thread::sleep(Duration::from_millis(150));
+        let 截止 = Instant::now() + Duration::from_secs(5);
+        while !目录.join("shutdown-wait").exists() {
+            assert!(
+                Instant::now() < 截止,
+                "bridge did not wait for persistence on shutdown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(桥.子进程.try_wait().unwrap().is_none());
         std::fs::remove_file(目录.join("hold")).unwrap();
         let 状态 = 桥.子进程.wait().unwrap();
@@ -2636,6 +2658,125 @@ mod tests {
         assert!(多会话配对协调器::检查持久化隔离(
             &目录,
             "isolated-thread"
+        ));
+        drop(桥);
+        std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[test]
+    fn 隔离队列饱和时桥接报告失败并维持会话隔离() {
+        let 源码 = include_str!("../../tests/twinny_app_server_bridge.rs");
+        let 夹具 = 源码
+            .split("const 夹具: &str = r##\"")
+            .nth(1)
+            .unwrap()
+            .split("\"##;")
+            .next()
+            .unwrap()
+            .replace(
+                r#"} else if line.contains("test/orphan-tool") {"#,
+                r#"} else if line.contains("test/many-orphans") {
+   for 序号 in 0..4 { writeln!(out, "{{\"method\":\"item/completed\",\"params\":{{\"threadId\":\"isolated-{序号}\",\"turnId\":\"turn\",\"item\":{{\"type\":\"commandExecution\",\"id\":\"call-{序号}\",\"callId\":\"call-{序号}\",\"status\":\"completed\"}}}}}}").unwrap(); }
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+  } else if line.contains("test/orphan-tool") {"#,
+            );
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-isolation-queue-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 源 = 目录.join("fixture.rs");
+        let 程序 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&源, &夹具).unwrap();
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(&源)
+                .arg("-o")
+                .arg(&程序)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(目录.join("hold"), b"").unwrap();
+        let mut 子进程 = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::桥子进程入口", "--nocapture"])
+            .env("TWINNY_BRIDGE_TEST_FIXTURE", &程序)
+            .env("TWINNY_BRIDGE_TEST_HOME", &目录)
+            .env("TWINNY_TEST_ISOLATION_GATE", &目录)
+            .env("TWINNY_TEST_SMALL_ISOLATION_QUEUE", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let 输入 = 子进程.stdin.take().unwrap();
+        let 输出流 = 子进程.stdout.take().unwrap();
+        let (发送, 输出) = std::sync::mpsc::channel();
+        let 诊断 = Arc::new(Mutex::new(Vec::new()));
+        let 子诊断 = 诊断.clone();
+        std::thread::spawn(move || {
+            for 行 in BufReader::new(输出流).lines().map_while(Result::ok) {
+                if let Ok(帧) = serde_json::from_str::<Value>(&行) {
+                    if 发送.send(帧).is_err() {
+                        break;
+                    }
+                } else {
+                    子诊断.lock().unwrap().push(行);
+                }
+            }
+        });
+        let mut 桥 = 测试桥进程 {
+            子进程,
+            输入,
+            输出,
+            诊断,
+        };
+        桥.发送(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+        assert_eq!(桥.读取()["message"]["id"], 1);
+        桥.发送(json!({"type":"send","message":{"method":"initialized"}}));
+        桥.读取();
+        桥.读取();
+        桥.发送(json!({"type":"send","message":{"id":2,"method":"test/many-orphans"}}));
+        let mut 饱和线程 = None;
+        loop {
+            let 帧 = 桥.读取();
+            if 帧["message"] == "tool call isolation persistence queue unavailable" {
+                饱和线程 = 帧["threadId"].as_str().map(str::to_owned);
+            }
+            if 帧["message"]["id"] == 2 {
+                break;
+            }
+        }
+        let 饱和线程 = 饱和线程.expect("未报告队列饱和");
+        let 截止 = Instant::now() + Duration::from_secs(5);
+        while !目录.join("entered").exists() {
+            assert!(Instant::now() < 截止, "writer did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        桥.发送(json!({"type":"send","message":{"id":3,"method":"test/readonly-ping","params":{"threadId":饱和线程}}}));
+        assert_eq!(
+            桥.读取()["message"]["error"]["data"]["code"],
+            "CODEX_THREAD_TOOL_CALL_ISOLATED"
+        );
+        桥.发送(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
+        assert_eq!(桥.读取()["message"]["result"], "pong");
+        桥.发送(json!({"type":"close"}));
+        std::fs::remove_file(目录.join("hold")).unwrap();
+        loop {
+            let 帧 = 桥.读取();
+            if 帧["type"] == "test/bridge-result" {
+                assert_eq!(帧["success"], false);
+                break;
+            }
+        }
+        let 状态 = 桥.子进程.wait().unwrap();
+        assert!(状态.success());
+        assert!(多会话配对协调器::检查持久化隔离(
+            &目录,
+            "isolated-0"
         ));
         drop(桥);
         std::fs::remove_dir_all(目录).unwrap();
