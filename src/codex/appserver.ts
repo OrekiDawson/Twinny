@@ -220,7 +220,7 @@ export class CodexAppServer extends EventEmitter {
       }, process.platform),
       windowsVerbatimArguments: invocation.windowsVerbatimArguments
     };
-    if (this.options.nativeBridgeBinary) spawnOptions.env = { ...spawnOptions.env, TWINNY_NAME_RANGE_V1: "1" };
+    if (this.options.nativeBridgeBinary) spawnOptions.env = { ...spawnOptions.env, TWINNY_NAME_RANGE_V1: "1", TWINNY_NAME_IGNORED_V1: "1" };
     const child = spawn(invocation.command, invocation.args, spawnOptions);
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 

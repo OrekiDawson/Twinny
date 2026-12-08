@@ -372,7 +372,7 @@ fn 输出(
     Ok(())
 }
 
-fn 上游通知帧(消息: Value, 范围协议: bool) -> Value {
+fn 上游通知帧(消息: Value, 范围协议: bool, 忽略协议: bool) -> Value {
     if let Some((线程, 名称)) = 解析会话名称通知(&消息) {
         if 范围协议
             && [线程.1, 线程.2, 名称.1, 名称.2]
@@ -429,9 +429,13 @@ fn 上游通知帧(消息: Value, 范围协议: bool) -> Value {
     }
     if 消息.get("id").is_none()
         && 消息.get("method").and_then(Value::as_str) == Some("thread/name/updated")
-        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
     {
-        return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/nameIgnored"}});
+        if 忽略协议 {
+            return json!(["I", 消息]);
+        }
+        if serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024) {
+            return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/nameIgnored"}});
+        }
     }
     json!({"type":"upstream", "message":消息})
 }
@@ -1210,7 +1214,7 @@ async fn 运行(
                         && let Some(项) = 活动.get_mut(线程) {
                         项.诊断.结束轮次(轮次, 状态);
                     }
-                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v, std::env::var_os("TWINNY_NAME_RANGE_V1").as_deref() == Some(std::ffi::OsStr::new("1")))) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v, std::env::var_os("TWINNY_NAME_RANGE_V1").as_deref() == Some(std::ffi::OsStr::new("1")), std::env::var_os("TWINNY_NAME_IGNORED_V1").as_deref() == Some(std::ffi::OsStr::new("1")))) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
@@ -2251,7 +2255,7 @@ mod tests {
         use super::*;
         let 消息 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"x".repeat(1024 * 1024)}});
         let 原始 = json!({"type":"upstream","message":消息.clone()});
-        let 帧 = 上游通知帧(消息, true);
+        let 帧 = 上游通知帧(消息, true, false);
         assert!(serde_json::to_vec(&帧).unwrap().len() <= serde_json::to_vec(&原始).unwrap().len());
         assert!(帧[0].as_str().unwrap().starts_with('N'));
     }
@@ -2259,7 +2263,7 @@ mod tests {
     fn 名称通知在队列和字节边界整体交付() {
         use super::*;
         let 原始 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"n"}});
-        let 帧 = 上游通知帧(原始.clone(), true);
+        let 帧 = 上游通知帧(原始.clone(), true, false);
         let 大小 = serde_json::to_vec(&帧).unwrap().len();
         let (发送, mut 接收) = mpsc::channel(1);
         let 字节 = AtomicUsize::new(0);
@@ -2304,28 +2308,31 @@ mod tests {
     #[test]
     fn 无效名称通知携带判定并保留大消息回退() {
         let 消息 = json!({"method":"thread/name/updated","params":{"threadId":" ","name":"x"}});
-        let 帧 = 上游通知帧(消息.clone(), true);
+        let 帧 = 上游通知帧(消息.clone(), true, false);
         assert_eq!(帧["message"], 消息);
         assert_eq!(帧["derivedEvent"]["type"], "thread/nameIgnored");
         let 大消息 = json!({"method":"thread/name/updated","params":{"threadId":" ","name":"x"},"extra":"x".repeat(行上限 - 1000)});
-        let 帧 = 上游通知帧(大消息.clone(), true);
+        let 帧 = 上游通知帧(大消息.clone(), true, false);
         assert_eq!(帧["message"], 大消息);
         assert!(帧.get("derivedEvent").is_none());
         let 请求 = json!({"id": 1, "method":"thread/name/updated"});
-        assert!(上游通知帧(请求, true).get("derivedEvent").is_none());
+        assert!(上游通知帧(请求, true, true).get("derivedEvent").is_none());
+        let 帧 = 上游通知帧(大消息.clone(), true, true);
+        assert_eq!(帧[0], "I");
+        assert_eq!(帧[1], 大消息);
     }
     #[test]
     fn 用量数字按旧字段优先级解析并保留字符串回退() {
         let 消息 = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","usage":{"total":{"total_tokens":42}},"tokenUsage":{"totalTokens":99}}});
-        let 帧 = 上游通知帧(消息.clone(), true);
+        let 帧 = 上游通知帧(消息.clone(), true, false);
         assert_eq!(帧["message"], 消息);
         assert_eq!(帧["derivedEvent"]["totalTokens"], 42);
         let 字符串 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":"0x10","usage":{"totalTokens":42}}});
-        assert!(上游通知帧(字符串, true).get("derivedEvent").is_none());
+        assert!(上游通知帧(字符串, true, false).get("derivedEvent").is_none());
         let 无效值 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":false,"usage":{"totalTokens":0}}});
-        assert_eq!(上游通知帧(无效值, true)["derivedEvent"]["totalTokens"], 0);
+        assert_eq!(上游通知帧(无效值, true, false)["derivedEvent"]["totalTokens"], 0);
         let 大消息 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":42},"extra":"x".repeat(行上限 - 1000)});
-        assert!(上游通知帧(大消息, true).get("derivedEvent").is_none());
+        assert!(上游通知帧(大消息, true, false).get("derivedEvent").is_none());
     }
     #[test]
     fn 紧凑范围帧最坏开销不超过旧信封() {
@@ -2333,7 +2340,7 @@ mod tests {
         let 消息 = json!({"method":"thread/name/updated","params":{"threadId":format!("{}😀{}", " ".repeat(500_000), " ".repeat(500_000)),"name":format!("{}x{}", " ".repeat(500_000), " ".repeat(500_000))}});
         let 旧帧 = json!({"type":"upstream","message":消息.clone()});
         assert!(
-            serde_json::to_vec(&上游通知帧(消息.clone(), true))
+            serde_json::to_vec(&上游通知帧(消息.clone(), true, false))
                 .unwrap()
                 .len()
                 <= serde_json::to_vec(&旧帧).unwrap().len()
@@ -2342,7 +2349,7 @@ mod tests {
             解析会话名称通知(&消息),
             Some(((0, 500_000, 500_002), (0, 500_000, 500_001)))
         );
-        assert_eq!(上游通知帧(消息, false)["type"], "name/00_");
+        assert_eq!(上游通知帧(消息, false, false)["type"], "name/00_");
     }
     use super::*;
 

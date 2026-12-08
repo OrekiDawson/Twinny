@@ -11,6 +11,30 @@ import { rollbackCodexThread } from "./thread.js";
 const bridge = process.env.TWINNY_TEST_BRIDGE;
 
 describe.skipIf(!bridge)("app-server native bridge WIP", () => {
+  it.each([false, true])("preserves near-limit invalid name notifications with native=%s", async (native) => {
+    const dir = mkdtempSync(join(tmpdir(), "twinny-invalid-name-"));
+    const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
+    const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
+    execFileSync("rustc", [source, "-o", fixture]);
+    const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
+      nativeBridgeBinary: native ? bridge! : undefined,
+      env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 30000 });
+    const decisions: unknown[] = [];
+    const updates: unknown[] = [];
+    server.on("notification", message => {
+      if (message.method === "thread/name/updated") decisions.push(server.protocol.bridgeNotificationEvent(message));
+    });
+    server.on("threadNameUpdated", update => updates.push(update));
+    try {
+      await server.start();
+      await server.protocol.request("test/large-invalid-thread-name", {});
+      expect(decisions).toEqual([native ? { type: "thread/nameIgnored" } : undefined]);
+      expect(updates).toEqual([]);
+    } finally {
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
   it("回滚通过真实桥使用 Rust 用量判定并忽略其他线程", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-rollback-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");

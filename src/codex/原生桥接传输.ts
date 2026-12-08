@@ -10,6 +10,9 @@ const 命令输入上限 = 64 * 1024;
 function 解码名称范围(帧: unknown): { message: Record<string, unknown>; event: unknown } | undefined {
   if (!Array.isArray(帧) || 帧.length !== 2 || typeof 帧[0] !== "string" || !是对象(帧[1])) return;
   const 标记 = 帧[0];
+  if (标记 === "I" && 帧[1].method === "thread/name/updated" && !("id" in 帧[1])) {
+    return { message: 帧[1], event: { type: "thread/nameIgnored" } };
+  }
   const 字母 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   const 字段 = 字母.indexOf(标记[1] ?? "");
   if (标记[0] !== "N" || 字段 < 0 || 字段 >= 6 || 标记.length > 22) return;
