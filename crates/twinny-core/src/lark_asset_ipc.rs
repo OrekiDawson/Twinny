@@ -57,12 +57,18 @@ fn 处理(input: &mut impl BufRead) -> Result<String, 资源错误> {
     );
     let mut opts = OpenOptions::new();
     opts.read(true)._cap_fs_ext_follow(FollowSymlinks::No);
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        opts.share_mode(FILE_SHARE_READ);
+    }
     #[cfg(unix)]
     {
         use cap_std::fs::OpenOptionsExt;
         opts.custom_flags(nix::libc::O_NONBLOCK);
     }
-    let marker = runtime
+    let mut marker = runtime
         .open_with("lark-assets-migration-v1", &opts)
         .map_err(|_| 资源错误::迁移阻断)?;
     if !marker
@@ -73,7 +79,7 @@ fn 处理(input: &mut impl BufRead) -> Result<String, 资源错误> {
         return Err(资源错误::存储不可用);
     }
     let mut marker_bytes = Vec::new();
-    marker
+    (&mut marker)
         .take(33)
         .read_to_end(&mut marker_bytes)
         .map_err(|_| 资源错误::存储不可用)?;

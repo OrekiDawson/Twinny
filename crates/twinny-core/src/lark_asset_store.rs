@@ -123,11 +123,26 @@ fn 处理目录(
     let _旧锁 = 旧协议锁 {
         目录, 名称: 旧锁名
     };
+    #[cfg(windows)]
+    let _旧锁句柄 = cap_primitives::fs::open_dir_nofollow(
+        &目录
+            .try_clone()
+            .map_err(|_| 资源错误::存储不可用)?
+            .into_std_file(),
+        &_旧锁.名称,
+    )
+    .map_err(|_| 资源错误::存储不可用)?;
     let mut 锁名 = 缓存名.as_os_str().to_os_string();
     锁名.push(".owner");
     let mut 选项 = OpenOptions::new();
     选项.read(true).write(true).create(true).truncate(false);
     选项._cap_fs_ext_follow(FollowSymlinks::No);
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        选项.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
     let 锁 = 目录
         .open_with(锁名, &选项)
         .map_err(|_| 资源错误::存储不可用)?
@@ -157,7 +172,37 @@ fn 处理目录(
     }
     缓存["assets"][名称] = json!({"outcomeUnknown":true});
     保存缓存(目录, 缓存名, &缓存).map_err(|_| 资源错误::存储不可用)?;
-    match 上传() {
+    #[cfg(windows)]
+    let 缓存保护 = {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            ._cap_fs_ext_follow(FollowSymlinks::No);
+        let mut file = 目录
+            .open_with(缓存名, &options)
+            .map_err(|_| 资源错误::存储不可用)?;
+        if !file.metadata().map_err(|_| 资源错误::存储不可用)?.is_file() {
+            return Err(资源错误::存储不可用);
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| 资源错误::存储不可用)?;
+        if bytes.len() > 1024 * 1024
+            || serde_json::from_slice::<Value>(&bytes).ok().as_ref() != Some(&缓存)
+        {
+            return Err(资源错误::存储不可用);
+        }
+        file
+    };
+    let 结果 = 上传();
+    #[cfg(windows)]
+    drop(缓存保护);
+    match 结果 {
         Ok(key) if !key.trim().is_empty() => {
             缓存["assets"][名称] = json!({"imageKey":key});
             保存缓存(目录, 缓存名, &缓存).map_err(|_| 资源错误::结果未知)?;
@@ -473,5 +518,33 @@ mod tests {
         );
         fs::remove_dir(dir.join("cache.json.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 在途锁和缓存替换不能导致重复派发() {
+        let dir = 目录();
+        let path = dir.join("cache.json");
+        let result = 处理资源(&path, 资源::Logo, || {
+            let lock_dir = dir.join("cache.json.lock");
+            let owner = dir.join("cache.json.owner");
+            let cache = dir.join("cache.json");
+            let renamed_lock = dir.join("old.lock");
+            let renamed_owner = dir.join("old.owner");
+            let renamed_cache = dir.join("old.cache");
+            let renamed_dir = dir.with_extension("renamed");
+            assert!(fs::rename(&dir, &renamed_dir).is_err());
+            assert!(fs::rename(&lock_dir, &renamed_lock).is_err());
+            assert!(fs::rename(&owner, &renamed_owner).is_err());
+            assert!(fs::rename(&cache, &renamed_cache).is_err());
+            assert!(fs::write(&cache, b"{}").is_err());
+            assert_eq!(
+                处理资源(&path, 资源::Logo, || panic!("duplicate dispatch")),
+                Err(资源错误::锁忙)
+            );
+            Err(上传错误::结果未知)
+        });
+        assert_eq!(result, Err(资源错误::结果未知));
+        清理目录(dir);
     }
 }

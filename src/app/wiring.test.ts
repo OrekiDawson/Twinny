@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -19,6 +19,37 @@ import { provisionLarkAssetImageKeys } from "./lark-assets.js";
 beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_upload_fixture", "--bin", "twinny-app-server-bridge"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
 }, 130_000);
+
+it.skipIf(process.platform !== "win32")("holds the migration marker during the asset bridge request", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-asset-marker-"));
+  const runtime = path.join(home, "runtime");
+  fs.mkdirSync(runtime);
+  const marker = path.join(runtime, "lark-assets-migration-v1");
+  fs.writeFileSync(marker, "old-instances-stopped-v1\n");
+  const binary = path.resolve("target/debug", "twinny-app-server-bridge.exe");
+  const child = spawn(binary, ["--upload-lark-asset"], { stdio: "pipe", windowsHide: true });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  const closed = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  try {
+    child.stdin.write(JSON.stringify({ home, asset: "logo", size: 1, timeoutMs: 2000, baseUrl: "https://invalid.example", token: "fixture" }) + "\n");
+    let locked = false;
+    for (let attempt = 0; attempt < 200 && !locked; attempt++) {
+      try { const fd = fs.openSync(marker, "r+"); fs.closeSync(fd); }
+      catch { locked = true; }
+      if (!locked) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(locked).toBe(true);
+    expect(() => fs.renameSync(marker, marker + ".old")).toThrow();
+    child.stdin.end(Buffer.from("x"));
+    expect(await closed).toBe(0);
+    expect(JSON.parse(output).status).toBe("invalid");
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await closed;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it("uploads images and files through the Node entry and test-only Rust bridge", async () => {
   const requests: { url?: string; authorization?: string; body: Buffer }[] = [];
