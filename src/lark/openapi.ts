@@ -139,9 +139,10 @@ export class LarkOpenApiClient {
           dispatched = true;
           const response = await this.fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form, signal });
           const body = await readJsonBody(response, response.ok);
-          if (JSON.stringify(body)?.includes(token)) throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
+          if (containsCredential(body, token)) throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
           const record = toRecord(body);
           const code = typeof record.code === "number" ? record.code : undefined;
+          if (response.status >= 500) throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
           if (!response.ok || (code !== undefined && code !== 0)) {
             rejection = new LarkOpenApiError("Native Lark upload rejected", { status: response.status, code, responseBody: body, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()), dispatched: true, retryable: false });
             throw rejection;
@@ -281,6 +282,13 @@ export class LarkOpenApiClient {
     }
     return url.toString();
   }
+}
+
+function containsCredential(value: unknown, token: string): boolean {
+  if (typeof value === "string") return value.includes(token);
+  if (Array.isArray(value)) return value.some((entry) => containsCredential(entry, token));
+  if (value && typeof value === "object") return Object.entries(value).some(([key, entry]) => key.includes(token) || containsCredential(entry, token));
+  return false;
 }
 
 function parseRetryAfter(value: string | null | undefined, now: number): number | undefined {

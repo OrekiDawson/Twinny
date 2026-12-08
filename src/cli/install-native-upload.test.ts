@@ -105,3 +105,21 @@ it("retains explicit server rejection details from an injected fetch", async () 
   });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("treats an injected server failure as unknown without retrying", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response('{"code":42}', { status: 500 }));
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as unknown as TenantAccessTokenManager, fetch });
+  await expect(client.uploadMultipart("/im/v1/images", {}, [], { retry: true })).rejects.toMatchObject({
+    message: "Native Lark upload result unknown", detail: { dispatched: true, retryable: false }
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("does not return an escaped credential echoed in an injected response", async () => {
+  const token = 'fixture"token';
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 0, data: { nested: token } }), { status: 200 }));
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken: async () => token } as unknown as TenantAccessTokenManager, fetch });
+  const error = await client.uploadMultipart("/im/v1/images", {}, []).catch((e: unknown) => e);
+  expect(error).toMatchObject({ message: "Native Lark upload result unknown", detail: { dispatched: true, retryable: false } });
+  expect(JSON.stringify(error)).not.toContain(token);
+});
