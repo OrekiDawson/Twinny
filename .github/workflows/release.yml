@@ -221,6 +221,17 @@ jobs:
         run: uv sync --locked
       - name: 检查索引 LF 与 Windows 脚本兼容换行
         run: uv run --locked python -B scripts/检查换行.py
+      - name: 验证发行类别
+        shell: bash
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          DAILY_USE: ${{ needs.build.outputs.daily_use }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$RELEASE_CHANNEL:$DAILY_USE" in
+            workflow_dispatch:daily-alpha:true|workflow_dispatch:alpha:false|workflow_dispatch:rc:false|workflow_dispatch:stable:false|push::false) ;;
+            *) echo '::error::发行类别与构建输出不匹配。'; exit 1 ;;
+          esac
       - name: 校验日常可用 Alpha 的 Provider 验收
         if: needs.build.outputs.daily_use == 'true'
         shell: bash

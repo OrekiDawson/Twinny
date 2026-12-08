@@ -83,6 +83,32 @@ class Provider验收测试(unittest.TestCase):
                 self.assertIn("缺少有效的 Provider 验收运行编号", 结果.stdout)
                 self.assertNotIn("injected", 结果.stdout)
 
+    def test_发行类别脚本拒绝缺失或不一致的输出(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("工作流使用 bash，当前环境没有 bash")
+        工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        步骤 = re.search(r"(?ms)^      - name: 验证发行类别\n(.*?)(?=^      - name: )", 工作流)
+        self.assertIsNotNone(步骤)
+        脚本 = 步骤.group(1).split("        run: |\n", 1)[1]
+        脚本 = "\n".join(行.removeprefix("          ") for 行 in 脚本.splitlines())
+        场景 = (("workflow_dispatch", "daily-alpha", "true", True),
+              ("workflow_dispatch", "alpha", "false", True),
+              ("workflow_dispatch", "rc", "false", True),
+              ("workflow_dispatch", "stable", "false", True),
+              ("push", "", "false", True),
+              ("workflow_dispatch", "daily-alpha", "false", False),
+              ("workflow_dispatch", "daily-alpha", "", False),
+              ("workflow_dispatch", "alpha", "true", False),
+              ("push", "", "", False), ("pull_request", "", "false", False))
+        for 事件, 渠道, 日常, 应通过 in 场景:
+            环境 = {键: os.environ[键] for 键 in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP") if 键 in os.environ}
+            环境.update(GITHUB_EVENT_NAME=事件, RELEASE_CHANNEL=渠道, DAILY_USE=日常)
+            with self.subTest(event=事件, channel=渠道, daily=日常):
+                结果 = subprocess.run([bash, "-c", 脚本], env=环境, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=10)
+                self.assertEqual(结果.returncode == 0, 应通过)
+
     def test_仅下载来源已验证的候选验收产物(self):
         缓冲 = io.BytesIO()
         with zipfile.ZipFile(缓冲, "w") as 归档:
