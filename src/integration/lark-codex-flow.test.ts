@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ProfileCodexAppServerPool } from "../codex/appserver.js";
+import { readGeneratedImage, readWorkspaceFile } from "../codex/原生桥接传输.js";
 import type { CodexRequestUserInputResponder, CodexTurnInput } from "../codex/turn.js";
 import { createTwinnyConfig } from "../config/loader.js";
 import {
@@ -1359,10 +1360,18 @@ class IntegrationHarness {
       maxRetries: 0
     });
     const larkSender = new LarkMessageSender({ openApiClient });
+    const 读取工作区文件 = nativeBridgeBinary
+      ? (workspace: string, relative: string) => readWorkspaceFile(nativeBridgeBinary, workspace, relative)
+      : (workspace: string, relative: string) => 读取测试目录内文件(workspace, relative);
+    const 读取生成图片 = nativeBridgeBinary
+      ? (home: string, relative: string) => readGeneratedImage(nativeBridgeBinary, home, relative)
+      : (home: string, relative: string) => 读取测试目录内文件(path.join(home, "generated_images"), relative);
     const manager = new ConversationManager({
       config,
       repository: adaptConversationRepository(repository),
       workspaces: WorkspaceManager.fromTwinnyHome(tempDir),
+      readWorkspaceFile: 读取工作区文件,
+      readGeneratedImage: 读取生成图片,
       profiles: {
         codexHomeFor: (profile) => config.profiles[profile].codexHome
       },
@@ -2166,6 +2175,16 @@ rl.on("line", (line) => {
     "utf8"
   );
   return launcher;
+}
+
+async function 读取测试目录内文件(rootDir: string, relative: string): Promise<Buffer> {
+  const realRoot = await fs.promises.realpath(rootDir);
+  const realTarget = await fs.promises.realpath(path.join(realRoot, relative));
+  const part = path.relative(realRoot, realTarget);
+  if (part.startsWith("..") || path.isAbsolute(part)) {
+    throw new Error("真实文件不在允许目录内");
+  }
+  return fs.promises.readFile(realTarget);
 }
 
 function receiveMessageEvent(options: {
