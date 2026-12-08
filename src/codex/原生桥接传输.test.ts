@@ -196,6 +196,16 @@ describe("原生桥接传输", () => {
     await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
       .rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
   });
+
+  it("桥接写入前拒绝时报告命令未派发", async () => {
+    const 输入 = new PassThrough();
+    输入.end();
+    const 写入 = vi.spyOn(输入, "write");
+    const 调用 = new 原生命令调用(new 原生桥接传输(new PassThrough(), 输入));
+    await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
+      .rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
+    expect(写入).not.toHaveBeenCalled();
+  });
 });
 
 describe("原生桥接独占拉取", () => {

@@ -67,6 +67,8 @@ type 命令等待响应 = {
 
 export type Kody执行结果 = Record<string, unknown>;
 
+class 桥接写入前拒绝 extends Error {}
+
 /** 将桥接信封还原为现有协议流；生命周期状态由 Rust 控制器处理。 */
 export class 原生桥接传输 {
   readonly 协议输入 = new PassThrough();
@@ -222,11 +224,11 @@ export class 原生桥接传输 {
   }
 
   private 写入(消息: Record<string, unknown>, 完成: (错误?: Error | null) => void): void {
-    if (this.结束 || this.上游输入.destroyed || this.上游输入.writableEnded) return 完成(new Error("bridge closed"));
+    if (this.结束 || this.上游输入.destroyed || this.上游输入.writableEnded) return 完成(new 桥接写入前拒绝("bridge closed"));
     let 行: string;
-    try { 行 = `${JSON.stringify(消息)}\n`; } catch { return 完成(new Error("invalid bridge message")); }
+    try { 行 = `${JSON.stringify(消息)}\n`; } catch { return 完成(new 桥接写入前拒绝("invalid bridge message")); }
     const 大小 = Buffer.byteLength(行);
-    if (大小 > 消息上限 || this.上游输入.writableLength + 大小 > 消息上限) return 完成(new Error("bridge input backlog exceeded"));
+    if (大小 > 消息上限 || this.上游输入.writableLength + 大小 > 消息上限) return 完成(new 桥接写入前拒绝("bridge input backlog exceeded"));
     this.上游输入.write(行, 完成);
   }
 
@@ -391,7 +393,10 @@ export class 原生命令调用 {
         actorProfile: 调用者,
         deadlineEpochMs: 截止时间
       }).catch((错误) => {
-        this.结束(请求编号, new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN", 错误));
+        const 未派发 = 错误 instanceof 桥接写入前拒绝;
+        this.结束(请求编号, 未派发
+          ? new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误)
+          : new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN", 错误));
       });
     });
   }
