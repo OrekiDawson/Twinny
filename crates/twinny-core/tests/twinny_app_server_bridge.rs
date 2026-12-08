@@ -378,6 +378,66 @@ fn 磁盘工具隔离只阻止受影响线程并保留请求票据() {
 }
 
 #[test]
+fn 桥接重启后继续阻止异常会话() {
+    let (mut 桥, 目录) = 启动();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"send","message":{"id":2,"method":"test/orphan-tool"}}));
+    assert_eq!(桥.next()["message"]["method"], "item/completed");
+    assert_eq!(桥.next()["message"]["id"], 2);
+    桥.send(json!({"type":"close"}));
+    assert!(桥.child.wait().unwrap().success());
+    drop(桥);
+
+    let mut 进程 = Command::new(env!("CARGO_BIN_EXE_twinny-app-server-bridge"))
+        .arg("--codex")
+        .arg(目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX)))
+        .arg("--cwd")
+        .arg(&目录)
+        .env("CODEX_HOME", &目录)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let 输入 = 进程.stdin.take().unwrap();
+    let 输出 = 进程.stdout.take().unwrap();
+    let (发送, 接收) = mpsc::channel();
+    std::thread::spawn(move || {
+        for 行 in BufReader::new(输出).lines() {
+            let Ok(行) = 行 else { break };
+            if let Ok(帧) = serde_json::from_str(&行)
+                && 发送.send(帧).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut 桥 = 桥接 {
+        child: 进程,
+        input: 输入,
+        lines: 接收,
+    };
+    桥.send(json!({"type":"send","message":{"id":3,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 3);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping","params":{"threadId":"isolated-thread"}}}));
+    assert_eq!(
+        桥.next()["message"]["error"]["data"]["code"],
+        "CODEX_THREAD_TOOL_CALL_ISOLATED"
+    );
+    桥.send(json!({"type":"send","message":{"id":5,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
+    assert_eq!(桥.next()["message"]["result"], "pong");
+    关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
+}
+
+#[test]
 fn 桥接入口写盘失败时隔离受影响会话且健康会话可响应() {
     let (mut 桥, 目录) = 启动();
     std::fs::write(目录.join("twinny-tool-call-isolated-v1"), "阻止创建目录").unwrap();
