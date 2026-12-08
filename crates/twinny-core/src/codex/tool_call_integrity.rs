@@ -1586,7 +1586,7 @@ mod tests {
     }
 
     #[test]
-    fn 首次隔离写盘失败时仅阻断受影响会话() {
+    fn 首次隔离写盘失败时保留受影响会话内存隔离() {
         let 根目录 = std::env::temp_dir().join(format!(
             "twinny-隔离写盘失败-{}-{}",
             std::process::id(),
