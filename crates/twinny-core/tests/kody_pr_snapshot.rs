@@ -32,6 +32,71 @@ fn 程序(目录: &Path, 名称: &str, 内容: &str) -> PathBuf {
     路径
 }
 
+#[tokio::test]
+async fn 远端历史回退不重复发送审查评论() {
+    let 编号 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let 根 = 创建夹具("Kody历史回退", 编号);
+    let 仓库 = format!("fixture{编号}/repo");
+    let gh = 程序(
+        &根.0,
+        "gh",
+        r##"#!/bin/sh
+case "$1 $2" in
+  '--version '|'auth status') exit 0 ;;
+  'pr view') printf '{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' ;;
+  'pr comment') printf 'comment\n' >> comments ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let kodus = 程序(
+        &根.0,
+        "kodus",
+        r##"#!/bin/sh
+case "$1 $2" in
+  '--version ') printf '1.0\n' ;;
+  'config remote') printf '{}\n' ;;
+  'pr reviews')
+    if [ ! -f seen ]; then
+      : > seen
+      printf '{"runs":[{"reviewedCommitSha":"head","createdAt":"2026-12-08T00:00:02Z","url":"https://example.test/success","automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n'
+    else
+      printf '{"runs":[{"reviewedCommitSha":"head","createdAt":"2026-12-08T00:00:01Z","url":"https://example.test/failure","automationExecution":{"status":"error"}}],"truncated":false}\n'
+    fi ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let git = 程序(
+        &根.0,
+        "git",
+        r##"#!/bin/sh
+case "$3" in
+  branch) printf 'branch\n' ;;
+  rev-parse) printf 'head\n' ;;
+  diff) printf 'src/file.rs\n' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let 服务 = Kody服务::使用程序(kodus, gh, git);
+    let 上下文 = Kody运行上下文 {
+        工作树: 根.0.clone(),
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: Instant::now() + Duration::from_secs(30),
+    };
+    let 命令 = format!("/kody review --repo {仓库} --pr 108");
+    let 首次 = 服务.执行(&命令, &上下文).await.unwrap();
+    assert_eq!(首次["status"], "reused");
+    assert!(服务.执行(&命令, &上下文).await.is_err());
+    assert!(!根.0.join("comments").exists());
+}
+
 async fn 执行场景(变化: &str) {
     let 编号 = SystemTime::now()
         .duration_since(UNIX_EPOCH)

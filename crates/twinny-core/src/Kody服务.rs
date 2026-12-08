@@ -2263,6 +2263,11 @@ fn 更新历史后的协调状态(
         ) && 项.get("reviewedCommitSha").and_then(Value::as_str) == Some(头提交)
     });
     if 当前失败 {
+        if 协调器.已完成(键).iter().any(|完成| 完成.已审提交 == 头提交) {
+            return Err(Kody执行错误::输出无效(
+                "同一提交存在成功缓存与失败记录，无法确认先后，未触发审查",
+            ));
+        }
         协调器.清除未确认状态(键);
     } else {
         协调器.标记失败(键);
@@ -2349,7 +2354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 历史缺失时保留成功缓存但当前失败时清除() {
+    fn 远端历史回退时保留缓存并阻止重试() {
         let 键 = 拉取请求键 {
             仓库: 仓库身份::解析("example/repo").unwrap(),
             编号: 108,
@@ -2378,8 +2383,20 @@ mod tests {
         let 未知 = vec![json!({"status":"unknown", "reviewedCommitSha":"head"})];
         assert!(更新历史后的协调状态(&mut 协调器, &键, &未知, "head").is_err());
         let 当前失败 = vec![json!({"status":"failed", "reviewedCommitSha":"head"})];
-        更新历史后的协调状态(&mut 协调器, &键, &当前失败, "head").unwrap();
-        assert_eq!(协调器.请求审查(键, 签名), 审查请求决定::开始请求);
+        assert!(更新历史后的协调状态(&mut 协调器, &键, &当前失败, "head").is_err());
+        assert!(matches!(
+            协调器.请求审查(键.clone(), 签名.clone()),
+            审查请求决定::复用完成(_)
+        ));
+        let 新失败 = vec![
+            json!({"status":"failed", "reviewedCommitSha":"head", "createdAt":"2026-12-08T00:00:03Z"}),
+            json!({"status":"success", "reviewedCommitSha":"head", "createdAt":"2026-12-08T00:00:02Z", "url":"https://example.test/review"}),
+        ];
+        assert!(更新历史后的协调状态(&mut 协调器, &键, &新失败, "head").is_err());
+        assert!(matches!(
+            协调器.请求审查(键, 签名),
+            审查请求决定::复用完成(_)
+        ));
     }
 
     #[test]

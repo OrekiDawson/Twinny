@@ -504,6 +504,10 @@ impl 审查协调器 {
     pub fn 活动签名(&self, 键: &拉取请求键) -> Option<&审查请求签名> {
         self.活动.get(键).map(|活动| &活动.签名)
     }
+
+    pub fn 已完成(&self, 键: &拉取请求键) -> &[完成审查] {
+        self.完成.get(键).map(Vec::as_slice).unwrap_or(&[])
+    }
 }
 
 pub fn 解析斜杠命令(输入: &str) -> Result<命令, 命令错误> {
