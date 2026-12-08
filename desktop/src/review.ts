@@ -20,6 +20,16 @@ export function coverageKey(coverage: string): "current" | "running" | "failed" 
   }
 }
 
+type ReviewTarget = { repository: string; pullRequest: { number: number; headSha: string } };
+type FindingTarget = { repository: string; pullRequest: { number: number }; headSha: string };
+
+export function coverageForResults(coverage: string, status: ReviewTarget, findings: FindingTarget | null): ReturnType<typeof coverageKey> | "inconsistent" {
+  if (findings && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha)) {
+    return "inconsistent";
+  }
+  return coverageKey(coverage);
+}
+
 const 中文审查字段: Record<string, string> = {
   critical: "严重", high: "高", medium: "中", low: "低", unknown: "未知",
   resolved: "已解决", unresolved: "未解决", outdated: "已过期",
@@ -32,5 +42,5 @@ const 中文审查字段: Record<string, string> = {
 export function reviewField(value: string | null | undefined, locale: "zh-CN" | "en-US"): string {
   if (!value) return locale === "zh-CN" ? "未知" : "Unknown";
   if (locale === "en-US") return value;
-  return 中文审查字段[value] ?? `未知（${value}）`;
+  return Object.hasOwn(中文审查字段, value) ? 中文审查字段[value] : `未知（${value}）`;
 }

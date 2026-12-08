@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { coverageKey, reviewField, sameSnapshot } from "../src/review.ts";
+import { coverageForResults, coverageKey, reviewField, sameSnapshot } from "../src/review.ts";
 
 test("coverage preserves recorded, running and failure states without treating unknown values as current", () => {
   assert.equal(coverageKey("current"), "current");
@@ -26,6 +26,17 @@ test("review metadata is localized without inventing unknown states", () => {
   assert.equal(reviewField("unresolved", "zh-CN"), "未解决");
   assert.equal(reviewField("root-comment", "zh-CN"), "PR 评论");
   assert.equal(reviewField("new-state", "zh-CN"), "未知（new-state）");
+  assert.equal(reviewField("toString", "zh-CN"), "未知（toString）");
   assert.equal(reviewField(null, "zh-CN"), "未知");
   assert.equal(reviewField("critical", "en-US"), "critical");
+});
+
+test("coverage cannot remain current when the findings target differs", () => {
+  const status = { repository: "owner/repo", pullRequest: { number: 1, headSha: "a" } };
+  const findings = { repository: "owner/repo", pullRequest: { number: 1 }, headSha: "a" };
+  assert.equal(coverageForResults("current", status, findings), "current");
+  assert.equal(coverageForResults("current", status, { ...findings, headSha: "b" }), "inconsistent");
+  assert.equal(coverageForResults("current", status, { ...findings, repository: "other/repo" }), "inconsistent");
+  assert.equal(coverageForResults("current", status, { ...findings, pullRequest: { number: 2 } }), "inconsistent");
+  assert.equal(coverageForResults("failed", status, null), "failed");
 });
