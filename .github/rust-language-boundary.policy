@@ -156,6 +156,8 @@
     "scripts/check-rust-migration-guard.mjs": "构建、发行及 CI 工具",
     "scripts/check-rust-migration-guard.test.mjs": "测试基础设施",
     "scripts/pack-release.mjs": "构建、发行及 CI 工具",
+    "scripts/Provider验收.py": "发行候选提交的 Provider 验收证据校验",
+    "scripts/test_Provider验收.py": "Provider 发行验收门禁测试基础设施",
     "scripts/test_上一稳定版发行基线.py": "测试基础设施",
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
