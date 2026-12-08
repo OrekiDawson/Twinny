@@ -2746,6 +2746,9 @@ mod tests {
                 },
             );
         }
+        let 重复记录 = 协调器.已完成(&键)[0].clone();
+        协调器.标记完成(&键, 重复记录);
+        assert_eq!(协调器.已完成(&键).len(), 2);
         let 历史 = vec![
             json!({"status":"failed", "reviewedCommitSha":"head", "executionId":"failure"}),
             json!({"status":"success", "reviewedCommitSha":"head", "executionId":"success"}),

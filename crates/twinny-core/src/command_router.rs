@@ -490,7 +490,10 @@ impl 审查协调器 {
 
     pub fn 标记完成(&mut self, 键: &拉取请求键, 完成: 完成审查) {
         self.活动.remove(键);
-        self.完成.entry(键.clone()).or_default().push(完成);
+        let 记录 = self.完成.entry(键.clone()).or_default();
+        if !记录.contains(&完成) {
+            记录.push(完成);
+        }
     }
 
     pub fn 标记失败(&mut self, 键: &拉取请求键) {
