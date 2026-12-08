@@ -345,6 +345,22 @@ impl 切换核验器 {
         if let Some(额外) = 附加参数 {
             for (键, 值) in 额外 {
                 match 键.as_str() {
+                    "history" if !值.is_null() => {
+                        return Err(self
+                            .记录失败(
+                                切换失败分类::残留旧供应商参数,
+                                "恢复请求不得通过历史参数替换已授权会话",
+                            )
+                            .unwrap_err());
+                    }
+                    "path" if !值.is_null() && 值.as_str() != Some("") => {
+                        return Err(self
+                            .记录失败(
+                                切换失败分类::残留旧供应商参数,
+                                "恢复请求不得通过路径参数替换已授权会话",
+                            )
+                            .unwrap_err());
+                    }
                     "modelProvider" if 值.as_str() != Some(self.目标.供应商.as_str()) => {
                         return Err(self
                             .记录失败(
@@ -955,6 +971,15 @@ mod tests {
             核验.构造安全恢复参数(".", Some(&残留)).unwrap_err().分类,
             切换失败分类::残留旧供应商参数
         );
+
+        for (键, 值) in [("history", json!([])), ("path", json!("/other/session"))] {
+            let mut 附加 = Map::new();
+            附加.insert(键.into(), 值);
+            assert_eq!(
+                核验.构造安全恢复参数(".", Some(&附加)).unwrap_err().分类,
+                切换失败分类::残留旧供应商参数
+            );
+        }
 
         let 配额错误 = 核验
             .记录实际请求结果(false, None, None, Some(切换失败分类::额度不足))
