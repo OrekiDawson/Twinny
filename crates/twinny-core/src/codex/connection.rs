@@ -1359,6 +1359,24 @@ async fn 运行连接(
             return;
         }
     }
+    if let Some((事件, 预算)) = 待入队事件
+        && !matches!(事件, AppServerEvent::Response(_))
+    {
+        let 许可 = tokio::select! {
+            许可 = 事件额度.clone().acquire_many_owned(预算 as u32) => match 许可 {
+                Ok(许可) => 许可,
+                Err(_) => return,
+            },
+            _ = 事件发送.closed() => return,
+        };
+        let Some(下一序号) = 事件序号.checked_add(1) else {
+            return;
+        };
+        事件序号 = 下一序号;
+        if 事件发送.send((事件序号, 事件, 许可)).await.is_err() {
+            return;
+        }
+    }
     // 已读取事件先排空；清理取得的状态可能来自终止，不代表进程树已确认。
     if let Some(状态) = 进程退出状态.or(清理后的退出状态)
         && 加入事件(
@@ -2742,6 +2760,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: None,
             root_wait_error: None,
+            prior_root_wait_error: None,
             tree: TreeCleanup::Unknown {
                 reason: "unverified".into(),
             },
@@ -4928,6 +4947,37 @@ mod tests {
             连接.请求("after", json!({})).await,
             Err(连接错误::已断开)
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 写入失败及背压后暂存通知按序交付() {
+        let 进程 = test_app_server(
+            "",
+            r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; sleep 0.05; i=0; while [ "$i" -lt 100 ]; do printf '{"method":"notice","params":{"i":%s}}\n' "$i"; i=$((i+1)); done; exec sleep 5"#,
+        ).await;
+        let (连接, mut 事件) = Codex连接::启动(进程);
+        assert!(
+            matches!(事件.recv().await, Some(AppServerEvent::Notification(值)) if 值["method"] == "ready")
+        );
+        let 请求 = tokio::spawn(async move { 连接.请求("test", json!({})).await });
+        let 结果 = tokio::time::timeout(Duration::from_secs(5), 请求)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(结果.is_err());
+        let mut 下个 = 0;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(事件) = 事件.recv().await {
+                if let AppServerEvent::Notification(值) = 事件 {
+                    assert_eq!(值["params"]["i"], 下个);
+                    下个 += 1;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(下个, 事件容量 + 事件积压上限 + 1);
     }
 
     #[tokio::test]

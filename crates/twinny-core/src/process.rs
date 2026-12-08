@@ -189,6 +189,8 @@ pub enum ProcessError {
 pub struct CleanupReport {
     pub root_status: Option<ExitStatus>,
     pub root_wait_error: Option<String>,
+    /// 最终清理尝试前观察到的根进程等待错误。
+    pub prior_root_wait_error: Option<String>,
     pub tree: TreeCleanup,
     /// Number of snapshot handles confirmed signaled, not a whole-tree count.
     pub confirmed_snapshot_processes: Option<usize>,
@@ -1101,6 +1103,7 @@ impl ManagedProcess {
         let report = CleanupReport {
             root_status,
             root_wait_error,
+            prior_root_wait_error: None,
             tree,
             confirmed_snapshot_processes: state.confirmed_snapshot_processes,
             snapshot_error: state.snapshot_error,
@@ -2188,6 +2191,7 @@ mod tests {
         let 报告 = super::CleanupReport {
             root_status: None,
             root_wait_error: Some("root process wait timed out".to_owned()),
+            prior_root_wait_error: None,
             tree: super::TreeCleanup::Unknown {
                 reason: "unknown".to_owned(),
             },
