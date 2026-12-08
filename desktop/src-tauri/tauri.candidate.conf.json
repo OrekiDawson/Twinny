@@ -4,6 +4,6 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "windows": { "nsis": { "installMode": "currentUser" } }
+    "windows": { "allowDowngrades": false, "nsis": { "installMode": "currentUser" } }
   }
 }

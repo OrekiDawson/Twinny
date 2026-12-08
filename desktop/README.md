@@ -31,6 +31,9 @@ create an installer, bundle Codex, or validate installation, updates, signing,
 or ordinary-user release acceptance. Those require separate implementation and
 verification before shipping. An experimental NSIS package can be built with
 `npm run tauri -- build --config src-tauri/tauri.candidate.conf.json --bundles nsis`.
+The candidate installer rejects silent, passive and updater installs over a newer
+version registered under the same product name. An interactive user may still
+uninstall the newer version and install an older one.
 It is not an Alpha installer: the required installation directory, startup
 choice, channel conflict detection, upgrade, rollback, signing and isolated
 ordinary-user installation checks have not been implemented or verified.
