@@ -23,7 +23,6 @@ const 审查历史最大上限: usize = 100;
 const 错误输出上限: usize = 2 * 1024;
 const 标准输出上限: usize = 8 * 1024 * 1024;
 const 同步页数上限: usize = 20;
-const 审查预留有效期: Duration = Duration::from_secs(10 * 60);
 const 意见快照有效期: Duration = Duration::from_secs(10 * 60);
 const 意见快照绝对寿命: Duration = Duration::from_secs(60 * 60);
 const 意见快照数量上限: usize = 8;
@@ -253,30 +252,10 @@ fn 获取审查触发锁于根(
             保留: false,
             _拥有锁: 拥有锁,
         })),
-        Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => {
-            let 过期 = 预留已过期(Some(std::fs::metadata(&路径)?.modified()?));
-            if !过期 {
-                return Ok(None);
-            }
-            std::fs::remove_dir_all(&路径)?;
-            match std::fs::create_dir(&路径) {
-                Ok(()) => Ok(Some(审查触发锁 {
-                    路径,
-                    保留: false,
-                    _拥有锁: 拥有锁,
-                })),
-                Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-                Err(错误) => Err(错误),
-            }
-        }
+        // 时间流逝无法证明评论未写入，未知结果须保留预留供后续核验。
+        Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
         Err(错误) => Err(错误),
     }
-}
-
-fn 预留已过期(修改时间: Option<std::time::SystemTime>) -> bool {
-    修改时间
-        .and_then(|时间| 时间.elapsed().ok())
-        .is_some_and(|时长| 时长 >= 审查预留有效期)
 }
 
 fn 用户状态目录() -> std::io::Result<PathBuf> {
@@ -415,7 +394,7 @@ impl Kody服务 {
                                 "status":"coordination_busy",
                                 "submitted":false,
                                 "coverage":"unknown",
-                                "message":"审查触发协调繁忙，请稍后重试",
+                                "message":"审查触发预留未解除，请核验远端审查状态",
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
@@ -2245,7 +2224,7 @@ fn 显示审查(结果: &Value) -> String {
         format!("已发送：{}", if 已提交 { "是" } else { "否" }),
     ];
     if 状态 == "coordination_busy" {
-        行.push("审查触发协调繁忙，请稍后重试。".to_owned());
+        行.push("审查触发预留未解除，请核验远端审查状态。".to_owned());
     }
     if let Some(提交) = 结果.get("headSha").and_then(Value::as_str) {
         行.push(format!("HEAD：{提交}"));
@@ -3901,7 +3880,7 @@ fn main() {
             "coverage": "unknown",
             "submitted": false,
         }));
-        assert!(显示.contains("审查触发协调繁忙，请稍后重试"));
+        assert!(显示.contains("审查触发预留未解除，请核验远端审查状态"));
         assert!(显示.contains("已发送：否"));
         assert!(!显示.contains("已有审查"));
     }
@@ -4016,20 +3995,32 @@ fn main() {
         let _ = std::fs::remove_dir_all(根);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn 时间不可用或在未来时不能回收审查预留() {
-        let 现在 = std::time::SystemTime::now();
-        assert!(!预留已过期(None));
-        assert!(!预留已过期(Some(现在 + Duration::from_secs(60))));
-        assert!(!预留已过期(Some(现在)));
-        assert!(预留已过期(Some(
-            现在 - 审查预留有效期 - Duration::from_secs(1)
-        )));
+    fn 陈旧的未知结果预留不能仅因时间流逝而回收() {
+        let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
+        let 根 = std::env::temp_dir().join(format!(
+            "Kody服务-陈旧预留-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut 锁 = 获取审查触发锁于根(&仓库, 108, &根).unwrap().unwrap();
+        let 占位 = std::fs::File::open(&锁.路径).unwrap();
+        占位
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        锁.保留 = true;
+        drop(锁);
+        assert!(获取审查触发锁于根(&仓库, 108, &根).unwrap().is_none());
+        std::fs::remove_dir_all(根).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn 占位元数据不可读取时返回错误且不删除占位() {
+    fn 无效占位仍保守拒绝且不删除占位() {
         let 仓库 = 仓库身份::解析("OrekiDawson/Twinny").unwrap();
         let 编号 = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -4040,10 +4031,7 @@ fn main() {
         let 标识 = 十六进制摘要(format!("{}\0{编号}", 仓库.全名()).as_bytes());
         let 占位 = 根.join(标识);
         std::os::unix::fs::symlink(根.join("不存在的目标"), &占位).unwrap();
-        assert_eq!(
-            获取审查触发锁于根(&仓库, 编号, &根).err().unwrap().kind(),
-            std::io::ErrorKind::NotFound
-        );
+        assert!(获取审查触发锁于根(&仓库, 编号, &根).unwrap().is_none());
         assert!(std::fs::symlink_metadata(&占位).is_ok());
         std::fs::remove_dir_all(根).unwrap();
     }
