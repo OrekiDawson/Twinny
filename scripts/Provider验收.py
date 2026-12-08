@@ -116,6 +116,8 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
             错误.close()
     if not isinstance(地址, str):
         raise ValueError("验收产物下载地址无效")
+    if any(ord(字符) <= 0x20 or ord(字符) == 0x7f for 字符 in 地址):
+        raise ValueError("验收产物下载地址不可信")
     try:
         解析 = urllib.parse.urlsplit(地址)
         主机 = (解析.hostname or "").lower()

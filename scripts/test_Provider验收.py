@@ -296,6 +296,8 @@ class Provider验收测试(unittest.TestCase):
             下载验收产物执行("secret", 123, 5, 部分请求器("https://productionresultssa1.blob.core.windows.net/file"))
         for 地址 in ("http://productionresultssa1.blob.core.windows.net/file", "https://evil.example/file",
                    "https://example.blob.core.windows.net/file",
+                   "https://productionresultssa1.blob.core.windows.net/file\n",
+                   "https://productionresultssa1.blob.core.windows.net/fi\tle",
                    "https://productionresultssa1.blob.core.windows.net.evil.example/file",
                    "https://user@productionresultssa1.blob.core.windows.net/file"):
             with self.subTest(url=地址), self.assertRaises(ValueError):
