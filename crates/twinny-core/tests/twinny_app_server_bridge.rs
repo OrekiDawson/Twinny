@@ -48,6 +48,9 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"first\":true}}}}", request_id(&line)).unwrap();
   } else if line.contains("model/list") || line.contains("thread/list") || line.contains("thread/loaded/list") || line.contains("test/unknown-write") {
    writeln!(out, "{{\"method\":\"test/readonly-pending\"}}").unwrap();
+  } else if line.contains("test/orphan-tool") {
+   writeln!(out, "{{\"method\":\"item/completed\",\"params\":{{\"threadId\":\"isolated-thread\",\"turnId\":\"turn\",\"item\":{{\"type\":\"commandExecution\",\"id\":\"call\",\"callId\":\"call\",\"status\":\"completed\"}}}}}}").unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("test/readonly-ping") {
    writeln!(out, "{{\"id\":{},\"result\":\"pong\"}}", request_id(&line)).unwrap();
   } else if line.contains("test/stderr") {
@@ -372,6 +375,42 @@ fn 磁盘工具隔离只阻止受影响线程并保留请求票据() {
     关闭并等待(&mut 桥);
     drop(桥);
     fs::remove_dir_all(目录).unwrap();
+}
+
+#[test]
+fn 桥接入口写盘失败时隔离受影响会话且健康会话可响应() {
+    let (mut 桥, 目录) = 启动();
+    std::fs::write(目录.join("twinny-tool-call-isolated-v1"), "阻止创建目录").unwrap();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+    桥.send(json!({"type":"send","message":{"id":2,"method":"test/orphan-tool"}}));
+    let mut 收到隔离通知 = false;
+    let mut 收到失败 = false;
+    let mut 收到响应 = false;
+    while !(收到隔离通知 && 收到失败 && 收到响应) {
+        let 帧 = 桥.next();
+        收到隔离通知 |= 帧["message"]["method"] == "item/completed";
+        收到失败 |= 帧["type"] == "error"
+            && 帧["message"]
+                .as_str()
+                .is_some_and(|值| 值.contains("persistence failed"));
+        收到响应 |= 帧["message"]["id"] == 2;
+    }
+    桥.send(json!({"type":"send","message":{"id":3,"method":"test/readonly-ping","params":{"threadId":"isolated-thread"}}}));
+    let 拒绝 = 桥.next();
+    assert_eq!(
+        拒绝["message"]["error"]["data"]["code"],
+        "CODEX_THREAD_TOOL_CALL_ISOLATED"
+    );
+    桥.send(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping"}}));
+    assert_eq!(桥.next()["message"]["result"], "pong");
+    桥.send(json!({"type":"close"}));
+    assert!(!桥.child.wait().unwrap().success());
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
 }
 
 #[test]
