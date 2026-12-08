@@ -60,7 +60,14 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
         });
       });
       const request = protocol.request("test/thread-name", {}).catch(() => undefined);
-      await done;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([done, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Timed out waiting for thread/name/updated notification")), 5000);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
       expect(events).toEqual(["message", "raw", "name", "other"]);
       await request;
     } finally {
