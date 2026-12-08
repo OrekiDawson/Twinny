@@ -26,7 +26,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       });
       const result = await rollbackCodexThread(server.protocol, { threadId: "t", numTurns: 1 });
       expect(result.tokenUsage).toMatchObject({ threadId: "t", turnId: "turn", totalTokens: 42 });
-      expect(decisions).toEqual([{ type: "thread/tokenUsageTotal", totalTokens: 99 }, { type: "thread/tokenUsageTotal", totalTokens: 42 }]);
+      expect(decisions).toEqual([{ type: "thread/tokenUsageTotal", totalTokens: 42 }, { type: "thread/tokenUsageTotal", totalTokens: 99 }]);
     } finally {
       await server.stop();
       rmSync(dir, { recursive: true, force: true });

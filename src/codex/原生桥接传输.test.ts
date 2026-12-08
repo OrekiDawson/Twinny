@@ -5,6 +5,17 @@ import { describe, expect, it, vi } from "vitest";
 import { 原生桥接传输, 原生命令调用 } from "./原生桥接传输.js";
 import { CodexProtocolClient } from "./protocol.js";
 
+async function 在期限内<T>(任务: Promise<T>, 毫秒: number): Promise<T> {
+  let 定时器: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([任务, new Promise<never>((_, 拒绝) => {
+      定时器 = setTimeout(() => 拒绝(new Error("等待子进程测试超时")), 毫秒);
+    })]);
+  } finally {
+    clearTimeout(定时器);
+  }
+}
+
 describe("原生桥接传输", () => {
   it("封装协议请求并按顺序转发响应和控制事件", async () => {
     const 上游输出 = new PassThrough();
@@ -238,14 +249,21 @@ describe("原生桥接独占拉取", () => {
     const exited = once(child, "exit");
     const transport = new 原生桥接传输(child.stdout, child.stdin, true);
     try {
-      const parts: Buffer[] = [];
-      for await (const part of transport.协议输入) parts.push(Buffer.from(part));
+      const parts = await 在期限内((async () => {
+        const collected: Buffer[] = [];
+        for await (const part of transport.协议输入) collected.push(Buffer.from(part));
+        return collected;
+      })(), 10000);
       const messages = Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line));
       expect(messages.map((message) => message.id)).toEqual(Array.from({ length: 40 }, (_, i) => i));
       expect(messages.every((message) => message.text.length === 256 * 1024)).toBe(true);
-      expect((await exited)[0]).toBe(0);
+      expect((await 在期限内(exited, 10000))[0]).toBe(0);
     } finally {
-      if (child.exitCode === null) child.kill();
+      transport.协议输入.destroy();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill();
     }
   }, 30000);
 });
