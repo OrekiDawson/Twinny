@@ -47,6 +47,8 @@ pub enum 重试配置错误 {
     读取失败,
     #[error("当前引擎未返回此 Provider 的可编辑重试配置")]
     Provider不支持,
+    #[error("内置 Provider 的重试覆盖无法确认生效")]
+    内置Provider不支持,
     #[error("缺少选定配置域的用户配置版本")]
     缺少用户配置版本,
     #[error("用户配置版本已变化，请重新读取")]
@@ -167,6 +169,7 @@ fn 读取配置快照(
     供应商: &str,
     用户配置文件: &Path,
 ) -> Result<Provider重试配置, 重试配置错误> {
+    检查内置供应商(供应商)?;
     let 供应商配置 = 响应["config"]["model_providers"]
         .get(供应商)
         .and_then(Value::as_object)
@@ -203,6 +206,7 @@ fn 生成编辑参数(
     次数: u64,
     版本: &str,
 ) -> Result<Value, 重试配置错误> {
+    检查内置供应商(供应商)?;
     if 次数 > 原生最大重试次数 {
         return Err(重试配置错误::次数超限);
     }
@@ -226,6 +230,17 @@ fn 生成编辑参数(
         "expectedVersion": 版本,
         "reloadUserConfig": false
     }))
+}
+
+fn 检查内置供应商(供应商: &str) -> Result<(), 重试配置错误> {
+    // Codex 0.174 对这些内置条目的合并不应用用户提供的重试字段。
+    if matches!(
+        供应商,
+        "openai" | "amazon-bedrock" | "amazon-bedrock-runtime" | "gcp" | "ollama" | "lmstudio"
+    ) {
+        return Err(重试配置错误::内置Provider不支持);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -253,5 +268,27 @@ mod tests {
         assert_eq!(参数["reloadUserConfig"], false);
         assert!(生成编辑参数("test-provider", 重试类别::请求, 101, "sha256:1").is_err());
         assert!(生成编辑参数("test.extra", 重试类别::请求, 1, "sha256:1").is_err());
+    }
+
+    #[test]
+    fn 内置供应商的配置值不能作为生效重试次数() {
+        for 供应商 in [
+            "openai",
+            "amazon-bedrock",
+            "amazon-bedrock-runtime",
+            "gcp",
+            "ollama",
+            "lmstudio",
+        ] {
+            let 配置 = json!({"config":{"model_providers":{供应商:{"request_max_retries":0}}}});
+            assert!(matches!(
+                读取配置快照(&配置, 供应商, Path::new("config.toml")),
+                Err(重试配置错误::内置Provider不支持)
+            ));
+            assert!(matches!(
+                生成编辑参数(供应商, 重试类别::请求, 0, "sha256:1"),
+                Err(重试配置错误::内置Provider不支持)
+            ));
+        }
     }
 }
