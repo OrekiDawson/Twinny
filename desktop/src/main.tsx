@@ -3,15 +3,27 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import messages from "./messages.json";
 import { updateLive, type LiveEvent } from "./live";
+import { coverageKey, sameSnapshot } from "./review";
 import "./style.css";
 
 const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" : "en-US";
 const t = messages[locale];
 document.documentElement.lang = locale;
 type History = { id: string; status: string | null; recovered_turn_status: string | null; entries: { kind: string; text: string }[] };
-type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; currentEvidence: { reviewedCommitSha?: string | null } | null; pullRequest: { number: number; headSha: string } };
-type Finding = { id: string; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
-type Findings = { headSha: string; findings: Finding[]; count: number; nextPage: string | null };
+type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
+type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
+type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
+type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
+
+function coverageLabel(coverage: string): string {
+  switch (coverageKey(coverage)) {
+    case "current": return t.reviewCoverageCurrent;
+    case "running": return t.reviewCoverageRunning;
+    case "failed": return t.reviewCoverageFailed;
+    case "stale": return t.reviewCoverageStale;
+    default: return t.reviewCoverageUnknown;
+  }
+}
 
 function ReviewPanel() {
   const [workspace, setWorkspace] = useState("");
@@ -41,7 +53,7 @@ function ReviewPanel() {
     setLoading(true); setFindingsError(false);
     try {
       const page = await invoke<Findings>("read_kody", { ...target, kind: "findings", next: findings.nextPage });
-      if (page.headSha !== findings.headSha) throw new Error("snapshot changed");
+      if (!sameSnapshot(page, findings)) throw new Error("snapshot changed");
       setFindings({ ...page, findings: [...findings.findings, ...page.findings] });
     } catch { setFindingsError(true); }
     finally { setLoading(false); }
@@ -53,9 +65,9 @@ function ReviewPanel() {
   </form>
     {loading && <p role="status">{t.reviewLoading}</p>}
     {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
-    {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {status.coverage}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnavailable}</p>{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
+    {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {coverageLabel(status.coverage)}</p><p>{t.reviewCoverageNotice}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</p>{status.activeReview && <p>{t.reviewActive}: {status.activeReview.status || t.reviewUnknown} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</p>}{status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{record.status || t.reviewUnknown} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? ` · ${record.createdAt}` : ""}</small></li>)}</ul></>}{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
     {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
-    {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && status.pullRequest.headSha !== findings.headSha && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><strong>{item.author || t.sessionUnknown}</strong><small>{item.status} · {item.severity}{item.path ? ` · ${item.path}${item.line ? `:${item.line}` : ""}` : ""}</small><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
+    {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><strong>{item.author || t.reviewUnknown}</strong><small>{item.kind || t.reviewUnknown} · {item.status || t.reviewUnknown} · {item.severity || t.reviewUnknown}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
     {!loading && !status && !findings && !statusError && !findingsError && <p>{t.reviewUnavailable}</p>}
   </>;
 }
