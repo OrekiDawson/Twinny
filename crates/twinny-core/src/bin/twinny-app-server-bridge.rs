@@ -2102,6 +2102,14 @@ async fn 运行(
 async fn main() {
     let mut args = std::env::args_os().skip(1);
     let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--upload-lark-multipart")) {
+        let result = if args.next().is_none() {
+            std::thread::spawn(|| twinny_core::lark_multipart::执行上传(BufReader::new(std::io::stdin()))).join().ok()
+        } else { None };
+        let response = twinny_core::lark_upload_ipc::协议响应(result.unwrap_or(Err(twinny_core::lark_upload::上传错误::结果未知)));
+        let _ = writeln!(std::io::stdout().lock(), "{response}");
+        return;
+    }
     if first_arg.as_deref() == Some(std::ffi::OsStr::new("--upload-lark")) {
         let result = if args.next().is_none() {
             std::thread::spawn(|| twinny_core::lark_upload_ipc::执行上传(BufReader::new(std::io::stdin()))).join().ok()

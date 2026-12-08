@@ -6,6 +6,7 @@ pub mod Kody服务;
 pub mod codex;
 pub mod command_router;
 pub mod lark_upload;
+pub mod lark_multipart;
 pub mod lark_upload_ipc;
 pub mod process;
 pub mod workspace_file;

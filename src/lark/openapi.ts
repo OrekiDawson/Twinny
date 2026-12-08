@@ -48,6 +48,7 @@ export class LarkOpenApiClient {
   private readonly tokenManager: TenantAccessTokenManager;
   private readonly baseUrl: string;
   private readonly fetch: FetchLike;
+  private readonly hasCustomFetch: boolean;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
   private readonly requestTimeoutMs: number;
@@ -57,6 +58,7 @@ export class LarkOpenApiClient {
     this.tokenManager = options.tokenManager;
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? DEFAULT_LARK_OPENAPI_BASE_URL);
     this.fetch = options.fetch ?? globalFetch;
+    this.hasCustomFetch = options.fetch !== undefined;
     this.maxRetries = options.maxRetries ?? 2;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 100;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 20_000;
@@ -114,25 +116,41 @@ export class LarkOpenApiClient {
     files: LarkOpenApiMultipartFile[],
     options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry"> = {}
   ): Promise<unknown> {
-    const retry = options.retry ?? false;
-    const attempts = retry ? this.maxRetries + 1 : 1;
-    let lastError: unknown;
+    if (this.hasCustomFetch) return this.uploadWithInjectedFetch(pathname, fields, files, options);
+    const { uploadNativeMultipart } = await import("../app/wiring.js");
+    return uploadNativeMultipart({ tokenManager: this.tokenManager, baseUrl: this.baseUrl, timeoutMs: this.requestTimeoutMs, maxRetries: this.maxRetries, retryBaseDelayMs: this.retryBaseDelayMs }, pathname, fields, files, options);
+  }
 
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
+  private async uploadWithInjectedFetch(pathname: string, fields: Record<string, string | number | boolean | undefined>, files: LarkOpenApiMultipartFile[], options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry">): Promise<unknown> {
+    if (!["https://open.feishu.cn/open-apis", "https://open.larksuite.com/open-apis"].includes(this.baseUrl) || !pathname || /[?#\\\x00-\x1f\x7f]/.test(pathname)) throw new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
+    const url = this.buildUrl(pathname, options.query);
+    if (!new URL(url).pathname.startsWith("/open-apis/")) throw new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
+    for (let attempt = 0; ; attempt++) {
+      let dispatched = false;
       try {
-        return await this.withTimeout(options.signal, (signal) => this.uploadMultipartOnce(pathname, fields, files, { ...options, signal }));
+        return await this.withTimeout(options.signal, async (signal) => {
+          signal.throwIfAborted();
+          const token = await this.tokenManager.getTenantAccessToken();
+          signal.throwIfAborted();
+          const form = new FormData();
+          for (const [key, value] of Object.entries(fields)) if (value !== undefined) form.append(key, String(value));
+          for (const file of files) form.append(file.fieldName, new Blob([file.body], { type: file.contentType ?? "application/octet-stream" }), file.fileName);
+          dispatched = true;
+          const response = await this.fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form, signal });
+          const body = await readJsonBody(response, response.ok);
+          if (JSON.stringify(body)?.includes(token)) throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
+          const record = toRecord(body);
+          const code = typeof record.code === "number" ? record.code : undefined;
+          if (!response.ok || (code !== undefined && code !== 0)) throw new LarkOpenApiError("Native Lark upload rejected", { status: response.status, code, responseBody: body, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()), dispatched: true, retryable: false });
+          return body;
+        }, () => dispatched);
       } catch (error) {
-        lastError = error;
-        if (attempt >= attempts - 1 || !isRetryableError(error)) {
-          break;
-        }
+        if (dispatched || !options.retry || attempt >= this.maxRetries || !isRetryableError(error)) throw error;
         const delay = this.retryDelay(error, attempt);
-        if (delay === undefined) break;
+        if (delay === undefined) throw error;
         await sleep(delay, options.signal);
       }
     }
-
-    throw lastError;
   }
 
   private retryDelay(error: unknown, attempt: number): number | undefined {
@@ -243,49 +261,6 @@ export class LarkOpenApiClient {
       contentType: response.headers?.get("content-type") ?? undefined,
       contentDisposition: response.headers?.get("content-disposition") ?? undefined
     };
-  }
-
-  private async uploadMultipartOnce(
-    pathname: string,
-    fields: Record<string, string | number | boolean | undefined>,
-    files: LarkOpenApiMultipartFile[],
-    options: Pick<LarkOpenApiRequestOptions, "query" | "signal">
-  ): Promise<unknown> {
-    options.signal?.throwIfAborted();
-    const token = await this.tokenManager.getTenantAccessToken();
-    options.signal?.throwIfAborted();
-    const form = new FormData();
-    for (const [key, value] of Object.entries(fields)) {
-      if (value !== undefined) {
-        form.append(key, String(value));
-      }
-    }
-    for (const file of files) {
-      form.append(file.fieldName, new Blob([file.body], { type: file.contentType ?? "application/octet-stream" }), file.fileName);
-    }
-
-    const response = await this.fetch(this.buildUrl(pathname, options.query), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`
-      },
-      body: form,
-      signal: options.signal
-    });
-
-    const body = await readJsonBody(response, response.ok);
-    const record = toRecord(body);
-    const code = typeof record.code === "number" ? record.code : undefined;
-
-    if (!response.ok || (code !== undefined && code !== 0)) {
-      const retryable = response.status === 429 || response.status >= 500;
-      throw new LarkOpenApiError(
-        `Lark OpenAPI request failed: ${formatOpenApiFailure(response, record)}`,
-        { status: response.status, code, responseBody: body, retryable, retryAfterMs: parseRetryAfter(response.headers?.get("retry-after"), this.now()) }
-      );
-    }
-
-    return body;
   }
 
   private buildUrl(pathname: string, query?: Record<string, string | number | boolean | undefined>): string {

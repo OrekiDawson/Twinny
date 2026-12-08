@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import fs from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -198,12 +199,12 @@ export class TwinnyRuntime {
         this.log.warn({ error }, "failed to resolve lark bot open_id; group @mention matching will be unavailable");
         return undefined;
       });
-      const larkFiles = new LarkFileDownloader({ openApiClient: new NativeUploadClient({
+      const larkFiles = createNativeLarkFiles({
         tokenManager,
         baseUrl: resolveLarkEndpoints(this.config.auth.larkBrand).openApi,
         binary: resolveNativeBridgeBinary(),
         downloadClient: openApiClient
-      }) });
+      });
       const larkDocs = new LarkDocClient({ openApiClient });
       const assetImageKeys = await this.provisionLarkAssetImageKeys(larkFiles);
       const larkFeatureConfig = new LarkFeatureConfigurationChecker({
@@ -857,8 +858,20 @@ export class TwinnyRuntime {
   }
 }
 
+export function createNativeLarkFiles(options: { tokenManager: TenantAccessTokenManager; baseUrl: string; downloadClient?: LarkOpenApiClient; binary?: string }): LarkFileDownloader {
+  return new LarkFileDownloader({ openApiClient: new NativeUploadClient({ ...options, binary: options.binary ?? resolveNativeBridgeBinary() }) });
+}
+
+export function uploadNativeMultipart(
+  native: { tokenManager: TenantAccessTokenManager; baseUrl: string; timeoutMs?: number; binary?: string; maxRetries?: number; retryBaseDelayMs?: number },
+  pathname: string, fields: Record<string, string | number | boolean | undefined>, files: LarkOpenApiMultipartFile[],
+  options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry"> = {}
+): Promise<unknown> {
+  return new NativeUploadClient({ ...native, binary: native.binary ?? resolveNativeBridgeBinary() }).uploadMultipart(pathname, fields, files, options);
+}
+
 export class NativeUploadClient extends LarkOpenApiClient {
-  constructor(private readonly native: { tokenManager: TenantAccessTokenManager; baseUrl: string; binary: string; downloadClient?: LarkOpenApiClient; timeoutMs?: number }) {
+  constructor(private readonly native: { tokenManager: TenantAccessTokenManager; baseUrl: string; binary: string; downloadClient?: LarkOpenApiClient; timeoutMs?: number; maxRetries?: number; retryBaseDelayMs?: number }) {
     super({ tokenManager: native.tokenManager, baseUrl: native.baseUrl });
   }
 
@@ -872,17 +885,32 @@ export class NativeUploadClient extends LarkOpenApiClient {
     files: LarkOpenApiMultipartFile[],
     options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry"> = {}
   ): Promise<unknown> {
+    const snapshot = files.map((file) => ({ ...file, body: Buffer.from(file.body) }));
+    const retries = options.retry ? this.native.maxRetries ?? 2 : 0;
+    const retryDelay = this.native.retryBaseDelayMs ?? 100;
+    if (!Number.isSafeInteger(retries) || retries < 0 || retries > 20 || !Number.isSafeInteger(retryDelay) || retryDelay < 0 || retryDelay > 30_000) throw new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.uploadOnce(pathname, fields, snapshot, options); }
+      catch (error) {
+        if (attempt >= retries || !(error instanceof LarkOpenApiError) || error.detail.dispatched !== false || error.detail.retryable !== true) throw error;
+        try { await delay(Math.min(30_000, retryDelay * 2 ** attempt), undefined, { signal: options.signal }); }
+        catch { throw new LarkOpenApiError("Lark OpenAPI request aborted", { dispatched: false, retryable: false }); }
+      }
+    }
+  }
+
+  private async uploadOnce(
+    pathname: string,
+    fields: Record<string, string | number | boolean | undefined>,
+    files: LarkOpenApiMultipartFile[],
+    options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry">
+  ): Promise<unknown> {
     const invalid = () => new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
     const unknown = () => new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
     if (!["https://open.feishu.cn/open-apis", "https://open.larksuite.com/open-apis"].includes(this.native.baseUrl) ||
-        options.query || options.retry || files.length !== 1 ||
-        !["/im/v1/images", "/im/v1/files"].includes(pathname)) throw invalid();
-    const file = files[0]!;
-    const image = pathname === "/im/v1/images";
-    if (file.fieldName !== (image ? "image" : "file") || file.body.length > 30 * 1024 * 1024 ||
-        (image ? fields.image_type !== "message" : typeof fields.file_type !== "string" || fields.file_name !== file.fileName) ||
-        (fields.duration !== undefined && (!Number.isSafeInteger(fields.duration) || Number(fields.duration) < 0))) throw invalid();
-    const body = Buffer.from(file.body);
+        !pathname || /[?#\\\x00-\x1f\x7f]/.test(pathname) || files.length > 100 ||
+        files.reduce((total, file) => total + file.body.length, 0) > 30 * 1024 * 1024) throw invalid();
+    const bodies = files.map((file) => Buffer.from(file.body));
     const timeoutMs = this.native.timeoutMs ?? 20_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw invalid();
     const deadline = performance.now() + timeoutMs;
@@ -892,16 +920,22 @@ export class NativeUploadClient extends LarkOpenApiClient {
       if (signal.aborted) return reject(beforeDispatch());
       const abort = () => reject(beforeDispatch());
       signal.addEventListener("abort", abort, { once: true });
-      this.native.tokenManager.getTenantAccessToken().then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+      this.native.tokenManager.getTenantAccessToken().then(resolve, (error: unknown) => reject(new LarkOpenApiError("Lark OpenAPI token acquisition failed", {
+        dispatched: false, retryable: error instanceof LarkOpenApiError ? error.detail.retryable === true : error instanceof TypeError && error.message === "fetch failed"
+      }))).finally(() => signal.removeEventListener("abort", abort));
     });
     const remaining = Math.min(timeoutMs, Math.floor(deadline - performance.now()));
     if (signal.aborted || remaining <= 0) throw beforeDispatch();
-    const header = Buffer.from(JSON.stringify({ size: body.length, timeoutMs: remaining, kind: image ? "image" : "file",
-      fileType: fields.file_type, durationMs: fields.duration, baseUrl: this.native.baseUrl, token,
-      fileName: file.fileName, contentType: file.contentType ?? "application/octet-stream" }) + "\n");
-    if (header.length > 16 * 1024) throw invalid();
+    const pairs = (values: Record<string, string | number | boolean | undefined>) => Object.entries(values)
+      .filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined)
+      .map(([key, value]) => [key, String(value)]);
+    const header = Buffer.from(JSON.stringify({ timeoutMs: remaining, baseUrl: this.native.baseUrl, token, path: pathname,
+      fields: pairs(fields), query: pairs(options.query ?? {}), files: files.map((file, index) => ({
+        fieldName: file.fieldName, fileName: file.fileName, contentType: file.contentType ?? "application/octet-stream", size: bodies[index]!.length
+      })) }) + "\n");
+    if (header.length > 64 * 1024) throw invalid();
     return new Promise((resolve, reject) => {
-      const child = spawn(this.native.binary, ["--upload-lark"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+      const child = spawn(this.native.binary, ["--upload-lark-multipart"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
       let settled = false;
       let output = Buffer.alloc(0);
       const finish = (error?: Error, value?: unknown) => {
@@ -923,15 +957,19 @@ export class NativeUploadClient extends LarkOpenApiClient {
       child.on("close", (code) => {
         if (code !== 0) return finish(unknown());
         try {
-          const result = JSON.parse(output.toString("utf8")) as { status?: string; raw?: unknown };
+          const result = JSON.parse(output.toString("utf8")) as { status?: string; raw?: unknown; detail?: { status?: number; code?: number | null; responseBody?: unknown; retryAfterMs?: number | null; retryAfter?: string | null } };
           if (result.status === "ok") return finish(undefined, result.raw);
           if (result.status === "invalid") return finish(invalid());
-          if (result.status === "rejected") return finish(new LarkOpenApiError("Native Lark upload rejected", { dispatched: true, retryable: false }));
+          if (result.status === "rejected") return finish(new LarkOpenApiError("Native Lark upload rejected", {
+            status: result.detail?.status, code: result.detail?.code ?? undefined, responseBody: result.detail?.responseBody ?? undefined,
+            retryAfterMs: result.detail?.retryAfterMs ?? (result.detail?.retryAfter && Number.isFinite(Date.parse(result.detail.retryAfter)) ? Math.max(0, Date.parse(result.detail.retryAfter) - Date.now()) : undefined), dispatched: true, retryable: false
+          }));
           return finish(unknown());
         } catch { return finish(unknown()); }
       });
       child.stdin.write(header);
-      child.stdin.end(body);
+      for (const body of bodies) child.stdin.write(body);
+      child.stdin.end();
     });
   }
 }

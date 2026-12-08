@@ -18,6 +18,15 @@ pub fn 协议响应(result: Result<Value, 上传错误>) -> Value {
         Ok(raw) => serde_json::json!({"status": "ok", "raw": raw}),
         Err(上传错误::参数无效) => serde_json::json!({"status": "invalid"}),
         Err(上传错误::服务端拒绝) => serde_json::json!({"status": "rejected"}),
+        Err(上传错误::服务端拒绝详情 {
+            status,
+            code,
+            body,
+            retry_after_ms,
+            retry_after,
+        }) => {
+            serde_json::json!({"status":"rejected", "detail":{"status":status,"code":code,"responseBody":body,"retryAfterMs":retry_after_ms,"retryAfter":retry_after}})
+        }
         Err(上传错误::结果未知) => serde_json::json!({"status": "unknown"}),
     }
 }

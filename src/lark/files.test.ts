@@ -89,66 +89,49 @@ describe("LarkFileDownloader", () => {
   it("uploads a local image as a message image", async () => {
     const imagePath = path.join(tempDir, "result.png");
     fs.writeFileSync(imagePath, "png");
-    const fetch = sequenceFetch([
-      { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
-      { code: 0, data: { image_key: "img_uploaded" } }
-    ]);
-    const downloader = createDownloader(fetch);
+    const client = createOpenApiClient(sequenceFetch([]));
+    const upload = vi.spyOn(client, "uploadMultipart").mockResolvedValue({ code: 0, data: { image_key: "img_uploaded" } });
+    const downloader = new LarkFileDownloader({ openApiClient: client });
 
     await expect(downloader.uploadImage({ filePath: imagePath })).resolves.toMatchObject({
       imageKey: "img_uploaded"
     });
 
-    expect(fetch).toHaveBeenLastCalledWith("https://open.feishu.cn/open-apis/im/v1/images", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer tenant-token"
-      },
-      body: expect.any(FormData),
-      signal: expect.any(AbortSignal)
-    });
+    expect(upload).toHaveBeenCalledWith("/im/v1/images", { image_type: "message" }, [
+      { fieldName: "image", fileName: "result.png", body: Buffer.from("png"), contentType: "image/png" }
+    ]);
   });
 
   it("uploads a local file with a matching Lark file type", async () => {
     const filePath = path.join(tempDir, "report.pdf");
     fs.writeFileSync(filePath, "pdf");
-    const fetch = sequenceFetch([
-      { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
-      { code: 0, data: { file_key: "file_uploaded" } }
-    ]);
-    const downloader = createDownloader(fetch);
+    const client = createOpenApiClient(sequenceFetch([]));
+    const upload = vi.spyOn(client, "uploadMultipart").mockResolvedValue({ code: 0, data: { file_key: "file_uploaded" } });
+    const downloader = new LarkFileDownloader({ openApiClient: client });
 
     await expect(downloader.uploadFile({ filePath })).resolves.toMatchObject({
       fileKey: "file_uploaded"
     });
 
-    expect(fetch).toHaveBeenLastCalledWith("https://open.feishu.cn/open-apis/im/v1/files", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer tenant-token"
-      },
-      body: expect.any(FormData),
-      signal: expect.any(AbortSignal)
-    });
+    expect(upload).toHaveBeenCalledWith("/im/v1/files", { file_type: "pdf", file_name: "report.pdf", duration: undefined }, [
+      { fieldName: "file", fileName: "report.pdf", body: Buffer.from("pdf"), contentType: "application/pdf" }
+    ]);
   });
 
   it.each([
     { kind: "image", key: "image_key", field: "image" },
     { kind: "file", key: "file_key", field: "file" }
   ])("uploads supplied $kind bytes without reopening the path", async ({ kind, key, field }) => {
-    const fetch = sequenceFetch([
-      { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
-      { code: 0, data: { [key]: "uploaded" } }
-    ]);
-    const downloader = createDownloader(fetch);
+    const client = createOpenApiClient(sequenceFetch([]));
+    const upload = vi.spyOn(client, "uploadMultipart").mockResolvedValue({ code: 0, data: { [key]: "uploaded" } });
+    const downloader = new LarkFileDownloader({ openApiClient: client });
     const params = { filePath: path.join(tempDir, "missing.txt"), body: Buffer.from("validated content") };
     const 上传 = kind === "image" ? downloader.uploadImage(params) : downloader.uploadFile(params);
     params.body.fill(0);
     await 上传;
-    const request = vi.mocked(fetch).mock.calls.at(-1)?.[1] as RequestInit;
-    const part = (request.body as FormData).get(field);
-    expect(part).toBeInstanceOf(Blob);
-    expect(await (part as Blob).text()).toBe("validated content");
+    const part = upload.mock.calls[0]?.[2][0];
+    expect(part?.fieldName).toBe(field);
+    expect(part?.body.toString()).toBe("validated content");
   });
 
   it("preserves JSON error details for failed binary downloads", async () => {

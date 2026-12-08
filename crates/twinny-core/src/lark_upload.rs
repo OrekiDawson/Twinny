@@ -45,6 +45,13 @@ pub enum 上传错误 {
     结果未知,
     /// 服务端明确返回非零业务错误码。
     服务端拒绝,
+    服务端拒绝详情 {
+        status: u16,
+        code: Option<i64>,
+        body: Option<Value>,
+        retry_after_ms: Option<u64>,
+        retry_after: Option<String>,
+    },
 }
 
 /// 令牌由调用方管理；同步接口须在异步运行时的阻塞线程中调用。

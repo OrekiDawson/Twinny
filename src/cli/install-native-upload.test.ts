@@ -1,0 +1,83 @@
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeAll, expect, it, vi } from "vitest";
+import { createTwinnyConfig } from "../config/index.js";
+import { LarkOpenApiClient, TenantAccessTokenManager } from "../lark/index.js";
+
+vi.mock("../app/wiring.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../app/wiring.js")>();
+  return { ...actual, uploadNativeMultipart: (native: Parameters<typeof actual.uploadNativeMultipart>[0], ...args: Parameters<typeof actual.uploadNativeMultipart> extends [unknown, ...infer Rest] ? Rest : never) =>
+    actual.uploadNativeMultipart({ ...native, binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`) }, ...args),
+    createNativeLarkFiles: (options: Parameters<typeof actual.createNativeLarkFiles>[0]) =>
+    actual.createNativeLarkFiles({ ...options,
+      binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`)
+    }) };
+});
+
+import { uploadBundledAssets } from "./install-wizard.js";
+
+beforeAll(() => {
+  execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_upload_fixture"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
+}, 130_000);
+
+it("uploads bundled assets through the install entry and reuses cached keys", async () => {
+  const requests: { authorization?: string; body: Buffer }[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      requests.push({ authorization: req.headers.authorization, body: Buffer.concat(chunks) });
+      res.end(JSON.stringify({ code: 0, data: { image_key: `image-${requests.length}` } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-install-native-"));
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  const tokenFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    expect(String(url)).toBe("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal");
+    expect(JSON.parse(String(init?.body))).toEqual({ app_id: "cli_test", app_secret: "app-secret" });
+    return new Response(JSON.stringify({ code: 0, tenant_access_token: "fixture-token", expire: 3600 }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", tokenFetch);
+  try {
+    const config = createTwinnyConfig({ home, homeRandom: "1234567890abcdef1234567890abcdef", auth: { larkAppId: "cli_test", larkBrand: "feishu", ownerOpenId: "ou_test", displayName: "Test" } });
+    const warn = vi.fn();
+    await uploadBundledAssets(config, "app-secret", { logger: { warn } });
+    await uploadBundledAssets(config, "app-secret", { logger: { warn } });
+    expect(warn).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(2);
+    expect(tokenFetch).toHaveBeenCalledTimes(1);
+    expect(requests.every((request) => request.authorization === "Bearer fixture-token")).toBe(true);
+    expect(requests[0]!.body.toString()).toContain('filename="logo.png"');
+    expect(requests[1]!.body.toString()).toContain('filename="banner.png"');
+    const tokenManager = new TenantAccessTokenManager({ appId: "cli_test", appSecret: "app-secret" });
+    const publicClient = new LarkOpenApiClient({ tokenManager });
+    const response = await publicClient.uploadMultipart("/drive/v1/upload", { enabled: true }, [
+      { fieldName: "file", fileName: "a.txt", body: Buffer.from("public entry"), contentType: "text/plain" }
+    ], { query: { mode: "test" } });
+    expect(response).toMatchObject({ code: 0 });
+    expect(requests).toHaveLength(3);
+    expect(requests[2]!.body.toString()).toContain("public entry");
+  } finally {
+    vi.unstubAllGlobals();
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("uses a custom fetch for multipart uploads", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response('{"code":0,"data":{"image_key":"injected"}}', { status: 200 }));
+  const getTenantAccessToken = vi.fn().mockResolvedValue("fixture-token");
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager, fetch });
+  await expect(client.uploadMultipart("/im/v1/images", {}, [])).resolves.toMatchObject({ data: { image_key: "injected" } });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(getTenantAccessToken).toHaveBeenCalledTimes(1);
+});

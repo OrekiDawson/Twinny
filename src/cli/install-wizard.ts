@@ -20,6 +20,7 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { provisionLarkAssetImageKeys } from "../app/lark-assets.js";
+import { createNativeLarkFiles } from "../app/wiring.js";
 import { assertLaunchdGuiSessionAvailable } from "../launchd/install.js";
 import { commandForPlatform, resolveExecutable } from "../platform/commands.js";
 import { twinnyRunnerBinaryPath, twinnyRunnerDir } from "../platform/runner.js";
@@ -35,7 +36,6 @@ import { createTwinnyTelemetryClient, type TelemetryClient, type TelemetryProper
 import {
   buildLarkVerificationUrl,
   getLarkBrowserUserInfo,
-  LarkFileDownloader,
   LarkOpenApiClient,
   LarkUserDirectory,
   pollLarkAppRegistration,
@@ -1720,13 +1720,17 @@ async function finalizeInstall(input: {
   );
 }
 
-async function uploadBundledAssets(
+export async function uploadBundledAssets(
   config: TwinnyConfig,
   appSecret: string,
   options: { logger?: { warn: (...args: unknown[]) => void } } = {}
 ): Promise<void> {
   const paths = createRuntimePaths(config.home);
-  const larkFiles = new LarkFileDownloader({ openApiClient: createOpenApiClient({ appId: config.auth.larkAppId, appSecret, brand: config.auth.larkBrand }) });
+  const credentials = { appId: config.auth.larkAppId, appSecret, brand: config.auth.larkBrand };
+  const larkFiles = createNativeLarkFiles({
+    tokenManager: createTenantAccessTokenManager(credentials),
+    baseUrl: resolveLarkEndpoints(credentials.brand).openApi
+  });
   await provisionLarkAssetImageKeys({
     cacheFile: paths.larkAssetsFile,
     logoFilePath: resolveBundledLogoPath(),

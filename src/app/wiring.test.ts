@@ -34,7 +34,7 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
         : { code: 0, data: { image_key: "image-key" }, extra: "kept" };
       const send = () => { if (!res.destroyed) res.end(JSON.stringify(response)); };
       if (sequence === 7) cancelDispatched?.();
-      if (sequence === 4 || sequence === 7) setTimeout(send, 350); else send();
+      if (sequence === 4 || sequence === 7 || sequence === 9) setTimeout(send, 350); else if (sequence === 8) { res.statusCode = 429; res.setHeader("Retry-After", "2"); res.end(JSON.stringify({ code: 123, msg: "fixture-secret-2" })); } else if (sequence === 10) { res.statusCode = 400; res.end("bad request"); } else if (sequence === 11) { res.end(JSON.stringify({ code: 0, data: { nested: "fixture-secret-2" } })); } else if (sequence === 12) { res.statusCode = 429; res.setHeader("Retry-After", "Wed, 21 Oct 2099 07:28:00 GMT"); res.end('{"code":123}'); } else send();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -67,7 +67,7 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
     expect(file.fileKey).toBe("file-key");
     expect(file.raw).toMatchObject({ extra: "kept" });
     now = 3_600_000;
-    await expect(files.uploadImage({ filePath: imagePath })).rejects.toMatchObject({ message: "Native Lark upload rejected", detail: { retryable: false, dispatched: true } });
+    await expect(files.uploadImage({ filePath: imagePath })).rejects.toMatchObject({ message: "Native Lark upload rejected", detail: { status: 200, code: 42, responseBody: { code: 42, msg: "denied" }, retryable: false, dispatched: true } });
     process.env.TWINNY_TEST_SHORT_TIMEOUT = "1";
     await expect(files.uploadImage({ filePath: imagePath })).rejects.toMatchObject({ message: "Native Lark upload result unknown", detail: { retryable: false, dispatched: true } });
     await new Promise((resolve) => setTimeout(resolve, 400));
@@ -90,10 +90,26 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
     const controller = new AbortController();
     cancelDispatched = () => controller.abort();
     await expect(client.uploadMultipart("/im/v1/images", { image_type: "message" },
-      [{ fieldName: "image", fileName: "x.png", body: Buffer.from("cancelled"), contentType: "image/png" }], { signal: controller.signal }))
+      [{ fieldName: "image", fileName: "x.png", body: Buffer.from("cancelled"), contentType: "image/png" }], { signal: controller.signal, retry: true }))
       .rejects.toMatchObject({ message: "Native Lark upload result unknown", detail: { dispatched: true, retryable: false } });
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(requests).toHaveLength(7);
+    const rejected = await client.uploadMultipart("/im/v1/images", {}, [], { retry: true }).catch((error: unknown) => error);
+    expect(rejected).toMatchObject({ detail: { status: 429, code: 123, retryAfterMs: 2000, dispatched: true, retryable: false } });
+    expect(JSON.stringify(rejected)).not.toContain("fixture-secret-2");
+    process.env.TWINNY_TEST_SHORT_TIMEOUT = "1";
+    await expect(client.uploadMultipart("/im/v1/images", {}, [], { retry: true })).rejects.toMatchObject({ detail: { dispatched: true, retryable: false } });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(requests).toHaveLength(9);
+    await expect(client.uploadMultipart("/im/v1/images", {}, [], { retry: true })).rejects.toMatchObject({ detail: { status: 400, responseBody: "bad request", dispatched: true, retryable: false } });
+    expect(requests).toHaveLength(10);
+    const reflected = await client.uploadMultipart("/im/v1/images", {}, [], { retry: true }).catch((error: unknown) => error);
+    expect(reflected).toMatchObject({ detail: { dispatched: true, retryable: false } });
+    expect(JSON.stringify(reflected)).not.toContain("fixture-secret-2");
+    expect(requests).toHaveLength(11);
+    const dated = await client.uploadMultipart("/im/v1/images", {}, []).catch((error: unknown) => error) as { detail: { retryAfterMs?: number } };
+    expect(dated.detail.retryAfterMs).toBeGreaterThan(0);
+    expect(requests).toHaveLength(12);
   } finally {
     if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
     if (oldShort === undefined) delete process.env.TWINNY_TEST_SHORT_TIMEOUT; else process.env.TWINNY_TEST_SHORT_TIMEOUT = oldShort;
@@ -113,6 +129,42 @@ it("delegates resource downloads to the configured runtime client", async () => 
     expect(fs.readFileSync(result.path, "utf8")).toBe("downloaded");
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
+
+it("sends generic multipart fields, multiple files and query through the Rust bridge", async () => {
+  const requests: { url?: string; authorization?: string; body: Buffer }[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      requests.push({ url: req.url, authorization: req.headers.authorization, body: Buffer.concat(chunks) });
+      res.end(JSON.stringify({ code: 0, data: { ok: true }, extra: "preserved" }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  try {
+    const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as TenantAccessTokenManager,
+      baseUrl: "https://open.feishu.cn/open-apis", binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`) });
+    const result = await client.uploadMultipart("/drive/v1/custom", { text: "hello", count: 12, flag: false, omitted: undefined }, [
+      { fieldName: "first", fileName: "one.txt", body: Buffer.from("first bytes"), contentType: "text/plain" },
+      { fieldName: "second", fileName: "two.bin", body: Buffer.from("second bytes") }
+    ], { query: { page: 2, name: "a b", skip: undefined } });
+    expect(result).toEqual({ code: 0, data: { ok: true }, extra: "preserved" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe("/drive/v1/custom?page=2&name=a+b");
+    expect(requests[0]!.authorization).toBe("Bearer fixture-token");
+    const body = requests[0]!.body.toString();
+    for (const value of ['name="text"', "hello", 'name="count"', "12", 'name="flag"', "false", 'name="first"; filename="one.txt"', "first bytes", 'name="second"; filename="two.bin"', "second bytes", "application/octet-stream"]) expect(body).toContain(value);
+    expect(body).not.toContain('name="omitted"');
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 30_000);
 
 it("rejects an untrusted upload endpoint before obtaining credentials", async () => {
   const getTenantAccessToken = vi.fn().mockResolvedValue("test-secret");
@@ -151,6 +203,38 @@ it("times out token acquisition without dispatching after a late token", async (
   release("test-secret");
   expect(getTenantAccessToken).toHaveBeenCalledTimes(1);
 });
+
+it("retries explicit uploads only when token acquisition failed before dispatch", async () => {
+  const getTenantAccessToken = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+  const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager,
+    baseUrl: "https://open.feishu.cn/open-apis", binary: "unused", maxRetries: 2, retryBaseDelayMs: 1 });
+  await expect(client.uploadMultipart("/im/v1/images", {}, [], { retry: true })).rejects.toMatchObject({
+    detail: { dispatched: false, retryable: true }
+  });
+  expect(getTenantAccessToken).toHaveBeenCalledTimes(3);
+});
+
+it("retries a pre-dispatch token failure and performs one real upload", async () => {
+  let requests = 0;
+  const server = createServer((req, res) => { req.resume(); req.on("end", () => { requests++; res.end('{"code":0}'); }); });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  try {
+    const getTenantAccessToken = vi.fn().mockRejectedValueOnce(new TypeError("fetch failed")).mockResolvedValue("fixture-token");
+    const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager,
+      baseUrl: "https://open.feishu.cn/open-apis", binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`), retryBaseDelayMs: 1 });
+    await expect(client.uploadMultipart("/im/v1/images", {}, [], { retry: true })).resolves.toEqual({ code: 0 });
+    expect(getTenantAccessToken).toHaveBeenCalledTimes(2);
+    expect(requests).toBe(1);
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 30_000);
 
 it("uses the independent native process and does not expose credentials on invalid upload", async () => {
   const token = "test-only-sensitive-token";
