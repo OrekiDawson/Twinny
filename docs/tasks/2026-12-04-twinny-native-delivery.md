@@ -158,8 +158,8 @@ delivery_mode = "after_user_or_tool_output"
 
 既有 Desktop/CLI 故障记录用于确定核查方向。活动 Turn 的消息/Steer 竞态、工具结果配对失败、异常短 Turn 和 Linux `NoNewPrivs` 权限继承仍需核实，按脱敏证据对照官方 Desktop 直连 App Server 与 Twinny 桥接入口，区分 Desktop/App Server、Provider、网络和 Twinny 的责任。保持待归因，直至证据支持具体结论。
 
-- **活动 Turn 竞态**：核查 `turn/start`、`turn/steer`、`turn/started`、`turn/completed`、取消与错误的脱敏时序，关联脱敏的 `expectedTurnId`，检查迟到事件的状态影响和消息在 Steer/Queue 间的分流。验收 Twinny 在官方协议下的状态读取、错误呈现和幂等处理；若桥接存在缺陷，补充最小并发回归。
-- **工具结果配对失败**：以 `No tool output found for tool call` 错误类型核查工具调用和输出、并行调用、历史恢复或压缩、Provider Responses 事件与断流。禁止补造 Tool Output 或修改历史。
+- **活动 Turn 竞态**：核查 `turn/start`、`turn/steer`、`turn/started`、`turn/completed`、取消与错误的脱敏时序，关联脱敏的 `expectedTurnId`。Twinny 兼容性验收须通过迟到事件、Steer 与 Queue 交错分流的最小并发回归，并核对状态读取、错误呈现和幂等处理。历史故障仍待归因或确认属于上游时，仍需执行 Twinny 自身的兼容性回归。
+- **工具结果配对失败**：以 `No tool output found for tool call` 错误类型核查工具调用和输出、并行调用、历史恢复或压缩、Provider Responses 事件与断流。禁止补造工具输出或修改历史。
 - **异常短 Turn**：核对版本、指令来源、模型终态和 Provider 结束原因，以相同任务复杂度及可比配置做对照。对照前核实原记录的 Provider、模型和推理档位；原配置无法核实或不可用时记录差异，不将替代环境的结果认定为等价复现。一次自然结束的短样本不足以断定宿主强制截断。
 - **Linux 权限继承**：以当前版本检查 Desktop 子进程的 `NoNewPrivs` 状态和来源，保留真实限制，不为绕过上游问题关闭全局安全机制。
 
