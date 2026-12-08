@@ -25,6 +25,93 @@ impl Drop for 夹具 {
     }
 }
 
+#[tokio::test]
+async fn 缺少远端提交时活动审查可返回但不得复用或触发() {
+    let 编号 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let 根 = 创建夹具("Kody缺少提交", 编号);
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&根.0)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let 仓库 = format!("fixture{编号}/repo");
+    let gh = 程序(
+        &根.0,
+        "gh",
+        r##"#!/bin/sh
+case "$1 $2" in
+  '--version '|'auth status') exit 0 ;;
+  'pr view') printf '{"number":108,"headRefOid":"1111111111111111111111111111111111111111","baseRefOid":"2222222222222222222222222222222222222222","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' ;;
+  'pr comment') printf 'comment\n' >> comments ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let kodus = 程序(
+        &根.0,
+        "kodus",
+        r##"#!/bin/sh
+case "$1 $2" in
+  '--version ') printf '1.0\n' ;;
+  'config remote') printf '{}\n' ;;
+  'pr reviews')
+    if [ -f empty ]; then printf '{"runs":[],"truncated":false}\n';
+    elif [ -f complete ]; then printf '{"runs":[{"reviewedCommitSha":"1111111111111111111111111111111111111111","automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]}],"truncated":false}\n';
+    else printf '{"runs":[{"automationExecution":{"status":"in_progress"}}],"truncated":true}\n'; fi ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let git = 程序(
+        &根.0,
+        "git-wrapper",
+        r##"#!/bin/sh
+case "$3" in
+  branch) printf 'branch\n'; exit 0 ;;
+  rev-parse) printf 'local-head\n'; exit 0 ;;
+  diff) printf 'diff\n' >> "$2/diff.log" ;;
+esac
+exec git "$@"
+"##,
+    );
+    let 服务 = Kody服务::使用程序(kodus, gh, git);
+    let 上下文 = Kody运行上下文 {
+        工作树: 根.0.clone(),
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: Instant::now() + Duration::from_secs(30),
+    };
+    let 命令 = format!("/kody review --repo {仓库} --pr 108");
+    let 结果 = 服务.执行(&命令, &上下文).await.unwrap();
+    assert_eq!(结果["status"], "existing_review");
+    assert_eq!(结果["active"]["status"], "in_progress");
+    assert_eq!(结果["coverage"], "unknown");
+    assert_eq!(结果["submitted"], false);
+    assert!(!根.0.join("diff.log").exists());
+    assert!(!根.0.join("comments").exists());
+
+    std::fs::write(根.0.join("complete"), "").unwrap();
+    assert!(服务.执行(&命令, &上下文).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(根.0.join("diff.log")).unwrap(),
+        "diff\n"
+    );
+    std::fs::write(根.0.join("empty"), "").unwrap();
+    assert!(服务.执行(&命令, &上下文).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(根.0.join("diff.log")).unwrap(),
+        "diff\ndiff\n"
+    );
+    assert!(!根.0.join("comments").exists());
+}
+
 fn 程序(目录: &Path, 名称: &str, 内容: &str) -> PathBuf {
     let 路径 = 目录.join(名称);
     std::fs::write(&路径, 内容).unwrap();
