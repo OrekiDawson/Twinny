@@ -35,7 +35,6 @@ import { createTwinnyTelemetryClient, type TelemetryClient, type TelemetryProper
 import {
   buildLarkVerificationUrl,
   getLarkBrowserUserInfo,
-  LarkFileDownloader,
   LarkOpenApiClient,
   LarkUserDirectory,
   pollLarkAppRegistration,
@@ -1726,12 +1725,13 @@ async function uploadBundledAssets(
   options: { logger?: { warn: (...args: unknown[]) => void } } = {}
 ): Promise<void> {
   const paths = createRuntimePaths(config.home);
-  const larkFiles = new LarkFileDownloader({ openApiClient: createOpenApiClient({ appId: config.auth.larkAppId, appSecret, brand: config.auth.larkBrand }) });
+  const tokenManager = createTenantAccessTokenManager({ appId: config.auth.larkAppId, appSecret, brand: config.auth.larkBrand });
   await provisionLarkAssetImageKeys({
     cacheFile: paths.larkAssetsFile,
     logoFilePath: resolveBundledLogoPath(),
     bannerFilePath: resolveBundledBannerPath(),
-    uploader: larkFiles,
+    tokenManager,
+    baseUrl: resolveLarkEndpoints(config.auth.larkBrand).openApi,
     logger: options.logger ?? {
       warn: (_metadataOrMessage?: unknown, message?: string) =>
         p.log.warn(message ?? "failed to upload lark asset image; continuing without it")

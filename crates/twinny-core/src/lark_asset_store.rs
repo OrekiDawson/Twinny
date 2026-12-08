@@ -31,6 +31,14 @@ pub enum 资源错误 {
     服务端拒绝,
 }
 
+struct 旧协议锁(PathBuf);
+
+impl Drop for 旧协议锁 {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
 /// Lock and cache paths must be on a trusted local filesystem. The lock file must
 /// never be removed while any process can use this cache.
 pub fn 上传资源(
@@ -64,6 +72,15 @@ fn 处理资源(
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or(资源错误::存储不可用)?;
     fs::create_dir_all(父目录).map_err(|_| 资源错误::存储不可用)?;
+    let mut 旧锁名 = 缓存路径.as_os_str().to_os_string();
+    旧锁名.push(".lock");
+    let 旧锁名 = PathBuf::from(旧锁名);
+    match fs::create_dir(&旧锁名) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(资源错误::锁忙),
+        Err(_) => return Err(资源错误::存储不可用),
+    }
+    let _旧锁 = 旧协议锁(旧锁名);
     let mut 锁名 = 缓存路径.as_os_str().to_os_string();
     锁名.push(".owner");
     let 锁 = OpenOptions::new()
@@ -199,6 +216,17 @@ mod tests {
         path
     }
 
+    fn 清理目录(dir: PathBuf) {
+        for name in ["cache.json", "cache.json.owner"] {
+            match fs::remove_file(dir.join(name)) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn 兼容缓存与未派发恢复() {
         let dir = 目录();
@@ -224,7 +252,7 @@ mod tests {
             处理资源(&path, 资源::Logo, || panic!("cached")),
             Ok("old".into())
         );
-        fs::remove_dir_all(dir).unwrap();
+        清理目录(dir);
     }
 
     #[test]
@@ -244,7 +272,7 @@ mod tests {
             处理资源(&path, 资源::Banner, || panic!("corrupt")),
             Err(资源错误::存储不可用)
         );
-        fs::remove_dir_all(dir).unwrap();
+        清理目录(dir);
     }
 
     #[test]
@@ -258,7 +286,7 @@ mod tests {
             Err(资源错误::存储不可用)
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        fs::remove_dir_all(dir).unwrap();
+        清理目录(dir);
     }
 
     #[test]
@@ -288,7 +316,7 @@ mod tests {
             处理资源(&path, 资源::Logo, || panic!("cached")),
             Ok("real-key".into())
         );
-        fs::remove_dir_all(dir).unwrap();
+        清理目录(dir);
     }
 
     #[test]
@@ -313,7 +341,7 @@ mod tests {
             处理资源(&path, 资源::Logo, || Ok("next".into())),
             Ok("next".into())
         );
-        fs::remove_dir_all(dir).unwrap();
+        清理目录(dir);
     }
 
     #[test]
@@ -364,6 +392,11 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(
+            处理资源(&path, 资源::Logo, || panic!("stale legacy lock")),
+            Err(资源错误::锁忙)
+        );
+        fs::remove_dir(dir.join("cache.json.lock")).unwrap();
+        assert_eq!(
             处理资源(&path, 资源::Logo, || panic!("after crash")),
             Err(资源错误::结果未知)
         );
@@ -371,6 +404,16 @@ mod tests {
             处理资源(&path, 资源::Banner, || Ok("banner".into())),
             Ok("banner".into())
         );
-        fs::remove_dir_all(dir).unwrap();
+        清理目录(dir);
+    }
+
+    #[test]
+    fn 旧协议锁阻断新进程() {
+        let dir = 目录();
+        let path = dir.join("cache.json");
+        fs::create_dir(dir.join("cache.json.lock")).unwrap();
+        assert_eq!(处理资源(&path, 资源::Logo, || panic!("legacy owner")), Err(资源错误::锁忙));
+        fs::remove_dir(dir.join("cache.json.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

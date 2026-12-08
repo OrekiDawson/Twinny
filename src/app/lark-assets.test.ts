@@ -1,104 +1,51 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { provisionLarkAssetImageKeys } from "./lark-assets.js";
 
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
-});
+const binary = path.resolve("target/debug", `twinny-app-server-bridge${process.platform === "win32" ? ".exe" : ""}`);
+beforeAll(() => {
+  execFileSync("cargo", ["build", "--locked", "-p", "twinny-core", "--bin", "twinny-app-server-bridge"], { timeout: 120_000, windowsHide: true });
+}, 130_000);
 
 describe("provisionLarkAssetImageKeys", () => {
-  it("uploads missing logo and banner image keys and caches them under runtime", async () => {
-    const home = await tempHome();
-    const uploader = {
-      uploadImage: vi
-        .fn()
-        .mockResolvedValueOnce({ imageKey: "img_logo" })
-        .mockResolvedValueOnce({ imageKey: "img_banner" })
-    };
-
-    const result = await provisionLarkAssetImageKeys({
-      cacheFile: path.join(home, "runtime", "lark-assets.json"),
-      logoFilePath: "/repo/configs/logo.png",
-      bannerFilePath: "/repo/configs/banner.png",
-      uploader
-    });
-
-    expect(result).toEqual({ logoImageKey: "img_logo", bannerImageKey: "img_banner" });
-    expect(uploader.uploadImage).toHaveBeenNthCalledWith(1, {
-      filePath: "/repo/configs/logo.png",
-      fileName: "logo.png",
-      contentType: "image/png"
-    });
-    expect(uploader.uploadImage).toHaveBeenNthCalledWith(2, {
-      filePath: "/repo/configs/banner.png",
-      fileName: "banner.png",
-      contentType: "image/png"
-    });
-    await expect(fs.readFile(path.join(home, "runtime", "lark-assets.json"), "utf8")).resolves.toContain("img_banner");
-  });
-
-  it("reuses cached image keys without uploading again", async () => {
-    const home = await tempHome();
-    const cacheFile = path.join(home, "runtime", "lark-assets.json");
-    await fs.mkdir(path.dirname(cacheFile), { recursive: true });
-    await fs.writeFile(
-      cacheFile,
-      JSON.stringify({
-        version: 1,
-        assets: {
-          logo: { imageKey: "img_cached_logo" },
-          banner: { imageKey: "img_cached_banner" }
-        }
-      })
-    );
-    const uploader = { uploadImage: vi.fn() };
-
-    await expect(
-      provisionLarkAssetImageKeys({
-        cacheFile,
-        logoFilePath: "/repo/configs/logo.png",
-        bannerFilePath: "/repo/configs/banner.png",
-        uploader
-      })
-    ).resolves.toEqual({
-      logoImageKey: "img_cached_logo",
-      bannerImageKey: "img_cached_banner"
-    });
-    expect(uploader.uploadImage).not.toHaveBeenCalled();
-  });
-
-  it("continues when one asset upload fails", async () => {
-    const home = await tempHome();
+  it("rejects an oversized resource before requesting a token", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-assets-"));
+    const resource = path.join(home, "oversized.png");
+    const file = await fs.open(resource, "w");
+    try { await file.truncate(30 * 1024 * 1024 + 1); } finally { await file.close(); }
+    const tokenManager = { getTenantAccessToken: vi.fn(async () => "token") };
     const logger = { warn: vi.fn() };
-    const uploader = {
-      uploadImage: vi
-        .fn()
-        .mockRejectedValueOnce(new Error("upload failed"))
-        .mockResolvedValueOnce({ imageKey: "img_banner" })
-    };
+    await expect(provisionLarkAssetImageKeys({
+      cacheFile: path.join(home, "runtime", "lark-assets.json"),
+      logoFilePath: resource, bannerFilePath: resource, tokenManager,
+      baseUrl: "https://open.feishu.cn/open-apis", binary, logger
+    })).resolves.toEqual({});
+    expect(tokenManager.getTenantAccessToken).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+  });
 
-    await expect(
-      provisionLarkAssetImageKeys({
-        cacheFile: path.join(home, "runtime", "lark-assets.json"),
-        logoFilePath: "/repo/configs/logo.png",
-        bannerFilePath: "/repo/configs/banner.png",
-        uploader,
-        logger
-      })
-    ).resolves.toEqual({ bannerImageKey: "img_banner" });
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ asset: "logo" }),
-      "failed to upload lark asset image; continuing without it"
-    );
+  it("reports the production bridge migration block without changing cache", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-assets-"));
+    const runtime = path.join(home, "runtime");
+    await fs.mkdir(runtime);
+    const cacheFile = path.join(runtime, "lark-assets.json");
+    const cache = JSON.stringify({ version: 1, assets: { logo: { outcomeUnknown: true } } });
+    await fs.writeFile(cacheFile, cache);
+    const resource = path.join(home, "asset.png");
+    await fs.writeFile(resource, "fixture");
+    const logger = { warn: vi.fn() };
+    await expect(provisionLarkAssetImageKeys({
+      cacheFile, logoFilePath: resource, bannerFilePath: resource,
+      tokenManager: { getTenantAccessToken: async () => "fixture-token" },
+      baseUrl: "https://open.feishu.cn/open-apis", binary, logger
+    })).resolves.toEqual({});
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    for (const [metadata] of logger.warn.mock.calls) {
+      expect(metadata.error.message).toContain("migration_blocked");
+    }
+    expect(await fs.readFile(cacheFile, "utf8")).toBe(cache);
   });
 });
-
-async function tempHome(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-assets-"));
-  tempDirs.push(dir);
-  return dir;
-}

@@ -205,7 +205,7 @@ export class TwinnyRuntime {
         downloadClient: openApiClient
       }) });
       const larkDocs = new LarkDocClient({ openApiClient });
-      const assetImageKeys = await this.provisionLarkAssetImageKeys(larkFiles);
+      const assetImageKeys = await this.provisionLarkAssetImageKeys(tokenManager);
       const larkFeatureConfig = new LarkFeatureConfigurationChecker({
         appId: this.config.auth.larkAppId,
         openApiClient,
@@ -671,12 +671,13 @@ export class TwinnyRuntime {
     }
   }
 
-  private async provisionLarkAssetImageKeys(larkFiles: LarkFileDownloader): Promise<LarkAssetImageKeys> {
+  private async provisionLarkAssetImageKeys(tokenManager: TenantAccessTokenManager): Promise<LarkAssetImageKeys> {
     return provisionRuntimeLarkAssetImageKeys({
       cacheFile: this.paths.larkAssetsFile,
       logoFilePath: this.options.logoFilePath ?? resolveBundledLogoPath(),
       bannerFilePath: this.options.bannerFilePath ?? resolveBundledBannerPath(),
-      uploader: larkFiles,
+      tokenManager,
+      baseUrl: resolveLarkEndpoints(this.config.auth.larkBrand).openApi,
       logger: this.log
     });
   }

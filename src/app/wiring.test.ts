@@ -14,7 +14,6 @@ import { LarkFileDownloader, LarkMessageSender, TenantAccessTokenManager, type L
 import { adaptConversationRepository, adaptLarkSender, NativeUploadClient, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
 import type { ConversationRepository } from "../store/repositories.js";
 import { readWorkspaceFile } from "../codex/workspace-file.js";
-import { provisionLarkAssetImageKeys } from "./lark-assets.js";
 
 beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_upload_fixture", "--bin", "twinny-app-server-bridge"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
@@ -33,8 +32,8 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
         ? { code: 0, data: { file_key: "file-key" }, extra: "kept" }
         : { code: 0, data: { image_key: "image-key" }, extra: "kept" };
       const send = () => { if (!res.destroyed) res.end(JSON.stringify(response)); };
-      if (sequence === 7) cancelDispatched?.();
-      if (sequence === 4 || sequence === 7) setTimeout(send, 350); else send();
+      if (sequence === 5) cancelDispatched?.();
+      if (sequence === 4 || sequence === 5) setTimeout(send, 350); else send();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -82,18 +81,13 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
     const fileRequest = requests[1]!.body.toString();
     for (const value of ["file_type", "pdf", "file_name", "report.pdf", "duration", "123", "application/pdf", "path-file"]) expect(fileRequest).toContain(value);
     delete process.env.TWINNY_TEST_SHORT_TIMEOUT;
-    const assets = await provisionLarkAssetImageKeys({ cacheFile: path.join(temp, "assets.json"), logoFilePath: imagePath, bannerFilePath: imagePath, uploader: files });
-    expect(assets).toEqual({ logoImageKey: "image-key", bannerImageKey: "image-key" });
-    expect(requests).toHaveLength(6);
-    expect(requests[4]!.body.toString()).toContain('filename="logo.png"');
-    expect(requests[5]!.body.toString()).toContain('filename="banner.png"');
     const controller = new AbortController();
     cancelDispatched = () => controller.abort();
     await expect(client.uploadMultipart("/im/v1/images", { image_type: "message" },
       [{ fieldName: "image", fileName: "x.png", body: Buffer.from("cancelled"), contentType: "image/png" }], { signal: controller.signal }))
       .rejects.toMatchObject({ message: "Native Lark upload result unknown", detail: { dispatched: true, retryable: false } });
     await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(requests).toHaveLength(7);
+    expect(requests).toHaveLength(5);
   } finally {
     if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
     if (oldShort === undefined) delete process.env.TWINNY_TEST_SHORT_TIMEOUT; else process.env.TWINNY_TEST_SHORT_TIMEOUT = oldShort;
