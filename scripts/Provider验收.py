@@ -5,6 +5,10 @@ import hmac
 import io
 import json
 import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 
@@ -66,6 +70,61 @@ def 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工�
         raise ValueError("验收产物缺失或重复")
     校验工作流来源(运行, 候选[0], 候选提交, 仓库编号, 工作流编号)
     return 运行, 候选[0]
+
+
+def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
+    """Fetch a GitHub Actions artifact without forwarding credentials to storage."""
+    if not isinstance(令牌, str) or not 令牌 or type(产物编号) is not int or 产物编号 <= 0 or 超时 <= 0:
+        raise ValueError("验收产物下载参数无效")
+    from 发行渠道 import 禁止重定向
+    请求器 = 请求器 or urllib.request.build_opener(禁止重定向())
+    截止 = time.monotonic() + 超时
+    API地址 = f"https://api.github.com/repos/OrekiDawson/Twinny/actions/artifacts/{产物编号}/zip"
+    API请求 = urllib.request.Request(API地址, headers={"Authorization": f"Bearer {令牌}",
+                                                   "Accept": "application/vnd.github+json",
+                                                   "User-Agent": "twinny-release"})
+    try:
+        with 请求器.open(API请求, timeout=超时):
+            raise ValueError("验收产物下载未返回重定向")
+    except urllib.error.HTTPError as 错误:
+        try:
+            if 错误.code != 302:
+                raise ValueError("验收产物下载请求失败") from None
+            地址 = 错误.headers.get("Location")
+        finally:
+            错误.close()
+    if not isinstance(地址, str):
+        raise ValueError("验收产物下载地址无效")
+    try:
+        解析 = urllib.parse.urlsplit(地址)
+        主机 = (解析.hostname or "").lower()
+        if (解析.scheme != "https" or 解析.username or 解析.password or 解析.port
+                or not re.fullmatch(r"[a-z0-9-]+\.blob\.core\.windows\.net", 主机)):
+            raise ValueError("验收产物下载地址不可信")
+    except ValueError:
+        raise ValueError("验收产物下载地址不可信") from None
+    剩余 = 截止 - time.monotonic()
+    if 剩余 <= 0:
+        raise TimeoutError("验收产物下载超时")
+    存储请求 = urllib.request.Request(地址, headers={"User-Agent": "twinny-release"})
+    try:
+        with 请求器.open(存储请求, timeout=剩余) as 响应:
+            长度 = 响应.headers.get("Content-Length")
+            if 长度 is not None and (not 长度.isascii() or not 长度.isdigit() or int(长度) > 65536):
+                raise ValueError("验收产物下载大小无效")
+            内容 = 响应.read(65537)
+            if len(内容) > 65536 or (长度 is not None and len(内容) != int(长度)):
+                raise ValueError("验收产物下载大小无效")
+            return 内容
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ValueError("验收产物存储下载失败") from None
+
+
+def 下载验收产物(令牌, 产物编号, 超时=30):
+    from 发行网络 import 执行网络操作
+    _, 内容 = 执行网络操作({"operation": "provider_artifact", "token": 令牌,
+                      "artifact_id": 产物编号, "timeout": 超时}, 超时)
+    return 内容
 
 
 def 校验产物摘要(产物, 下载内容):

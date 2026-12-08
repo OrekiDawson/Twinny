@@ -1,11 +1,13 @@
 import copy
+import email.message
 import hashlib
 import io
 import json
 import unittest
+import urllib.error
 import zipfile
 
-from Provider验收 import 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
+from Provider验收 import 下载验收产物执行, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -25,6 +27,32 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_下载产物不向存储端发送凭据(self):
+        class 响应(io.BytesIO):
+            headers = {"Content-Length": "3"}
+
+        class 请求器:
+            def __init__(self, 地址):
+                self.地址 = 地址
+                self.请求 = []
+
+            def open(self, 请求, timeout):
+                self.请求.append(请求)
+                if len(self.请求) == 1:
+                    头 = email.message.Message()
+                    头["Location"] = self.地址
+                    raise urllib.error.HTTPError(请求.full_url, 302, "redirect", 头, None)
+                return 响应(b"zip")
+
+        客户端 = 请求器("https://example.blob.core.windows.net/file?signature=test")
+        self.assertEqual(下载验收产物执行("secret", 123, 5, 客户端), b"zip")
+        self.assertEqual(客户端.请求[0].get_header("Authorization"), "Bearer secret")
+        self.assertIsNone(客户端.请求[1].get_header("Authorization"))
+        for 地址 in ("http://example.blob.core.windows.net/file", "https://evil.example/file",
+                   "https://example.blob.core.windows.net.evil.example/file", "https://user@example.blob.core.windows.net/file"):
+            with self.subTest(url=地址), self.assertRaises(ValueError):
+                下载验收产物执行("secret", 123, 5, 请求器(地址))
 
     def test_读取并验证唯一验收产物元数据(self):
         运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
