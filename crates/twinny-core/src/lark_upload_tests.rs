@@ -3,8 +3,8 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use twinny_core::lark_upload::{
-    上传已验证文件, 上传类型, 上传错误, 已验证文件
+use super::{
+    上传到指定地址, 上传已验证文件, 上传类型, 上传错误, 可信地址, 已验证文件
 };
 
 fn fixture(response: &'static str, delay: Duration) -> (String, std::thread::JoinHandle<Vec<u8>>) {
@@ -68,7 +68,7 @@ fn 文件() -> (std::path::PathBuf, 已验证文件) {
 fn 上传图片使用读取时字节及显式令牌() {
     let (root, file) = 文件();
     let (address, server) = fixture(r#"{"code":0,"data":{"image_key":"key-1"}}"#, Duration::ZERO);
-    let key = 上传已验证文件(
+    let key = 上传到指定地址(
         &address,
         "test-token",
         "image.png",
@@ -102,7 +102,7 @@ fn 文件上传和超时不会伪造成功() {
         时长毫秒: Some(123),
     };
     assert_eq!(
-        上传已验证文件(
+        上传到指定地址(
             &address,
             "token",
             "x.pdf",
@@ -124,7 +124,7 @@ fn 文件上传和超时不会伪造成功() {
         Duration::from_millis(300),
     );
     assert_eq!(
-        上传已验证文件(
+        上传到指定地址(
             &address,
             "token",
             "image.png",
@@ -168,7 +168,7 @@ fn 拒绝明文远程地址并区分服务端拒绝和无效响应() {
         let file = 已验证文件::工作区(&root, Path::new("image.png")).unwrap();
         let (address, server) = fixture(body, Duration::ZERO);
         assert_eq!(
-            上传已验证文件(
+            上传到指定地址(
                 &address,
                 "token",
                 "x.png",
@@ -181,5 +181,42 @@ fn 拒绝明文远程地址并区分服务端拒绝和无效响应() {
         );
         server.join().unwrap();
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn 生产地址严格匹配并拒绝向本机发送令牌() {
+    assert!(可信地址("https://open.feishu.cn/open-apis"));
+    assert!(可信地址("https://open.larksuite.com/open-apis"));
+    for address in [
+        "https://evil.example/open-apis",
+        "https://open.feishu.cn.evil.example/open-apis",
+        "https://open.feishu.cn@evil.example/open-apis",
+        "https://open.feishu.cn/open-apis?x=1",
+        "http://open.feishu.cn/open-apis",
+        "https://open.feishu.cn:443/open-apis",
+    ] {
+        assert!(!可信地址(address));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (root, file) = 文件();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    assert_eq!(
+        上传已验证文件(
+            &address,
+            "sensitive-token",
+            "x.png",
+            "image/png",
+            file,
+            上传类型::图片,
+            Duration::from_secs(1)
+        ),
+        Err(上传错误::参数无效)
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     std::fs::remove_dir_all(root).unwrap();
 }

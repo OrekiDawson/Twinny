@@ -50,6 +50,28 @@ pub fn 上传已验证文件(
     类型: 上传类型,
     超时: Duration,
 ) -> Result<String, 上传错误> {
+    if !可信地址(基础地址) {
+        return Err(上传错误::参数无效);
+    }
+    上传到指定地址(基础地址, 令牌, 文件名, 内容类型, 文件, 类型, 超时)
+}
+
+fn 可信地址(地址: &str) -> bool {
+    matches!(
+        地址,
+        "https://open.feishu.cn/open-apis" | "https://open.larksuite.com/open-apis"
+    )
+}
+
+fn 上传到指定地址(
+    基础地址: &str,
+    令牌: &str,
+    文件名: &str,
+    内容类型: &str,
+    文件: 已验证文件,
+    类型: 上传类型,
+    超时: Duration,
+) -> Result<String, 上传错误> {
     use std::io::Read;
     if 令牌.is_empty()
         || 文件名.is_empty()
@@ -139,3 +161,7 @@ pub fn 上传已验证文件(
         .map(str::to_owned)
         .ok_or(上传错误::结果未知)
 }
+
+#[cfg(test)]
+#[path = "lark_upload_tests.rs"]
+mod tests;
