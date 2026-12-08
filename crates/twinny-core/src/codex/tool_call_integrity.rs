@@ -562,6 +562,29 @@ impl 多会话配对协调器 {
         }
     }
 
+    /// 后台持久化确认后，允许已落盘的缓存项在容量受限时被淘汰。
+    pub fn 确认隔离标记已写入(&mut self, 会话标识: &str) {
+        if self.持久隔离缓存.contains(会话标识)
+            && !self.持久隔离顺序.iter().any(|标识| 标识 == 会话标识)
+        {
+            self.持久隔离顺序.push_back(会话标识.to_owned());
+        }
+    }
+
+    pub fn 内存隔离会话(&self) -> Vec<String> {
+        let mut 会话: HashSet<String> = self.持久隔离缓存.clone();
+        会话.extend(
+            self.追踪器
+                .iter()
+                .filter_map(|(标识, 追踪)| 追踪.是否已隔离().then_some(标识.clone())),
+        );
+        会话.into_iter().collect()
+    }
+
+    pub fn 写入持久隔离标记(根目录: &Path, 会话标识: &str) -> std::io::Result<()> {
+        写入隔离标记(&根目录.join("twinny-tool-call-isolated-v1"), 会话标识)
+    }
+
     pub fn 会话(&self, 会话标识: &str) -> Option<&工具配对追踪器> {
         self.追踪器.get(会话标识)
     }

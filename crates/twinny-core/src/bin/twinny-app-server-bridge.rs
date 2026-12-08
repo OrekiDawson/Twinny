@@ -41,6 +41,98 @@ const 输出条数上限: usize = 128;
 const 输出字节上限: usize = 16 * 1024 * 1024;
 const 在途命令字节上限: usize = 16 * 1024 * 1024;
 
+/// 后台顺序写入隔离标记，避免文件系统卡顿阻塞桥接事件循环。
+struct 配对隔离写入器 {
+    发送: std::sync::mpsc::SyncSender<String>,
+    结果: mpsc::UnboundedReceiver<(String, bool)>,
+    待完成: HashSet<String>,
+    失败: bool,
+}
+
+impl 配对隔离写入器 {
+    fn 新建(根目录: PathBuf) -> io::Result<Self> {
+        let (发送, 接收) = std::sync::mpsc::sync_channel::<String>(256);
+        let (结果发送, 结果) = mpsc::unbounded_channel();
+        std::thread::Builder::new()
+            .name("工具配对隔离写入".into())
+            .spawn(move || {
+                while let Ok(线程) = 接收.recv() {
+                    let 成功 = 多会话配对协调器::写入持久隔离标记(&根目录, &线程).is_ok();
+                    if 结果发送.send((线程, 成功)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            发送,
+            结果,
+            待完成: HashSet::new(),
+            失败: false,
+        })
+    }
+
+    fn 提交(&mut self, 线程: String) -> bool {
+        if self.待完成.contains(&线程) {
+            return true;
+        }
+        if self.发送.try_send(线程.clone()).is_err() {
+            self.失败 = true;
+            return false;
+        }
+        self.待完成.insert(线程);
+        true
+    }
+
+    fn 完成(&mut self, 协调: &mut 多会话配对协调器, 线程: &str, 成功: bool) {
+        self.待完成.remove(线程);
+        if 成功 {
+            协调.确认隔离标记已写入(线程);
+        } else {
+            self.失败 = true;
+        }
+    }
+}
+
+fn 提交事件隔离(
+    写入器: &mut Option<配对隔离写入器>,
+    协调: &多会话配对协调器,
+    线程: Option<&str>,
+    之前已隔离: bool,
+) -> bool {
+    let (Some(写入器), Some(线程)) = (写入器, 线程) else {
+        return true;
+    };
+    之前已隔离 || !协调.内存是否已隔离(线程) || 写入器.提交(线程.to_owned())
+}
+
+fn 事件线程(消息: &Value) -> Option<&str> {
+    ["/params/threadId", "/params/thread_id"]
+        .into_iter()
+        .find_map(|路径| {
+            消息
+                .pointer(路径)
+                .and_then(Value::as_str)
+                .filter(|线程| !线程.is_empty())
+        })
+}
+
+fn 提交新隔离(
+    写入器: &mut Option<配对隔离写入器>,
+    协调: &多会话配对协调器,
+    之前: &HashSet<String>,
+) -> bool {
+    let Some(写入器) = 写入器 else {
+        return true;
+    };
+    let mut 全部提交 = true;
+    for 线程 in 协调.内存隔离会话() {
+        if !之前.contains(&线程) && !写入器.提交(线程) {
+            全部提交 = false;
+        }
+    }
+    全部提交
+}
+
 struct 在途命令预算 {
     字节: usize,
     上限: usize,
@@ -950,9 +1042,12 @@ async fn 运行(
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 原始隔离 = 原始隔离::default();
-    let mut 配对协调 = codex主目录(&配置)
-        .map(多会话配对协调器::新建带持久化目录)
-        .unwrap_or_else(多会话配对协调器::新建);
+    let mut 配对写入器 = codex主目录(&配置)
+        .map(配对隔离写入器::新建)
+        .transpose()
+        .map_err(|_| "tool call isolation persistence unavailable".to_owned())?;
+    // 文件查询已经在独立线程执行；标记写入也通过后台写入器处理。
+    let mut 配对协调 = 多会话配对协调器::新建();
     let mut 创建 = None::<创建预留>;
     let mut 最大票据 = 0_u64;
     let mut 取消待交付 = HashSet::<u64>::new();
@@ -1051,6 +1146,14 @@ async fn 运行(
             _ = &mut *输出结束 => { 输出状态.已结束 = true; break Err("output closed".to_owned()); },
             Some(()) = 协调失败接收.recv() => break Err("Goal coordination response could not be delivered; outcome unknown".into()),
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
+            写入结果 = async { 配对写入器.as_mut().expect("writer").结果.recv().await }, if 配对写入器.is_some() => {
+                if let Some((线程, 成功)) = 写入结果 {
+                    配对写入器.as_mut().expect("writer").完成(&mut 配对协调, &线程, 成功);
+                    if !成功 && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":format!("tool call isolation persistence failed for thread {线程}")})) { break Err(e.into()); }
+                } else {
+                    break Err("tool call isolation persistence worker stopped".into());
+                }
+            },
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
                     if let Some(id) = v.get("id") { 原始隔离.结束(id); }
@@ -1069,15 +1172,23 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::ServerRequest(v), .. })
                 | Some(目标控制事件::服务端请求 { 请求: v, .. }) => {
+                    let 线程 = 事件线程(&v);
+                    let 之前已隔离 = 线程.is_some_and(|线程| 配对协调.内存是否已隔离(线程));
                     配对协调.记录服务端请求(&v);
+                    if !提交事件隔离(&mut 配对写入器, &配对协调, 线程, 之前已隔离)
+                        && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v), .. }) => {
+                    let 线程 = 事件线程(&v);
+                    let 之前已隔离 = 线程.is_some_and(|线程| 配对协调.内存是否已隔离(线程));
                     if v.get("id").is_some() && v.get("method").is_some() {
                         配对协调.记录服务端请求(&v);
                     } else {
                         配对协调.记录通知(&v);
                     }
+                    if !提交事件隔离(&mut 配对写入器, &配对协调, 线程, 之前已隔离)
+                        && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                     if v["method"] == "turn/completed"
                         && let (Some(线程), Some(轮次), Some(状态)) = (
                             v.pointer("/params/threadId").and_then(Value::as_str),
@@ -1094,10 +1205,16 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StderrClosed, .. }) => {},
                 Some(目标控制事件::上游 { 事件: AppServerEvent::StdoutClosed, .. }) => {
+                    let 之前: HashSet<_> = 配对协调.内存隔离会话().into_iter().collect();
                     配对协调.记录传输中断();
+                    if !提交新隔离(&mut 配对写入器, &配对协调, &之前)
+                        && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
+                    let 之前: HashSet<_> = 配对协调.内存隔离会话().into_iter().collect();
                     配对协调.记录传输中断();
+                    if !提交新隔离(&mut 配对写入器, &配对协调, &之前)
+                        && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":"tool call isolation persistence queue unavailable"})) { break Err(e.into()); }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
                 },
@@ -1965,6 +2082,27 @@ async fn 运行(
 
         }
     };
+    if let Some(写入器) = &mut 配对写入器 {
+        let 等待 = async {
+            while !写入器.待完成.is_empty() {
+                let Some((线程, 成功)) = 写入器.结果.recv().await else {
+                    写入器.失败 = true;
+                    break;
+                };
+                写入器.完成(&mut 配对协调, &线程, 成功);
+            }
+        };
+        if tokio::time::timeout(清理等待上限, 等待).await.is_err() {
+            写入器.失败 = true;
+        }
+        if 写入器.失败 {
+            let _ = 输出(
+                输出队列,
+                字节,
+                json!({"type":"error","message":"tool call isolation persistence incomplete"}),
+            );
+        }
+    }
     for (_, 项) in 准备任务.drain() {
         项.句柄.abort();
     }
@@ -1985,7 +2123,10 @@ async fn 运行(
         .and_then(Result::ok);
     原错误输出.map_err(str::to_owned)?;
     输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
-    Ok(关闭成功(结果.is_ok(), 报告.as_ref()))
+    Ok(关闭成功(
+        结果.is_ok() && 配对写入器.as_ref().is_none_or(|写入器| !写入器.失败),
+        报告.as_ref(),
+    ))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2046,6 +2187,66 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 后台写入隔离标记并在重启后保留() {
+        let 根目录 = std::env::temp_dir().join(format!(
+            "twinny-后台隔离-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&根目录).unwrap();
+        let mut 写入器 = Some(配对隔离写入器::新建(根目录.clone()).unwrap());
+        let mut 协调 = 多会话配对协调器::新建();
+        let 通知 = json!({"method":"item/completed","params":{"threadId":"受影响","turnId":"轮次","item":{"type":"commandExecution","id":"调用","callId":"调用","status":"completed"}}});
+        let 线程 = 事件线程(&通知);
+        let 之前已隔离 = 线程.is_some_and(|线程| 协调.内存是否已隔离(线程));
+        协调.记录通知(&通知);
+        assert!(提交事件隔离(&mut 写入器, &协调, 线程, 之前已隔离));
+        assert!(协调.内存是否已隔离("受影响"));
+        assert!(!协调.内存是否已隔离("健康"));
+        let 写入器 = 写入器.as_mut().unwrap();
+        let (线程, 成功) = tokio::time::timeout(Duration::from_secs(5), 写入器.结果.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(成功);
+        写入器.完成(&mut 协调, &线程, 成功);
+        let 重启 = 多会话配对协调器::新建带持久化目录(根目录.clone());
+        assert!(重启.是否已隔离("受影响"));
+        assert!(!重启.是否已隔离("健康"));
+        std::fs::remove_dir_all(根目录).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 后台写盘失败保留内存隔离并标记失败() {
+        let 根目录 = std::env::temp_dir().join(format!(
+            "twinny-后台隔离失败-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&根目录, "阻断目录创建").unwrap();
+        let mut 写入器 = 配对隔离写入器::新建(根目录.clone()).unwrap();
+        let mut 协调 = 多会话配对协调器::新建();
+        协调.记录通知(&json!({"method":"item/completed","params":{"threadId":"受影响","turnId":"轮次","item":{"type":"commandExecution","id":"调用","callId":"调用","status":"completed"}}}));
+        assert!(写入器.提交("受影响".into()));
+        let (线程, 成功) = tokio::time::timeout(Duration::from_secs(5), 写入器.结果.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!成功);
+        写入器.完成(&mut 协调, &线程, 成功);
+        assert!(写入器.失败);
+        assert!(协调.内存是否已隔离("受影响"));
+        assert!(!协调.内存是否已隔离("健康"));
+        std::fs::remove_file(根目录).unwrap();
+    }
 
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {
