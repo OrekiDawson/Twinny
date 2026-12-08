@@ -4,7 +4,8 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { readGeneratedImage, readWorkspaceFile } from "../codex/原生桥接传输.js";
+import { readWorkspaceFile } from "../codex/原生桥接传输.js";
+import { 创建受限文件读取器 } from "../app/wiring.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -15697,7 +15698,7 @@ describe("ConversationManager", () => {
     const manager = createManager({
       codex, lark, larkFiles, workspaceRoot, config: cardConfig,
       readGeneratedImage: nativeBridge
-        ? (根目录, 相对路径) => readGeneratedImage(nativeBridge, 根目录, 相对路径)
+        ? 创建受限文件读取器(() => nativeBridge).readGeneratedImage
         : undefined
     });
 

@@ -218,8 +218,7 @@ export class TwinnyRuntime {
         config: this.config,
         repository: adaptConversationRepository(repository),
         workspaces: workspaceManager,
-        readWorkspaceFile: (workspace, relative) => readWorkspaceFile(resolveNativeBridgeBinary(), workspace, relative),
-        readGeneratedImage: (home, relative) => readGeneratedImage(resolveNativeBridgeBinary(), home, relative),
+        ...创建受限文件读取器(resolveNativeBridgeBinary),
         codex: adaptCodexPool(this.codexPool),
         lark: adaptLarkSender(
           larkSender,
@@ -846,6 +845,13 @@ export class TwinnyRuntime {
       this.log.warn({ error }, "failed to shutdown telemetry");
     }
   }
+}
+
+export function 创建受限文件读取器(解析桥路径: () => string) {
+  return {
+    readWorkspaceFile: (工作区: string, 相对路径: string) => readWorkspaceFile(解析桥路径(), 工作区, 相对路径),
+    readGeneratedImage: (主目录: string, 相对路径: string) => readGeneratedImage(解析桥路径(), 主目录, 相对路径)
+  };
 }
 
 function resolveNativeBridgeBinary(): string {
