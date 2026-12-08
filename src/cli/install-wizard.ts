@@ -19,8 +19,8 @@ import {
   writeLarkCliProfileConfig,
   type SecretStore
 } from "../config/index.js";
-import { provisionLarkAssetImageKeys } from "../app/lark-assets.js";
-import { createNativeLarkFiles } from "../app/wiring.js";
+import { provisionNativeLarkAssets } from "../app/native-lark-assets.js";
+import { resolveNativeBridgeBinary } from "../app/wiring.js";
 import { assertLaunchdGuiSessionAvailable } from "../launchd/install.js";
 import { commandForPlatform, resolveExecutable } from "../platform/commands.js";
 import { twinnyRunnerBinaryPath, twinnyRunnerDir } from "../platform/runner.js";
@@ -1725,21 +1725,14 @@ export async function uploadBundledAssets(
   appSecret: string,
   options: { logger?: { warn: (...args: unknown[]) => void } } = {}
 ): Promise<void> {
-  const paths = createRuntimePaths(config.home);
   const credentials = { appId: config.auth.larkAppId, appSecret, brand: config.auth.larkBrand };
-  const larkFiles = createNativeLarkFiles({
-    tokenManager: createTenantAccessTokenManager(credentials),
-    baseUrl: resolveLarkEndpoints(credentials.brand).openApi
-  });
-  await provisionLarkAssetImageKeys({
-    cacheFile: paths.larkAssetsFile,
+  await provisionNativeLarkAssets({
+    home: config.home,
     logoFilePath: resolveBundledLogoPath(),
     bannerFilePath: resolveBundledBannerPath(),
-    uploader: larkFiles,
-    logger: options.logger ?? {
-      warn: (_metadataOrMessage?: unknown, message?: string) =>
-        p.log.warn(message ?? "failed to upload lark asset image; continuing without it")
-    }
+    binary: resolveNativeBridgeBinary(),
+    tokenManager: createTenantAccessTokenManager(credentials),
+    baseUrl: resolveLarkEndpoints(credentials.brand).openApi
   });
 }
 

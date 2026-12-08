@@ -1,10 +1,8 @@
 # Lark asset cache migration
 
-The production runtime and install wizard still use the existing asset cache
-path. The native asset command is not yet connected to those entry points;
-creating the marker alone does not switch them over. Do not run the native
-asset command against a home while the existing production path can run: that
-path does not acquire the native lock or preserve native unknown outcomes.
+The production runtime and install wizard use the native asset command. Until
+the marker is installed, asset initialization fails without uploading. Older
+versions do not preserve unknown outcomes and must not run concurrently.
 
 The native asset uploader requires an explicit one-time migration. Older
 versions that do not acquire `lark-assets.json.lock` cannot be detected or
@@ -33,3 +31,6 @@ The marker records an operator assertion; it cannot prevent an old binary from
 being launched afterwards. Before rollback, stop all new instances and remove
 the marker. Do not run either version concurrently with an unlocked old client.
 Inspect and reconcile unknown results before making any retry decision.
+The native command also retains an unknown entry after a server rejection;
+verify the remote outcome before an operator changes that entry. A stopped
+process does not by itself establish that an upload had no effect.

@@ -82,10 +82,8 @@ import type {
 import type { ThreadListParams, ThreadSearchParams } from "../codex/thread.js";
 import { WorkspaceManager } from "../workspace/index.js";
 import { MacIdleSleepPreventer, type IdleSleepPreventer } from "./caffeinate.js";
-import {
-  provisionLarkAssetImageKeys as provisionRuntimeLarkAssetImageKeys,
-  type LarkAssetImageKeys
-} from "./lark-assets.js";
+import { provisionNativeLarkAssets } from "./native-lark-assets.js";
+import type { LarkAssetImageKeys } from "./lark-assets.js";
 import { recordStartupErrorTelemetryAttempt } from "./startup-error-telemetry.js";
 
 export interface TwinnyRuntimeOptions {
@@ -207,7 +205,14 @@ export class TwinnyRuntime {
         downloadClient: openApiClient
       });
       const larkDocs = new LarkDocClient({ openApiClient });
-      const assetImageKeys = await this.provisionLarkAssetImageKeys(larkFiles);
+      const assetImageKeys: LarkAssetImageKeys = await provisionNativeLarkAssets({
+        home: this.config.home, logoFilePath: this.options.logoFilePath ?? resolveBundledLogoPath(),
+        bannerFilePath: this.options.bannerFilePath ?? resolveBundledBannerPath(),
+        binary: resolveNativeBridgeBinary(), baseUrl: resolveLarkEndpoints(this.config.auth.larkBrand).openApi, tokenManager
+      }).catch((error: unknown) => {
+        this.log.warn({ error }, "Lark asset initialization failed; resources unavailable");
+        return {};
+      });
       const larkFeatureConfig = new LarkFeatureConfigurationChecker({
         appId: this.config.auth.larkAppId,
         openApiClient,
@@ -673,16 +678,6 @@ export class TwinnyRuntime {
     }
   }
 
-  private async provisionLarkAssetImageKeys(larkFiles: LarkFileDownloader): Promise<LarkAssetImageKeys> {
-    return provisionRuntimeLarkAssetImageKeys({
-      cacheFile: this.paths.larkAssetsFile,
-      logoFilePath: this.options.logoFilePath ?? resolveBundledLogoPath(),
-      bannerFilePath: this.options.bannerFilePath ?? resolveBundledBannerPath(),
-      uploader: larkFiles,
-      logger: this.log
-    });
-  }
-
   private startHeartbeat(): void {
     if (this.options.disableHeartbeat) {
       return;
@@ -978,7 +973,7 @@ export class NativeUploadClient extends LarkOpenApiClient {
   }
 }
 
-function resolveNativeBridgeBinary(): string {
+export function resolveNativeBridgeBinary(): string {
   const targets: Record<string, string> = {
     "linux:x64": "x86_64-unknown-linux-gnu",
     "win32:x64": "x86_64-pc-windows-msvc",
