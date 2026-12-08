@@ -163,7 +163,9 @@ class Provider验收测试(unittest.TestCase):
             def 请求(self, 路径, 超时=30):
                 if 路径 == "/actions/workflows/provider-acceptance.yml":
                     return 200, {}, copy.deepcopy(工作流)
-                return (200, {}, copy.deepcopy(运行) if 路径 == "/actions/runs/12" else {"total_count": 1, "artifacts": [产物]})
+                if 路径 == "/actions/artifacts/78":
+                    return 200, {}, copy.deepcopy(产物)
+                return (200, {}, copy.deepcopy(运行) if 路径 == "/actions/runs/12" else {"total_count": 1, "artifacts": [copy.deepcopy(产物)]})
 
         with patch("Provider验收.下载验收产物", return_value=数据) as 下载:
             self.assertEqual(获取并校验候选验收(接口(), "test-token", 12, self.sha, 56), "passed")
@@ -189,6 +191,29 @@ class Provider验收测试(unittest.TestCase):
                 获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
             运行["run_attempt"] = 1
             下载.side_effect = None
+            下载.reset_mock()
+            下载.side_effect = lambda *_: (产物.update({"expired": True}) or 数据)
+            with self.assertRaisesRegex(ValueError, "产物已变化或不可用"):
+                获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
+            产物["expired"] = False
+            下载.side_effect = None
+            下载.reset_mock()
+            原摘要 = 产物["digest"]
+            下载.side_effect = lambda *_: (产物.update({"digest": "sha256:" + "0" * 64}) or 数据)
+            with self.assertRaisesRegex(ValueError, "产物已变化或不可用"):
+                获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
+            产物["digest"] = 原摘要
+            下载.side_effect = None
+            下载.reset_mock()
+
+            class 已删除接口(接口):
+                def 请求(self, 路径, 超时=30):
+                    if 路径 == "/actions/artifacts/78":
+                        return 404, {}, None
+                    return super().请求(路径, 超时=超时)
+
+            with self.assertRaisesRegex(ValueError, "产物已变化或不可用"):
+                获取并校验候选验收(已删除接口(), "test-token", 12, self.sha, 56)
             下载.reset_mock()
             下载.side_effect = lambda *_: (工作流.update({"id": 35}) or 数据)
             with self.assertRaisesRegex(ValueError, "工作流已变化"):
@@ -241,6 +266,7 @@ class Provider验收测试(unittest.TestCase):
             "/actions/workflows/provider-acceptance.yml": {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"},
             "/actions/runs/12": 运行,
             "/actions/runs/12/artifacts?per_page=100": {"total_count": 1, "artifacts": [产物]},
+            "/actions/artifacts/78": 产物,
         }
         请求 = []
 
@@ -267,7 +293,7 @@ class Provider验收测试(unittest.TestCase):
             接口._基址 = f"http://127.0.0.1:{服务器.server_port}"
             with patch("Provider验收.下载验收产物", return_value=数据):
                 self.assertEqual(获取并校验候选验收(接口, "isolated-test", 12, self.sha, 56), "passed")
-            self.assertEqual([路径 for 路径, _ in 请求], list(响应) + ["/actions/workflows/provider-acceptance.yml", "/actions/runs/12"])
+            self.assertEqual([路径 for 路径, _ in 请求], list(响应)[:3] + ["/actions/workflows/provider-acceptance.yml", "/actions/runs/12", "/actions/artifacts/78"])
             self.assertTrue(all(令牌 == "Bearer isolated-test" for _, 令牌 in 请求))
         finally:
             服务器.shutdown()

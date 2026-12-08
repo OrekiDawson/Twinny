@@ -284,7 +284,12 @@ def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓�
             or 复核["id"] != 运行编号 or type(复核.get("run_attempt")) is not int
             or 复核["run_attempt"] != 运行["run_attempt"]):
         raise ValueError("验收工作流运行已变化")
-    结果 = 校验候选验收(复核, 产物, 内容, 候选提交, 仓库编号, 工作流编号)
+    状态, _, 复核产物 = 接口.请求(f"/actions/artifacts/{产物['id']}", 超时=剩余时间(截止))
+    关键字段 = ("id", "name", "size_in_bytes", "digest", "expired", "workflow_run")
+    if (状态 != 200 or not isinstance(复核产物, dict)
+            or any(复核产物.get(字段) != 产物.get(字段) for 字段 in 关键字段)):
+        raise ValueError("验收产物已变化或不可用")
+    结果 = 校验候选验收(复核, 复核产物, 内容, 候选提交, 仓库编号, 工作流编号)
     剩余时间(截止)
     return 结果
 
