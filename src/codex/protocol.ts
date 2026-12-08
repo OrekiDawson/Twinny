@@ -337,8 +337,8 @@ export class CodexProtocolClient extends EventEmitter {
 
     if (this.bridgeControl && parsed.method === this.bridgeControl.method && isRecord(parsed.params)
         && parsed.params.type === "upstream/notification" && isRecord(parsed.params.message)) {
-      const event = parsed.params.event;
       const original = parsed.params.message;
+      const event = resolveBridgeNotificationEvent(original, parsed.params.event);
       this.bridgeNotificationEvents.set(original, event);
       parsed = original;
     }
@@ -452,6 +452,19 @@ export class CodexProtocolClient extends EventEmitter {
     }
     this.pending.clear();
   }
+}
+
+function resolveBridgeNotificationEvent(message: Record<string, unknown>, event: unknown): unknown {
+  if (!isRecord(event) || event.type !== "thread/nameRange") return event;
+  if (!isRecord(message.params) || typeof event.field !== "number" || !Number.isInteger(event.field)
+      || event.field < 0 || event.field >= 6 || !Array.isArray(event.range) || event.range.length !== 4
+      || !event.range.every((value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0)) return undefined;
+  const thread = message.params[["threadId", "thread_id"][Math.floor(event.field / 3)]];
+  const name = message.params[["name", "threadName", "thread_name"][event.field % 3]];
+  const [threadStart, threadEnd, nameStart, nameEnd] = event.range as number[];
+  if (typeof thread !== "string" || typeof name !== "string" || threadStart >= threadEnd || threadEnd > thread.length
+      || nameStart >= nameEnd || nameEnd > name.length) return undefined;
+  return { type: "thread/nameUpdated", threadId: thread.slice(threadStart, threadEnd), name: name.slice(nameStart, nameEnd) };
 }
 
 export function createInitializeParams(

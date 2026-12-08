@@ -20,7 +20,7 @@ describe("原生桥接客户端请求取消", () => {
     output.end(`${JSON.stringify(["NABCBD", message])}\n`);
     await ended;
     expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ method: transport.控制方法, params: {
-      type: "upstream/notification", message, event: { type: "thread/nameUpdated", threadId: "t", name: "😀" }
+      type: "upstream/notification", message, event: { type: "thread/nameRange", field: 0, range: [1, 2, 1, 3] }
     } });
   });
   it("拒绝无效的紧凑范围帧", async () => {
@@ -128,7 +128,11 @@ describe("原生桥接客户端请求取消", () => {
       if (extra) expect(chunks).toHaveLength(0);
       else {
         expect(lines).toHaveLength(1);
-        expect(JSON.parse(lines[0])).toEqual({ method: transport.控制方法, params: { type: "upstream/notification", message, event: { type: "thread/nameUpdated", threadId: "t", name } } });
+        const event = compact
+          ? { type: "thread/nameRange", field: 0, range: [1, 2, 1, name.length + 1] }
+          : { type: "thread/nameUpdated", threadId: "t", name };
+        expect(JSON.parse(lines[0])).toEqual({ method: transport.控制方法, params: { type: "upstream/notification", message, event } });
+        if (compact) expect(Buffer.byteLength(lines[0])).toBeLessThan(max + 512);
       }
     }
   }, 30000);

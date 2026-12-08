@@ -32,7 +32,7 @@ function 解码名称范围(帧: unknown): { message: Record<string, unknown>; e
   const 线程 = 参数[["threadId", "thread_id"][Math.floor(字段 / 3)]];
   const 名称 = 参数[["name", "threadName", "thread_name"][字段 % 3]];
   if (typeof 线程 !== "string" || typeof 名称 !== "string" || 范围[0] >= 范围[1] || 范围[1] > 线程.length || 范围[2] >= 范围[3] || 范围[3] > 名称.length) return;
-  return { message: 帧[1], event: { type: "thread/nameUpdated", threadId: 线程.slice(范围[0], 范围[1]), name: 名称.slice(范围[2], 范围[3]) } };
+  return { message: 帧[1], event: { type: "thread/nameRange", field: 字段, range: 范围 } };
 }
 
 type 命令等待响应 = {

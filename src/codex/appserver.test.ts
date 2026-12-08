@@ -184,6 +184,27 @@ describe("Codex app-server process tree", () => {
 });
 
 describe("CodexAppServer", () => {
+  it.each([
+    ["A", "threadId", "name"], ["B", "threadId", "threadName"], ["C", "threadId", "thread_name"],
+    ["D", "thread_id", "name"], ["E", "thread_id", "threadName"], ["F", "thread_id", "thread_name"]
+  ])("紧凑名称帧恢复字段组合 %s", async (marker, threadField, nameField) => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      bridgeControl: { method: transport.控制方法, onEvent: () => {} }
+    });
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir() });
+    (server as unknown as { attachProtocolNotifications: (protocol: CodexProtocolClient, native: boolean) => void })
+      .attachProtocolNotifications(protocol, true);
+    const updates: unknown[] = [];
+    server.on("threadNameUpdated", (update) => updates.push(update));
+    protocol.start();
+    output.end(`${JSON.stringify([`N${marker}BCBD`, { method: "thread/name/updated", params: {
+      [threadField]: " t ", [nameField]: " 😀 "
+    } }])}\n`);
+    await protocol.waitForDrain();
+    expect(updates).toEqual([{ threadId: "t", name: "😀" }]);
+  });
   it("旧桥和紧凑帧均先分发原始通知且只更新一次", async () => {
     const output = new PassThrough();
     const transport = new 原生桥接传输(output, new PassThrough());
