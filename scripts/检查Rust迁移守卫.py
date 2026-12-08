@@ -214,6 +214,13 @@ def 明确的字符串范围(源码):
                 continue
             # 局部启发式：排除关键字后的 JSX，不代表已解析完整表达式。
             区间起点 = max(0, 位置 - 512)
+            条件 = re.search(r"(?<![\w$])if[ \t]*\([ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
+            if (条件 and (区间起点 + 条件.start() == 0
+                        or not 是JS标识符组成字符(源码[区间起点 + 条件.start() - 1]))
+                    and 条件.group(1) not in ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
+                    and re.match(r"[A-Za-z_$][\w$]*[ \t]*\)", 源码[右侧:右侧 + 512], re.ASCII)):
+                位置 += 1
+                continue
             初始化 = re.search(r"(?<![\w$])(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*[A-Za-z_$][\w$]*[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
             if (初始化 and (区间起点 + 初始化.start() == 0
                         or not 是JS标识符组成字符(源码[区间起点 + 初始化.start() - 1]))
@@ -262,8 +269,8 @@ def 明确的字符串范围(源码):
                 continue
             # 只识别完整的简单声明，其他正则与除法歧义仍停止排除。
             区间起点 = max(0, 位置 - 512)
-            声明 = re.search(r"(?:\A|;)[ \t\r\n]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
-            if (声明 and (区间起点 == 0 or 声明.start() > 0 or 源码[区间起点] == ";")
+            声明 = re.search(r"(?:\A|[;{])[ \t\r\n]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
+            if (声明 and (区间起点 == 0 or 声明.start() > 0 or 源码[区间起点] in ";{")
                     and 声明.group(1) not in ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
                     and 除法右操作数模式.match(源码, 位置 + 1)):
                 位置 += 1
