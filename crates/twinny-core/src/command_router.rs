@@ -491,9 +491,10 @@ impl 审查协调器 {
     pub fn 标记完成(&mut self, 键: &拉取请求键, 完成: 完成审查) {
         self.活动.remove(键);
         let 记录 = self.完成.entry(键.clone()).or_default();
-        if !记录.contains(&完成) {
-            记录.push(完成);
+        if let Some(位置) = 记录.iter().position(|项| 项 == &完成) {
+            记录.remove(位置);
         }
+        记录.push(完成);
     }
 
     pub fn 标记失败(&mut self, 键: &拉取请求键) {
@@ -1041,6 +1042,27 @@ mod tests {
                 兼容回执: false
             }
         );
+    }
+
+    #[test]
+    fn 重复确认的审查证据成为最近复用结果() {
+        let mut 协调器 = 审查协调器::default();
+        let 键 = 拉取请求();
+        let 签名 = 审查签名("head", 审查类型::增量);
+        let 甲 = 完成审查 {
+            签名: 签名.clone(),
+            已审提交: "head".into(),
+            来源链接: "https://example.test/a".into(),
+            远端运行标识: Some("a".into()),
+        };
+        let mut 乙 = 甲.clone();
+        乙.来源链接 = "https://example.test/b".into();
+        乙.远端运行标识 = Some("b".into());
+        协调器.标记完成(&键, 甲.clone());
+        协调器.标记完成(&键, 乙);
+        协调器.标记完成(&键, 甲.clone());
+        assert_eq!(协调器.已完成(&键).len(), 2);
+        assert_eq!(协调器.请求审查(键, 签名), 审查请求决定::复用完成(甲));
     }
 
     #[test]
