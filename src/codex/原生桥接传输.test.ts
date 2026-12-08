@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { 原生桥接传输, 原生命令调用 } from "./原生桥接传输.js";
 import { CodexProtocolClient } from "./protocol.js";
@@ -205,6 +205,17 @@ describe("原生桥接传输", () => {
     await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
       .rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
     expect(写入).not.toHaveBeenCalled();
+  });
+
+  it("输入积压超限时拒绝派发命令", async () => {
+    const 输入 = new Writable({ write: (_块, _编码, _完成) => {} });
+    输入.write(Buffer.alloc(8 * 1024 * 1024));
+    const 写入 = vi.spyOn(输入, "write");
+    const 调用 = new 原生命令调用(new 原生桥接传输(new PassThrough(), 输入));
+    await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
+      .rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
+    expect(写入).not.toHaveBeenCalled();
+    输入.destroy();
   });
 });
 
