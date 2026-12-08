@@ -22,6 +22,7 @@ class Provider验收测试(unittest.TestCase):
         self.sha = "a" * 40
         self.记录 = {
             "candidate_sha": self.sha,
+            "run_attempt": 1,
             "authorized_targets": ["first", "second"],
             "cross_provider": {
                 "status": "passed",
@@ -84,7 +85,7 @@ class Provider验收测试(unittest.TestCase):
         with zipfile.ZipFile(缓冲, "w") as 归档:
             归档.writestr("provider-acceptance.json", json.dumps(self.记录))
         数据 = 缓冲.getvalue()
-        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+        运行 = {"id": 12, "run_attempt": 1, "workflow_id": 34, "repository": {"id": 56},
                 "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
                 "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
         产物 = {"id": 78, "name": "provider-acceptance", "expired": False, "size_in_bytes": len(数据),
@@ -175,7 +176,7 @@ class Provider验收测试(unittest.TestCase):
         with zipfile.ZipFile(缓冲, "w") as 归档:
             归档.writestr("provider-acceptance.json", json.dumps(self.记录))
         数据 = 缓冲.getvalue()
-        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+        运行 = {"id": 12, "run_attempt": 1, "workflow_id": 34, "repository": {"id": 56},
                 "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
                 "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
         产物 = {"name": "provider-acceptance", "expired": False, "size_in_bytes": len(数据),
@@ -189,6 +190,9 @@ class Provider验收测试(unittest.TestCase):
             校验候选验收({**运行, "conclusion": "failure"}, 产物, 数据, self.sha, 56, 34)
         with self.assertRaises(ValueError):
             校验候选验收(运行, 产物, 数据, "b" * 40, 56, 34)
+        for 尝试 in (2, True, None):
+            with self.subTest(attempt=尝试), self.assertRaisesRegex(ValueError, "运行尝试不匹配"):
+                校验候选验收({**运行, "run_attempt": 尝试}, 产物, 数据, self.sha, 56, 34)
 
     def test_产物内容必须匹配可信摘要和大小(self):
         内容 = b"acceptance archive"
