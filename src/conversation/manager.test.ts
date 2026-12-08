@@ -6673,6 +6673,44 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(lark.removeReaction).toHaveBeenCalledWith({ messageId: "m1", reactionId: "r_m1" }));
   });
 
+  it("serializes Kody commands and rejects requests beyond the queue limit", async () => {
+    const { repository } = createRepository();
+    const 首个结果 = deferred<{ display: string }>();
+    const codex = createCodex({
+      执行原生命令: vi.fn().mockImplementationOnce(() => 首个结果.promise).mockResolvedValue({ display: "完成" })
+    });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+
+    for (let 序号 = 1; 序号 <= 5; 序号++) {
+      manager.submitIncoming(message(`kody_${序号}`, "/kody status"));
+    }
+    await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_5"]));
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+    首个结果.resolve({ display: "完成" });
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["kody_4"]));
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(4);
+  });
+
+  it("marks queued Kody commands failed during shutdown", async () => {
+    const { repository } = createRepository();
+    const 首个结果 = deferred<{ display: string }>();
+    const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
+    const manager = createManager({ repository, codex });
+
+    manager.submitIncoming(message("kody_1", "/kody status"));
+    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("kody_2", "/kody status"));
+    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ larkMessageId: "kody_2" })
+    ));
+    await manager.shutdown();
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_2"]);
+    首个结果.resolve({ display: "完成" });
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["kody_1"]));
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+  });
+
   it("sends Kody group results only to the requesting user", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);

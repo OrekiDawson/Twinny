@@ -1343,6 +1343,8 @@ type WorkspaceCommandTarget =
 
 interface ConversationState {
   controlQueue: SerialQueue;
+  Kody命令队列: SerialQueue;
+  待执行Kody消息: Set<string>;
   submittedMessages: Map<string, IncomingLarkMessage>;
   processingMessage?: IncomingLarkMessage;
   active?: ActiveTurn;
@@ -1961,6 +1963,9 @@ export class ConversationManager {
       }
       state.submittedMessages.clear();
       state.processingMessage = undefined;
+      const 待执行Kody消息 = [...state.待执行Kody消息];
+      state.待执行Kody消息.clear();
+      await this.markMessagesFailedBestEffort(待执行Kody消息);
       state.queueNextMessage = false;
       await this.clearPendingMessagesBestEffort(state);
       await this.interruptSideTurnsForShutdown(state);
@@ -2893,7 +2898,25 @@ export class ConversationManager {
       const 控制路由: ParsedCommand = { kind: "help" };
       const route = await this.recordIncomingMessage(state, context, message, 控制路由);
       const 工作树 = state.active?.workspace;
-      void this.handleKodyCommand(工作树, context, message, 原生命令输入).catch(async (error) => {
+      if (this.shuttingDown) {
+        await this.markMessagesFailedBestEffort([message.messageId]);
+        return;
+      }
+      if (state.Kody命令队列.depth >= 4) {
+        await this.markMessagesFailedBestEffort([message.messageId]);
+        await this.handleSubmittedMessageFailure(message, new Error("当前会话的 Kody 命令队列已满，请稍后重试。"));
+        this.captureMessageReceived(state, context, message, route, state.pendingBatch.length);
+        return;
+      }
+      state.待执行Kody消息.add(message.messageId);
+      void state.Kody命令队列.enqueue(async () => {
+        if (!state.待执行Kody消息.delete(message.messageId)) return;
+        if (this.shuttingDown) {
+          await this.markMessagesFailedBestEffort([message.messageId]);
+          return;
+        }
+        await this.handleKodyCommand(工作树, context, message, 原生命令输入);
+      }).catch(async (error) => {
         await this.markMessagesFailedBestEffort([message.messageId]);
         await this.handleSubmittedMessageFailure(message, error);
       });
@@ -12495,6 +12518,8 @@ export class ConversationManager {
     }
     const state: ConversationState = {
       controlQueue: new SerialQueue(),
+      Kody命令队列: new SerialQueue(),
+      待执行Kody消息: new Set(),
       submittedMessages: new Map(),
       suspendedActiveTurns: [],
       sideTurns: new Map(),
