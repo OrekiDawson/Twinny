@@ -16,6 +16,7 @@ function App() {
   const [sessions, setSessions] = useState<{id: string; preview: string; status: string | null}[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
@@ -77,12 +78,15 @@ function App() {
     catch { setHistoryError(true); }
     finally { setOpening(false); }
   }
-  async function refreshSessions() {
+  async function refreshSessions(cursor: string | null = null) {
+    if (loadingSessions) return;
     setLoadingSessions(true);
     setSessionError(false);
-    setSessions(null);
+    if (!cursor) { setSessions(null); setNextCursor(null); }
     try {
-      setSessions(await invoke("list_sessions"));
+      const page = await invoke<{sessions: {id: string; preview: string; status: string | null}[]; next_cursor: string | null}>("list_sessions", { cursor });
+      setSessions(previous => cursor ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))] : page.sessions);
+      setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
     } catch {
       setSessionError(true);
     } finally {
@@ -101,8 +105,9 @@ function App() {
   return <div className="app">
     <header><strong>Twinny</strong><span>{t.workspace}</span><small role="status">{host ? `${t.version} ${host.version}` : failed ? t.hostUnavailable : t.loading}</small></header>
     <main>
-      <aside><h2>{t.sessions}</h2><button onClick={refreshSessions} disabled={loadingSessions}>{t.refresh}</button>
-        {loadingSessions ? <p role="status">{t.sessionLoading}</p> : sessionError ? <p role="status">{t.sessionFailed}</p> : sessions === null ? <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><button className="session" disabled={opening} onClick={() => openSession(session.id)}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></button></li>)}</ul>}
+      <aside><h2>{t.sessions}</h2><button onClick={() => void refreshSessions()} disabled={loadingSessions}>{t.refresh}</button>
+        {sessions === null ? !loadingSessions && !sessionError && <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><button className="session" disabled={opening} onClick={() => openSession(session.id)}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></button></li>)}</ul>}
+        {loadingSessions && <p role="status">{t.sessionLoading}</p>}{sessionError && <p role="alert">{t.sessionFailed}</p>}{nextCursor && <button disabled={loadingSessions} onClick={() => void refreshSessions(nextCursor)}>{t.loadMore}</button>}
       </aside>
       <section><h1>{t.activity}</h1>{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{goal.status}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{history.status || t.sessionUnknown}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus}: {history.recovered_turn_status}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} /><button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && <p>{t.activityUnavailable}</p>}</section>
       <aside><h2>{t.review}</h2><p>{t.reviewUnavailable}</p><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>

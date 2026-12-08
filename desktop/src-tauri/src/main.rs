@@ -58,6 +58,12 @@ struct Session {
 }
 
 #[derive(serde::Serialize)]
+struct SessionPage {
+    sessions: Vec<Session>,
+    next_cursor: Option<String>,
+}
+
+#[derive(serde::Serialize)]
 struct SessionHistory {
     id: String,
     status: Option<String>,
@@ -408,26 +414,33 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
     result
 }
 
-fn parse_sessions(value: Value) -> Result<Vec<Session>, &'static str> {
+fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {
     let data = value.pointer("/result/data").and_then(Value::as_array).ok_or("invalid_response")?;
-    data.iter().map(|item| {
+    let next_cursor = match value.pointer("/result/nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(cursor)) if !cursor.is_empty() && cursor.len() <= 16384 => Some(cursor.clone()),
+        _ => return Err("invalid_response"),
+    };
+    let sessions = data.iter().map(|item| {
         let id = item.get("id").and_then(Value::as_str).filter(|v| !v.is_empty()).ok_or("invalid_response")?;
         Ok(Session {
             id: id.to_owned(),
             preview: item.get("preview").and_then(Value::as_str).unwrap_or("").chars().take(200).collect(),
             status: item.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
         })
-    }).collect()
+    }).collect::<Result<Vec<_>, &'static str>>()?;
+    Ok(SessionPage { sessions, next_cursor })
 }
 
 #[tauri::command]
-async fn list_sessions() -> Result<Vec<Session>, &'static str> {
+async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static str> {
+    if cursor.as_ref().is_some_and(|v| v.is_empty() || v.len() > 16384) { return Err("invalid_cursor"); }
     let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
     let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
-        let response = process.request(2, "thread/list", json!({"limit": 50})).await.map_err(|_| "request_failed")?;
+        let response = process.request(2, "thread/list", json!({"limit": 50, "cursor": cursor})).await.map_err(|_| "request_failed")?;
         parse_sessions(response)
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() {
@@ -554,16 +567,29 @@ mod tests {
     }
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=pages"]
+    async fn requests_next_session_page() {
+        let first = list_sessions(None).await.unwrap();
+        assert_eq!(first.sessions[0].id, "first");
+        let second = list_sessions(first.next_cursor).await.unwrap();
+        assert_eq!(second.sessions[0].id, "second");
+        assert!(second.next_cursor.is_none());
+    }
+
     #[test]
     fn parses_rpc_envelope_and_rejects_errors() {
         let sessions = parse_sessions(json!({"result": {"data": [
             {"id": "real-id", "preview": "hello", "status": {"type": "idle"}},
             {"id": "other"}
         ]}})).unwrap();
-        assert_eq!(sessions.len(), 2);
-        assert_eq!(sessions[0].id, "real-id");
-        assert_eq!(sessions[0].status.as_deref(), Some("idle"));
-        assert_eq!(sessions[1].status, None);
+        assert_eq!(sessions.sessions.len(), 2);
+        assert_eq!(sessions.sessions[0].id, "real-id");
+        assert_eq!(sessions.sessions[0].status.as_deref(), Some("idle"));
+        assert_eq!(sessions.sessions[1].status, None);
+        assert!(sessions.next_cursor.is_none());
+        assert_eq!(parse_sessions(json!({"result":{"data":[],"nextCursor":"opaque"}})).unwrap().next_cursor.as_deref(), Some("opaque"));
+        assert!(parse_sessions(json!({"result":{"data":[],"nextCursor":7}})).is_err());
         assert!(parse_sessions(json!({"error": {"code": -1}})).is_err());
         assert!(parse_sessions(json!({"result": {"data": [{"id": ""}]}})).is_err());
     }

@@ -9,7 +9,15 @@ fn main() {
         let response = if line.contains("\"method\":\"initialize\"") {
             Some("{\"id\":1,\"result\":{}}")
         } else if line.contains("\"method\":\"thread/list\"") {
-            Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-session\",\"preview\":\"Fixture session\",\"status\":{\"type\":\"idle\"}},{\"id\":\"fixture-other\",\"preview\":\"Other fixture\",\"status\":{\"type\":\"idle\"}}]}}")
+            if mode == "pages" && line.contains("\"cursor\":\"page-two\"") {
+                Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"second\"}],\"nextCursor\":null}}")
+            } else if mode == "pages" && line.contains("\"cursor\":null") {
+                Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"first\"}],\"nextCursor\":\"page-two\"}}")
+            } else if mode == "pages" {
+                Some("{\"id\":2,\"error\":{\"code\":-32602,\"message\":\"bad cursor\"}}")
+            } else {
+                Some("{\"id\":2,\"result\":{\"data\":[{\"id\":\"fixture-session\",\"preview\":\"Fixture session\",\"status\":{\"type\":\"idle\"}},{\"id\":\"fixture-other\",\"preview\":\"Other fixture\",\"status\":{\"type\":\"idle\"}}]}}")
+            }
         } else if line.contains("\"method\":\"thread/resume\"") {
             if mode == "resume_dispatch" {
                 writeln!(output, "{{\"method\":\"turn/started\",\"params\":{{\"threadId\":\"fixture-session\",\"turn\":{{\"id\":\"queued-turn\"}}}}}}").unwrap();
