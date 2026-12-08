@@ -175,7 +175,9 @@ struct 配置 {
     测试闸门: Option<Arc<测试闸门>>,
 }
 
-fn 解析会话名称通知(消息: &Value) -> Option<(usize, usize)> {
+fn 解析会话名称通知(
+    消息: &Value,
+) -> Option<((usize, usize, usize), (usize, usize, usize))> {
     if 消息.get("id").is_some() || 消息.get("method")?.as_str()? != "thread/name/updated" {
         return None;
     }
@@ -184,7 +186,11 @@ fn 解析会话名称通知(消息: &Value) -> Option<(usize, usize)> {
         键.iter().enumerate().find_map(|(位置, 键)| {
             let 文本 = 参数.get(*键)?.as_str()?;
             let 文本 = 文本.trim_matches(|字符: char| matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'));
-            (!文本.is_empty()).then_some(位置)
+            if 文本.is_empty() { return None; }
+            let 原文 = 参数.get(*键)?.as_str()?;
+            let 起点 = 原文[..原文.len() - 原文.trim_start_matches(|字符: char| matches!(字符, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')).len()].encode_utf16().count();
+            let 终点 = 起点 + 文本.encode_utf16().count();
+            Some((位置, 起点, 终点))
         })
     };
     Some((
@@ -366,12 +372,31 @@ fn 输出(
     Ok(())
 }
 
-fn 上游通知帧(消息: Value) -> Value {
-    // Keep the type exactly as long as "upstream", so the original frame limit is unchanged.
-    let 类型 = 解析会话名称通知(&消息)
-        .map(|(线程, 名称)| format!("name/{线程}{名称}_"))
-        .unwrap_or_else(|| "upstream".to_owned());
-    json!({"type":类型, "message":消息})
+fn 上游通知帧(消息: Value, 范围协议: bool) -> Value {
+    if let Some((线程, 名称)) = 解析会话名称通知(&消息) {
+        if 范围协议
+            && [线程.1, 线程.2, 名称.1, 名称.2]
+                .iter()
+                .all(|值| *值 < (1 << 25))
+        {
+            const 字母: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut 标记 = String::from("N");
+            标记.push(字母[线程.0 * 3 + 名称.0] as char);
+            for mut 值 in [线程.1, 线程.2, 名称.1, 名称.2] {
+                loop {
+                    let 末段 = 值 < 32;
+                    标记.push(字母[(值 & 31) | if 末段 { 0 } else { 32 }] as char);
+                    值 >>= 5;
+                    if 末段 {
+                        break;
+                    }
+                }
+            }
+            return json!([标记, 消息]);
+        }
+        return json!({"type":format!("name/{}{}_", 线程.0, 名称.0), "message":消息});
+    }
+    json!({"type":"upstream", "message":消息})
 }
 
 fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
@@ -1148,7 +1173,7 @@ async fn 运行(
                         && let Some(项) = 活动.get_mut(线程) {
                         项.诊断.结束轮次(轮次, 状态);
                     }
-                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v)) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v, std::env::var_os("TWINNY_NAME_RANGE_V1").as_deref() == Some(std::ffi::OsStr::new("1")))) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
@@ -2189,18 +2214,15 @@ mod tests {
         use super::*;
         let 消息 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"x".repeat(1024 * 1024)}});
         let 原始 = json!({"type":"upstream","message":消息.clone()});
-        let 帧 = 上游通知帧(消息);
-        assert_eq!(
-            serde_json::to_vec(&帧).unwrap().len(),
-            serde_json::to_vec(&原始).unwrap().len()
-        );
-        assert_eq!(帧["type"], "name/00_");
+        let 帧 = 上游通知帧(消息, true);
+        assert!(serde_json::to_vec(&帧).unwrap().len() <= serde_json::to_vec(&原始).unwrap().len());
+        assert!(帧[0].as_str().unwrap().starts_with('N'));
     }
     #[test]
     fn 名称通知在队列和字节边界整体交付() {
         use super::*;
         let 原始 = json!({"method":"thread/name/updated","params":{"threadId":"t","name":"n"}});
-        let 帧 = 上游通知帧(原始.clone());
+        let 帧 = 上游通知帧(原始.clone(), true);
         let 大小 = serde_json::to_vec(&帧).unwrap().len();
         let (发送, mut 接收) = mpsc::channel(1);
         let 字节 = AtomicUsize::new(0);
@@ -2209,8 +2231,8 @@ mod tests {
         assert!(输出(&发送, &字节, 帧.clone()).is_err());
         assert_eq!(字节.load(Ordering::Acquire), 大小);
         let 收到: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
-        assert_eq!(收到["message"], 原始);
-        assert_eq!(收到["type"], "name/00_");
+        assert_eq!(收到[1], 原始);
+        assert!(收到[0].as_str().unwrap().starts_with('N'));
         assert!(接收.try_recv().is_err());
         字节.store(输出字节上限 - 大小 + 1, Ordering::Release);
         assert!(输出(&发送, &字节, 帧).is_err());
@@ -2224,14 +2246,14 @@ mod tests {
             解析会话名称通知(
                 &json!({"method":"thread/name/updated","params":{"threadId":"  ","thread_id":"\u{feff} t ","name":null,"threadName":" 标题 ","thread_name":"other"}})
             ),
-            Some((1, 1))
+            Some(((1, 2, 3), (1, 1, 3)))
         );
         assert_eq!(
             解析会话名称通知(
                 &json!({"method":"thread/name/updated","params":{"threadId":"\u{0085}","name":"x"}})
             )
             .unwrap(),
-            (0, 0)
+            ((0, 0, 1), (0, 0, 1))
         );
         for 消息 in [
             json!({"method":"thread/name/updated","id":null,"params":{"threadId":"t","name":"n"}}),
@@ -2241,6 +2263,23 @@ mod tests {
         ] {
             assert!(解析会话名称通知(&消息).is_none());
         }
+    }
+    #[test]
+    fn 紧凑范围帧最坏开销不超过旧信封() {
+        use super::*;
+        let 消息 = json!({"method":"thread/name/updated","params":{"threadId":format!("{}😀{}", " ".repeat(500_000), " ".repeat(500_000)),"name":format!("{}x{}", " ".repeat(500_000), " ".repeat(500_000))}});
+        let 旧帧 = json!({"type":"upstream","message":消息.clone()});
+        assert!(
+            serde_json::to_vec(&上游通知帧(消息.clone(), true))
+                .unwrap()
+                .len()
+                <= serde_json::to_vec(&旧帧).unwrap().len()
+        );
+        assert_eq!(
+            解析会话名称通知(&消息),
+            Some(((0, 500_000, 500_002), (0, 500_000, 500_001)))
+        );
+        assert_eq!(上游通知帧(消息, false)["type"], "name/00_");
     }
     use super::*;
 

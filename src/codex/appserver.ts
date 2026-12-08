@@ -220,6 +220,7 @@ export class CodexAppServer extends EventEmitter {
       }, process.platform),
       windowsVerbatimArguments: invocation.windowsVerbatimArguments
     };
+    if (this.options.nativeBridgeBinary) spawnOptions.env = { ...spawnOptions.env, TWINNY_NAME_RANGE_V1: "1" };
     const child = spawn(invocation.command, invocation.args, spawnOptions);
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 
@@ -335,8 +336,8 @@ export class CodexAppServer extends EventEmitter {
       this.emit("notification", message);
       const event = native ? protocol.bridgeNotificationEvent(message) : undefined;
       const frame = event as { type?: unknown; threadId?: unknown; name?: unknown } | undefined;
-      const update = native
-        ? frame?.type === "thread/nameUpdated" && typeof frame.threadId === "string" && typeof frame.name === "string"
+      const update = frame?.type === "thread/nameUpdated"
+        ? typeof frame.threadId === "string" && typeof frame.name === "string"
           ? { threadId: frame.threadId, name: frame.name } : undefined
         : parseCodexThreadNameUpdatedNotification(message);
       if (update) {

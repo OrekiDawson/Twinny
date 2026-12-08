@@ -6,6 +6,35 @@ const 消息上限 = 8 * 1024 * 1024;
 const 命令等待上限 = 64;
 const 命令输入上限 = 64 * 1024;
 
+function 解码名称范围(帧: unknown): { message: Record<string, unknown>; event: unknown } | undefined {
+  if (!Array.isArray(帧) || 帧.length !== 2 || typeof 帧[0] !== "string" || !是对象(帧[1])) return;
+  const 标记 = 帧[0];
+  const 字母 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const 字段 = 字母.indexOf(标记[1] ?? "");
+  if (标记[0] !== "N" || 字段 < 0 || 字段 >= 6 || 标记.length > 22) return;
+  let 位置 = 2;
+  const 范围: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    let 值 = 0;
+    let 位 = 0;
+    for (;;) {
+      if (位置 >= 标记.length || 位 >= 25) return;
+      const 数字 = 字母.indexOf(标记[位置++]);
+      if (数字 < 0) return;
+      值 += (数字 & 31) * 2 ** 位;
+      位 += 5;
+      if (!(数字 & 32)) break;
+    }
+    范围.push(值);
+  }
+  if (位置 !== 标记.length || !是对象(帧[1].params)) return;
+  const 参数 = 帧[1].params;
+  const 线程 = 参数[["threadId", "thread_id"][Math.floor(字段 / 3)]];
+  const 名称 = 参数[["name", "threadName", "thread_name"][字段 % 3]];
+  if (typeof 线程 !== "string" || typeof 名称 !== "string" || 范围[0] >= 范围[1] || 范围[1] > 线程.length || 范围[2] >= 范围[3] || 范围[3] > 名称.length) return;
+  return { message: 帧[1], event: { type: "thread/nameUpdated", threadId: 线程.slice(范围[0], 范围[1]), name: 名称.slice(范围[2], 范围[3]) } };
+}
+
 type 命令等待响应 = {
   结束: ReturnType<typeof setTimeout>;
   完成: (结果: Kody执行结果) => void;
@@ -181,7 +210,10 @@ export class 原生桥接传输 {
       this.缓存页 = undefined;
       this.缓存页已用 = 0;
       try {
-        const 事件: unknown = JSON.parse(行.toString("utf8"));
+        const 原帧: unknown = JSON.parse(行.toString("utf8"));
+        const 范围帧 = Array.isArray(原帧) ? 解码名称范围(原帧) : undefined;
+        if (Array.isArray(原帧) && !范围帧) return this.失败();
+        const 事件: unknown = 范围帧 ? { type: "upstream", message: 范围帧.message, derivedEvent: 范围帧.event } : 原帧;
         if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
         const 名称字段 = /^name\/([01])([012])_$/.exec(事件.type);
         const 上游帧 = 事件.type === "upstream" || 名称字段 !== null;

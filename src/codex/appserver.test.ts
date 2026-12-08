@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import os from "node:os";
 import path from "node:path";
 import { parse, type TomlTable } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CodexProtocolClient } from "./protocol.js";
+import { 原生桥接传输 } from "./原生桥接传输.js";
 import {
   CodexAppServer,
   ProfileCodexAppServerPool,
@@ -181,6 +184,28 @@ describe("Codex app-server process tree", () => {
 });
 
 describe("CodexAppServer", () => {
+  it("旧桥和紧凑帧均先分发原始通知且只更新一次", async () => {
+    const output = new PassThrough();
+    const transport = new 原生桥接传输(output, new PassThrough());
+    const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
+      bridgeControl: { method: transport.控制方法, onEvent: () => {} }
+    });
+    const server = new CodexAppServer({ profile: "guest", binary: "unused", codexHome: makeTempDir() });
+    (server as unknown as { attachProtocolNotifications: (protocol: CodexProtocolClient, native: boolean) => void })
+      .attachProtocolNotifications(protocol, true);
+    const events: unknown[] = [];
+    server.on("notification", (message) => events.push(["raw", message]));
+    server.on("threadNameUpdated", (update) => events.push(["name", update]));
+    protocol.start();
+    const message = { method: "thread/name/updated", params: { thread_id: " t ", thread_name: " Title " } };
+    output.write(`${JSON.stringify({ type: "upstream", message })}\n`);
+    output.write(`${JSON.stringify({ type: "name/12_", message })}\n`);
+    output.end(`${JSON.stringify(["NFBCBG", message])}\n`);
+    await protocol.waitForDrain();
+    expect(events).toEqual(Array.from({ length: 3 }, () => [
+      ["raw", message], ["name", { threadId: "t", name: "Title" }]
+    ]).flat());
+  });
   it("retries model settings after loading a cold thread", async () => {
     const tempDir = makeTempDir();
     const captureFile = path.join(tempDir, "requests.ndjson");
