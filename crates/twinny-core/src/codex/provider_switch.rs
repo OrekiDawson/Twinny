@@ -372,7 +372,16 @@ impl 切换核验器 {
         参数.insert("model".to_owned(), json!(self.目标.模型));
         参数.insert("modelProvider".to_owned(), json!(self.目标.供应商));
         if let Some(强度) = &self.目标.推理强度 {
-            参数.insert("reasoningEffort".to_owned(), json!(强度));
+            let 配置 = 参数.entry("config").or_insert_with(|| json!({}));
+            let Some(配置) = 配置.as_object_mut() else {
+                return Err(self
+                    .记录失败(
+                        切换失败分类::残留旧供应商参数,
+                        "恢复配置必须是对象，已拒绝发送",
+                    )
+                    .unwrap_err());
+            };
+            配置.insert("model_reasoning_effort".to_owned(), json!(强度));
         }
         Ok(Value::Object(参数))
     }
@@ -394,11 +403,7 @@ impl 切换核验器 {
                 )
                 .unwrap_err());
         }
-        Ok(json!({
-            "threadId": self.基线.会话标识,
-            "model": self.目标.模型,
-            "modelProvider": self.目标.供应商,
-        }))
+        Ok(json!({"threadId": self.基线.会话标识}))
     }
 
     pub fn 核验恢复响应(&mut self, 响应: &Value) -> Result<(), 切换错误详情> {
@@ -802,10 +807,17 @@ mod tests {
         let mut 额外 = Map::new();
         额外.insert("apiKey".into(), json!("stale-secret"));
         额外.insert("persistExtendedHistory".into(), json!(true));
+        额外.insert(
+            "config".into(),
+            json!({"model_reasoning_effort":"low", "other":"preserved"}),
+        );
         let 恢复载荷 = 跨源.构造安全恢复参数("/repo", Some(&额外)).unwrap();
         assert!(恢复载荷.get("apiKey").is_none());
         assert_eq!(恢复载荷["modelProvider"], "deepseek");
         assert_eq!(恢复载荷["model"], "deepseek-chat");
+        assert_eq!(恢复载荷["config"]["model_reasoning_effort"], "medium");
+        assert_eq!(恢复载荷["config"]["other"], "preserved");
+        assert!(恢复载荷.get("reasoningEffort").is_none());
 
         // 仅配置写入后仍未确认成功
         assert!(!跨源.切换已实测成功());
@@ -837,7 +849,7 @@ mod tests {
 
         // 目标模型压缩与实际请求确认均通过
         let 压缩参数 = 跨源.构造安全手动压缩参数().unwrap();
-        assert_eq!(压缩参数["model"], "deepseek-chat");
+        assert_eq!(压缩参数, json!({"threadId":"thread-switch-1"}));
         跨源
             .核验压缩事件模型一致(&json!({
                 "method": "thread/compacted",
