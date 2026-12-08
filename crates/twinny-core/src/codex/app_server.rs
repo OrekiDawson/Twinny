@@ -200,6 +200,7 @@ pub struct AppServerProcess {
     terminated: bool,
     cleanup_error: Option<String>,
     写入时退出状态: Option<ExitStatus>,
+    写入后等待错误: Option<String>,
     写入时标准输出已关闭: bool,
     #[cfg(all(test, windows))]
     pub(super) 标准输出关闭清理测试钩子: Option<(
@@ -219,6 +220,11 @@ pub struct AppServerProcess {
     )>,
     #[cfg(test)]
     pub(super) 写入记录测试钩子: Option<Arc<std::sync::Mutex<Vec<Value>>>>,
+    #[cfg(test)]
+    pub(super) 写入失败测试钩子: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 struct StreamReadParts<'a> {
@@ -231,6 +237,7 @@ struct StreamReadParts<'a> {
     stderr_open: &'a mut bool,
     exit_drain: &'a mut Option<(ExitStatus, tokio::time::Instant)>,
     exit_drain_usage: &'a mut (usize, usize),
+    写入时退出状态: Option<&'a mut Option<ExitStatus>>,
     #[cfg(test)]
     delay_reads_until_exit: bool,
 }
@@ -248,6 +255,7 @@ async fn read_stream_event_parts(
         stderr_open,
         exit_drain,
         exit_drain_usage,
+        mut 写入时退出状态,
         #[cfg(test)]
         delay_reads_until_exit,
     } = parts;
@@ -293,6 +301,9 @@ async fn read_stream_event_parts(
         return match read {
             ReadResult::Exited(status) => {
                 let status = status.map_err(AppServerError::Io)?;
+                if let Some(已观察) = 写入时退出状态.as_deref_mut() {
+                    *已观察 = Some(status);
+                }
                 *exit_drain = Some((status, tokio::time::Instant::now() + EXIT_DRAIN_TIMEOUT));
                 continue;
             }
@@ -469,6 +480,7 @@ impl AppServerProcess {
             terminated: false,
             cleanup_error: None,
             写入时退出状态: None,
+            写入后等待错误: None,
             写入时标准输出已关闭: false,
             #[cfg(all(test, windows))]
             标准输出关闭清理测试钩子: None,
@@ -482,6 +494,8 @@ impl AppServerProcess {
             写入等待测试钩子: None,
             #[cfg(test)]
             写入记录测试钩子: None,
+            #[cfg(test)]
+            写入失败测试钩子: None,
         })
     }
 
@@ -545,7 +559,7 @@ impl AppServerProcess {
                  ),
         >,
         mut ready: Option<&mut tokio::sync::watch::Receiver<bool>>,
-        mut pending_out: Option<&mut Option<AppServerEvent>>,
+        pending_out: Option<&mut Option<AppServerEvent>>,
     ) -> Result<(), AppServerError> {
         self.ensure_usable()?;
         let encoded = serde_json::to_vec(message)?;
@@ -554,7 +568,8 @@ impl AppServerProcess {
             记录.lock().unwrap().push(message.clone());
         }
         let mut guard = ResponseDeliveryGuard::for_child(Arc::clone(&self.unusable), &self.child);
-        let initial_pending = pending_out.as_mut().and_then(|slot| slot.take());
+        let mut local_pending = None;
+        let pending = pending_out.unwrap_or(&mut local_pending);
         let result = {
             enum SendResult {
                 Written(std::io::Result<()>),
@@ -563,6 +578,7 @@ impl AppServerProcess {
                 StdoutClosed,
                 EventBufferLimit,
                 SinkError(AppServerError),
+                WriteErrorDeadline,
             }
             let stdin = &mut self.stdin;
             let write = async {
@@ -571,13 +587,11 @@ impl AppServerProcess {
                 stdin.flush().await
             };
             tokio::pin!(write);
-            let mut pending = initial_pending;
             let mut written = false;
+            let mut write_error = None;
+            let mut write_error_deadline = None;
             loop {
                 if written {
-                    if let Some(slot) = pending_out.as_mut() {
-                        **slot = pending.take();
-                    }
                     break Ok(());
                 }
                 if pending.is_none()
@@ -587,7 +601,7 @@ impl AppServerProcess {
                 {
                     match sink.as_mut().expect("sink")(event) {
                         Ok(next) => {
-                            pending = next;
+                            *pending = next;
                             if pending.is_some() {
                                 ready
                                     .as_mut()
@@ -599,11 +613,26 @@ impl AppServerProcess {
                         Err(error) => break Err(self.fail_event_handling(error).await),
                     }
                 }
+                if pending.is_none()
+                    && !self.stdout_open
+                    && !self.stderr_open
+                    && self.exit_drain.is_none()
+                    && let Some(写入错误) = write_error.take()
+                {
+                    let status = tokio::select! {
+                        status = self.child.wait_root() => Some(status),
+                        _ = tokio::time::sleep_until(write_error_deadline.expect("write error deadline")) => None,
+                    };
+                    break Err(self.记录写入后的等待结果(写入错误, status));
+                }
+                let 排空截止 = self.exit_drain.map(|(_, 截止)| 截止);
                 let step = {
                     let child = &mut self.child;
                     tokio::select! {
                         biased;
-                        result = &mut write, if !written => SendResult::Written(result),
+                        result = &mut write, if !written && write_error.is_none() => SendResult::Written(result),
+                        _ = async { tokio::time::sleep_until(write_error_deadline.expect("write error deadline")).await }, if write_error_deadline.is_some() && self.exit_drain.is_none() => SendResult::WriteErrorDeadline,
+                        _ = async { tokio::time::sleep_until(排空截止.expect("exit deadline")).await }, if write_error.is_some() && pending.is_some() && 排空截止.is_some() => SendResult::WriteErrorDeadline,
                         event = read_stream_event_parts(StreamReadParts {
                             child,
                             stdout: &mut self.stdout,
@@ -614,6 +643,7 @@ impl AppServerProcess {
                             stderr_open: &mut self.stderr_open,
                             exit_drain: &mut self.exit_drain,
                             exit_drain_usage: &mut self.exit_drain_usage,
+                            写入时退出状态: write_error.as_ref().map(|_| &mut self.写入时退出状态),
                             #[cfg(test)] delay_reads_until_exit: self.delay_reads_until_exit,
                         }), if pending.is_none() && !written => match event {
                             Err(error) => SendResult::StreamError(error),
@@ -623,7 +653,7 @@ impl AppServerProcess {
                                 if let Some(sink) = sink.as_mut() {
                                     match sink(event.event) {
                                         Ok(None) => continue,
-                                        Ok(Some(event)) => { pending = Some(event); if let Some(ready) = ready.as_mut() { ready.borrow_and_update(); } continue; },
+                                        Ok(Some(event)) => { *pending = Some(event); if let Some(ready) = ready.as_mut() { ready.borrow_and_update(); } continue; },
                                         Err(error) => SendResult::SinkError(error),
                                     }
                                 } else if queue_event_parts(
@@ -642,7 +672,7 @@ impl AppServerProcess {
                             else {
                                 let event = pending.take().expect("pending event");
                                 match sink.as_mut().expect("pending sink")(event) {
-                                    Ok(next) => { pending = next; if pending.is_some() { ready.as_mut().expect("ready").borrow_and_update(); } continue; },
+                                    Ok(next) => { *pending = next; if pending.is_some() { ready.as_mut().expect("ready").borrow_and_update(); } continue; },
                                     Err(error) => SendResult::SinkError(error),
                                 }
                             }
@@ -655,10 +685,22 @@ impl AppServerProcess {
                         continue;
                     }
                     SendResult::Written(Err(error)) => {
+                        #[cfg(test)]
+                        if let Some((到达, 放行)) = self.写入失败测试钩子.take() {
+                            let _ = 到达.send(());
+                            let _ = 放行.await;
+                        }
+                        // 写端关闭可能早于退出状态可见；在有限时间内继续读取前序事件。
                         if let Some((status, _)) = self.exit_drain {
                             self.写入时退出状态 = Some(status);
                         }
-                        break Err(AppServerError::Io(error));
+                        write_error = Some(error);
+                        write_error_deadline =
+                            Some(tokio::time::Instant::now() + EXIT_DRAIN_TIMEOUT);
+                        continue;
+                    }
+                    SendResult::WriteErrorDeadline => {
+                        break Err(AppServerError::Io(write_error.expect("write error")));
                     }
                     SendResult::StreamError(error) => {
                         self.record_cleanup_failure(&error);
@@ -667,11 +709,17 @@ impl AppServerProcess {
                     SendResult::Exited(status) => {
                         // 退出码必须在任何可取消的等待之前保存，交由连接按序转发。
                         self.写入时退出状态 = Some(status);
-                        break Err(AppServerError::ProcessExited(status.code()));
+                        break Err(write_error.map_or_else(
+                            || AppServerError::ProcessExited(status.code()),
+                            AppServerError::Io,
+                        ));
                     }
                     SendResult::StdoutClosed => {
                         // 清理等待可被取消，必须先记录已经消费的流事件。
                         self.写入时标准输出已关闭 = true;
+                        if write_error.is_some() {
+                            continue;
+                        }
                         break Err(AppServerError::StdoutClosed {
                             termination_error: None,
                         });
@@ -728,6 +776,19 @@ impl AppServerProcess {
             self.terminated = true;
         }
         Ok(event.event)
+    }
+
+    fn 记录写入后的等待结果(
+        &mut self,
+        写入错误: std::io::Error,
+        等待结果: Option<std::io::Result<ExitStatus>>,
+    ) -> AppServerError {
+        match 等待结果 {
+            Some(Ok(status)) => self.写入时退出状态 = Some(status),
+            Some(Err(error)) => self.写入后等待错误 = Some(error.to_string()),
+            None => {}
+        }
+        AppServerError::Io(写入错误)
     }
 
     pub(crate) fn 取写入时退出状态(&mut self) -> Option<ExitStatus> {
@@ -1105,6 +1166,7 @@ impl AppServerProcess {
             stderr_open: &mut self.stderr_open,
             exit_drain: &mut self.exit_drain,
             exit_drain_usage: &mut self.exit_drain_usage,
+            写入时退出状态: None,
             #[cfg(test)]
             delay_reads_until_exit: self.delay_reads_until_exit,
         })
@@ -1151,7 +1213,8 @@ impl AppServerProcess {
     /// managed process's cached report.
     pub async fn 清理报告(&mut self) -> CleanupReport {
         self.unusable.store(true, Ordering::Release);
-        let report = self.child.cleanup_report().await;
+        let mut report = self.child.cleanup_report().await;
+        report.先前根进程等待错误 = self.写入后等待错误.clone();
         self.terminated = true;
         self.cleanup_error = match &report.tree {
             TreeCleanup::Failed { reason } => Some(reason.clone()),
@@ -1633,6 +1696,14 @@ pub(super) mod tests {
         test_app_server_with_unix_shell("sh", windows_script, unix_script).await
     }
 
+    #[cfg(unix)]
+    pub(in crate::codex) async fn test_app_server_with_unix_args(
+        unix_script: &str,
+        args: &[&std::ffi::OsStr],
+    ) -> AppServerProcess {
+        test_app_server_with_unix_shell_and_args("sh", "", unix_script, args).await
+    }
+
     #[tokio::test]
     async fn root_exit_before_pipe_readiness_still_delivers_notification() {
         let mut process = test_app_server(
@@ -1715,8 +1786,12 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn write_error_preserves_already_observed_root_exit() {
-        let mut process = test_app_server("exit 7", "exit 7").await;
+    async fn write_error_drains_notification_before_already_observed_root_exit() {
+        let mut process = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"before-exit"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"before-exit"}'; exit 7"#,
+        )
+        .await;
         let status = process.child.wait_root().await.unwrap();
         process.exit_drain = Some((
             status,
@@ -1729,10 +1804,163 @@ pub(super) mod tests {
                 .await
                 .is_err()
         );
+        assert!(matches!(
+            super::pop_queued_event(&mut process.queued_events, &mut process.queued_event_bytes),
+            Some(AppServerEvent::Notification(value)) if value["method"] == "before-exit"
+        ));
         assert_eq!(
             process.取写入时退出状态().and_then(|status| status.code()),
             Some(7)
         );
+    }
+
+    #[tokio::test]
+    async fn 写入失败先于退出状态读取时仍按序排空通知() {
+        let mut 进程 = test_app_server(
+            r#"[Console]::Out.WriteLine('{"method":"before-exit"}'); [Console]::Out.Flush(); exit 7"#,
+            r#"printf '%s\n' '{"method":"before-exit"}'; exit 7"#,
+        )
+        .await;
+        进程.child.wait_root().await.unwrap();
+
+        assert!(
+            进程
+                .send(&serde_json::json!({"method": "test"}))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            super::pop_queued_event(&mut 进程.queued_events, &mut 进程.queued_event_bytes),
+            Some(AppServerEvent::Notification(值)) if 值["method"] == "before-exit"
+        ));
+        assert_eq!(
+            进程.取写入时退出状态().and_then(|状态| 状态.code()),
+            Some(7)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 写端关闭但根进程仍运行时有限等待并保留写入错误() {
+        let mut 进程 = test_app_server(
+            "",
+            r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; sleep 60"#,
+        )
+        .await;
+        assert!(matches!(
+            进程.next_event().await.unwrap(),
+            AppServerEvent::Notification(值) if 值["method"] == "ready"
+        ));
+        let 结果 = tokio::time::timeout(
+            Duration::from_secs(3),
+            进程.send(&serde_json::json!({"method": "test"})),
+        )
+        .await
+        .expect("写入失败后的等待必须有界");
+        assert!(matches!(结果, Err(super::AppServerError::Io(_))));
+        进程.清理报告().await;
+    }
+
+    #[tokio::test]
+    async fn 写入失败时背压保留通知和已观察的退出状态() {
+        for 取消 in [false, true] {
+            let mut 进程 = test_app_server(
+                r#"[Console]::Out.WriteLine('{"method":"before-exit"}'); [Console]::Out.Flush(); exit 7"#,
+                r#"printf '%s\n' '{"method":"before-exit"}'; exit 7"#,
+            )
+            .await;
+            进程.child.wait_root().await.unwrap();
+            进程.delay_reads_until_exit = true;
+            let (_发送, mut 就绪) = tokio::sync::watch::channel(false);
+            let mut 待入队 = None;
+            let (已暂存, 等待暂存) = tokio::sync::oneshot::channel();
+            let mut 已暂存 = Some(已暂存);
+            let mut 回调 = |事件| {
+                if let Some(通知) = 已暂存.take() {
+                    let _ = 通知.send(());
+                }
+                Ok(Some(事件))
+            };
+            let 请求 = serde_json::json!({"method": "test"});
+            {
+                let 发送 =
+                    进程.send_with_backpressured_sink(&请求, &mut 回调, &mut 就绪, &mut 待入队);
+                tokio::pin!(发送);
+                tokio::select! {
+                    结果 = &mut 发送 => panic!("通知暂存前发送已结束：{结果:?}"),
+                    结果 = tokio::time::timeout(Duration::from_secs(5), 等待暂存) => {
+                        结果.expect("通知未暂存").unwrap();
+                    }
+                }
+                if !取消 {
+                    let 结果 = tokio::time::timeout(Duration::from_secs(3), &mut 发送)
+                        .await
+                        .expect("背压等待未结束");
+                    assert!(matches!(结果, Err(super::AppServerError::Io(_))));
+                }
+            }
+            assert!(
+                matches!(待入队, Some(AppServerEvent::Notification(值)) if 值["method"] == "before-exit")
+            );
+            assert_eq!(
+                进程.取写入时退出状态().and_then(|状态| 状态.code()),
+                Some(7)
+            );
+            进程.清理报告().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn 写入失败后的根进程等待错误独立保留() {
+        let mut 进程 = test_app_server("Start-Sleep -Seconds 5", "exec sleep 5").await;
+        let 写入错误 = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "write failed");
+        let 等待错误 = std::io::Error::other("wait failed");
+        let 结果 = 进程.记录写入后的等待结果(写入错误, Some(Err(等待错误)));
+        assert!(
+            matches!(结果, super::AppServerError::Io(返回错误) if 返回错误.kind() == std::io::ErrorKind::BrokenPipe && 返回错误.to_string() == "write failed")
+        );
+        let 报告 = 进程.清理报告().await;
+        assert_eq!(报告.先前根进程等待错误.as_deref(), Some("wait failed"));
+        assert_eq!(报告.root_wait_error, None);
+        assert!(报告.root_status.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 写端和输出均关闭时等待不会阻塞其他任务() {
+        let (完成发送, 完成接收) = std::sync::mpsc::channel();
+        let 线程 = std::thread::spawn(move || {
+            let 单线程运行时 = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            单线程运行时.block_on(async {
+                let mut 进程 = test_app_server(
+                    "",
+                    r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; exec 1>&- 2>&-; exec sleep 5"#,
+                )
+                .await;
+                assert!(matches!(
+                    进程.next_event().await.unwrap(),
+                    AppServerEvent::Notification(值) if 值["method"] == "ready"
+                ));
+                let 请求 = serde_json::json!({"method": "test"});
+                let mut 发送 = Box::pin(进程.send(&请求));
+                tokio::select! {
+                    biased;
+                    结果 = &mut 发送 => panic!("等待关闭的流阻塞了其他任务：{结果:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                let 结果 = 发送.await;
+                assert!(matches!(结果, Err(super::AppServerError::Io(_))));
+                进程.清理报告().await;
+            });
+            完成发送.send(()).unwrap();
+        });
+        完成接收
+            .recv_timeout(Duration::from_secs(3))
+            .expect("回归测试必须在外部期限内完成");
+        线程.join().unwrap();
     }
 
     #[tokio::test]
@@ -1759,6 +1987,15 @@ pub(super) mod tests {
         windows脚本: &str,
         unix_script: &str,
     ) -> AppServerProcess {
+        test_app_server_with_unix_shell_and_args(unix_shell, windows脚本, unix_script, &[]).await
+    }
+
+    async fn test_app_server_with_unix_shell_and_args(
+        unix_shell: &str,
+        windows脚本: &str,
+        unix_script: &str,
+        args: &[&std::ffi::OsStr],
+    ) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("pwsh.exe");
             command.args(["-NoProfile", "-NonInteractive", "-Command", windows脚本]);
@@ -1766,6 +2003,7 @@ pub(super) mod tests {
         } else {
             let mut command = Command::new(unix_shell);
             command.args(["-c", unix_script]);
+            command.args(args);
             command
         };
         command
@@ -1795,6 +2033,7 @@ pub(super) mod tests {
             terminated: false,
             cleanup_error: None,
             写入时退出状态: None,
+            写入后等待错误: None,
             写入时标准输出已关闭: false,
             #[cfg(windows)]
             标准输出关闭清理测试钩子: None,
@@ -1807,6 +2046,8 @@ pub(super) mod tests {
             写入等待测试钩子: None,
             #[cfg(test)]
             写入记录测试钩子: None,
+            #[cfg(test)]
+            写入失败测试钩子: None,
         }
     }
 

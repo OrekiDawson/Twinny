@@ -1381,7 +1381,12 @@ async fn 运行(
                                 continue;
                             }
                             let Some(编号) = 原始.get("id") else { break Err("raw request blocked: Goal outcome unknown or ownership unavailable".into()); };
-                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Goal outcome unknown or ownership unavailable","data":{"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}}}});
+                            let (错误码, 错误信息) = if 检查 == Some(原始检查结果::检查未完成) {
+                                ("CODEX_THREAD_ISOLATION_CHECK_UNAVAILABLE", "Thread isolation check unavailable")
+                            } else {
+                                ("CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", "Goal outcome unknown or ownership unavailable")
+                            };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":错误信息,"data":{"code":错误码}}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
@@ -1856,9 +1861,10 @@ async fn 运行(
                             _ => false,
                         };
                         let 超时 = 消息.get("requestTimeoutMs").and_then(Value::as_u64).filter(|值| *值 > 0);
+                        let 截止 = 超时.and_then(|值| tokio::time::Instant::now().checked_add(Duration::from_millis(值)));
                         let 有效 = 消息.as_object().is_some_and(|值| 值.len() == 9)
                             && !操作.is_empty() && !线程.is_empty() && !轮次.is_empty()
-                            && 代次.is_some() && 超时.is_some() && 有效参数
+                            && 代次.is_some() && 截止.is_some() && 有效参数
                             && 恢复请求编号.len() < 64
                             && (方法 == "turn/interrupt" || !配对协调.内存是否已隔离(&线程))
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
@@ -1872,8 +1878,24 @@ async fn 运行(
                             let 控制 = 控制.clone();
                             let 发送 = 恢复发送.clone();
                             let 参数 = 参数.clone();
+                            let 等待初始响应 = 运行协调表.contains_key(&线程);
+                            let 截止 = 截止.expect("validated deadline");
                             tokio::spawn(async move {
-                                if 控制.轮次请求有序(编号.clone(),twinny_core::codex::goal_controller::目标身份 { 操作, 线程, 代次: 代次.unwrap() }, 轮次, 方法, 参数, Duration::from_millis(超时.unwrap())).await.is_err() {
+                                let 身份 = || twinny_core::codex::goal_controller::目标身份 {
+                                    操作: 操作.clone(), 线程: 线程.clone(), 代次: 代次.unwrap(),
+                                };
+                                if 等待初始响应 && !matches!(tokio::time::timeout_at(截止, 控制.等待运行暂停就绪(身份())).await, Ok(Ok(()))) {
+                                    帧["error"] = 恢复错误(恢复请求错误::不可用);
+                                    let _ = 发送.send((编号, 帧)).await;
+                                    return;
+                                }
+                                let 剩余 = 截止.saturating_duration_since(tokio::time::Instant::now());
+                                if 剩余.is_zero() {
+                                    帧["error"] = 恢复错误(恢复请求错误::不可用);
+                                    let _ = 发送.send((编号, 帧)).await;
+                                    return;
+                                }
+                                if 控制.轮次请求有序(编号.clone(), 身份(), 轮次, 方法, 参数, 剩余).await.is_err() {
                                     帧["error"] = 恢复错误(恢复请求错误::结果未知);
                                     let _ = 发送.send((编号, 帧)).await;
                                 }
@@ -2443,17 +2465,36 @@ mod tests {
             诊断["message"],
             "Thread isolation check unavailable; notification dropped"
         );
-        桥.发送(json!({"type":"send","message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
+        桥.发送(json!({"type":"sendCancelable","ticket":2,"message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         let 拒绝 = 桥.读取();
         assert_eq!(拒绝["message"]["id"], 45);
+        assert_eq!(拒绝["ticket"], 2);
         assert_eq!(
             拒绝["message"]["error"]["data"]["code"],
-            "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+            "CODEX_THREAD_ISOLATION_CHECK_UNAVAILABLE"
         );
         std::fs::remove_file(目录.join("hold")).unwrap();
         let 截止 = Instant::now() + Duration::from_secs(5);
         while !目录.join("exited").exists() {
             assert!(Instant::now() < 截止, "cancelled check did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // 工作线程写入退出标记后才释放名额，允许短暂竞争并验证最终恢复。
+        let 截止 = Instant::now() + Duration::from_secs(5);
+        let mut 票据 = 3;
+        loop {
+            桥.发送(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据,"method":"test/readonly-ping","params":{"threadId":"s"}}}));
+            let 帧 = 桥.读取();
+            assert_eq!(帧["ticket"], 票据);
+            if 帧["message"]["result"] == "pong" {
+                break;
+            }
+            assert_eq!(
+                帧["message"]["error"]["data"]["code"],
+                "CODEX_THREAD_ISOLATION_CHECK_UNAVAILABLE"
+            );
+            assert!(Instant::now() < 截止, "检查名额未恢复");
+            票据 += 1;
             std::thread::sleep(Duration::from_millis(5));
         }
         桥.发送(json!({"type":"goal/run","operationId":"lease","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
@@ -3025,6 +3066,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: None,
             root_wait_error: None,
+            先前根进程等待错误: None,
             tree: TreeCleanup::Unknown {
                 reason: "secret-path".into(),
             },
@@ -3057,6 +3099,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: Some(std::process::ExitStatus::from_raw(0)),
             root_wait_error: None,
+            先前根进程等待错误: None,
             tree: TreeCleanup::Unknown {
                 reason: "unverified".into(),
             },
