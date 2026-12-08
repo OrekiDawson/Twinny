@@ -200,6 +200,7 @@ pub struct AppServerProcess {
     terminated: bool,
     cleanup_error: Option<String>,
     写入时退出状态: Option<ExitStatus>,
+    写入后等待错误: Option<String>,
     写入时标准输出已关闭: bool,
     #[cfg(all(test, windows))]
     pub(super) 标准输出关闭清理测试钩子: Option<(
@@ -469,6 +470,7 @@ impl AppServerProcess {
             terminated: false,
             cleanup_error: None,
             写入时退出状态: None,
+            写入后等待错误: None,
             写入时标准输出已关闭: false,
             #[cfg(all(test, windows))]
             标准输出关闭清理测试钩子: None,
@@ -612,12 +614,7 @@ impl AppServerProcess {
                         status = self.child.wait_root() => Some(status),
                         _ = tokio::time::sleep_until(write_error_deadline.expect("write error deadline")) => None,
                     };
-                    match status {
-                        Some(Ok(status)) => self.写入时退出状态 = Some(status),
-                        Some(Err(error)) => break Err(AppServerError::Io(error)),
-                        None => {}
-                    }
-                    break Err(AppServerError::Io(写入错误));
+                    break Err(self.记录写入后的等待结果(写入错误, status));
                 }
                 let step = {
                     let child = &mut self.child;
@@ -762,6 +759,19 @@ impl AppServerProcess {
             self.terminated = true;
         }
         Ok(event.event)
+    }
+
+    fn 记录写入后的等待结果(
+        &mut self,
+        写入错误: std::io::Error,
+        等待结果: Option<std::io::Result<ExitStatus>>,
+    ) -> AppServerError {
+        match 等待结果 {
+            Some(Ok(status)) => self.写入时退出状态 = Some(status),
+            Some(Err(error)) => self.写入后等待错误 = Some(error.to_string()),
+            None => {}
+        }
+        AppServerError::Io(写入错误)
     }
 
     pub(crate) fn 取写入时退出状态(&mut self) -> Option<ExitStatus> {
@@ -1185,7 +1195,13 @@ impl AppServerProcess {
     /// managed process's cached report.
     pub async fn 清理报告(&mut self) -> CleanupReport {
         self.unusable.store(true, Ordering::Release);
-        let report = self.child.cleanup_report().await;
+        let mut report = self.child.cleanup_report().await;
+        if let Some(先前错误) = &self.写入后等待错误 {
+            report.root_wait_error = Some(match report.root_wait_error.take() {
+                Some(清理错误) => format!("{先前错误}; {清理错误}"),
+                None => 先前错误.clone(),
+            });
+        }
         self.terminated = true;
         self.cleanup_error = match &report.tree {
             TreeCleanup::Failed { reason } => Some(reason.clone()),
@@ -1824,6 +1840,19 @@ pub(super) mod tests {
         进程.清理报告().await;
     }
 
+    #[tokio::test]
+    async fn 写入失败后的根进程等待错误独立保留() {
+        let mut 进程 = test_app_server("Start-Sleep -Seconds 5", "exec sleep 5").await;
+        let 写入错误 = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "write failed");
+        let 等待错误 = std::io::Error::other("wait failed");
+        let 结果 = 进程.记录写入后的等待结果(写入错误, Some(Err(等待错误)));
+        assert!(
+            matches!(结果, super::AppServerError::Io(error) if error.kind() == std::io::ErrorKind::BrokenPipe && error.to_string() == "write failed")
+        );
+        let 报告 = 进程.清理报告().await;
+        assert_eq!(报告.root_wait_error.as_deref(), Some("wait failed"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn 写端和输出均关闭时等待不会阻塞其他任务() {
@@ -1922,6 +1951,7 @@ pub(super) mod tests {
             terminated: false,
             cleanup_error: None,
             写入时退出状态: None,
+            写入后等待错误: None,
             写入时标准输出已关闭: false,
             #[cfg(windows)]
             标准输出关闭清理测试钩子: None,
