@@ -23,6 +23,7 @@ OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\Z")
 行终止符模式 = re.compile(r"[\r\n\u2028\u2029]")
 导入候选模式 = re.compile(r"(?=from|import|require|\.require)")
 码点数字模式 = re.compile(r"0*([1-9a-fA-F][0-9a-fA-F]*)?")
+除法右操作数模式 = re.compile(r"[ \t]*[A-Za-z_$][\w$]*[ \t]*;", re.ASCII)
 RESOURCES = {
     ".gitignore": "7fd3c3182f6c45fcf8b00917be3298b8ec35ed3e8dbc4f743a8daf58c8e6755a",
     ".python-version": "4f4c88910b6d485ae689143880e5e81b595a48a51ecb391b2f14feaec106d180",
@@ -262,10 +263,9 @@ def 明确的字符串范围(源码):
             # 只识别完整的简单声明，其他正则与除法歧义仍停止排除。
             区间起点 = max(0, 位置 - 512)
             声明 = re.search(r"(?:\A|;)[ \t\r\n]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
-            右操作数 = re.compile(r"[ \t]*[A-Za-z_$][\w$]*[ \t]*;", re.ASCII).match(源码, 位置 + 1)
             if (声明 and (区间起点 == 0 or 声明.start() > 0 or 源码[区间起点] == ";")
                     and 声明.group(1) not in ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
-                    and 右操作数):
+                    and 除法右操作数模式.match(源码, 位置 + 1)):
                 位置 += 1
                 continue
             break
