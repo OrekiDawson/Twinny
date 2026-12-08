@@ -172,6 +172,10 @@ pub struct Kody服务 {
     kodus程序: PathBuf,
     gh程序: PathBuf,
     git程序: PathBuf,
+    #[cfg(windows)]
+    默认程序: bool,
+    #[cfg(windows)]
+    安全搜索路径: Option<std::ffi::OsString>,
     审查协调器: Arc<Mutex<审查协调器>>,
     意见快照: Arc<Mutex<Vec<意见快照>>>,
 }
@@ -278,9 +282,22 @@ fn 用户状态目录() -> std::io::Result<PathBuf> {
 impl Default for Kody服务 {
     fn default() -> Self {
         Self {
-            kodus程序: PathBuf::from(if cfg!(windows) { "kodus.cmd" } else { "kodus" }),
-            gh程序: PathBuf::from(if cfg!(windows) { "gh.exe" } else { "gh" }),
-            git程序: PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }),
+            #[cfg(windows)]
+            kodus程序: PathBuf::new(),
+            #[cfg(not(windows))]
+            kodus程序: PathBuf::from("kodus"),
+            #[cfg(windows)]
+            gh程序: PathBuf::new(),
+            #[cfg(not(windows))]
+            gh程序: PathBuf::from("gh"),
+            #[cfg(windows)]
+            git程序: PathBuf::new(),
+            #[cfg(not(windows))]
+            git程序: PathBuf::from("git"),
+            #[cfg(windows)]
+            默认程序: true,
+            #[cfg(windows)]
+            安全搜索路径: None,
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
             意见快照: Arc::new(Mutex::new(Vec::new())),
         }
@@ -293,12 +310,40 @@ impl Kody服务 {
             kodus程序: kodus,
             gh程序: gh,
             git程序: git,
+            #[cfg(windows)]
+            默认程序: false,
+            #[cfg(windows)]
+            安全搜索路径: None,
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
             意见快照: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     pub async fn 执行(
+        &self,
+        输入: &str,
+        上下文: &Kody运行上下文,
+    ) -> Result<Value, Kody执行错误> {
+        #[cfg(windows)]
+        if self.默认程序 && 上下文.调用者 == Kody调用者::宿主 {
+            if matches!(解析斜杠命令(输入)?, 命令::Kody(Kody命令::帮助 { .. })) {
+                return self.执行内部(输入, 上下文).await;
+            }
+            let 解析 = 解析Windows程序(Some(上下文.工作树.clone()));
+            let (kodus程序, gh程序, git程序, 搜索路径) = tokio::time::timeout_at(上下文.截止时间.into(), 解析)
+                .await.map_err(|_| Kody执行错误::请求过期("外部程序查找"))??;
+            let mut 服务 = self.clone();
+            服务.kodus程序 = kodus程序;
+            服务.gh程序 = gh程序;
+            服务.git程序 = git程序;
+            服务.安全搜索路径 = Some(搜索路径);
+            服务.默认程序 = false;
+            return 服务.执行内部(输入, 上下文).await;
+        }
+        self.执行内部(输入, 上下文).await
+    }
+
+    async fn 执行内部(
         &self,
         输入: &str,
         上下文: &Kody运行上下文,
@@ -637,6 +682,21 @@ impl Kody服务 {
     }
 
     pub async fn 检测能力(&self) -> Kody能力 {
+        #[cfg(windows)]
+        if self.默认程序 {
+            let mut 服务 = self.clone();
+            if let Ok(Ok((kodus程序, gh程序, git程序, 搜索路径))) = tokio::time::timeout(外部命令超时, 解析Windows程序(None)).await {
+                服务.kodus程序 = kodus程序;
+                服务.gh程序 = gh程序;
+                服务.git程序 = git程序;
+                服务.安全搜索路径 = Some(搜索路径);
+            }
+            return 服务.检测已解析能力().await;
+        }
+        self.检测已解析能力().await
+    }
+
+    async fn 检测已解析能力(&self) -> Kody能力 {
         let 版本 = self
             .运行文本(&self.kodus程序, &["--version"], None)
             .await
@@ -1679,6 +1739,13 @@ impl Kody服务 {
         }
         #[cfg(windows)]
         {
+            if let Some(搜索路径) = &self.安全搜索路径 {
+                命令.env("PATH", 搜索路径);
+            }
+            if 工作目录.is_none() || (self.安全搜索路径.is_some() && 程序 == self.kodus程序) {
+                let 系统目录 = Windows系统目录().ok_or(Kody执行错误::程序缺失("Windows 系统目录"))?;
+                命令.current_dir(系统目录);
+            }
             命令.creation_flags(0x0800_0000);
         }
         if 写入截止时间.is_some_and(|截止时间| Instant::now() >= 截止时间) {
@@ -2248,6 +2315,68 @@ fn 显示审查(结果: &Value) -> String {
     行.join("\n")
 }
 
+#[cfg(windows)]
+fn Windows系统目录() -> Option<PathBuf> {
+    let 根 = PathBuf::from(std::env::var_os("SystemRoot")?);
+    根.is_absolute().then(|| 根.join("System32"))
+}
+
+#[cfg(windows)]
+async fn 解析Windows程序(工作树: Option<PathBuf>) -> Result<(PathBuf, PathBuf, PathBuf, std::ffi::OsString), Kody执行错误> {
+    static 名额: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let 许可 = 名额.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+        .clone().acquire_owned().await.map_err(|_| Kody执行错误::程序缺失("外部程序"))?;
+    tokio::task::spawn_blocking(move || {
+        let _许可 = 许可;
+        let 工作树 = 工作树.map(|目录| 目录.canonicalize().map_err(|_| Kody执行错误::工作树无效)).transpose()?;
+        Ok((
+            查找Windows程序("kodus.cmd", 工作树.as_deref()),
+            查找Windows程序("gh.exe", 工作树.as_deref()),
+            查找Windows程序("git.exe", 工作树.as_deref()),
+            安全Windows搜索路径(工作树.as_deref())?,
+        ))
+    }).await.map_err(|_| Kody执行错误::程序缺失("外部程序"))?
+}
+
+#[cfg(windows)]
+fn 安全Windows目录(目录: &Path, 工作树: Option<&Path>, 当前目录: Option<&Path>) -> bool {
+    工作树.is_none_or(|工作树| !目录.starts_with(工作树))
+        && 当前目录.is_none_or(|当前| {
+            if 工作树.is_some() { 目录 != 当前 } else { !目录.starts_with(当前) }
+        })
+}
+
+#[cfg(windows)]
+fn 安全Windows搜索路径(工作树: Option<&Path>) -> Result<std::ffi::OsString, Kody执行错误> {
+    let 当前目录 = std::env::current_dir().ok().and_then(|目录| 目录.canonicalize().ok());
+    let 目录: Vec<_> = std::env::var_os("PATH").into_iter()
+        .flat_map(|路径| std::env::split_paths(&路径).collect::<Vec<_>>())
+        .filter(|目录| 目录.is_absolute())
+        .filter_map(|目录| 目录.canonicalize().ok())
+        .filter(|目录| 安全Windows目录(目录, 工作树, 当前目录.as_deref()))
+        .collect();
+    std::env::join_paths(目录).map_err(|_| Kody执行错误::程序缺失("外部程序搜索路径"))
+}
+
+#[cfg(windows)]
+fn 查找Windows程序(名称: &str, 工作树: Option<&Path>) -> PathBuf {
+    let 当前目录 = std::env::current_dir().ok().and_then(|目录| 目录.canonicalize().ok());
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|路径| std::env::split_paths(&路径).collect::<Vec<_>>())
+        .filter(|目录| 目录.is_absolute())
+        .map(|目录| 目录.join(名称))
+        .find_map(|程序| {
+            let 真实目录 = 程序.parent()?.canonicalize().ok()?;
+            let 真实程序 = 程序.canonicalize().ok()?;
+            (真实程序.is_file()
+                && 安全Windows目录(&真实目录, 工作树, 当前目录.as_deref())
+                && 真实程序.parent().is_some_and(|目录| 安全Windows目录(目录, 工作树, 当前目录.as_deref())))
+                .then_some(真实程序)
+        })
+        .unwrap_or_default()
+}
+
 fn 构建外部命令(程序: &Path, 参数: &[&str]) -> Result<Command, Kody执行错误> {
     #[cfg(windows)]
     if 程序
@@ -2256,12 +2385,19 @@ fn 构建外部命令(程序: &Path, 参数: &[&str]) -> Result<Command, Kody执
         .is_some_and(|值| matches!(值.to_ascii_lowercase().as_str(), "cmd" | "bat"))
     {
         use std::os::windows::process::CommandExt;
-        let mut 行 = 安全cmd参数(&程序.to_string_lossy())?;
+        let 程序路径 = 程序.to_string_lossy();
+        let 程序路径 = if let Some(路径) = 程序路径.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{路径}")
+        } else {
+            程序路径.strip_prefix(r"\\?\").unwrap_or(&程序路径).to_owned()
+        };
+        let mut 行 = 安全cmd参数(&程序路径)?;
         for 参数 in 参数 {
             行.push(' ');
             行.push_str(&安全cmd参数(参数)?);
         }
-        let mut 命令 = Command::new("cmd.exe");
+        let 系统目录 = Windows系统目录().ok_or(Kody执行错误::程序缺失("Windows 系统目录"))?;
+        let mut 命令 = Command::new(系统目录.join("cmd.exe"));
         命令.args(["/D", "/S"]);
         命令.as_std_mut().raw_arg(format!("/C \"{行}\""));
         return Ok(命令);

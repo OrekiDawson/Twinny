@@ -40,3 +40,72 @@ fn 标准输入模式保留进程并报告失败() {
         assert_eq!(结果["command"]["namespace"], "kody");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn 工作树中的同名命令不能用于能力探测() {
+    let 目录 = std::env::temp_dir().join(format!(
+        "twinny-kody-untrusted-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir(&目录).unwrap();
+    let 标记 = 目录.join("hijacked.txt");
+    std::fs::write(
+        目录.join("kodus.cmd"),
+        "@echo executed > \"%TWINNY_TEST_MARKER%\"\r\n",
+    ).unwrap();
+    let 系统目录 = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    for 搜索路径 in [&目录, &系统目录] {
+        let 输出 = Command::new(env!("CARGO_BIN_EXE_twinny-kody"))
+            .current_dir(&目录)
+            .env("PATH", 搜索路径)
+            .env("TWINNY_TEST_MARKER", &标记)
+            .arg("status")
+            .output()
+            .unwrap();
+        assert!(!输出.status.success());
+        assert!(!标记.exists());
+    }
+    std::fs::remove_dir_all(目录).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn 工作树路径排在前面时仍能发现外部安装() {
+    let 根目录 = std::env::temp_dir().join(format!(
+        "twinny-kody-path-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let 工作树 = 根目录.join("工作树");
+    let 安装目录 = 根目录.join("外部安装");
+    std::fs::create_dir_all(&工作树).unwrap();
+    std::fs::create_dir_all(&安装目录).unwrap();
+    let 恶意标记 = 根目录.join("untrusted.txt");
+    let 安装标记 = 根目录.join("installed.txt");
+    std::fs::write(工作树.join("kodus.cmd"), "@echo executed > \"%TWINNY_UNTRUSTED_MARKER%\"\r\n@echo 1.0\r\n").unwrap();
+    let 伪造运行时标记 = 根目录.join("runtime.txt");
+    std::fs::write(
+        工作树.join("node.cmd"),
+        "@echo executed > \"%TWINNY_RUNTIME_MARKER%\"\r\n",
+    ).unwrap();
+    std::fs::write(
+        安装目录.join("kodus.cmd"),
+        "@echo executed > \"%TWINNY_INSTALLED_MARKER%\"\r\n@node --version > nul 2>&1\r\n@echo 1.0\r\n",
+    ).unwrap();
+    let 搜索路径 = std::env::join_paths([&工作树, &安装目录]).unwrap();
+    let _ = Command::new(env!("CARGO_BIN_EXE_twinny-kody"))
+        .current_dir(&工作树)
+        .env("PATH", 搜索路径)
+        .env("TWINNY_UNTRUSTED_MARKER", &恶意标记)
+        .env("TWINNY_INSTALLED_MARKER", &安装标记)
+        .env("TWINNY_RUNTIME_MARKER", &伪造运行时标记)
+        .arg("status")
+        .output()
+        .unwrap();
+    assert!(!恶意标记.exists());
+    assert!(!伪造运行时标记.exists());
+    assert!(安装标记.exists());
+    std::fs::remove_dir_all(根目录).unwrap();
+}
