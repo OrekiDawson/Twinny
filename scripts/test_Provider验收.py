@@ -133,6 +133,27 @@ class Provider验收测试(unittest.TestCase):
         with self.assertRaises(ValueError):
             校验工作流来源(运行, 错误产物, self.sha, 56, 34)
 
+    def test_来源编号不能使用布尔值冒充整数(self):
+        运行 = {"id": 1, "workflow_id": 1, "repository": {"id": 1},
+                "head_repository": {"id": 1}, "head_branch": "main", "head_sha": self.sha,
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        产物 = {"name": "provider-acceptance", "expired": False, "size_in_bytes": 100,
+                "workflow_run": {"id": 1, "head_sha": self.sha, "repository_id": 1,
+                                 "head_repository_id": 1}}
+        for 路径 in (("workflow_id",), ("repository", "id"), ("head_repository", "id")):
+            错误运行 = copy.deepcopy(运行)
+            位置 = 错误运行
+            for 字段 in 路径[:-1]:
+                位置 = 位置[字段]
+            位置[路径[-1]] = True
+            with self.subTest(path=路径), self.assertRaises(ValueError):
+                校验工作流来源(错误运行, 产物, self.sha, 1, 1)
+        for 字段 in ("id", "repository_id", "head_repository_id"):
+            错误产物 = copy.deepcopy(产物)
+            错误产物["workflow_run"][字段] = True
+            with self.subTest(field=字段), self.assertRaises(ValueError):
+                校验工作流来源(运行, 错误产物, self.sha, 1, 1)
+
     def test_缺少第二目标不计通过(self):
         self.记录["authorized_targets"] = ["first"]
         for 状态 in ("not_run", "blocked"):

@@ -21,9 +21,9 @@ def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流�
     头仓库 = 运行.get("head_repository")
     if (
         type(运行编号) is not int or 运行编号 <= 0
-        or 运行.get("workflow_id") != 工作流编号
-        or not isinstance(仓库, dict) or 仓库.get("id") != 仓库编号
-        or not isinstance(头仓库, dict) or 头仓库.get("id") != 仓库编号
+        or type(运行.get("workflow_id")) is not int or 运行.get("workflow_id") != 工作流编号
+        or not isinstance(仓库, dict) or type(仓库.get("id")) is not int or 仓库.get("id") != 仓库编号
+        or not isinstance(头仓库, dict) or type(头仓库.get("id")) is not int or 头仓库.get("id") != 仓库编号
         or 运行.get("head_branch") != "main"
         or 运行.get("head_sha") != 候选提交
         or 运行.get("event") != "workflow_dispatch"
@@ -38,10 +38,10 @@ def 校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流�
         or 产物.get("expired") is not False
         or type(大小) is not int or not 0 < 大小 <= 65536
         or not isinstance(产物运行, dict)
-        or 产物运行.get("id") != 运行编号
+        or type(产物运行.get("id")) is not int or 产物运行.get("id") != 运行编号
         or 产物运行.get("head_sha") != 候选提交
-        or 产物运行.get("repository_id") != 仓库编号
-        or 产物运行.get("head_repository_id") != 仓库编号
+        or type(产物运行.get("repository_id")) is not int or 产物运行.get("repository_id") != 仓库编号
+        or type(产物运行.get("head_repository_id")) is not int or 产物运行.get("head_repository_id") != 仓库编号
     ):
         raise ValueError("验收产物来源不可信")
 
