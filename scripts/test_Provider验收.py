@@ -311,6 +311,15 @@ class Provider验收测试(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "响应状态无效"):
             下载验收产物执行("secret", 123, 5, 部分请求器("https://productionresultssa1.blob.core.windows.net/file"))
+        class 重复地址请求器:
+            def open(self, 请求, timeout):
+                头 = email.message.Message()
+                头.add_header("Location", "https://productionresultssa1.blob.core.windows.net/one")
+                头.add_header("Location", "https://productionresultssa1.blob.core.windows.net/two")
+                raise urllib.error.HTTPError(请求.full_url, 302, "redirect", 头, None)
+
+        with self.assertRaisesRegex(ValueError, "下载地址无效"):
+            下载验收产物执行("secret", 123, 5, 重复地址请求器())
         for 地址 in ("http://productionresultssa1.blob.core.windows.net/file", "https://evil.example/file",
                    "https://example.blob.core.windows.net/file",
                    "https://productionresultssa1.blob.core.windows.net/file\n",

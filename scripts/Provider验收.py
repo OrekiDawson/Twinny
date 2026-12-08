@@ -111,7 +111,10 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
         try:
             if 错误.code != 302:
                 raise ValueError("验收产物下载请求失败") from None
-            地址 = 错误.headers.get("Location")
+            地址列表 = 错误.headers.get_all("Location", [])
+            if len(地址列表) != 1:
+                raise ValueError("验收产物下载地址无效") from None
+            地址 = 地址列表[0]
         finally:
             错误.close()
     except (urllib.error.URLError, TimeoutError, OSError):
