@@ -566,14 +566,24 @@ impl 多会话配对协调器 {
         self.追踪器.get(会话标识)
     }
 
-    pub fn 是否已隔离(&self, 会话标识: &str) -> bool {
-        if self.全局保守隔离
+    pub fn 内存是否已隔离(&self, 会话标识: &str) -> bool {
+        self.全局保守隔离
             || self.持久隔离缓存.contains(会话标识)
             || self
                 .追踪器
                 .get(会话标识)
                 .is_some_and(工具配对追踪器::是否已隔离)
-        {
+    }
+
+    pub fn 检查持久化隔离(根目录: &Path, 会话标识: &str) -> bool {
+        let 目录 = 根目录.join("twinny-tool-call-isolated-v1");
+        let 路径 = 隔离标记路径(&目录, 会话标识);
+        // 持久化存储读取异常时保守保持隔离。
+        路径.try_exists().unwrap_or(true)
+    }
+
+    pub fn 是否已隔离(&self, 会话标识: &str) -> bool {
+        if self.内存是否已隔离(会话标识) {
             return true;
         }
         self.隔离持久化目录.as_deref().is_some_and(|目录| {
@@ -585,6 +595,7 @@ impl 多会话配对协调器 {
 
     pub fn 确认核对解除隔离(&mut self, 会话标识: &str) {
         self.持久隔离缓存.remove(会话标识);
+        self.持久隔离顺序.retain(|标识| 标识 != 会话标识);
         if let Some(目录) = &self.隔离持久化目录 {
             let 路径 = 隔离标记路径(目录, 会话标识);
             if let Err(错误) = fs::remove_file(&路径)
@@ -602,8 +613,15 @@ impl 多会话配对协调器 {
         self.全局保守隔离 = false;
     }
 
+    pub fn 脱敏诊断报告内存(&self, 会话标识: &str) -> Option<Value> {
+        self.组织脱敏诊断报告(会话标识, self.内存是否已隔离(会话标识))
+    }
+
     pub fn 脱敏诊断报告(&self, 会话标识: &str) -> Option<Value> {
-        let 已隔离 = self.是否已隔离(会话标识);
+        self.组织脱敏诊断报告(会话标识, self.是否已隔离(会话标识))
+    }
+
+    fn 组织脱敏诊断报告(&self, 会话标识: &str, 已隔离: bool) -> Option<Value> {
         if let Some(追踪) = self.追踪器.get(会话标识) {
             if !已隔离 && 追踪.诊断条数() == 0 {
                 return None;
@@ -684,20 +702,20 @@ impl 多会话配对协调器 {
                     .get_mut(&会话标识)
                     .expect("session tracker inserted");
                 let 原先在途 = 追踪.包含在途(&调用标识);
-                let mut 移出的在途调用标识 =
+                let mut 待标记为可回收的调用标识 =
                     追踪.记录通知并返回移出的在途调用标识(通知);
                 if 追踪.包含在途(&调用标识) {
                     if !新归属 && !原先在途 {
                         self.可回收归属.retain(|标识| 标识 != &调用标识);
                     }
-                } else if 新归属 && 移出的在途调用标识.is_empty() {
+                } else if 新归属 && 待标记为可回收的调用标识.is_empty() {
                     if 追踪.已终态包含(&调用标识) {
-                        移出的在途调用标识.push(调用标识);
+                        待标记为可回收的调用标识.push(调用标识);
                     } else {
                         self.全局调用归属.remove(&调用标识);
                     }
                 }
-                self.标记可回收归属(移出的在途调用标识);
+                self.标记可回收归属(待标记为可回收的调用标识);
             }
             "turn/completed" | "thread/compacted" | "context/compacted" => {
                 if let Some(追踪) = self.追踪器.get_mut(&会话标识) {
@@ -799,20 +817,32 @@ impl 多会话配对协调器 {
         } else {
             false
         };
-        if self.隔离持久化目录.is_some() && !已持久化 {
-            self.全局保守隔离 = true;
-        }
+        let 缓存 = &self.持久隔离缓存;
+        self.持久隔离顺序.retain(|标识| 缓存.contains(标识));
         if self.持久隔离缓存.contains(会话标识) {
+            if 已持久化 && !self.持久隔离顺序.iter().any(|标识| 标识 == 会话标识)
+            {
+                self.持久隔离顺序.push_back(会话标识.to_owned());
+            }
+            return;
+        }
+        if !已持久化 {
+            if self.持久隔离缓存.len() >= 会话追踪上限 {
+                let Some(最旧) = self.持久隔离顺序.pop_front() else {
+                    self.全局保守隔离 = true;
+                    return;
+                };
+                self.持久隔离缓存.remove(&最旧);
+            }
+            self.持久隔离缓存.insert(会话标识.to_owned());
             return;
         }
         if self.持久隔离缓存.len() >= 会话追踪上限 {
-            if 已持久化 && let Some(最旧) = self.持久隔离顺序.pop_front() {
-                self.持久隔离缓存.remove(&最旧);
-            } else {
-                // 无持久化存储或持久化失败时停止扩容缓存并全局保守隔离，确保不丢失未核对隔离。
-                self.全局保守隔离 = true;
+            let Some(最旧) = self.持久隔离顺序.pop_front() else {
+                // 缓存已被未落盘条目占满；当前会话的隔离标记已安全落盘。
                 return;
-            }
+            };
+            self.持久隔离缓存.remove(&最旧);
         }
         self.持久隔离顺序.push_back(会话标识.to_owned());
         self.持久隔离缓存.insert(会话标识.to_owned());
@@ -1404,5 +1434,32 @@ mod tests {
         持久化协调.确认核对解除隔离("ov-p-0");
         assert!(!持久化协调.是否已隔离("ov-p-0"));
         let _ = fs::remove_dir_all(&临时根);
+
+        // 反复隔离与解除后，持久隔离顺序不无界累积；单个标记写盘失败时优先留存缓存而不误触发全局隔离。
+        let 阻断路径 = std::env::temp_dir().join(format!("twinny-iso-file-{}", std::process::id()));
+        fs::write(&阻断路径, b"not-a-dir").unwrap();
+        let mut 写盘失败协调 = 多会话配对协调器::新建带持久化目录(阻断路径.clone());
+        for 序号 in 0..会话追踪上限 {
+            let 会话 = format!("busy-w-{序号}");
+            写盘失败协调.记录通知(&工具启动通知(
+                &会话,
+                "t1",
+                &format!("bw_{序号}"),
+                "mcpToolCall",
+            ));
+        }
+        for _ in 0..5 {
+            写盘失败协调.记录通知(&工具启动通知(
+                "repeat-thread",
+                "t1",
+                "rep_c",
+                "mcpToolCall",
+            ));
+            assert!(写盘失败协调.内存是否已隔离("repeat-thread"));
+            assert!(!写盘失败协调.内存是否已隔离("busy-w-0"));
+            写盘失败协调.确认核对解除隔离("repeat-thread");
+            assert_eq!(写盘失败协调.持久隔离顺序.len(), 0);
+        }
+        let _ = fs::remove_file(&阻断路径);
     }
 }
