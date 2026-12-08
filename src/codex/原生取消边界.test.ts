@@ -9,6 +9,24 @@ import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
 describe("原生桥接客户端请求取消", () => {
+  it("排队的超限输入块不复制，恢复读取时拒绝且不分发", async () => {
+    const output = new PassThrough();
+    const input = new PassThrough();
+    const transport = new 原生桥接传输(output, input);
+    transport.协议输入.on("error", () => {});
+    transport.协议输出.on("error", () => {});
+    const 内部 = transport as unknown as { 等待排空: boolean; 输入块: Buffer[]; 消费(): void };
+    内部.等待排空 = true;
+    const 超限块 = Buffer.alloc(8 * 1024 * 1024 + 1, 120);
+    output.write(超限块);
+    expect(内部.输入块[0]).toBe(超限块);
+    const 关闭 = new Promise<void>((resolve) => transport.协议输入.once("close", resolve));
+    内部.等待排空 = false;
+    内部.消费();
+    await 关闭;
+    expect(transport.协议输入.readableLength).toBe(0);
+    expect(内部.输入块).toHaveLength(0);
+  });
   it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
     const max = 8 * 1024 * 1024;
     for (const extra of [0, 1]) {
