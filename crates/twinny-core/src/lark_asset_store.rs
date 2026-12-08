@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -112,14 +112,17 @@ fn 处理资源(
 }
 
 fn 读取缓存(路径: &Path) -> io::Result<Value> {
-    let bytes = match fs::read(路径) {
-        Ok(bytes) => bytes,
+    const 上限: usize = 1024 * 1024;
+    let file = match fs::File::open(路径) {
+        Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(json!({"version":1,"assets":{}}));
         }
         Err(e) => return Err(e),
     };
-    if bytes.len() > 1024 * 1024 {
+    let mut bytes = Vec::new();
+    file.take((上限 + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > 上限 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut value: Value = serde_json::from_slice(&bytes)?;
@@ -241,6 +244,20 @@ mod tests {
             处理资源(&path, 资源::Banner, || panic!("corrupt")),
             Err(资源错误::存储不可用)
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn 超限缓存失败关闭且不派发() {
+        let dir = 目录();
+        let path = dir.join("cache.json");
+        let bytes = vec![b' '; 1024 * 1024 + 1];
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            处理资源(&path, 资源::Logo, || panic!("oversized cache dispatched")),
+            Err(资源错误::存储不可用)
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         fs::remove_dir_all(dir).unwrap();
     }
 
