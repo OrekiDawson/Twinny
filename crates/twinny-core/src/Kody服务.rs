@@ -2322,17 +2322,24 @@ fn 审查运行状态(运行: &Value) -> &str {
         }
         _ => return "unknown",
     }
-    let 实际审查完成 = 运行
+    let 阶段: Vec<_> = 运行
         .get("codeReviewTimeline")
         .and_then(Value::as_array)
-        .is_some_and(|阶段| {
-            阶段.iter().any(|项| {
-                项.get("stageName").and_then(Value::as_str) == Some("AgentReviewStage")
-                    && 项.get("status").and_then(Value::as_str) == Some("success")
-            })
-        });
-    if 实际审查完成 {
+        .into_iter()
+        .flatten()
+        .filter(|项| 项.get("stageName").and_then(Value::as_str) == Some("AgentReviewStage"))
+        .collect();
+    if 阶段
+        .iter()
+        .any(|项| 项.get("status").and_then(Value::as_str) == Some("success"))
+    {
         "success"
+    } else if !阶段.is_empty()
+        && 阶段
+            .iter()
+            .all(|项| 项.get("status").and_then(Value::as_str) == Some("skipped"))
+    {
+        "skipped"
     } else {
         "unknown"
     }
@@ -3593,11 +3600,8 @@ fn main() {
     }
 
     #[test]
-    fn 审查流程成功但代码审查跳过或缺失时不确认覆盖或触发复审() {
-        for 阶段 in [
-            json!([]),
-            json!([{"stageName":"AgentReviewStage","status":"skipped"}]),
-        ] {
+    fn 审查流程成功时区分跳过和未知阶段() {
+        for 阶段 in [json!([]), json!([{"stageName":"AgentReviewStage"}])] {
             let 运行 =
                 json!({"automationExecution":{"status":"success"},"codeReviewTimeline":阶段});
             let 状态 = 审查运行状态(&运行);
@@ -3605,6 +3609,13 @@ fn main() {
             assert!(可复用覆盖(&历史, "head").is_err());
             assert!(可复用覆盖(&历史, "new-head").unwrap().is_none());
         }
+        let 跳过 = json!({"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"skipped"}]});
+        assert_eq!(审查运行状态(&跳过), "skipped");
+        let 历史 = vec![json!({"status":审查运行状态(&跳过),"reviewedCommitSha":"head"})];
+        assert!(可复用覆盖(&历史, "head").unwrap().is_none());
+        assert_eq!(状态历史覆盖(&历史, "head", false).0, "unknown");
+        let 混合 = json!({"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"skipped"},{"stageName":"AgentReviewStage"}]});
+        assert_eq!(审查运行状态(&混合), "unknown");
         let 完成 = json!({"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}]});
         assert_eq!(审查运行状态(&完成), "success");
         let 运行中 = json!({"automationExecution":{"status":"in_progress"}});
