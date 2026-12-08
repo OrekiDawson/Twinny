@@ -2,6 +2,8 @@ use crate::{LocaleCode, try_normalize_locale};
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 #[cfg(target_os = "linux")]
+use std::process::Command;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -338,10 +340,15 @@ pub fn probe_linux_graphical_session() -> (LinuxGraphicalSession, LinuxSessionPr
     #[cfg(target_os = "linux")]
     {
         // loginctl 也支持 elogind；优先读取实时状态而非运行目录中的缓存。
-        if let Some(session) = probe_logind_via_loginctl(Instant::now() + 宿主探测时限) {
+        let 截止 = Instant::now() + 宿主探测时限;
+        if let Some(session) = probe_logind_via_loginctl(截止) {
             return (session, LinuxSessionProbeSource::Logind);
         }
         for dir in ["/run/systemd/sessions", "/run/elogind/sessions"] {
+            // 实时查询耗尽期限时，磁盘记录的活跃状态可能已过期。
+            if Instant::now() >= 截止 {
+                break;
+            }
             if let Some(session) = probe_logind_sessions_from_dir(Path::new(dir)) {
                 return (session, LinuxSessionProbeSource::Logind);
             }
@@ -403,30 +410,31 @@ fn probe_logind_sessions_from_dir(sessions_dir: &Path) -> Option<LinuxGraphicalS
 fn probe_logind_via_loginctl(截止: Instant) -> Option<LinuxGraphicalSession> {
     let 登录工具 = 系统探测工具("loginctl")?;
     let 列表 = 执行系统探测(
-        &登录工具,
-        &["--no-pager", "list-sessions", "--no-legend"],
+        系统探测命令(&登录工具, &["--no-pager", "list-sessions", "--no-legend"]),
         截止,
     )?;
     let 列表 = std::str::from_utf8(&列表).ok()?;
     判定在线会话(列表, |会话编号| {
         let 详情 = 执行系统探测(
-            &登录工具,
-            &[
-                "--no-pager",
-                "show-session",
-                "-p",
-                "Type",
-                "-p",
-                "State",
-                "-p",
-                "Active",
-                "-p",
-                "Class",
-                "-p",
-                "Remote",
-                "--",
-                会话编号,
-            ],
+            系统探测命令(
+                &登录工具,
+                &[
+                    "--no-pager",
+                    "show-session",
+                    "-p",
+                    "Type",
+                    "-p",
+                    "State",
+                    "-p",
+                    "Active",
+                    "-p",
+                    "Class",
+                    "-p",
+                    "Remote",
+                    "--",
+                    会话编号,
+                ],
+            ),
             截止,
         )?;
         parse_logind_session_kv(std::str::from_utf8(&详情).ok()?)
@@ -457,28 +465,37 @@ fn 判定在线会话(
 
 #[cfg(target_os = "linux")]
 fn 系统探测工具(名称: &str) -> Option<std::path::PathBuf> {
-    ["/usr/bin", "/bin", "/run/current-system/sw/bin"]
-        .into_iter()
-        .map(|目录| Path::new(目录).join(名称))
-        .find(|路径| 路径.is_file())
+    [
+        "/usr/bin",
+        "/bin",
+        "/run/current-system/sw/bin",
+        "/run/current-system/profile/bin",
+    ]
+    .into_iter()
+    .map(|目录| Path::new(目录).join(名称))
+    .find(|路径| 路径.is_file())
 }
 
 #[cfg(target_os = "linux")]
-fn 执行系统探测(工具: &Path, 参数: &[&str], 截止: Instant) -> Option<Vec<u8>> {
+fn 系统探测命令(工具: &Path, 参数: &[&str]) -> Command {
+    let mut 命令 = Command::new(工具);
+    命令.args(参数).env_clear().env("LC_ALL", "C");
+    命令
+}
+
+#[cfg(target_os = "linux")]
+fn 执行系统探测(mut 命令: Command, 截止: Instant) -> Option<Vec<u8>> {
     use std::io::{ErrorKind, Read};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     if Instant::now() >= 截止 {
         return None;
     }
     let (mut 读取端, 写入端) = UnixStream::pair().ok()?;
     读取端.set_nonblocking(true).ok()?;
-    let mut 子进程 = Command::new(工具)
-        .args(参数)
-        .env_clear()
-        .env("LC_ALL", "C")
+    let mut 子进程 = 命令
         .stdin(Stdio::null())
         .stdout(OwnedFd::from(写入端))
         .stderr(Stdio::null())
@@ -550,8 +567,7 @@ fn read_linux_host_locale() -> Option<String> {
 #[cfg(target_os = "linux")]
 fn read_locale_via_localectl() -> Option<String> {
     let 输出 = 执行系统探测(
-        &系统探测工具("localectl")?,
-        &["--no-pager", "status"],
+        系统探测命令(&系统探测工具("localectl")?, &["--no-pager", "status"]),
         Instant::now() + 宿主探测时限,
     )?;
     let text = std::str::from_utf8(&输出).ok()?;
@@ -621,16 +637,37 @@ mod tests {
     #[test]
     fn 系统探测排空输出并在到期时回收子进程() {
         let 期限 = Duration::from_secs(5);
-        let 终端 = 系统探测工具("sh").expect("缺少测试用 POSIX shell");
-        let 睡眠 = 系统探测工具("sleep").expect("缺少测试用 sleep");
-        assert_eq!(
-            执行系统探测(&终端, &["-c", "printf ready"], Instant::now() + 期限,).as_deref(),
-            Some(b"ready".as_slice())
+        let 测试程序 = std::env::current_exe().unwrap();
+        let 构造夹具 = |休眠: &str| {
+            let mut 命令 = Command::new(&测试程序);
+            命令.env("TWINNY_LOCALE_PROBE_FIXTURE", 休眠).args([
+                "--exact",
+                "linux_locale::tests::系统探测子进程夹具",
+                "--ignored",
+                "--nocapture",
+            ]);
+            命令
+        };
+        let 输出 = 执行系统探测(构造夹具("ready"), Instant::now() + 期限).unwrap();
+        assert!(
+            std::str::from_utf8(&输出)
+                .unwrap()
+                .contains("探测子进程已启动")
         );
         let 开始 = Instant::now();
         let 限时 = Duration::from_millis(100);
-        assert_eq!(执行系统探测(&睡眠, &["30"], 开始 + 限时), None);
+        assert_eq!(执行系统探测(构造夹具("wait"), 开始 + 限时), None);
         assert!((限时..期限).contains(&开始.elapsed()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "由探测回归测试作为隔离子进程启动"]
+    fn 系统探测子进程夹具() {
+        println!("探测子进程已启动");
+        if std::env::var("TWINNY_LOCALE_PROBE_FIXTURE").as_deref() == Ok("wait") {
+            std::thread::sleep(Duration::from_secs(30));
+        }
     }
 
     #[test]
