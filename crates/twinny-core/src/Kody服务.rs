@@ -1617,6 +1617,7 @@ impl Kody服务 {
                     "body=@kody start-review",
                 ],
                 Some(&上下文.工作树),
+                上下文.截止时间,
             ),
         )
         .await
@@ -1629,7 +1630,7 @@ impl Kody服务 {
         参数: &[&str],
         工作目录: Option<&Path>,
     ) -> Result<String, Kody执行错误> {
-        let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, false).await?;
+        let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, None).await?;
         if !状态.success() {
             let 退出码 = 状态
                 .code()
@@ -1644,8 +1645,11 @@ impl Kody服务 {
         程序: &Path,
         参数: &[&str],
         工作目录: Option<&Path>,
+        截止时间: Instant,
     ) -> Result<(), Kody执行错误> {
-        let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, true).await?;
+        let (输出, 状态) = self
+            .运行原始输出(程序, 参数, 工作目录, Some(截止时间))
+            .await?;
         match (状态.success(), 解析HTTP状态码(&输出)) {
             (true, Some(201)) => Ok(()),
             (false, Some(状态码 @ (400 | 401 | 403 | 404 | 410 | 422))) => Err(
@@ -1660,8 +1664,9 @@ impl Kody服务 {
         程序: &Path,
         参数: &[&str],
         工作目录: Option<&Path>,
-        可能写入: bool,
+        写入截止时间: Option<Instant>,
     ) -> Result<(Vec<u8>, std::process::ExitStatus), Kody执行错误> {
+        let 可能写入 = 写入截止时间.is_some();
         let mut 命令 = 构建外部命令(程序, 参数)?;
         命令
             .stdin(Stdio::null())
@@ -1676,6 +1681,9 @@ impl Kody服务 {
         #[cfg(windows)]
         {
             命令.creation_flags(0x0800_0000);
+        }
+        if 写入截止时间.is_some_and(|截止时间| Instant::now() >= 截止时间) {
+            return Err(Kody执行错误::请求过期("审查评论"));
         }
         let mut 子进程 = 命令
             .spawn()
@@ -1724,7 +1732,13 @@ impl Kody服务 {
             Ok::<_, String>((输出, 错误, 状态.expect("process status must be available")))
         })
         .await
-        .map_err(|_| Kody执行错误::命令超时(程序名称(程序)))?
+        .map_err(|_| {
+            if 可能写入 {
+                Kody执行错误::命令结果未知(程序名称(程序))
+            } else {
+                Kody执行错误::命令超时(程序名称(程序))
+            }
+        })?
         .map_err(|_| {
             if 可能写入 {
                 Kody执行错误::命令结果未知(程序名称(程序))
@@ -4217,6 +4231,30 @@ fn main() {
     }
 
     #[tokio::test]
+    async fn 评论写入启动前过期不会启动进程() {
+        let 夹具 = 准备评论替身夹具("Kody评论启动前过期");
+        let 服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 端点 = format!("repos/{}/issues/108/comments", 夹具.仓库名);
+        let 参数 = [
+            "api",
+            "--hostname",
+            "github.com",
+            "--include",
+            "-X",
+            "POST",
+            &端点,
+            "-f",
+            "body=@kody start-review",
+        ];
+        let 结果 = 服务
+            .运行评论写入(&夹具.程序, &参数, Some(&夹具.目录), Instant::now())
+            .await;
+        assert_eq!(结果, Err(Kody执行错误::请求过期("审查评论")));
+        assert!(!夹具.目录.join("post.log").exists());
+    }
+
+    #[tokio::test]
     async fn 评论写入超过调用期限时保留未知结果() {
         let 夹具 = 准备评论替身夹具("Kody评论截止时间");
         let 服务 =
@@ -4226,18 +4264,31 @@ fn main() {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
-            截止时间: Instant::now() + Duration::from_secs(5),
+            截止时间: Instant::now() + Duration::from_secs(60),
         };
         let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
         std::fs::write(夹具.目录.join("模拟评论写入延迟"), "").unwrap();
-        let 结果 = 服务.执行(&命令, &上下文).await.unwrap_err();
+        let 等待写入启动 = async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !夹具.目录.join("post.log").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("评论写入未启动");
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+        };
+        let (结果, ()) = tokio::join!(服务.执行(&命令, &上下文), 等待写入启动);
+        tokio::time::resume();
+        let 结果 = 结果.unwrap_err();
         assert_eq!(结果, Kody执行错误::命令结果未知("外部命令"));
         assert!(结果.写入结果未知());
         assert!(夹具.预留目录.exists());
         let 重试服务 =
             Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
         let 重试上下文 = Kody运行上下文 {
-            截止时间: Instant::now() + Duration::from_secs(60),
+            截止时间: tokio::time::Instant::now().into_std() + Duration::from_secs(60),
             ..上下文
         };
         let 重试 = 重试服务.执行(&命令, &重试上下文).await.unwrap();
