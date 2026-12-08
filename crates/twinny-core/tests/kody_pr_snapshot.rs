@@ -247,6 +247,10 @@ case "$1 $2" in
   'pr reviews')
     printf 'reviews\n' >> kodus.log
     count=$(wc -l < kodus.log | tr -d '[:space:]')
+    if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 写入前历史并发变化 ] && [ "$count" -eq 4 ]; then
+      : > history-ready
+      while [ ! -f history-continue ]; do sleep 0.01; done
+    fi
     if [ -f external-active ]; then printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":false}\n'; exit 0; fi
     if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$count" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$count" -eq 3 ]; }; then : > changed; fi
     case "$TWINNY_TEST_SNAPSHOT_CHANGE:$count" in
@@ -285,7 +289,17 @@ esac
             + Duration::from_secs(if 变化 == "timeout" { 10 } else { 30 }),
     };
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
-    let 结果 = if 变化 == "timeout" {
+    let 结果 = if 变化 == "写入前历史并发变化" {
+        let 任务 = tokio::spawn(async move { 服务.执行(&命令, &上下文).await });
+        let 期限 = Instant::now() + Duration::from_secs(20);
+        while !根.0.join("history-ready").exists() {
+            assert!(Instant::now() < 期限, "写入前历史查询未就绪");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::fs::write(根.0.join("changed"), "").unwrap();
+        std::fs::write(根.0.join("history-continue"), "").unwrap();
+        任务.await.unwrap()
+    } else if 变化 == "timeout" {
         let 任务 = tokio::spawn(async move { 服务.执行(&命令, &上下文).await });
         let 就绪期限 = Instant::now() + Duration::from_secs(60);
         while !根.0.join("query-ready").exists() {
@@ -323,7 +337,9 @@ esac
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
-        } else if matches!(变化, "none" | "最终历史时头提交变化" | "last-view-active") {
+        } else if matches!(变化, "none" | "写入前历史并发变化") {
+            "contended\ncontended\ncontended\ncontended\n"
+        } else if matches!(变化, "最终历史时头提交变化" | "last-view-active") {
             "contended\ncontended\ncontended\n"
         } else if 变化.starts_with("截断2") {
             "contended\n"
@@ -382,6 +398,13 @@ esac
                 ["view", "view", "view", "view"]
             );
             assert_eq!(历史调用.lines().count(), 3);
+        } else if 变化 == "写入前历史并发变化" {
+            assert_eq!(
+                调用.lines().collect::<Vec<_>>(),
+                ["view", "view", "view", "view", "view"]
+            );
+            assert_eq!(历史调用.lines().count(), 4);
+            assert!(!根.0.join("评论时锁竞争结果").exists());
         } else {
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
             assert_eq!(历史调用.lines().count(), 2);
@@ -395,7 +418,7 @@ esac
         );
         assert_eq!(
             调用.lines().collect::<Vec<_>>(),
-            ["view", "view", "view", "view", "comment"]
+            ["view", "view", "view", "view", "view", "comment"]
         );
         assert_eq!(历史调用.lines().count(), 4);
     }
@@ -453,6 +476,11 @@ fn 最终历史读取期间头提交变化时不发送评论() {
 }
 
 #[test]
+fn 写入前历史读取期间并发推送时不发送评论() {
+    隔离运行("写入前历史并发变化");
+}
+
+#[test]
 fn 锁内快照不变时可以发送评论() {
     隔离运行("none");
 }
@@ -495,6 +523,7 @@ async fn 隔离子进程() {
             | "lock"
             | "读取历史时头提交变化"
             | "最终历史时头提交变化"
+            | "写入前历史并发变化"
             | "timeout"
             | "active"
             | "last-view-active"
@@ -542,7 +571,7 @@ fn 探测预留() {
             let 场景 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
             if matches!(
                 场景.as_str(),
-                "lock" | "读取历史时头提交变化" | "最终历史时头提交变化"
+                "lock" | "读取历史时头提交变化" | "最终历史时头提交变化" | "写入前历史并发变化"
             ) {
                 assert!(
                     matches!(std::fs::symlink_metadata(根.join(&标识)), Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound),
