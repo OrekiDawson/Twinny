@@ -210,20 +210,17 @@ fn 生成编辑参数(
     if 次数 > 原生最大重试次数 {
         return Err(重试配置错误::次数超限);
     }
-    if 供应商.is_empty()
-        || !供应商
-            .bytes()
-            .all(|字节| 字节.is_ascii_alphanumeric() || matches!(字节, b'_' | b'-'))
-    {
-        // 官方键路径中的点用于选择子项，不用拼接方式编辑其他 TOML 标识符。
+    if 供应商.is_empty() {
         return Err(重试配置错误::Provider不支持);
     }
     if 版本.is_empty() {
         return Err(重试配置错误::缺少用户配置版本);
     }
+    // 官方 keyPath 解析器支持双引号片段，反斜杠转义下一个字符。
+    let 供应商片段 = 供应商.replace('\\', "\\\\").replace('"', "\\\"");
     Ok(json!({
         "edits": [{
-            "keyPath": format!("model_providers.{供应商}.{}", 类别.配置键()),
+            "keyPath": format!("model_providers.\"{供应商片段}\".{}", 类别.配置键()),
             "mergeStrategy": "upsert",
             "value": 次数,
         }],
@@ -261,13 +258,17 @@ mod tests {
         let 参数 = 生成编辑参数("test-provider", 重试类别::流重连, 0, "sha256:1").unwrap();
         assert_eq!(
             参数["edits"][0]["keyPath"],
-            "model_providers.test-provider.stream_max_retries"
+            "model_providers.\"test-provider\".stream_max_retries"
         );
         assert_eq!(参数["edits"][0]["value"], 0);
         assert_eq!(参数["expectedVersion"], "sha256:1");
         assert_eq!(参数["reloadUserConfig"], false);
         assert!(生成编辑参数("test-provider", 重试类别::请求, 101, "sha256:1").is_err());
-        assert!(生成编辑参数("test.extra", 重试类别::请求, 1, "sha256:1").is_err());
+        let 参数 = 生成编辑参数("供应商.带\"引号\\路径", 重试类别::请求, 1, "sha256:1").unwrap();
+        assert_eq!(
+            参数["edits"][0]["keyPath"],
+            "model_providers.\"供应商.带\\\"引号\\\\路径\".request_max_retries"
+        );
     }
 
     #[test]
