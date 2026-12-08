@@ -2892,11 +2892,12 @@ export class ConversationManager {
       }
       const 控制路由: ParsedCommand = { kind: "help" };
       const route = await this.recordIncomingMessage(state, context, message, 控制路由);
-      try {
-        await this.handleKodyCommand(state, context, message, 原生命令输入);
-      } finally {
-        this.captureMessageReceived(state, context, message, route, state.pendingBatch.length);
-      }
+      const 工作树 = state.active?.workspace;
+      void this.handleKodyCommand(工作树, context, message, 原生命令输入).catch(async (error) => {
+        await this.markMessagesFailedBestEffort([message.messageId]);
+        await this.handleSubmittedMessageFailure(message, error);
+      });
+      this.captureMessageReceived(state, context, message, route, state.pendingBatch.length);
       return;
     }
     const parseOptions = commandParseOptionsForMessage(message);
@@ -6032,7 +6033,7 @@ export class ConversationManager {
   }
 
   private async handleKodyCommand(
-    state: ConversationState,
+    工作树快照: string | undefined,
     context: MessageContext,
     message: IncomingLarkMessage,
     text: string
@@ -6055,7 +6056,7 @@ export class ConversationManager {
       return;
     }
     try {
-      const 工作树 = state.active?.workspace ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
+      const 工作树 = 工作树快照 ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
       const 结果 = await this.options.codex.执行原生命令({
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,

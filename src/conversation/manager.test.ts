@@ -6651,6 +6651,28 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_kody"]);
   });
 
+  it("allows stop while a Kody command is still running", async () => {
+    const { codex, turns } = createDeferredCodex();
+    const 结果 = deferred<{ display: string }>();
+    codex.执行原生命令 = vi.fn(() => 结果.promise);
+    const lark = createLarkResponder();
+    const manager = createManager({ codex, lark });
+
+    manager.submitIncoming(message("m1", "first"));
+    await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m_kody", "/kody status"));
+    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("m_stop", "/stop"));
+    await waitForExpect(() => expect(codex.interruptTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: "thread_1", turnId: "turn_1" })
+    ));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_stop", expect.stringContaining("尚未确认")));
+    结果.resolve({ display: "Kody 状态" });
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("m_kody", "Kody 状态"));
+    turns[0]!.resolve(completed("thread_1", "turn_1", "interrupted"));
+    await waitForExpect(() => expect(lark.removeReaction).toHaveBeenCalledWith({ messageId: "m1", reactionId: "r_m1" }));
+  });
+
   it("sends Kody group results only to the requesting user", async () => {
     const row = groupConversationRecord({ responseMode: "all", codexThreadId: "thread_group" });
     const { repository } = createRepository(row);
