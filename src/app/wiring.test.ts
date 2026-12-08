@@ -20,6 +20,34 @@ beforeAll(() => {
   execFileSync("cargo", ["build", "-p", "twinny-core", "--example", "lark_upload_fixture", "--bin", "twinny-app-server-bridge"], { stdio: "pipe", timeout: 120_000, windowsHide: true });
 }, 130_000);
 
+it("does not follow redirects in the native multipart bridge", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      requests.push(req.url ?? "");
+      if (req.url === "/target") res.end('{"code":0}');
+      else { res.writeHead(307, { location: "/target" }); res.end('{"code":0}'); }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const oldUrl = process.env.TWINNY_TEST_LARK_URL;
+  process.env.TWINNY_TEST_LARK_URL = `http://127.0.0.1:${address.port}`;
+  try {
+    const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as TenantAccessTokenManager,
+      baseUrl: "https://open.feishu.cn/open-apis", binary: path.resolve("target/debug/examples", `lark_upload_fixture${process.platform === "win32" ? ".exe" : ""}`) });
+    await expect(client.uploadMultipart("/im/v1/files", {}, [{ fieldName: "file", fileName: "x", body: Buffer.from("private content") }], { retry: true }))
+      .rejects.toMatchObject({ detail: { dispatched: true, retryable: false } });
+    expect(requests).toEqual(["/im/v1/files"]);
+  } finally {
+    if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 30_000);
+
 it.skipIf(process.platform !== "win32")("holds the migration marker during the asset bridge request", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-asset-marker-"));
   const runtime = path.join(home, "runtime");

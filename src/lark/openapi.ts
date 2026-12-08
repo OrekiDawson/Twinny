@@ -143,7 +143,11 @@ export class LarkOpenApiClient {
           for (const [key, value] of Object.entries(fields)) if (value !== undefined) form.append(key, String(value));
           for (const file of files) form.append(file.fieldName, new Blob([file.body], { type: file.contentType ?? "application/octet-stream" }), file.fileName);
           dispatched = true;
-          const response = await this.fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form, signal });
+          const response = await this.fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form, signal, redirect: "manual" });
+          if (response.redirected || (response.status >= 300 && response.status < 400)) {
+            void response.body?.cancel().catch(() => undefined);
+            throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
+          }
           const body = await readJsonBody(response, response.ok);
           if (containsCredential(body, token)) throw new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
           const record = toRecord(body);

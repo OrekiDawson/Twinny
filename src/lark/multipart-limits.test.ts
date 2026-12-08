@@ -1,12 +1,52 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createServer } from "node:http";
 import { expect, it, vi } from "vitest";
 import { NativeUploadClient } from "../app/wiring.js";
 import type { TenantAccessTokenManager } from "./auth.js";
 import { LarkFileDownloader } from "./files.js";
 import { LARK_MULTIPART_BODY_LIMIT, LarkOpenApiClient } from "./openapi.js";
 import type { FetchRequestInitLike } from "./types.js";
+
+it.each([307, 308])("does not replay injected uploads on HTTP %i redirects", async (status) => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      requests.push(req.url ?? "");
+      if (req.url === "/target") {
+        res.end('{"code":0}');
+      } else {
+        res.writeHead(status, { location: "/target", "content-type": "application/json" });
+        res.end('{"code":0}');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("missing fixture address");
+  const fixtureFetch = async (_url: string, init?: FetchRequestInitLike) => fetch(`http://127.0.0.1:${address.port}/upload`, init);
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as TenantAccessTokenManager, fetch: fixtureFetch });
+  try {
+    await expect(client.uploadMultipart("/im/v1/files", {}, [{ fieldName: "file", fileName: "x", body: Buffer.from("private content") }], { retry: true }))
+      .rejects.toMatchObject({ detail: { dispatched: true, retryable: false } });
+    expect(requests).toEqual(["/upload"]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("treats an already redirected injected response as unknown without retry", async () => {
+  const cancel = vi.fn().mockResolvedValue(undefined);
+  const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: "OK", redirected: true, body: { cancel }, json: async () => ({ code: 0 }) });
+  const client = new LarkOpenApiClient({ tokenManager: { getTenantAccessToken: async () => "fixture-token" } as TenantAccessTokenManager, fetch });
+  await expect(client.uploadMultipart("/im/v1/files", {}, [], { retry: true }))
+    .rejects.toMatchObject({ detail: { dispatched: true, retryable: false } });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
 
 it("rejects oversized multipart buffers before copying or acquiring credentials", async () => {
   const body = Buffer.alloc(LARK_MULTIPART_BODY_LIMIT + 1);

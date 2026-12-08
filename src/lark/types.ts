@@ -60,6 +60,7 @@ export interface FetchResponseLike {
   readonly ok: boolean;
   readonly status: number;
   readonly statusText: string;
+  readonly redirected?: boolean;
   readonly headers?: {
     get(name: string): string | null;
   };
@@ -74,6 +75,7 @@ export interface FetchRequestInitLike {
   headers?: Record<string, string>;
   body?: string | FormData;
   signal?: AbortSignal;
+  redirect?: "follow" | "error" | "manual";
 }
 
 export type FetchLike = (input: string, init?: FetchRequestInitLike) => Promise<FetchResponseLike>;
