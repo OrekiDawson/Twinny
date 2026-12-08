@@ -22,6 +22,7 @@ beforeAll(() => {
 
 it("uploads images and files through the Node entry and test-only Rust bridge", async () => {
   const requests: { url?: string; authorization?: string; body: Buffer }[] = [];
+  let cancelDispatched: (() => void) | undefined;
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -32,7 +33,8 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
         ? { code: 0, data: { file_key: "file-key" }, extra: "kept" }
         : { code: 0, data: { image_key: "image-key" }, extra: "kept" };
       const send = () => { if (!res.destroyed) res.end(JSON.stringify(response)); };
-      if (sequence === 4) setTimeout(send, 350); else send();
+      if (sequence === 7) cancelDispatched?.();
+      if (sequence === 4 || sequence === 7) setTimeout(send, 350); else send();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -85,6 +87,13 @@ it("uploads images and files through the Node entry and test-only Rust bridge", 
     expect(requests).toHaveLength(6);
     expect(requests[4]!.body.toString()).toContain('filename="logo.png"');
     expect(requests[5]!.body.toString()).toContain('filename="banner.png"');
+    const controller = new AbortController();
+    cancelDispatched = () => controller.abort();
+    await expect(client.uploadMultipart("/im/v1/images", { image_type: "message" },
+      [{ fieldName: "image", fileName: "x.png", body: Buffer.from("cancelled"), contentType: "image/png" }], { signal: controller.signal }))
+      .rejects.toMatchObject({ message: "Native Lark upload result unknown", detail: { dispatched: true, retryable: false } });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(requests).toHaveLength(7);
   } finally {
     if (oldUrl === undefined) delete process.env.TWINNY_TEST_LARK_URL; else process.env.TWINNY_TEST_LARK_URL = oldUrl;
     if (oldShort === undefined) delete process.env.TWINNY_TEST_SHORT_TIMEOUT; else process.env.TWINNY_TEST_SHORT_TIMEOUT = oldShort;
@@ -116,14 +125,31 @@ it("rejects an untrusted upload endpoint before obtaining credentials", async ()
   expect(getTenantAccessToken).not.toHaveBeenCalled();
 });
 
-it("rejects unsupported upload signals before acquiring a token", async () => {
-  const getTenantAccessToken = vi.fn().mockResolvedValue("test-secret");
+it("aborts while obtaining a token without launching an upload when the token arrives late", async () => {
+  let release!: (token: string) => void;
+  const getTenantAccessToken = vi.fn(() => new Promise<string>((resolve) => { release = resolve; }));
   const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager,
     baseUrl: "https://open.feishu.cn/open-apis", binary: "unused" });
-  await expect(client.uploadMultipart("/im/v1/images", { image_type: "message" },
-    [{ fieldName: "image", fileName: "a.png", body: Buffer.from("x") }], { signal: new AbortController().signal }))
+  const controller = new AbortController();
+  const upload = client.uploadMultipart("/im/v1/images", { image_type: "message" },
+    [{ fieldName: "image", fileName: "a.png", body: Buffer.from("x") }], { signal: controller.signal });
+  controller.abort();
+  await expect(upload)
     .rejects.toMatchObject({ detail: { dispatched: false, retryable: false } });
-  expect(getTenantAccessToken).not.toHaveBeenCalled();
+  release("test-secret");
+  expect(getTenantAccessToken).toHaveBeenCalledTimes(1);
+});
+
+it("times out token acquisition without dispatching after a late token", async () => {
+  let release!: (token: string) => void;
+  const getTenantAccessToken = vi.fn(() => new Promise<string>((resolve) => { release = resolve; }));
+  const client = new NativeUploadClient({ tokenManager: { getTenantAccessToken } as unknown as TenantAccessTokenManager,
+    baseUrl: "https://open.feishu.cn/open-apis", binary: "unused", timeoutMs: 40 });
+  const upload = client.uploadMultipart("/im/v1/images", { image_type: "message" },
+    [{ fieldName: "image", fileName: "a.png", body: Buffer.from("x") }]);
+  await expect(upload).rejects.toMatchObject({ message: "Lark OpenAPI request timed out", detail: { dispatched: false, retryable: true } });
+  release("test-secret");
+  expect(getTenantAccessToken).toHaveBeenCalledTimes(1);
 });
 
 it("uses the independent native process and does not expose credentials on invalid upload", async () => {
