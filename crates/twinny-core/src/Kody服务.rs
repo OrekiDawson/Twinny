@@ -2895,6 +2895,25 @@ fn main() {
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
+            assert_eq!(缓存.len(), 2);
+            assert!(Arc::ptr_eq(&缓存[0].结果, &缓存[1].结果));
+            for 项 in 缓存.iter_mut() {
+                项.字节 = 意见快照字节上限 / 2;
+            }
+        }
+        let 独立快照 = 服务.执行(命令, &隔离上下文).await.unwrap();
+        assert_ne!(独立快照["snapshot"], 更新快照["snapshot"]);
+        for 快照 in [&首次, &更新快照] {
+            assert!(
+                服务
+                    .执行(快照["nextPage"].as_str().unwrap(), &上下文)
+                    .await
+                    .is_ok()
+            );
+        }
+        {
+            let mut 缓存 = 服务.意见快照.lock().unwrap();
+            缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
             for 项 in 缓存.iter_mut() {
                 项.字节 = 意见快照字节上限;
             }
