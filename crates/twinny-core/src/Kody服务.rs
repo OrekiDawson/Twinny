@@ -4166,7 +4166,7 @@ fn main() {
         assert_eq!(参数.get(9).map(String::as_str), Some("body=@kody start-review"));
         let mut 日志 = std::fs::OpenOptions::new().create(true).append(true).open("post.log").unwrap();
         writeln!(日志, "post").unwrap();
-        if Path::new("slow-post").exists() {
+        if Path::new("模拟评论写入延迟").exists() {
             std::thread::sleep(std::time::Duration::from_secs(10));
         }
         if Path::new("reject-403").exists() {
@@ -4218,32 +4218,28 @@ fn main() {
         let 夹具 = 准备评论替身夹具("Kody评论截止时间");
         let 服务 =
             Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
-        let 仓库 = 仓库身份::解析(&夹具.仓库名).unwrap();
-        let 定位 = 定位结果 {
-            仓库,
-            分支: "main".into(),
-            本地头提交: "head".into(),
-            拉取请求: 拉取请求快照 {
-                编号: 108,
-                头提交: "head".into(),
-                基础提交: "base".into(),
-                来源仓库: None,
-                来源链接: "https://github.com/example/repo/pull/108".into(),
-                草稿: false,
-                状态: "OPEN".into(),
-            },
-        };
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
-            截止时间: Instant::now() + Duration::from_secs(2),
+            截止时间: Instant::now() + Duration::from_secs(5),
         };
-        std::fs::write(夹具.目录.join("slow-post"), "").unwrap();
-        let 结果 = 服务.触发审查(&定位, &上下文).await.unwrap_err();
+        let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
+        std::fs::write(夹具.目录.join("模拟评论写入延迟"), "").unwrap();
+        let 结果 = 服务.执行(&命令, &上下文).await.unwrap_err();
         assert_eq!(结果, Kody执行错误::命令结果未知("外部命令"));
         assert!(结果.写入结果未知());
+        assert!(夹具.预留目录.exists());
+        let 重试服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 重试上下文 = Kody运行上下文 {
+            截止时间: Instant::now() + Duration::from_secs(60),
+            ..上下文
+        };
+        let 重试 = 重试服务.执行(&命令, &重试上下文).await.unwrap();
+        assert_eq!(重试["status"], "coordination_busy");
+        assert_eq!(重试["submitted"], false);
         assert_eq!(
             std::fs::read_to_string(夹具.目录.join("post.log")).unwrap(),
             "post\n"

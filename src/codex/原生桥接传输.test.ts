@@ -170,18 +170,31 @@ describe("原生桥接传输", () => {
       const 无效 = 调用.执行("/kody help", "C:/work", 1_000, "guest");
       调用.处理事件({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
       await expect(无效).rejects.toMatchObject({ code: "COMMAND_PROTOCOL_INVALID" });
-      const 超时 = 调用.执行("/kody status", "C:/work", 1_000, "guest");
-      const 超时检查 = expect(超时).rejects.toMatchObject({ code: "COMMAND_TIMEOUT" });
+      const 延迟响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
       await vi.advanceTimersByTimeAsync(1_000);
+      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[1]!.requestId,
+        error: { code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" } });
+      await expect(延迟响应).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" });
+      const 超时 = 调用.执行("/kody status", "C:/work", 1_000, "guest");
+      const 超时检查 = expect(超时).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+      await vi.advanceTimersByTimeAsync(3_000);
       await 超时检查;
       const 关闭 = 调用.执行("/kody sync", "C:/work", 1_000, "guest");
-      const 关闭检查 = expect(关闭).rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
+      const 关闭检查 = expect(关闭).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       调用.关闭();
       await 关闭检查;
     } finally {
       输出.end();
       vi.useRealTimers();
     }
+  });
+
+  it("发送失败时保守报告命令结果未知", async () => {
+    const 传输 = new 原生桥接传输(new PassThrough(), new PassThrough());
+    vi.spyOn(传输, "发送控制").mockRejectedValue(new Error("write failed"));
+    const 调用 = new 原生命令调用(传输);
+    await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
+      .rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
   });
 });
 

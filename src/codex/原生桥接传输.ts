@@ -377,10 +377,11 @@ export class 原生命令调用 {
     const 请求编号 = randomUUID();
     const 截止时间 = Date.now() + 超时;
     return new Promise((完成, 拒绝) => {
+      // Rust 保留原始截止时间，额外等待桥接传回执行结果。
       const 结束 = setTimeout(() => {
         this.等待中.delete(请求编号);
-        拒绝(new TwinnyError("Kody command parsing timed out", "COMMAND_TIMEOUT"));
-      }, 超时);
+        拒绝(new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN"));
+      }, 超时 + 2_000);
       this.等待中.set(请求编号, { 结束, 完成, 拒绝 });
       void this.传输.发送控制({
         type: "command/execute",
@@ -390,7 +391,7 @@ export class 原生命令调用 {
         actorProfile: 调用者,
         deadlineEpochMs: 截止时间
       }).catch((错误) => {
-        this.结束(请求编号, new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误));
+        this.结束(请求编号, new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN", 错误));
       });
     });
   }
@@ -415,7 +416,7 @@ export class 原生命令调用 {
   关闭(): void {
     for (const 请求 of [...this.等待中.values()]) {
       clearTimeout(请求.结束);
-      请求.拒绝(new TwinnyError("Kody command bridge closed", "COMMAND_UNAVAILABLE"));
+      请求.拒绝(new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN"));
     }
     this.等待中.clear();
   }
