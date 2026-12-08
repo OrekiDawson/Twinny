@@ -1696,6 +1696,14 @@ pub(super) mod tests {
         test_app_server_with_unix_shell("sh", windows_script, unix_script).await
     }
 
+    #[cfg(unix)]
+    pub(in crate::codex) async fn test_app_server_with_unix_args(
+        unix_script: &str,
+        args: &[&std::ffi::OsStr],
+    ) -> AppServerProcess {
+        test_app_server_with_unix_shell_and_args("sh", "", unix_script, args).await
+    }
+
     #[tokio::test]
     async fn root_exit_before_pipe_readiness_still_delivers_notification() {
         let mut process = test_app_server(
@@ -1979,6 +1987,15 @@ pub(super) mod tests {
         windows脚本: &str,
         unix_script: &str,
     ) -> AppServerProcess {
+        test_app_server_with_unix_shell_and_args(unix_shell, windows脚本, unix_script, &[]).await
+    }
+
+    async fn test_app_server_with_unix_shell_and_args(
+        unix_shell: &str,
+        windows脚本: &str,
+        unix_script: &str,
+        args: &[&std::ffi::OsStr],
+    ) -> AppServerProcess {
         let mut command = if cfg!(windows) {
             let mut command = Command::new("pwsh.exe");
             command.args(["-NoProfile", "-NonInteractive", "-Command", windows脚本]);
@@ -1986,6 +2003,7 @@ pub(super) mod tests {
         } else {
             let mut command = Command::new(unix_shell);
             command.args(["-c", unix_script]);
+            command.args(args);
             command
         };
         command

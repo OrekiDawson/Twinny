@@ -4963,12 +4963,16 @@ mod tests {
         std::fs::create_dir(&目录).unwrap();
         let 放行文件 = 目录.join("放行");
         let 完成文件 = 目录.join("写入完成");
-        let 脚本 = format!(
-            r#"exec 0<&-; printf '%s\n' '{{"method":"ready"}}'; while [ ! -f '{}' ]; do sleep 0.01; done; i=0; while [ "$i" -lt 81 ]; do printf '{{"method":"notice","params":{{"i":%s}}}}\n' "$i"; i=$((i+1)); done; : > '{}'; exec sleep 5"#,
-            放行文件.to_string_lossy().replace('\'', "'\\''"),
-            完成文件.to_string_lossy().replace('\'', "'\\''")
-        );
-        let mut 进程 = test_app_server("", &脚本).await;
+        let 脚本 = r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; while [ ! -f "$1" ]; do sleep 0.01; done; i=0; while [ "$i" -lt 81 ]; do printf '{"method":"notice","params":{"i":%s}}\n' "$i"; i=$((i+1)); done; : > "$2"; exec sleep 5"#;
+        let mut 进程 = crate::codex::app_server::tests::test_app_server_with_unix_args(
+            脚本,
+            &[
+                std::ffi::OsStr::new("twinny-test"),
+                放行文件.as_os_str(),
+                完成文件.as_os_str(),
+            ],
+        )
+        .await;
         let (到达, 等待到达) = oneshot::channel();
         let (放行, 等待放行) = oneshot::channel();
         进程.写入失败测试钩子 = Some((到达, 等待放行));
