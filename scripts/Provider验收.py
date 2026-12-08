@@ -114,6 +114,8 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
             地址 = 错误.headers.get("Location")
         finally:
             错误.close()
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ValueError("验收产物下载请求失败") from None
     if not isinstance(地址, str):
         raise ValueError("验收产物下载地址无效")
     if any(ord(字符) <= 0x20 or ord(字符) == 0x7f for 字符 in 地址):

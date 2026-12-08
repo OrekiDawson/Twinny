@@ -286,6 +286,13 @@ class Provider验收测试(unittest.TestCase):
         self.assertEqual(下载验收产物执行("secret", 123, 5, 客户端), b"zip")
         self.assertEqual(客户端.请求[0].get_header("Authorization"), "Bearer secret")
         self.assertIsNone(客户端.请求[1].get_header("Authorization"))
+        class 失败请求器:
+            def open(self, 请求, timeout):
+                raise urllib.error.URLError("fixture-sensitive-connection")
+
+        with self.assertRaisesRegex(ValueError, "下载请求失败") as 错误:
+            下载验收产物执行("secret", 123, 5, 失败请求器())
+        self.assertNotIn("fixture-sensitive-connection", str(错误.exception))
         class 部分请求器(请求器):
             def open(self, 请求, timeout):
                 结果 = super().open(请求, timeout)
