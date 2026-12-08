@@ -169,7 +169,7 @@ describe("原生桥接传输", () => {
     try {
       const 无效 = 调用.执行("/kody help", "C:/work", 1_000, "guest");
       调用.处理事件({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
-      await expect(无效).rejects.toMatchObject({ code: "COMMAND_PROTOCOL_INVALID" });
+      await expect(无效).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       const 延迟响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
       await vi.advanceTimersByTimeAsync(1_000);
       调用.处理事件({ type: "command/executeResponse", requestId: 已写入[1]!.requestId,

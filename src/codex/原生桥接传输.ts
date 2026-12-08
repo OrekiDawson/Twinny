@@ -408,13 +408,11 @@ export class 原生命令调用 {
       this.结束(事件.requestId, 事件.result);
       return true;
     }
-    const 代码 = 是对象(事件.error) && typeof 事件.error.code === "string"
-      ? 事件.error.code
-      : "COMMAND_PROTOCOL_INVALID";
-    const 文案 = 是对象(事件.error) && typeof 事件.error.message === "string"
-      ? 事件.error.message
-      : "Rust returned an invalid command response";
-    this.结束(事件.requestId, new TwinnyError(文案, 代码, 事件.error));
+    if (!是对象(事件.error) || typeof 事件.error.code !== "string" || typeof 事件.error.message !== "string") {
+      this.结束(事件.requestId, new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN"));
+      return true;
+    }
+    this.结束(事件.requestId, new TwinnyError(事件.error.message, 事件.error.code, 事件.error));
     return true;
   }
 
