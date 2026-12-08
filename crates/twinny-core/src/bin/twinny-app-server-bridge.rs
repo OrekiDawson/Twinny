@@ -1141,7 +1141,7 @@ async fn 运行(
             写入结果 = async { 配对写入器.as_mut().expect("writer").结果.recv().await }, if 配对写入器.is_some() => {
                 if let Some((线程, 成功)) = 写入结果 {
                     配对写入器.as_mut().expect("writer").完成(&mut 配对协调, &线程, 成功);
-                    if !成功 && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","message":format!("tool call isolation persistence failed for thread {线程}")})) { break Err(e.into()); }
+                    if !成功 && let Err(e) = 输出(输出队列, 字节, json!({"type":"error","threadId":线程,"message":format!("tool call isolation persistence failed for thread {线程}")})) { break Err(e.into()); }
                 } else {
                     break Err("tool call isolation persistence worker stopped".into());
                 }

@@ -454,6 +454,7 @@ fn 桥接入口写盘失败时隔离受影响会话且健康会话可响应() {
         let 帧 = 桥.next();
         收到隔离通知 |= 帧["message"]["method"] == "item/completed";
         收到失败 |= 帧["type"] == "error"
+            && 帧["threadId"] == "isolated-thread"
             && 帧["message"]
                 .as_str()
                 .is_some_and(|值| 值.contains("persistence failed"));
