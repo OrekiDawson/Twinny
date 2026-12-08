@@ -25,6 +25,7 @@ class Provider验收测试(unittest.TestCase):
         self.sha = "a" * 40
         self.记录 = {
             "candidate_sha": self.sha,
+            "run_id": 12,
             "run_attempt": 1,
             "authorized_targets": ["first", "second"],
             "cross_provider": {
@@ -272,6 +273,16 @@ class Provider验收测试(unittest.TestCase):
         for 尝试 in (2, True, None):
             with self.subTest(attempt=尝试), self.assertRaisesRegex(ValueError, "运行尝试不匹配"):
                 校验候选验收({**运行, "run_attempt": 尝试}, 产物, 数据, self.sha, 56, 34)
+        for 编号 in (13, True, None):
+            错误记录 = {**self.记录, "run_id": 编号}
+            缓冲 = io.BytesIO()
+            with zipfile.ZipFile(缓冲, "w") as 归档:
+                归档.writestr("provider-acceptance.json", json.dumps(错误记录))
+            错误数据 = 缓冲.getvalue()
+            错误产物 = {**产物, "size_in_bytes": len(错误数据),
+                    "digest": "sha256:" + hashlib.sha256(错误数据).hexdigest()}
+            with self.subTest(run_id=编号), self.assertRaisesRegex(ValueError, "运行编号不匹配"):
+                校验候选验收(运行, 错误产物, 错误数据, self.sha, 56, 34)
 
     def test_产物内容必须匹配可信摘要和大小(self):
         内容 = b"acceptance archive"

@@ -214,6 +214,8 @@ def 校验候选验收(运行, 产物, 下载内容, 候选提交, 仓库编号,
     """Validate metadata and bytes authenticated by the caller against one candidate."""
     校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流编号)
     记录 = 读取验收产物(产物, 下载内容)
+    if type(记录.get("run_id")) is not int or 记录["run_id"] != 运行["id"]:
+        raise ValueError("验收记录与工作流运行编号不匹配")
     尝试 = 运行.get("run_attempt")
     if (type(尝试) is not int or 尝试 <= 0 or type(记录.get("run_attempt")) is not int
             or 记录["run_attempt"] != 尝试):
