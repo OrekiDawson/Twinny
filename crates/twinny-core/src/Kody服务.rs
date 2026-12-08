@@ -1575,21 +1575,21 @@ impl Kody服务 {
             return Err(Kody执行错误::请求过期("审查评论"));
         }
         let 编号 = 定位.拉取请求.编号.to_string();
-        self.运行写入文本(
+        let 端点 = format!("repos/{}/issues/{编号}/comments", 定位.仓库.全名());
+        self.运行评论写入(
             &self.gh程序,
             &[
-                "pr",
-                "comment",
-                &编号,
-                "--repo",
-                &定位.仓库.全名(),
-                "--body",
-                "@kody start-review",
+                "api",
+                "--include",
+                "-X",
+                "POST",
+                &端点,
+                "-f",
+                "body=@kody start-review",
             ],
             Some(&上下文.工作树),
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn 运行文本(
@@ -1598,25 +1598,42 @@ impl Kody服务 {
         参数: &[&str],
         工作目录: Option<&Path>,
     ) -> Result<String, Kody执行错误> {
-        self.运行文本内部(程序, 参数, 工作目录, false).await
+        let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, false).await?;
+        if !状态.success() {
+            let 退出码 = 状态
+                .code()
+                .map_or_else(|| "未知".into(), |值| 值.to_string());
+            return Err(Kody执行错误::命令失败(程序名称(程序), 退出码));
+        }
+        String::from_utf8(输出).map_err(|_| 写入输出错误(程序, false))
     }
 
-    async fn 运行写入文本(
+    async fn 运行评论写入(
         &self,
         程序: &Path,
         参数: &[&str],
         工作目录: Option<&Path>,
-    ) -> Result<String, Kody执行错误> {
-        self.运行文本内部(程序, 参数, 工作目录, true).await
+    ) -> Result<(), Kody执行错误> {
+        let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, true).await?;
+        if !状态.success() {
+            if let Some(状态码) = 解析明确拒绝状态码(&输出) {
+                return Err(Kody执行错误::命令失败(
+                    程序名称(程序),
+                    format!("HTTP {状态码}"),
+                ));
+            }
+            return Err(Kody执行错误::命令结果未知(程序名称(程序)));
+        }
+        Ok(())
     }
 
-    async fn 运行文本内部(
+    async fn 运行原始输出(
         &self,
         程序: &Path,
         参数: &[&str],
         工作目录: Option<&Path>,
         可能写入: bool,
-    ) -> Result<String, Kody执行错误> {
+    ) -> Result<(Vec<u8>, std::process::ExitStatus), Kody执行错误> {
         let mut 命令 = 构建外部命令(程序, 参数)?;
         命令
             .stdin(Stdio::null())
@@ -1687,17 +1704,35 @@ impl Kody服务 {
                 Kody执行错误::输出无效(程序名称(程序))
             }
         })?;
-        if !状态.success() {
-            if 可能写入 {
-                return Err(Kody执行错误::命令结果未知(程序名称(程序)));
-            }
-            let 退出码 = 状态
-                .code()
-                .map_or_else(|| "未知".into(), |值| 值.to_string());
-            return Err(Kody执行错误::命令失败(程序名称(程序), 退出码));
-        }
-        let 文本 = String::from_utf8(输出).map_err(|_| 写入输出错误(程序, 可能写入))?;
-        Ok(文本)
+        Ok((输出, 状态))
+    }
+}
+
+fn 解析明确拒绝状态码(输出: &[u8]) -> Option<u16> {
+    let 有头部结束 = 输出.windows(4).any(|窗口| 窗口 == b"\r\n\r\n")
+        || 输出.windows(2).any(|窗口| 窗口 == b"\n\n");
+    if !有头部结束 {
+        return None;
+    }
+    let 首行结束 = 输出.iter().position(|字节| *字节 == b'\n')?;
+    let mut 首行 = &输出[..首行结束];
+    if 首行.ends_with(b"\r") {
+        首行 = &首行[..首行.len() - 1];
+    }
+    let 余下 = ["HTTP/1.0 ", "HTTP/1.1 ", "HTTP/2 ", "HTTP/2.0 "]
+        .iter()
+        .find_map(|前缀| 首行.strip_prefix(前缀.as_bytes()))?;
+    if 余下.len() < 3 || !余下[..3].iter().all(|字节| 字节.is_ascii_digit()) {
+        return None;
+    }
+    if 余下.len() > 3 && 余下[3] != b' ' {
+        return None;
+    }
+    let 状态码文本 = std::str::from_utf8(&余下[..3]).ok()?;
+    let 状态码: u16 = 状态码文本.parse().ok()?;
+    match 状态码 {
+        400 | 401 | 403 | 404 | 410 | 422 => Some(状态码),
+        _ => None,
     }
 }
 
@@ -3948,5 +3983,200 @@ fn main() {
         let 输入 = [b'x'; 16];
         let 结果 = 读取上限(&输入[..], 8).await;
         assert!(结果.unwrap_err().to_string().contains("字节上限"));
+    }
+
+    #[test]
+    fn 仅完整http头部中的明确拒绝状态码可安全判定未写入() {
+        for 状态码 in [400, 401, 403, 404, 410, 422] {
+            let 带回车 = format!("HTTP/2 {状态码}\r\ncontent-type: application/json\r\n\r\n{{}}");
+            assert_eq!(解析明确拒绝状态码(带回车.as_bytes()), Some(状态码));
+            let 仅换行 = format!("HTTP/1.1 {状态码} Rejected\n\n");
+            assert_eq!(解析明确拒绝状态码(仅换行.as_bytes()), Some(状态码));
+            let 二点零 = format!("HTTP/2.0 {状态码} Rejected\r\n\r\n");
+            assert_eq!(解析明确拒绝状态码(二点零.as_bytes()), Some(状态码));
+        }
+        for 输出 in [
+            b"".as_slice(),
+            b"HTTP/2 403\r\ncontent-type: application/json\r\n",
+            b"HTTP/2 408 Request Timeout\r\n\r\n",
+            b"HTTP/2 429 Too Many Requests\r\n\r\n",
+            b"HTTP/2 500 Internal Server Error\r\n\r\n",
+            b"HTTP/2 502 Bad Gateway\r\n\r\n",
+            b"HTTP/2 201 Created\r\n\r\n",
+            b"HTTP/2 4030 Invalid\r\n\r\n",
+            b"gh: HTTP 403 Forbidden\n\n",
+        ] {
+            assert_eq!(解析明确拒绝状态码(输出), None);
+        }
+    }
+
+    struct 评论替身夹具 {
+        目录: PathBuf,
+        预留目录: PathBuf,
+        程序: PathBuf,
+        仓库名: String,
+    }
+
+    impl Drop for 评论替身夹具 {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.预留目录);
+            let _ = std::fs::remove_dir_all(&self.目录);
+        }
+    }
+
+    fn 准备评论替身夹具(前缀: &str) -> 评论替身夹具 {
+        let 编号 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let 目录 = std::env::temp_dir().join(format!("{前缀}-{}-{编号}", std::process::id()));
+        std::fs::create_dir(&目录).unwrap();
+        let 仓库名 = format!("fixture-{}-{编号}/repo", std::process::id());
+        let 仓库 = 仓库身份::解析(&仓库名).unwrap();
+        let 标识 = 十六进制摘要(format!("{}\0108", 仓库.全名()).as_bytes());
+        let 预留目录 = 用户状态目录().unwrap().join("kody-review-locks").join(标识);
+        let _ = std::fs::remove_dir_all(&预留目录);
+        let 源码 = 目录.join("fixture.rs");
+        let 程序 = 目录.join(if cfg!(windows) {
+            "fixture.exe"
+        } else {
+            "fixture"
+        });
+        std::fs::write(
+            &源码,
+            r####"
+use std::env;
+use std::io::Write;
+use std::path::Path;
+
+fn main() {
+    let 参数: Vec<String> = env::args().collect();
+    if 参数.get(1).map(String::as_str) == Some("--version") {
+        println!("fixture 1.0");
+        return;
+    }
+    if 参数.get(1).map(String::as_str) == Some("auth") && 参数.get(2).map(String::as_str) == Some("status") {
+        return;
+    }
+    if 参数.get(1).map(String::as_str) == Some("config") {
+        println!("{{}}");
+        return;
+    }
+    if 参数.get(1).map(String::as_str) == Some("pr") && 参数.get(2).map(String::as_str) == Some("reviews") {
+        println!(r#"{{"runs":[],"truncated":false}}"#);
+        return;
+    }
+    if 参数.get(1).map(String::as_str) == Some("pr") && 参数.get(2).map(String::as_str) == Some("view") {
+        println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/source"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
+        return;
+    }
+    if 参数.get(1).map(String::as_str) == Some("-C") {
+        match 参数.get(3).map(String::as_str) {
+            Some("branch") => println!("main"),
+            Some("rev-parse") => println!("head"),
+            Some("diff") => println!("src/file.rs"),
+            _ => std::process::exit(1),
+        }
+        return;
+    }
+    if 参数.get(1).map(String::as_str) == Some("api") {
+        assert_eq!(参数.get(2).map(String::as_str), Some("--include"));
+        assert_eq!(参数.get(3).map(String::as_str), Some("-X"));
+        assert_eq!(参数.get(4).map(String::as_str), Some("POST"));
+        assert!(参数.get(5).is_some_and(|值| 值.starts_with("repos/") && 值.ends_with("/issues/108/comments")));
+        assert_eq!(参数.get(6).map(String::as_str), Some("-f"));
+        assert_eq!(参数.get(7).map(String::as_str), Some("body=@kody start-review"));
+        let mut 日志 = std::fs::OpenOptions::new().create(true).append(true).open("post.log").unwrap();
+        writeln!(日志, "post").unwrap();
+        if Path::new("reject-403").exists() {
+            print!("HTTP/2 403\r\ncontent-type: application/json\r\n\r\n{{\"message\":\"Resource not accessible by integration\"}}\n");
+            std::process::exit(1);
+        }
+        if Path::new("fail-500").exists() {
+            print!("HTTP/2 500\r\n\r\n{{\"message\":\"Internal Server Error\"}}\n");
+            std::process::exit(1);
+        }
+        if Path::new("fail-empty").exists() {
+            std::process::exit(1);
+        }
+        print!("HTTP/2 201\r\ncontent-type: application/json\r\n\r\n{{\"id\":1}}\n");
+        return;
+    }
+    std::process::exit(1);
+}
+"####,
+        )
+        .unwrap();
+        let 编译 = std::process::Command::new("rustc")
+            .arg(&源码)
+            .arg("-o")
+            .arg(&程序)
+            .output()
+            .unwrap();
+        assert!(
+            编译.status.success(),
+            "{}",
+            String::from_utf8_lossy(&编译.stderr)
+        );
+        评论替身夹具 {
+            目录,
+            预留目录,
+            程序,
+            仓库名,
+        }
+    }
+
+    #[tokio::test]
+    async fn 评论被明确拒绝后释放预留并可立即重试() {
+        let 夹具 = 准备评论替身夹具("Kody明确拒绝重试");
+        let 服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 上下文 = Kody运行上下文 {
+            工作树: 夹具.目录.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + Duration::from_secs(60),
+        };
+        let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
+        std::fs::write(夹具.目录.join("reject-403"), "").unwrap();
+        let 首次 = 服务.执行(&命令, &上下文).await.unwrap_err();
+        assert_eq!(首次, Kody执行错误::命令失败("外部命令", "HTTP 403".into()));
+        assert!(!夹具.预留目录.exists());
+        std::fs::remove_file(夹具.目录.join("reject-403")).unwrap();
+        let 重试 = 服务.执行(&命令, &上下文).await.unwrap();
+        assert_eq!(重试["status"], "accepted");
+        assert_eq!(重试["submitted"], true);
+        let 日志 = std::fs::read_to_string(夹具.目录.join("post.log")).unwrap();
+        assert_eq!(日志.lines().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn 评论写入结果未知时保留预留阻止重复写入() {
+        for 场景 in ["fail-500", "fail-empty"] {
+            let 夹具 = 准备评论替身夹具(&format!("Kody未知结果-{场景}"));
+            let 首次服务 =
+                Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+            let 重试服务 =
+                Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+            let 上下文 = Kody运行上下文 {
+                工作树: 夹具.目录.clone(),
+                配置指纹: String::new(),
+                范围指纹: String::new(),
+                调用者: Kody调用者::宿主,
+                截止时间: Instant::now() + Duration::from_secs(60),
+            };
+            let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
+            std::fs::write(夹具.目录.join(场景), "").unwrap();
+            let 首次 = 首次服务.执行(&命令, &上下文).await.unwrap_err();
+            assert_eq!(首次, Kody执行错误::命令结果未知("外部命令"));
+            assert!(夹具.预留目录.exists());
+            std::fs::remove_file(夹具.目录.join(场景)).unwrap();
+            let 重试 = 重试服务.执行(&命令, &上下文).await.unwrap();
+            assert_eq!(重试["status"], "coordination_busy");
+            assert_eq!(重试["submitted"], false);
+            let 日志 = std::fs::read_to_string(夹具.目录.join("post.log")).unwrap();
+            assert_eq!(日志.lines().count(), 1);
+        }
     }
 }

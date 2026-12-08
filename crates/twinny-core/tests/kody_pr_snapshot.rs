@@ -48,7 +48,7 @@ async fn 缺少远端提交时活动审查可返回但不得复用或触发() {
 case "$1 $2" in
   '--version '|'auth status') exit 0 ;;
   'pr view') printf '{"number":108,"headRefOid":"1111111111111111111111111111111111111111","baseRefOid":"2222222222222222222222222222222222222222","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' ;;
-  'pr comment') printf 'comment\n' >> comments ;;
+  'api --include') printf 'HTTP/2 201\r\n\r\n{"id":1}\n'; printf 'comment\n' >> comments ;;
   *) exit 1 ;;
 esac
 "##,
@@ -134,7 +134,7 @@ async fn 远端历史回退不重复发送审查评论() {
 case "$1 $2" in
   '--version '|'auth status') exit 0 ;;
   'pr view') printf '{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' ;;
-  'pr comment') printf 'comment\n' >> comments ;;
+  'api --include') printf 'HTTP/2 201\r\n\r\n{"id":1}\n'; printf 'comment\n' >> comments ;;
   *) exit 1 ;;
 esac
 "##,
@@ -229,10 +229,11 @@ case "$1 $2" in
     : > seen
     printf '{"number":108,"headRefOid":"%s","baseRefOid":"base","headRepository":{"nameWithOwner":"example/source"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}\n' "$head"
     ;;
-  'pr comment')
-    [ "$3" = 108 ] && [ "$4" = --repo ] && [ "$5" = "$(cat repo)" ] && [ "$6" = --body ] && [ "$7" = '@kody start-review' ] && [ "$#" -eq 7 ] || exit 11
+  'api --include')
+    [ "$3" = -X ] && [ "$4" = POST ] && [ "$5" = "repos/$(cat repo)/issues/108/comments" ] && [ "$6" = -f ] && [ "$7" = 'body=@kody start-review' ] && [ "$#" -eq 7 ] || exit 11
     TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe-comment.log 2>&1 || exit 10
     printf 'contended\n' > 评论时锁竞争结果
+    printf 'HTTP/2 201\r\n\r\n{"id":1}\n'
     printf 'comment\n' >> gh.log ;;
   *) exit 1 ;;
 esac
