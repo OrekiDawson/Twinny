@@ -8,5 +8,7 @@ pub mod goal_resume_lock;
 pub mod goal_resume_store;
 pub mod goal_short_turn;
 pub mod goal_unknown_store;
+pub mod provider_switch;
 pub mod thread;
+pub mod tool_call_integrity;
 pub mod turn;
