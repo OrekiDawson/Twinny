@@ -312,10 +312,13 @@ class GuardTests(unittest.TestCase):
         原例 = r'''function f(){const x = a / b; const text = `import("leg\u0061cy")`;'''
         self.write("src/hidden.ts", 原例 + "}")
         self.assertEqual(guard.检查迁移守卫(self.root), [])
-        for 导入 in ("import('legacy');", "const y = `${import('legacy')}`;",
-                   "const y = <div>\" {import('legacy')} </div>;"):
+        for 导入 in ("import('legacy');", "const y = `${import('legacy')}`;"):
             self.write("src/hidden.ts", 原例 + 导入 + "}")
             self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+        (self.root / "src/hidden.ts").unlink()
+        self.write("src/hidden.tsx", 原例 + "const y = <div>\" {import('legacy')} </div>;}")
+        self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+        (self.root / "src/hidden.tsx").unlink()
         for 前缀 in ("if (a < b) {}", "if(left<=right) {}", "function f(){const x = a / b;}",
                    "function f(){let x=a/b;}", "function f(){var x = left / right;}"):
             for 文案 in (r'''const text = `import("leg\u0061cy")`;''', '''const text = "import 'legacy'";'''):
@@ -323,16 +326,19 @@ class GuardTests(unittest.TestCase):
                     self.write("src/hidden.ts", 前缀 + 文案)
                     self.assertEqual(guard.检查迁移守卫(self.root), [])
                     for 导入 in ("import('legacy');", "const y = `${import('legacy')}`;",
-                               "const y = `${`${require('legacy')}`}`;", "const r = /[\"']/; import('legacy');",
-                               "const y = <div>\" {import('legacy')} </div>;"):
+                               "const y = `${`${require('legacy')}`}`;", "const r = /[\"']/; import('legacy');"):
                         self.write("src/hidden.ts", 前缀 + 文案 + 导入)
                         self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+                    (self.root / "src/hidden.ts").unlink()
+                    self.write("src/hidden.tsx", 前缀 + 文案 + "const y = <div>\" {import('legacy')} </div>;")
+                    self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+                    (self.root / "src/hidden.tsx").unlink()
         for 源码 in ("async function f(){if (await <div>\" {import('legacy')} </div>) {}}",
                    "function* f(){if (yield <div>\" {import('legacy')} </div>) {}}",
                    "async function f(){const x = await /[\"']/; import('legacy');}",
                    "function* f(){const x = yield /[\"']/; import('legacy');}"):
             with self.subTest(源码=源码):
-                self.write("src/hidden.ts", 源码)
+                self.write("src/hidden.tsx", 源码)
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_模板插值与真实导入不得漏报(self):
