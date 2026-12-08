@@ -220,6 +220,11 @@ pub struct AppServerProcess {
     )>,
     #[cfg(test)]
     pub(super) 写入记录测试钩子: Option<Arc<std::sync::Mutex<Vec<Value>>>>,
+    #[cfg(test)]
+    pub(super) 写入失败测试钩子: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 struct StreamReadParts<'a> {
@@ -489,6 +494,8 @@ impl AppServerProcess {
             写入等待测试钩子: None,
             #[cfg(test)]
             写入记录测试钩子: None,
+            #[cfg(test)]
+            写入失败测试钩子: None,
         })
     }
 
@@ -678,6 +685,11 @@ impl AppServerProcess {
                         continue;
                     }
                     SendResult::Written(Err(error)) => {
+                        #[cfg(test)]
+                        if let Some((到达, 放行)) = self.写入失败测试钩子.take() {
+                            let _ = 到达.send(());
+                            let _ = 放行.await;
+                        }
                         // 写端关闭可能早于退出状态可见；在有限时间内继续读取前序事件。
                         if let Some((status, _)) = self.exit_drain {
                             self.写入时退出状态 = Some(status);
@@ -1202,7 +1214,7 @@ impl AppServerProcess {
     pub async fn 清理报告(&mut self) -> CleanupReport {
         self.unusable.store(true, Ordering::Release);
         let mut report = self.child.cleanup_report().await;
-        report.prior_root_wait_error = self.写入后等待错误.clone();
+        report.先前根进程等待错误 = self.写入后等待错误.clone();
         self.terminated = true;
         self.cleanup_error = match &report.tree {
             TreeCleanup::Failed { reason } => Some(reason.clone()),
@@ -1900,7 +1912,7 @@ pub(super) mod tests {
             matches!(结果, super::AppServerError::Io(返回错误) if 返回错误.kind() == std::io::ErrorKind::BrokenPipe && 返回错误.to_string() == "write failed")
         );
         let 报告 = 进程.清理报告().await;
-        assert_eq!(报告.prior_root_wait_error.as_deref(), Some("wait failed"));
+        assert_eq!(报告.先前根进程等待错误.as_deref(), Some("wait failed"));
         assert_eq!(报告.root_wait_error, None);
         assert!(报告.root_status.is_some());
     }
@@ -2016,6 +2028,8 @@ pub(super) mod tests {
             写入等待测试钩子: None,
             #[cfg(test)]
             写入记录测试钩子: None,
+            #[cfg(test)]
+            写入失败测试钩子: None,
         }
     }
 

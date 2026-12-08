@@ -2760,7 +2760,7 @@ mod tests {
         let mut 报告 = CleanupReport {
             root_status: None,
             root_wait_error: None,
-            prior_root_wait_error: None,
+            先前根进程等待错误: None,
             tree: TreeCleanup::Unknown {
                 reason: "unverified".into(),
             },
@@ -4952,15 +4952,44 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn 写入失败及背压后暂存通知按序交付() {
-        let 进程 = test_app_server(
-            "",
-            r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; sleep 0.05; i=0; while [ "$i" -lt 100 ]; do printf '{"method":"notice","params":{"i":%s}}\n' "$i"; i=$((i+1)); done; exec sleep 5"#,
-        ).await;
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-write-failure-drain-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 放行文件 = 目录.join("release");
+        let 完成文件 = 目录.join("written");
+        let 脚本 = format!(
+            r#"exec 0<&-; printf '%s\n' '{{"method":"ready"}}'; while [ ! -f '{}' ]; do sleep 0.01; done; i=0; while [ "$i" -lt 81 ]; do printf '{{"method":"notice","params":{{"i":%s}}}}\n' "$i"; i=$((i+1)); done; : > '{}'; exec sleep 5"#,
+            放行文件.to_string_lossy().replace('\'', "'\\''"),
+            完成文件.to_string_lossy().replace('\'', "'\\''")
+        );
+        let mut 进程 = test_app_server("", &脚本).await;
+        let (到达, 等待到达) = oneshot::channel();
+        let (放行, 等待放行) = oneshot::channel();
+        进程.写入失败测试钩子 = Some((到达, 等待放行));
         let (连接, mut 事件) = Codex连接::启动(进程);
         assert!(
             matches!(事件.recv().await, Some(AppServerEvent::Notification(值)) if 值["method"] == "ready")
         );
         let 请求 = tokio::spawn(async move { 连接.请求("test", json!({})).await });
+        tokio::time::timeout(Duration::from_secs(5), 等待到达)
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::write(&放行文件, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !完成文件.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("夹具未写完通知");
+        放行.send(()).unwrap();
         let 结果 = tokio::time::timeout(Duration::from_secs(5), 请求)
             .await
             .unwrap()
@@ -4978,6 +5007,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(下个, 事件容量 + 事件积压上限 + 1);
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[tokio::test]
