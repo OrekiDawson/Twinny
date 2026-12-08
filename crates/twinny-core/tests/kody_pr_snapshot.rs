@@ -231,7 +231,7 @@ case "$1 $2" in
     ;;
   'api --include')
     [ "$3" = -X ] && [ "$4" = POST ] && [ "$5" = "repos/$(cat repo)/issues/108/comments" ] && [ "$6" = -f ] && [ "$7" = 'body=@kody start-review' ] && [ "$#" -eq 7 ] || exit 11
-    TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe-comment.log 2>&1 || exit 10
+    TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > '评论时预留锁探测日志.log' 2>&1 || exit 10
     printf 'contended\n' > 评论时锁竞争结果
     printf 'HTTP/2 201\r\n\r\n{"id":1}\n'
     printf 'comment\n' >> gh.log ;;
@@ -255,7 +255,7 @@ case "$1 $2" in
     if [ -f external-active ]; then printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":false}\n'; exit 0; fi
     if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$count" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$count" -eq 3 ]; }; then : > changed; fi
     case "$TWINNY_TEST_SNAPSHOT_CHANGE:$count" in
-      active:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n' ;;
+      最终复核发现进行中审查:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n' ;;
       截断1pending:1|截断2pending:2|截断3pending:3) printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":true}\n' ;;
       截断1running:1|截断2running:2|截断3running:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}],"truncated":true}\n' ;;
       *) printf '{"runs":[],"truncated":false}\n' ;;
@@ -365,7 +365,10 @@ esac
             Kody执行错误::请求过期("锁内 Pull Request 查询")
         );
         assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
-    } else if 变化 == "active" || 变化 == "last-view-active" || 变化.starts_with("截断") {
+    } else if 变化 == "最终复核发现进行中审查"
+        || 变化 == "last-view-active"
+        || 变化.starts_with("截断")
+    {
         let 结果 = 结果.unwrap();
         assert_eq!(结果["status"], "existing_review");
         assert_eq!(结果["submitted"], false);
@@ -493,7 +496,7 @@ fn 锁内查询超时后释放锁且不发送评论() {
 
 #[test]
 fn 最终复核发现进行中的审查时不发送评论() {
-    隔离运行("active");
+    隔离运行("最终复核发现进行中审查");
 }
 
 #[test]
@@ -526,7 +529,7 @@ async fn 隔离子进程() {
             | "最终历史时头提交变化"
             | "写入前历史并发变化"
             | "timeout"
-            | "active"
+            | "最终复核发现进行中审查"
             | "last-view-active"
             | "截断1pending"
             | "截断1running"

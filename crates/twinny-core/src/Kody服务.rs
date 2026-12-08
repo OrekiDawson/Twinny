@@ -420,7 +420,11 @@ impl Kody服务 {
                         }
                         let 历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
-                            self.审查历史从(&定位, 上下文, 历史.len().saturating_add(1)),
+                            self.按初始条数上限读取审查历史(
+                                &定位,
+                                上下文,
+                                历史.len().saturating_add(1),
+                            ),
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内审查历史查询"))??;
@@ -504,7 +508,11 @@ impl Kody服务 {
                         }
                         let 最终历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
-                            self.审查历史从(&定位, 上下文, 历史.len().saturating_add(1)),
+                            self.按初始条数上限读取审查历史(
+                                &定位,
+                                上下文,
+                                历史.len().saturating_add(1),
+                            ),
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内审查历史查询"))??;
@@ -539,7 +547,11 @@ impl Kody服务 {
                         }
                         let 写入前历史 = tokio::time::timeout_at(
                             上下文.截止时间.into(),
-                            self.审查历史从(&定位, 上下文, 最终历史.len().saturating_add(1)),
+                            self.按初始条数上限读取审查历史(
+                                &定位,
+                                上下文,
+                                最终历史.len().saturating_add(1),
+                            ),
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("写入前审查历史查询"))??;
@@ -1401,10 +1413,11 @@ impl Kody服务 {
         定位: &定位结果,
         上下文: &Kody运行上下文,
     ) -> Result<Vec<Value>, Kody执行错误> {
-        self.审查历史从(定位, 上下文, 审查历史初始上限).await
+        self.按初始条数上限读取审查历史(定位, 上下文, 审查历史初始上限)
+            .await
     }
 
-    async fn 审查历史从(
+    async fn 按初始条数上限读取审查历史(
         &self,
         定位: &定位结果,
         上下文: &Kody运行上下文,
@@ -2362,17 +2375,19 @@ fn 审查运行状态(运行: &Value) -> &str {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|项| 项.get("stageName").and_then(Value::as_str) == Some("AgentReviewStage"))
+        .filter(|阶段记录| {
+            阶段记录.get("stageName").and_then(Value::as_str) == Some("AgentReviewStage")
+        })
         .collect();
     if 阶段
         .iter()
-        .any(|项| 项.get("status").and_then(Value::as_str) == Some("success"))
+        .any(|阶段记录| 阶段记录.get("status").and_then(Value::as_str) == Some("success"))
     {
         "success"
     } else if !阶段.is_empty()
         && 阶段
             .iter()
-            .all(|项| 项.get("status").and_then(Value::as_str) == Some("skipped"))
+            .all(|阶段记录| 阶段记录.get("status").and_then(Value::as_str) == Some("skipped"))
     {
         "skipped"
     } else {
@@ -2517,19 +2532,19 @@ fn 状态历史覆盖(
     头提交: &str,
     截断: bool,
 ) -> (&'static str, Option<Value>, Option<Value>) {
-    let 当前判定 = if 截断 {
+    let 当前覆盖判定 = if 截断 {
         Err(Kody执行错误::输出无效("Kody 审查历史可能被截断"))
     } else {
         可复用覆盖(历史, 头提交)
     };
-    let 当前 = 当前判定.as_ref().ok().and_then(Clone::clone);
+    let 当前覆盖记录 = 当前覆盖判定.as_ref().ok().and_then(Clone::clone);
     let 活动 = 活动审查(历史);
-    let 覆盖 = if 当前判定.is_err() && 活动.is_none() {
+    let 覆盖 = if 当前覆盖判定.is_err() && 活动.is_none() {
         "unknown"
     } else {
-        覆盖状态(头提交, 历史, 活动.as_ref(), 当前.as_ref())
+        覆盖状态(头提交, 历史, 活动.as_ref(), 当前覆盖记录.as_ref())
     };
-    (覆盖, 活动, 当前)
+    (覆盖, 活动, 当前覆盖记录)
 }
 
 fn 覆盖状态(
@@ -2922,7 +2937,7 @@ if [ -f pending-truncated ]; then
   printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":true}\n'
 elif [ -f empty-truncated ]; then
   printf '{"runs":[],"truncated":true}\n'
-elif [ -f always-truncated ]; then
+elif [ -f 强制审查历史始终截断 ]; then
   printf '{"runs":[{"reviewedCommitSha":"head","automationExecution":{"status":"in_progress"}}],"truncated":true}\n'
 elif [ "$7" = 20 ]; then
   printf '{"runs":[],"truncated":true}\n'
@@ -2959,13 +2974,16 @@ fi
             std::fs::read_to_string(目录.0.join("limits")).unwrap(),
             "20\n40\n"
         );
-        let 复核 = 服务.审查历史从(&定位, &上下文, 40).await.unwrap();
+        let 复核 = 服务
+            .按初始条数上限读取审查历史(&定位, &上下文, 40)
+            .await
+            .unwrap();
         assert_eq!(复核, 历史);
         assert_eq!(
             std::fs::read_to_string(目录.0.join("limits")).unwrap(),
             "20\n40\n40\n"
         );
-        std::fs::write(目录.0.join("always-truncated"), "").unwrap();
+        std::fs::write(目录.0.join("强制审查历史始终截断"), "").unwrap();
         let (历史, 截断) = 服务
             .读取审查历史从(&定位, &上下文, 审查历史初始上限, true)
             .await
@@ -3138,7 +3156,7 @@ fi
         ));
         std::fs::create_dir(&临时路径).unwrap();
         let 临时目录 = 临时目录守卫(临时路径);
-        let 源码 = 临时目录.0.join("fixture.rs");
+        let 源码 = 临时目录.0.join("意见查询替身.rs");
         let 程序 = 临时目录.0.join(if cfg!(windows) {
             "fixture.exe"
         } else {
@@ -3176,7 +3194,7 @@ fn main() {
     }
     if args.iter().any(|x| x == "graphql") {
         if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
-        if std::path::Path::new("offline").exists() { std::process::exit(1); }
+        if std::path::Path::new("意见查询不可用").exists() { std::process::exit(1); }
         if std::path::Path::new("bad-root").exists() {
             println!("{}", r#"{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}"#);
             return;
@@ -3197,8 +3215,8 @@ fn main() {
             }
             return;
         }
-        let body = if std::path::Path::new("changed").exists() { "changed" } else { "issue" };
-        let nodes = (0..45).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, body, i)).collect::<Vec<_>>().join(",");
+        let 意见正文 = if std::path::Path::new("意见正文已变化").exists() { "changed" } else { "issue" };
+        let nodes = (0..45).map(|i| format!(r#"{{"id":"comment{}","body":"{}","url":"https://example.com/{}"}}"#, i, 意见正文, i)).collect::<Vec<_>>().join(",");
         println!(r#"{{"data":{{"repository":{{"pullRequest":{{"comments":{{"nodes":[{}],"pageInfo":{{"hasNextPage":false}}}},"reviews":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}},"reviewThreads":{{"nodes":[],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#, nodes);
     } else if args.iter().any(|x| x == "reviews") {
         if std::path::Path::new("change-on-read").exists() { std::fs::write("new-head", "").unwrap(); }
@@ -3211,6 +3229,8 @@ fn main() {
 }
 "####).unwrap();
         let 编译 = std::process::Command::new("rustc")
+            .arg("--crate-name")
+            .arg("kody_findings_fixture")
             .arg(&源码)
             .arg("-o")
             .arg(&程序)
@@ -3398,7 +3418,7 @@ fn main() {
                 .await
                 .is_err()
         );
-        std::fs::write(临时目录.0.join("changed"), "").unwrap();
+        std::fs::write(临时目录.0.join("意见正文已变化"), "").unwrap();
         assert!(
             服务
                 .执行(命令, &上下文)
@@ -3407,7 +3427,7 @@ fn main() {
                 .to_string()
                 .contains("容量已满")
         );
-        std::fs::remove_file(临时目录.0.join("changed")).unwrap();
+        std::fs::remove_file(临时目录.0.join("意见正文已变化")).unwrap();
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
@@ -3552,11 +3572,11 @@ fn main() {
         assert_eq!(再次["findings"], 首次["findings"]);
         assert_eq!(再次["count"], 45);
         assert_eq!(再次["deliveryStatus"], "unknown");
-        std::fs::write(临时目录.0.join("changed"), "").unwrap();
-        std::fs::write(临时目录.0.join("offline"), "").unwrap();
+        std::fs::write(临时目录.0.join("意见正文已变化"), "").unwrap();
+        std::fs::write(临时目录.0.join("意见查询不可用"), "").unwrap();
         let 旧页 = 服务.执行(下一页, &上下文).await.unwrap();
         assert_eq!(旧页["findings"][0]["body"], "issue");
-        std::fs::remove_file(临时目录.0.join("offline")).unwrap();
+        std::fs::remove_file(临时目录.0.join("意见查询不可用")).unwrap();
         assert_eq!(
             服务.执行(命令, &上下文).await.unwrap()["findings"][0]["body"],
             "changed"
@@ -3663,18 +3683,18 @@ fn main() {
             let 历史 = vec![json!({"status":审查运行状态(&运行),"reviewedCommitSha":null})];
             assert!(可复用覆盖(&历史, "head").is_err());
         }
-        let 暂停 = json!({"automationExecution":{"status":"skipped","errorMessage":"PR is paused due to multiple pushes in a short time window."}});
-        assert_eq!(审查运行状态(&暂停), "paused_retryable");
-        let 历史 = vec![json!({"status":审查运行状态(&暂停),"reviewedCommitSha":null})];
+        let 暂停运行记录 = json!({"automationExecution":{"status":"skipped","errorMessage":"PR is paused due to multiple pushes in a short time window."}});
+        assert_eq!(审查运行状态(&暂停运行记录), "paused_retryable");
+        let 历史 = vec![json!({"status":审查运行状态(&暂停运行记录),"reviewedCommitSha":null})];
         assert!(可复用覆盖(&历史, "head").unwrap().is_none());
         let 已完成 = json!({"status":"success","reviewedCommitSha":"head"});
-        let 旧未知 = json!({"status":"unknown","reviewedCommitSha":null});
+        let 状态未知记录 = json!({"status":"unknown","reviewedCommitSha":null});
         assert!(
-            可复用覆盖(&[已完成.clone(), 旧未知.clone()], "head")
+            可复用覆盖(&[已完成.clone(), 状态未知记录.clone()], "head")
                 .unwrap()
                 .is_some()
         );
-        assert!(可复用覆盖(&[旧未知, 已完成], "head").is_err());
+        assert!(可复用覆盖(&[状态未知记录, 已完成], "head").is_err());
         let 失败 = json!({"status":"failed","reviewedCommitSha":"head"});
         let 旧成功 = json!({"status":"success","reviewedCommitSha":"head"});
         assert!(可复用覆盖(&[失败, 旧成功], "head").unwrap().is_none());
@@ -3685,11 +3705,11 @@ fn main() {
         let 历史 =
             vec![json!({"status":"success","reviewedCommitSha":"older"}); 审查历史初始上限];
         assert!(可复用覆盖(&历史, "head").unwrap().is_none());
-        let mut 当前成功 = 历史.clone();
-        当前成功[0] = json!({"status":"success","reviewedCommitSha":"head"});
-        assert!(可复用覆盖(&当前成功, "head").unwrap().is_some());
-        当前成功[0] = json!({"status":"failed","reviewedCommitSha":"head"});
-        assert!(可复用覆盖(&当前成功, "head").unwrap().is_none());
+        let mut 含当前提交记录的历史 = 历史.clone();
+        含当前提交记录的历史[0] = json!({"status":"success","reviewedCommitSha":"head"});
+        assert!(可复用覆盖(&含当前提交记录的历史, "head").unwrap().is_some());
+        含当前提交记录的历史[0] = json!({"status":"failed","reviewedCommitSha":"head"});
+        assert!(可复用覆盖(&含当前提交记录的历史, "head").unwrap().is_none());
     }
 
     #[test]
@@ -4036,7 +4056,7 @@ fn main() {
         let 标识 = 十六进制摘要(format!("{}\0108", 仓库.全名()).as_bytes());
         let 预留目录 = 用户状态目录().unwrap().join("kody-review-locks").join(标识);
         let _ = std::fs::remove_dir_all(&预留目录);
-        let 源码 = 目录.join("fixture.rs");
+        let 源码 = 目录.join("评论写入替身.rs");
         let 程序 = 目录.join(if cfg!(windows) {
             "fixture.exe"
         } else {
@@ -4108,6 +4128,8 @@ fn main() {
         )
         .unwrap();
         let 编译 = std::process::Command::new("rustc")
+            .arg("--crate-name")
+            .arg("kody_comment_fixture")
             .arg(&源码)
             .arg("-o")
             .arg(&程序)
