@@ -122,11 +122,12 @@ class Provider验收测试(unittest.TestCase):
                 "digest": "sha256:" + hashlib.sha256(数据).hexdigest(),
                 "workflow_run": {"id": 12, "head_sha": self.sha, "repository_id": 56,
                                  "head_repository_id": 56}}
+        工作流 = {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"}
 
         class 接口:
             def 请求(self, 路径):
                 if 路径 == "/actions/workflows/provider-acceptance.yml":
-                    return 200, {}, {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"}
+                    return 200, {}, copy.deepcopy(工作流)
                 return (200, {}, copy.deepcopy(运行) if 路径 == "/actions/runs/12" else {"total_count": 1, "artifacts": [产物]})
 
         with patch("Provider验收.下载验收产物", return_value=数据) as 下载:
@@ -146,6 +147,12 @@ class Provider验收测试(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "运行已变化"):
                 获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
             运行["run_attempt"] = 1
+            下载.side_effect = None
+            下载.reset_mock()
+            下载.side_effect = lambda *_: (工作流.update({"id": 35}) or 数据)
+            with self.assertRaisesRegex(ValueError, "工作流已变化"):
+                获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
+            工作流["id"] = 34
             下载.side_effect = None
             下载.reset_mock()
 
@@ -200,7 +207,7 @@ class Provider验收测试(unittest.TestCase):
             接口._基址 = f"http://127.0.0.1:{服务器.server_port}"
             with patch("Provider验收.下载验收产物", return_value=数据):
                 self.assertEqual(获取并校验候选验收(接口, "isolated-test", 12, self.sha, 56), "passed")
-            self.assertEqual([路径 for 路径, _ in 请求], list(响应) + ["/actions/runs/12"])
+            self.assertEqual([路径 for 路径, _ in 请求], list(响应) + ["/actions/workflows/provider-acceptance.yml", "/actions/runs/12"])
             self.assertTrue(all(令牌 == "Bearer isolated-test" for _, 令牌 in 请求))
         finally:
             服务器.shutdown()

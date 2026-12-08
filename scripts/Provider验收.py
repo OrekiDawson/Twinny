@@ -244,6 +244,8 @@ def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓�
     工作流编号 = 读取验收工作流编号(接口)
     运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号)
     内容 = 下载验收产物(令牌, 产物["id"])
+    if 读取验收工作流编号(接口) != 工作流编号:
+        raise ValueError("验收工作流已变化")
     状态, _, 复核 = 接口.请求(f"/actions/runs/{运行编号}")
     if (状态 != 200 or not isinstance(复核, dict) or type(复核.get("id")) is not int
             or 复核["id"] != 运行编号 or type(复核.get("run_attempt")) is not int
