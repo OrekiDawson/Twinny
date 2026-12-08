@@ -15,11 +15,13 @@ runs:
       run: |
         $hostLine = rustc -vV | Select-String '^host: '
         if ($LASTEXITCODE -ne 0 -or "$hostLine" -ne "host: $env:NATIVE_TARGET") { throw "原生运行器目标不匹配: $hostLine" }
-        cargo build --release --locked -p twinny-core --bin twinny-app-server-bridge --target $env:NATIVE_TARGET
+        cargo build --release --locked -p twinny-core --bin twinny-app-server-bridge --bin twinny-kody --target $env:NATIVE_TARGET
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - uses: actions/upload-artifact@v4
       with:
         name: native-${{ inputs.target }}
-        path: target/${{ inputs.target }}/release/twinny-app-server-bridge${{ runner.os == 'Windows' && '.exe' || '' }}
+        path: |
+          target/${{ inputs.target }}/release/twinny-app-server-bridge${{ runner.os == 'Windows' && '.exe' || '' }}
+          target/${{ inputs.target }}/release/twinny-kody${{ runner.os == 'Windows' && '.exe' || '' }}
         if-no-files-found: error
         retention-days: 7

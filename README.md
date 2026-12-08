@@ -82,6 +82,8 @@ codex-twinny-bridge install
 
 离线安装软件包不需要联网；配置飞书机器人和使用远程模型仍需要网络。普通用户只需 Node.js 和 npm，无需 pnpm。
 
+发行包的 `dist/native/<平台目标>/twinny-kody`（Windows 为 `twinny-kody.exe`）可在项目工作目录中运行 `status --repo OWNER/REPO --pr 编号`、`sync`、`findings` 或 `review`，使用本机 GitHub 与 Kodus 凭据。无参数启动时可逐行输入 `/kody` 命令，并在同一进程中继续读取意见分页。
+
 安装向导会询问 Codex 程序路径、凭据方式与会话目录，并引导你完成飞书机器人注册、owner 授权及开发者后台配置。
 
 默认使用 CC Switch 管理的 `~/.codex-3rdparty`；也可以通过 `CODEX_HOME` 或 profile 配置指定其他目录。`~/.codex` 留给 ChatGPT Desktop，项目工作目录通过 `-C` 单独指定。若使用免官方登录模式，所选目录的 `config.toml` 需要配置有效的 `model_provider`、供应商 `base_url` 和 `requires_openai_auth = false`。API 密钥按供应商要求配置并保存在本机，不要提交到仓库或 Issue。
