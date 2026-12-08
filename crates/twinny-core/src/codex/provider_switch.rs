@@ -179,6 +179,7 @@ pub struct 切换核验器 {
     基线: 历史会话基线,
     目标: 供应商目标配置,
     目标端点身份: String,
+    需要转发授权: bool,
     脱敏端点: String,
     验证阶段: 配置验证阶段,
     历史曾实测成功: bool,
@@ -190,6 +191,15 @@ pub struct 切换核验器 {
 impl 切换核验器 {
     pub fn 新建(
         基线: 历史会话基线, 目标: 供应商目标配置
+    ) -> Result<Self, 切换错误详情> {
+        Self::新建含原端点(基线, 目标, None)
+    }
+
+    /// 原端点必须来自可信的会话基线；未知时保守要求转发授权。
+    pub fn 新建含原端点(
+        基线: 历史会话基线,
+        目标: 供应商目标配置,
+        原端点: Option<&str>,
     ) -> Result<Self, 切换错误详情> {
         if 基线.会话标识.trim().is_empty()
             || 目标.供应商.trim().is_empty()
@@ -219,11 +229,15 @@ impl 切换核验器 {
                 "原会话配置域与目标 CODEX_HOME 不一致，禁止跨配置域回退或混合状态",
             ));
         }
-        let 需要转发授权 = 基线.包含历史上下文 && 基线.原供应商 != 目标.供应商;
+        let 原端点身份 = 原端点.and_then(规范化目标端点身份);
+        let 需要转发授权 = 基线.包含历史上下文
+            && (基线.原供应商 != 目标.供应商
+                || 原端点身份.as_deref() != Some(目标端点身份.as_str()));
         Ok(Self {
             基线,
             目标,
             目标端点身份,
+            需要转发授权,
             脱敏端点,
             验证阶段: 配置验证阶段::仅配置写入,
             历史曾实测成功: false,
@@ -252,7 +266,7 @@ impl 切换核验器 {
     }
 
     pub fn 需要跨供应商转发授权(&self) -> bool {
-        self.基线.包含历史上下文 && self.基线.原供应商 != self.目标.供应商
+        self.需要转发授权
     }
 
     pub fn 核验恢复与转发授权(
@@ -763,9 +777,10 @@ mod tests {
     #[test]
     fn 双向切换同供应商换模型与压缩模型一致及实测确认全链路() {
         // 同供应商换模型无需跨供应商转发授权
-        let mut 同源 = 切换核验器::新建(
+        let mut 同源 = 切换核验器::新建含原端点(
             测试基线("ikuncode", "gpt-6.1-terra", true),
             测试目标("ikuncode", "gpt-6.1-flash", "https://api.ikun.example/v1"),
+            Some("https://api.ikun.example/v1"),
         )
         .unwrap();
         assert!(!同源.需要跨供应商转发授权());
@@ -899,6 +914,23 @@ mod tests {
             切换失败分类::缺少跨供应商转发授权
         );
         drop(未授压缩);
+    }
+
+    #[test]
+    fn 原端点未知或同供应商切换端点时要求明确转发授权() {
+        let 基线 = 测试基线("ikuncode", "旧模型", true);
+        let 目标 = 测试目标("ikuncode", "新模型", "https://api.example/v2");
+        let 未知 = 切换核验器::新建(基线.clone(), 目标.clone()).unwrap();
+        assert!(未知.需要跨供应商转发授权());
+        let 已改变 = 切换核验器::新建含原端点(
+            基线.clone(),
+            目标.clone(),
+            Some("https://api.example/v1"),
+        )
+        .unwrap();
+        assert!(已改变.需要跨供应商转发授权());
+        let 相同 = 切换核验器::新建含原端点(基线, 目标, Some("https://API.EXAMPLE/v2/")).unwrap();
+        assert!(!相同.需要跨供应商转发授权());
     }
 
     #[test]
