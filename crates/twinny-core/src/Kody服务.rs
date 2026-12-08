@@ -1628,16 +1628,13 @@ impl Kody服务 {
         工作目录: Option<&Path>,
     ) -> Result<(), Kody执行错误> {
         let (输出, 状态) = self.运行原始输出(程序, 参数, 工作目录, true).await?;
-        if !状态.success() {
-            if let Some(状态码) = 解析明确拒绝状态码(&输出) {
-                return Err(Kody执行错误::命令失败(
-                    程序名称(程序),
-                    format!("HTTP {状态码}"),
-                ));
-            }
-            return Err(Kody执行错误::命令结果未知(程序名称(程序)));
+        match (状态.success(), 解析HTTP状态码(&输出)) {
+            (true, Some(201)) => Ok(()),
+            (false, Some(状态码 @ (400 | 401 | 403 | 404 | 410 | 422))) => Err(
+                Kody执行错误::命令失败(程序名称(程序), format!("HTTP {状态码}")),
+            ),
+            _ => Err(Kody执行错误::命令结果未知(程序名称(程序))),
         }
-        Ok(())
     }
 
     async fn 运行原始输出(
@@ -1721,7 +1718,7 @@ impl Kody服务 {
     }
 }
 
-fn 解析明确拒绝状态码(输出: &[u8]) -> Option<u16> {
+fn 解析HTTP状态码(输出: &[u8]) -> Option<u16> {
     let 有头部结束 = 输出.windows(4).any(|窗口| 窗口 == b"\r\n\r\n")
         || 输出.windows(2).any(|窗口| 窗口 == b"\n\n");
     if !有头部结束 {
@@ -1742,11 +1739,8 @@ fn 解析明确拒绝状态码(输出: &[u8]) -> Option<u16> {
         return None;
     }
     let 状态码文本 = std::str::from_utf8(&余下[..3]).ok()?;
-    let 状态码: u16 = 状态码文本.parse().ok()?;
-    match 状态码 {
-        400 | 401 | 403 | 404 | 410 | 422 => Some(状态码),
-        _ => None,
-    }
+    let 状态码 = 状态码文本.parse().ok()?;
+    (100..=599).contains(&状态码).then_some(状态码)
 }
 
 fn 写入输出错误(程序: &Path, 可能写入: bool) -> Kody执行错误 {
@@ -4006,27 +4000,23 @@ fn main() {
     }
 
     #[test]
-    fn 仅完整http头部中的明确拒绝状态码可安全判定未写入() {
-        for 状态码 in [400, 401, 403, 404, 410, 422] {
+    fn 仅从完整HTTP头部读取状态码() {
+        for 状态码 in [200, 201, 400, 401, 403, 404, 408, 410, 422, 429, 500, 502] {
             let 带回车 = format!("HTTP/2 {状态码}\r\ncontent-type: application/json\r\n\r\n{{}}");
-            assert_eq!(解析明确拒绝状态码(带回车.as_bytes()), Some(状态码));
-            let 仅换行 = format!("HTTP/1.1 {状态码} Rejected\n\n");
-            assert_eq!(解析明确拒绝状态码(仅换行.as_bytes()), Some(状态码));
-            let 二点零 = format!("HTTP/2.0 {状态码} Rejected\r\n\r\n");
-            assert_eq!(解析明确拒绝状态码(二点零.as_bytes()), Some(状态码));
+            assert_eq!(解析HTTP状态码(带回车.as_bytes()), Some(状态码));
+            let 仅换行 = format!("HTTP/1.1 {状态码} Status\n\n");
+            assert_eq!(解析HTTP状态码(仅换行.as_bytes()), Some(状态码));
+            let 二点零 = format!("HTTP/2.0 {状态码} Status\r\n\r\n");
+            assert_eq!(解析HTTP状态码(二点零.as_bytes()), Some(状态码));
         }
         for 输出 in [
             b"".as_slice(),
             b"HTTP/2 403\r\ncontent-type: application/json\r\n",
-            b"HTTP/2 408 Request Timeout\r\n\r\n",
-            b"HTTP/2 429 Too Many Requests\r\n\r\n",
-            b"HTTP/2 500 Internal Server Error\r\n\r\n",
-            b"HTTP/2 502 Bad Gateway\r\n\r\n",
-            b"HTTP/2 201 Created\r\n\r\n",
+            b"HTTP/2 999 Invalid\r\n\r\n",
             b"HTTP/2 4030 Invalid\r\n\r\n",
             b"gh: HTTP 403 Forbidden\n\n",
         ] {
-            assert_eq!(解析明确拒绝状态码(输出), None);
+            assert_eq!(解析HTTP状态码(输出), None);
         }
     }
 
@@ -4119,6 +4109,10 @@ fn main() {
         if Path::new("fail-empty").exists() {
             std::process::exit(1);
         }
+        if Path::new("评论列表200").exists() {
+            print!("HTTP/2 200\r\ncontent-type: application/json\r\n\r\n[]\n");
+            return;
+        }
         print!("HTTP/2 201\r\ncontent-type: application/json\r\n\r\n{{\"id\":1}}\n");
         return;
     }
@@ -4175,7 +4169,7 @@ fn main() {
 
     #[tokio::test]
     async fn 评论写入结果未知时保留预留阻止重复写入() {
-        for 场景 in ["fail-500", "fail-empty"] {
+        for 场景 in ["fail-500", "fail-empty", "评论列表200"] {
             let 夹具 = 准备评论替身夹具(&format!("Kody未知结果-{场景}"));
             let 首次服务 =
                 Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
