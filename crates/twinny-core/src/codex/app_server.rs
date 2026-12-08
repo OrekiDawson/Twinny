@@ -1825,27 +1825,41 @@ pub(super) mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn 写端和输出均关闭时等待不会阻塞其他任务() {
-        let mut 进程 = test_app_server(
-            "",
-            r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; exec 1>&- 2>&-; sleep 60"#,
-        )
-        .await;
-        assert!(matches!(
-            进程.next_event().await.unwrap(),
-            AppServerEvent::Notification(值) if 值["method"] == "ready"
-        ));
-        let 请求 = serde_json::json!({"method": "test"});
-        let mut 发送 = Box::pin(进程.send(&请求));
-        tokio::select! {
-            biased;
-            结果 = &mut 发送 => panic!("等待关闭的流阻塞了其他任务：{结果:?}"),
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
-        let 结果 = 发送.await;
-        assert!(matches!(结果, Err(super::AppServerError::Io(_))));
-        进程.清理报告().await;
+    #[test]
+    fn 写端和输出均关闭时等待不会阻塞其他任务() {
+        let (完成发送, 完成接收) = std::sync::mpsc::channel();
+        let 线程 = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut 进程 = test_app_server(
+                    "",
+                    r#"exec 0<&-; printf '%s\n' '{"method":"ready"}'; exec 1>&- 2>&-; exec sleep 5"#,
+                )
+                .await;
+                assert!(matches!(
+                    进程.next_event().await.unwrap(),
+                    AppServerEvent::Notification(值) if 值["method"] == "ready"
+                ));
+                let 请求 = serde_json::json!({"method": "test"});
+                let mut 发送 = Box::pin(进程.send(&请求));
+                tokio::select! {
+                    biased;
+                    结果 = &mut 发送 => panic!("等待关闭的流阻塞了其他任务：{结果:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                let 结果 = 发送.await;
+                assert!(matches!(结果, Err(super::AppServerError::Io(_))));
+                进程.清理报告().await;
+            });
+            完成发送.send(()).unwrap();
+        });
+        完成接收
+            .recv_timeout(Duration::from_secs(3))
+            .expect("回归测试必须在外部期限内完成");
+        线程.join().unwrap();
     }
 
     #[tokio::test]
