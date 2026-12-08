@@ -1544,7 +1544,12 @@ async fn 运行(
                                 continue;
                             }
                             let Some(编号) = 原始.get("id") else { break Err("raw request blocked: Goal outcome unknown or ownership unavailable".into()); };
-                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"Goal outcome unknown or ownership unavailable","data":{"code":"CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"}}}});
+                            let (错误码, 错误信息) = if 检查 == Some(原始检查结果::检查未完成) {
+                                ("CODEX_THREAD_ISOLATION_CHECK_UNAVAILABLE", "Thread isolation check unavailable")
+                            } else {
+                                ("CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", "Goal outcome unknown or ownership unavailable")
+                            };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":错误信息,"data":{"code":错误码}}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
@@ -2850,17 +2855,36 @@ mod tests {
             诊断["message"],
             "Thread isolation check unavailable; notification dropped"
         );
-        桥.发送(json!({"type":"send","message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
+        桥.发送(json!({"type":"sendCancelable","ticket":2,"message":{"id":45,"method":"test/readonly-ping","params":{"threadId":"t"}}}));
         let 拒绝 = 桥.读取();
         assert_eq!(拒绝["message"]["id"], 45);
+        assert_eq!(拒绝["ticket"], 2);
         assert_eq!(
             拒绝["message"]["error"]["data"]["code"],
-            "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+            "CODEX_THREAD_ISOLATION_CHECK_UNAVAILABLE"
         );
         std::fs::remove_file(目录.join("hold")).unwrap();
         let 截止 = Instant::now() + Duration::from_secs(5);
         while !目录.join("exited").exists() {
             assert!(Instant::now() < 截止, "cancelled check did not exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // 工作线程写入退出标记后才释放名额，允许短暂竞争并验证最终恢复。
+        let 截止 = Instant::now() + Duration::from_secs(5);
+        let mut 票据 = 3;
+        loop {
+            桥.发送(json!({"type":"sendCancelable","ticket":票据,"message":{"id":票据,"method":"test/readonly-ping","params":{"threadId":"s"}}}));
+            let 帧 = 桥.读取();
+            assert_eq!(帧["ticket"], 票据);
+            if 帧["message"]["result"] == "pong" {
+                break;
+            }
+            assert_eq!(
+                帧["message"]["error"]["data"]["code"],
+                "CODEX_THREAD_ISOLATION_CHECK_UNAVAILABLE"
+            );
+            assert!(Instant::now() < 截止, "检查名额未恢复");
+            票据 += 1;
             std::thread::sleep(Duration::from_millis(5));
         }
         桥.发送(json!({"type":"goal/run","operationId":"lease","threadId":"t","action":{"type":"get"},"requestTimeoutMs":10000,"completionTimeoutMs":0,"resumeParams":{"threadId":"t","model":"m","modelProvider":"p"},"settingsParams":{"threadId":"t","collaborationMode":{"mode":"default","settings":{"model":"m","reasoning_effort":null}}},"model":"m","modelProvider":"p","reasoningEffort":null}));
