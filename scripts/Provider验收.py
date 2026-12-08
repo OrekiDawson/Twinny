@@ -125,3 +125,10 @@ def 校验验收记录(记录, 候选提交):
     if 实际 != 预期:
         raise ValueError("验收方向不完整或不匹配")
     return "passed"
+
+
+def 校验候选验收(运行, 产物, 下载内容, 候选提交, 仓库编号, 工作流编号):
+    """Validate metadata and bytes authenticated by the caller against one candidate."""
+    校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流编号)
+    记录 = 读取验收产物(产物, 下载内容)
+    return 校验验收记录(记录, 候选提交)

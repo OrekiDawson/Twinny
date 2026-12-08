@@ -1,10 +1,11 @@
 import copy
 import hashlib
 import io
+import json
 import unittest
 import zipfile
 
-from Provider验收 import 读取验收产物, 校验工作流来源, 校验产物摘要, 校验验收记录
+from Provider验收 import 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -24,6 +25,26 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_候选验收串联来源摘要和记录(self):
+        缓冲 = io.BytesIO()
+        with zipfile.ZipFile(缓冲, "w") as 归档:
+            归档.writestr("provider-acceptance.json", json.dumps(self.记录))
+        数据 = 缓冲.getvalue()
+        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+                "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        产物 = {"name": "provider-acceptance", "expired": False, "size_in_bytes": len(数据),
+                "digest": "sha256:" + hashlib.sha256(数据).hexdigest(),
+                "workflow_run": {"id": 12, "head_sha": self.sha, "repository_id": 56,
+                                 "head_repository_id": 56}}
+        self.assertEqual(校验候选验收(运行, 产物, 数据, self.sha, 56, 34), "passed")
+        with self.assertRaises(ValueError):
+            校验候选验收(运行, 产物, 数据[:-1] + b"x", self.sha, 56, 34)
+        with self.assertRaises(ValueError):
+            校验候选验收({**运行, "conclusion": "failure"}, 产物, 数据, self.sha, 56, 34)
+        with self.assertRaises(ValueError):
+            校验候选验收(运行, 产物, 数据, "b" * 40, 56, 34)
 
     def test_产物内容必须匹配可信摘要和大小(self):
         内容 = b"acceptance archive"
