@@ -48,4 +48,69 @@ describe("provisionLarkAssetImageKeys", () => {
     }
     expect(await fs.readFile(cacheFile, "utf8")).toBe(cache);
   });
+
+  it("uses the migrated cache and blocks unknown and legacy-locked assets", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-assets-"));
+    const runtime = path.join(home, "runtime");
+    await fs.mkdir(runtime);
+    await fs.writeFile(path.join(runtime, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+    const cacheFile = path.join(runtime, "lark-assets.json");
+    const cache = JSON.stringify({ version: 1, assets: {
+      logo: { imageKey: "cached-key" }, banner: { outcomeUnknown: true }
+    } });
+    await fs.writeFile(cacheFile, cache);
+    const resource = path.join(home, "asset.png");
+    await fs.writeFile(resource, "fixture");
+    const logger = { warn: vi.fn() };
+    const options = { cacheFile, logoFilePath: resource, bannerFilePath: resource,
+      tokenManager: { getTenantAccessToken: async () => "fixture-token" },
+      baseUrl: "https://open.feishu.cn/open-apis", binary, logger };
+    await expect(provisionLarkAssetImageKeys(options)).resolves.toEqual({ logoImageKey: "cached-key" });
+    expect(logger.warn.mock.calls[0]?.[0].error.message).toContain("unknown");
+    expect(await fs.readFile(cacheFile, "utf8")).toBe(cache);
+    await fs.mkdir(cacheFile + ".lock");
+    logger.warn.mockClear();
+    await expect(provisionLarkAssetImageKeys(options)).resolves.toEqual({});
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    for (const [metadata] of logger.warn.mock.calls) expect(metadata.error.message).toContain("busy");
+  });
+
+  it("refuses a runtime directory link without accessing the target cache", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-assets-"));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-outside-"));
+    await fs.writeFile(path.join(outside, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+    const outsideCache = path.join(outside, "lark-assets.json");
+    const cache = JSON.stringify({ version: 1, assets: { logo: { imageKey: "outside-key" } } });
+    await fs.writeFile(outsideCache, cache);
+    await fs.symlink(outside, path.join(home, "runtime"), process.platform === "win32" ? "junction" : "dir");
+    const resource = path.join(home, "asset.png");
+    await fs.writeFile(resource, "fixture");
+    const logger = { warn: vi.fn() };
+    await expect(provisionLarkAssetImageKeys({
+      cacheFile: path.join(home, "runtime", "lark-assets.json"),
+      logoFilePath: resource, bannerFilePath: resource,
+      tokenManager: { getTenantAccessToken: async () => "fixture-token" },
+      baseUrl: "https://open.feishu.cn/open-apis", binary, logger
+    })).resolves.toEqual({});
+    for (const [metadata] of logger.warn.mock.calls) expect(metadata.error.message).toContain("storage");
+    expect(await fs.readFile(outsideCache, "utf8")).toBe(cache);
+  });
+
+  it("clears the unknown marker after a proven pre-dispatch rejection", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "twinny-lark-assets-"));
+    const runtime = path.join(home, "runtime");
+    await fs.mkdir(runtime);
+    await fs.writeFile(path.join(runtime, "lark-assets-migration-v1"), "old-instances-stopped-v1\n");
+    const resource = path.join(home, "asset.png");
+    await fs.writeFile(resource, "fixture");
+    const cacheFile = path.join(runtime, "lark-assets.json");
+    const logger = { warn: vi.fn() };
+    await expect(provisionLarkAssetImageKeys({
+      cacheFile, logoFilePath: resource, bannerFilePath: resource,
+      tokenManager: { getTenantAccessToken: async () => "fixture-token" },
+      baseUrl: "https://invalid.example", binary, logger
+    })).resolves.toEqual({});
+    for (const [metadata] of logger.warn.mock.calls) expect(metadata.error.message).toContain("invalid");
+    expect(JSON.parse(await fs.readFile(cacheFile, "utf8")).assets).toEqual({});
+  });
 });

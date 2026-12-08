@@ -1,8 +1,11 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use cap_primitives::fs::FollowSymlinks;
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
 use serde_json::{Map, Value, json};
 
 use crate::lark_upload::{上传已验证文件, 上传类型, 上传错误, 已验证文件};
@@ -29,13 +32,17 @@ pub enum 资源错误 {
     结果未知,
     未派发,
     服务端拒绝,
+    迁移阻断,
 }
 
-struct 旧协议锁(PathBuf);
+struct 旧协议锁<'a> {
+    目录: &'a Dir,
+    名称: PathBuf,
+}
 
-impl Drop for 旧协议锁 {
+impl Drop for 旧协议锁<'_> {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        let _ = self.目录.remove_dir(&self.名称);
     }
 }
 
@@ -62,6 +69,27 @@ pub fn 上传资源(
     })
 }
 
+pub fn 上传资源目录(
+    目录: &Dir,
+    资源名: 资源,
+    地址: &str,
+    令牌: &str,
+    文件名: &str,
+    内容类型: &str,
+    文件: 已验证文件,
+    超时: Duration,
+) -> Result<String, 资源错误> {
+    处理目录(目录, Path::new("lark-assets.json"), 资源名, || {
+        let raw = 上传已验证文件(地址, 令牌, 文件名, 内容类型, 文件, 上传类型::图片, 超时)?;
+        raw.get("data")
+            .and_then(|v| v.get("image_key"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or(上传错误::结果未知)
+    })
+}
+
 fn 处理资源(
     缓存路径: &Path,
     资源名: 资源,
@@ -72,30 +100,47 @@ fn 处理资源(
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or(资源错误::存储不可用)?;
     fs::create_dir_all(父目录).map_err(|_| 资源错误::存储不可用)?;
-    let mut 旧锁名 = 缓存路径.as_os_str().to_os_string();
+    let 目录 = Dir::open_ambient_dir(父目录, ambient_authority())
+        .map_err(|_| 资源错误::存储不可用)?;
+    let 名称 = 缓存路径.file_name().ok_or(资源错误::存储不可用)?;
+    处理目录(&目录, Path::new(名称), 资源名, 上传)
+}
+
+fn 处理目录(
+    目录: &Dir,
+    缓存名: &Path,
+    资源名: 资源,
+    上传: impl FnOnce() -> Result<String, 上传错误>,
+) -> Result<String, 资源错误> {
+    let mut 旧锁名 = 缓存名.as_os_str().to_os_string();
     旧锁名.push(".lock");
     let 旧锁名 = PathBuf::from(旧锁名);
-    match fs::create_dir(&旧锁名) {
+    match 目录.create_dir(&旧锁名) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(资源错误::锁忙),
         Err(_) => return Err(资源错误::存储不可用),
     }
-    let _旧锁 = 旧协议锁(旧锁名);
-    let mut 锁名 = 缓存路径.as_os_str().to_os_string();
+    let _旧锁 = 旧协议锁 {
+        目录, 名称: 旧锁名
+    };
+    let mut 锁名 = 缓存名.as_os_str().to_os_string();
     锁名.push(".owner");
-    let 锁 = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(锁名)
-        .map_err(|_| 资源错误::存储不可用)?;
+    let mut 选项 = OpenOptions::new();
+    选项.read(true).write(true).create(true).truncate(false);
+    选项._cap_fs_ext_follow(FollowSymlinks::No);
+    let 锁 = 目录
+        .open_with(锁名, &选项)
+        .map_err(|_| 资源错误::存储不可用)?
+        .into_std();
+    if !锁.metadata().map_err(|_| 资源错误::存储不可用)?.is_file() {
+        return Err(资源错误::存储不可用);
+    }
     match 锁.try_lock() {
         Ok(()) => (),
         Err(std::fs::TryLockError::WouldBlock) => return Err(资源错误::锁忙),
         Err(_) => return Err(资源错误::存储不可用),
     }
-    let mut 缓存 = 读取缓存(缓存路径).map_err(|_| 资源错误::存储不可用)?;
+    let mut 缓存 = 读取缓存(目录, 缓存名).map_err(|_| 资源错误::存储不可用)?;
     let 名称 = 资源名.名称();
     if let Some(条目) = 缓存["assets"].get(名称) {
         if 条目.get("outcomeUnknown") == Some(&Value::Bool(true)) {
@@ -111,16 +156,16 @@ fn 处理资源(
         return Err(资源错误::存储不可用);
     }
     缓存["assets"][名称] = json!({"outcomeUnknown":true});
-    保存缓存(缓存路径, &缓存).map_err(|_| 资源错误::存储不可用)?;
+    保存缓存(目录, 缓存名, &缓存).map_err(|_| 资源错误::存储不可用)?;
     match 上传() {
         Ok(key) if !key.trim().is_empty() => {
             缓存["assets"][名称] = json!({"imageKey":key});
-            保存缓存(缓存路径, &缓存).map_err(|_| 资源错误::结果未知)?;
+            保存缓存(目录, 缓存名, &缓存).map_err(|_| 资源错误::结果未知)?;
             Ok(key)
         }
         Err(上传错误::参数无效) => {
             缓存["assets"].as_object_mut().unwrap().remove(名称);
-            保存缓存(缓存路径, &缓存).map_err(|_| 资源错误::结果未知)?;
+            保存缓存(目录, 缓存名, &缓存).map_err(|_| 资源错误::结果未知)?;
             Err(资源错误::未派发)
         }
         Err(上传错误::服务端拒绝) => Err(资源错误::服务端拒绝),
@@ -128,15 +173,25 @@ fn 处理资源(
     }
 }
 
-fn 读取缓存(路径: &Path) -> io::Result<Value> {
+fn 读取缓存(目录: &Dir, 路径: &Path) -> io::Result<Value> {
     const 上限: usize = 1024 * 1024;
-    let file = match fs::File::open(路径) {
+    let mut 选项 = OpenOptions::new();
+    选项.read(true)._cap_fs_ext_follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        选项.custom_flags(nix::libc::O_NONBLOCK);
+    }
+    let file = match 目录.open_with(路径, &选项) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(json!({"version":1,"assets":{}}));
         }
         Err(e) => return Err(e),
     };
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let mut bytes = Vec::new();
     file.take((上限 + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > 上限 {
@@ -166,7 +221,7 @@ fn 读取缓存(路径: &Path) -> io::Result<Value> {
     Ok(value)
 }
 
-fn 保存缓存(路径: &Path, 缓存: &Value) -> io::Result<()> {
+fn 保存缓存(目录: &Dir, 路径: &Path, 缓存: &Value) -> io::Result<()> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
     let mut name = 路径.as_os_str().to_os_string();
@@ -178,22 +233,22 @@ fn 保存缓存(路径: &Path, 缓存: &Value) -> io::Result<()> {
         opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
+            use cap_std::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut file = opts.open(&临时)?;
+        let mut file = 目录.open_with(&临时, &opts)?;
         已创建 = true;
         serde_json::to_writer(&mut file, 缓存)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&临时, 路径)?;
+        目录.rename(&临时, 目录, 路径)?;
         #[cfg(unix)]
-        fs::File::open(路径.parent().unwrap())?.sync_all()?;
+        目录.try_clone()?.into_std_file().sync_all()?;
         Ok(())
     })();
     if 已创建 {
-        let _ = fs::remove_file(临时);
+        let _ = 目录.remove_file(临时);
     }
     result
 }
@@ -412,7 +467,10 @@ mod tests {
         let dir = 目录();
         let path = dir.join("cache.json");
         fs::create_dir(dir.join("cache.json.lock")).unwrap();
-        assert_eq!(处理资源(&path, 资源::Logo, || panic!("legacy owner")), Err(资源错误::锁忙));
+        assert_eq!(
+            处理资源(&path, 资源::Logo, || panic!("legacy owner")),
+            Err(资源错误::锁忙)
+        );
         fs::remove_dir(dir.join("cache.json.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
