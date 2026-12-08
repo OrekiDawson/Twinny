@@ -1,0 +1,126 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use twinny_core::codex::app_server::AppServerProcess;
+use twinny_core::codex::connection::Codex连接;
+use twinny_core::codex::重试配置::{
+    Codex重试配置, Provider重试配置, 原生最大重试次数, 重试类别,
+};
+
+const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::process::ExitCode {
+    match 执行().await {
+        Ok(结果) => {
+            println!("{结果}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(错误) => {
+            eprintln!("{错误}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
+    let mut 参数 = std::env::args_os().skip(1);
+    let 程序 = 参数.next().map(PathBuf::from).ok_or(命令用法)?;
+    let 配置域 = 目录参数(参数.next().map(PathBuf::from))?;
+    let 工作目录 = 目录参数(参数.next().map(PathBuf::from))?;
+    let 动作 = 参数
+        .next()
+        .and_then(|动作| 动作.into_string().ok())
+        .ok_or(命令用法)?;
+    let 供应商 = 参数
+        .next()
+        .and_then(|名称| 名称.into_string().ok())
+        .ok_or(命令用法)?;
+    let 编辑 = match 动作.as_str() {
+        "show" => None,
+        "set" => {
+            let 类别 = match 参数.next().as_deref().and_then(|类别| 类别.to_str()) {
+                Some("request") => 重试类别::请求,
+                Some("stream") => 重试类别::流重连,
+                _ => return Err(命令用法.into()),
+            };
+            let 次数 = 参数
+                .next()
+                .as_deref()
+                .and_then(|次数| 次数.to_str())
+                .and_then(|次数| 次数.parse::<u64>().ok())
+                .filter(|次数| *次数 <= 原生最大重试次数)
+                .ok_or("重试次数须为 0 到 100 之间的整数")?;
+            Some((类别, 次数))
+        }
+        _ => return Err(命令用法.into()),
+    };
+    if 参数.next().is_some() {
+        return Err(命令用法.into());
+    }
+    let mut 进程 = AppServerProcess::spawn(&程序, &工作目录, Some(&配置域))
+        .await
+        .map_err(|_| "无法启动指定的官方 Codex App Server")?;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        进程.initialize(
+            1,
+            json!({"clientInfo":{"name":"twinny-retry","version":env!("CARGO_PKG_VERSION")},"capabilities":null}),
+        ),
+    )
+    .await
+    .map_err(|_| "初始化官方 Codex App Server 超时")?
+    .map_err(|_| "初始化官方 Codex App Server 失败")?;
+    let (连接, mut 事件) = Codex连接::启动(进程);
+    let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
+    let 结果 = 异步执行(&连接, &配置域, &工作目录, &供应商, 编辑).await;
+    let 关闭 = tokio::time::timeout(Duration::from_secs(10), 连接.关闭()).await;
+    消费.abort();
+    let 结果 = 结果?;
+    if !matches!(关闭, Ok(Ok(()))) {
+        return Err("官方 Codex 配置进程关闭未确认，请核对实际配置".into());
+    }
+    Ok(结果)
+}
+
+async fn 异步执行(
+    连接: &Codex连接,
+    配置域: &Path,
+    工作目录: &Path,
+    供应商: &str,
+    编辑: Option<(重试类别, u64)>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let 服务 = Codex重试配置::新建(连接, 配置域, 工作目录)?;
+    let 当前 = 服务.读取(供应商).await?;
+    let Some((类别, 次数)) = 编辑 else {
+        return Ok(展示配置(当前));
+    };
+    let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
+    let 更新 = 服务.设置(供应商, 类别, 次数, &版本).await?;
+    let mut 结果 = 展示配置(更新.配置);
+    结果["overridden"] = json!(更新.被其他配置层覆盖);
+    结果["activeThreadsReloaded"] = json!(false);
+    Ok(结果)
+}
+
+fn 目录参数(目录: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let 目录 = 目录
+        .ok_or(命令用法)?
+        .canonicalize()
+        .map_err(|_| "指定目录不可用")?;
+    if !目录.is_dir() {
+        return Err("配置域和工作目录必须是现有目录".into());
+    }
+    Ok(目录)
+}
+
+fn 展示配置(配置: Provider重试配置) -> Value {
+    json!({
+        "provider":配置.供应商,
+        "requestMaxRetries":配置.请求,
+        "streamMaxRetries":配置.流重连,
+        "canEditUserConfig":配置.用户配置版本.is_some(),
+        "nativeDefaultsInheritedWhenUnset": true,
+    })
+}

@@ -1,0 +1,257 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::connection::Codex连接;
+
+/// Codex 0.174 的请求次数与流重连次数使用相同的有限上界。
+pub const 原生最大重试次数: u64 = 100;
+const 配置请求时限: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 重试类别 {
+    请求,
+    流重连,
+}
+
+impl 重试类别 {
+    fn 配置键(self) -> &'static str {
+        match self {
+            Self::请求 => "request_max_retries",
+            Self::流重连 => "stream_max_retries",
+        }
+    }
+}
+
+/// 官方引擎读取的配置。缺省字段留给引擎选择版本默认值。
+#[derive(Debug, PartialEq, Eq)]
+pub struct Provider重试配置 {
+    pub 供应商: String,
+    pub 请求: Option<u64>,
+    pub 流重连: Option<u64>,
+    pub 用户配置版本: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct 重试配置写入结果 {
+    pub 配置: Provider重试配置,
+    pub 被其他配置层覆盖: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum 重试配置错误 {
+    #[error("配置域不可用")]
+    配置域不可用,
+    #[error("读取官方重试配置失败")]
+    读取失败,
+    #[error("当前引擎未返回此 Provider 的可编辑重试配置")]
+    Provider不支持,
+    #[error("缺少选定配置域的用户配置版本")]
+    缺少用户配置版本,
+    #[error("用户配置版本已变化，请重新读取")]
+    用户配置版本已变化,
+    #[error("重试次数必须在 0 到 {原生最大重试次数} 之间")]
+    次数超限,
+    #[error("读取到无效的重试配置")]
+    配置无效,
+    #[error("配置写入未确认，请重新读取后再决定是否重试")]
+    写入未确认,
+}
+
+pub struct Codex重试配置<'a> {
+    连接: &'a Codex连接,
+    用户配置文件: PathBuf,
+    工作目录: &'a Path,
+}
+
+impl<'a> Codex重试配置<'a> {
+    pub fn 新建(
+        连接: &'a Codex连接,
+        配置域: &Path,
+        工作目录: &'a Path,
+    ) -> Result<Self, 重试配置错误> {
+        let 根 = 配置域
+            .canonicalize()
+            .map_err(|_| 重试配置错误::配置域不可用)?;
+        if !根.is_dir() {
+            return Err(重试配置错误::配置域不可用);
+        }
+        Ok(Self {
+            连接,
+            用户配置文件: 根.join("config.toml"),
+            工作目录,
+        })
+    }
+
+    pub async fn 读取(
+        &self, 供应商: &str
+    ) -> Result<Provider重试配置, 重试配置错误> {
+        let 工作目录 = self.工作目录.to_str().ok_or(重试配置错误::配置域不可用)?;
+        let 参数 = json!({"cwd": 工作目录, "includeLayers": true});
+        let 响应 = tokio::time::timeout(配置请求时限, self.连接.请求("config/read", 参数))
+            .await
+            .map_err(|_| 重试配置错误::读取失败)?
+            .map_err(|_| 重试配置错误::读取失败)?;
+        读取配置快照(&响应, 供应商, &self.用户配置文件)
+    }
+
+    /// 由 App Server 按版本原子更新用户配置，不重新载入已运行的线程。
+    pub async fn 设置(
+        &self,
+        供应商: &str,
+        类别: 重试类别,
+        次数: u64,
+        版本: &str,
+    ) -> Result<重试配置写入结果, 重试配置错误> {
+        let 参数 = 生成编辑参数(供应商, 类别, 次数, 版本)?;
+        let 当前 = self.读取(供应商).await?;
+        match 当前.用户配置版本.as_deref() {
+            None => return Err(重试配置错误::缺少用户配置版本),
+            Some(当前版本) if 当前版本 != 版本 => {
+                return Err(重试配置错误::用户配置版本已变化);
+            }
+            Some(_) => {}
+        }
+        let 响应 = tokio::time::timeout(配置请求时限, self.连接.请求("config/batchWrite", 参数))
+            .await
+            .map_err(|_| 重试配置错误::写入未确认)?
+            .map_err(|_| 重试配置错误::写入未确认)?;
+        let 被其他配置层覆盖 = match 响应["status"].as_str() {
+            Some("ok") => false,
+            Some("okOverridden") => true,
+            _ => return Err(重试配置错误::写入未确认),
+        };
+        let 返回路径 = 响应["filePath"].as_str().ok_or(重试配置错误::写入未确认)?;
+        if !核对配置文件(Path::new(返回路径), &self.用户配置文件) {
+            return Err(重试配置错误::写入未确认);
+        }
+        let 配置 = self
+            .读取(供应商)
+            .await
+            .map_err(|_| 重试配置错误::写入未确认)?;
+        let 读取次数 = match 类别 {
+            重试类别::请求 => 配置.请求,
+            重试类别::流重连 => 配置.流重连,
+        };
+        Ok(重试配置写入结果 {
+            配置,
+            被其他配置层覆盖: 被其他配置层覆盖 || 读取次数 != Some(次数),
+        })
+    }
+}
+
+fn 核对配置文件(路径: &Path, 预期: &Path) -> bool {
+    // 不接受指向另一配置域的链接，即使官方当前能够读取该文件。
+    let Ok(真实) = 路径.canonicalize() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        真实.parent() == 预期.parent()
+            && 真实
+                .file_name()
+                .and_then(|名称| 名称.to_str())
+                .zip(预期.file_name().and_then(|名称| 名称.to_str()))
+                .is_some_and(|(实际, 预期)| 实际.eq_ignore_ascii_case(预期))
+            && same_file::is_same_file(&真实, 预期).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        真实 == 预期
+    }
+}
+
+fn 读取配置快照(
+    响应: &Value,
+    供应商: &str,
+    用户配置文件: &Path,
+) -> Result<Provider重试配置, 重试配置错误> {
+    let 供应商配置 = 响应["config"]["model_providers"]
+        .get(供应商)
+        .and_then(Value::as_object)
+        .ok_or(重试配置错误::Provider不支持)?;
+    let 次数 = |类别: 重试类别| match 供应商配置.get(类别.配置键()) {
+        None | Some(Value::Null) => Ok(None),
+        Some(值) => 值.as_u64().map(Some).ok_or(重试配置错误::配置无效),
+    };
+    let 用户配置版本 = 响应["layers"].as_array().and_then(|层| {
+        层.iter().find_map(|项| {
+            let 路径 = 项.pointer("/name/file")?.as_str()?;
+            if 项.pointer("/name/type")?.as_str()? != "user"
+                || !核对配置文件(Path::new(路径), 用户配置文件)
+            {
+                return None;
+            }
+            项["version"]
+                .as_str()
+                .filter(|版本| !版本.is_empty())
+                .map(str::to_owned)
+        })
+    });
+    Ok(Provider重试配置 {
+        供应商: 供应商.to_owned(),
+        请求: 次数(重试类别::请求)?,
+        流重连: 次数(重试类别::流重连)?,
+        用户配置版本,
+    })
+}
+
+fn 生成编辑参数(
+    供应商: &str,
+    类别: 重试类别,
+    次数: u64,
+    版本: &str,
+) -> Result<Value, 重试配置错误> {
+    if 次数 > 原生最大重试次数 {
+        return Err(重试配置错误::次数超限);
+    }
+    if 供应商.is_empty()
+        || !供应商
+            .bytes()
+            .all(|字节| 字节.is_ascii_alphanumeric() || matches!(字节, b'_' | b'-'))
+    {
+        // 官方键路径中的点用于选择子项，不用拼接方式编辑其他 TOML 标识符。
+        return Err(重试配置错误::Provider不支持);
+    }
+    if 版本.is_empty() {
+        return Err(重试配置错误::缺少用户配置版本);
+    }
+    Ok(json!({
+        "edits": [{
+            "keyPath": format!("model_providers.{供应商}.{}", 类别.配置键()),
+            "mergeStrategy": "upsert",
+            "value": 次数,
+        }],
+        "expectedVersion": 版本,
+        "reloadUserConfig": false
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 配置缺省与零次重试分别保留() {
+        let 配置 = json!({"config":{"model_providers":{"test":{"request_max_retries":0,"stream_max_retries":null}}}});
+        let 结果 = 读取配置快照(&配置, "test", Path::new("config.toml")).unwrap();
+        assert_eq!(结果.请求, Some(0));
+        assert_eq!(结果.流重连, None);
+        assert_eq!(结果.用户配置版本, None);
+    }
+
+    #[test]
+    fn 按版本原子写入指定类别且不刷新活动线程() {
+        let 参数 = 生成编辑参数("test-provider", 重试类别::流重连, 0, "sha256:1").unwrap();
+        assert_eq!(
+            参数["edits"][0]["keyPath"],
+            "model_providers.test-provider.stream_max_retries"
+        );
+        assert_eq!(参数["edits"][0]["value"], 0);
+        assert_eq!(参数["expectedVersion"], "sha256:1");
+        assert_eq!(参数["reloadUserConfig"], false);
+        assert!(生成编辑参数("test-provider", 重试类别::请求, 101, "sha256:1").is_err());
+        assert!(生成编辑参数("test.extra", 重试类别::请求, 1, "sha256:1").is_err());
+    }
+}

@@ -12,3 +12,5 @@ pub mod provider_switch;
 pub mod thread;
 pub mod tool_call_integrity;
 pub mod turn;
+#[path = "重试配置.rs"]
+pub mod 重试配置;
