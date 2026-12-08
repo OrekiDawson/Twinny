@@ -200,7 +200,7 @@ export class 原生桥接传输 {
       while (!this.结束 && !this.等待排空 && this.上游输出.readableLength > 0) {
         const 块: Buffer | null = this.上游输出.read(Math.min(拉取上限, this.上游输出.readableLength));
         if (!块) break;
-        this.输入块.push({ 数据: Buffer.from(块), 已持有: true });
+        this.输入块.push({ 数据: 块, 已持有: true });
         this.消费();
       }
       if (!this.结束 && !this.等待排空) this.上游输出.read(0);
