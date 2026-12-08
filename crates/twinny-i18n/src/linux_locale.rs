@@ -349,7 +349,11 @@ pub fn probe_linux_graphical_session() -> (LinuxGraphicalSession, LinuxSessionPr
             if Instant::now() >= 截止 {
                 break;
             }
-            if let Some(session) = probe_logind_sessions_from_dir(Path::new(dir)) {
+            let session = probe_logind_sessions_from_dir(Path::new(dir));
+            if Instant::now() >= 截止 {
+                break;
+            }
+            if let Some(session) = session {
                 return (session, LinuxSessionProbeSource::Logind);
             }
         }
@@ -640,9 +644,9 @@ mod tests {
     fn 系统探测排空输出并在到期时回收子进程() {
         let 期限 = Duration::from_secs(5);
         let 测试程序 = std::env::current_exe().unwrap();
-        let 构造夹具 = |休眠: &str| {
+        let 构造夹具 = |运行模式: &str| {
             let mut 命令 = Command::new(&测试程序);
-            命令.env("TWINNY_LOCALE_PROBE_FIXTURE", 休眠).args([
+            命令.env("TWINNY_LOCALE_PROBE_FIXTURE", 运行模式).args([
                 "--exact",
                 "linux_locale::tests::系统探测子进程夹具",
                 "--ignored",
