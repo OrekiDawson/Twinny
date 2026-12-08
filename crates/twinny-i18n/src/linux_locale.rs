@@ -349,11 +349,9 @@ pub fn probe_linux_graphical_session() -> (LinuxGraphicalSession, LinuxSessionPr
             if Instant::now() >= 截止 {
                 break;
             }
-            let session = probe_logind_sessions_from_dir(Path::new(dir));
-            if Instant::now() >= 截止 {
-                break;
-            }
-            if let Some(session) = session {
+            if let Some(session) =
+                期限内扫描会话(截止, || probe_logind_sessions_from_dir(Path::new(dir)))
+            {
                 return (session, LinuxSessionProbeSource::Logind);
             }
         }
@@ -371,6 +369,15 @@ pub fn probe_linux_graphical_session() -> (LinuxGraphicalSession, LinuxSessionPr
             LinuxSessionProbeSource::Unavailable,
         )
     }
+}
+
+#[cfg(target_os = "linux")]
+fn 期限内扫描会话(
+    截止: Instant,
+    扫描: impl FnOnce() -> Option<LinuxGraphicalSession>,
+) -> Option<LinuxGraphicalSession> {
+    let 结果 = 扫描();
+    (Instant::now() < 截止).then_some(结果).flatten()
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -597,6 +604,26 @@ fn read_locale_via_localectl() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 会话扫描超过期限时丢弃结果() {
+        use super::{LinuxGraphicalSession, 期限内扫描会话};
+        use std::time::{Duration, Instant};
+
+        let 截止 = Instant::now() + Duration::from_millis(20);
+        let 结果 = 期限内扫描会话(截止, || {
+            std::thread::sleep(Duration::from_millis(30));
+            Some(LinuxGraphicalSession::ActiveWaylandOrX11)
+        });
+        assert_eq!(结果, None);
+        assert_eq!(
+            期限内扫描会话(Instant::now() + Duration::from_secs(1), || {
+                Some(LinuxGraphicalSession::ActiveWaylandOrX11)
+            }),
+            Some(LinuxGraphicalSession::ActiveWaylandOrX11)
+        );
+    }
+
     use super::*;
 
     #[test]
