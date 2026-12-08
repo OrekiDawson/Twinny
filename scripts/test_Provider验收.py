@@ -173,6 +173,11 @@ class Provider验收测试(unittest.TestCase):
             with self.assertRaises(ValueError):
                 获取并校验候选验收(接口(), "test-token", 12, "b" * 40, 56)
             下载.assert_not_called()
+            运行["head_repository"]["id"] = 57
+            with self.assertRaisesRegex(ValueError, "工作流来源不可信"):
+                获取并校验候选验收(接口(), "test-token", 12, self.sha, 56)
+            下载.assert_not_called()
+            运行["head_repository"]["id"] = 56
             for 无效尝试 in (None, True, 0):
                 运行["run_attempt"] = 无效尝试
                 with self.subTest(attempt=无效尝试), self.assertRaises(ValueError):
