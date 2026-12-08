@@ -262,7 +262,7 @@ def 明确的字符串范围(源码):
             # 只识别完整的简单声明，其他正则与除法歧义仍停止排除。
             区间起点 = max(0, 位置 - 512)
             声明 = re.search(r"(?:\A|;)[ \t\r\n]*(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*[ \t]*=[ \t]*([A-Za-z_$][\w$]*)[ \t]*\Z", 源码[区间起点:位置], re.ASCII)
-            右操作数 = re.match(r"[ \t]*[A-Za-z_$][\w$]*[ \t]*;", 源码[位置 + 1:], re.ASCII)
+            右操作数 = re.compile(r"[ \t]*[A-Za-z_$][\w$]*[ \t]*;", re.ASCII).match(源码, 位置 + 1)
             if (声明 and (区间起点 == 0 or 声明.start() > 0 or 源码[区间起点] == ";")
                     and 声明.group(1) not in ("await", "yield", "return", "throw", "new", "typeof", "void", "delete")
                     and 右操作数):
