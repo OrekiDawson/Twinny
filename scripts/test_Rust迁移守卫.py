@@ -38,7 +38,7 @@ class GuardTests(unittest.TestCase):
         self.base = self.commit()
 
     def git(self, *args):
-        return subprocess.check_output(["git", *args], cwd=self.root, env=self.git_env, stderr=subprocess.PIPE).decode("utf-8").strip()
+        return subprocess.check_output(["git", *args], cwd=self.root, env=self.git_env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE).decode("utf-8").strip()
 
     def write(self, name, content):
         target = self.root / name
