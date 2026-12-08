@@ -2110,6 +2110,13 @@ async fn main() {
         let _ = writeln!(std::io::stdout().lock(), "{response}");
         return;
     }
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--upload-lark-asset")) {
+        let response = if args.next().is_none() {
+            std::thread::spawn(|| twinny_core::lark_asset_ipc::执行(BufReader::new(std::io::stdin()))).join().unwrap_or(serde_json::json!({"status":"unknown"}))
+        } else { serde_json::json!({"status":"invalid"}) };
+        let _ = writeln!(std::io::stdout().lock(), "{response}");
+        return;
+    }
     if first_arg.as_deref() == Some(std::ffi::OsStr::new("--upload-lark")) {
         let result = if args.next().is_none() {
             std::thread::spawn(|| twinny_core::lark_upload_ipc::执行上传(BufReader::new(std::io::stdin()))).join().ok()
