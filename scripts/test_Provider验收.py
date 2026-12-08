@@ -80,13 +80,21 @@ class Provider验收测试(unittest.TestCase):
         菜单 = re.search(r"(?m)^        options: \[([^\]]+)\]$", 工作流)
         self.assertIsNotNone(菜单)
         self.assertNotIn("daily-alpha", [项.strip() for 项 in 菜单.group(1).split(",")])
+        验收作业 = 工作流.split("\n  provider_acceptance:\n", 1)[1].split("\n  tag:\n", 1)[0]
         标签作业 = 工作流.split("\n  tag:\n", 1)[1].split("\n  github:\n", 1)[0]
-        self.assertIn("actions: read", 标签作业)
-        self.assertIn("if: needs.build.outputs.daily_use == 'true'", 标签作业)
-        self.assertIn('PROVIDER_RUN_ID: ${{ inputs.provider_run_id }}', 标签作业)
-        self.assertIn('RELEASE_SHA: ${{ github.sha }}', 标签作业)
-        self.assertLess(标签作业.index("scripts/Provider验收.py"), 标签作业.index("scripts/发行渠道.py tag"))
-        self.assertLess(标签作业.index("日常可用 Alpha 的生产验收门禁"), 标签作业.index("scripts/发行渠道.py tag"))
+        self.assertIn("actions: read", 验收作业)
+        self.assertIn("contents: read", 验收作业)
+        self.assertNotIn("contents: write", 验收作业)
+        self.assertIn("if: needs.build.outputs.daily_use == 'true'", 验收作业)
+        self.assertIn('PROVIDER_RUN_ID: ${{ inputs.provider_run_id }}', 验收作业)
+        self.assertIn('RELEASE_SHA: ${{ github.sha }}', 验收作业)
+        self.assertIn("scripts/Provider验收.py", 验收作业)
+        self.assertIn("日常可用 Alpha 的生产验收门禁", 验收作业)
+        self.assertIn("needs: [build, acceptance, provider_acceptance]", 标签作业)
+        self.assertNotRegex(标签作业, r"(?m)^    if:")
+        self.assertNotIn("actions: read", 标签作业)
+        self.assertNotIn("scripts/Provider验收.py", 标签作业)
+        self.assertIn("scripts/发行渠道.py tag", 标签作业)
         self.assertIn('echo "daily_use=false"', 工作流)
 
     def test_未接入生产验收时日常Alpha不得发布(self):
@@ -94,7 +102,7 @@ class Provider验收测试(unittest.TestCase):
         if not bash:
             self.skipTest("工作流使用 bash，当前环境没有 bash")
         工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        步骤 = re.search(r"(?ms)^      - name: 日常可用 Alpha 的生产验收门禁\n(.*?)(?=^      - name: )", 工作流)
+        步骤 = re.search(r"(?ms)^      - name: 日常可用 Alpha 的生产验收门禁\n(.*?)(?=^  tag:)", 工作流)
         self.assertIsNotNone(步骤)
         self.assertIn("if: needs.build.outputs.daily_use == 'true'", 步骤.group(1))
         脚本 = 步骤.group(1).split("        run: |\n", 1)[1]
@@ -128,7 +136,7 @@ class Provider验收测试(unittest.TestCase):
         if not bash:
             self.skipTest("工作流使用 bash，当前环境没有 bash")
         工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        步骤 = re.search(r"(?ms)^      - name: 验证发行类别\n(.*?)(?=^      - name: )", 工作流)
+        步骤 = re.search(r"(?ms)^      - name: 验证发行类别\n(.*?)(?=^      - (?:name: |uses: ))", 工作流)
         self.assertIsNotNone(步骤)
         脚本 = 步骤.group(1).split("        run: |\n", 1)[1]
         脚本 = "\n".join(行.removeprefix("          ") for 行 in 脚本.splitlines())
@@ -147,7 +155,7 @@ class Provider验收测试(unittest.TestCase):
             with self.subTest(event=事件, channel=渠道, daily=日常):
                 结果 = subprocess.run([bash, "-c", 脚本], env=环境, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=10)
-                self.assertEqual(结果.returncode == 0, 应通过)
+                self.assertEqual(结果.returncode == 0, 应通过, 结果.stderr)
 
     def test_仅下载来源已验证的候选验收产物(self):
         缓冲 = io.BytesIO()
