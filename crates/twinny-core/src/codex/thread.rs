@@ -1588,7 +1588,7 @@ mod tests {
     #[tokio::test]
     async fn 跨供应商未授权恢复在发送请求前即被本地阻断() {
         use super::super::provider_switch::{
-            供应商目标配置, 切换失败分类, 历史会话基线
+            供应商目标配置, 切换失败分类, 历史会话基线, 跨供应商转发授权, 转发数据范围,
         };
         use std::path::PathBuf;
 
@@ -1614,6 +1614,23 @@ mod tests {
             配置域路径: PathBuf::from("/tmp/codex-home-isolated"),
         };
         let mut 核验器 = 切换核验器::新建(基线, 目标).unwrap();
+        let 结果 = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None).await;
+        assert!(matches!(
+            结果,
+            Err(会话错误::切换被拒绝(ref 详情))
+                if 详情.分类 == 切换失败分类::缺少跨供应商转发授权
+        ));
+        let 部分授权 = 跨供应商转发授权 {
+            会话标识: "thread-switch-1".into(),
+            目标供应商: "deepseek".into(),
+            目标模型: "deepseek-chat".into(),
+            目标端点: "https://api.deepseek.com/v1".into(),
+            授权范围: vec![转发数据范围::历史提示],
+            已明确授权: true,
+        };
+        核验器
+            .核验恢复与转发授权(Some(&部分授权), &[转发数据范围::历史提示])
+            .unwrap();
         let 结果 = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None).await;
         assert!(matches!(
             结果,
@@ -1760,11 +1777,22 @@ mod tests {
             目标供应商: "deepseek".into(),
             目标模型: "deepseek-chat".into(),
             目标端点: "https://api.deepseek.com/v1".into(),
-            授权范围: vec![转发数据范围::历史提示],
+            授权范围: vec![
+                转发数据范围::历史提示,
+                转发数据范围::工具输出,
+                转发数据范围::历史摘要,
+            ],
             已明确授权: true,
         };
         核验器
-            .核验恢复与转发授权(Some(&授权), &[转发数据范围::历史提示])
+            .核验恢复与转发授权(
+                Some(&授权),
+                &[
+                    转发数据范围::历史提示,
+                    转发数据范围::工具输出,
+                    转发数据范围::历史摘要,
+                ],
+            )
             .unwrap();
 
         let 结果 = Codex会话::按核验器恢复(连接.clone(), &mut 核验器, ".", None).await;
