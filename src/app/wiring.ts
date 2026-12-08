@@ -12,7 +12,7 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
-import { readGeneratedImage, readWorkspaceFile } from "../codex/workspace-file.js";
+import { readGeneratedImage, readWorkspaceFile } from "../codex/原生桥接传输.js";
 import { ConversationManager, type CodexBridge, type ConversationQueueOptions } from "../conversation/manager.js";
 import {
   LarkEventConsumer,

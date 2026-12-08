@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { readGeneratedImage, readWorkspaceFile } from "../codex/workspace-file.js";
+import { readGeneratedImage, readWorkspaceFile } from "../codex/原生桥接传输.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";

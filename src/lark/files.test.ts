@@ -141,9 +141,9 @@ describe("LarkFileDownloader", () => {
       { code: 0, data: { [key]: "uploaded" } }
     ]);
     const downloader = createDownloader(fetch);
-    const params = { filePath: path.join(tempDir, "missing.txt"), body: Buffer.from("validated content") };
-    const 上传 = kind === "image" ? downloader.uploadImage(params) : downloader.uploadFile(params);
-    params.body.fill(0);
+    const 上传参数 = { filePath: path.join(tempDir, "不存在的上传源文件.txt"), body: Buffer.from("validated content") };
+    const 上传 = kind === "image" ? downloader.uploadImage(上传参数) : downloader.uploadFile(上传参数);
+    上传参数.body.fill(0);
     await 上传;
     const request = vi.mocked(fetch).mock.calls.at(-1)?.[1] as RequestInit;
     const part = (request.body as FormData).get(field);
