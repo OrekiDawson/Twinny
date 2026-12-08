@@ -2,6 +2,7 @@ import copy
 import contextlib
 import email.message
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -340,6 +341,18 @@ class Provider验收测试(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "响应状态无效"):
             下载验收产物执行("secret", 123, 5, 部分请求器("https://productionresultssa1.blob.core.windows.net/file"))
+        class 中断响应(响应):
+            def read(self, size=-1):
+                raise http.client.IncompleteRead(b"fixture-sensitive-response", 3)
+
+        class 中断请求器(请求器):
+            def open(self, 请求, timeout):
+                结果 = super().open(请求, timeout)
+                return 中断响应(结果.getvalue())
+
+        with self.assertRaisesRegex(ValueError, "存储下载失败") as 错误:
+            下载验收产物执行("secret", 123, 5, 中断请求器("https://productionresultssa1.blob.core.windows.net/file"))
+        self.assertNotIn("fixture-sensitive-response", str(错误.exception))
         class 重复地址请求器:
             def open(self, 请求, timeout):
                 头 = email.message.Message()

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
@@ -146,7 +147,7 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
             if len(内容) > 65536 or (长度 is not None and len(内容) != int(长度)):
                 raise ValueError("验收产物下载大小无效")
             return 内容
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
         raise ValueError("验收产物存储下载失败") from None
 
 
