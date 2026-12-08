@@ -6,8 +6,9 @@ import json
 import unittest
 import urllib.error
 import zipfile
+from unittest.mock import patch
 
-from Provider验收 import 下载验收产物执行, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
+from Provider验收 import 下载验收产物执行, 获取并校验候选验收, 查询验收元数据, 读取验收产物, 校验工作流来源, 校验候选验收, 校验产物摘要, 校验验收记录
 
 
 class Provider验收测试(unittest.TestCase):
@@ -27,6 +28,31 @@ class Provider验收测试(unittest.TestCase):
 
     def test_双向通过(self):
         self.assertEqual(校验验收记录(self.记录, self.sha), "passed")
+
+    def test_仅下载来源已验证的候选验收产物(self):
+        缓冲 = io.BytesIO()
+        with zipfile.ZipFile(缓冲, "w") as 归档:
+            归档.writestr("provider-acceptance.json", json.dumps(self.记录))
+        数据 = 缓冲.getvalue()
+        运行 = {"id": 12, "workflow_id": 34, "repository": {"id": 56},
+                "head_repository": {"id": 56}, "head_branch": "main", "head_sha": self.sha,
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        产物 = {"id": 78, "name": "provider-acceptance", "expired": False, "size_in_bytes": len(数据),
+                "digest": "sha256:" + hashlib.sha256(数据).hexdigest(),
+                "workflow_run": {"id": 12, "head_sha": self.sha, "repository_id": 56,
+                                 "head_repository_id": 56}}
+
+        class 接口:
+            def 请求(self, 路径):
+                return (200, {}, 运行 if 路径 == "/actions/runs/12" else {"total_count": 1, "artifacts": [产物]})
+
+        with patch("Provider验收.下载验收产物", return_value=数据) as 下载:
+            self.assertEqual(获取并校验候选验收(接口(), "test-token", 12, self.sha, 56, 34), "passed")
+            下载.assert_called_once_with("test-token", 78)
+            下载.reset_mock()
+            with self.assertRaises(ValueError):
+                获取并校验候选验收(接口(), "test-token", 12, "b" * 40, 56, 34)
+            下载.assert_not_called()
 
     def test_下载产物不向存储端发送凭据(self):
         class 响应(io.BytesIO):

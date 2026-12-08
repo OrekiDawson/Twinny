@@ -213,3 +213,12 @@ def 校验候选验收(运行, 产物, 下载内容, 候选提交, 仓库编号,
     校验工作流来源(运行, 产物, 候选提交, 仓库编号, 工作流编号)
     记录 = 读取验收产物(产物, 下载内容)
     return 校验验收记录(记录, 候选提交)
+
+
+def 获取并校验候选验收(接口, 令牌, 运行编号, 候选提交, 仓库编号, 工作流编号):
+    """Fetch through the authenticated API and verify the resulting artifact."""
+    if not isinstance(令牌, str) or not 令牌:
+        raise ValueError("缺少验收产物下载凭据")
+    运行, 产物 = 查询验收元数据(接口, 运行编号, 候选提交, 仓库编号, 工作流编号)
+    内容 = 下载验收产物(令牌, 产物["id"])
+    return 校验候选验收(运行, 产物, 内容, 候选提交, 仓库编号, 工作流编号)
