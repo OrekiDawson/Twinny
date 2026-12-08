@@ -6,7 +6,7 @@ on:
       channel:
         description: 选择候选发行或稳定版发行
         type: choice
-        options: [alpha, daily-alpha, rc, stable]
+        options: [alpha, rc, stable]
         default: alpha
         required: true
       provider_run_id:

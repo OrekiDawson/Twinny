@@ -76,6 +76,9 @@ class Provider验收测试(unittest.TestCase):
 
     def test_日常可用发行必须在标签前执行验收校验(self):
         工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        菜单 = re.search(r"(?m)^        options: \[([^\]]+)\]$", 工作流)
+        self.assertIsNotNone(菜单)
+        self.assertNotIn("daily-alpha", [项.strip() for 项 in 菜单.group(1).split(",")])
         标签作业 = 工作流.split("\n  tag:\n", 1)[1].split("\n  github:\n", 1)[0]
         self.assertIn("actions: read", 标签作业)
         self.assertIn("if: needs.build.outputs.daily_use == 'true'", 标签作业)
