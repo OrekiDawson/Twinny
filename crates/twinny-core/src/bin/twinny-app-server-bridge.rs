@@ -1861,9 +1861,10 @@ async fn 运行(
                             _ => false,
                         };
                         let 超时 = 消息.get("requestTimeoutMs").and_then(Value::as_u64).filter(|值| *值 > 0);
+                        let 截止 = 超时.and_then(|值| tokio::time::Instant::now().checked_add(Duration::from_millis(值)));
                         let 有效 = 消息.as_object().is_some_and(|值| 值.len() == 9)
                             && !操作.is_empty() && !线程.is_empty() && !轮次.is_empty()
-                            && 代次.is_some() && 超时.is_some() && 有效参数
+                            && 代次.is_some() && 截止.is_some() && 有效参数
                             && 恢复请求编号.len() < 64
                             && (方法 == "turn/interrupt" || !配对协调.内存是否已隔离(&线程))
                             && 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && Some(项.代次) == 代次);
@@ -1878,13 +1879,8 @@ async fn 运行(
                             let 发送 = 恢复发送.clone();
                             let 参数 = 参数.clone();
                             let 等待初始响应 = 运行协调表.contains_key(&线程);
+                            let 截止 = 截止.expect("validated deadline");
                             tokio::spawn(async move {
-                                let 超时 = Duration::from_millis(超时.unwrap());
-                                let Some(截止) = tokio::time::Instant::now().checked_add(超时) else {
-                                    帧["error"] = 恢复错误(恢复请求错误::不可用);
-                                    let _ = 发送.send((编号, 帧)).await;
-                                    return;
-                                };
                                 let 身份 = || twinny_core::codex::goal_controller::目标身份 {
                                     操作: 操作.clone(), 线程: 线程.clone(), 代次: 代次.unwrap(),
                                 };
