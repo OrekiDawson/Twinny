@@ -2,6 +2,8 @@ import { TwinnyError, toErrorMessage } from "../errors.js";
 import { DEFAULT_LARK_OPENAPI_BASE_URL, normalizeBaseUrl, TenantAccessTokenManager } from "./auth.js";
 import type { FetchLike } from "./types.js";
 
+export const LARK_MULTIPART_BODY_LIMIT = 30 * 1024 * 1024;
+
 export interface LarkOpenApiClientOptions {
   tokenManager: TenantAccessTokenManager;
   baseUrl?: string;

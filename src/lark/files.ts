@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DownloadedLarkFile, IncomingLarkMessageResource } from "../types.js";
-import { LarkOpenApiClient } from "./openapi.js";
+import { LARK_MULTIPART_BODY_LIMIT, LarkOpenApiClient, LarkOpenApiError } from "./openapi.js";
 
 export interface LarkFileDownloaderOptions {
   openApiClient: LarkOpenApiClient;
@@ -67,7 +67,7 @@ export class LarkFileDownloader {
 
   async uploadImage(params: UploadLarkImageParams): Promise<UploadedLarkImage> {
     const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = params.body === undefined ? await fs.readFile(params.filePath) : Buffer.from(params.body);
+    const body = params.body === undefined ? await readUploadFile(params.filePath) : snapshotUploadBody(params.body);
     const raw = await this.options.openApiClient.uploadMultipart(
       "/im/v1/images",
       { image_type: "message" },
@@ -89,7 +89,7 @@ export class LarkFileDownloader {
 
   async uploadFile(params: UploadLarkFileParams): Promise<UploadedLarkFile> {
     const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = params.body === undefined ? await fs.readFile(params.filePath) : Buffer.from(params.body);
+    const body = params.body === undefined ? await readUploadFile(params.filePath) : snapshotUploadBody(params.body);
     const raw = await this.options.openApiClient.uploadMultipart(
       "/im/v1/files",
       {
@@ -111,6 +111,36 @@ export class LarkFileDownloader {
       throw new Error("Lark file upload response did not include file_key");
     }
     return { fileKey, raw };
+  }
+}
+
+function invalidUpload(): LarkOpenApiError {
+  return new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
+}
+
+function snapshotUploadBody(body: Buffer): Buffer {
+  if (body.length > LARK_MULTIPART_BODY_LIMIT) throw invalidUpload();
+  return Buffer.from(body);
+}
+
+async function readUploadFile(filePath: string): Promise<Buffer> {
+  const handle = await fs.open(filePath, "r");
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > LARK_MULTIPART_BODY_LIMIT) throw invalidUpload();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total <= LARK_MULTIPART_BODY_LIMIT) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, LARK_MULTIPART_BODY_LIMIT + 1 - total));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) return Buffer.concat(chunks, total);
+      total += bytesRead;
+      if (total > LARK_MULTIPART_BODY_LIMIT) throw invalidUpload();
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+    throw invalidUpload();
+  } finally {
+    await handle.close();
   }
 }
 

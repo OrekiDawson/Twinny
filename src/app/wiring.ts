@@ -30,6 +30,7 @@ import {
   LARK_FEATURE_SET_DEFINITIONS,
   LarkOpenApiClient,
   LarkOpenApiError,
+  LARK_MULTIPART_BODY_LIMIT,
   type LarkOpenApiMultipartFile,
   type LarkOpenApiRequestOptions,
   LARK_P2P_CHAT_CREATE_EVENT,
@@ -885,6 +886,9 @@ export class NativeUploadClient extends LarkOpenApiClient {
     files: LarkOpenApiMultipartFile[],
     options: Pick<LarkOpenApiRequestOptions, "query" | "signal" | "retry"> = {}
   ): Promise<unknown> {
+    if (files.length > 100 || files.reduce((total, file) => total + file.body.length, 0) > LARK_MULTIPART_BODY_LIMIT) {
+      throw new LarkOpenApiError("Native Lark upload parameters invalid", { dispatched: false, retryable: false });
+    }
     const snapshot = files.map((file) => ({ ...file, body: Buffer.from(file.body) }));
     const retries = options.retry ? this.native.maxRetries ?? 2 : 0;
     const retryDelay = this.native.retryBaseDelayMs ?? 100;
@@ -909,8 +913,8 @@ export class NativeUploadClient extends LarkOpenApiClient {
     const unknown = () => new LarkOpenApiError("Native Lark upload result unknown", { dispatched: true, retryable: false });
     if (!["https://open.feishu.cn/open-apis", "https://open.larksuite.com/open-apis"].includes(this.native.baseUrl) ||
         !pathname || /[?#\\\x00-\x1f\x7f]/.test(pathname) || files.length > 100 ||
-        files.reduce((total, file) => total + file.body.length, 0) > 30 * 1024 * 1024) throw invalid();
-    const bodies = files.map((file) => Buffer.from(file.body));
+        files.reduce((total, file) => total + file.body.length, 0) > LARK_MULTIPART_BODY_LIMIT) throw invalid();
+    const bodies = files.map((file) => file.body);
     const timeoutMs = this.native.timeoutMs ?? 20_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) throw invalid();
     const deadline = performance.now() + timeoutMs;
