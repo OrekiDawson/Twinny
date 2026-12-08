@@ -29,11 +29,22 @@ function 解码名称范围(帧: unknown): { message: Record<string, unknown>; e
     范围.push(值);
   }
   if (位置 !== 标记.length || !是对象(帧[1].params)) return;
-  const 参数 = 帧[1].params;
-  const 线程 = 参数[["threadId", "thread_id"][Math.floor(字段 / 3)]];
-  const 名称 = 参数[["name", "threadName", "thread_name"][字段 % 3]];
-  if (typeof 线程 !== "string" || typeof 名称 !== "string" || 范围[0] >= 范围[1] || 范围[1] > 线程.length || 范围[2] >= 范围[3] || 范围[3] > 名称.length) return;
-  return { message: 帧[1], event: { type: "thread/nameRange", field: 字段, range: 范围 } };
+  const event = { type: "thread/nameRange", field: 字段, range: 范围 };
+  if (!还原名称范围(帧[1], event)) return;
+  return { message: 帧[1], event };
+}
+
+export function 还原名称范围(message: Record<string, unknown>, event: unknown): unknown {
+  if (!是对象(event) || event.type !== "thread/nameRange") return event;
+  if (!是对象(message.params) || typeof event.field !== "number" || !Number.isInteger(event.field)
+      || event.field < 0 || event.field >= 6 || !Array.isArray(event.range) || event.range.length !== 4
+      || !event.range.every((value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0)) return undefined;
+  const thread = message.params[["threadId", "thread_id"][Math.floor(event.field / 3)]];
+  const name = message.params[["name", "threadName", "thread_name"][event.field % 3]];
+  const [threadStart, threadEnd, nameStart, nameEnd] = event.range as number[];
+  if (typeof thread !== "string" || typeof name !== "string" || threadStart >= threadEnd || threadEnd > thread.length
+      || nameStart >= nameEnd || nameEnd > name.length) return undefined;
+  return { type: "thread/nameUpdated", threadId: thread.slice(threadStart, threadEnd), name: name.slice(nameStart, nameEnd) };
 }
 
 type 命令等待响应 = {
