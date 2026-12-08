@@ -6,6 +6,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import unittest
 import urllib.error
 import zipfile
@@ -56,6 +59,25 @@ class Provider验收测试(unittest.TestCase):
         self.assertIn('RELEASE_SHA: ${{ github.sha }}', 标签作业)
         self.assertLess(标签作业.index("scripts/Provider验收.py"), 标签作业.index("scripts/发行渠道.py tag"))
         self.assertIn('echo "daily_use=false"', 工作流)
+
+    def test_实际门禁脚本拒绝无效运行编号(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("工作流使用 bash，当前环境没有 bash")
+        工作流 = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        步骤 = re.search(r"(?ms)^      - name: 校验日常可用 Alpha 的 Provider 验收\n(.*?)(?=^      - name: )", 工作流)
+        self.assertIsNotNone(步骤)
+        脚本 = 步骤.group(1).split("        run: |\n", 1)[1]
+        脚本 = "\n".join(行.removeprefix("          ") for 行 in 脚本.splitlines())
+        for 编号 in ("", "0", "01", "12; echo injected", "12\n34"):
+            环境 = {键: os.environ[键] for 键 in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP") if 键 in os.environ}
+            环境.update(PROVIDER_RUN_ID=编号, RELEASE_SHA=self.sha, GH_TOKEN="isolated-test")
+            with self.subTest(run_id=编号):
+                结果 = subprocess.run([bash, "-c", 脚本], env=环境, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=10)
+                self.assertNotEqual(结果.returncode, 0)
+                self.assertIn("缺少有效的 Provider 验收运行编号", 结果.stdout)
+                self.assertNotIn("injected", 结果.stdout)
 
     def test_仅下载来源已验证的候选验收产物(self):
         缓冲 = io.BytesIO()
