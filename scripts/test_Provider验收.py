@@ -267,6 +267,7 @@ class Provider验收测试(unittest.TestCase):
     def test_下载产物不向存储端发送凭据(self):
         class 响应(io.BytesIO):
             headers = {"Content-Length": "3"}
+            status = 200
 
         class 请求器:
             def __init__(self, 地址):
@@ -285,6 +286,14 @@ class Provider验收测试(unittest.TestCase):
         self.assertEqual(下载验收产物执行("secret", 123, 5, 客户端), b"zip")
         self.assertEqual(客户端.请求[0].get_header("Authorization"), "Bearer secret")
         self.assertIsNone(客户端.请求[1].get_header("Authorization"))
+        class 部分请求器(请求器):
+            def open(self, 请求, timeout):
+                结果 = super().open(请求, timeout)
+                结果.status = 206
+                return 结果
+
+        with self.assertRaisesRegex(ValueError, "响应状态无效"):
+            下载验收产物执行("secret", 123, 5, 部分请求器("https://productionresultssa1.blob.core.windows.net/file"))
         for 地址 in ("http://productionresultssa1.blob.core.windows.net/file", "https://evil.example/file",
                    "https://example.blob.core.windows.net/file",
                    "https://productionresultssa1.blob.core.windows.net.evil.example/file",

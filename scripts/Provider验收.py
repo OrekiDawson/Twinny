@@ -130,6 +130,8 @@ def 下载验收产物执行(令牌, 产物编号, 超时, 请求器=None):
     存储请求 = urllib.request.Request(地址, headers={"User-Agent": "twinny-release"})
     try:
         with 请求器.open(存储请求, timeout=剩余) as 响应:
+            if 响应.status != 200:
+                raise ValueError("验收产物存储响应状态无效")
             长度 = 响应.headers.get("Content-Length")
             if 长度 is not None and (not 长度.isascii() or not 长度.isdigit() or int(长度) > 65536):
                 raise ValueError("验收产物下载大小无效")
