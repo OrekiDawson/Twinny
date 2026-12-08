@@ -288,7 +288,7 @@ class GuardTests(unittest.TestCase):
         self.manifest["retiredModules"] = [{"id": "runtime", "rustEntrypoint": "core", "legacyPaths": [],
                                            "forbiddenImports": ["legacy"], "forbiddenDependencies": [], "forbiddenPackageEntries": []}]
         self.save()
-        for 比较 in ("1 < 2", "1<2", "10 <= 20", "left < right", "left<right", "left <= 2"):
+        for 比较 in ("1 < 2", "1<2", "10 <= 20", "left < right", "left<right", "left <= 2", "a + 1 < b", "a + 10 <= limit"):
             with self.subTest(比较=比较):
                 前缀 = f"const less = {比较}; const text = \"import 'legacy'\"; "
                 self.write("src/hidden.ts", 前缀)
@@ -303,6 +303,16 @@ class GuardTests(unittest.TestCase):
                    "function f() { return <div>\" {import('legacy')} </div>; }"):
             with self.subTest(源码=源码):
                 self.write("src/hidden.ts", 源码)
+                self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
+
+        (self.root / "src/hidden.ts").unlink()
+        self.write("src/hidden.tsx", "if (a + 1 < b) {} const text = \"import 'legacy'\";")
+        self.assertEqual(guard.检查迁移守卫(self.root), [])
+        for 源码 in ("if (a + 1 < b) {} const text = \"import 'legacy'\"; import('legacy');",
+                   "if (a + 1 < b) {} const text = \"import 'legacy'\"; const view = <div>\" {import('legacy')} </div>;",
+                   "if (a + 1 < b) {} const text = \"import 'legacy'\"; const regex = /[\"']/; import('legacy');"):
+            with self.subTest(源码=源码):
+                self.write("src/hidden.tsx", 源码)
                 self.assertIn("retired import", "\n".join(guard.检查迁移守卫(self.root)))
 
     def test_条件比较及函数体除法后的模板(self):
