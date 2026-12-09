@@ -439,6 +439,12 @@ impl Kody服务 {
                             "pullRequest":拉取请求协议值(&定位.拉取请求),
                         }))
                     } else {
+                        if 上下文
+                            .审查写入启动截止时间
+                            .is_some_and(|期限| Instant::now() >= 期限)
+                        {
+                            return Err(Kody执行错误::请求过期("审查评论"));
+                        }
                         let mut 触发锁 = 获取审查触发锁(&定位.仓库, 定位.拉取请求.编号)
                             .map_err(|_| Kody执行错误::协调状态不可用)?;
                         if 触发锁.is_none() {
@@ -4451,6 +4457,28 @@ fn main() {
             .运行评论写入(&夹具.程序, &参数, Some(&夹具.目录), Instant::now())
             .await;
         assert_eq!(结果, Err(Kody执行错误::请求过期("审查评论")));
+        assert!(!夹具.目录.join("post.log").exists());
+    }
+
+    #[tokio::test]
+    async fn 审查写入预算耗尽时不创建触发预留() {
+        let 夹具 = 准备评论替身夹具("Kody过期不预留");
+        let 服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 上下文 = Kody运行上下文 {
+            工作树: 夹具.目录.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + Duration::from_secs(120),
+            审查写入启动截止时间: Some(Instant::now()),
+        };
+        let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
+        assert_eq!(
+            服务.执行(&命令, &上下文).await,
+            Err(Kody执行错误::请求过期("审查评论"))
+        );
+        assert!(!夹具.预留目录.exists());
         assert!(!夹具.目录.join("post.log").exists());
     }
 
