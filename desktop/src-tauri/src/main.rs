@@ -172,6 +172,7 @@ struct SessionHistory {
     id: String,
     status: Option<String>,
     recovered_turn_status: Option<String>,
+    recovered_user_text: Option<String>,
     entries: Vec<HistoryEntry>,
 }
 
@@ -311,6 +312,11 @@ impl Drop for TurnLease<'_> {
     }
 }
 
+fn 用户消息文本(item: &Value) -> Option<String> {
+    let content = item.get("content")?.as_array()?;
+    Some(content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+}
+
 fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'static str> {
     let thread = value.pointer("/result/thread").ok_or("invalid_response")?;
     let id = thread.get("id").and_then(Value::as_str).ok_or("invalid_response")?;
@@ -322,7 +328,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
             for item in items {
                 let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
                 let text = match kind {
-                    "userMessage" => item.get("content").and_then(Value::as_array).map(|content| content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")),
+                    "userMessage" => 用户消息文本(item),
                     "agentMessage" => item.get("text").and_then(Value::as_str).map(str::to_owned),
                     _ => None,
                 };
@@ -335,7 +341,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
             entries.push(HistoryEntry { kind: "error".into(), text: text.into() });
         }
     }
-    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, entries })
+    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, entries })
 }
 
 #[tauri::command]
@@ -377,8 +383,17 @@ fn recovery_history(value: Value, thread_id: &str, turn_id: &str) -> Result<Sess
         return Err("result_unknown");
     }
     let status = turn.get("status").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+    let 已核验消息 = turn.get("items").and_then(Value::as_array).and_then(|items| {
+        let mut 用户消息 = items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("userMessage"));
+        let 首条 = 用户消息.next()?;
+        if 用户消息.next().is_some() {
+            return None;
+        }
+        用户消息文本(首条)
+    });
     let mut history = parse_history(value, thread_id).map_err(|_| "result_unknown")?;
     history.recovered_turn_status = Some(status);
+    history.recovered_user_text = 已核验消息;
     Ok(history)
 }
 
@@ -868,6 +883,13 @@ fn main() {
             response["result"]["thread"]["turns"][0]["status"] = json!(status);
             assert_eq!(recovery_history(response, "a", "t").unwrap().recovered_turn_status.as_deref(), Some(status));
         }
+        let mut 带历史 = base.clone();
+        带历史["result"]["thread"]["turns"] = json!([
+            {"id":"previous","status":"completed","items":[{"type":"userMessage","content":[{"text":"旧消息"}]}]},
+            {"id":"t","status":"completed","items":[{"type":"userMessage","content":[{"text":"待核验消息"}]}]}
+        ]);
+        let 恢复 = recovery_history(带历史, "a", "t").unwrap();
+        assert_eq!(恢复.recovered_user_text.as_deref(), Some("待核验消息"));
         assert!(recovery_history(base.clone(), "b", "t").is_err());
         assert!(recovery_history(base.clone(), "a", "other").is_err());
         let mut active = base.clone(); active["result"]["thread"]["status"]["type"] = json!("active");

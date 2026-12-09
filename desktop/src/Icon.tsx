@@ -7,6 +7,8 @@ const symbols = {
   project: 0xe2c7,
   newChat: 0xf88d,
   search: 0xef7a,
+  send: 0xe5d8,
+  expand: 0xe5cf,
   archive: 0xe149,
   refresh: 0xe5d5,
   appearance: 0xe40a,

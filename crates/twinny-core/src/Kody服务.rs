@@ -1574,12 +1574,15 @@ impl Kody服务 {
     pub async fn 工作树GitHub仓库(
         &self, 工作树: &Path,
     ) -> Result<Vec<(String, String)>, Kody执行错误> {
-        let 输出 = self.运行文本(
+        match self.运行文本(
             &self.git程序,
             &["-C", 路径文本(工作树)?, "remote", "-v"],
             None,
-        ).await?;
-        Ok(读取工作树远端(&输出))
+        ).await {
+            Ok(输出) => Ok(读取工作树远端(&输出)),
+            Err(Kody执行错误::工作树无效) => Ok(Vec::new()),
+            Err(错误) => Err(错误),
+        }
     }
 
     async fn 运行文本(
@@ -1608,6 +1611,10 @@ impl Kody服务 {
         可能写入: bool,
     ) -> Result<String, Kody执行错误> {
         let mut 命令 = 构建外部命令(程序, 参数)?;
+        let 查询远端 = 程序 == self.git程序 && 参数.ends_with(&["remote", "-v"]);
+        if 查询远端 {
+            命令.env("LC_ALL", "C");
+        }
         命令
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1633,7 +1640,7 @@ impl Kody服务 {
             .stderr
             .take()
             .ok_or_else(|| 写入输出错误(程序, 可能写入))?;
-        let (输出, _错误, 状态) = tokio::time::timeout(外部命令超时, async {
+        let (输出, 错误, 状态) = tokio::time::timeout(外部命令超时, async {
             let mut 标准输出 = 标准输出;
             let mut 标准错误 = 标准错误;
             let mut 输出 = Vec::with_capacity(8192);
@@ -1678,6 +1685,9 @@ impl Kody服务 {
             }
         })?;
         if !状态.success() {
+            if 查询远端 && 错误.starts_with(b"fatal: not a git repository") {
+                return Err(Kody执行错误::工作树无效);
+            }
             if 可能写入 {
                 return Err(Kody执行错误::命令结果未知(程序名称(程序)));
             }

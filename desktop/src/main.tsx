@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import messages from "./messages.json";
 import { updateLive, type LiveEvent } from "./live";
@@ -14,7 +14,7 @@ type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
-type History = { id: string; status: string | null; recovered_turn_status: string | null; entries: { kind: string; text: string }[] };
+type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_user_text: string | null; entries: { kind: string; text: string }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
@@ -84,7 +84,22 @@ function ReviewPanel({ workspace, locale, repositories }: { workspace: string; l
     </form>
     {loading && <p role="status">{t.reviewLoading}</p>}
     {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
-    {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {coverageLabel(coverageForResults(status.coverage, status, findings), t)}</p><p>{t.reviewCoverageNotice}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</p>{status.activeReview && <p>{t.reviewActive}: {reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</p>}{status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? ` · ${record.createdAt}` : ""}</small></li>)}</ul></>}{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
+    {status && <section className="review-summary">
+      <h3>{status.repository} #{status.pullRequest.number}</h3>
+      <p>{coverageLabel(coverageForResults(status.coverage, status, findings), t)}</p>
+      <details>
+        <summary>{t.reviewEvidence}</summary>
+        <p>{t.reviewCoverageNotice}</p>
+        <dl>
+          <dt>{t.reviewHead}</dt><dd><code>{status.pullRequest.headSha}</code></dd>
+          <dt>{t.reviewLocalHead}</dt><dd><code>{status.localHeadSha}</code></dd>
+          <dt>{t.reviewReviewedHead}</dt><dd><code>{status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</code></dd>
+          {status.activeReview && <><dt>{t.reviewActive}</dt><dd>{reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</dd></>}
+        </dl>
+        {status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? " · " + record.createdAt : ""}</small></li>)}</ul></>}
+        {status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}
+      </details>
+    </section>}
     {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
     {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><span className="review-author">{item.author || t.reviewUnknown}</span><small>{reviewField(item.kind, locale)} · {reviewField(item.status, locale)} · {reviewField(item.severity, locale)}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
   </>;
@@ -101,11 +116,34 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 创建聊天, 输入框 }: {
+  文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
+  正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
+  发送: () => void; 创建聊天?: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
+}) {
+  const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
+  return <form className="composer" onSubmit={event => { event.preventDefault(); if (可以发送) 发送(); }}>
+    <div className="composer-surface">
+      <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
+        aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
+        placeholder={新聊天 ? t.firstPrompt : t.followupPrompt} maxLength={65536} rows={新聊天 ? 3 : 2} />
+      <div className="composer-toolbar">
+        <div className="composer-context">{工具区}</div>
+        {新聊天 && !支持发送 && <button type="button" className="quiet-button composer-create" disabled={操作中} onClick={创建聊天}>{t.createEmptyChat}</button>}
+        <button className="primary-button composer-send" type="submit" disabled={!可以发送} aria-label={t.send} title={t.send}>
+          <Icon name="send" />
+        </button>
+      </div>
+    </div>
+    {!支持发送 && <p className="composer-status" id="composer-availability">{t.sendUnavailable}</p>}
+  </form>;
+}
+
 function App() {
   const [canSend, setCanSend] = useState(false);
   const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
-  const [navigationVisible, setNavigationVisible] = useState(true);
-  const [reviewVisible, setReviewVisible] = useState(true);
+  const [navigationVisible, setNavigationVisible] = useState(() => !window.matchMedia("(max-width: 720px)").matches);
+  const [reviewVisible, setReviewVisible] = useState(() => window.matchMedia("(min-width: 1000px)").matches);
   const { appearance, unavailable, locale, labels: t } = useAppearance();
   useShowReadyWindow(!!appearance || unavailable);
   async function openSettings() {
@@ -124,7 +162,10 @@ function App() {
   const [destination, setDestination] = useState("new");
   const [draftProjectName, setDraftProjectName] = useState("");
   const [draftProjectRoot, setDraftProjectRoot] = useState<string | null>(null);
+  const [searchVisible, setSearchVisible] = useState(false);
   const [search, setSearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (searchVisible) searchInput.current?.focus(); }, [searchVisible]);
   const [query, setQuery] = useState("");
   const [archived, setArchived] = useState(false);
   const [scope, setScope] = useState<ChatScope | null>(null);
@@ -137,6 +178,8 @@ function App() {
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
   const [prompt, setPrompt] = useState("");
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  const 待核验发送 = useRef<{ 聊天: string; 内容: string } | null>(null);
   const [turnError, setTurnError] = useState<"sendUnavailable" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
@@ -154,31 +197,50 @@ function App() {
   async function recoverTurn() {
     if (!history || opening) return;
     setOpening(true);
-    try { setHistory(await invoke<History>("recover_turn", { id: history.id })); setPrompt(""); setTurnError(null); }
+    try {
+      const 已核验 = await invoke<History>("recover_turn", { id: history.id });
+      const 发送 = 待核验发送.current;
+      if (发送 && 发送.聊天 === 已核验.id && 发送.内容 === 已核验.recovered_user_text) {
+        setPrompt(草稿 => 草稿 === 发送.内容 ? "" : 草稿);
+      }
+      待核验发送.current = null;
+      setHistory(已核验);
+      setTurnError(null);
+    }
     catch { setTurnError("turnUnknown"); }
     finally { setOpening(false); }
   }
-  async function sendTurn() {
-    if (!history || !prompt.trim() || opening) return;
-    const text = prompt;
+  async function sendTurn(chat: History, text: string) {
+    if (!canSend || !text.trim() || opening) return;
     setOpening(true);
     setTurnError(null);
     setLive({ status: "", items: {} });
     const onEvent = new Channel<LiveEvent>();
     let activeTurn = "";
     onEvent.onmessage = (event) => {
-      if (event.thread_id !== history.id) return;
+      if (event.thread_id !== chat.id) return;
       if (event.kind === "running") activeTurn = event.turn_id;
       if (!activeTurn || event.turn_id !== activeTurn) return;
       setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalUnhandled", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
-    try { setHistory(await invoke<History>("send_turn", { id: history.id, text, onEvent })); setPrompt(""); setLive(previous => ({ ...previous, items: {} })); }
-    catch (error) { setLive(previous => ({ ...previous, status: "" })); setTurnError(error === "resume_guard_unavailable" ? "sendUnavailable" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed"); }
+    try {
+      setHistory(await invoke<History>("send_turn", { id: chat.id, text, onEvent }));
+      setPrompt("");
+      setLive(previous => ({ ...previous, items: {} }));
+    } catch (error) {
+      const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
+      if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current = { 聊天: chat.id, 内容: text };
+      setLive(previous => ({ ...previous, status: "" }));
+      setTurnError(状态);
+    }
     finally { setOpening(false); }
   }
   async function openSession(id: string) {
     goalRequest.current++; setGoal(null); setGoalState("idle");
-    if (history?.id !== id) setPrompt("");
+    if (history?.id !== id) {
+      setPrompt("");
+      待核验发送.current = null;
+    }
     setHistory(null);
     setHistoryError(false);
     setTurnError(null);
@@ -188,18 +250,19 @@ function App() {
       const state = await invoke<string>("turn_state", { id });
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
-        setHistory({ id, status: null, recovered_turn_status: null, entries: [] });
+        setHistory({ id, status: null, recovered_turn_status: null, recovered_user_text: null, entries: [] });
         setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
     catch { setHistoryError(true); }
     finally { setOpening(false); }
   }
-  function clearChat() {
+  function clearChat(保留草稿 = false) {
     ++goalRequest.current;
+    待核验发送.current = null;
     setHistory(null);
     setHistoryError(false);
-    setPrompt("");
+    if (!保留草稿) setPrompt("");
     setTurnError(null);
     setLive({ status: "", items: {} });
     setGoal(null);
@@ -234,8 +297,9 @@ function App() {
     }
   }
 
-  function openScope(target: ChatScope) {
-    clearChat();
+  function openScope(target: ChatScope, 保留草稿 = false) {
+    clearChat(保留草稿);
+    setSearchVisible(false);
     setSearch("");
     setQuery("");
     setArchived(false);
@@ -255,8 +319,10 @@ function App() {
     setScope(null);
     setSessionError(null);
     setDestination("new");
+    setSearchVisible(false);
     setDraftProjectName("");
     setDraftProjectRoot(null);
+    promptInput.current?.focus();
   }
 
   async function chooseProjectRoot() {
@@ -273,26 +339,26 @@ function App() {
     }
   }
 
-  async function startNewChat(event: React.FormEvent) {
-    event.preventDefault();
-    if (busy) return;
+  async function startNewChat(send: boolean) {
+    if (busy || (send && (!canSend || !prompt.trim()))) return;
     setOpening(true);
     setSessionError(null);
     try {
-      let target: ChatScope;
-      if (destination === "assistant") {
-        target = { mode: "personalAssistant" };
-      } else {
+      let target = scope;
+      if (!target && destination === "assistant") target = { mode: "personalAssistant" };
+      if (!target) {
         const directory = destination === "new" ? await invoke<string>("allocate_project", {
           parent: draftProjectRoot,
           name: draftProjectName.trim() || null,
         }) : destination.slice("project:".length);
         rememberProject(directory);
+        setDestination(`project:${directory}`);
         target = { mode: "project", directory };
       }
       const chat = await invoke<History>("new_chat", { scope: target });
-      openScope(target);
+      openScope(target, true);
       setHistory(chat);
+      if (send) await sendTurn(chat, prompt);
     } catch (error) {
       setSessionError(chatError(error, "createChatFailed"));
     } finally {
@@ -300,7 +366,7 @@ function App() {
     }
   }
 
-  async function pickProject() {
+  async function pickProject(forDraft = false) {
     if (busy) return;
     setPicking(true);
     setSessionError(null);
@@ -308,7 +374,13 @@ function App() {
       const directory = await invoke<string | null>("pick_project", { title: t.openProject });
       if (!directory) return;
       rememberProject(directory);
-      openScope({ mode: "project", directory });
+      if (forDraft) {
+        clearChat(true);
+        setScope(null);
+        setDestination("project:" + directory);
+      } else {
+        openScope({ mode: "project", directory });
+      }
     } catch (error) {
       setSessionError(chatError(error, "openProjectFailed"));
     } finally {
@@ -316,19 +388,6 @@ function App() {
     }
   }
 
-  async function createChat() {
-    if (busy || !scope) return;
-    clearChat();
-    setSessionError(null);
-    setOpening(true);
-    try {
-      setHistory(await invoke<History>("new_chat", { scope }));
-    } catch (error) {
-      setSessionError(chatError(error, "createChatFailed"));
-    } finally {
-      setOpening(false);
-    }
-  }
   useEffect(() => {
     setReviewLookupFailed(null);
     if (!project) { setReviewTarget(null); return; }
@@ -369,12 +428,53 @@ function App() {
     };
   }, [locale]);
 
-  const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : t.workspace;
+  const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : null;
   const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
+  const draftTarget = project ? `project:${project}` : scope?.mode === "personalAssistant" ? "assistant" : destination;
+  const focusPrompt = () => promptInput.current?.focus();
+  const chooseDestination = (value: string) => {
+    if (scope) {
+      clearChat(true);
+      setScope(null);
+    }
+    setSessionError(null);
+    setDestination(value);
+  };
+  const destinationControl = <>
+    <div className="destination-select">
+      <Icon name={draftTarget === "assistant" ? "assistant" : "project"} />
+      <select aria-label={t.chatDestination} value={draftTarget} disabled={busy}
+        onChange={event => {
+          if (event.target.value === "pick") void pickProject(true);
+          else chooseDestination(event.target.value);
+        }}>
+        <option value="new">{t.newProject}</option>
+        <option value="assistant">{t.personalAssistant}</option>
+        <option value="pick">{t.openProject}</option>
+        {projects.map(directory => <option key={directory} title={directory} value={`project:${directory}`}>{projectName(directory)}</option>)}
+      </select>
+      <Icon name="expand" />
+    </div>
+    {draftTarget === "new" && <details className="project-options">
+      <summary>{t.projectOptions}</summary>
+      <div className="project-options-fields">
+        <label>{t.projectName}<input value={draftProjectName} maxLength={120} disabled={busy}
+          onChange={event => setDraftProjectName(event.target.value)} /></label>
+        {draftProjectRoot && <small className="settings-path">{draftProjectRoot}</small>}
+        <button type="button" className="quiet-button icon-label" disabled={busy} onClick={() => void chooseProjectRoot()}>
+          <Icon name="openProject" />{t.projectStorage.choose}
+        </button>
+      </div>
+    </details>}
+  </>;
+
   return <div className="app">
     <header className="workbench-toolbar">
-      <button type="button" className="quiet-button icon-label" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
-        onClick={() => setNavigationVisible(!navigationVisible)}><Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />{t.sidebar}</button>
+      <button type="button" className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
+        aria-controls="workspace-navigation" aria-expanded={navigationVisible}
+        onClick={() => { setNavigationVisible(!navigationVisible); if (navigationVisible) focusPrompt(); }}>
+        <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
+      </button>
       <span className="workbench-title">{title}</span>
       {!!repositories?.length && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
@@ -385,113 +485,101 @@ function App() {
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
-          <button className="navigation-item icon-label" disabled={busy} onClick={showNewChat}>
-            <Icon name="newChat" /><span className="button-label">{t.newChat}</span>
-          </button>
+          <button className="navigation-item icon-label" disabled={busy} onClick={() => {
+            showNewChat();
+            if (window.matchMedia("(max-width: 720px)").matches) setNavigationVisible(false);
+          }}><Icon name="newChat" /><span className="button-label">{t.newChat}</span></button>
           <button className="navigation-item icon-label" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
             onClick={() => openScope({ mode: "personalAssistant" })}>
             <Icon name="assistant" filled={scope?.mode === "personalAssistant"} />
             <span className="button-label">{t.personalAssistant}</span>
           </button>
           <div className="workspace-heading">
-            <h2>{t.projectMode}</h2>
-            <button className="quiet-button icon-label" disabled={busy} onClick={() => void pickProject()}><Icon name="addProject" />{t.addProject}</button>
+            <h2>{t.projects}</h2>
+            <button className="quiet-button workbench-icon" aria-label={t.addProject} title={t.addProject}
+              disabled={busy} onClick={() => void pickProject()}><Icon name="addProject" /></button>
           </div>
-          <ul className="project-list">{projects.map(directory => <li key={directory}>
+          {projects.length > 0 && <ul className="project-list">{projects.map(directory => <li key={directory}>
             <button type="button" className="project-row icon-label" title={directory} aria-current={project === directory ? "true" : undefined}
               disabled={busy} onClick={() => openScope({ mode: "project", directory })}>
               <Icon name="project" filled={project === directory} /><span className="button-label">{projectName(directory)}</span>
             </button>
-          </li>)}</ul>
+          </li>)}</ul>}
         </nav>
         {scope && <div className="chat-navigation">
           <div className="workspace-heading">
             <h2>{t.sessions}</h2>
-            <button className="quiet-button icon-label" disabled={busy} onClick={() => void createChat()}><Icon name="newChat" />{t.newChat}</button>
+            <div className="navigation-actions">
+              <button className="quiet-button workbench-icon" aria-label={t.searchChats} title={t.searchChats}
+                aria-controls="chat-search" aria-expanded={searchVisible} onClick={() => setSearchVisible(!searchVisible)}><Icon name="search" /></button>
+              <button className="quiet-button workbench-icon" aria-label={t.archivedChats} title={t.archivedChats}
+                aria-pressed={archived} disabled={busy} onClick={() => {
+                  setArchived(!archived);
+                  void refreshSessions(scope, null, query, !archived);
+                }}><Icon name="archive" filled={archived} /></button>
+            </div>
           </div>
-          <form role="search" className="chat-search" onSubmit={event => {
+          <form id="chat-search" role="search" className="chat-search" hidden={!searchVisible} onSubmit={event => {
             event.preventDefault();
             if (busy) return;
             setQuery(search.trim());
             void refreshSessions(scope, null, search.trim());
           }}>
-            <input type="search" value={search} maxLength={512} aria-label={t.searchChats}
+            <input ref={searchInput} type="search" value={search} maxLength={512} aria-label={t.searchChats}
               placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
-            <button className="icon-label" disabled={busy}><Icon name="search" />{t.search}</button>
+            <button className="quiet-button workbench-icon" title={t.search} aria-label={t.search} disabled={busy}><Icon name="search" /></button>
           </form>
-          <button className="quiet-button icon-label" aria-pressed={archived} disabled={busy} onClick={() => {
-            setArchived(!archived);
-            void refreshSessions(scope, null, query, !archived);
-          }}><Icon name="archive" filled={archived} />{t.archivedChats}</button>
-          {sessions?.length === 0 && <p>{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
+          {sessions?.length === 0 && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
           {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
-              disabled={busy} onClick={() => void openSession(chat.id)}>{chat.preview || t.sessionUntitled}</button>
+              disabled={busy} onClick={() => {
+                if (window.matchMedia("(max-width: 720px)").matches) setNavigationVisible(false);
+                void openSession(chat.id);
+              }}>{chat.preview || t.sessionUntitled}</button>
           </li>)}</ul>}
-          {loadingSessions && <p role="status">{t.sessionLoading}</p>}
-          {sessionError && <button className="icon-label" disabled={busy} onClick={() => void refreshSessions(scope)}><Icon name="refresh" />{t.refresh}</button>}
-          {nextCursor && <button disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
+          {loadingSessions && <p className="navigation-status" role="status">{t.sessionLoading}</p>}
+          {sessionError && <button className="quiet-button icon-label" disabled={busy} onClick={() => void refreshSessions(scope)}><Icon name="refresh" />{t.refresh}</button>}
+          {nextCursor && <button className="quiet-button" disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
         </div>}
       </aside>
       <section className="conversation" aria-label={t.sessions}>
-        {!scope && !opening && <div className="workspace-empty">
-          <h1 className="workbench-welcome">{t.welcome}</h1>
-          <form className="new-chat-form" onSubmit={event => void startNewChat(event)}>
-            <label>{t.chatDestination}
-              <select value={destination} disabled={busy} onChange={event => setDestination(event.target.value)}>
-                <option value="new">{t.newProject}</option>
-                <option value="assistant">{t.personalAssistant}</option>
-                {projects.map(directory => <option key={directory} value={`project:${directory}`}>{projectName(directory)}</option>)}
-              </select>
-            </label>
-            {destination === "new" && <>
-              <label>{t.projectName}
-                <input value={draftProjectName} maxLength={120} disabled={busy}
-                  onChange={event => setDraftProjectName(event.target.value)} />
-              </label>
-              {draftProjectRoot && <small className="settings-path">{draftProjectRoot}</small>}
-              <button type="button" className="quiet-button icon-label" disabled={busy} onClick={() => void chooseProjectRoot()}>
-                <Icon name="openProject" />{t.projectStorage.choose}
-              </button>
-            </>}
-            <button type="submit" className="primary-button icon-label" disabled={busy}><Icon name="newChat" />{t.newChat}</button>
-          </form>
+        {!history && !historyError && <div className="workspace-empty">
+          <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+            发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat(true)} 创建聊天={() => void startNewChat(false)}>
+            {destinationControl}
+          </Composer>
+          {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
         </div>}
-        {scope && !history && !opening && !historyError && <div className="workspace-empty">
-          {loadingSessions ? <p role="status">{t.sessionLoading}</p> : <>
-            <h1>{scope.mode === "personalAssistant" ? t.assistantWelcome : t.startChat}</h1>
-            <p>{scope.mode === "personalAssistant" ? t.assistantHome : t.selectChat}</p>
-            <button className="primary-button icon-label" disabled={busy} onClick={() => void createChat()}><Icon name="newChat" />{t.newChat}</button>
-          </>}
+        {historyError && <div className="workspace-empty">
+          <p role="alert">{t.historyFailed}</p>
+          <button className="quiet-button" onClick={showNewChat}>{t.newChat}</button>
         </div>}
-        {opening && !history && <p role="status">{t.historyLoading}</p>}
-        {historyError && <p role="alert">{t.historyFailed}</p>}
         {history && <div className="conversation-content">
-          <h1>{chatTitle || t.sessionUntitled}</h1>
-          <details key={history.id} className="chat-goal" onToggle={event => {
-            if (event.currentTarget.open && goalState === "idle") void refreshGoal(history.id);
-          }}>
-            <summary>{t.goal}</summary>
-            {goalState === "loading" && <p role="status">{t.goalLoading}</p>}
-            {goalState === "error" && <p role="alert">{t.goalFailed}</p>}
-            {goalState === "loaded" && (goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p>)}
-            {goalState !== "idle" && <button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
-          </details>
-          {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
-          {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index}>
-            <span className="message-author">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
-            <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
-          </li>)}</ol> : <p>{t.historyEmpty}</p>}
-          {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalUnhandled" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
-          {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
-          {turnError && <p role="alert">{t[turnError]}</p>}
-          {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
-            <button onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
-          {canSend ? <form className="composer" onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}>
-            <label htmlFor="prompt">{t.prompt}</label>
-            <textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} />
-            <button className="primary-button" type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button>
-          </form> : <p className="composer-status">{t.sendUnavailable}</p>}
+          <div className="conversation-stream">
+            <h1>{chatTitle || t.sessionUntitled}</h1>
+            <details key={history.id} className="chat-goal" onToggle={event => {
+              if (event.currentTarget.open && goalState === "idle") void refreshGoal(history.id);
+            }}>
+              <summary>{t.goal}</summary>
+              {goalState === "loading" && <p role="status">{t.goalLoading}</p>}
+              {goalState === "error" && <p role="alert">{t.goalFailed}</p>}
+              {goalState === "loaded" && (goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p>)}
+              {goalState !== "idle" && <button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
+            </details>
+            {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
+            {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
+              <span className="message-author">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
+              <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
+            </li>)}</ol> : <p>{t.historyEmpty}</p>}
+            {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalUnhandled" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
+            {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
+            {turnError && <p role="alert">{t[turnError]}</p>}
+            {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
+              <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
+          </div>
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+            发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)} />
         </div>}
       </section>
       {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
