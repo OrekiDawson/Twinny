@@ -48,4 +48,3 @@ GitHub 的仓库、拉取请求、议题、Actions、Releases 等概念以 GitHu
 | Personal Assistant | Twinny 扩展 | Personal Assistant · 个人助理 | 在专用持久工作目录中使用同一执行核心 | 主入口 | `TWINNY_WORKSPACE`、`cwd` | Twinny 产品规范 |
 
 聊天是用户界面的内容单位，线程是持久协议对象，会话用于引擎运行、标识与备份，轮次是执行单位，目标是附于聊天的持续完成条件，任务是被安排的工作。分别保留这些对象的实际标识及生命周期。Kody 和模型供应商管理等 Twinny 扩展按自身归属呈现。
-
