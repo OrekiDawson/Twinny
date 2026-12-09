@@ -70,6 +70,16 @@ export interface PendingRequest {
   reject: (error: Error) => void;
   timeout: NodeJS.Timeout | undefined;
   cleanupAbort?: () => void;
+  controlResponse?: string;
+}
+
+type ControlRequest = {
+  response: string;
+  send: (id: string) => Promise<void>;
+};
+
+export function controlOutcomeUnknown(cause?: unknown): TwinnyError {
+  return new TwinnyError("Native command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN", cause);
 }
 
 export interface CodexProtocolClientOptions {
@@ -179,10 +189,16 @@ export class CodexProtocolClient extends EventEmitter {
   request<TResult = unknown, TParams = unknown>(
     method: string,
     params?: TParams,
-    options: { timeoutMs?: number; signal?: AbortSignal } = {}
+    options: { timeoutMs?: number; signal?: AbortSignal; control?: ControlRequest } = {}
   ): Promise<TResult> {
+    const { control } = options;
     if (this.closed) {
-      return Promise.reject(new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED"));
+      return Promise.reject(control
+        ? new TwinnyError("Native command bridge is unavailable", "COMMAND_UNAVAILABLE")
+        : new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED"));
+    }
+    if (control && [...this.pending.values()].filter((item) => item.controlResponse).length >= 64) {
+      return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
     }
     if (options.signal?.aborted) return Promise.reject(new TwinnyError("Codex request cancelled", "CODEX_REQUEST_CANCELLED"));
 
@@ -194,15 +210,11 @@ export class CodexProtocolClient extends EventEmitter {
     const promise = new Promise<unknown>((resolve, reject) => {
       const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
       const cancel = (code: string, message: string) => {
-        const item = this.pending.get(id);
-        if (!item) return;
-        this.pending.delete(id);
-        if (item.timeout) clearTimeout(item.timeout);
-        item.cleanupAbort?.();
+        if (!this.takePending(id)) return;
         if (sent) {
           try { this.writable.cancelRequest?.(id); } catch (error) { this.failWritable(error); }
         }
-        reject(new TwinnyError(message, code));
+        reject(control ? controlOutcomeUnknown() : new TwinnyError(message, code));
       };
       const timeout =
         timeoutMs > 0
@@ -212,9 +224,15 @@ export class CodexProtocolClient extends EventEmitter {
           : undefined;
       const onAbort = () => cancel("CODEX_REQUEST_CANCELLED", "Codex request cancelled; outcome may be unknown");
       options.signal?.addEventListener("abort", onAbort, { once: true });
-      this.pending.set(id, { method, resolve, reject, timeout, cleanupAbort: () => options.signal?.removeEventListener("abort", onAbort) });
+      this.pending.set(id, { method, resolve, reject, timeout, controlResponse: control?.response,
+        cleanupAbort: () => options.signal?.removeEventListener("abort", onAbort) });
     });
 
+    if (control) {
+      const reject = (error: Error) => this.takePending(id)?.reject(error);
+      void control.send(id).catch(reject);
+      return promise as Promise<TResult>;
+    }
     try {
       this.writeJson(message, () => {
         if (!this.pending.has(id)) return false;
@@ -223,11 +241,7 @@ export class CodexProtocolClient extends EventEmitter {
       }, id);
     } catch (error) {
       if (error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_SERIALIZATION_ERROR") {
-        const pending = this.pending.get(id);
-        if (pending?.timeout) clearTimeout(pending.timeout);
-        pending?.cleanupAbort?.();
-        this.pending.delete(id);
-        pending?.reject(error);
+        this.takePending(id)?.reject(error);
       } else {
         this.failWritable(error);
       }
@@ -258,6 +272,21 @@ export class CodexProtocolClient extends EventEmitter {
     this.resolveClosed();
     this.writable.end();
     this.failAllPending(new TwinnyError("Codex protocol connection closed", "CODEX_PROTOCOL_CLOSED"));
+  }
+
+  closeControlRequests(): void {
+    for (const [id, request] of this.pending) {
+      if (request.controlResponse) this.takePending(id)?.reject(controlOutcomeUnknown());
+    }
+  }
+
+  private takePending(id: CodexRequestId): PendingRequest | undefined {
+    const request = this.pending.get(id);
+    if (!request) return;
+    this.pending.delete(id);
+    if (request.timeout) clearTimeout(request.timeout);
+    request.cleanupAbort?.();
+    return request;
   }
 
   bridgeNotificationEvent(message: CodexNotificationMessage): unknown {
@@ -367,7 +396,11 @@ export class CodexProtocolClient extends EventEmitter {
     }
     const message = parsed as unknown as CodexIncomingMessage;
     if (this.bridgeControl && isNotificationMessage(message) && message.method === this.bridgeControl.method) {
-      this.bridgeControl.onEvent(message.params);
+      const frame = message.params;
+      if (isRecord(frame) && typeof frame.type === "string" && typeof frame.requestId === "string"
+          && this.pending.get(frame.requestId)?.controlResponse === frame.type) {
+        this.takePending(frame.requestId)?.resolve(frame);
+      } else this.bridgeControl.onEvent(frame);
       return;
     }
     if (isResponseMessage(message)) {
@@ -391,7 +424,9 @@ export class CodexProtocolClient extends EventEmitter {
   }
 
   private handleResponse(message: CodexResponseMessage): void {
-    const pending = this.pending.get(message.id);
+    const candidate = this.pending.get(message.id);
+    if (candidate?.controlResponse) return;
+    const pending = this.takePending(message.id);
     if (!pending) {
       this.emit("message", message);
       if (this.wasIssuedRequestId(message.id)) {
@@ -407,12 +442,6 @@ export class CodexProtocolClient extends EventEmitter {
       );
       return;
     }
-
-    if (pending.timeout) {
-      clearTimeout(pending.timeout);
-    }
-    pending.cleanupAbort?.();
-    this.pending.delete(message.id);
 
     if (message.error) {
       pending.reject(new TwinnyError(message.error.message, "CODEX_REQUEST_FAILED", message.error));
@@ -471,7 +500,7 @@ export class CodexProtocolClient extends EventEmitter {
         clearTimeout(pending.timeout);
       }
       pending.cleanupAbort?.();
-      pending.reject(error);
+      pending.reject(pending.controlResponse ? controlOutcomeUnknown(error) : error);
     }
     this.pending.clear();
   }

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { 原生桥接传输, 原生命令调用 } from "./原生桥接传输.js";
+import { 原生桥接传输, 发送原生命令 } from "./原生桥接传输.js";
 import { CodexProtocolClient } from "./protocol.js";
 
 async function 在期限内<T>(任务: Promise<T>, 毫秒: number): Promise<T> {
@@ -14,6 +14,22 @@ async function 在期限内<T>(任务: Promise<T>, 毫秒: number): Promise<T> {
   } finally {
     clearTimeout(定时器);
   }
+}
+
+function 命令夹具(输出: PassThrough, 输入: Writable) {
+  const 传输 = new 原生桥接传输(输出, 输入);
+  const 协议 = new CodexProtocolClient(传输.协议输入, 传输.协议输出, {
+    bridgeControl: { method: 传输.控制方法, onEvent: () => {} }
+  });
+  协议.start();
+  return {
+    传输,
+    执行: (...参数: [string, string, number, "host" | "guest"]) => 发送原生命令(协议, 传输, ...参数),
+    回复: (消息: Record<string, unknown>) => 输出.write(
+      `${JSON.stringify({ method: 传输.控制方法, params: 消息 })}\n`
+    ),
+    关闭: () => 协议.close()
+  };
 }
 
 describe("原生桥接传输", () => {
@@ -77,7 +93,7 @@ describe("原生桥接传输", () => {
     const 输入 = new PassThrough();
     const 已写入: Record<string, unknown>[] = [];
     输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
-    const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
+    const 调用 = 命令夹具(输出, 输入);
     await expect(调用.执行("/kody status", "C:/work", 25_000, undefined as never))
       .rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
     await expect(调用.执行("/kody status", "C:/work", 120_001, "host"))
@@ -96,16 +112,17 @@ describe("原生桥接传输", () => {
     });
     expect(已写入[0]!.reviewStartDeadlineEpochMs).toBeLessThanOrEqual(Number(已写入[0]!.deadlineEpochMs));
     expect(已写入[0]!.deadlineEpochMs).toBeGreaterThanOrEqual(开始 + 120_000);
-    expect(调用.处理事件({
+    调用.回复({
       type: "command/executeResponse",
       requestId: "other",
       result: { ok: true }
-    })).toBe(true);
-    expect(调用.处理事件({
+    });
+    输出.write(JSON.stringify({ id: 请求编号, result: { display: "原始上游响应" } }) + "\n");
+    调用.回复({
       type: "command/executeResponse",
       requestId: 请求编号,
       result: { status: "current", pullRequest: { number: 63 }, display: "Kody 状态" }
-    })).toBe(true);
+    });
     await expect(结果).resolves.toMatchObject({ status: "current", pullRequest: { number: 63 } });
     输出.end();
   });
@@ -116,21 +133,21 @@ describe("原生桥接传输", () => {
     const 输入 = new PassThrough();
     const 已写入: Record<string, unknown>[] = [];
     输入.on("data", (块) => 已写入.push(JSON.parse(块.toString())));
-    const 调用 = new 原生命令调用(new 原生桥接传输(输出, 输入));
+    const 调用 = 命令夹具(输出, 输入);
     try {
       const 无效 = 调用.执行("/kody help", "C:/work", 1_000, "guest");
-      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
+      调用.回复({ type: "command/executeResponse", requestId: 已写入[0]!.requestId, result: "invalid" });
       await expect(无效).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       const 空结果 = 调用.执行("/kody review", "C:/work", 1_000, "host");
-      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[1]!.requestId, result: {} });
+      调用.回复({ type: "command/executeResponse", requestId: 已写入[1]!.requestId, result: {} });
       await expect(空结果).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       const 冲突响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
-      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[2]!.requestId,
+      调用.回复({ type: "command/executeResponse", requestId: 已写入[2]!.requestId,
         result: { display: "已提交" }, error: { code: "COMMAND_UNAVAILABLE", message: "unavailable" } });
       await expect(冲突响应).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
       const 延迟响应 = 调用.执行("/kody review", "C:/work", 1_000, "host");
       await vi.advanceTimersByTimeAsync(1_000);
-      调用.处理事件({ type: "command/executeResponse", requestId: 已写入[3]!.requestId,
+      调用.回复({ type: "command/executeResponse", requestId: 已写入[3]!.requestId,
         error: { code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" } });
       await expect(延迟响应).rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN", message: "write outcome unknown" });
       const 超时 = 调用.执行("/kody status", "C:/work", 1_000, "guest");
@@ -148,9 +165,8 @@ describe("原生桥接传输", () => {
   });
 
   it("发送失败时保守报告命令结果未知", async () => {
-    const 传输 = new 原生桥接传输(new PassThrough(), new PassThrough());
-    vi.spyOn(传输, "发送控制").mockRejectedValue(new Error("write failed"));
-    const 调用 = new 原生命令调用(传输);
+    const 调用 = 命令夹具(new PassThrough(), new PassThrough());
+    vi.spyOn(调用.传输, "发送控制").mockRejectedValue(new Error("write failed"));
     await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
       .rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
   });
@@ -159,7 +175,7 @@ describe("原生桥接传输", () => {
     const 输入 = new PassThrough();
     输入.end();
     const 写入 = vi.spyOn(输入, "write");
-    const 调用 = new 原生命令调用(new 原生桥接传输(new PassThrough(), 输入));
+    const 调用 = 命令夹具(new PassThrough(), 输入);
     await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
       .rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
     expect(写入).not.toHaveBeenCalled();
@@ -169,7 +185,7 @@ describe("原生桥接传输", () => {
     const 输入 = new Writable({ write: (_块, _编码, _完成) => {} });
     输入.write(Buffer.alloc(8 * 1024 * 1024));
     const 写入 = vi.spyOn(输入, "write");
-    const 调用 = new 原生命令调用(new 原生桥接传输(new PassThrough(), 输入));
+    const 调用 = 命令夹具(new PassThrough(), 输入);
     await expect(调用.执行("/kody review", "C:/work", 1_000, "host"))
       .rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
     expect(写入).not.toHaveBeenCalled();

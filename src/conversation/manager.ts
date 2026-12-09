@@ -6119,10 +6119,7 @@ export class ConversationManager {
         conversationKey: context.stateKey,
         reviewStartTimeoutMs: Math.max(0, 30_000 - Math.ceil(Math.max(0, performance.now() - 收到时间)))
       });
-      const 显示 = typeof 结果.display === "string" && 结果.display.trim()
-        ? 结果.display
-        : "Kody 命令已完成，但当前原生桥接未返回兼容展示；请更新 Twinny。";
-      await 发送结果(显示);
+      await 发送结果(结果.display);
     } catch (错误) {
       if (!已交给原生桥 && (this.shuttingDown || !state.待投递Kody消息.delete(message.messageId))) return;
       await 发送结果(`Kody 命令执行失败：${toErrorMessage(错误)}`);
