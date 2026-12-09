@@ -66,6 +66,9 @@ fn main() {
    }
    let 会话 = if 首次 { "provisional-thread" } else { "fresh-thread" };
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}", request_id(&line)).unwrap();
+   if 首次 { writeln!(out, "{{\"method\":\"thread/started\",\"params\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}").unwrap(); }
+  } else if line.contains("thread/unsubscribe") && line.contains("provisional-thread") {
+   writeln!(out, "{{\"id\":{},\"result\":{{\"status\":\"unsubscribed\"}}}}", request_id(&line)).unwrap();
   } else if line.contains("turn/start") && line.contains("provisional-thread") {
    std::fs::write("不应派发过期轮次", "").unwrap();
   } else if line.contains("test/stderr") {
@@ -337,6 +340,7 @@ fn 新会话拒绝过期重试覆盖并允许重新创建() {
         拒绝["message"]["error"]["data"]["threadId"],
         "provisional-thread"
     );
+    assert_eq!(拒绝["message"]["error"]["data"]["cleanupConfirmed"], true);
 
     桥.send(json!({"type":"send","message":{"id":3,"method":"turn/start","params":{"threadId":"provisional-thread"}}}));
     assert_eq!(

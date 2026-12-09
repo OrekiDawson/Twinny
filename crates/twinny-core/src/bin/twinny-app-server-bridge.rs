@@ -1134,31 +1134,35 @@ async fn 运行(
             Some(()) = 协调失败接收.recv() => break Err("Goal coordination response could not be delivered; outcome unknown".into()),
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(mut v), .. }) => {
-                    if let Some(id) = v.get("id") { 原始隔离.结束(id); }
-                    let 待核对 = 待核对新会话.iter().position(|(编号, _)| v.get("id") == Some(编号))
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(mut 响应), .. }) => {
+                    if let Some(id) = 响应.get("id") { 原始隔离.结束(id); }
+                    let 待核对 = 待核对新会话.iter().position(|(编号, _)| 响应.get("id") == Some(编号))
                         .map(|位置| 待核对新会话.swap_remove(位置));
-                    let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
+                    let 票据 = 响应.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 票据.is_some_and(|ticket| 取消待交付.remove(&ticket)) {
                         continue;
                     }
-                    if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
-                        初始化成功 = v.get("result").is_some() && v.get("error").is_none();
+                    if 初始化请求.as_ref().is_some_and(|id| 响应.get("id") == Some(id)) {
+                        初始化成功 = 响应.get("result").is_some() && 响应.get("error").is_none();
                         初始化请求 = None;
                     }
                     if let Some((编号, 待核对)) = 待核对
-                        && v.get("error").is_none()
+                        && 响应.get("error").is_none()
                     {
                         let 服务 = Codex重试配置::从规范目录创建(&连接, 待核对.配置域, &待核对.工作目录);
                         let 一致 = tokio::time::timeout(写入超时, 服务.核对新会话配置(待核对.凭证, 重试配置名额.clone())).await;
                         if !matches!(一致, Ok(Ok(true))) {
-                            let 新会话 = v.pointer("/result/thread/id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
+                            let 新会话 = 响应.pointer("/result/thread/id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
                             if let Some(新会话) = &新会话 { 原始隔离.重试配置失效.insert(新会话.clone()); }
-                            v = json!({"id":编号,"error":{"code":-32000,"message":"新会话的重试配置已变化或无法确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED","threadId":新会话}}});
+                            let 清理已确认 = if let Some(新会话) = &新会话 {
+                                let 清理 = tokio::time::timeout(写入超时, 连接.请求("thread/unsubscribe", json!({"threadId":新会话}))).await;
+                                matches!(清理, Ok(Ok(结果)) if matches!(结果.get("status").and_then(Value::as_str), Some("unsubscribed" | "notLoaded")))
+                            } else { false };
+                            响应 = json!({"id":编号,"error":{"code":-32000,"message":"新会话的重试配置已变化或无法确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED","threadId":新会话,"cleanupConfirmed":清理已确认}}});
                         }
                     }
-                    let mut 帧 = json!({"type":"upstream","message":v});
+                    let mut 帧 = json!({"type":"upstream","message":响应});
                     if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
                     if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                 },
@@ -1168,6 +1172,10 @@ async fn 运行(
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Notification(v) | AppServerEvent::Message(v), .. }) => {
+                    if v["method"] == "thread/started"
+                        && v.pointer("/params/thread/id").and_then(Value::as_str).is_some_and(|线程| 原始隔离.重试配置失效.contains(线程)) {
+                        continue;
+                    }
                     if v.get("id").is_some() && v.get("method").is_some() {
                         配对协调.记录服务端请求(&v);
                     } else {
