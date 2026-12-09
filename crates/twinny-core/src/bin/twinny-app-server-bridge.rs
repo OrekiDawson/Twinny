@@ -34,7 +34,9 @@ use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::tool_call_integrity::多会话配对协调器;
 use twinny_core::codex::重试状态::上游重试状态;
-use twinny_core::codex::重试配置::{Codex重试配置, 新会话重试配置凭证};
+use twinny_core::codex::重试配置::{
+    Codex重试配置, 会话已明确覆盖重试默认值, 新会话重试配置凭证,
+};
 use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
@@ -268,6 +270,9 @@ async fn 准备新会话重试配置(
         }
     };
     if !可预留重试清理 {
+        if 会话已明确覆盖重试默认值(参数, 默认值) {
+            return Ok((请求, None));
+        }
         return Err("新会话清理请求过多，请稍后重试".into());
     }
     let 工作目录 = match 参数.get("cwd").and_then(Value::as_str) {

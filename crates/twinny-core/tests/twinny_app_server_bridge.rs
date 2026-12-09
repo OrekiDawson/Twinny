@@ -66,6 +66,10 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"config\":{{\"model_provider\":\"fixture\",\"model_providers\":{{\"fixture\":{字段}}}}},\"layers\":[{{\"name\":{{\"type\":\"user\",\"file\":{:?}}},\"version\":\"{版本}\",\"config\":{{}}}}]}}}}", request_id(&line), 路径.to_str().unwrap()).unwrap();
   } else if line.contains("thread/start") && std::path::Path::new("重试配置竞态").exists() {
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
+   if line.contains("\"model_providers.fixture.request_max_retries\":0") {
+    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"explicit-zero\"}}}}}}", request_id(&line)).unwrap();
+    continue;
+   }
    let 首次 = !std::fs::read_to_string(&路径).unwrap().contains("request_max_retries = 0");
    if 首次 {
     assert!(line.contains("\"model_providers.fixture.request_max_retries\":3"));
@@ -437,15 +441,26 @@ fn 重试清理满额时允许健康会话答复审批() {
         "CODEX_RETRY_SETTINGS_UNAVAILABLE"
     );
 
-    桥.send(json!({"type":"goal/read","requestId":"read-while-full","threadId":"recover-thread","requestTimeoutMs":10000}));
+    桥.send(json!({"type":"sendCancelable","ticket":3,"message":{"id":35,"method":"thread/start","params":{
+        "modelProvider":"fixture","config":{"model_providers.fixture.request_max_retries":0}
+    }}}));
+    let 明确覆盖 = 桥.next();
+    assert_eq!(明确覆盖["ticket"], 3);
+    assert_eq!(
+        明确覆盖["message"]["result"]["thread"]["id"],
+        "explicit-zero"
+    );
+
+    桥.send(json!({"type":"goal/read","requestId":"清理满额时读取目标","threadId":"recover-thread","requestTimeoutMs":10000}));
     assert_eq!(桥.next()["message"]["method"], "turn/started");
     assert_eq!(桥.next()["message"]["id"], "recover-approval");
     桥.send(
         json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}),
     );
     let 结果 = 桥.next();
-    assert_eq!(结果["requestId"], "read-while-full");
+    assert_eq!(结果["requestId"], "清理满额时读取目标");
     assert_eq!(结果["result"]["goal"]["status"], "paused");
+    关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(根).unwrap();
 }

@@ -386,6 +386,37 @@ fn 读取配置快照内部(
     })
 }
 
+/// 能从会话参数独立确认已覆盖每个默认值时，无需访问官方配置。
+pub fn 会话已明确覆盖重试默认值(
+    参数: &Map<String, Value>,
+    默认值: 配置域重试默认值,
+) -> bool {
+    let Some(配置) = 参数.get("config").and_then(Value::as_object) else {
+        return false;
+    };
+    let Some(供应商) = 参数
+        .get("modelProvider")
+        .and_then(Value::as_str)
+        .or_else(|| 配置.get("model_provider").and_then(Value::as_str))
+        .filter(|供应商| !供应商.is_empty())
+    else {
+        return false;
+    };
+    [
+        (重试类别::请求, 默认值.请求),
+        (重试类别::流重连, 默认值.流重连),
+    ]
+    .into_iter()
+    .all(|(类别, 默认)| {
+        默认.is_none()
+            || 配置
+                .get(&供应商配置键(供应商, 类别))
+                .or_else(|| 配置.get("model_providers")?.get(供应商)?.get(类别.配置键()))
+                .and_then(Value::as_u64)
+                .is_some_and(|次数| 次数 <= 原生最大重试次数)
+    })
+}
+
 fn 填充新会话默认值(
     参数: &mut Map<String, Value>,
     官方配置: &Value,
