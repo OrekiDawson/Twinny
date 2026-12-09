@@ -59,6 +59,7 @@ fn main() {
     writeln!(out, "{{\"id\":{编号},\"result\":{{\"status\":\"unsubscribed\"}}}}").unwrap();
    }
   } else if line.contains("config/read") {
+   if std::path::Path::new("暂停重试配置读取").exists() { continue; }
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
    let 配置 = std::fs::read_to_string(&路径).unwrap();
    let (字段, 版本) = if 配置.contains("request_max_retries = 0") { (r#"{"request_max_retries":0}"#, "zero") } else { ("{}", "missing") };
@@ -409,6 +410,42 @@ fn 重试冲突请求取消后可用新票据复用编号() {
     );
     assert!(!根.join("不应派发过期轮次").exists());
     关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(根).unwrap();
+}
+
+#[test]
+fn 重试清理满额时允许健康会话答复审批() {
+    let (mut 桥, 根) = 启动重试配置冲突();
+    for 请求编号 in 3..=33 {
+        std::fs::write(根.join("config.toml"), b"[model_providers.fixture]\n").unwrap();
+        桥.send(
+            json!({"type":"send","message":{"id":请求编号,"method":"thread/start","params":{}}}),
+        );
+        assert_eq!(
+            桥.next()["message"]["method"],
+            "fixture/retry-unsubscribe-pending"
+        );
+    }
+    std::fs::write(根.join("暂停重试配置读取"), b"").unwrap();
+    桥.send(json!({"type":"sendCancelable","ticket":2,"message":{"id":34,"method":"thread/start","params":{}}}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["ticket"], 2);
+    assert_eq!(拒绝["message"]["id"], 34);
+    assert_eq!(
+        拒绝["message"]["error"]["data"]["code"],
+        "CODEX_RETRY_SETTINGS_UNAVAILABLE"
+    );
+
+    桥.send(json!({"type":"goal/read","requestId":"read-while-full","threadId":"recover-thread","requestTimeoutMs":10000}));
+    assert_eq!(桥.next()["message"]["method"], "turn/started");
+    assert_eq!(桥.next()["message"]["id"], "recover-approval");
+    桥.send(
+        json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}),
+    );
+    let 结果 = 桥.next();
+    assert_eq!(结果["requestId"], "read-while-full");
+    assert_eq!(结果["result"]["goal"]["status"], "paused");
     drop(桥);
     std::fs::remove_dir_all(根).unwrap();
 }

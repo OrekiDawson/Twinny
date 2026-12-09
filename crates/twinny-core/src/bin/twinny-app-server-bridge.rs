@@ -226,6 +226,7 @@ async fn 准备新会话重试配置(
     配置域: Option<PathBuf>,
     桥接目录: PathBuf,
     名额: Arc<tokio::sync::Semaphore>,
+    可预留重试清理: bool,
     mut 请求: Value,
 ) -> Result<(Value, Option<待核对重试配置>), String> {
     let Some(配置域) = 配置域 else {
@@ -266,6 +267,9 @@ async fn 准备新会话重试配置(
             请求["params"].as_object_mut().expect("已验证会话参数")
         }
     };
+    if !可预留重试清理 {
+        return Err("新会话清理请求过多，请稍后重试".into());
+    }
     let 工作目录 = match 参数.get("cwd").and_then(Value::as_str) {
         Some(目录) => 桥接目录.join(目录),
         None => 桥接目录,
@@ -1269,8 +1273,8 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
                     配对协调.记录传输中断();
-                    if let Err(e) = 交付退出前的重试冲突(&mut 重试清理任务, &mut 待交付清理, 输出队列, 字节) {
-                        break Err(e.into());
+                    if let Err(输出错误) = 交付退出前的重试冲突(&mut 重试清理任务, &mut 待交付清理, 输出队列, 字节) {
+                        break Err(输出错误.into());
                     }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
@@ -1376,8 +1380,8 @@ async fn 运行(
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容})) { break Err(e.into()); }
                 },
                 None => {
-                    if let Err(e) = 交付退出前的重试冲突(&mut 重试清理任务, &mut 待交付清理, 输出队列, 字节) {
-                        break Err(e.into());
+                    if let Err(输出错误) = 交付退出前的重试冲突(&mut 重试清理任务, &mut 待交付清理, 输出队列, 字节) {
+                        break Err(输出错误.into());
                     }
                     上游已结束 = true;
                     事件已结束 = true;
@@ -1539,8 +1543,9 @@ async fn 运行(
                             let 配置域 = codex主目录(&配置);
                             let 目录 = 配置.cwd.clone();
                             let 名额 = 重试配置名额.clone();
+                            let 可预留重试清理 = 待核对新会话.len() + 重试清理任务.len() < 原始请求上限;
                             检查中 = Some(原始检查 { 消息, 结果: Box::pin(async move {
-                                请求检查结果::重试配置(准备新会话重试配置(连接, 配置域, 目录, 名额, 原始).await)
+                                请求检查结果::重试配置(准备新会话重试配置(连接, 配置域, 目录, 名额, 可预留重试清理, 原始).await)
                             }) });
                             continue;
                         }
@@ -1556,15 +1561,6 @@ async fn 运行(
                             Some(票据)
                         } else { None };
                         if 已取消 { continue; }
-                        if 新会话重试凭证.is_some()
-                            && 待核对新会话.len() + 重试清理任务.len() >= 原始请求上限
-                            && let Some(请求编号) = 原始.get("id")
-                        {
-                            let mut 帧 = json!({"type":"upstream","message":{"id":请求编号,"error":{"code":-32000,"message":"新会话清理请求过多，请稍后重试","data":{"code":"CODEX_RETRY_SETTINGS_UNAVAILABLE"}}}});
-                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
-                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
-                            continue;
-                        }
                         if 方法.is_some() && 目标线程.as_ref().is_some_and(|线程| 原始隔离.重试配置失效.contains(线程)) {
                             let Some(编号) = 原始.get("id") else { continue; };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"此新会话的重试配置未确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED"}}}});
@@ -1576,7 +1572,7 @@ async fn 运行(
                             let 编号 = &原始["id"];
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":错误,"data":{"code":"CODEX_RETRY_SETTINGS_UNAVAILABLE"}}}});
                             if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
-                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            if let Err(输出错误) = 输出(输出队列, 字节, 帧) { break Err(输出错误.into()); }
                             continue;
                         }
                         if 方法.is_some()
