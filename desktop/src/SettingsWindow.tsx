@@ -1,12 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon, type SymbolName } from "./Icon";
 import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
 import { useAppearance, useShowReadyWindow, type LanguagePreference, type ThemePreference } from "./theme";
 
-type SettingsPage = "appearance" | "models" | "advanced";
+type SettingsPage = "appearance" | "models" | "assistant" | "advanced";
+type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
+type 权限快照 = { current: 助理权限; default: 助理权限 };
 
 export function SettingsWindow() {
   const { appearance, unavailable, labels } = useAppearance();
@@ -14,9 +16,32 @@ export function SettingsWindow() {
   const [page, setPage] = useState<SettingsPage>("appearance");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [个人助理权限, 设置助理权限] = useState<权限快照>();
+  const [权限错误, 设置权限错误] = useState(false);
+  useEffect(() => {
+    let 当前 = true;
+    invoke<权限快照>("assistant_permission", { permission: null }).then(
+      权限 => { if (当前) 设置助理权限(权限); },
+      () => { if (当前) 设置权限错误(true); },
+    );
+    return () => { 当前 = false; };
+  }, []);
+
+  async function 更新助理权限(permission: 助理权限) {
+    setSaving(true);
+    设置权限错误(false);
+    try {
+      设置助理权限(await invoke<权限快照>("assistant_permission", { permission }));
+    } catch {
+      设置权限错误(true);
+    } finally {
+      setSaving(false);
+    }
+  }
   const pages: { id: SettingsPage; label: string; icon: SymbolName }[] = [
     { id: "appearance", label: labels.appearance.title, icon: "appearance" },
     { id: "models", label: labels.settingsPages.models, icon: "providers" },
+    { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
   ];
 
@@ -80,6 +105,28 @@ export function SettingsWindow() {
       <section id="models" aria-label={labels.settingsPages.models} hidden={page !== "models"}>
         <h2>{labels.providers.title}</h2>
         <ProviderPresets labels={labels.providers} />
+      </section>
+      <section id="assistant" aria-label={labels.personalAssistant} hidden={page !== "assistant"}>
+        {个人助理权限 && <div className="setting-row">
+          <div>
+            <label htmlFor="assistant-permission">{labels.assistantPermission.title}</label>
+            <small className="settings-path" id="assistant-permission-hint">{labels.assistantPermission.notice}</small>
+          </div>
+          <div className="setting-controls">
+            <select id="assistant-permission" disabled={saving} value={个人助理权限.current}
+              aria-describedby="assistant-permission-hint"
+              onChange={event => void 更新助理权限(event.target.value as 助理权限)}>
+              <option value="fullAccess">{labels.assistantPermission.fullAccess}</option>
+              <option value="workspaceWrite">{labels.assistantPermission.workspaceWrite}</option>
+              <option value="readOnly">{labels.assistantPermission.readOnly}</option>
+            </select>
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.assistantPermission.title}
+              atDefault={个人助理权限.current === 个人助理权限.default} disabled={saving}
+              onReset={() => void 更新助理权限(个人助理权限.default)} />
+          </div>
+        </div>}
+        {!个人助理权限 && !权限错误 && <p role="status">{labels.assistantPermission.loading}</p>}
+        {权限错误 && <p role="alert">{labels.assistantPermission.unavailable}</p>}
       </section>
       <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
         {appearance && <div className="setting-row">

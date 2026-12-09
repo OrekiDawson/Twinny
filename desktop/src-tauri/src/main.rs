@@ -17,7 +17,7 @@ use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
-use twinny_core::personal_workspace;
+use twinny_core::personal_workspace::{self, 个人助理权限};
 use twinny_core::provider_catalog;
 
 #[tauri::command]
@@ -611,20 +611,56 @@ async fn allocate_project(
 }
 
 #[tauri::command]
-async fn new_chat(scope: ChatScope) -> Result<SessionHistory, &'static str> {
-    let directory = chat_scope_directory(scope).await?;
-    new_chat_in(directory, None).await
+async fn assistant_permission(
+    window: tauri::WebviewWindow, permission: Option<个人助理权限>,
+) -> Result<Value, &'static str> {
+    if window.label() != appearance::SETTINGS_WINDOW { return Err("invalid_window"); }
+    tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let 路径 = personal_workspace::个人助理目录::从环境解析()?;
+        if let Some(权限) = permission {
+            路径.保存权限(权限)?;
+        }
+        Ok(json!({"current": 路径.读取权限()?, "default": 个人助理权限::default()}))
+    })
+        .await.map_err(|_| "assistant_permission_unavailable")?
+        .map_err(|_| "assistant_permission_unavailable")
 }
 
-async fn new_chat_in(directory: PathBuf, codex_home: Option<&std::path::Path>) -> Result<SessionHistory, &'static str> {
+#[tauri::command]
+async fn new_chat(scope: ChatScope) -> Result<SessionHistory, &'static str> {
+    let (目录, 助理权限) = match scope {
+        ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
+            let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
+            let 权限 = 路径.读取权限().map_err(|_| "assistant_permission_unavailable")?;
+            Ok::<_, &'static str>((路径.准备工作目录().map_err(directory_error)?, Some(权限)))
+        }).await.map_err(|_| "working_directory_unavailable")??,
+        项目 => (chat_scope_directory(项目).await?, None),
+    };
+    new_chat_in(目录, None, 助理权限).await
+}
+
+async fn new_chat_in(
+    directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+) -> Result<SessionHistory, &'static str> {
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
             .await.map_err(|_| "connection_failed")?;
-        let response = process.request(2, "thread/start", json!({"cwd": directory}))
+        #[cfg(windows)]
+        if let Some(权限) = 助理权限 {
+            权限.核验受限沙箱(&mut process, 2).await?;
+        }
+        let 参数 = 助理权限.map_or_else(
+            || json!({"cwd": directory}),
+            |权限| 权限.codex新线程参数(&directory),
+        );
+        let response = process.request(3, "thread/start", 参数)
             .await.map_err(|_| "request_failed")?;
+        if 助理权限.is_some_and(|权限| !权限.核对线程权限(&response)) {
+            return Err("assistant_permission_unavailable");
+        }
         let id = response.pointer("/result/thread/id").and_then(Value::as_str)
             .filter(|id| !id.is_empty()).ok_or("request_failed")?.to_owned();
         parse_history(response, &id)
@@ -655,11 +691,18 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let config = "[features]\nhooks = false\n";
         std::fs::write(home.join("config.toml"), config).unwrap();
-        let result = new_chat_in(directory.clone(), Some(&home)).await;
+        let 结果 = new_chat_in(directory.clone(), Some(&home), Some(个人助理权限::完整访问)).await;
+        let 只读 = new_chat_in(directory.clone(), Some(&home), Some(个人助理权限::只读)).await;
+        if cfg!(windows) {
+            assert!(只读.is_ok() || matches!(只读, Err("assistant_sandbox_not_ready")));
+            println!("受限模式：{}", if 只读.is_ok() { "官方沙箱就绪" } else { "沙箱未就绪，拒绝创建" });
+        } else {
+            只读.expect("官方 App Server 应确认只读模式和审批策略");
+        }
         let git_exists = directory.join(".git").exists();
         let actual = std::fs::read_to_string(home.join("config.toml")).unwrap();
         std::fs::remove_dir_all(root).unwrap();
-        let chat = result.expect("官方 App Server 应在无版本库的工作目录创建聊天");
+        let chat = 结果.expect("官方 App Server 应在无版本库的工作目录按完整访问模式创建聊天");
         assert!(!chat.id.is_empty());
         assert!(chat.entries.is_empty());
         assert!(!git_exists);
@@ -1098,7 +1141,7 @@ fn main() {
         .manage(Kody服务::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(appearance::window_event)
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

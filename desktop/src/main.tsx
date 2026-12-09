@@ -174,7 +174,7 @@ function App() {
   }
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [sessionError, setSessionError] = useState<"directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
+  const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
   const [projects, setProjects] = useState(recentProjects);
   const [picking, setPicking] = useState(false);
   const [destination, setDestination] = useState("new");
@@ -289,6 +289,8 @@ function App() {
 
   function chatError(error: unknown, fallback: "sessionFailed" | "openProjectFailed" | "createChatFailed") {
     switch (error) {
+      case "assistant_permission_unavailable": return "assistantPermissionUnavailable";
+      case "assistant_sandbox_not_ready": return "assistantSandboxNotReady";
       case "directory_missing": return "directoryMissing";
       case "directory_denied": return "directoryDenied";
       case "directory_invalid": return "directoryInvalid";

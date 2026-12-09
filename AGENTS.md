@@ -25,7 +25,7 @@
 - **按键文案与原生菜单**：共享按键格式化与菜单命令。Windows、Linux 使用英文键名和「 + 」分隔，macOS 使用原生符号及 Tauri 系统全局菜单栏。保持现有绑定、权限与配置语义，遵守 [按键与菜单规范](docs/acceptance/platform-matrix.md#按键名称快捷键与原生菜单)。
 - **P0 产品术语**：新增或修改任何用户界面先按本机正式版 Codex Desktop 双语界面及官方资源、OpenAI 产品文档、官方协议、Twinny 扩展命名的顺序核对 [统一术语表](docs/terminology.md)，区分聊天、会话、轮次、目标与任务。界面和用户文档采用已核实的术语。
 - **打开项目与权限**：选择有效工作目录后直接加载项目及已有聊天。Twinny 禁止增设文件夹信任确认或白名单。打开目录与执行权限独立，沿用沙箱、审批及官方运行时信任机制，禁止自动改写信任、启动项目脚本或批准 Hooks。详见 [项目打开](docs/acceptance/platform-matrix.md#打开项目与工作目录)。
-- **个人助理**：独立于项目开发的本地优先入口，复用 Rust 核心和官方 Codex。首次使用创建持久工作目录，由 Rust 解析 Twinny 路径覆盖。GitHub 备份默认关闭，用户选择范围和专用私有仓库后才通过 GitHub API 备份和恢复。工作区、权限、备份及适配规则见 [个人助理](docs/architecture/twinny.md#个人助理与-github-备份)。
+- **个人助理**：独立于项目开发的本地优先入口，复用 Rust 核心和官方 Codex。首次使用创建持久工作目录，由 Rust 解析 Twinny 路径覆盖。GitHub 备份默认关闭，用户选择范围和专用私有仓库后才通过 GitHub API 备份和恢复。Windows 七天高可用交付将个人助理运行时权限列为 P0。默认在当前系统用户权限内完整访问，Rust 按助理会话管理实际沙箱与审批，支持用户主动降权。完整访问不授予具体高风险操作权限，不扩大备份范围。工作区、权限、备份及适配规则见 [个人助理](docs/architecture/twinny.md#个人助理与-github-备份)。
 - **新建会话与项目目录**：普通会话可直接新建。默认从系统 Documents 下的 Codex 目录分配独立项目目录，允许选用已有项目、自定义名称及位置。个人助理继续独立使用其持久工作目录与数据范围。详见 [会话与项目关联](docs/architecture/twinny.md#会话与项目关联)。
 - **默认项目根目录**：共享 Rust Core 使用 Windows Documents Known Folder、Linux XDG Documents 或 macOS 用户域 Documents API，追加固定的 Codex。显式路径优先，系统目录不可用时提示选择已有目录。目录解析独立于界面语言和个人助理工作空间。
 - **GitHub 集成**：Rust 提供共享 GitHub 服务和完整认证。项目 GUI 仅提供当前仓库开发能力，明确选定 Git 远端，区分 Fork 来源、上游和 PR 目标。Kody、自动化、发行及个人助理的独立私有仓库备份复用服务。接入前核实并优先复用成熟开源实现，相关项目、许可、功能路线及安全要求见 [GitHub 集成规范](docs/github-integration.md)。
