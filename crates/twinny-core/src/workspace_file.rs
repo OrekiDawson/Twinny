@@ -63,6 +63,9 @@ fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
 
 #[cfg(windows)]
 fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
+    if let Ok(相对) = 文件.strip_prefix(根) {
+        return Some(相对);
+    }
     let mut 组件 = 文件.components();
     for 预期 in 根.components() {
         let 预期 = 预期.as_os_str();
@@ -73,7 +76,10 @@ fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
             return None;
         }
     }
-    Some(组件.as_path())
+    let 请求根 = 文件.ancestors().nth(组件.clone().count())?;
+    same_file::is_same_file(根, 请求根)
+        .ok()?
+        .then(|| 组件.as_path())
 }
 
 /// Open a regular file relative to the trusted workspace handle and read it once.
@@ -202,12 +208,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn 文件范围以完整的路径组件匹配大小写变体() {
-        let root = Path::new(r"C:\Twinny\Übersicht");
-        assert_eq!(
-            授权相对路径(root, Path::new(r"c:\TWINNY\übersicht\..report.txt")),
-            Some(Path::new("..report.txt"))
-        );
-        assert!(授权相对路径(root, Path::new(r"c:\TWINNY\übersicht-other\report.txt")).is_none());
+        let 测试目录 =
+            std::env::temp_dir().join(format!("twinny-附件大小写-{}", std::process::id()));
+        let 根 = 测试目录.join("Übersicht");
+        fs::create_dir_all(&根).unwrap();
+        let 实际请求根 = 测试目录.join("übersicht");
+        let 预期 = same_file::is_same_file(&根, &实际请求根)
+            .unwrap_or(false)
+            .then_some(Path::new("..report.txt"));
+        assert_eq!(授权相对路径(&根, &实际请求根.join("..report.txt")), 预期);
+        assert!(授权相对路径(&根, &测试目录.join("übersicht-other/report.txt")).is_none());
+        fs::remove_dir_all(测试目录).unwrap();
     }
 
     #[test]

@@ -50,7 +50,7 @@ it("uploads authorized attachment bytes without reading the original path again"
 
   await expect(上传({ filePath: "missing.pdf", body: 内容, fileType: "pdf" })).resolves.toEqual({ fileKey: "uploaded" });
   expect(旧读取).not.toHaveBeenCalled();
-  expect(请求).toHaveBeenCalledWith("/im/v1/files", { file_type: "pdf", duration: undefined }, [
+  expect(请求).toHaveBeenCalledWith("/im/v1/files", { file_type: "pdf", file_name: "missing.pdf", duration: undefined }, [
     { fieldName: "file", fileName: "missing.pdf", body: 内容, contentType: undefined }
   ]);
 });

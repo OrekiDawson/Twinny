@@ -863,10 +863,11 @@ function resolveNativeBridgeBinary(): string {
 
 export function 接入附件上传(下载器: LarkFileDownloader, 客户端: LarkOpenApiClient): 飞书附件接口 {
   async function 上传(类型: "image" | "file", 参数: { filePath: string; fileName?: string; contentType?: string; fileType?: string; durationMs?: number }, 内容: Buffer) {
-    const 文件名 = path.basename(参数.fileName ?? 参数.filePath).replace(/[\u0000-\u001f\u007f]/g, "_").trim();
-    const 字段 = 类型 === "image" ? { image_type: "message" } : { file_type: 参数.fileType, duration: 参数.durationMs };
+    const 名称 = path.basename(参数.fileName ?? 参数.filePath).replace(/[\u0000-\u001f\u007f]/g, "_").trim();
+    const 文件名 = !名称 || 名称 === "." || 名称 === ".." ? "lark_file" : 名称;
+    const 字段 = 类型 === "image" ? { image_type: "message" } : { file_type: 参数.fileType, file_name: 文件名, duration: 参数.durationMs };
     const 结果 = await 客户端.uploadMultipart(`/im/v1/${类型}s`, 字段, [{
-      fieldName: 类型, fileName: !文件名 || 文件名 === "." || 文件名 === ".." ? "lark_file" : 文件名,
+      fieldName: 类型, fileName: 文件名,
       body: 内容, contentType: 参数.contentType
     }]);
     const 键 = (结果 as { data?: Record<string, unknown> } | null)?.data?.[`${类型}_key`];
