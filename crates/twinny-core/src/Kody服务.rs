@@ -653,6 +653,35 @@ impl Kody服务 {
                         if 写入前最终快照 != 定位.拉取请求 {
                             return Err(Kody执行错误::拉取请求状态已变化);
                         }
+                        // 最终 PR 查询期间，GitHub 自动审查可能已入队。
+                        let 最新审查 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.按初始条数上限读取审查历史(
+                                &定位,
+                                上下文,
+                                写入前历史.len().saturating_add(1),
+                            ),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("最终审查历史查询"))??;
+                        if let Some(活动) = 活动审查(&最新审查) {
+                            return Ok(json!({
+                                "status":"existing_review",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "active":活动,
+                                "pullRequest":拉取请求协议值(&定位.拉取请求),
+                            }));
+                        }
+                        if 最新审查 != 写入前历史 {
+                            return Ok(json!({
+                                "status":"coordination_busy",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "message":"审查历史已变化，请重新查询",
+                                "pullRequest":拉取请求协议值(&定位.拉取请求),
+                            }));
+                        }
                         let 决定 = self
                             .审查协调器
                             .lock()
@@ -3586,7 +3615,7 @@ fn main() {
             String::from_utf8_lossy(&编译.stderr)
         );
         let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序.clone());
-        let 上下文 = Kody运行上下文 {
+        let 上下文 = || Kody运行上下文 {
             工作树: 临时目录.0.clone(),
             配置指纹: String::new(),
             范围指纹: String::new(),
@@ -3601,7 +3630,7 @@ fn main() {
         ] {
             std::fs::write(临时目录.0.join("change-on-read"), "").unwrap();
             assert_eq!(
-                服务.执行(查询, &上下文).await.unwrap_err(),
+                服务.执行(查询, &上下文()).await.unwrap_err(),
                 Kody执行错误::拉取请求状态已变化
             );
             std::fs::remove_file(临时目录.0.join("change-on-read")).unwrap();
@@ -3612,7 +3641,7 @@ fn main() {
             std::fs::write(&标记, "").unwrap();
             assert_eq!(
                 服务
-                    .执行("/kody sync --repo example/repo --pr 108", &上下文)
+                    .执行("/kody sync --repo example/repo --pr 108", &上下文())
                     .await
                     .unwrap_err(),
                 Kody执行错误::输出无效("GitHub GraphQL 分页状态")
@@ -3627,7 +3656,7 @@ fn main() {
             "/kody sync --repo example/repo --pr 108",
             "/kody findings --repo example/repo --pr 108",
         ] {
-            let 结果 = Box::pin(服务.执行(查询, &上下文)).await.unwrap();
+            let 结果 = Box::pin(服务.执行(查询, &上下文())).await.unwrap();
             assert!(结果.is_object());
             assert_eq!(结果["pullRequest"]["headRepository"], "example/repo");
         }
@@ -3638,7 +3667,7 @@ fn main() {
             "/kody findings --repo example/repo --pr 108",
         ] {
             assert_eq!(
-                Box::pin(服务.执行(查询, &上下文)).await.unwrap_err(),
+                Box::pin(服务.执行(查询, &上下文())).await.unwrap_err(),
                 Kody执行错误::拉取请求状态已变化
             );
         }
@@ -3646,7 +3675,7 @@ fn main() {
         let 来源变化 = 临时目录.0.join("来源变化");
         std::fs::write(&来源变化, "").unwrap();
         assert_eq!(
-            Box::pin(服务.执行("/kody sync --repo example/repo --pr 108", &上下文))
+            Box::pin(服务.执行("/kody sync --repo example/repo --pr 108", &上下文()))
                 .await
                 .unwrap_err(),
             Kody执行错误::拉取请求状态已变化
@@ -3655,7 +3684,7 @@ fn main() {
         std::fs::remove_file(旧版标记).unwrap();
         std::fs::write(临时目录.0.join("calls"), "").unwrap();
         let 同步 = 服务
-            .执行("/kody sync --repo example/repo --pr 108", &上下文)
+            .执行("/kody sync --repo example/repo --pr 108", &上下文())
             .await
             .unwrap();
         assert_eq!(同步["paginationComplete"], true);
@@ -3678,7 +3707,7 @@ fn main() {
         std::fs::write(&续页异常, "").unwrap();
         assert_eq!(
             服务
-                .执行("/kody sync --repo example/repo --pr 108", &上下文)
+                .执行("/kody sync --repo example/repo --pr 108", &上下文())
                 .await
                 .unwrap_err(),
             Kody执行错误::输出无效("GitHub GraphQL 分页状态")
@@ -3692,7 +3721,7 @@ fn main() {
                 "/kody findings --repo example/repo --pr 108 --new",
             ] {
                 assert_eq!(
-                    服务.执行(查询, &上下文).await.unwrap_err(),
+                    服务.执行(查询, &上下文()).await.unwrap_err(),
                     Kody执行错误::拉取请求状态已变化
                 );
                 if 场景 == "末页后切换" {
@@ -3702,22 +3731,23 @@ fn main() {
             std::fs::remove_file(标记).unwrap();
         }
         std::fs::remove_file(分页标记).unwrap();
-        let 首次 = 服务.执行(命令, &上下文).await.unwrap();
+        let 首次 = 服务.执行(命令, &上下文()).await.unwrap();
         let 创建时间 = 服务.意见快照.lock().unwrap()[0].创建时间;
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存[0].有效截止 = Instant::now() + Duration::from_secs(5 * 60);
         }
+        let 并发上下文 = 上下文();
         let (并发一, 并发二) = tokio::join!(
-            Box::pin(服务.执行(命令, &上下文)),
-            Box::pin(服务.执行(命令, &上下文))
+            Box::pin(服务.执行(命令, &并发上下文)),
+            Box::pin(服务.执行(命令, &并发上下文))
         );
         assert_eq!(并发一.unwrap()["snapshot"], 首次["snapshot"]);
         assert_eq!(并发二.unwrap()["snapshot"], 首次["snapshot"]);
         assert_eq!(服务.意见快照.lock().unwrap().len(), 1);
         assert_eq!(
             服务
-                .执行(&format!("{命令} --page 1"), &上下文)
+                .执行(&format!("{命令} --page 1"), &上下文())
                 .await
                 .unwrap()["snapshot"],
             首次["snapshot"]
@@ -3738,9 +3768,10 @@ fn main() {
                 缓存.push(其他项);
             }
         }
+        let 更新上下文 = 上下文();
         let (更新一, 更新二) = tokio::join!(
-            Box::pin(服务.执行(命令, &上下文)),
-            Box::pin(服务.执行(命令, &上下文))
+            Box::pin(服务.执行(命令, &更新上下文)),
+            Box::pin(服务.执行(命令, &更新上下文))
         );
         let 更新快照 = 更新一.unwrap();
         assert_eq!(更新二.unwrap()["snapshot"], 更新快照["snapshot"]);
@@ -3751,7 +3782,7 @@ fn main() {
             assert!(Arc::ptr_eq(&缓存[0].结果, &缓存.last().unwrap().结果));
         }
         let 新第二页 = 服务
-            .执行(更新快照["nextPage"].as_str().unwrap(), &上下文)
+            .执行(更新快照["nextPage"].as_str().unwrap(), &上下文())
             .await
             .unwrap();
         assert_eq!(新第二页["snapshot"], 更新快照["snapshot"]);
@@ -3763,12 +3794,12 @@ fn main() {
         );
         assert_eq!(
             服务
-                .执行(新第二页["nextPage"].as_str().unwrap(), &上下文)
+                .执行(新第二页["nextPage"].as_str().unwrap(), &上下文())
                 .await
                 .unwrap()["snapshot"],
             更新快照["snapshot"]
         );
-        let mut 隔离上下文 = 上下文.clone();
+        let mut 隔离上下文 = 上下文();
         隔离上下文.范围指纹 = "other-1".into();
         assert!(
             服务
@@ -3779,7 +3810,7 @@ fn main() {
         std::fs::write(临时目录.0.join("意见正文已变化"), "").unwrap();
         assert!(
             服务
-                .执行(命令, &上下文)
+                .执行(命令, &上下文())
                 .await
                 .unwrap_err()
                 .to_string()
@@ -3788,7 +3819,7 @@ fn main() {
         std::fs::remove_file(临时目录.0.join("意见正文已变化")).unwrap();
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
-            缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
+            缓存.retain(|项| 项.范围指纹.is_empty());
             assert_eq!(缓存.len(), 2);
             assert!(Arc::ptr_eq(&缓存[0].结果, &缓存[1].结果));
             for 项 in 缓存.iter_mut() {
@@ -3800,14 +3831,14 @@ fn main() {
         for 快照 in [&首次, &更新快照] {
             assert!(
                 服务
-                    .执行(快照["nextPage"].as_str().unwrap(), &上下文)
+                    .执行(快照["nextPage"].as_str().unwrap(), &上下文())
                     .await
                     .is_ok()
             );
         }
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
-            缓存.retain(|项| 项.范围指纹 == 上下文.范围指纹);
+            缓存.retain(|项| 项.范围指纹.is_empty());
             for 项 in 缓存.iter_mut() {
                 项.字节 = 意见快照字节上限;
             }
@@ -3822,7 +3853,7 @@ fn main() {
         );
         assert!(
             服务
-                .执行(首次["nextPage"].as_str().unwrap(), &上下文)
+                .执行(首次["nextPage"].as_str().unwrap(), &上下文())
                 .await
                 .is_ok()
         );
@@ -3832,13 +3863,13 @@ fn main() {
         }
         assert!(
             服务
-                .执行(首次["nextPage"].as_str().unwrap(), &上下文)
+                .执行(首次["nextPage"].as_str().unwrap(), &上下文())
                 .await
                 .is_err()
         );
         assert!(
             服务
-                .执行(更新快照["nextPage"].as_str().unwrap(), &上下文)
+                .执行(更新快照["nextPage"].as_str().unwrap(), &上下文())
                 .await
                 .is_ok()
         );
@@ -3846,7 +3877,7 @@ fn main() {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存.clear();
         }
-        let 首次 = 服务.执行(命令, &上下文).await.unwrap();
+        let 首次 = 服务.执行(命令, &上下文()).await.unwrap();
         {
             let mut 缓存 = 服务.意见快照.lock().unwrap();
             缓存[0].创建时间 = 创建时间;
@@ -3866,10 +3897,10 @@ fn main() {
         assert!(!展示.contains("https://example.com/20"));
         let 下一页 = 首次["nextPage"].as_str().unwrap();
         assert!(下一页.contains("--new --page 2 --offset 20 --snapshot "));
-        let 第二页 = 服务.执行(下一页, &上下文).await.unwrap();
+        let 第二页 = 服务.执行(下一页, &上下文()).await.unwrap();
         let 兼容旧命令 = 下一页.replace(" --offset 20", "");
         assert_eq!(
-            服务.执行(&兼容旧命令, &上下文).await.unwrap()["findings"],
+            服务.执行(&兼容旧命令, &上下文()).await.unwrap()["findings"],
             第二页["findings"]
         );
         assert!(显示意见(&第二页).contains("https://example.com/20"));
@@ -3886,7 +3917,7 @@ fn main() {
         assert_eq!(第二页["deliveryStatus"], 首次["deliveryStatus"]);
         assert_eq!(第二页["paginationComplete"], 首次["paginationComplete"]);
         let 第三页 = 服务
-            .执行(第二页["nextPage"].as_str().unwrap(), &上下文)
+            .执行(第二页["nextPage"].as_str().unwrap(), &上下文())
             .await
             .unwrap();
         assert_eq!(第三页["count"], 45);
@@ -3898,65 +3929,65 @@ fn main() {
         let 筛选首次 = 服务
             .执行(
                 "/kody findings --repo example/repo --pr 108 --new --severity unknown",
-                &上下文,
+                &上下文(),
             )
             .await
             .unwrap();
         let 筛选续页 = 筛选首次["nextPage"].as_str().unwrap();
         assert!(筛选续页.contains("--new --severity unknown --page 2"));
         assert!(
-            显示意见(&服务.执行(筛选续页, &上下文).await.unwrap())
+            显示意见(&服务.执行(筛选续页, &上下文()).await.unwrap())
                 .contains("https://example.com/20")
         );
         assert!(
             服务
-                .执行(&筛选续页.replace(" --new", ""), &上下文)
+                .执行(&筛选续页.replace(" --new", ""), &上下文())
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("不匹配")
         );
         let 越界 = 下一页.replace("--page 2", "--page 4");
-        assert!(服务.执行(&越界, &上下文).await.is_err());
+        assert!(服务.执行(&越界, &上下文()).await.is_err());
         assert!(
             服务
-                .执行(&下一页.replace("--offset 20", "--offset 21"), &上下文)
+                .执行(&下一页.replace("--offset 20", "--offset 21"), &上下文())
                 .await
                 .is_err()
         );
         // No delivery receipt is provided after the first query.
-        let 再次 = 服务.执行(命令, &上下文).await.unwrap();
+        let 再次 = 服务.执行(命令, &上下文()).await.unwrap();
         assert_eq!(再次["snapshot"], 首次["snapshot"]);
         assert_eq!(再次["findings"], 首次["findings"]);
         assert_eq!(再次["count"], 45);
         assert_eq!(再次["deliveryStatus"], "unknown");
         std::fs::write(临时目录.0.join("意见正文已变化"), "").unwrap();
         std::fs::write(临时目录.0.join("意见查询不可用"), "").unwrap();
-        let 旧页 = 服务.执行(下一页, &上下文).await.unwrap();
+        let 旧页 = 服务.执行(下一页, &上下文()).await.unwrap();
         assert_eq!(旧页["findings"][0]["body"], "issue");
         std::fs::remove_file(临时目录.0.join("意见查询不可用")).unwrap();
         assert_eq!(
-            服务.执行(命令, &上下文).await.unwrap()["findings"][0]["body"],
+            服务.执行(命令, &上下文()).await.unwrap()["findings"][0]["body"],
             "changed"
         );
-        let mut 其他上下文 = 上下文.clone();
+        let mut 其他上下文 = 上下文();
         其他上下文.工作树 = 临时目录.0.join("other");
         assert!(服务.执行(下一页, &其他上下文).await.is_err());
-        其他上下文 = 上下文.clone();
+        其他上下文 = 上下文();
         其他上下文.配置指纹 = "other".into();
         assert!(服务.执行(下一页, &其他上下文).await.is_err());
-        其他上下文 = 上下文.clone();
+        其他上下文 = 上下文();
         其他上下文.范围指纹 = "other".into();
         assert!(服务.执行(下一页, &其他上下文).await.is_err());
         assert!(
             服务
-                .执行(&下一页.replace("--pr 108", "--pr 109"), &上下文)
+                .执行(&下一页.replace("--pr 108", "--pr 109"), &上下文())
                 .await
                 .is_err()
         );
         assert!(
             Kody服务::使用程序(程序.clone(), 程序.clone(), 程序.clone())
-                .执行(下一页, &上下文)
+                .执行(下一页, &上下文())
                 .await
                 .is_err()
         );
@@ -3978,7 +4009,7 @@ fn main() {
                 .contains("容量已满")
         );
         assert_eq!(
-            服务.执行(下一页, &上下文).await.unwrap()["findings"][0]["body"],
+            服务.执行(下一页, &上下文()).await.unwrap()["findings"][0]["body"],
             "issue"
         );
         {
@@ -4004,7 +4035,7 @@ fn main() {
         }
         assert!(
             服务
-                .执行(下一页, &上下文)
+                .执行(下一页, &上下文())
                 .await
                 .unwrap_err()
                 .to_string()

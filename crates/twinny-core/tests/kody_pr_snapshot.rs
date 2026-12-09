@@ -229,7 +229,7 @@ case "$1 $2" in
   'pr view')
     printf 'view\n' >> gh.log
     pr_view_count=$(wc -l < gh.log)
-    if [ "$pr_view_count" -eq 4 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = last-view-active ]; then : > external-active; fi
+    if [ "$pr_view_count" -eq 5 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = last-view-active ]; then : > external-active; fi
     if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -ge 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' >> 预留锁竞争结果
@@ -350,9 +350,9 @@ esac
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
-        } else if matches!(变化, "none" | "写入前历史并发变化") {
+        } else if matches!(变化, "none" | "写入前历史并发变化" | "last-view-active") {
             "contended\ncontended\ncontended\ncontended\n"
-        } else if matches!(变化, "最终历史时头提交变化" | "last-view-active") {
+        } else if 变化 == "最终历史时头提交变化" {
             "contended\ncontended\ncontended\n"
         } else if 变化.starts_with("截断2") {
             "contended\n"
@@ -396,7 +396,7 @@ esac
         let 次数 = if 变化.starts_with("截断2") {
             2
         } else if 变化 == "last-view-active" {
-            4
+            5
         } else {
             3
         };
@@ -436,7 +436,7 @@ esac
             调用.lines().collect::<Vec<_>>(),
             ["view", "view", "view", "view", "view", "comment"]
         );
-        assert_eq!(历史调用.lines().count(), 4);
+        assert_eq!(历史调用.lines().count(), 5);
     }
 }
 
