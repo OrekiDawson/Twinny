@@ -13,6 +13,25 @@ use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
+use twinny_core::kody_appearance::{Kody外观快照, Kody外观操作, Kody外观存储};
+
+#[tauri::command]
+async fn kody_appearance(
+    app: tauri::AppHandle,
+    operation: Kody外观操作,
+) -> Result<Kody外观快照, &'static str> {
+    let directory = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "settings_directory_unavailable")?;
+    tokio::task::spawn_blocking(move || {
+        Kody外观存储::打开(&directory)
+            .and_then(|store| store.执行(operation))
+            .map_err(|_| "appearance_settings_unavailable")
+    })
+    .await
+    .map_err(|_| "appearance_settings_unavailable")?
+}
 
 #[tauri::command]
 async fn read_kody(
@@ -926,7 +945,7 @@ fn main() {
             Ok(())
         })
         .manage(Kody服务::default())
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
