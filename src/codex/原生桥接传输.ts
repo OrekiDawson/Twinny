@@ -290,7 +290,12 @@ export class 原生桥接传输 {
           const 线程 = 参数[["threadId", "thread_id"][Number(名称字段[1])]];
           const 名称 = 参数[["name", "threadName", "thread_name"][Number(名称字段[2])]];
           if (typeof 线程 !== "string" || typeof 名称 !== "string" || !线程.trim() || !名称.trim()) return this.失败();
-          派生事件 = { type: "thread/nameUpdated", threadId: 线程.trim(), name: 名称.trim() };
+          派生事件 = {
+            type: "thread/nameRange",
+            field: Number(名称字段[1]) * 3 + Number(名称字段[2]),
+            range: [线程.length - 线程.trimStart().length, 线程.trimEnd().length,
+              名称.length - 名称.trimStart().length, 名称.trimEnd().length]
+          };
         }
         if (派生事件 !== undefined) {
           消息 = { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 派生事件 } };
