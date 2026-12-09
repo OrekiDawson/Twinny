@@ -673,6 +673,7 @@ dependencies = [
  "process-wrap",
  "renamest",
  "same-file",
+ "serde",
  "serde_json",
  "sha2",
  "thiserror",
