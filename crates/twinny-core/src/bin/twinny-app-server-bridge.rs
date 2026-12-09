@@ -15,12 +15,15 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use twinny_core::Kody服务::{
+    Kody执行错误, Kody服务, Kody调用者, Kody运行上下文, 已授权审查命令
+};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
@@ -33,6 +36,7 @@ use twinny_core::codex::goal_resume::{
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::tool_call_integrity::多会话配对协调器;
+use twinny_core::command_router::{命令协议值, 解析斜杠命令};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -98,17 +102,196 @@ fn 输出停滞原因(
         Err(_) => "output watchdog unavailable".to_owned(),
     }
 }
+const 每会话_KODY请求上限: usize = 4;
+
+struct Kody待派发请求 {
+    编号: String,
+    命令: 已授权审查命令,
+    上下文: Kody运行上下文,
+}
+
+// 槽位存在即有一条请求运行中，值中只保留尚未派发的工作。
+#[derive(Default)]
+struct Kody会话排队(HashMap<String, VecDeque<Kody待派发请求>>);
+
+impl Kody会话排队 {
+    fn 已满(&self, 会话: &str) -> bool {
+        self.0
+            .get(会话)
+            .is_some_and(|队列| 队列.len() + 1 >= 每会话_KODY请求上限)
+    }
+
+    fn 提交(&mut self, 会话: &str, 请求: Kody待派发请求) -> Option<Kody待派发请求> {
+        if let Some(队列) = self.0.get_mut(会话) {
+            debug_assert!(队列.len() + 1 < 每会话_KODY请求上限);
+            队列.push_back(请求);
+            None
+        } else {
+            self.0.insert(会话.to_owned(), VecDeque::new());
+            Some(请求)
+        }
+    }
+
+    fn 完成(
+        &mut self, 会话: &str, 关停已到达: &AtomicBool
+    ) -> Option<Kody待派发请求> {
+        if 关停已到达.load(Ordering::Acquire) {
+            return None;
+        }
+        let 下一项 = self.0.get_mut(会话)?.pop_front();
+        if 下一项.is_none() {
+            self.0.remove(会话);
+        }
+        下一项
+    }
+
+    fn 取消等待(&mut self) -> impl Iterator<Item = Kody待派发请求> + '_ {
+        self.0.drain().flat_map(|(_, 队列)| 队列)
+    }
+}
+
+type Kody响应 = (String, Option<String>, Value, bool);
+
+fn 关停审查队列(
+    队列: &mut Kody会话排队,
+    在途编号: &mut HashSet<String>,
+    预算: &mut 在途命令预算,
+    输出队列: &mpsc::Sender<待输出行>,
+    字节: &AtomicUsize,
+) -> Result<(), &'static str> {
+    for 请求 in 队列.取消等待() {
+        在途编号.remove(&请求.编号);
+        预算.释放(&请求.编号);
+        输出(
+            输出队列,
+            字节,
+            kody拒绝帧(
+                &请求.编号,
+                "COMMAND_UNAVAILABLE",
+                "桥接已关停，排队命令未执行",
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn kody拒绝帧(编号: &str, 代码: &str, 原因: &str) -> Value {
+    json!({
+        "type":"command/executeResponse",
+        "requestId":编号,
+        "error":{"code":代码,"outcomeUnknown":false,"message":原因},
+    })
+}
+
+fn 派发_kody请求(
+    服务: &Arc<Kody服务>,
+    发送: &mpsc::Sender<Kody响应>,
+    会话: Option<String>,
+    请求: Kody待派发请求,
+) {
+    let 服务 = Arc::clone(服务);
+    let 发送 = 发送.clone();
+    tokio::spawn(async move {
+        let Kody待派发请求 {
+            编号, 命令, 上下文
+        } = 请求;
+        let 剩余 = 上下文.截止时间.saturating_duration_since(Instant::now());
+        let mut 评论提交结果未知 = false;
+        let 帧 = if 剩余.is_zero() {
+            kody拒绝帧(&编号, "COMMAND_EXPIRED", "Kody 命令已在派发前过期")
+        } else if 会话.is_some() && 剩余 < Duration::from_millis(1_000) {
+            kody拒绝帧(&编号, "COMMAND_EXPIRED", "Kody 命令剩余时间不足，未派发")
+        } else {
+            let mut 帧 = json!({"type":"command/executeResponse","requestId":编号});
+            match 服务.执行已授权(命令, &上下文).await {
+                Ok(结果) => 帧["result"] = 结果,
+                Err(错误) => {
+                    评论提交结果未知 = matches!(错误, Kody执行错误::命令结果未知(_));
+                    帧["error"] = kody错误协议值(&错误);
+                }
+            }
+            帧
+        };
+        let _ = 发送.send((编号, 会话, 帧, 评论提交结果未知)).await;
+    });
+}
+
+fn kody错误协议值(错误: &Kody执行错误) -> Value {
+    match 错误 {
+        Kody执行错误::命令无效(_) => json!({
+            "code":"COMMAND_INVALID_ARGUMENT",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::未选择拉取请求(候选) => json!({
+            "code":"PR_NOT_UNIQUE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+            "candidates":候选,
+        }),
+        Kody执行错误::程序缺失(_) => json!({
+            "code":"COMMAND_CAPABILITY_UNAVAILABLE",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::权限拒绝 => json!({
+            "code":"COMMAND_PERMISSION_DENIED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::请求过期(_) => json!({
+            "code":"COMMAND_TIMEOUT",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::拉取请求状态已变化 => json!({
+            "code":"PR_STATE_CHANGED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::协调状态不可用 => json!({
+            "code":"COMMAND_FAILED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::工作树无效 => json!({
+            "code":"COMMAND_INVALID_REQUEST",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令失败(_, _)
+        | Kody执行错误::输出无效(_)
+        | Kody执行错误::GitHub仓库无效
+        | Kody执行错误::尚未支持(_) => json!({
+            "code":"COMMAND_FAILED",
+            "outcomeUnknown":false,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令超时(_) => json!({
+            "code":"COMMAND_OUTCOME_UNKNOWN",
+            "outcomeUnknown":true,
+            "message":错误.to_string(),
+        }),
+        Kody执行错误::命令结果未知(_) => json!({
+            "code":"COMMAND_OUTCOME_UNKNOWN",
+            "outcomeUnknown":true,
+            "message":错误.to_string(),
+        }),
+    }
+}
 
 #[derive(Default)]
 struct 输出状态 {
     已结束: bool,
     已确认停滞: bool,
+    审查服务: Option<Arc<Kody服务>>,
 }
 
 struct 配置 {
     codex: PathBuf,
     cwd: PathBuf,
     home: Option<PathBuf>,
+    审查关停已到达: Arc<AtomicBool>,
     hook: Option<String>,
     #[cfg(test)]
     测试闸门: Option<Arc<测试闸门>>,
@@ -210,6 +393,7 @@ fn 解析参数() -> Result<配置, String> {
         codex: codex.ok_or("missing --codex")?,
         cwd: cwd.ok_or("missing --cwd")?,
         home,
+        审查关停已到达: Arc::new(AtomicBool::new(false)),
         hook,
         #[cfg(test)]
         测试闸门: None,
@@ -217,7 +401,25 @@ fn 解析参数() -> Result<配置, String> {
 }
 
 // 单独的阻塞线程允许调用方关闭管道或停止读取时，异步运行时仍能回收子进程。
-fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>) {
+fn 审查关停请求(帧: &Value) -> bool {
+    let Some(对象) = 帧.as_object() else {
+        return false;
+    };
+    match 帧.get("type").and_then(Value::as_str) {
+        Some("close") => 对象.len() == 1,
+        Some("command/drain") => {
+            对象.len() == 1
+                || (对象.len() == 2
+                    && 帧
+                        .get("requestId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|编号| !编号.is_empty() && 编号.len() <= 1024))
+        }
+        _ => false,
+    }
+}
+
+fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>, 审查关停: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut 输入 = BufReader::new(io::stdin().lock());
         loop {
@@ -233,6 +435,10 @@ fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>) {
                 Err(_) => Err("input read failed"),
             };
             let 失败 = 消息.is_err();
+            if 消息.as_ref().is_ok_and(审查关停请求) {
+                // 在进入输入队列前发布，防止完成事件先派发下一条。
+                审查关停.store(true, Ordering::Release);
+            }
             if 发送.blocking_send(消息).is_err() || 失败 {
                 break;
             }
@@ -240,8 +446,41 @@ fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>) {
     });
 }
 
+struct 待输出行 {
+    内容: Vec<u8>,
+    刷新后确认: Option<Box<dyn FnOnce() + Send>>,
+}
+
+fn 写出一行(
+    输出: &mut impl Write,
+    进度: &Mutex<Option<Instant>>,
+    行: 待输出行,
+) -> io::Result<usize> {
+    *进度.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    for 数据 in [&行.内容[..], &b"\n"[..]] {
+        let mut 剩余 = 数据;
+        while !剩余.is_empty() {
+            match 输出.write(剩余) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => {
+                    剩余 = &剩余[n..];
+                    *进度.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    输出.flush()?;
+    *进度.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(确认) = 行.刷新后确认 {
+        确认();
+    }
+    Ok(行.内容.len())
+}
+
 fn 输出线程(
-    mut 接收: mpsc::Receiver<Vec<u8>>,
+    mut 接收: mpsc::Receiver<待输出行>,
     完成: oneshot::Sender<Result<(), ()>>,
     字节: Arc<AtomicUsize>,
     进度: Arc<Mutex<Option<Instant>>>,
@@ -250,25 +489,7 @@ fn 输出线程(
         let mut 输出 = io::stdout().lock();
         let 结果 = (|| -> io::Result<()> {
             while let Some(行) = 接收.blocking_recv() {
-                *进度.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-                for 数据 in [&行[..], &b"\n"[..]] {
-                    let mut 剩余 = 数据;
-                    while !剩余.is_empty() {
-                        match 输出.write(剩余) {
-                            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                            Ok(n) => {
-                                剩余 = &剩余[n..];
-                                *进度.lock().unwrap_or_else(|e| e.into_inner()) =
-                                    Some(Instant::now());
-                            }
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                            Err(e) => return Err(e),
-                        }
-                    }
-                }
-                输出.flush()?;
-                *进度.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                字节.fetch_sub(行.len(), Ordering::AcqRel);
+                字节.fetch_sub(写出一行(&mut 输出, &进度, 行)?, Ordering::AcqRel);
             }
             Ok(())
         })();
@@ -277,9 +498,18 @@ fn 输出线程(
 }
 
 fn 输出(
-    发送: &mpsc::Sender<Vec<u8>>,
+    发送: &mpsc::Sender<待输出行>,
     字节: &AtomicUsize,
     消息: Value,
+) -> Result<(), &'static str> {
+    排队输出(发送, 字节, 消息, None)
+}
+
+fn 排队输出(
+    发送: &mpsc::Sender<待输出行>,
+    字节: &AtomicUsize,
+    消息: Value,
+    刷新后确认: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<(), &'static str> {
     let 行 = serde_json::to_vec(&消息).map_err(|_| "output encoding failed")?;
     let 大小 = 行.len();
@@ -294,7 +524,13 @@ fn 输出(
             Err(值) => 当前 = 值,
         }
     }
-    if 发送.try_send(行).is_err() {
+    if 发送
+        .try_send(待输出行 {
+            内容: 行,
+            刷新后确认,
+        })
+        .is_err()
+    {
         字节.fetch_sub(大小, Ordering::AcqRel);
         return Err("output unavailable or backlog full");
     }
@@ -762,7 +998,7 @@ async fn 交付已结算租约(
     线程: &str,
     活动: &mut HashMap<String, 跟踪>,
     隔离: &mut 原始隔离,
-    发送: &mpsc::Sender<Vec<u8>>,
+    发送: &mpsc::Sender<待输出行>,
     字节: &AtomicUsize,
 ) -> Result<(), &'static str> {
     if let Some(项) = 租约.get_mut(线程)
@@ -890,7 +1126,7 @@ fn 关闭成功(协议成功: bool, 报告: Option<&CleanupReport>) -> bool {
 async fn 运行(
     配置: 配置,
     mut 输入: mpsc::Receiver<Result<Value, &'static str>>,
-    输出队列: &mpsc::Sender<Vec<u8>>,
+    输出队列: &mpsc::Sender<待输出行>,
     字节: &AtomicUsize,
     输出结束: &mut oneshot::Receiver<Result<(), ()>>,
     输出停滞: &mut oneshot::Receiver<()>,
@@ -936,6 +1172,13 @@ async fn 运行(
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
     let 独立读取额度 = Arc::new(tokio::sync::Semaphore::new(8));
+    let kody服务 = Arc::new(Kody服务::default().使用后台评论回执());
+    输出状态.审查服务 = Some(kody服务.clone());
+    let (kody发送, mut kody接收) = mpsc::channel::<Kody响应>(8);
+    let mut kody预算 = 在途命令预算::default();
+    let mut kody请求编号 = HashSet::<String>::new();
+    let mut kody接受请求 = true;
+    let mut kody会话队列 = Kody会话排队::default();
     let mut 命令预算 = 在途命令预算::default();
     #[cfg(test)]
     if 配置.测试闸门.is_some()
@@ -962,6 +1205,22 @@ async fn 运行(
     let mut 检查中: Option<原始检查> = None;
     let 检查名额 = Arc::new(tokio::sync::Semaphore::new(1));
     let 结果 = '运行: loop {
+        let kody已关停 = !kody接受请求
+            || 关闭任务.is_some()
+            || 退出成功.is_some()
+            || 事件已结束
+            || 上游已结束;
+        if kody已关停
+            && let Err(e) = 关停审查队列(
+                &mut kody会话队列,
+                &mut kody请求编号,
+                &mut kody预算,
+                输出队列,
+                字节,
+            )
+        {
+            break '运行 Err(e.into());
+        }
         if 创建.is_some() && 原始隔离.待确认.is_empty() {
             let 预留 = 创建.take().expect("creation reservation");
             let 原因 = if 原始隔离.全局不确定 || !原始隔离.不确定.is_empty() {
@@ -1215,6 +1474,20 @@ async fn 运行(
             },
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
+            },
+            Some((编号, 会话, 帧, 评论提交结果未知)) = kody接收.recv() => {
+                kody请求编号.remove(&编号);
+                kody预算.释放(&编号);
+                let 刷新后确认 = 评论提交结果未知.then(|| {
+                    let 服务 = kody服务.clone();
+                    Box::new(move || 服务.确认未知评论已交付()) as Box<dyn FnOnce() + Send>
+                });
+                if let Err(e) = 排队输出(输出队列, 字节, 帧, 刷新后确认) { break Err(e.into()); }
+                if let Some(会话) = 会话
+                    && let Some(下一项) = kody会话队列.完成(&会话, &配置.审查关停已到达)
+                {
+                    派发_kody请求(&kody服务, &kody发送, Some(会话), 下一项);
+                }
             },
             Some((线程, 操作, 代次)) = 失权接收.recv() => {
                 if 活动.get(&线程).is_some_and(|项| 项.操作 == 操作 && 项.代次 == 代次) {
@@ -1482,6 +1755,127 @@ async fn 运行(
                                 Err(_) => break Err("request cancellation timed out; outcome unknown".into()),
                             }
                         }
+                    },
+                    Some("command/parse") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("");
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("");
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 3)
+                            && !编号.is_empty()
+                            && 编号.len() <= 1024
+                            && !输入.is_empty()
+                            && 输入.len() <= 64 * 1024;
+                        let mut 帧 = json!({"type":"command/parseResponse","requestId":编号});
+                        if 有效 {
+                            match 解析斜杠命令(输入) {
+                                Ok(命令) => 帧["result"] = json!({"command":命令协议值(&命令)}),
+                                Err(错误) => 帧["error"] = json!({
+                                    "code":"COMMAND_INVALID_ARGUMENT",
+                                    "message":错误.to_string(),
+                                }),
+                            }
+                        } else {
+                            帧["error"] = json!({
+                                "code":"COMMAND_INVALID_ARGUMENT",
+                                "message":"invalid command parse request",
+                            });
+                        }
+                        if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                        continue;
+                    },
+                    Some("command/drain") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str)
+                            .filter(|值| !值.is_empty() && 值.len() <= 1024);
+                        if !审查关停请求(&消息) {
+                            break Err("invalid command drain request".into());
+                        }
+                        kody接受请求 = false;
+                        if let Err(e) = 关停审查队列(
+                            &mut kody会话队列, &mut kody请求编号, &mut kody预算, 输出队列, 字节,
+                        ) { break Err(e.into()); }
+                        if let Some(编号) = 编号
+                            && let Err(e) = 输出(输出队列, 字节, json!({"type":"command/drainResponse","requestId":编号,"drained":true}))
+                        { break Err(e.into()); }
+                    },
+                    Some("command/execute") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
+                        if kody已关停 || 配置.审查关停已到达.load(Ordering::Acquire) {
+                            let 帧 = kody拒绝帧(&编号, "COMMAND_UNAVAILABLE", "桥接已关停，命令未执行");
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("");
+                        let 工作树 = 消息.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 调用者 = 消息.get("actorProfile").and_then(Value::as_str).unwrap_or("");
+                        let 截止毫秒 = 消息.get("deadlineEpochMs").and_then(Value::as_u64).unwrap_or(0);
+                        let 当前毫秒 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                        let 写入字段 = 消息.get("reviewStartDeadlineEpochMs");
+                        let 会话字段 = 消息.get("conversationKey");
+                        let 会话 = 会话字段.and_then(Value::as_str).filter(|键| !键.is_empty() && 键.len() <= 1024);
+                        let 写入启动毫秒 = 写入字段.and_then(Value::as_u64)
+                            .unwrap_or_else(|| 当前毫秒.saturating_add(30_000));
+                        let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 6 + usize::from(写入字段.is_some()) + usize::from(会话字段.is_some()))
+                            && 写入字段.is_none_or(|字段| 字段.as_u64().is_some())
+                            && (会话字段.is_none() || 会话.is_some())
+                            && 写入启动毫秒 <= 当前毫秒.saturating_add(30_000)
+                            && !编号.is_empty() && 编号.len() <= 1024
+                            && !输入.is_empty() && 输入.len() <= 64 * 1024
+                            && !工作树.is_empty() && 工作树.len() <= 4096
+                            && matches!(调用者, "host" | "guest")
+                            && 截止毫秒 > 当前毫秒
+                            && 截止毫秒 <= 当前毫秒.saturating_add(120_000)
+                            && !kody请求编号.contains(&编号);
+                        if !有效 {
+                            let 帧 = kody拒绝帧(&编号, "COMMAND_INVALID_REQUEST", "invalid or duplicate command execution request");
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        let 调用者 = if 调用者 == "host" { Kody调用者::宿主 } else { Kody调用者::访客 };
+                        let 命令 = match 已授权审查命令::解析(输入, 调用者) {
+                            Ok(命令) => 命令,
+                            Err(错误) => {
+                                let 帧 = json!({"type":"command/executeResponse","requestId":编号,"error":kody错误协议值(&错误)});
+                                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                                continue;
+                            }
+                        };
+                        // 帮助无需外部程序，也不占用会话的受保护队列。
+                        let 会话 = if 命令.是帮助() { None } else { 会话 };
+                        let 队列已满 = 会话.is_some_and(|键| kody会话队列.已满(键));
+                        if 队列已满 || kody请求编号.len() >= 64 || !kody预算.预留(&编号, 大小) {
+                            let 帧 = kody拒绝帧(&编号, "COMMAND_BUSY", "当前 Kody 命令队列已满，请稍后重试");
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        if 配置.审查关停已到达.load(Ordering::Acquire) {
+                            kody预算.释放(&编号);
+                            let 帧 = kody拒绝帧(&编号, "COMMAND_UNAVAILABLE", "桥接已关停，命令未执行");
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        kody请求编号.insert(编号.clone());
+                        let 当前时刻 = Instant::now();
+                        let 请求 = Kody待派发请求 {
+                            编号,
+                            命令,
+                            上下文: Kody运行上下文 {
+                                工作树: PathBuf::from(工作树),
+                                配置指纹: "native-context-v1".into(),
+                                范围指纹: "changed-files".into(),
+                                调用者,
+                                截止时间: 当前时刻 + Duration::from_millis(截止毫秒 - 当前毫秒),
+                                审查写入启动截止时间: Some(当前时刻 + Duration::from_millis(写入启动毫秒.saturating_sub(当前毫秒))),
+                            }
+                        };
+                        match 会话 {
+                            Some(会话) => {
+                                if let Some(请求) = kody会话队列.提交(会话, 请求) {
+                                    派发_kody请求(&kody服务, &kody发送, Some(会话.to_owned()), 请求);
+                                }
+                            }
+                            None => 派发_kody请求(&kody服务, &kody发送, None, 请求),
+                        }
+                        continue;
                     },
                     Some("goal/read") => {
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -1987,6 +2381,7 @@ async fn 运行(
 
         }
     };
+    kody服务.停止接收评论写入();
     for (_, 项) in 准备任务.drain() {
         项.句柄.abort();
     }
@@ -2005,15 +2400,32 @@ async fn 运行(
         .await
         .ok()
         .and_then(Result::ok);
+    let 回执交接 = kody服务.等待评论回执交接(清理等待上限).await;
     原错误输出.map_err(str::to_owned)?;
+    let 回执诊断 = [
+        (
+            回执交接.等待超时,
+            "KODY_RECEIPT_PENDING: Kody 评论写入或回执落盘尚未完成，补审预留已保留",
+        ),
+        (
+            回执交接.落盘失败,
+            "KODY_RECEIPT_WRITE_FAILED: Kody 本地评论回执写入失败，补审预留已保留",
+        ),
+    ];
+    for (_, 诊断) in 回执诊断.iter().filter(|(需报告, _)| *需报告) {
+        输出(输出队列, 字节, json!({"type":"stderr","message":诊断})).map_err(str::to_owned)?;
+    }
     输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
-    Ok(关闭成功(结果.is_ok(), 报告.as_ref()))
+    Ok(关闭成功(结果.is_ok(), 报告.as_ref()) && !回执诊断.iter().any(|(需报告, _)| *需报告))
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let (输入发送, 输入) = mpsc::channel(队列上限);
-    输入线程(输入发送);
+    let 解析结果 = 解析参数();
+    if let Ok(配置) = &解析结果 {
+        输入线程(输入发送, Arc::clone(&配置.审查关停已到达));
+    }
     let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
     let 字节 = Arc::new(AtomicUsize::new(0));
     let (完成发送, mut 完成) = oneshot::channel();
@@ -2034,7 +2446,7 @@ async fn main() {
         }
     });
     let mut 输出状态 = 输出状态::default();
-    let 结果 = match 解析参数() {
+    let 结果 = match 解析结果 {
         Ok(配置) => {
             运行(
                 配置,
@@ -2057,10 +2469,26 @@ async fn main() {
     // 若客户端不再读取，不能无限等待输出线程。
     let 输出成功 =
         !输出状态.已结束 && matches!(tokio::time::timeout(写入超时, 完成).await, Ok(Ok(Ok(()))));
+    let 存在未交付的未知评论 = 输出状态
+        .审查服务
+        .as_ref()
+        .is_some_and(|服务| 服务.存在未交付的未知评论());
+    if 存在未交付的未知评论 {
+        // 标准错误也可能与已停滞的输出共用管道。
+        let (通知, 完成) = oneshot::channel();
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "KODY_COMMENT_OUTCOME_UNKNOWN: GitHub 评论提交结果未知，补审预留已保留"
+            );
+            let _ = 通知.send(());
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(200), 完成).await;
+    }
     if 输出状态.已确认停滞 {
         std::process::exit(输出停滞退出码);
     }
-    if 失败 || !输出成功 {
+    if 失败 || !输出成功 || 存在未交付的未知评论 {
         std::process::exit(1);
     }
 }
@@ -2068,6 +2496,107 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 未知评论仅在输出刷新成功后确认() {
+        struct 刷新失败;
+        impl Write for 刷新失败 {
+            fn write(&mut self, 字节: &[u8]) -> io::Result<usize> {
+                Ok(字节.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let 确认次数 = Arc::new(AtomicUsize::new(0));
+        let 待确认行 = || {
+            let 次数 = 确认次数.clone();
+            待输出行 {
+                内容: b"{}".to_vec(),
+                刷新后确认: Some(Box::new(move || {
+                    次数.fetch_add(1, Ordering::AcqRel);
+                })),
+            }
+        };
+        let 进度 = Mutex::new(None);
+        assert!(写出一行(&mut 刷新失败, &进度, 待确认行()).is_err());
+        assert_eq!(确认次数.load(Ordering::Acquire), 0);
+        let mut 缓冲 = Vec::new();
+        assert_eq!(写出一行(&mut 缓冲, &进度, 待确认行()).unwrap(), 2);
+        assert_eq!(缓冲, b"{}\n");
+        assert_eq!(确认次数.load(Ordering::Acquire), 1);
+    }
+
+    fn 测试审查请求(编号: &str, 截止时间: Instant) -> Kody待派发请求 {
+        Kody待派发请求 {
+            编号: 编号.into(),
+            命令: 已授权审查命令::解析("/kody help", Kody调用者::宿主).unwrap(),
+            上下文: Kody运行上下文 {
+                工作树: ".".into(),
+                配置指纹: String::new(),
+                范围指纹: String::new(),
+                调用者: Kody调用者::宿主,
+                截止时间,
+                审查写入启动截止时间: None,
+            },
+        }
+    }
+
+    #[test]
+    fn 会话命令先进先出且关停只移除等待项() {
+        let 关停 = AtomicBool::new(false);
+        let mut 队列 = Kody会话排队::default();
+        let 请求 = |编号| 测试审查请求(编号, Instant::now() + Duration::from_secs(10));
+        assert_eq!(队列.提交("甲", 请求("1")).unwrap().编号, "1");
+        for 编号 in ["2", "3", "4"] {
+            assert!(!队列.已满("甲"));
+            assert!(队列.提交("甲", 请求(编号)).is_none());
+        }
+        assert!(队列.已满("甲"));
+        assert_eq!(队列.提交("乙", 请求("5")).unwrap().编号, "5");
+        assert_eq!(队列.完成("甲", &关停).unwrap().编号, "2");
+        assert_eq!(队列.完成("甲", &关停).unwrap().编号, "3");
+        assert!(审查关停请求(
+            &json!({"type":"command/drain","requestId":"drain"})
+        ));
+        assert!(!审查关停请求(
+            &json!({"type":"command/drain","requestId":""})
+        ));
+        关停.store(true, Ordering::Release);
+        // 正在执行的命令完成后，仍把下一项留给关停处理。
+        assert!(队列.完成("甲", &关停).is_none());
+        assert_eq!(
+            队列.取消等待().map(|请求| 请求.编号).collect::<Vec<_>>(),
+            ["4"]
+        );
+        assert!(队列.完成("乙", &关停).is_none());
+        assert!(队列.完成("甲", &关停).is_none());
+    }
+
+    #[tokio::test]
+    async fn 排队命令派发时沿用原有期限() {
+        let 服务 = Arc::new(Kody服务::default());
+        let (发送, mut 接收) = mpsc::channel(2);
+        let 现在 = Instant::now();
+        for (编号, 截止, 原因) in [
+            ("过期", 现在, "Kody 命令已在派发前过期"),
+            (
+                "不足",
+                现在 + Duration::from_millis(500),
+                "Kody 命令剩余时间不足，未派发",
+            ),
+        ] {
+            派发_kody请求(&服务, &发送, Some("甲".into()), 测试审查请求(编号, 截止));
+            let (_, _, 帧, 评论提交结果未知) =
+                tokio::time::timeout(Duration::from_secs(2), 接收.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(!评论提交结果未知);
+            assert_eq!(帧["error"]["code"], "COMMAND_EXPIRED");
+            assert_eq!(帧["error"]["message"], 原因);
+        }
+    }
 
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {
@@ -2098,6 +2627,7 @@ mod tests {
             cwd: 目录.clone(),
             home: Some(目录.clone()),
             hook: None,
+            审查关停已到达: Arc::new(AtomicBool::new(false)),
             测试闸门: Some(Arc::new(测试闸门 {
                 引用: Mutex::new(None),
                 原始检查目录: None,
@@ -2134,7 +2664,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            serde_json::from_slice::<Value>(&审批).unwrap()["message"]["id"],
+            serde_json::from_slice::<Value>(&审批.内容).unwrap()["message"]["id"],
             "approval"
         );
         输入发送
@@ -2155,7 +2685,7 @@ mod tests {
             .unwrap();
         assert!(!结果.unwrap());
         let 帧: Vec<Value> = std::iter::from_fn(|| 输出接收.try_recv().ok())
-            .map(|字节| serde_json::from_slice(&字节).unwrap())
+            .map(|行| serde_json::from_slice(&行.内容).unwrap())
             .collect();
         assert!(
             帧.iter()
@@ -2297,11 +2827,12 @@ mod tests {
             cwd: 目录.clone(),
             home: Some(目录),
             hook: None,
+            审查关停已到达: Arc::new(AtomicBool::new(false)),
             测试闸门: Some(闸门),
         };
         println!();
         let (输入发送, 输入) = mpsc::channel(队列上限);
-        输入线程(输入发送);
+        输入线程(输入发送, Arc::clone(&配置.审查关停已到达));
         let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
         let 字节 = Arc::new(AtomicUsize::new(0));
         let (完成发送, mut 完成) = oneshot::channel();
@@ -2884,7 +3415,7 @@ mod tests {
                 .unwrap();
             if 有效 {
                 assert_eq!(
-                    serde_json::from_slice::<Value>(&接收.try_recv().unwrap()).unwrap(),
+                    serde_json::from_slice::<Value>(&接收.try_recv().unwrap().内容).unwrap(),
                     帧
                 );
                 assert!(!goal_unknown_store::is_blocked(&目录, 线程).unwrap());
@@ -2945,7 +3476,7 @@ mod tests {
         交付已结算租约(&mut 表, "t", &mut 活动, &mut 隔离, &发送, &字节)
             .await
             .unwrap();
-        let 帧: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
+        let 帧: Value = serde_json::from_slice(&接收.try_recv().unwrap().内容).unwrap();
         assert_eq!(帧["event"]["outcomeUnknown"], true);
         assert_eq!(帧["operationId"], "op");
         assert!(!隔离.可跟踪("t"));
