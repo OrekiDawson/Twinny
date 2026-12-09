@@ -1137,7 +1137,7 @@ async fn 运行(
     let (恢复发送, mut 恢复接收) = mpsc::channel::<(String, Value)>(64);
     let mut 恢复请求编号 = HashSet::<String>::new();
     let 独立读取额度 = Arc::new(tokio::sync::Semaphore::new(8));
-    let kody服务 = Arc::new(Kody服务::default());
+    let kody服务 = Arc::new(Kody服务::default().使用后台评论回执());
     let (kody发送, mut kody接收) = mpsc::channel::<Kody响应>(8);
     let mut kody预算 = 在途命令预算::default();
     let mut kody请求编号 = HashSet::<String>::new();
