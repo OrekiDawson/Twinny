@@ -8,6 +8,9 @@ pub mod command_router;
 pub mod process;
 pub mod workspace_file;
 
+#[cfg(windows)]
+pub use twinny_win_process::{启动入口, 用户启动通道};
+
 #[path = "Kody外观设置.rs"]
 pub mod kody_appearance;
 
