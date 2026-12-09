@@ -141,6 +141,7 @@ fn 展示配置(配置: Provider重试配置) -> Value {
         "provider":配置.供应商,
         "configuredRequestMaxRetries":配置.请求,
         "configuredStreamMaxRetries":配置.流重连,
+        "configuredUnboundedConnectionRetries":配置.无界连接重试配置,
         "canEditUserConfig":配置.用户配置版本.is_some(),
         "nativeDefaultsInheritedWhenUnset": true,
         "effectiveRetriesStatus": "unverified",
@@ -192,10 +193,12 @@ mod tests {
             供应商: "fixture".into(),
             请求: Some(101),
             流重连: None,
+            无界连接重试配置: Some(false),
             用户配置版本: Some("version".into()),
         });
         assert_eq!(展示["configuredRequestMaxRetries"], 101);
         assert_eq!(展示["effectiveRetriesStatus"], "unverified");
+        assert_eq!(展示["configuredUnboundedConnectionRetries"], false);
         assert!(展示.get("requestMaxRetries").is_none());
     }
 }

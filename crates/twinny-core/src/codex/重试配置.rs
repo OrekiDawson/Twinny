@@ -30,6 +30,7 @@ pub struct Provider重试配置 {
     pub 供应商: String,
     pub 请求: Option<u64>,
     pub 流重连: Option<u64>,
+    pub 无界连接重试配置: Option<bool>,
     pub 用户配置版本: Option<String>,
 }
 
@@ -216,6 +217,10 @@ fn 读取配置快照(
         None | Some(Value::Null) => Ok(None),
         Some(值) => 值.as_u64().map(Some).ok_or(重试配置错误::配置无效),
     };
+    let 无界连接重试配置 = match 响应.pointer("/config/features/unbounded_connection_retries") {
+        None | Some(Value::Null) => None,
+        Some(值) => Some(值.as_bool().ok_or(重试配置错误::配置无效)?),
+    };
     let 用户配置版本 = 响应["layers"].as_array().and_then(|层| {
         层.iter().find_map(|项| {
             let 路径 = 项.pointer("/name/file")?.as_str()?;
@@ -234,6 +239,7 @@ fn 读取配置快照(
         供应商: 供应商.to_owned(),
         请求: 次数(重试类别::请求)?,
         流重连: 次数(重试类别::流重连)?,
+        无界连接重试配置,
         用户配置版本,
     })
 }
@@ -346,7 +352,26 @@ mod tests {
         let 结果 = 读取配置快照(&配置, "test", Path::new("config.toml")).unwrap();
         assert_eq!(结果.请求, Some(0));
         assert_eq!(结果.流重连, None);
+        assert_eq!(结果.无界连接重试配置, None);
         assert_eq!(结果.用户配置版本, None);
+    }
+
+    #[test]
+    fn 区分无界连接重试的显式设置与缺省() {
+        for (值, 预期) in [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (Value::Null, None),
+        ] {
+            let 配置 = json!({"config":{"features":{"unbounded_connection_retries":值},"model_providers":{"test":{}}}});
+            let 结果 = 读取配置快照(&配置, "test", Path::new("config.toml")).unwrap();
+            assert_eq!(结果.无界连接重试配置, 预期);
+        }
+        let 配置 = json!({"config":{"features":{"unbounded_connection_retries":"false"},"model_providers":{"test":{}}}});
+        assert!(matches!(
+            读取配置快照(&配置, "test", Path::new("config.toml")),
+            Err(重试配置错误::配置无效)
+        ));
     }
 
     #[test]
