@@ -391,6 +391,22 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
     }));
     let 拒绝 = 桥.next();
     assert_eq!(拒绝["error"]["code"], "COMMAND_PERMISSION_DENIED", "{拒绝}");
+
+    桥.send(json!({
+        "type":"command/execute",
+        "requestId":"missing-worktree",
+        "input":"/kody review",
+        "cwd":dir.join("missing-worktree"),
+        "actorProfile":"host",
+        "deadlineEpochMs":截止毫秒,
+    }));
+    let 无效工作树 = 桥.next();
+    assert_eq!(无效工作树["requestId"], "missing-worktree", "{无效工作树}");
+    assert_eq!(
+        无效工作树["error"]["code"], "COMMAND_INVALID_REQUEST",
+        "{无效工作树}"
+    );
+    assert_eq!(无效工作树["error"]["outcomeUnknown"], false, "{无效工作树}");
     assert!(!dir.join("unexpected-goal-request.log").exists());
     桥.send(json!({"type":"close"}));
     assert!(桥.child.wait().unwrap().success());

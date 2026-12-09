@@ -11,6 +11,7 @@ use thiserror::Error;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::command_router::{
     Kody命令, Kody能力, 严重度, 仓库身份, 命令, 命令协议值, 命令错误, 完成审查, 审查协调器,
@@ -1347,9 +1348,7 @@ impl Kody服务 {
         目标: &目标覆盖,
         上下文: &Kody运行上下文,
     ) -> Result<定位结果, Kody执行错误> {
-        if !上下文.工作树.is_dir() {
-            return Err(Kody执行错误::工作树无效);
-        }
+        核验Kody工作树(&上下文.工作树, 上下文.截止时间).await?;
         let 分支 = self
             .运行文本(
                 &self.git程序,
@@ -2336,6 +2335,52 @@ fn 显示审查(结果: &Value) -> String {
     行.join("\n")
 }
 
+pub async fn 核验Kody工作树(
+    工作树: &Path, 截止时间: Instant
+) -> Result<(), Kody执行错误> {
+    const 操作: &str = "工作树检查";
+    static 名额: Semaphore = Semaphore::const_new(8);
+    if Instant::now() >= 截止时间 {
+        return Err(Kody执行错误::请求过期(操作));
+    }
+    let 工作树 = 工作树.to_owned();
+    let 检查 = 有界文件系统操作(&名额, move || {
+        if 工作树.is_dir() {
+            Ok(())
+        } else {
+            Err(Kody执行错误::工作树无效)
+        }
+    });
+    tokio::time::timeout_at(截止时间.into(), 检查)
+        .await
+        .map_err(|_| Kody执行错误::请求过期(操作))??;
+    if Instant::now() >= 截止时间 {
+        return Err(Kody执行错误::请求过期(操作));
+    }
+    Ok(())
+}
+
+async fn 有界文件系统操作<T: Send + 'static>(
+    名额: &'static Semaphore,
+    操作: impl FnOnce() -> Result<T, Kody执行错误> + Send + 'static,
+) -> Result<T, Kody执行错误> {
+    let 许可 = 名额
+        .acquire()
+        .await
+        .map_err(|_| Kody执行错误::协调状态不可用)?;
+    let (发送, 接收) = oneshot::channel();
+    // 慢速挂载点可能在请求过期后才返回，运行时关闭时不能等待这个线程。
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _许可 = 许可;
+            if !发送.is_closed() {
+                let _ = 发送.send(操作());
+            }
+        })
+        .map_err(|_| Kody执行错误::协调状态不可用)?;
+    接收.await.map_err(|_| Kody执行错误::协调状态不可用)?
+}
+
 #[cfg(windows)]
 fn Windows系统目录() -> Option<PathBuf> {
     twinny_win_process::系统目录()
@@ -2345,15 +2390,8 @@ fn Windows系统目录() -> Option<PathBuf> {
 async fn 解析Windows程序(
     工作树: Option<PathBuf>,
 ) -> Result<(PathBuf, PathBuf, PathBuf, std::ffi::OsString), Kody执行错误> {
-    static 名额: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    let 许可 = 名额
-        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| Kody执行错误::程序缺失("外部程序"))?;
-    tokio::task::spawn_blocking(move || {
-        let _许可 = 许可;
+    static 名额: Semaphore = Semaphore::const_new(4);
+    有界文件系统操作(&名额, move || {
         let 工作树 = 工作树
             .map(|目录| 目录.canonicalize().map_err(|_| Kody执行错误::工作树无效))
             .transpose()?;
@@ -2365,7 +2403,6 @@ async fn 解析Windows程序(
         ))
     })
     .await
-    .map_err(|_| Kody执行错误::程序缺失("外部程序"))?
 }
 
 #[cfg(windows)]
@@ -2820,6 +2857,28 @@ fn 审查类型名称(类型: 审查类型) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 取消等待后文件系统检查仍持有名额直至完成() {
+        static 名额: Semaphore = Semaphore::const_new(1);
+        let (开始发送, 开始接收) = oneshot::channel();
+        let (放行发送, 放行接收) = std::sync::mpsc::channel();
+        let 检查 = tokio::spawn(有界文件系统操作(&名额, move || {
+            开始发送.send(()).unwrap();
+            放行接收.recv().unwrap();
+            Ok(())
+        }));
+        开始接收.await.unwrap();
+        检查.abort();
+        assert!(检查.await.unwrap_err().is_cancelled());
+        assert!(名额.try_acquire().is_err());
+
+        放行发送.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), 有界文件系统操作(&名额, || Ok(())))
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[cfg(windows)]
     #[tokio::test]
