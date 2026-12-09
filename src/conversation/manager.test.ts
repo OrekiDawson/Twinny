@@ -6689,6 +6689,34 @@ describe("ConversationManager", () => {
     首个结果.resolve({ display: "完成" });
   });
 
+  it("已有活动工作区的审查命令不等待先前的工作区准备", async () => {
+    const { codex: 执行引擎, turns: 轮次 } = createDeferredCodex();
+    const 早期工作区 = deferred<string>();
+    const 工作区 = path.join(os.tmpdir(), "twinny-kody-active");
+    const 确保工作区 = vi.fn()
+      .mockReturnValueOnce(早期工作区.promise)
+      .mockResolvedValue(工作区);
+    const 审查执行 = vi.fn().mockResolvedValue({ display: "完成" });
+    执行引擎.执行原生命令 = 审查执行;
+    const 会话管理器 = createManager({ codex: 执行引擎, ensureWorkspace: 确保工作区 });
+
+    会话管理器.submitIncoming(message("early-kody", "/kody status"));
+    await waitForExpect(() => expect(确保工作区).toHaveBeenCalledTimes(1));
+    try {
+      会话管理器.submitIncoming(message("start-turn", "first"));
+      await waitForExpect(() => expect(执行引擎.startTurn).toHaveBeenCalledOnce());
+      会话管理器.submitIncoming(message("active-kody", "/kody findings"));
+      await waitForExpect(() => expect(审查执行).toHaveBeenCalledOnce());
+      expect(审查执行).toHaveBeenCalledWith(expect.objectContaining({
+        input: "/kody findings", cwd: 工作区
+      }));
+    } finally {
+      早期工作区.resolve(工作区);
+      轮次[0]?.resolve(completed("thread_1", "turn_1", "completed"));
+      await 会话管理器.shutdown();
+    }
+  });
+
   it.each(["COMMAND_BUSY", "COMMAND_EXPIRED", "COMMAND_UNAVAILABLE"])(
     "marks a command rejected by the native queue as failed (%s)", async (code) => {
       const { repository } = createRepository();

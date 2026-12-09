@@ -6100,8 +6100,7 @@ export class ConversationManager {
         state.Kody工作树准备 = Promise.resolve(this.options.workspaces.ensureWorkspace(context.conversationKey))
           .finally(() => { state.Kody工作树准备 = undefined; });
       }
-      const 已准备工作树 = await state.Kody工作树准备;
-      const 工作树 = 工作树快照 ?? 已准备工作树;
+      const 工作树 = 工作树快照 ?? await state.Kody工作树准备;
       if (!工作树) throw new Error("Kody 工作树不可用");
       if (this.shuttingDown || !state.待投递Kody消息.has(message.messageId)) return;
       const 耗时 = Math.ceil(Math.max(0, performance.now() - 收到时间));
