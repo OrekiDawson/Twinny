@@ -69,7 +69,7 @@ $Kody = Join-Path (npm root -g) "codex-twinny-bridge/dist/native/x86_64-pc-windo
 & $Kody status --repo OWNER/REPO --pr NUMBER
 ```
 
-Start it without arguments to enter `/kody` commands line by line and continue through finding pages in the same process. Send `/kody help` in Feishu or Lark to see the commands. `/kody status`, `/kody review`, `/kody sync`, and `/kody findings` require the sender to use the `host` profile. Group results are sent by direct message.
+Start it without arguments to enter `/kody` commands line by line and continue through finding pages in the same process. Send `/kody help` in Feishu or Lark to see the commands. `/kody status`, `/kody review`, `/kody sync`, and `/kody findings` are restricted to the configured app owner. Changing the session profile does not change this permission. Group results are sent by direct message.
 
 The installer defaults to the CC Switch directory `~/.codex-3rdparty`, respecting an explicit `CODEX_HOME` or profile setting. Keep `~/.codex` for ChatGPT Desktop; use `-C` to select the separate project working directory. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in the selected directory's `config.toml` first.
 

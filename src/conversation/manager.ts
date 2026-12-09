@@ -6083,12 +6083,19 @@ export class ConversationManager {
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
     }
+    const 已过期 = async () => {
+      await 发送结果("Kody 命令已在派发前过期，未执行任何审查请求。");
+      await this.markMessagesFailedBestEffort([message.messageId]);
+    };
     try {
+      if (performance.now() - 收到时间 > 119_000) {
+        await 已过期();
+        return;
+      }
       const 工作树 = 工作树快照 ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
       const 剩余时间 = 120_000 - Math.ceil(Math.max(0, performance.now() - 收到时间));
       if (剩余时间 < 1_000) {
-        await 发送结果("Kody 命令已在派发前过期，未执行任何审查请求。");
-        await this.markMessagesFailedBestEffort([message.messageId]);
+        await 已过期();
         return;
       }
       const 结果 = await this.options.codex.执行原生命令({

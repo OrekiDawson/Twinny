@@ -6721,7 +6721,8 @@ describe("ConversationManager", () => {
     const 首个结果 = deferred<{ display: string }>();
     const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
     const lark = createLarkResponder();
-    const manager = createManager({ repository, codex, lark });
+    const 确保工作区 = vi.fn(() => "/tmp/twinny/workspace");
+    const manager = createManager({ repository, codex, lark, ensureWorkspace: 确保工作区 });
 
     manager.submitIncoming(message("kody_first", "/kody status"));
     await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
@@ -6735,6 +6736,7 @@ describe("ConversationManager", () => {
       "kody_expired", expect.stringContaining("派发前过期")
     ));
     expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+    expect(确保工作区).toHaveBeenCalledTimes(1);
     expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_expired"]);
   });
 
@@ -19272,6 +19274,7 @@ function createManager(options: {
   botOpenId?: string;
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
+  ensureWorkspace?: (key: string) => string;
   readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
   readGeneratedImage?: ((codexHome: string, relative: string) => Promise<Buffer>) | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
@@ -19285,7 +19288,7 @@ function createManager(options: {
     config: managerConfig,
     repository: options.repository ?? createRepository().repository,
     workspaces: {
-      ensureWorkspace: (key) => path.join(workspaceRoot, key)
+      ensureWorkspace: options.ensureWorkspace ?? ((key) => path.join(workspaceRoot, key))
     },
     readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative) => {
       const target = await fs.promises.realpath(path.join(workspace, relative));
