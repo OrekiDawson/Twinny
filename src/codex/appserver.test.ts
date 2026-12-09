@@ -554,7 +554,9 @@ describe("CodexAppServer", () => {
         status: "completed",
         durationMs: 7
       });
-      fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "gpt-6.1-terra"\n');
+      expect(fs.readFileSync(configPath, "utf8")).toBe(originalConfig);
+      const editedConfig = 'model = "gpt-6.1-terra"\n';
+      fs.writeFileSync(configPath, editedConfig);
       await expect(server.startTurn({
         threadId: "thread-existing",
         text: "after provider switch",
@@ -745,7 +747,7 @@ describe("CodexAppServer", () => {
           turnId: "turn-1"
         }
       });
-      expect(fs.readFileSync(configPath, "utf8")).toBe(originalConfig);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(editedConfig);
     } finally {
       await server.stop();
     }
