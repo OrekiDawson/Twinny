@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 use twinny_core::Kody服务::{Kody服务, Kody调用者, Kody运行上下文};
@@ -23,6 +23,10 @@ async fn main() -> std::process::ExitCode {
             eprintln!("命令参数必须是有效的 Unicode 文本");
             return std::process::ExitCode::FAILURE;
         };
+        if 输入.iter().any(String::is_empty) {
+            eprintln!("命令参数不能是空字符串");
+            return std::process::ExitCode::FAILURE;
+        }
         let 命令 = 输入
             .iter()
             .map(|项| format!("\"{}\"", 项.replace('\\', "\\\\").replace('"', "\\\"")))
@@ -32,7 +36,10 @@ async fn main() -> std::process::ExitCode {
             eprintln!("命令超过 64 KiB 上限");
             return std::process::ExitCode::FAILURE;
         }
-        return if 执行(&服务, &工作树, &format!("/kody {命令}")).await {
+        return if 执行(&服务, &工作树, &format!("/kody {命令}"))
+            .await
+            .unwrap_or(false)
+        {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::FAILURE
@@ -51,7 +58,10 @@ async fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::FAILURE;
             }
             Ok(_) if 输入.trim().is_empty() => continue,
-            Ok(_) => 全部成功 &= 执行(&服务, &工作树, &输入).await,
+            Ok(_) => match 执行(&服务, &工作树, &输入).await {
+                Ok(成功) => 全部成功 &= 成功,
+                Err(()) => return std::process::ExitCode::FAILURE,
+            },
             Err(错误) => {
                 eprintln!("读取命令失败：{错误}");
                 return std::process::ExitCode::FAILURE;
@@ -65,7 +75,9 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-async fn 执行(服务: &Kody服务, 工作树: &std::path::Path, 输入: &str) -> bool {
+async fn 执行(
+    服务: &Kody服务, 工作树: &std::path::Path, 输入: &str
+) -> Result<bool, ()> {
     let 上下文 = Kody运行上下文 {
         工作树: 工作树.to_owned(),
         配置指纹: "native-context-v1".into(),
@@ -75,12 +87,16 @@ async fn 执行(服务: &Kody服务, 工作树: &std::path::Path, 输入: &str) 
     };
     match 服务.执行(输入, &上下文).await {
         Ok(结果) => {
-            println!("{结果}");
-            true
+            let mut 输出 = io::stdout().lock();
+            if let Err(错误) = writeln!(输出, "{结果}").and_then(|()| 输出.flush()) {
+                eprintln!("输出结果失败：{错误}。命令可能已经执行，请先核实状态再重试。");
+                return Err(());
+            }
+            Ok(true)
         }
         Err(错误) => {
             eprintln!("{错误}");
-            false
+            Ok(false)
         }
     }
 }

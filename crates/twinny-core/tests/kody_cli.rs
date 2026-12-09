@@ -9,6 +9,10 @@ fn 参数模式执行真实路由并报告无效命令() {
     let 结果: serde_json::Value = serde_json::from_slice(&帮助.stdout).unwrap();
     assert_eq!(结果["command"]["namespace"], "kody");
 
+    let 空参数 = Command::new(程序).args(["help", ""]).output().unwrap();
+    assert!(!空参数.status.success());
+    assert!(String::from_utf8_lossy(&空参数.stderr).contains("空字符串"));
+
     let 无效 = Command::new(程序).arg("unknown command").output().unwrap();
     assert!(!无效.status.success());
 }
@@ -132,4 +136,20 @@ fn 工作树路径排在前面时仍能发现外部安装() {
     assert!(根目录.join("installed.txt.node").exists());
     assert!(安装标记.exists());
     std::fs::remove_dir_all(根目录).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn 输出失败时报告命令可能已经执行() {
+    let 输出设备 = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let 输出 = Command::new(env!("CARGO_BIN_EXE_twinny-kody"))
+        .arg("help")
+        .stdout(Stdio::from(输出设备))
+        .output()
+        .unwrap();
+    assert!(!输出.status.success());
+    assert!(String::from_utf8_lossy(&输出.stderr).contains("命令可能已经执行"));
 }
