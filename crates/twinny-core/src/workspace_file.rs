@@ -1,0 +1,409 @@
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+use std::io::{self, Read};
+use std::path::{Component, Path};
+
+#[derive(Debug, thiserror::Error)]
+pub enum 附件读取错误 {
+    #[error("attachment is outside allowed roots")]
+    不在授权范围,
+    #[error(transparent)]
+    读取(#[from] io::Error),
+}
+
+/// 工作区优先。工作区打开失败时，不向其他配置域查找同名文件。
+pub fn 读取附件(
+    工作区: &Path,
+    文件: &Path,
+    配置域: Option<&Path>,
+    上限: usize,
+) -> Result<Vec<u8>, 附件读取错误> {
+    if !工作区.is_absolute() || !文件.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment path").into());
+    }
+    if let Some(相对) = 授权相对路径(工作区, 文件) {
+        return Ok(read_workspace_file(工作区, 相对, 上限)?);
+    }
+    if let Some(配置域) = 配置域
+        && 配置域.is_absolute()
+        && let Some(相对) = 授权相对路径(&配置域.join("generated_images"), 文件)
+    {
+        return Ok(read_generated_image(配置域, 相对, 上限)?);
+    }
+    Err(附件读取错误::不在授权范围)
+}
+
+#[cfg(not(windows))]
+fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
+    文件.strip_prefix(根).ok()
+}
+
+#[cfg(windows)]
+fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
+    let mut 组件 = 文件.components();
+    for 预期 in 根.components() {
+        let 预期 = 预期.as_os_str();
+        let 实际 = 组件.next()?.as_os_str();
+        if !实际.eq_ignore_ascii_case(预期)
+            && 实际.to_str()?.to_lowercase() != 预期.to_str()?.to_lowercase()
+        {
+            return None;
+        }
+    }
+    Some(组件.as_path())
+}
+
+/// Open a regular file relative to the trusted workspace handle and read it once.
+pub fn read_workspace_file(root: &Path, relative: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_file(root, relative, max_bytes, false)
+}
+
+pub fn read_generated_image(root: &Path, relative: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_file(root, relative, max_bytes, true)
+}
+
+fn read_file(
+    root: &Path,
+    relative: &Path,
+    max_bytes: usize,
+    generated: bool,
+) -> io::Result<Vec<u8>> {
+    if !root.is_absolute()
+        || relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid workspace path",
+        ));
+    }
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let dir = if generated {
+        let parent = dir.into_std_file();
+        Dir::from_std_file(cap_primitives::fs::open_dir_nofollow(
+            &parent,
+            Path::new("generated_images"),
+        )?)
+    } else {
+        dir
+    };
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK);
+    }
+    let file = dir.open_with(relative, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn 附件只能在当前工作区及当前配置域生成目录中读取() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-attachment-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let workspace = root.join("workspace");
+        let adjacent = root.join("workspace-other");
+        let home = root.join("codex");
+        let other_home = root.join("codex-other");
+        let file = workspace.join("..report.txt");
+        let generated = home.join("generated_images").join("image.png");
+        let other = other_home.join("generated_images").join("image.png");
+        for (target, bytes) in [
+            (&file, b"workspace".as_slice()),
+            (&generated, b"generated".as_slice()),
+            (&other, b"outside".as_slice()),
+            (&adjacent.join("..report.txt"), b"outside".as_slice()),
+        ] {
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, bytes).unwrap();
+        }
+
+        assert_eq!(读取附件(&workspace, &file, None, 64).unwrap(), b"workspace");
+        assert_eq!(
+            读取附件(&workspace, &generated, Some(&home), 64).unwrap(),
+            b"generated"
+        );
+        for target in [&generated, &other, &adjacent.join("..report.txt")] {
+            assert!(matches!(
+                读取附件(&workspace, target, None, 64),
+                Err(附件读取错误::不在授权范围)
+            ));
+        }
+        assert!(matches!(
+            读取附件(&workspace, &other, Some(&home), 64),
+            Err(附件读取错误::不在授权范围)
+        ));
+        assert!(
+            读取附件(
+                &workspace,
+                &workspace.join("../workspace-other/..report.txt"),
+                Some(&home),
+                64
+            )
+            .is_err()
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 文件范围以完整的路径组件匹配大小写变体() {
+        let root = Path::new(r"C:\Twinny\Übersicht");
+        assert_eq!(
+            授权相对路径(root, Path::new(r"c:\TWINNY\übersicht\..report.txt")),
+            Some(Path::new("..report.txt"))
+        );
+        assert!(授权相对路径(root, Path::new(r"c:\TWINNY\übersicht-other\report.txt")).is_none());
+    }
+
+    #[test]
+    fn generated_images_are_confined_to_their_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-generated-cap-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let generated = root.join("generated_images");
+        let secrets = root.join("secrets");
+        fs::create_dir_all(&generated).unwrap();
+        fs::create_dir(&secrets).unwrap();
+        fs::write(generated.join("image.png"), b"image").unwrap();
+        fs::write(secrets.join("private.png"), b"private").unwrap();
+        assert_eq!(
+            read_generated_image(&root, Path::new("image.png"), 32).unwrap(),
+            b"image"
+        );
+        assert!(read_generated_image(&root, Path::new("../secrets/private.png"), 32).is_err());
+        #[cfg(unix)]
+        let create_link =
+            |link: &Path, target: &Path| std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        let create_link = |link: &Path, target: &Path| {
+            use std::os::windows::process::CommandExt;
+            assert!(
+                std::process::Command::new("cmd.exe")
+                    .creation_flags(0x08000000)
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        #[cfg(unix)]
+        let remove_link = |link: &Path| fs::remove_file(link).unwrap();
+        #[cfg(windows)]
+        let remove_link = |link: &Path| fs::remove_dir(link).unwrap();
+        create_link(&generated.join("link"), &secrets);
+        assert!(read_generated_image(&root, Path::new("link/private.png"), 32).is_err());
+        remove_link(&generated.join("link"));
+        fs::remove_file(generated.join("image.png")).unwrap();
+        fs::remove_dir(&generated).unwrap();
+        create_link(&generated, &secrets);
+        assert!(read_generated_image(&root, Path::new("private.png"), 32).is_err());
+        remove_link(&generated);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restricts_relative_reads_and_size() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-cap-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("inside"), b"inside").unwrap();
+        assert_eq!(
+            read_workspace_file(&root, Path::new("inside"), 6).unwrap(),
+            b"inside"
+        );
+        assert!(read_workspace_file(&root, Path::new("inside"), 5).is_err());
+        assert!(read_workspace_file(&root, Path::new("../outside"), 32).is_err());
+        assert!(read_workspace_file(&root, &root.join("inside"), 32).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_without_waiting_for_writer() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-fifo-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(root.join("pipe"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let test_root = root.clone();
+        std::thread::spawn(move || {
+            send.send(read_workspace_file(&test_root, Path::new("pipe"), 32).is_err())
+                .unwrap()
+        });
+        assert!(
+            receive
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_that_leave_workspace() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!(
+            "twinny-symlink-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = base.join("workspace");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(base.join("outside"), b"secret").unwrap();
+        symlink(base.join("outside"), root.join("link")).unwrap();
+        assert!(read_workspace_file(&root, Path::new("link"), 100).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junction_replacement_cannot_read_outside() {
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::process::CommandExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let base = std::env::temp_dir().join(format!(
+            "twinny-junction-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = base.join("workspace");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), b"outside secret").unwrap();
+        let swap = root.join("swap");
+        let create_junction = |link: &Path, target: &Path| {
+            std::process::Command::new("cmd.exe")
+                .creation_flags(0x08000000)
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(create_junction(&swap, &outside), "junction creation failed");
+        assert_ne!(
+            fs::symlink_metadata(&swap).unwrap().file_attributes() & 0x400,
+            0
+        );
+        assert_eq!(fs::read(swap.join("file")).unwrap(), b"outside secret");
+        assert!(read_workspace_file(&root, Path::new("swap/file"), 128).is_err());
+        fs::remove_dir(&swap).unwrap();
+        fs::create_dir(&swap).unwrap();
+        fs::write(swap.join("file"), b"inside").unwrap();
+        assert_eq!(
+            read_workspace_file(&root, Path::new("swap/file"), 128).unwrap(),
+            b"inside"
+        );
+        fs::remove_file(swap.join("file")).unwrap();
+        fs::remove_dir(&swap).unwrap();
+        let stop = Arc::new(AtomicBool::new(true));
+        let running = stop.clone();
+        let count = Arc::new(AtomicUsize::new(0));
+        let created = count.clone();
+        let (ready, started) = std::sync::mpsc::sync_channel(1);
+        let replace = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if !running.load(Ordering::Relaxed) {
+                    break;
+                }
+                if create_junction(&swap, &outside) {
+                    if created.fetch_add(1, Ordering::Relaxed) == 0 {
+                        ready.send(()).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    let _ = fs::remove_dir(&swap);
+                }
+                if fs::create_dir(&swap).is_ok() {
+                    let _ = fs::write(swap.join("file"), b"inside");
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    let _ = fs::remove_file(swap.join("file"));
+                    let _ = fs::remove_dir(&swap);
+                }
+            }
+        });
+        started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        for _ in 0..5000 {
+            if let Ok(bytes) = read_workspace_file(&root, Path::new("swap/file"), 128) {
+                assert!(bytes.is_empty() || bytes == b"inside");
+            }
+        }
+        stop.store(false, Ordering::Relaxed);
+        replace.join().unwrap();
+        assert!(
+            count.load(Ordering::Relaxed) > 0,
+            "race did not create a junction"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+}

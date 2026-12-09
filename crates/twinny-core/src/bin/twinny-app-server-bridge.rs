@@ -2012,6 +2012,32 @@ async fn 运行(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-attachment")) {
+        use twinny_core::workspace_file::{读取附件, 附件读取错误};
+        let 结果 = match (args.next(), args.next(), args.next(), args.next()) {
+            (Some(工作区), Some(文件), 配置域, None) => 读取附件(
+                std::path::Path::new(&工作区),
+                std::path::Path::new(&文件),
+                配置域.as_deref().map(std::path::Path::new),
+                30 * 1024 * 1024,
+            )
+            .and_then(|字节| Ok(io::stdout().lock().write_all(&字节)?)),
+            _ => Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment arguments").into(),
+            ),
+        };
+        if let Err(错误) = 结果 {
+            eprintln!("attachment read failed: {错误}");
+            std::process::exit(if matches!(错误, 附件读取错误::不在授权范围) {
+                3
+            } else {
+                1
+            });
+        }
+        return;
+    }
     let (输入发送, 输入) = mpsc::channel(队列上限);
     输入线程(输入发送);
     let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
