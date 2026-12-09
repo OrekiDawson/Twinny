@@ -62,18 +62,28 @@ function verifyInstalledRetry() {
       TWINNY_TEST_ARGS: JSON.stringify(args)
     });
   };
-  if (!retry(["--help"]).includes("set-default")) throw new Error("Installed retry help is unavailable");
+  if (!retry(["--help"]).includes("reset-defaults")) throw new Error("Installed retry help is unavailable");
   const configure = (home, ...args) => JSON.parse(retry([process.execPath, home, root, ...args]));
   configure(firstHome, "set-default", "request", "0");
   if (configure(firstHome, "show-default").requestMaxRetries !== 0 ||
       configure(secondHome, "show-default").requestMaxRetries !== null) {
     throw new Error("Installed retry command did not persist zero in the selected domain");
   }
+  configure(firstHome, "set-default", "stream", "4");
   configure(firstHome, "set-default", "request", "inherit");
-  if (configure(firstHome, "show-default").requestMaxRetries !== null) {
+  const single = configure(firstHome, "show-default");
+  if (single.requestMaxRetries !== null || single.streamMaxRetries !== 4) {
     throw new Error("Installed retry command did not restore inheritance");
   }
-  if (process.platform === "win32" && !retry(["--help"], "ps1").includes("set-default")) {
+  configure(firstHome, "set-default", "request", "0");
+  configure(secondHome, "set-default", "request", "7");
+  configure(firstHome, "reset-defaults");
+  const restored = configure(firstHome, "show-default");
+  if (restored.requestMaxRetries !== null || restored.streamMaxRetries !== null ||
+      configure(secondHome, "show-default").requestMaxRetries !== 7) {
+    throw new Error("Installed retry command did not restore both defaults in the selected domain");
+  }
+  if (process.platform === "win32" && !retry(["--help"], "ps1").includes("reset-defaults")) {
     throw new Error("Installed PowerShell retry help is unavailable");
   }
 }
