@@ -5,7 +5,13 @@ import messages from "./messages.json";
 import { ResetSettingButton } from "./ResetSettingButton";
 
 type Labels = (typeof messages)["en-US"]["providers"];
-type Preset = { id: string; name: string; codexBaseUrl: string; guide: string; keyEnvironmentVariable: string };
+type Preset = {
+  id: string;
+  name: string;
+  codexBaseUrl: string;
+  keyEnvironmentVariable: string;
+  verification: { inference: string; codexVersion?: string };
+};
 
 export function ProviderPresets({ labels }: { labels: Labels }) {
   const [presets, setPresets] = useState<Preset[]>([]);
@@ -65,7 +71,9 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
         </select>
       </label>
       {preset && <>
-        <p>{labels.unverified}</p>
+        <p>{preset.verification.inference === "verified" && preset.verification.codexVersion
+          ? labels.verified.replace("{version}", preset.verification.codexVersion)
+          : labels.unverified}</p>
         <label>{labels.endpoint}<input type="url" value={endpoint} maxLength={2048} required
           disabled={busy} onChange={event => { setEndpoint(event.target.value); setPreview(""); }} /></label>
         <ResetSettingButton label={labels.reset} setting={labels.endpoint} atDefault={endpoint === preset.codexBaseUrl}

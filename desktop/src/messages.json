@@ -156,6 +156,7 @@
       "keyVariable": "API key environment variable",
       "preview": "Preview Codex profile",
       "profile": "Codex profile preview",
+      "verified": "Responses streaming verified with Codex {version}. Available features may vary by model and account.",
       "unverified": "The API endpoint requires a key. This provider still needs a live inference test.",
       "invalid": "Check the API address, model and reasoning effort.",
       "unavailable": "Provider presets are unavailable."
@@ -318,6 +319,7 @@
       "keyVariable": "API Key 环境变量",
       "preview": "预览 Codex 配置",
       "profile": "Codex 配置预览",
+      "verified": "已用 Codex {version} 验证 Responses 流式输出。可用功能因模型和账号而异。",
       "unverified": "接口需要 API Key。此供应商的真实推理尚待验证。",
       "invalid": "请检查 API 地址、模型及推理强度。",
       "unavailable": "无法读取供应商预设。"

@@ -12,22 +12,23 @@
       "codexBaseUrl": "https://kimiarena.com/v1",
       "keyEnvironmentVariable": "TWINNY_KIMIARENA_API_KEY",
       "endpoints": {
-        "openaiResponses": "authenticationRequired",
+        "openaiResponses": "verified",
         "openaiChatCompletions": "authenticationRequired",
         "anthropicMessages": "authenticationRequired",
-        "geminiModels": "authenticationRequired",
-        "openaiModels": "authenticationRequired"
+        "geminiModels": "notAvailableWithTestKey",
+        "openaiModels": "verified"
       },
       "features": {
-        "streaming": "unverified",
+        "streaming": "verified",
         "tools": "unverified",
         "reasoningEffort": "unverified",
         "quota": "unverified"
       },
       "verification": {
         "checkedOn": "2026-12-09",
-        "inference": "unverified",
-        "guide": "signInRequired"
+        "inference": "verified",
+        "guide": "signInRequired",
+        "codexVersion": "0.174.0"
       }
     }
   ]
