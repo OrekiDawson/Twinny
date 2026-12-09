@@ -81,6 +81,11 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 .settings-content { min-width: 0; padding: var(--space-8) clamp(16px, 5vw, 48px); }
 .settings-content form { margin-block: var(--space-3); }
 .settings-content label > input, .settings-content label > select { margin-block-start: var(--space-1); }
+.settings-disclosure { padding-block: var(--space-2); border-top: 1px solid var(--outline-variant); }
+.settings-disclosure > summary { cursor: pointer; padding-block: var(--space-1); font-weight: var(--weight-medium); }
+.provider-connection { display: grid; justify-items: start; gap: var(--space-2); padding-block: var(--space-2); }
+.provider-connection label { width: 100%; }
+.provider-connection p { margin: 0; overflow-wrap: anywhere; }
 .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); align-items: center; gap: var(--space-3); padding-block: var(--space-4); border-top: 1px solid var(--outline-variant); }
 .setting-row label { display: grid; gap: var(--space-1); }
 .setting-row .settings-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; }

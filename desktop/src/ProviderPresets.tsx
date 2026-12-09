@@ -70,13 +70,6 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
         </select>
       </label>
       {preset && <>
-        <p>{preset.verification.inference === "verified" && preset.verification.codexVersion
-          ? labels.verified.replace("{version}", preset.verification.codexVersion)
-          : labels.unverified}</p>
-        <label>{labels.endpoint}<input type="url" value={endpoint} maxLength={2048} required
-          disabled={busy} onChange={event => { setEndpoint(event.target.value); setPreview(""); }} /></label>
-        <ResetSettingButton label={labels.reset} setting={labels.endpoint} atDefault={endpoint === preset.codexBaseUrl}
-          disabled={busy} onReset={() => { setEndpoint(preset.codexBaseUrl); setPreview(""); }} />
         <label>{labels.model}<input value={model} maxLength={256} disabled={busy}
           onChange={event => { setModel(event.target.value); setPreview(""); }} /></label>
         <ResetSettingButton label={labels.reset} setting={labels.model} atDefault={!model}
@@ -88,7 +81,23 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
         </label>
         <ResetSettingButton label={labels.reset} setting={labels.effort} atDefault={!effort}
           disabled={busy} onReset={() => { setEffort(""); setPreview(""); }} />
-        <p>{labels.keyVariable} <code>{preset.keyEnvironmentVariable}</code></p>
+        <details className="settings-disclosure">
+          <summary>{labels.connection}</summary>
+          <div className="provider-connection">
+            <label>{labels.endpoint}<input type="url" value={endpoint} maxLength={2048}
+              disabled={busy} onInvalid={event => {
+                const disclosure = event.currentTarget.closest("details");
+                if (disclosure) disclosure.open = true;
+              }}
+              onChange={event => { setEndpoint(event.target.value); setPreview(""); }} /></label>
+            <ResetSettingButton label={labels.reset} setting={labels.endpoint} atDefault={endpoint === preset.codexBaseUrl}
+              disabled={busy} onReset={() => { setEndpoint(preset.codexBaseUrl); setPreview(""); }} />
+            <p>{labels.keyVariable} <code>{preset.keyEnvironmentVariable}</code></p>
+            <p>{preset.verification.inference === "verified" && preset.verification.codexVersion
+              ? labels.verified.replace("{version}", preset.verification.codexVersion)
+              : labels.unverified}</p>
+          </div>
+        </details>
         <button type="submit" disabled={busy}>{labels.preview}</button>
       </>}
     </form>

@@ -6,7 +6,7 @@ import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
 import { useAppearance, useShowReadyWindow, type LanguagePreference, type ThemePreference } from "./theme";
 
-type SettingsPage = "appearance" | "providers" | "retry";
+type SettingsPage = "appearance" | "models" | "advanced";
 
 export function SettingsWindow() {
   const { appearance, unavailable, labels } = useAppearance();
@@ -16,8 +16,8 @@ export function SettingsWindow() {
   const [failed, setFailed] = useState(false);
   const pages: { id: SettingsPage; label: string; icon: SymbolName }[] = [
     { id: "appearance", label: labels.appearance.title, icon: "appearance" },
-    { id: "providers", label: labels.providers.title, icon: "providers" },
-    { id: "retry", label: labels.retry.title, icon: "retry" },
+    { id: "models", label: labels.settingsPages.models, icon: "providers" },
+    { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
   ];
 
   async function updateSettings(command: string, value: Record<string, string>) {
@@ -79,13 +79,19 @@ export function SettingsWindow() {
         </div>}
         {(failed || unavailable) && <p role="alert">{labels.appearance.unavailable}</p>}
       </section>
-      <section id="providers" hidden={page !== "providers"}>
-        <h1>{labels.providers.title}</h1>
-        <ProviderPresets labels={labels.providers} />
+      <section id="models" hidden={page !== "models"}>
+        <h1>{labels.settingsPages.models}</h1>
+        <details className="settings-disclosure">
+          <summary>{labels.providers.title}</summary>
+          <ProviderPresets labels={labels.providers} />
+        </details>
       </section>
-      <section id="retry" hidden={page !== "retry"}>
-        <h1>{labels.retry.title}</h1>
-        <RetrySettings labels={labels.retry} />
+      <section id="advanced" hidden={page !== "advanced"}>
+        <h1>{labels.settingsPages.advanced}</h1>
+        <details className="settings-disclosure">
+          <summary>{labels.retry.title}</summary>
+          <RetrySettings labels={labels.retry} />
+        </details>
       </section>
     </main>
   </div>;

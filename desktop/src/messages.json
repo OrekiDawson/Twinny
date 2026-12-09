@@ -136,7 +136,8 @@
     "directoryInvalid": "Select an existing local folder.",
     "directoryUnavailable": "Check the working directory path and try again.",
     "providers": {
-      "title": "Provider presets",
+      "title": "Add a provider from a preset",
+      "connection": "Connection details",
       "provider": "Model provider",
       "select": "Select provider",
       "endpoint": "API address",
@@ -160,6 +161,7 @@
       "unavailable": "Provider presets are unavailable."
     },
     "settings": "Settings",
+    "settingsPages": { "models": "Models", "advanced": "Advanced" },
     "nativeMenuUnavailable": "Couldn’t open settings. Try again from the main window.",
     "nativeMenu": {
       "settings": "Settings",
@@ -354,7 +356,8 @@
     "directoryInvalid": "请选择有效的本地目录。",
     "directoryUnavailable": "请检查工作目录路径后重试。",
     "providers": {
-      "title": "供应商预设",
+      "title": "从预设添加供应商",
+      "connection": "连接参数",
       "provider": "模型供应商",
       "select": "选择供应商",
       "endpoint": "API 地址",
@@ -378,6 +381,7 @@
       "unavailable": "无法读取供应商预设。"
     },
     "settings": "设置",
+    "settingsPages": { "models": "模型", "advanced": "高级" },
     "nativeMenuUnavailable": "无法打开设置，请在主窗口重试。",
     "nativeMenu": {
       "settings": "设置",
