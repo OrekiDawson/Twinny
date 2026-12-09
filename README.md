@@ -89,7 +89,7 @@ $Kody = Join-Path (npm root -g) "codex-twinny-bridge/dist/native/x86_64-pc-windo
 & $Kody status --repo OWNER/REPO --pr 编号
 ```
 
-无参数启动时可逐行输入 `/kody` 命令，并在同一进程中继续读取意见分页。飞书中的 `/kody` 工程操作要求发送者使用 `host` profile，群聊结果通过私信发送。
+无参数启动时可逐行输入 `/kody` 命令，并在同一进程中继续读取意见分页。在飞书或 Lark 中发送 `/kody help` 可查看命令。`/kody status`、`/kody review`、`/kody sync` 和 `/kody findings` 要求发送者使用 `host` profile，群聊结果通过私信发送。
 
 安装向导会询问 Codex 程序路径、凭据方式与会话目录，并引导你完成飞书机器人注册、owner 授权及开发者后台配置。
 
