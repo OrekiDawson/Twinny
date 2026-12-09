@@ -317,6 +317,7 @@ fn 旧目标入口拒绝请求且不写入上游() {
 #[test]
 fn 桥接统一解析kody命令且无效目标返回稳定错误() {
     let (mut 桥, dir) = 启动();
+    let 不存在的工作树 = dir.join("不存在的工作树");
     桥.send(json!({
         "type":"command/parse",
         "requestId":"parse",
@@ -371,7 +372,7 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
         "type":"command/execute",
         "requestId":"readonly-after-write-deadline",
         "input":"/kody help",
-        "cwd":dir,
+        "cwd":不存在的工作树,
         "actorProfile":"host",
         "deadlineEpochMs":截止毫秒,
         "reviewStartDeadlineEpochMs":1,
@@ -381,22 +382,24 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
         只读["result"]["command"]["command"]["action"], "help",
         "{只读}"
     );
-    桥.send(json!({
-        "type":"command/execute",
-        "requestId":"guest",
-        "input":"/kody status",
-        "cwd":dir,
-        "actorProfile":"guest",
-        "deadlineEpochMs":截止毫秒,
-    }));
-    let 拒绝 = 桥.next();
-    assert_eq!(拒绝["error"]["code"], "COMMAND_PERMISSION_DENIED", "{拒绝}");
+    for 工作树 in [&dir, &不存在的工作树] {
+        桥.send(json!({
+            "type":"command/execute",
+            "requestId":"guest",
+            "input":"/kody status",
+            "cwd":工作树,
+            "actorProfile":"guest",
+            "deadlineEpochMs":截止毫秒,
+        }));
+        let 拒绝 = 桥.next();
+        assert_eq!(拒绝["error"]["code"], "COMMAND_PERMISSION_DENIED", "{拒绝}");
+    }
 
     桥.send(json!({
         "type":"command/execute",
         "requestId":"missing-worktree",
         "input":"/kody review",
-        "cwd":dir.join("missing-worktree"),
+        "cwd":不存在的工作树,
         "actorProfile":"host",
         "deadlineEpochMs":截止毫秒,
     }));

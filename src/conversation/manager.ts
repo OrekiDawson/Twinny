@@ -2914,12 +2914,8 @@ export class ConversationManager {
       }
       state.待执行Kody消息.add(message.messageId);
       void state.Kody命令队列.enqueue(async () => {
-        if (!state.待执行Kody消息.delete(message.messageId)) return;
-        if (this.shuttingDown) {
-          await this.markMessagesFailedBestEffort([message.messageId]);
-          return;
-        }
-        await this.handleKodyCommand(工作树, context, message, 原生命令输入, 收到时间);
+        if (this.shuttingDown || !state.待执行Kody消息.has(message.messageId)) return;
+        await this.handleKodyCommand(state, 工作树, context, message, 原生命令输入, 收到时间);
       }).catch(async (error) => {
         await this.markMessagesFailedBestEffort([message.messageId]);
         await this.handleSubmittedMessageFailure(message, error);
@@ -6060,6 +6056,7 @@ export class ConversationManager {
   }
 
   private async handleKodyCommand(
+    state: ConversationState,
     工作树快照: string | undefined,
     context: MessageContext,
     message: IncomingLarkMessage,
@@ -6079,16 +6076,19 @@ export class ConversationManager {
       }
     };
     if (!this.options.codex.执行原生命令) {
+      state.待执行Kody消息.delete(message.messageId);
       await 发送结果("Kody 原生命令路由不可用，未执行任何审查请求。");
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
     }
     const 未派发 = async (剩余时间: number) => {
+      state.待执行Kody消息.delete(message.messageId);
       await 发送结果(剩余时间 <= 0
         ? "Kody 命令已在派发前过期，未执行任何审查请求。"
         : "Kody 命令剩余时间不足，未派发，也未执行任何审查请求。");
       await this.markMessagesFailedBestEffort([message.messageId]);
     };
+    let 已交给原生桥 = false;
     try {
       const 初始剩余时间 = 120_000 - Math.max(0, performance.now() - 收到时间);
       if (初始剩余时间 < 1_000) {
@@ -6096,12 +6096,15 @@ export class ConversationManager {
         return;
       }
       const 工作树 = 工作树快照 ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
+      if (this.shuttingDown || !state.待执行Kody消息.has(message.messageId)) return;
       const 精确剩余时间 = 120_000 - Math.max(0, performance.now() - 收到时间);
       if (精确剩余时间 < 1_000) {
         await 未派发(精确剩余时间);
         return;
       }
       const 剩余时间 = Math.floor(精确剩余时间);
+      state.待执行Kody消息.delete(message.messageId);
+      已交给原生桥 = true;
       const 结果 = await this.options.codex.执行原生命令({
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
@@ -6114,6 +6117,7 @@ export class ConversationManager {
         : "Kody 命令已完成，但当前原生桥接未返回兼容展示；请更新 Twinny。";
       await 发送结果(显示);
     } catch (错误) {
+      if (!已交给原生桥 && (this.shuttingDown || !state.待执行Kody消息.delete(message.messageId))) return;
       await 发送结果(`Kody 命令执行失败：${toErrorMessage(错误)}`);
     }
     await this.markMessagesCompletedBestEffort([message.messageId]);

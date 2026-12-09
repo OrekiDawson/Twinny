@@ -21,9 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use twinny_core::Kody服务::{
-    Kody执行错误, Kody服务, Kody调用者, Kody运行上下文, 核验Kody工作树
-};
+use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
@@ -1734,10 +1732,7 @@ async fn 运行(
                                 截止时间: 调用截止时间,
                                 审查写入启动截止时间: Some(写入启动截止时间),
                             };
-                            let 结果 = match 核验Kody工作树(&上下文.工作树, 调用截止时间).await {
-                                Ok(()) => 服务.执行(&输入, &上下文).await,
-                                Err(错误) => Err(错误),
-                            };
+                            let 结果 = 服务.执行(&输入, &上下文).await;
                             let 帧 = match 结果 {
                                 Ok(结果) => json!({
                                     "type":"command/executeResponse",

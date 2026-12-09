@@ -326,15 +326,29 @@ impl Kody服务 {
         输入: &str,
         上下文: &Kody运行上下文,
     ) -> Result<Value, Kody执行错误> {
+        let 命令::Kody(命令) = 解析斜杠命令(输入)?;
+        if matches!(&命令, Kody命令::帮助 { .. }) {
+            let 结果 = json!({
+                "command": 命令协议值(&crate::command_router::命令::Kody(命令.clone())),
+                "capabilitiesStatus": "unknown",
+            });
+            return Ok(添加显示文本(结果, &命令));
+        }
+        if 上下文.调用者 != Kody调用者::宿主 {
+            return Err(Kody执行错误::权限拒绝);
+        }
+        if Instant::now() >= 上下文.截止时间 {
+            return Err(Kody执行错误::请求过期("命令执行"));
+        }
+        if let Kody命令::意见 { 目标, 筛选 } = &命令
+            && 筛选.快照.is_some()
+        {
+            return self
+                .续页意见(目标, 筛选, 上下文)
+                .map(|结果| 添加显示文本(结果, &命令));
+        }
         #[cfg(windows)]
-        if self.默认程序 && 上下文.调用者 == Kody调用者::宿主 {
-            let 命令::Kody(命令) = 解析斜杠命令(输入)?;
-            if matches!(&命令, Kody命令::帮助 { .. })
-                || matches!(&命令, Kody命令::意见 { 筛选, .. } if 筛选.快照.is_some())
-                || Instant::now() >= 上下文.截止时间
-            {
-                return self.执行内部(输入, 上下文).await;
-            }
+        if self.默认程序 {
             let 解析 = 解析Windows程序(Some(上下文.工作树.clone()));
             let (kodus程序, gh程序, git程序, 搜索路径) =
                 tokio::time::timeout_at(上下文.截止时间.into(), 解析)
@@ -346,37 +360,19 @@ impl Kody服务 {
             服务.git程序 = git程序;
             服务.安全搜索路径 = Some(搜索路径);
             服务.默认程序 = false;
-            return 服务.执行内部(输入, 上下文).await;
+            return 服务.执行内部(命令, 上下文).await;
         }
-        self.执行内部(输入, 上下文).await
+        核验Kody工作树(&上下文.工作树, 上下文.截止时间).await?;
+        self.执行内部(命令, 上下文).await
     }
 
     async fn 执行内部(
         &self,
-        输入: &str,
+        命令: Kody命令,
         上下文: &Kody运行上下文,
     ) -> Result<Value, Kody执行错误> {
-        let 命令 = 解析斜杠命令(输入)?;
-        let 命令::Kody(命令) = 命令;
         let 显示命令 = 命令.clone();
         let 结果 = async {
-            if matches!(命令, Kody命令::帮助 { .. }) {
-                return Ok(json!({
-                    "command": 命令协议值(&crate::command_router::命令::Kody(命令)),
-                    "capabilitiesStatus": "unknown",
-                }));
-            }
-            if 上下文.调用者 != Kody调用者::宿主 {
-                return Err(Kody执行错误::权限拒绝);
-            }
-            if Instant::now() >= 上下文.截止时间 {
-                return Err(Kody执行错误::请求过期("命令执行"));
-            }
-            if let Kody命令::意见 { 目标, 筛选 } = &命令
-                && 筛选.快照.is_some()
-            {
-                return self.续页意见(目标, 筛选, 上下文);
-            }
             let 能力 = self.检测能力().await;
             能力
                 .确认可执行(&命令)
@@ -1348,7 +1344,6 @@ impl Kody服务 {
         目标: &目标覆盖,
         上下文: &Kody运行上下文,
     ) -> Result<定位结果, Kody执行错误> {
-        核验Kody工作树(&上下文.工作树, 上下文.截止时间).await?;
         let 分支 = self
             .运行文本(
                 &self.git程序,
@@ -2335,7 +2330,7 @@ fn 显示审查(结果: &Value) -> String {
     行.join("\n")
 }
 
-pub async fn 核验Kody工作树(
+async fn 核验Kody工作树(
     工作树: &Path, 截止时间: Instant
 ) -> Result<(), Kody执行错误> {
     const 操作: &str = "工作树检查";
@@ -2395,6 +2390,9 @@ async fn 解析Windows程序(
         let 工作树 = 工作树
             .map(|目录| 目录.canonicalize().map_err(|_| Kody执行错误::工作树无效))
             .transpose()?;
+        if 工作树.as_ref().is_some_and(|目录| !目录.is_dir()) {
+            return Err(Kody执行错误::工作树无效);
+        }
         Ok((
             查找Windows程序("kodus.cmd", 工作树.as_deref()),
             查找Windows程序("gh.exe", 工作树.as_deref()),

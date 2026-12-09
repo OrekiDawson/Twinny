@@ -6785,6 +6785,55 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_workspace_expired"]);
   });
 
+  it("does not dispatch a Kody command whose workspace becomes ready after shutdown", async () => {
+    const { repository } = createRepository();
+    const 工作区 = deferred<string>();
+    const 确保工作区 = vi.fn(() => 工作区.promise);
+    const codex = createCodex({ 执行原生命令: vi.fn() });
+    const manager = createManager({ repository, codex, ensureWorkspace: 确保工作区 });
+
+    manager.submitIncoming(message("kody_preparing", "/kody review"));
+    await waitForExpect(() => expect(确保工作区).toHaveBeenCalledTimes(1));
+    await manager.shutdown();
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_preparing"]);
+
+    工作区.resolve("/tmp/twinny/workspace");
+    await 工作区.promise;
+    expect(codex.执行原生命令).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+  });
+
+  it("leaves Kody commands in later conversations for shutdown to mark failed", async () => {
+    const { repository } = createRepository();
+    const 首个工作区 = deferred<string>();
+    const 另一个工作区 = deferred<string>();
+    const 完成状态写入 = deferred<void>();
+    vi.mocked(repository.markLarkMessagesFailed).mockImplementationOnce(() => 完成状态写入.promise);
+    const 确保工作区 = vi.fn()
+      .mockReturnValueOnce(首个工作区.promise)
+      .mockReturnValueOnce(另一个工作区.promise);
+    const codex = createCodex({ 执行原生命令: vi.fn(async () => ({ display: "完成" })) });
+    const manager = createManager({ repository, codex, ensureWorkspace: 确保工作区 });
+
+    manager.submitIncoming(message("kody_first", "/kody review"));
+    await waitForExpect(() => expect(确保工作区).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(ownerMessage("kody_second", "/kody review"));
+    await waitForExpect(() => expect(确保工作区).toHaveBeenCalledTimes(2));
+
+    const 关停 = manager.shutdown();
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_first"]);
+    另一个工作区.resolve("/tmp/twinny/second-workspace");
+    await 另一个工作区.promise;
+    完成状态写入.resolve();
+    await 关停;
+    首个工作区.resolve("/tmp/twinny/first-workspace");
+    await 首个工作区.promise;
+
+    expect(codex.执行原生命令).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_second"]);
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
+  });
+
   it("marks queued Kody commands failed during shutdown", async () => {
     const { repository } = createRepository();
     const 首个结果 = deferred<{ display: string }>();
@@ -19319,7 +19368,7 @@ function createManager(options: {
   botOpenId?: string;
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
-  ensureWorkspace?: (key: string) => string;
+  ensureWorkspace?: (key: string) => Promise<string> | string;
   readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
   readGeneratedImage?: ((codexHome: string, relative: string) => Promise<Buffer>) | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
