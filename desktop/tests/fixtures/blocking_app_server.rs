@@ -40,7 +40,7 @@ fn main() {
             } else if mode == "stream" || mode == "gui" {
                 Some("{\"id\":4,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
             } else if mode == "recovery" {
-                Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
+                Some("{\"id\":2,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"notLoaded\"},\"turns\":[{\"id\":\"fixture-turn\",\"status\":\"failed\",\"completedAt\":123,\"items\":[],\"error\":{\"message\":\"fixture failure\"}}]}}}")
             } else {
                 Some("{\"id\":3,\"result\":{\"thread\":{\"id\":\"fixture-session\",\"status\":{\"type\":\"idle\"},\"turns\":[]}}}")
             }

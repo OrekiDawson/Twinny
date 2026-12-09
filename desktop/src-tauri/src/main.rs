@@ -379,16 +379,21 @@ async fn resume_session_inner(id: String) -> Result<SessionHistory, &'static str
 fn recovery_history(value: Value, thread_id: &str, turn_id: &str) -> Result<SessionHistory, &'static str> {
     let thread = value.pointer("/result/thread").ok_or("result_unknown")?;
     if thread.get("id").and_then(Value::as_str) != Some(thread_id)
-        || thread.pointer("/status/type").and_then(Value::as_str) != Some("idle") {
+        || !matches!(thread.pointer("/status/type").and_then(Value::as_str), Some("idle" | "notLoaded")) {
         return Err("result_unknown");
     }
     let turns = thread.get("turns").and_then(Value::as_array).ok_or("result_unknown")?;
     let mut matching = turns.iter().filter(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id));
     let turn = matching.next().ok_or("result_unknown")?;
-    if matching.next().is_some() || !matches!(turn.get("status").and_then(Value::as_str), Some("completed" | "failed" | "interrupted")) {
+    let status = turn.get("status").and_then(Value::as_str).ok_or("result_unknown")?;
+    // Codex can project an unfinished historical turn as interrupted, or a
+    // non-retryable error as failed, before a terminal event is persisted.
+    if matching.next().is_some()
+        || !matches!(status, "completed" | "failed" | "interrupted")
+        || !turn.get("completedAt").and_then(Value::as_i64).is_some_and(|时间| 时间 > 0) {
         return Err("result_unknown");
     }
-    let status = turn.get("status").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+    let status = status.to_owned();
     let 已核验消息 = turn.get("items").and_then(Value::as_array).and_then(|items| {
         let mut 用户消息 = items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("userMessage"));
         let 首条 = 用户消息.next()?;
@@ -1158,17 +1163,26 @@ fn main() {
     }
 
     #[test]
-    fn recovery_requires_matching_terminal_turn_and_idle_thread() {
-        let base = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"id":"t","status":"completed","items":[]}]}}});
-        for status in ["completed", "failed", "interrupted"] {
-            let mut response = base.clone();
-            response["result"]["thread"]["turns"][0]["status"] = json!(status);
-            assert_eq!(recovery_history(response, "a", "t").unwrap().recovered_turn_status.as_deref(), Some(status));
+    fn recovery_requires_matching_persisted_terminal_turn() {
+        let base = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"id":"t","status":"completed","completedAt":123,"items":[]}]}}});
+        for 线程状态 in ["idle", "notLoaded"] {
+            for 终态 in ["completed", "failed", "interrupted"] {
+                let mut response = base.clone();
+                response["result"]["thread"]["status"]["type"] = json!(线程状态);
+                response["result"]["thread"]["turns"][0]["status"] = json!(终态);
+                let 历史 = recovery_history(response.clone(), "a", "t").unwrap();
+                assert_eq!(历史.recovered_turn_status.as_deref(), Some(终态));
+                assert!(!历史.can_send);
+                for 不可用时间 in [Value::Null, json!(0), json!("123")] {
+                    response["result"]["thread"]["turns"][0]["completedAt"] = 不可用时间;
+                    assert!(recovery_history(response.clone(), "a", "t").is_err());
+                }
+            }
         }
         let mut 带历史 = base.clone();
         带历史["result"]["thread"]["turns"] = json!([
             {"id":"previous","status":"completed","items":[{"type":"userMessage","content":[{"text":"旧消息"}]}]},
-            {"id":"t","status":"completed","items":[{"type":"userMessage","content":[{"text":"待核验消息"}]}]}
+            {"id":"t","status":"completed","completedAt":123,"items":[{"type":"userMessage","content":[{"text":"待核验消息"}]}]}
         ]);
         let 恢复 = recovery_history(带历史, "a", "t").unwrap();
         assert_eq!(恢复.recovered_user_text.as_deref(), Some("待核验消息"));
@@ -1244,35 +1258,37 @@ fn main() {
     }
 
     #[tokio::test]
-    #[ignore = "requires isolated CODEX_HOME and a real completed test turn"]
-    async fn inspect_real_cold_thread_read_and_resume() {
-        let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test thread");
-        let turn_id = std::env::var("TWINNY_TEST_TURN_ID").expect("isolated test turn");
-        let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, std::env::temp_dir(), None).await.unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(45), async {
-            process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop-test","version":"0.1.0"},"capabilities":null})).await.unwrap();
-            let cold = process.request(2, "thread/read", json!({"threadId":id,"includeTurns":true})).await.unwrap();
-            eprintln!("cold status: {}", cold.pointer("/result/thread/status/type").unwrap_or(&Value::Null));
-            eprintln!("cold turn status: {}", cold.pointer("/result/thread/turns").and_then(Value::as_array).and_then(|turns| turns.iter().find(|turn| turn.get("id").and_then(Value::as_str) == Some(&turn_id))).and_then(|turn| turn.get("status")).unwrap_or(&Value::Null));
-            assert_eq!(cold.pointer("/result/thread/id").and_then(Value::as_str), Some(id.as_str()));
-            assert_eq!(cold.pointer("/result/thread/status/type").and_then(Value::as_str), Some("notLoaded"));
-            assert!(recovery_history(cold, &id, &turn_id).is_err());
-            process.request(3, "thread/resume", json!({"threadId":id})).await.unwrap();
-            let resumed = process.request(4, "thread/read", json!({"threadId":id,"includeTurns":true})).await.unwrap();
-            eprintln!("resumed status: {}", resumed.pointer("/result/thread/status/type").unwrap_or(&Value::Null));
-            let history = recovery_history(resumed, &id, &turn_id).expect("terminal turn after resume");
-            eprintln!("resumed turn status: {}", history.recovered_turn_status.unwrap());
-        }).await;
-        process.terminate_and_wait().await.unwrap();
-        result.expect("real app-server deadline");
+    #[ignore = "requires isolated CODEX_HOME with completed and unfinished test turns"]
+    async fn checks_real_cold_turns_without_resuming_execution() {
+        let cases = [
+            ("TWINNY_TEST_SESSION_ID", "TWINNY_TEST_TURN_ID", Some("completed")),
+            ("TWINNY_TEST_INCOMPLETE_SESSION_ID", "TWINNY_TEST_INCOMPLETE_TURN_ID", None),
+        ];
         let journal = std::env::temp_dir().join(format!("twinny-real-recovery-{}.jsonl", std::process::id()));
         let registry = TurnRegistry::load(journal.clone()).unwrap();
-        let lease = registry.begin(&id).unwrap();
-        lease.mark_unknown().unwrap();
-        lease.record_turn(&turn_id).unwrap();
-        drop(lease);
-        assert!(matches!(recover_turn_inner(id.clone(), &registry).await, Err("result_unknown")));
-        assert!(matches!(registry.begin(&id), Err("result_unknown")));
+        for (线程变量, 轮次变量, 预期) in cases {
+            let id = std::env::var(线程变量).expect("isolated test thread");
+            let turn_id = std::env::var(轮次变量).expect("isolated test turn");
+            {
+                let lease = registry.begin(&id).unwrap();
+                lease.mark_unknown().unwrap();
+                lease.record_turn(&turn_id).unwrap();
+            }
+            let 结果 = recover_turn_inner(id.clone(), &registry).await;
+            match 预期 {
+                Some(终态) => {
+                    let 历史 = 结果.expect("persisted terminal turn");
+                    assert_eq!(历史.status.as_deref(), Some("notLoaded"));
+                    assert_eq!(历史.recovered_turn_status.as_deref(), Some(终态));
+                    assert!(!历史.can_send);
+                    assert!(registry.begin(&id).is_ok());
+                }
+                None => {
+                    assert!(matches!(结果, Err("result_unknown")));
+                    assert!(matches!(registry.begin(&id), Err("result_unknown")));
+                }
+            }
+        }
         std::fs::remove_file(journal).unwrap();
     }
 

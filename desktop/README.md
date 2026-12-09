@@ -16,11 +16,11 @@ The chat waits for Codex to resolve the request. Stop remains available while an
 approval is pending. Other approval types remain subject to runtime protection.
 Concurrent turns for the same session are rejected by the host. An uncertain
 turn remains blocked across restarts. Checking its result only unblocks a turn
-with a recorded turn ID and a matching terminal status in an idle thread.
-Older unknown turns without an ID remain blocked and require separate recovery.
-Cold threads may report `notLoaded`; recovery does not resume them because a
-resume can dispatch persisted queued work. They remain blocked until a safe
-way to verify the result without dispatch is available.
+with a recorded turn ID and a matching terminal status and completion timestamp
+in an idle or unloaded thread. Codex can project an unfinished turn as
+interrupted without a completion timestamp. Those turns and records without a
+turn ID remain blocked. Checking a cold turn uses `thread/read` without loading
+its execution context or dispatching queued work.
 Read-only requests close their separate App Server process after completion.
 Kody review status and
 original comments can be loaded for a local Git worktree and an optional pull
