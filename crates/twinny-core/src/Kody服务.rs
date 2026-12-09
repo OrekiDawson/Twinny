@@ -4498,7 +4498,7 @@ fn main() {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
-            截止时间: Instant::now() + Duration::from_secs(60),
+            截止时间: Instant::now() + Duration::from_secs(15),
         };
         let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
         std::fs::write(夹具.目录.join("模拟评论写入延迟"), "").unwrap();
@@ -4511,7 +4511,7 @@ fn main() {
             .await
             .expect("评论写入未启动");
             tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::advance(Duration::from_secs(16)).await;
         };
         let (结果, ()) = tokio::join!(服务.执行(&命令, &上下文), 等待写入启动);
         tokio::time::resume();
