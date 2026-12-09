@@ -228,7 +228,7 @@ function App() {
     catch { setTurnError("turnUnknown"); }
     finally { setOpening(false); }
   }
-  async function sendTurn(chat: History, text: string) {
+  async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope) {
     if (!chat.can_send || !text.trim() || opening) return;
     setOpening(true);
     setTurnError(null);
@@ -245,6 +245,8 @@ function App() {
       setHistory(await invoke<History>("send_turn", { id: chat.id, text, onEvent }));
       setPrompt("");
       setLive(previous => ({ ...previous, items: {} }));
+      if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
+      else if (scope && !archived) void refreshSessions(scope);
     } catch (error) {
       const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
       if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current = { 聊天: chat.id, 内容: text };
@@ -317,14 +319,14 @@ function App() {
     }
   }
 
-  function openScope(target: ChatScope, 保留草稿 = false) {
+  function openScope(target: ChatScope, 保留草稿 = false, 读取列表 = true) {
     clearChat(保留草稿);
     setSearchVisible(false);
     setSearch("");
     setQuery("");
     setArchived(false);
     setScope(target);
-    void refreshSessions(target, null, "", false);
+    if (读取列表) void refreshSessions(target, null, "", false);
   }
 
   function rememberProject(directory: string) {
@@ -376,9 +378,9 @@ function App() {
         target = { mode: "project", directory };
       }
       const chat = await invoke<History>("new_chat", { scope: target });
-      openScope(target, true);
+      openScope(target, true, !send);
       setHistory(chat);
-      if (send) await sendTurn(chat, prompt);
+      if (send) await sendTurn(chat, prompt, target);
     } catch (error) {
       setSessionError(chatError(error, "createChatFailed"));
     } finally {
