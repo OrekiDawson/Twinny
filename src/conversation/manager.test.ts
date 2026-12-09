@@ -30,7 +30,7 @@ import {
   ConversationManager,
   type CodexBridge,
   type ConversationRepository,
-  type LarkFileDownloader,
+  type LarkFileDownloader as 生产附件端口,
   type LarkDocCommentClient,
   type LarkDocCommentSnapshot,
   type LarkDocResolver,
@@ -17898,7 +17898,7 @@ describe("ConversationManager", () => {
     });
   });
 
-  it("recovers processing messages with active persisted goal state by resuming the goal", async () => {
+  it.each([false, true])("恢复已持久化的 Goal 时校验授权等待期间的取消（%s）", async (停止) => {
     const row = conversationRecord({ codexThreadId: "thread_recovered" });
     const record = larkMessageRecord({
       larkMessageId: "m_goal",
@@ -17921,7 +17921,9 @@ describe("ConversationManager", () => {
         })
       ]
     });
-    const 授权 = vi.fn(async () => ({ 发送: vi.fn(), 关闭: vi.fn() }));
+    const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
+    const 待授权 = deferred<typeof 句柄>();
+    const 授权 = vi.fn(() => 待授权.promise);
     const codex = createCodex({
       resumeGoal: vi.fn(async () => {
         expect(授权).toHaveBeenCalledOnce();
@@ -17942,6 +17944,18 @@ describe("ConversationManager", () => {
       goalStatus: "active",
       goalUpdatedAt: 1
     });
+    await waitForExpect(() => expect(授权).toHaveBeenCalledTimes(1));
+    if (停止) {
+      manager.submitIncoming(message("stop_during_attachment_authorization", "/stop"));
+      await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("stop_during_attachment_authorization", expect.stringContaining("任务尚未返回 turn ID")));
+      待授权.resolve(句柄);
+      await waitForExpect(() => expect(句柄.关闭).toHaveBeenCalledTimes(1));
+      expect(codex.resumeGoal).not.toHaveBeenCalled();
+      expect(codex.startTurn).not.toHaveBeenCalled();
+      expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_goal"]);
+      return;
+    }
+    待授权.resolve(句柄);
     await waitForExpect(() => expect(codex.resumeGoal).toHaveBeenCalledTimes(1));
     expect(codex.resumeGoal).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -18945,6 +18959,11 @@ describe("ConversationManager", () => {
     expect(lark.replyText).not.toHaveBeenCalledWith("m1", expect.stringContaining("Codex protocol connection closed"));
   });
 });
+
+type LarkFileDownloader = 生产附件端口 & {
+  uploadImage?(params: import("../lark/files.js").UploadLarkImageParams & { body?: Buffer }): Promise<{ imageKey: string; raw?: unknown }>;
+  uploadFile?(params: import("../lark/files.js").UploadLarkFileParams & { body?: Buffer }): Promise<{ fileKey: string; raw?: unknown }>;
+};
 
 function createManager(options: {
   repository?: ConversationRepository;

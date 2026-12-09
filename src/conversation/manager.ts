@@ -48,7 +48,7 @@ import {
   stringifyRawLarkMessageForCodex
 } from "../lark/filters.js";
 import { isLarkMessageUnavailableError } from "../lark/messages.js";
-import type { UploadLarkFileParams, UploadLarkImageParams } from "../lark/files.js";
+import type { UploadLarkImageParams } from "../lark/files.js";
 import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
@@ -563,8 +563,7 @@ export interface LarkFileDownloader {
     size: number;
     contentType?: string;
   }>;
-  uploadImage?(params: UploadLarkImageParams & { body?: Buffer }): Promise<{ imageKey: string; raw?: unknown }>;
-  uploadFile?(params: UploadLarkFileParams & { body?: Buffer }): Promise<{ fileKey: string; raw?: unknown }>;
+  uploadImage?(params: UploadLarkImageParams): Promise<{ imageKey: string }>;
 }
 
 export interface LarkMessageReader {
@@ -1170,7 +1169,7 @@ interface ActiveTurn {
   lastCodexError?: CodexErrorNotification;
   codexErrorCount?: number;
   generatedImagePaths: string[];
-  附件授权?: 飞书附件授权;
+  附件授权?: 飞书附件授权 | null;
   finalAgentMessageText?: string;
   processMessages: string[];
   sawAgentMessagePhase?: boolean;
@@ -8588,6 +8587,7 @@ export class ConversationManager {
     const runGoal = async (): Promise<void> => {
       try {
         await this.绑定附件授权(active);
+        if (state.active !== active || active.cancelRequested || active.stopPending || this.shuttingDown) return;
         const callbacks = {
           triggerOpenId: active.triggerOpenId,
           onTurnStarted: (turnId: string) => this.handleTurnStarted(state, active, turnId),
@@ -11008,6 +11008,7 @@ export class ConversationManager {
     }
     if (activeHasGoal(active)) {
       if (!this.options.codex.pauseThreadGoal) throw new Error("无法暂停 Goal：当前 Codex 不支持暂停操作。");
+      if (active.附件授权 === null) active.stopPending = true;
       const goal = await this.options.codex.pauseThreadGoal({ profile: active.profile, threadId: activeRuntimeThreadId(active) });
       if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
       if (!goal) throw new Error("尚未找到原生 Goal，无法确认暂停；请稍后重试。");
@@ -15504,11 +15505,10 @@ export class ConversationManager {
 
   private async 绑定附件授权(active: ActiveTurn) {
     if (!this.options.附件授权 || !this.options.larkFiles || this.shuttingDown) return;
-    const 授权 = await this.options.附件授权(path.resolve(active.workspace), this.options.profiles.codexHomeFor(active.profile)).catch(() => undefined);
-    if (!授权) return;
-    if (this.shuttingDown || active.cancelRequested) { 授权.关闭(); return; }
-    this.正在授权的附件.add(授权);
-    active.附件授权 = 授权;
+    active.附件授权 = null;
+    active.附件授权 = await this.options.附件授权(path.resolve(active.workspace), this.options.profiles.codexHomeFor(active.profile)).catch(() => undefined);
+    if (this.shuttingDown || active.cancelRequested || active.stopPending) return this.关闭附件授权(active);
+    if (active.附件授权) this.正在授权的附件.add(active.附件授权);
   }
 
   private 关闭附件授权(active: ActiveTurn) {
