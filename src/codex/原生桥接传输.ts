@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { Writable, type Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { TwinnyError } from "../errors.js";
+import type { CodexRequestId } from "./protocol.js";
 
 const 消息上限 = 8 * 1024 * 1024;
 const 命令等待上限 = 64;
@@ -17,17 +18,26 @@ export type Kody执行结果 = Record<string, unknown>;
 
 class 桥接写入前拒绝 extends Error {}
 
+type 待写入 = {
+  内容: string;
+  编号?: CodexRequestId;
+  已取消?: boolean;
+  原样: boolean;
+};
+
+type 写入回调 = (错误?: Error | null) => void;
+
 /** 转发请求和取消票据，读取 Rust 已封装的客户端协议流。 */
 export class 原生桥接传输 {
   readonly 协议输入: Readable;
   readonly 协议输出: Writable;
   readonly 控制方法: string;
   private 结束 = false;
-  private readonly 取消方法 = `$/twinny-cancel/${randomUUID()}`;
   private readonly 响应票据键: string;
   private readonly 票据 = new Map<string | number, number>();
   private 下个票据 = 1;
-  private readonly 排队请求 = new Map<string | number, Array<{ 已取消: boolean }>>();
+  private readonly 排队请求 = new Map<CodexRequestId, 待写入[]>();
+  private 待写字节 = 0;
 
   constructor(
     private readonly 上游输出: Readable,
@@ -38,34 +48,21 @@ export class 原生桥接传输 {
     this.控制方法 = `$/twinny-bridge/${客户端协议}`;
     this.响应票据键 = `__twinny_ticket_${客户端协议}`;
     this.协议输出 = new Writable({
-      write: (块: Buffer, _编码, 完成) => {
-        try {
-          const 消息: unknown = JSON.parse(块.toString("utf8"));
-          if (!是对象(消息)) throw new Error("invalid protocol message");
-          if (消息.method === this.取消方法 && 是对象(消息.params)) {
-            return this.写入({ type: "cancelRequest", ticket: 消息.params.ticket }, 完成);
-          }
-          if (typeof 消息.method === "string" && (typeof 消息.id === "string" || typeof 消息.id === "number")) {
-            const 队列 = this.排队请求.get(消息.id);
-            const 记录 = 队列?.shift();
-            if (队列?.length === 0) this.排队请求.delete(消息.id);
-            if (记录?.已取消) return 完成();
-            if (this.票据.has(消息.id)) return 完成(new Error("duplicate client request id"));
-            if (!Number.isSafeInteger(this.下个票据)) return 完成(new Error("request ticket exhausted"));
-            const ticket = this.下个票据++;
-            this.票据.set(消息.id, ticket);
-            return this.写入({ type: "sendCancelable", ticket, message: 消息 }, 完成);
-          }
-          // Existing TS server-request handlers use symbolic error codes; JSON-RPC
-          // requires an integer on the wire. Keep the original code in data.
-          if (typeof 消息.method !== "string" && 是对象(消息.error) && typeof 消息.error.code === "string") {
-            消息.error = { ...消息.error, code: -32603,
-              data: { twinnyCode: 消息.error.code, originalData: 消息.error.data } };
-          }
-          this.写入({ type: "send", message: 消息 }, 完成);
-        } catch {
-          完成(new Error("invalid protocol message"));
+      objectMode: true,
+      write: (项: 待写入, _编码, 完成) => {
+        const 编号 = 项.编号;
+        if (编号 === undefined) {
+          return this.写入行(项.原样 ? 项.内容 : `{"type":"send","message":${项.内容}}\n`, 完成);
         }
+        const 队列 = this.排队请求.get(编号);
+        队列?.shift();
+        if (队列?.length === 0) this.排队请求.delete(编号);
+        if (项.已取消) return 完成();
+        if (this.票据.has(编号)) return 完成(new Error("duplicate client request id"));
+        if (!Number.isSafeInteger(this.下个票据)) return 完成(new Error("request ticket exhausted"));
+        const ticket = this.下个票据++;
+        this.票据.set(编号, ticket);
+        this.写入行(`{"type":"sendCancelable","ticket":${ticket},"message":${项.内容}}\n`, 完成);
       },
       final: (完成) => {
         this.写入({ type: "close" }, (错误) => {
@@ -74,60 +71,67 @@ export class 原生桥接传输 {
         });
       }
     });
-    // Register before Writable queues the chunk: cancellation can then suppress
-    // a request that has not reached _write, without affecting a reused ID.
-    const 原写入 = this.协议输出.write.bind(this.协议输出);
-    this.协议输出.write = ((块: string | Uint8Array, 编码或回调?: BufferEncoding | ((error?: Error | null) => void), 回调?: (error?: Error | null) => void) => {
-      if (this.协议输出.destroyed || this.协议输出.writableEnded) {
-        return typeof 编码或回调 === "string" ? 原写入(块, 编码或回调, 回调) : 原写入(块, 编码或回调);
-      }
-      const 大小 = typeof 块 === "string" ? Buffer.byteLength(块, typeof 编码或回调 === "string" ? 编码或回调 : "utf8") : 块.byteLength;
-      if (大小 > 消息上限 || this.协议输出.writableLength + 大小 > 消息上限) {
-        const callback = typeof 编码或回调 === "function" ? 编码或回调 : 回调;
-        this.失败();
-        if (!this.协议输出.destroyed) this.协议输出.destroy(new Error("bridge output backlog exceeded"));
-        if (callback) queueMicrotask(() => callback(new Error("bridge output backlog exceeded")));
-        return false;
-      }
-      try {
-        const 消息: unknown = JSON.parse(typeof 块 === "string" ? 块 : Buffer.from(块).toString("utf8"));
-        if (是对象(消息) && typeof 消息.method === "string" && 消息.method !== this.取消方法 && (typeof 消息.id === "string" || typeof 消息.id === "number")) {
-          const 队列 = this.排队请求.get(消息.id) ?? [];
-          队列.push({ 已取消: false });
-          this.排队请求.set(消息.id, 队列);
+    Object.assign(this.协议输出, {
+      writeBridgeMessage: (内容: string, 编号: CodexRequestId | undefined, 回调: 写入回调) =>
+        this.安排写入({ 内容, 编号, 原样: false }, 回调),
+      cancelRequest: (编号: CodexRequestId) => {
+        const ticket = this.票据.get(编号);
+        if (ticket !== undefined) {
+          this.票据.delete(编号);
+          this.安排写入({ 内容: `{"type":"cancelRequest","ticket":${ticket}}\n`, 原样: true });
+          return;
         }
-      } catch { /* _write reports invalid JSON */ }
-      return typeof 编码或回调 === "string" ? 原写入(块, 编码或回调, 回调) : 原写入(块, 编码或回调);
-    }) as Writable["write"];
-    Object.assign(this.协议输出, { cancelRequest: (id: string | number) => {
-      const ticket = this.票据.get(id);
-      if (ticket !== undefined) {
-        this.票据.delete(id);
-        this.协议输出.write(JSON.stringify({ method: this.取消方法, params: { ticket } }));
-        return;
+        const 记录 = this.排队请求.get(编号)?.find((项) => !项.已取消);
+        if (记录) 记录.已取消 = true;
+      },
+      enableResponseTickets: () => this.响应票据键,
+      releaseResponseTickets: () => this.票据.clear(),
+      acceptResponseTicket: (编号: CodexRequestId, ticket: unknown) => {
+        if (typeof ticket !== "number" || this.票据.get(编号) !== ticket) return false;
+        this.票据.delete(编号);
+        return true;
       }
-      const 记录 = this.排队请求.get(id)?.find((项) => !项.已取消);
-      if (记录) 记录.已取消 = true;
-    }, enableResponseTickets: () => this.响应票据键,
-    releaseResponseTickets: () => { this.票据.clear(); },
-    acceptResponseTicket: (id: string | number, ticket: unknown) => {
-      if (typeof ticket !== "number" || this.票据.get(id) !== ticket) return false;
-      this.票据.delete(id);
-      return true;
-    } });
+    });
     this.协议输出.once("close", () => this.排队请求.clear());
     上游输出.on("error", () => this.失败());
     上游输入.on("error", () => this.失败());
+  }
+
+  private 安排写入(项: 待写入, 回调?: 写入回调): void {
+    if (this.结束 || this.协议输出.destroyed || this.协议输出.writableEnded) {
+      回调?.(new 桥接写入前拒绝("bridge closed"));
+      return;
+    }
+    const 大小 = Buffer.byteLength(项.内容) + (项.原样 ? 0 : 1);
+    if (this.待写字节 + 大小 > 消息上限) {
+      this.失败();
+      回调?.(new 桥接写入前拒绝("bridge output backlog exceeded"));
+      return;
+    }
+    if (项.编号 !== undefined) {
+      const 队列 = this.排队请求.get(项.编号) ?? [];
+      队列.push(项);
+      this.排队请求.set(项.编号, 队列);
+    }
+    this.待写字节 += 大小;
+    this.协议输出.write(项, (错误) => {
+      this.待写字节 -= 大小;
+      回调?.(错误);
+    });
   }
 
   发送控制(命令: Record<string, unknown>): Promise<void> {
     return new Promise((完成, 拒绝) => this.写入(命令, (错误) => 错误 ? 拒绝(错误) : 完成()));
   }
 
-  private 写入(消息: Record<string, unknown>, 完成: (错误?: Error | null) => void): void {
-    if (this.结束 || this.上游输入.destroyed || this.上游输入.writableEnded) return 完成(new 桥接写入前拒绝("bridge closed"));
+  private 写入(消息: Record<string, unknown>, 完成: 写入回调): void {
     let 行: string;
     try { 行 = `${JSON.stringify(消息)}\n`; } catch { return 完成(new 桥接写入前拒绝("invalid bridge message")); }
+    this.写入行(行, 完成);
+  }
+
+  private 写入行(行: string, 完成: 写入回调): void {
+    if (this.结束 || this.上游输入.destroyed || this.上游输入.writableEnded) return 完成(new 桥接写入前拒绝("bridge closed"));
     const 大小 = Buffer.byteLength(行);
     if (大小 > 消息上限 || this.上游输入.writableLength + 大小 > 消息上限) return 完成(new 桥接写入前拒绝("bridge input backlog exceeded"));
     this.上游输入.write(行, 完成);

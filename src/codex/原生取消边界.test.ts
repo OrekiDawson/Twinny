@@ -97,7 +97,7 @@ describe("原生桥接客户端请求取消", () => {
     }
     await pending;
     expect(transport.协议输出.destroyed).toBe(true);
-    expect(transport.协议输出.writableLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect((transport as unknown as { 待写字节: number }).待写字节).toBeLessThanOrEqual(8 * 1024 * 1024);
   });
   it("阻塞期间重复排队取消也受外层字节上限约束", async () => {
     const output = new PassThrough();
@@ -115,7 +115,7 @@ describe("原生桥接客户端请求取消", () => {
     await Promise.all(cancelled);
     await blocked;
     expect(transport.协议输出.destroyed).toBe(true);
-    expect(transport.协议输出.writableLength).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect((transport as unknown as { 待写字节: number }).待写字节).toBeLessThanOrEqual(8 * 1024 * 1024);
   });
   it("旧响应已进入可读流但未分发时仍不能完成新请求", async () => {
     const output = new PassThrough();
@@ -240,10 +240,13 @@ describe("原生桥接客户端请求取消", () => {
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
     const transport = new 原生桥接传输(output, input, 测试协议标识);
     transport.协议输入.resume();
-    const writer = transport.协议输出 as typeof transport.协议输出 & { cancelRequest(id: string): void };
-    writer.write(JSON.stringify({ id: "same", method: "old" }));
+    const writer = transport.协议输出 as typeof transport.协议输出 & {
+      cancelRequest(id: string): void;
+      writeBridgeMessage(json: string, id: string, done: (error?: Error | null) => void): void;
+    };
+    writer.writeBridgeMessage(JSON.stringify({ id: "same", method: "old" }), "same", () => undefined);
     writer.cancelRequest("same");
-    writer.write(JSON.stringify({ id: "same", method: "new" }));
+    writer.writeBridgeMessage(JSON.stringify({ id: "same", method: "new" }), "same", () => undefined);
     await new Promise((resolve) => setImmediate(resolve));
     output.write(响应行({ id: "same", result: "old" }, frames[0].ticket));
     writer.cancelRequest("same");

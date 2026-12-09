@@ -511,6 +511,24 @@ fn 输出(通道: &输出通道, 字节: &AtomicUsize, 消息: Value) -> Result<
     Ok(())
 }
 
+fn 兼容客户端错误(消息: &mut Value) {
+    if 消息.get("method").is_some_and(Value::is_string) {
+        return;
+    }
+    let Some(错误) = 消息.get_mut("error").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(代码) = 错误.get("code").and_then(Value::as_str) else {
+        return;
+    };
+    let mut 数据 = json!({"twinnyCode":代码});
+    if let Some(原数据) = 错误.remove("data") {
+        数据["originalData"] = 原数据;
+    }
+    错误.insert("code".into(), json!(-32603));
+    错误.insert("data".into(), 数据);
+}
+
 fn 上游通知帧(消息: Value) -> Value {
     // 为传输层二次封装预留空间，超大消息沿用旧桥回退。
     if 消息.get("id").is_none()
@@ -1592,7 +1610,10 @@ async fn 运行(
                     },
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
-                        let 原始 = 消息["message"].clone();
+                        let mut 原始 = 消息["message"].clone();
+                        if 配置.客户端协议.is_some() {
+                            兼容客户端错误(&mut 原始);
+                        }
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
                         if 已检查结果.is_none() && 方法.is_some() && let Some(线程) = 目标线程.clone() {
@@ -2503,6 +2524,23 @@ mod tests {
             协议.封装(关闭.clone()).unwrap(),
             json!({"method":协议.控制方法,"params":关闭})
         );
+    }
+
+    #[test]
+    fn 客户端错误兼容保留原始代码与数据() {
+        let mut 响应 = json!({"id":"approval","error":{"code":"UNSUPPORTED","message":"unsupported","data":{"key":1}}});
+        兼容客户端错误(&mut 响应);
+        assert_eq!(
+            响应,
+            json!({
+                "id":"approval","error":{"code":-32603,"message":"unsupported",
+                    "data":{"twinnyCode":"UNSUPPORTED","originalData":{"key":1}}}
+            })
+        );
+        let mut 数字错误 = json!({"id":1,"error":{"code":-32602,"message":"invalid"}});
+        let 原值 = 数字错误.clone();
+        兼容客户端错误(&mut 数字错误);
+        assert_eq!(数字错误, 原值);
     }
 
     #[test]
