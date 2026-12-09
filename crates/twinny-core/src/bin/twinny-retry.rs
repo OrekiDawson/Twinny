@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use twinny_core::codex::app_server::AppServerProcess;
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::重试配置::{
-    Codex重试配置, Provider重试配置, 原生最大重试次数, 重试类别,
+    Codex重试配置, Provider重试配置, 原生最大重试次数, 重试类别, 重试配置修改,
 };
 
-const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>";
+const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
@@ -60,6 +60,7 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
         .ok_or(命令用法)?;
     let 编辑 = match 动作.as_str() {
         "show" => None,
+        "bound-connections" => Some(重试配置修改::启用有限连接重试),
         "set" => {
             let 类别 = match 参数.next().as_deref().and_then(|类别| 类别.to_str()) {
                 Some("request") => 重试类别::请求,
@@ -73,7 +74,7 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
                 .and_then(|次数| 次数.parse::<u64>().ok())
                 .filter(|次数| *次数 <= 原生最大重试次数)
                 .ok_or("重试次数须为 0 到 100 之间的整数")?;
-            Some((类别, 次数))
+            Some(重试配置修改::Provider次数 { 类别, 次数 })
         }
         _ => return Err(命令用法.into()),
     };
@@ -110,15 +111,15 @@ async fn 异步执行(
     配置域: &Path,
     工作目录: &Path,
     供应商: &str,
-    编辑: Option<(重试类别, u64)>,
+    编辑: Option<重试配置修改>,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let 服务 = Codex重试配置::新建(连接, 配置域, 工作目录)?;
     let 当前 = 服务.读取(供应商).await?;
-    let Some((类别, 次数)) = 编辑 else {
+    let Some(修改) = 编辑 else {
         return Ok(展示配置(当前));
     };
     let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
-    let 更新 = 服务.设置(供应商, 类别, 次数, &版本).await?;
+    let 更新 = 服务.设置(供应商, 修改, &版本).await?;
     let mut 结果 = 展示配置(更新.配置);
     结果["requestedValueNotConfirmed"] = json!(更新.请求值未确认);
     结果["activeThreadsReloaded"] = json!(false);
@@ -137,11 +138,17 @@ fn 目录参数(目录: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::
 }
 
 fn 展示配置(配置: Provider重试配置) -> Value {
+    let 连接重试模式 = match 配置.无界连接重试配置 {
+        Some(false) => "explicitly-bounded",
+        Some(true) => "explicitly-unbounded",
+        None => "engine-default",
+    };
     json!({
         "provider":配置.供应商,
         "configuredRequestMaxRetries":配置.请求,
         "configuredStreamMaxRetries":配置.流重连,
         "configuredUnboundedConnectionRetries":配置.无界连接重试配置,
+        "connectionRetryMode":连接重试模式,
         "canEditUserConfig":配置.用户配置版本.is_some(),
         "nativeDefaultsInheritedWhenUnset": true,
         "effectiveRetriesStatus": "unverified",
@@ -199,6 +206,7 @@ mod tests {
         assert_eq!(展示["configuredRequestMaxRetries"], 101);
         assert_eq!(展示["effectiveRetriesStatus"], "unverified");
         assert_eq!(展示["configuredUnboundedConnectionRetries"], false);
+        assert_eq!(展示["connectionRetryMode"], "explicitly-bounded");
         assert!(展示.get("requestMaxRetries").is_none());
     }
 }

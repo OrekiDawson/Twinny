@@ -24,6 +24,12 @@ impl 重试类别 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 重试配置修改 {
+    Provider次数 { 类别: 重试类别, 次数: u64 },
+    启用有限连接重试,
+}
+
 /// 官方引擎读取的配置。缺省字段留给引擎选择版本默认值。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Provider重试配置 {
@@ -106,11 +112,10 @@ impl<'a> Codex重试配置<'a> {
     pub async fn 设置(
         &self,
         供应商: &str,
-        类别: 重试类别,
-        次数: u64,
+        修改: 重试配置修改,
         版本: &str,
     ) -> Result<重试配置写入结果, 重试配置错误> {
-        let 参数 = 生成编辑参数(供应商, 类别, 次数, 版本)?;
+        let 参数 = 生成编辑参数(供应商, 修改, 版本)?;
         let 当前 = self.读取(供应商).await?;
         match 当前.用户配置版本.as_deref() {
             None => return Err(重试配置错误::缺少用户配置版本),
@@ -136,13 +141,9 @@ impl<'a> Codex重试配置<'a> {
             .读取(供应商)
             .await
             .map_err(|_| 重试配置错误::写入未确认)?;
-        let 读取次数 = match 类别 {
-            重试类别::请求 => 配置.请求,
-            重试类别::流重连 => 配置.流重连,
-        };
+        let 请求值未确认 = 被其他配置层覆盖 || !读取值符合修改(&配置, 修改);
         Ok(重试配置写入结果 {
-            配置,
-            请求值未确认: 被其他配置层覆盖 || 读取次数 != Some(次数),
+            配置, 请求值未确认
         })
     }
 }
@@ -246,20 +247,54 @@ fn 读取配置快照(
 
 fn 生成编辑参数(
     供应商: &str,
-    类别: 重试类别,
-    次数: u64,
+    修改: 重试配置修改,
     版本: &str,
 ) -> Result<Value, 重试配置错误> {
     检查内置供应商(供应商)?;
-    if 次数 > 原生最大重试次数 {
-        return Err(重试配置错误::次数超限);
-    }
     if 供应商.is_empty() {
         return Err(重试配置错误::Provider不支持);
     }
     if 版本.is_empty() {
         return Err(重试配置错误::缺少用户配置版本);
     }
+    let (键, 值) = match 修改 {
+        重试配置修改::Provider次数 { 类别, 次数 } => {
+            if 次数 > 原生最大重试次数 {
+                return Err(重试配置错误::次数超限);
+            }
+            (供应商配置键(供应商, 类别), json!(次数))
+        }
+        重试配置修改::启用有限连接重试 => (
+            "features.unbounded_connection_retries".to_owned(),
+            json!(false),
+        ),
+    };
+    Ok(json!({
+        "edits": [{
+            "keyPath": 键,
+            "mergeStrategy": "upsert",
+            "value": 值,
+        }],
+        "expectedVersion": 版本,
+        "reloadUserConfig": false
+    }))
+}
+
+fn 读取值符合修改(配置: &Provider重试配置, 修改: 重试配置修改) -> bool {
+    match 修改 {
+        重试配置修改::Provider次数 {
+            类别: 重试类别::请求,
+            次数,
+        } => 配置.请求 == Some(次数),
+        重试配置修改::Provider次数 {
+            类别: 重试类别::流重连,
+            次数,
+        } => 配置.流重连 == Some(次数),
+        重试配置修改::启用有限连接重试 => 配置.无界连接重试配置 == Some(false),
+    }
+}
+
+fn 供应商配置键(供应商: &str, 类别: 重试类别) -> String {
     // 简单名称保留原有路径形式，其他名称使用官方 keyPath 的双引号片段。
     let 供应商片段 = if 供应商
         .bytes()
@@ -269,15 +304,7 @@ fn 生成编辑参数(
     } else {
         format!("\"{}\"", 供应商.replace('\\', "\\\\").replace('"', "\\\""))
     };
-    Ok(json!({
-        "edits": [{
-            "keyPath": format!("model_providers.{供应商片段}.{}", 类别.配置键()),
-            "mergeStrategy": "upsert",
-            "value": 次数,
-        }],
-        "expectedVersion": 版本,
-        "reloadUserConfig": false
-    }))
+    format!("model_providers.{供应商片段}.{}", 类别.配置键())
 }
 
 fn 检查内置供应商(供应商: &str) -> Result<(), 重试配置错误> {
@@ -376,7 +403,15 @@ mod tests {
 
     #[test]
     fn 按版本原子写入指定类别且不刷新活动线程() {
-        let 参数 = 生成编辑参数("test-provider", 重试类别::流重连, 0, "sha256:1").unwrap();
+        let 参数 = 生成编辑参数(
+            "test-provider",
+            重试配置修改::Provider次数 {
+                类别: 重试类别::流重连,
+                次数: 0,
+            },
+            "sha256:1",
+        )
+        .unwrap();
         assert_eq!(
             参数["edits"][0]["keyPath"],
             "model_providers.test-provider.stream_max_retries"
@@ -384,12 +419,54 @@ mod tests {
         assert_eq!(参数["edits"][0]["value"], 0);
         assert_eq!(参数["expectedVersion"], "sha256:1");
         assert_eq!(参数["reloadUserConfig"], false);
-        assert!(生成编辑参数("test-provider", 重试类别::请求, 101, "sha256:1").is_err());
-        let 参数 = 生成编辑参数("供应商.带\"引号\\路径", 重试类别::请求, 1, "sha256:1").unwrap();
+        assert!(
+            生成编辑参数(
+                "test-provider",
+                重试配置修改::Provider次数 {
+                    类别: 重试类别::请求,
+                    次数: 101
+                },
+                "sha256:1"
+            )
+            .is_err()
+        );
+        let 参数 = 生成编辑参数(
+            "供应商.带\"引号\\路径",
+            重试配置修改::Provider次数 {
+                类别: 重试类别::请求,
+                次数: 1,
+            },
+            "sha256:1",
+        )
+        .unwrap();
         assert_eq!(
             参数["edits"][0]["keyPath"],
             "model_providers.\"供应商.带\\\"引号\\\\路径\".request_max_retries"
         );
+    }
+
+    #[test]
+    fn 有限连接重试需要显式关闭并核对读回值() {
+        let 修改 = 重试配置修改::启用有限连接重试;
+        let 参数 = 生成编辑参数("test-provider", 修改, "sha256:1").unwrap();
+        assert_eq!(
+            参数["edits"],
+            json!([{"keyPath":"features.unbounded_connection_retries","mergeStrategy":"upsert","value":false}])
+        );
+        assert_eq!(参数["expectedVersion"], "sha256:1");
+        assert_eq!(参数["reloadUserConfig"], false);
+        let mut 配置 = Provider重试配置 {
+            供应商: "test-provider".into(),
+            请求: Some(0),
+            流重连: Some(0),
+            无界连接重试配置: None,
+            用户配置版本: None,
+        };
+        assert!(!读取值符合修改(&配置, 修改));
+        配置.无界连接重试配置 = Some(true);
+        assert!(!读取值符合修改(&配置, 修改));
+        配置.无界连接重试配置 = Some(false);
+        assert!(读取值符合修改(&配置, 修改));
     }
 
     #[test]
@@ -408,7 +485,14 @@ mod tests {
                 Err(重试配置错误::内置Provider不支持)
             ));
             assert!(matches!(
-                生成编辑参数(供应商, 重试类别::请求, 0, "sha256:1"),
+                生成编辑参数(
+                    供应商,
+                    重试配置修改::Provider次数 {
+                        类别: 重试类别::请求,
+                        次数: 0
+                    },
+                    "sha256:1"
+                ),
                 Err(重试配置错误::内置Provider不支持)
             ));
         }
