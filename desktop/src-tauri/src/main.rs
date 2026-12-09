@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod retry;
+
 use std::time::Duration;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -924,7 +926,7 @@ fn main() {
             Ok(())
         })
         .manage(Kody服务::default())
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

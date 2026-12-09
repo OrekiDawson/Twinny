@@ -1,5 +1,25 @@
 {
   "en-US": {
+    "retry": {
+      "title": "Retry settings",
+      "effect": "Settings apply to supported new Codex sessions. Actual retry counts must be verified during execution. Zero disables that retry type.",
+      "domain": "Configuration directory",
+      "defaults": "Configuration defaults",
+      "readDefaults": "Read defaults",
+      "request": "Request retries",
+      "stream": "Stream reconnects",
+      "inherit": "Inherit engine default",
+      "save": "Save",
+      "provider": "Provider overrides",
+      "providerId": "Custom provider ID",
+      "readProvider": "Read provider",
+      "readOnly": "This provider configuration is read-only.",
+      "loading": "Reading retry settings…",
+      "saved": "Saved and read back.",
+      "writeUnconfirmed": "The change could not be confirmed. Read the settings before trying again.",
+      "defaultsUnavailable": "Configuration defaults are unavailable.",
+      "providerUnavailable": "The selected engine did not return retry settings for this provider."
+    },
     "workspace": "Workspace",
     "sessions": "Sessions",
     "sessionUnavailable": "Sessions have not been loaded",
@@ -74,6 +94,26 @@
     "version": "Version"
   },
   "zh-CN": {
+    "retry": {
+      "title": "重试设置",
+      "effect": "设置适用于受支持的新 Codex 会话。实际次数需在运行时核验。设为 0 可关闭对应重试。",
+      "domain": "配置目录",
+      "defaults": "配置域默认值",
+      "readDefaults": "读取默认值",
+      "request": "请求重试次数",
+      "stream": "流重连次数",
+      "inherit": "继承引擎默认值",
+      "save": "保存",
+      "provider": "Provider 覆盖",
+      "providerId": "自定义 Provider ID",
+      "readProvider": "读取 Provider",
+      "readOnly": "此 Provider 配置为只读。",
+      "loading": "正在读取重试设置…",
+      "saved": "已保存并读回。",
+      "writeUnconfirmed": "未能确认修改。请重新读取设置后再尝试。",
+      "defaultsUnavailable": "无法读取配置域默认值。",
+      "providerUnavailable": "所选引擎没有返回此 Provider 的重试设置。"
+    },
     "workspace": "工作台",
     "sessions": "会话",
     "sessionUnavailable": "尚未加载会话",
