@@ -78,11 +78,17 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 .settings-content { min-width: 0; padding: var(--space-8) clamp(16px, 5vw, 48px); }
 .settings-content form { margin-block: var(--space-3); }
 .settings-content label > input, .settings-content label > select { margin-block-start: var(--space-1); }
-.setting-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding-block: var(--space-4); border-top: 1px solid var(--outline-variant); }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); align-items: center; gap: var(--space-3); padding-block: var(--space-4); border-top: 1px solid var(--outline-variant); }
 .setting-row label { display: grid; gap: var(--space-1); }
+.setting-row .settings-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 .setting-row label small { color: var(--on-surface-variant); }
 .settings-window .settings-actions { align-items: center; }
 .settings-window select { min-width: 120px; min-height: 36px; padding: var(--space-2); }
+.settings-window .setting-row select { width: 100%; min-width: 0; }
+@media (max-width: 650px) {
+  .setting-row { grid-template-columns: minmax(0, 1fr); }
+  .setting-row .settings-actions { max-width: 17rem; }
+}
 @media (max-width: 510px) {
   .settings-window { grid-template-columns: minmax(0, 1fr); }
   .settings-navigation { flex-direction: row; flex-wrap: wrap; }
