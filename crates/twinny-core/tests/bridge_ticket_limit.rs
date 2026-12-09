@@ -1,8 +1,31 @@
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static 临时目录序号: AtomicU64 = AtomicU64::new(0);
+
+fn 创建临时目录(前缀: &str) -> PathBuf {
+    loop {
+        let dir = std::env::temp_dir().join(format!(
+            "{前缀}-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            临时目录序号.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(错误) => panic!("create temporary directory failed: {错误}"),
+        }
+    }
+}
 
 fn 限时确认(
     截止: Instant,
@@ -126,15 +149,7 @@ fn maximum_utf8_ids_obey_ticket_limit_and_approvals_continue() {
 }
 
 fn check_ticket_limit(long_ids: bool) {
-    let dir = std::env::temp_dir().join(format!(
-        "twinny-ticket-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = 创建临时目录("twinny-ticket");
     let fixture = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")
@@ -218,15 +233,7 @@ fn check_ticket_limit(long_ids: bool) {
 
 #[test]
 fn oversized_utf8_request_id_is_rejected_before_upstream_write() {
-    let dir = std::env::temp_dir().join(format!(
-        "twinny-ticket-oversize-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = 创建临时目录("twinny-ticket-oversize");
     let fixture = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")
@@ -302,15 +309,7 @@ fn oversized_utf8_request_id_is_rejected_before_upstream_write() {
 
 #[test]
 fn 被阻塞的写入超时后回收子进程和线程() {
-    let 目录 = std::env::temp_dir().join(format!(
-        "twinny-ticket-stalled-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&目录).unwrap();
+    let 目录 = 创建临时目录("twinny-ticket-stalled");
     let 夹具 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
     assert!(
         Command::new("rustc")

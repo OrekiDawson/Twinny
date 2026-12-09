@@ -316,6 +316,66 @@ fn 旧目标入口拒绝请求且不写入上游() {
 }
 
 #[test]
+fn 磁盘工具隔离只阻止受影响线程并保留请求票据() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    let (mut 桥, 目录) = 启动();
+    let 隔离目录 = 目录.join("twinny-tool-call-isolated-v1");
+    let 会话 = "isolated-thread";
+    let 摘要 = Sha256::digest(会话.as_bytes());
+    fs::create_dir_all(&隔离目录).unwrap();
+    fs::write(隔离目录.join(format!("{摘要:x}.marker")), b"isolated\n").unwrap();
+
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+
+    桥.send(
+        json!({"type":"send","message":{"method":"test/readonly-ping","params":{"threadId":会话}}}),
+    );
+    let 提示 = 桥.next();
+    assert_eq!(提示["type"], "stderr");
+    assert!(
+        提示["message"]
+            .as_str()
+            .unwrap()
+            .contains("CODEX_THREAD_TOOL_CALL_ISOLATED")
+    );
+    桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"test/readonly-ping","params":{"threadId":会话}}}));
+    let 错误 = 桥.next();
+    assert_eq!(错误["message"]["id"], 2);
+    assert_eq!(错误["ticket"], 1);
+    assert_eq!(
+        错误["message"]["error"]["data"]["code"],
+        "CODEX_THREAD_TOOL_CALL_ISOLATED"
+    );
+    桥.send(json!({"type":"send","message":{"id":3,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
+    let 结果 = 桥.next();
+    assert_eq!(结果["message"]["id"], 3);
+    assert_eq!(结果["message"]["result"], "pong");
+    #[cfg(unix)]
+    {
+        let 不可读会话 = "unreadable-marker";
+        let 摘要 = Sha256::digest(不可读会话.as_bytes());
+        let 标记 = 隔离目录.join(format!("{摘要:x}.marker"));
+        std::os::unix::fs::symlink(&标记, &标记).unwrap();
+        桥.send(json!({"type":"send","message":{"id":4,"method":"test/readonly-ping","params":{"threadId":不可读会话}}}));
+        let 错误 = 桥.next();
+        assert_eq!(错误["message"]["id"], 4);
+        assert_eq!(
+            错误["message"]["error"]["data"]["code"],
+            "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN"
+        );
+    }
+    关闭并等待(&mut 桥);
+    drop(桥);
+    fs::remove_dir_all(目录).unwrap();
+}
+
+#[test]
 fn 独立读取经过事件屏障且不绕过未知标记() {
     let (mut 桥, dir) = 启动();
     桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
