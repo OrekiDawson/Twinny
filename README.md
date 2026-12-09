@@ -82,7 +82,14 @@ codex-twinny-bridge install
 
 离线安装软件包不需要联网；配置飞书机器人和使用远程模型仍需要网络。普通用户只需 Node.js 和 npm，无需 pnpm。
 
-发行包的 `dist/native/<平台目标>/twinny-kody`（Windows 为 `twinny-kody.exe`）可在项目工作目录中运行 `status --repo OWNER/REPO --pr 编号`、`sync`、`findings` 或 `review`，使用本机 GitHub 与 Kodus 凭据。无参数启动时可逐行输入 `/kody` 命令，并在同一进程中继续读取意见分页。
+发行包中的原生 `twinny-kody` 使用本机 GitHub 与 Kodus 凭据，支持 `status`、`sync`、`findings` 和 `review`。在目标项目目录中，例如 Windows PowerShell 可使用已全局安装的软件包路径：
+
+```powershell
+$Kody = Join-Path (npm root -g) "codex-twinny-bridge/dist/native/x86_64-pc-windows-msvc/twinny-kody.exe"
+& $Kody status --repo OWNER/REPO --pr 编号
+```
+
+无参数启动时可逐行输入 `/kody` 命令，并在同一进程中继续读取意见分页。飞书中的 `/kody` 工程操作要求发送者使用 `host` profile，群聊结果通过私信发送。
 
 安装向导会询问 Codex 程序路径、凭据方式与会话目录，并引导你完成飞书机器人注册、owner 授权及开发者后台配置。
 
