@@ -80,11 +80,6 @@ try {
   if (probe.error || probe.status !== 1) throw new Error(`Native bridge failed to start: ${probe.error ?? probe.status}`);
   const response = JSON.parse(probe.stdout.trim());
   if (response.type !== "error" || response.message !== "missing --codex") throw new Error("Unexpected native bridge response");
-  const Kody程序 = path.join(packageDir, "dist", "native", target, `twinny-kody${process.platform === "win32" ? ".exe" : ""}`);
-  const Kody探测 = spawnSync(Kody程序, ["help"], { env, encoding: "utf8", timeout: 10000, windowsHide: process.platform === "win32" });
-  if (Kody探测.error || Kody探测.status !== 0) throw new Error(`Native Kody CLI failed to start: ${Kody探测.error ?? Kody探测.status}`);
-  const Kody帮助响应 = JSON.parse(Kody探测.stdout.trim());
-  if (Kody帮助响应.command?.namespace !== "kody") throw new Error("Native Kody CLI failed to start");
   run(process.execPath, ["--input-type=module", "-e",
     "import { pathToFileURL } from 'node:url'; await import(pathToFileURL(process.argv[1]).href)",
     path.join(packageDir, "dist", "app", "daemon.js")]);

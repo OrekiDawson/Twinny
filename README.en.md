@@ -62,15 +62,6 @@ codex-twinny-bridge install
 
 Installing the package can be offline; setting up Feishu and using remote models still require a network connection. Users need Node.js and npm, but not pnpm.
 
-The packaged native `twinny-kody` uses local GitHub and Kodus credentials and supports `status`, `sync`, `findings`, and `review`. From the target project directory, for example, Windows PowerShell can use the globally installed package path:
-
-```powershell
-$Kody = Join-Path (npm root -g) "codex-twinny-bridge/dist/native/x86_64-pc-windows-msvc/twinny-kody.exe"
-& $Kody status --repo OWNER/REPO --pr NUMBER
-```
-
-Start it without arguments to enter `/kody` commands line by line and continue through finding pages in the same process. Send `/kody help` in Feishu or Lark to see the commands. `/kody status`, `/kody review`, `/kody sync`, and `/kody findings` are restricted to the configured app owner. Changing the session profile does not change this permission. Group results are sent by direct message.
-
 The installer defaults to the CC Switch directory `~/.codex-3rdparty`, respecting an explicit `CODEX_HOME` or profile setting. Keep `~/.codex` for ChatGPT Desktop; use `-C` to select the separate project working directory. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in the selected directory's `config.toml` first.
 
 On macOS, Twinny installs as a LaunchAgent in the current GUI session by default. In SSH, CI, or another environment without a GUI LaunchAgent, the installer exits and asks you to use system daemon mode:
