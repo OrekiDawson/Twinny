@@ -4,6 +4,14 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "windows": { "allowDowngrades": false, "nsis": { "installMode": "currentUser", "languages": ["SimpChinese", "English"] } }
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

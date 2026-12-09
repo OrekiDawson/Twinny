@@ -44,3 +44,10 @@ uninstall the newer version and install an older one.
 It is not an Alpha installer: the required installation directory, startup
 choice, channel conflict detection, upgrade, rollback, signing and isolated
 ordinary-user installation checks have not been implemented or verified.
+
+## 品牌图标
+
+以仓库根目录下的 `configs/logo.png` 为唯一母版。运行 `npm ci` 后使用
+`npm run generate:icons` 更新 Tauri 应用图标、Windows 安装及卸载图标和 Web favicon。
+桌面前端构建会核对已提交资源是否与当前母版一致。只分发实际接入的资源，系统托盘、
+Android 启动器及 PWA 图标随对应产品入口验收。
