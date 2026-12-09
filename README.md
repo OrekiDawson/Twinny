@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="./configs/banner.png" alt="Codex Twinny Bridge" width="760">
+<img src="./configs/logo.png" alt="Twinny" width="160">
 
-# Codex Twinny Bridge
+# Twinny
 
 **把 Codex 留在自己的电脑上，也能从飞书继续开发。**
 

@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="./configs/banner.png" alt="Codex Twinny Bridge" width="760">
+<img src="./configs/logo.png" alt="Twinny" width="160">
 
-# Codex Twinny Bridge
+# Twinny
 
 **Bring Codex CLI into Feishu / Lark and continue your Codex sessions from chat.**
 
