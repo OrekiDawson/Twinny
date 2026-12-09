@@ -9,7 +9,9 @@ use twinny_core::codex::重试配置::{
     Codex重试配置, Provider重试配置, 原生最大重试次数, 重试类别, 重试配置修改,
 };
 
-const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
+use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
+
+const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
@@ -54,6 +56,27 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
         .next()
         .and_then(|动作| 动作.into_string().ok())
         .ok_or(命令用法)?;
+    let 默认值存储 = 重试默认值存储::打开(&配置域)?;
+    match 动作.as_str() {
+        "show-default" if 参数.next().is_none() => {
+            return Ok(默认值存储.读取()?.展示());
+        }
+        "set-default" => {
+            let 类别 = 解析类别(参数.next().as_deref().and_then(|类别| 类别.to_str()))?;
+            let 值 = 参数.next().ok_or(命令用法)?;
+            let 次数 = if 值 == "inherit" {
+                None
+            } else {
+                Some(解析次数(值.to_str())?)
+            };
+            if 参数.next().is_some() {
+                return Err(命令用法.into());
+            }
+            return Ok(默认值存储.设置(类别, 次数)?.展示());
+        }
+        _ => {}
+    }
+    let 默认值 = 默认值存储.读取()?;
     let 供应商 = 参数
         .next()
         .and_then(|名称| 名称.into_string().ok())
@@ -62,18 +85,8 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
         "show" => None,
         "bound-connections" => Some(重试配置修改::启用有限连接重试),
         "set" => {
-            let 类别 = match 参数.next().as_deref().and_then(|类别| 类别.to_str()) {
-                Some("request") => 重试类别::请求,
-                Some("stream") => 重试类别::流重连,
-                _ => return Err(命令用法.into()),
-            };
-            let 次数 = 参数
-                .next()
-                .as_deref()
-                .and_then(|次数| 次数.to_str())
-                .and_then(|次数| 次数.parse::<u64>().ok())
-                .filter(|次数| *次数 <= 原生最大重试次数)
-                .ok_or("重试次数须为 0 到 100 之间的整数")?;
+            let 类别 = 解析类别(参数.next().as_deref().and_then(|类别| 类别.to_str()))?;
+            let 次数 = 解析次数(参数.next().as_deref().and_then(|次数| 次数.to_str()))?;
             Some(重试配置修改::Provider次数 { 类别, 次数 })
         }
         _ => return Err(命令用法.into()),
@@ -96,7 +109,7 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
     .map_err(|_| "初始化官方 Codex App Server 失败")?;
     let (连接, mut 事件) = Codex连接::启动(进程);
     let 消费 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
-    let 结果 = 异步执行(&连接, &配置域, &工作目录, &供应商, 编辑).await;
+    let 结果 = 异步执行(&连接, &配置域, &工作目录, &供应商, 编辑, 默认值).await;
     let 关闭 = tokio::time::timeout(Duration::from_secs(10), 连接.关闭()).await;
     消费.abort();
     let 结果 = 结果?;
@@ -112,18 +125,34 @@ async fn 异步执行(
     工作目录: &Path,
     供应商: &str,
     编辑: Option<重试配置修改>,
+    默认值: 配置域重试默认值,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let 服务 = Codex重试配置::新建(连接, 配置域, 工作目录)?;
     let 当前 = 服务.读取(供应商).await?;
     let Some(修改) = 编辑 else {
-        return Ok(展示配置(当前));
+        return Ok(展示配置(当前, 默认值));
     };
     let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
     let 更新 = 服务.设置(供应商, 修改, &版本).await?;
-    let mut 结果 = 展示配置(更新.配置);
+    let mut 结果 = 展示配置(更新.配置, 默认值);
     结果["requestedValueNotConfirmed"] = json!(更新.请求值未确认);
     结果["activeThreadsReloaded"] = json!(false);
     Ok(结果)
+}
+
+fn 解析类别(类别: Option<&str>) -> Result<重试类别, &'static str> {
+    match 类别 {
+        Some("request") => Ok(重试类别::请求),
+        Some("stream") => Ok(重试类别::流重连),
+        _ => Err(命令用法),
+    }
+}
+
+fn 解析次数(次数: Option<&str>) -> Result<u64, &'static str> {
+    次数
+        .and_then(|次数| 次数.parse::<u64>().ok())
+        .filter(|次数| *次数 <= 原生最大重试次数)
+        .ok_or("重试次数须为 0 到 100 之间的整数")
 }
 
 fn 目录参数(目录: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -137,7 +166,7 @@ fn 目录参数(目录: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::
     Ok(目录)
 }
 
-fn 展示配置(配置: Provider重试配置) -> Value {
+fn 展示配置(配置: Provider重试配置, 默认值: 配置域重试默认值) -> Value {
     let 连接重试模式 = match 配置.无界连接重试配置 {
         Some(false) => "explicitly-bounded",
         Some(true) => "explicitly-unbounded",
@@ -150,6 +179,9 @@ fn 展示配置(配置: Provider重试配置) -> Value {
         "configuredUnboundedConnectionRetries":配置.无界连接重试配置,
         "connectionRetryMode":连接重试模式,
         "canEditUserConfig":配置.用户配置版本.is_some(),
+        "domainDefaults": 默认值.展示(),
+        "resolvedRequestMaxRetries": 配置.请求.or(默认值.请求),
+        "resolvedStreamMaxRetries": 配置.流重连.or(默认值.流重连),
         "nativeDefaultsInheritedWhenUnset": true,
         "effectiveRetriesStatus": "unverified",
     })
@@ -196,14 +228,22 @@ mod tests {
 
     #[test]
     fn 展示配置值时不冒充实际生效次数() {
-        let 展示 = 展示配置(Provider重试配置 {
-            供应商: "fixture".into(),
-            请求: Some(101),
-            流重连: None,
-            无界连接重试配置: Some(false),
-            用户配置版本: Some("version".into()),
-        });
+        let 展示 = 展示配置(
+            Provider重试配置 {
+                供应商: "fixture".into(),
+                请求: Some(101),
+                流重连: None,
+                无界连接重试配置: Some(false),
+                用户配置版本: Some("version".into()),
+            },
+            配置域重试默认值 {
+                请求: Some(5),
+                流重连: Some(0),
+            },
+        );
         assert_eq!(展示["configuredRequestMaxRetries"], 101);
+        assert_eq!(展示["resolvedRequestMaxRetries"], 101);
+        assert_eq!(展示["resolvedStreamMaxRetries"], 0);
         assert_eq!(展示["effectiveRetriesStatus"], "unverified");
         assert_eq!(展示["configuredUnboundedConnectionRetries"], false);
         assert_eq!(展示["connectionRetryMode"], "explicitly-bounded");
