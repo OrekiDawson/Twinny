@@ -55,9 +55,11 @@ pub fn 生成供应商预览(
                     && 尾标签[2..].bytes().all(|值| 值.is_ascii_hexdigit());
             端口有效
                 && 有域名分隔符
+                && 主机.len() <= 253
                 && (!数字主机 || 主机.parse::<std::net::Ipv4Addr>().is_ok())
                 && 主机.split('.').all(|标签| {
                     !标签.is_empty()
+                        && 标签.len() <= 63
                         && !标签.starts_with('-')
                         && !标签.ends_with('-')
                         && 标签
@@ -153,5 +155,22 @@ mod tests {
         }
         assert!(生成供应商预览("kimiarena", "https://gateway./v2", None, None).is_ok());
         assert!(生成供应商预览("kimiarena", "https://gateway.example:8443/v2", None, None).is_ok());
+    }
+
+    #[test]
+    fn 供应商地址遵守域名和标签的字节上限() {
+        let 标签 = "a".repeat(63);
+        let 前缀 = [标签.as_str(); 3].join(".");
+        for (主机, 合法) in [
+            (format!("{标签}.example"), true),
+            (format!("{标签}a.example"), false),
+            (format!("{前缀}.{}.", "b".repeat(61)), true),
+            (format!("{前缀}.{}.", "b".repeat(62)), false),
+        ] {
+            assert_eq!(
+                生成供应商预览("kimiarena", &format!("https://{主机}/v2"), None, None).is_ok(),
+                合法
+            );
+        }
     }
 }
