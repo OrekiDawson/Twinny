@@ -463,10 +463,11 @@ impl Kody服务 {
                             "pullRequest":拉取请求协议值(&定位.拉取请求),
                         }))
                     } else {
-                        if 上下文
+                        let 写入期限 = 上下文
                             .审查写入启动截止时间
-                            .is_some_and(|期限| Instant::now() >= 期限)
-                        {
+                            .unwrap_or(上下文.截止时间)
+                            .min(上下文.截止时间);
+                        if Instant::now() >= 写入期限 {
                             return Err(Kody执行错误::请求过期("审查评论"));
                         }
                         let mut 触发锁 = 获取审查触发锁(&定位.仓库, 定位.拉取请求.编号)
@@ -481,7 +482,7 @@ impl Kody服务 {
                             }));
                         }
                         let 最新拉取请求 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
                         )
                         .await
@@ -490,7 +491,7 @@ impl Kody服务 {
                             return Err(Kody执行错误::拉取请求状态已变化);
                         }
                         let 历史 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.按初始条数上限读取审查历史(
                                 &定位,
                                 上下文,
@@ -511,7 +512,7 @@ impl Kody服务 {
                         if let Some(完成) = 可复用覆盖(&历史, &定位.拉取请求.头提交)?
                         {
                             let 签名 = tokio::time::timeout_at(
-                                上下文.截止时间.into(),
+                                写入期限.into(),
                                 self.构建审查签名(&定位, &历史, 请求.类型, 上下文),
                             )
                             .await
@@ -563,13 +564,13 @@ impl Kody服务 {
                             )?;
                         }
                         let 签名 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.构建审查签名(&定位, &历史, 请求.类型, 上下文),
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内审查签名查询"))??;
                         let 最新拉取请求 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
                         )
                         .await
@@ -578,7 +579,7 @@ impl Kody服务 {
                             return Err(Kody执行错误::拉取请求状态已变化);
                         }
                         let 最终历史 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.按初始条数上限读取审查历史(
                                 &定位,
                                 上下文,
@@ -606,7 +607,7 @@ impl Kody服务 {
                             }));
                         }
                         let 写入前快照 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
                         )
                         .await
@@ -617,7 +618,7 @@ impl Kody服务 {
                             return Err(Kody执行错误::拉取请求状态已变化);
                         }
                         let 写入前历史 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.按初始条数上限读取审查历史(
                                 &定位,
                                 上下文,
@@ -645,7 +646,7 @@ impl Kody服务 {
                             }));
                         }
                         let 写入前最终快照 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
                         )
                         .await
@@ -655,7 +656,7 @@ impl Kody服务 {
                         }
                         // 最终 PR 查询期间，GitHub 自动审查可能已入队。
                         let 最新审查 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.按初始条数上限读取审查历史(
                                 &定位,
                                 上下文,
@@ -683,7 +684,7 @@ impl Kody服务 {
                             }));
                         }
                         let 写入目标 = tokio::time::timeout_at(
-                            上下文.截止时间.into(),
+                            写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
                         )
                         .await
@@ -693,6 +694,36 @@ impl Kody服务 {
                         if 写入目标 != 定位.拉取请求 {
                             return Err(Kody执行错误::拉取请求状态已变化);
                         }
+                        let 评论前审查 = tokio::time::timeout_at(
+                            写入期限.into(),
+                            self.按初始条数上限读取审查历史(
+                                &定位,
+                                上下文,
+                                最新审查.len().saturating_add(1),
+                            ),
+                        )
+                        .await
+                        .map_err(|_| Kody执行错误::请求过期("评论前审查历史查询"))??;
+                        if let Some(活动) = 活动审查(&评论前审查) {
+                            return Ok(json!({
+                                "status":"existing_review",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "active":活动,
+                                "pullRequest":拉取请求协议值(&定位.拉取请求),
+                            }));
+                        }
+                        if 评论前审查 != 最新审查 {
+                            return Ok(json!({
+                                "status":"coordination_busy",
+                                "submitted":false,
+                                "coverage":"unknown",
+                                "message":"审查历史已变化，请重新查询",
+                                "pullRequest":拉取请求协议值(&定位.拉取请求),
+                            }));
+                        }
+                        // GitHub 评论写入不支持以 HEAD 或 Kodus 队列为前置条件。
+                        // 本地预留仅约束同一宿主；Kodus 处理评论时仍可能看到新的提交或审查。
                         let 决定 = self
                             .审查协调器
                             .lock()

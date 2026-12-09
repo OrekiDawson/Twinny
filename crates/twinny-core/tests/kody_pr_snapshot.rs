@@ -230,6 +230,7 @@ case "$1 $2" in
     printf 'view\n' >> gh.log
     pr_view_count=$(wc -l < gh.log)
     if [ "$pr_view_count" -eq 5 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = last-view-active ]; then : > external-active; fi
+    if [ "$pr_view_count" -eq 6 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 评论前快照入队 ]; then : > external-active; fi
     if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -ge 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' >> 预留锁竞争结果
@@ -298,9 +299,9 @@ esac
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
-        审查写入启动截止时间: None,
-        截止时间: Instant::now()
-            + Duration::from_secs(if 变化 == "timeout" { 10 } else { 30 }),
+        审查写入启动截止时间: (变化 == "timeout")
+            .then(|| Instant::now() + Duration::from_secs(10)),
+        截止时间: Instant::now() + Duration::from_secs(30),
     };
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
     let 结果 = if 变化 == "写入前历史并发变化" {
@@ -351,7 +352,7 @@ esac
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
-        } else if matches!(变化, "none" | "最终历史并发推送") {
+        } else if matches!(变化, "none" | "最终历史并发推送" | "评论前快照入队") {
             "contended\ncontended\ncontended\ncontended\ncontended\n"
         } else if matches!(变化, "写入前历史并发变化" | "last-view-active") {
             "contended\ncontended\ncontended\ncontended\n"
@@ -382,6 +383,7 @@ esac
         assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
     } else if 变化 == "最终复核发现进行中审查"
         || 变化 == "last-view-active"
+        || 变化 == "评论前快照入队"
         || 变化.starts_with("截断")
     {
         let 结果 = 结果.unwrap();
@@ -390,7 +392,8 @@ esac
         assert_eq!(结果["coverage"], "unknown");
         assert_eq!(
             结果["active"]["status"],
-            if 变化.ends_with("pending") || 变化 == "last-view-active" {
+            if 变化.ends_with("pending") || matches!(变化, "last-view-active" | "评论前快照入队")
+            {
                 "pending"
             } else {
                 "in_progress"
@@ -400,6 +403,8 @@ esac
             2
         } else if 变化 == "last-view-active" {
             5
+        } else if 变化 == "评论前快照入队" {
+            6
         } else {
             3
         };
@@ -443,7 +448,7 @@ esac
             调用.lines().collect::<Vec<_>>(),
             ["view", "view", "view", "view", "view", "view", "comment"]
         );
-        assert_eq!(历史调用.lines().count(), 5);
+        assert_eq!(历史调用.lines().count(), 6);
     }
 }
 
@@ -529,6 +534,11 @@ fn 最后一次快照查询期间入队时不发送评论() {
 }
 
 #[test]
+fn 写入前快照查询期间入队时不发送评论() {
+    隔离运行("评论前快照入队");
+}
+
+#[test]
 fn 活动审查出现在截断历史的各次查询时不发送评论() {
     for 阶段 in 1..=3 {
         for 状态 in ["pending", "running"] {
@@ -556,6 +566,7 @@ async fn 隔离子进程() {
             | "timeout"
             | "最终复核发现进行中审查"
             | "last-view-active"
+            | "评论前快照入队"
             | "截断1pending"
             | "截断1running"
             | "截断2pending"
