@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import messages from "./messages.json";
-import { updateLive, type LiveEvent } from "./live";
+import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
 import { Icon } from "./Icon";
@@ -206,6 +206,15 @@ function App() {
   const [活动轮次, 设置活动轮次] = useState<string | null>(null);
   const [停止已请求, 设置停止已请求] = useState(false);
   const [停止失败, 设置停止失败] = useState(false);
+  const [停止不可重试, 设置停止不可重试] = useState(false);
+  const [待审批, 设置待审批] = useState<LiveApproval | null>(null);
+  const [提交审批中, 设置提交审批中] = useState(false);
+  const [审批失败, 设置审批失败] = useState(false);
+  const 审批区 = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (待审批) 审批区.current?.scrollIntoView({ block: "nearest" });
+  }, [待审批]);
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
@@ -254,6 +263,23 @@ function App() {
     }
   }
 
+  async function 提交审批(决定: "accept" | "decline" | "cancel") {
+    if (!history || !活动轮次 || !待审批 || 提交审批中) return;
+    const 目标轮次 = 活动轮次;
+    设置审批失败(false);
+    设置提交审批中(true);
+    try {
+      await invoke("respond_to_approval", {
+        id: history.id, turnId: 目标轮次, requestId: 待审批.request_id, decision: 决定,
+      });
+    } catch {
+      if (活动轮次引用.current === 目标轮次) {
+        设置审批失败(true);
+        设置提交审批中(false);
+      }
+    }
+  }
+
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope) {
     if (!chat.can_send || !text.trim() || opening) return;
     setOpening(true);
@@ -261,6 +287,10 @@ function App() {
     setLive({ status: "", items: {} });
     设置停止已请求(false);
     设置停止失败(false);
+    设置停止不可重试(false);
+    设置待审批(null);
+    设置提交审批中(false);
+    设置审批失败(false);
     const onEvent = new Channel<LiveEvent>();
     let activeTurn = "";
     onEvent.onmessage = (event) => {
@@ -270,12 +300,25 @@ function App() {
         设置可停止轮次(activeTurn);
       }
       if (!activeTurn || event.turn_id !== activeTurn) return;
-      if (event.kind === "terminal" || event.kind === "interrupt_rejected") {
+      if (event.kind === "approval" && event.approval) {
+        设置待审批(event.approval);
+        设置审批失败(false);
+      }
+      if (event.kind === "terminal" || event.kind === "approval_resolved") {
+        设置待审批(null);
+        设置提交审批中(false);
+        设置审批失败(false);
+      }
+      if (event.kind === "terminal") {
         设置可停止轮次(null);
         设置停止已请求(false);
-        设置停止失败(event.kind === "interrupt_rejected");
+        设置停止失败(false);
+      } else if (event.kind === "interrupt_rejected") {
+        设置停止不可重试(true);
+        设置停止已请求(false);
+        设置停止失败(true);
       }
-      setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalUnhandled", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
+      setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalPending", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
     try {
       setHistory(await invoke<History>("send_turn", { id: chat.id, text, onEvent }));
@@ -292,6 +335,8 @@ function App() {
     finally {
       设置可停止轮次(null);
       设置停止已请求(false);
+      设置待审批(null);
+      设置提交审批中(false);
       setOpening(false);
     }
   }
@@ -644,7 +689,18 @@ function App() {
               <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
             </li>)}</ol> : <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
-            {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalUnhandled" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
+            {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
+            {待审批 && <section className="approval-card" aria-labelledby="approval-title" ref={审批区}>
+              <h2 id="approval-title">{待审批.kind === "command" ? t.approvalCommand : t.approvalFiles}</h2>
+              {待审批.cwd && <p dir="auto" className="approval-path">{待审批.cwd}</p>}
+              {待审批.details ? <pre dir="auto">{待审批.details}</pre> : <p>{t.approvalDetailsUnavailable}</p>}
+              {审批失败 && <p role="alert">{t.approvalReplyFailed}</p>}
+              <div className="settings-actions">
+                {待审批.can_decline && <button type="button" className="quiet-button" disabled={提交审批中 || 停止已请求} onClick={() => void 提交审批("decline")}>{t.approvalDecline}</button>}
+                {!待审批.can_decline && 待审批.can_cancel && <button type="button" className="quiet-button" disabled={提交审批中 || 停止已请求} onClick={() => void 提交审批("cancel")}>{t.approvalCancel}</button>}
+                {待审批.can_accept && <button type="button" className="primary-button" disabled={提交审批中 || 停止已请求} onClick={() => void 提交审批("accept")}>{t.approvalAccept}</button>}
+              </div>
+            </section>}
             {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
             {turnError && <p role="alert">{t[turnError]}</p>}
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
@@ -652,7 +708,7 @@ function App() {
           </div>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send}
             发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
-            停止={活动轮次 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />
+            停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />
         </div>}
       </section>
       {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>

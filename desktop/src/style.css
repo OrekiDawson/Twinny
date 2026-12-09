@@ -45,6 +45,11 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .message-author, .review-author { font-weight: var(--weight-medium); }
 .composer { display: block; text-align: start; }
 .conversation-content > .composer { width: min(100% - 2 * var(--space-4), 680px); margin: var(--space-2) auto var(--space-4); }
+.approval-card { padding: var(--space-4); border-radius: var(--shape-field); background: var(--surface-raised); }
+.approval-card h2 { margin: 0; }
+.approval-card pre { max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.approval-path { overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.approval-card .settings-actions { justify-content: flex-end; }
 .composer-surface { background: var(--surface-raised); border: 1px solid var(--outline-variant); border-radius: var(--shape-composer); padding: var(--space-2); }
 .composer-surface:focus-within { border-color: var(--primary); }
 .composer textarea { display: block; resize: none; min-height: 0; max-height: min(28vh, 240px); field-sizing: content; width: 100%; overflow: auto; padding: var(--space-3) var(--space-2); border: 0; background: transparent; }

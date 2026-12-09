@@ -8,10 +8,12 @@ New chats use their original App Server connection for sending and streaming
 follow-up messages. The Rust host verifies the bound thread is idle before a
 turn and records uncertain outcomes before dispatch. The Stop action sends
 the active turn ID to the same connection and waits for Codex's terminal event.
-Opening stored history
-uses a read-only request. Chats whose native connection has closed remain
-read-only pending a coordinated resume. Interactive approvals also await that
-integration.
+Opening stored history uses a read-only request. Chats whose native connection
+has closed remain read-only pending a coordinated resume.
+In a live chat, Codex command and file change approval requests display their
+available execution details and offer the decisions supported by the runtime.
+The chat waits for Codex to resolve the request. Stop remains available while an
+approval is pending. Other approval types remain subject to runtime protection.
 Concurrent turns for the same session are rejected by the host. An uncertain
 turn remains blocked across restarts. Checking its result only unblocks a turn
 with a recorded turn ID and a matching terminal status in an idle thread.
