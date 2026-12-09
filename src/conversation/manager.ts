@@ -53,7 +53,7 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
-import type { 原生附件 } from "../codex/原生桥接传输.js";
+import type { 原生附件授权 } from "../codex/原生桥接传输.js";
 import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
@@ -906,7 +906,7 @@ export interface ConversationManagerOptions {
   larkUsers?: LarkUserDirectory;
   larkChats?: LarkChatDirectory;
   larkFiles?: LarkFileDownloader;
-  读取附件?: (工作区: string, 文件: string, 配置域?: string) => Promise<原生附件>;
+  附件授权?: (工作区: string, 配置域: string) => Promise<原生附件授权>;
   larkMessages?: LarkMessageReader;
   larkDocs?: LarkDocResolver;
   larkDocComments?: LarkDocCommentClient;
@@ -1166,6 +1166,7 @@ interface ActiveTurn {
   lastCodexError?: CodexErrorNotification;
   codexErrorCount?: number;
   generatedImagePaths: string[];
+  附件授权?: 原生附件授权;
   finalAgentMessageText?: string;
   processMessages: string[];
   sawAgentMessagePhase?: boolean;
@@ -1479,6 +1480,7 @@ export class ConversationManager {
   private static readonly recoveryPrompt = "Twinny daemon has beed reloaded, continue with the unfinished work.";
 
   private readonly states = new Map<string, ConversationState>();
+  private readonly 正在授权的附件 = new Set<原生附件授权>();
   private readonly nameLookupFailureCache = new Map<string, number>();
   private readonly pendingThreadNames = new Map<string, string>();
   private readonly workspaceSelectionsByThread = new Map<string, string[]>();
@@ -1912,6 +1914,8 @@ export class ConversationManager {
       return;
     }
     this.shuttingDown = true;
+    for (const 授权 of this.正在授权的附件) 授权.关闭();
+    this.正在授权的附件.clear();
     for (const [key, job] of this.terminalCardRecoveryJobs) {
       if (!job.started) {
         this.terminalCardRecoveryJobs.delete(key);
@@ -5787,6 +5791,7 @@ export class ConversationManager {
     const startedAt = active.startedAt;
     const runTurn = async (): Promise<void> => {
       try {
+        await this.绑定附件授权(active);
         this.markThreadRuntimeHasUserMessage(activeRuntimeThreadId(active));
         this.log.info(
           {
@@ -8577,6 +8582,7 @@ export class ConversationManager {
 
     const runGoal = async (): Promise<void> => {
       try {
+        if (!params.recovering) await this.绑定附件授权(active);
         const callbacks = {
           triggerOpenId: active.triggerOpenId,
           onTurnStarted: (turnId: string) => this.handleTurnStarted(state, active, turnId),
@@ -8923,6 +8929,7 @@ export class ConversationManager {
 
     const runTurn = async (allowMissingThreadReplacement: boolean): Promise<void> => {
       try {
+        if (allowMissingThreadReplacement) await this.绑定附件授权(active);
         this.markThreadRuntimeHasUserMessage(active.threadId);
         const result = await this.options.codex.startTurn({
           profile: params.profile,
@@ -10674,15 +10681,18 @@ export class ConversationManager {
     active: ActiveTurn
   ): Promise<void> {
     if (state.active !== active) {
+      this.关闭附件授权(active);
       await this.clearReactionBestEffort(active);
       this.stopAgentCardTimer(active);
       return;
     }
     if (active.stopPending && (!active.stopTargetTurnId || active.turnId !== active.stopTargetTurnId || active.completedTurnId !== active.stopTargetTurnId || !active.completedStatus)) {
+      this.关闭附件授权(active);
       this.log.warn({ threadId: active.threadId, turnId: active.turnId, completedTurnId: active.completedTurnId }, "stop outcome remains unconfirmed");
       return;
     }
     if (active.advanceQueueOnStop && active.stopPending && active.completedStatus !== "interrupted") {
+      this.关闭附件授权(active);
       this.log.warn({ threadId: active.threadId, turnId: active.turnId }, "goal interruption was not confirmed; retaining queue");
       return;
     }
@@ -10715,6 +10725,7 @@ export class ConversationManager {
     state.active = undefined;
     await this.clearReactionBestEffort(active);
     if (active.cancelRequested) {
+      this.关闭附件授权(active);
       await this.setThreadStatusBestEffort(active.conversationKey, active.threadId, "idle");
       this.stopAgentCardTimer(active);
       if (active.preserveQueueOnStop) return;
@@ -10749,6 +10760,7 @@ export class ConversationManager {
       await this.failAgentCardBestEffort(state, active, error);
       await this.replyInitialDocCommentTerminalBestEffort(active, error);
     }
+    this.关闭附件授权(active);
     if (hasClearableTerminalGoal(active)) {
       await this.clearActiveGoalBestEffort(active);
     }
@@ -10793,12 +10805,14 @@ export class ConversationManager {
 
   private async finishSideTurn(state: ConversationState, active: ActiveTurn): Promise<void> {
     if (!isSideTurnCurrent(state, active)) {
+      this.关闭附件授权(active);
       await this.clearReactionBestEffort(active);
       this.stopAgentCardTimer(active);
       await this.unsubscribeSideThreadBestEffort(active);
       return;
     }
     if (active.stopPending && (!active.stopTargetTurnId || active.turnId !== active.stopTargetTurnId || active.completedTurnId !== active.stopTargetTurnId || !active.completedStatus)) {
+      this.关闭附件授权(active);
       this.log.warn({ threadId: active.threadId, turnId: active.turnId, completedTurnId: active.completedTurnId }, "side stop outcome remains unconfirmed");
       return;
     }
@@ -10845,6 +10859,7 @@ export class ConversationManager {
     if (active.sideId !== undefined) {
       state.sideTurns.delete(active.sideId);
     }
+    this.关闭附件授权(active);
     this.stopAgentCardTimer(active);
     await this.unsubscribeSideThreadBestEffort(active);
   }
@@ -14297,7 +14312,7 @@ export class ConversationManager {
             active.finalAgentMessageText,
             active.sawAgentMessagePhase === true
           );
-      const output = await this.prepareAgentFinalCardOutputForLark(final.text, active.workspace, active.profile, active.generatedImagePaths);
+      const output = await this.prepareAgentFinalCardOutputForLark(final.text, active);
       if (active.kind === "side") {
         this.rememberSideSessionTerminalOutput(state, active, "finished", final.processMessages, {
           finalText: final.text,
@@ -15210,7 +15225,7 @@ export class ConversationManager {
     let delivered = false;
     try {
       const parseCodexAtTags = agentMessage.phase === "final_answer";
-      const outbound = await this.prepareAgentReplyForLark(markdown, active.workspace, { parseCodexAtTags });
+      const outbound = await this.prepareAgentReplyForLark(markdown, active, { parseCodexAtTags });
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
           const result = uuid ? await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown), { uuid }) : await this.options.lark.replyPost(messageId, postContentForCodexAtText(markdown));
@@ -15271,7 +15286,7 @@ export class ConversationManager {
     const parseCodexAtTags = agentMessage.phase === "final_answer";
     const uuid = createLarkUuid("twinny-agent-direct", active.threadId, agentMessage.id);
     try {
-      const outbound = await this.prepareAgentReplyForLark(markdown, active.workspace, { parseCodexAtTags });
+      const outbound = await this.prepareAgentReplyForLark(markdown, active, { parseCodexAtTags });
       if (outbound === undefined) {
         if (parseCodexAtTags && hasCodexAtSyntax(markdown)) {
           await this.sendDirectAgentPost(delivery, postContentForCodexAtText(markdown));
@@ -15315,7 +15330,7 @@ export class ConversationManager {
 
   private async prepareAgentReplyForLark(
     text: string,
-    workspace: string,
+    active: ActiveTurn,
     options: PrepareAgentReplyOptions = {}
   ): Promise<PreparedAgentLarkReply | undefined> {
     const imageReferences = markdownImageReferences(text);
@@ -15325,30 +15340,14 @@ export class ConversationManager {
 
     const builder = new LarkPostContentBuilder({ parseCodexAtTags: options.parseCodexAtTags });
     const files: PreparedLarkFileReply[] = [];
-    const codeRanges = markdownCodeRanges(text);
-    for (const line of markdownLines(text)) {
-      const directive = parseSendToLarkDirective(line.text, line.start, codeRanges);
-      if (directive.kind === "none") {
-        await this.addMarkdownLineToPostBuilder(builder, line.text, line.start, imageReferences, workspace);
-        continue;
-      }
-      if (directive.kind === "invalid") {
-        builder.addTextLine(formatSendToLarkError(directive.reason));
-        continue;
-      }
-
-      try {
-        const { 标识, 文件名 } = await this.上传飞书附件(directive, workspace);
-        if (directive.tag === "img") {
-          builder.addImage(标识);
-        } else if (directive.tag === "video") {
-          builder.addVideo(标识);
-        } else {
-          builder.addTextLine(`📎 ${文件名}`);
-          files.push({ fileName: 文件名, fileKey: 标识 });
-        }
-      } catch (error) {
-        builder.addTextLine(formatSendToLarkError(toErrorMessage(error)));
+    for await (const 输出 of this.飞书附件输出(text, active, files)) {
+      switch (输出.kind) {
+        case "line":
+          await this.addMarkdownLineToPostBuilder(builder, 输出.text, 输出.start, imageReferences, active);
+          break;
+        case "img": builder.addImage(输出.text); break;
+        case "video": builder.addVideo(输出.text); break;
+        default: builder.addTextLine(输出.text);
       }
     }
 
@@ -15360,9 +15359,7 @@ export class ConversationManager {
 
   private async prepareAgentFinalCardOutputForLark(
     text: string,
-    workspace: string,
-    profile: ProfileName,
-    generatedImagePaths: string[] = []
+    active: ActiveTurn
   ): Promise<PreparedAgentCardReply> {
     const larkMarkdown = renderLocalPathMarkdownLinksAsCode(text);
     const elements: LarkCardElement[] = [];
@@ -15393,15 +15390,13 @@ export class ConversationManager {
       }
     };
 
-    const codeRanges = markdownCodeRanges(larkMarkdown);
-    for (const line of markdownLines(larkMarkdown)) {
-      const directive = parseSendToLarkDirective(line.text, line.start, codeRanges);
-      if (directive.kind === "none") {
+    for await (const 输出 of this.飞书附件输出(larkMarkdown, active, files)) {
+      if (输出.kind === "line") {
         await this.appendMarkdownLineToCardOutput({
-          line: line.text,
-          lineStart: line.start,
+          line: 输出.text,
+          lineStart: 输出.start,
           imageReferences,
-          workspace,
+          active,
           appendText: appendPendingText,
           addTextLine: addPendingTextLine,
           startTextLine: startPendingTextLine,
@@ -15409,33 +15404,17 @@ export class ConversationManager {
           flushText,
           elements
         });
-        continue;
-      }
-      flushText();
-      if (directive.kind === "invalid") {
-        elements.push(markdownElement(formatSendToLarkError(directive.reason)));
-        continue;
-      }
-
-      try {
-        const { 标识, 文件名 } = await this.上传飞书附件(directive, workspace);
-        if (directive.tag === "img") {
-          elements.push(imageElement(标识));
-        } else if (directive.tag === "video") {
-          elements.push(mediaElement(标识));
-        } else {
-          elements.push(markdownElement(`📎 ${文件名}`));
-          files.push({ fileName: 文件名, fileKey: 标识 });
-        }
-      } catch (error) {
-        elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
+      } else {
+        flushText();
+        elements.push(输出.kind === "img" ? imageElement(输出.text) :
+          输出.kind === "video" ? mediaElement(输出.text) : markdownElement(输出.text));
       }
     }
     flushText();
     if (!hasSendToLarkDirective && !hasExplicitImageReference) {
-      for (const imagePath of generatedImagePaths) {
+      for (const imagePath of active.generatedImagePaths) {
         try {
-          const 文件 = await this.读取附件(imagePath, workspace, this.options.profiles.codexHomeFor(profile));
+          const 文件 = await this.读取附件(imagePath, active, true);
           elements.push(imageElement(await this.上传飞书图片(文件)));
         } catch (error) {
           elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
@@ -15450,12 +15429,29 @@ export class ConversationManager {
     };
   }
 
+
+  private async *飞书附件输出(文本: string, active: ActiveTurn, files: PreparedLarkFileReply[]) {
+    const 代码 = markdownCodeRanges(文本);
+    for (const line of markdownLines(文本)) {
+      const 指令 = parseSendToLarkDirective(line.text, line.start, 代码);
+      if (指令.kind === "none") { yield { ...line, kind: "line" as const }; continue; }
+      if (指令.kind === "invalid") { yield { kind: "text" as const, text: formatSendToLarkError(指令.reason) }; continue; }
+      try {
+        const { 标识, 文件名 } = await this.上传飞书附件(指令, active);
+        if (指令.tag === "file") files.push({ fileName: 文件名, fileKey: 标识 });
+        yield { kind: 指令.tag, text: 指令.tag === "file" ? `📎 ${文件名}` : 标识 };
+      } catch (错误) {
+        yield { kind: "text" as const, text: formatSendToLarkError(toErrorMessage(错误)) };
+      }
+    }
+  }
+
   private async addMarkdownLineToPostBuilder(
     builder: LarkPostContentBuilder,
     line: string,
     lineStart: number,
     imageReferences: MarkdownImageReference[],
-    workspace: string
+    active: ActiveTurn
   ): Promise<void> {
     const lineImageReferences = markdownImageReferencesForLine(imageReferences, lineStart, line.length);
     if (lineImageReferences.length === 0) {
@@ -15469,7 +15465,7 @@ export class ConversationManager {
       const imageStart = imageReference.start - lineStart;
       const imageEnd = imageReference.end - lineStart;
       builder.appendText(line.slice(cursor, imageStart));
-      const prepared = await this.prepareMarkdownImageForLark(imageReference, workspace);
+      const prepared = await this.prepareMarkdownImageForLark(imageReference, active);
       if (prepared.kind === "image") {
         builder.addImage(prepared.imageKey);
       } else {
@@ -15485,7 +15481,7 @@ export class ConversationManager {
     line: string;
     lineStart: number;
     imageReferences: MarkdownImageReference[];
-    workspace: string;
+    active: ActiveTurn;
     appendText: (text: string) => void;
     addTextLine: (line: string) => void;
     startTextLine: () => void;
@@ -15505,7 +15501,7 @@ export class ConversationManager {
       const imageStart = imageReference.start - params.lineStart;
       const imageEnd = imageReference.end - params.lineStart;
       params.appendText(params.line.slice(cursor, imageStart));
-      const prepared = await this.prepareMarkdownImageForLark(imageReference, params.workspace);
+      const prepared = await this.prepareMarkdownImageForLark(imageReference, params.active);
       if (prepared.kind === "image") {
         params.flushText();
         params.elements.push(imageElement(prepared.imageKey));
@@ -15520,9 +15516,9 @@ export class ConversationManager {
 
   private async prepareMarkdownImageForLark(
     imageReference: MarkdownImageReference,
-    workspace: string
+    active: ActiveTurn
   ): Promise<{ kind: "image"; imageKey: string } | { kind: "text"; text: string }> {
-    const resolvedTarget = resolveMarkdownImageTargetPath(imageReference.target, workspace);
+    const resolvedTarget = resolveMarkdownImageTargetPath(imageReference.target, active.workspace);
     if (resolvedTarget.kind === "remote") {
       return { kind: "text", text: formatMarkdownImageRemoteError(imageReference.target) };
     }
@@ -15531,16 +15527,32 @@ export class ConversationManager {
     }
 
     try {
-      const 文件 = await this.读取附件(resolvedTarget.filePath, workspace);
+      const 文件 = await this.读取附件(resolvedTarget.filePath, active);
       return { kind: "image", imageKey: await this.上传飞书图片(文件) };
     } catch (error) {
       return { kind: "text", text: formatMarkdownImageLocalError(imageReference.target, toErrorMessage(error)) };
     }
   }
 
-  private async 读取附件(filePath: string, 工作区: string, 配置域?: string) {
-    if (!this.options.读取附件) throw new Error("附件读取服务不可用");
-    const 附件 = await this.options.读取附件(path.resolve(工作区), filePath, 配置域);
+  private async 绑定附件授权(active: ActiveTurn) {
+    if (!this.options.附件授权 || !this.options.larkFiles || this.shuttingDown) return;
+    const 授权 = await this.options.附件授权(path.resolve(active.workspace), this.options.profiles.codexHomeFor(active.profile)).catch(() => undefined);
+    if (!授权) return;
+    if (this.shuttingDown || active.cancelRequested) { 授权.关闭(); return; }
+    this.正在授权的附件.add(授权);
+    active.附件授权 = 授权;
+  }
+
+  private 关闭附件授权(active: ActiveTurn) {
+    if (!active.附件授权) return;
+    this.正在授权的附件.delete(active.附件授权);
+    active.附件授权.关闭();
+    active.附件授权 = undefined;
+  }
+
+  private async 读取附件(filePath: string, active: ActiveTurn, 允许生成目录 = false) {
+    if (!active.附件授权) throw new Error("本轮附件授权不可用");
+    const 附件 = await active.附件授权.读取(filePath, 允许生成目录);
     return { ...附件, filePath, fileName: path.basename(filePath) };
   }
 
@@ -15549,8 +15561,8 @@ export class ConversationManager {
     return (await this.options.larkFiles.uploadImage({ filePath, fileName, body, contentType })).imageKey;
   }
 
-  private async 上传飞书附件(指令: Extract<SendToLarkDirective, { kind: "send" }>, 工作区: string) {
-    const 文件 = await this.读取附件(指令.path, 工作区);
+  private async 上传飞书附件(指令: Extract<SendToLarkDirective, { kind: "send" }>, active: ActiveTurn) {
+    const 文件 = await this.读取附件(指令.path, active);
     if (指令.tag === "img") {
       return { 标识: await this.上传飞书图片(文件), 文件名: 文件.fileName };
     }

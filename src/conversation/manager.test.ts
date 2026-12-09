@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { 读取飞书附件, type 原生附件 } from "../codex/原生桥接传输.js";
+import { 打开飞书附件授权, type 原生附件 } from "../codex/原生桥接传输.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -15534,6 +15534,7 @@ describe("ConversationManager", () => {
   it("shows imageGeneration placeholders and appends generated images to final cards", async () => {
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-images-"));
     const codexHome = path.join(workspaceRoot, "guest-home");
+    fs.mkdirSync(path.join(workspaceRoot, "p2p_ou_guest"));
     const generatedPath = path.join(codexHome, "generated_images", "twinny-generated-image.png");
     const outsidePath = path.join(workspaceRoot, "host-home", "generated_images", "private.png");
     for (const 文件 of [generatedPath, outsidePath]) {
@@ -18978,9 +18979,9 @@ function createManager(options: {
     larkUsers: options.larkUsers ?? createLarkUserDirectory(),
     larkChats: options.larkChats,
     larkFiles: options.larkFiles,
-    读取附件: process.env.TWINNY_TEST_BRIDGE
-      ? (...参数) => 读取飞书附件(process.env.TWINNY_TEST_BRIDGE!, ...参数)
-      : 读取测试附件,
+    附件授权: process.env.TWINNY_TEST_BRIDGE
+      ? (...参数) => 打开飞书附件授权(process.env.TWINNY_TEST_BRIDGE!, ...参数)
+      : async (工作区, 配置域) => ({ 读取: (文件, 生成) => 读取测试附件(工作区, 文件, 生成 ? 配置域 : undefined), 关闭: () => {} }),
     larkMessages: options.larkMessages,
     larkDocs: options.larkDocs,
     larkDocComments: options.larkDocComments,

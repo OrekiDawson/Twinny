@@ -12,7 +12,7 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
-import { 读取飞书附件 } from "../codex/原生桥接传输.js";
+import { 打开飞书附件授权 } from "../codex/原生桥接传输.js";
 import { ConversationManager, type CodexBridge, type ConversationQueueOptions, type LarkFileDownloader as 飞书附件接口 } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
@@ -229,7 +229,7 @@ export class TwinnyRuntime {
         larkUsers,
         larkChats,
         larkFiles: 接入附件上传(larkFiles, openApiClient),
-        读取附件: (...参数) => 读取飞书附件(原生桥接程序, ...参数),
+        附件授权: (...参数) => 打开飞书附件授权(原生桥接程序, ...参数),
         larkMessages,
         larkDocs,
         larkDocComments: larkDocs,

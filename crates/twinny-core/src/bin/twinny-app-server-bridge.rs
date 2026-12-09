@@ -2030,43 +2030,6 @@ async fn main() {
         }
         return;
     }
-    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-attachment")) {
-        use twinny_core::workspace_file::{读取附件, 附件读取错误, 飞书附件类型};
-        let 结果 = match (args.next(), args.next(), args.next(), args.next()) {
-            (Some(工作区), Some(文件), 配置域, None) => {
-                let 文件 = std::path::Path::new(&文件);
-                读取附件(
-                    std::path::Path::new(&工作区),
-                    文件,
-                    配置域.as_deref().map(std::path::Path::new),
-                    30 * 1024 * 1024,
-                )
-                .and_then(|字节| {
-                    let (媒体类型, 文件类型) = 飞书附件类型(文件);
-                    let mut 输出 = io::stdout().lock();
-                    // 首行为小型 JSON 元数据，其余是已经从授权句柄读取的文件内容。
-                    writeln!(
-                        输出,
-                        "{}",
-                        json!({"contentType": 媒体类型, "fileType": 文件类型})
-                    )?;
-                    Ok(输出.write_all(&字节)?)
-                })
-            }
-            _ => Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment arguments").into(),
-            ),
-        };
-        if let Err(错误) = 结果 {
-            eprintln!("attachment read failed: {错误}");
-            std::process::exit(match 错误 {
-                附件读取错误::不在授权范围 => 3,
-                附件读取错误::读取(错误) if 错误.kind() == io::ErrorKind::NotFound => 4,
-                _ => 1,
-            });
-        }
-        return;
-    }
     let (输入发送, 输入) = mpsc::channel(队列上限);
     输入线程(输入发送);
     let (输出发送, 输出接收) = mpsc::channel(输出条数上限);

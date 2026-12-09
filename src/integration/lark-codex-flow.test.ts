@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { 接入附件上传 } from "../app/wiring.js";
 import { ProfileCodexAppServerPool } from "../codex/appserver.js";
-import { 读取飞书附件 } from "../codex/原生桥接传输.js";
+import { 打开飞书附件授权 } from "../codex/原生桥接传输.js";
 import type { CodexRequestUserInputResponder, CodexTurnInput } from "../codex/turn.js";
 import { createTwinnyConfig } from "../config/loader.js";
 import {
@@ -1373,7 +1373,7 @@ class IntegrationHarness {
       larkUsers: new LarkUserDirectory({ openApiClient }),
       larkChats: new LarkChatDirectory({ openApiClient }),
       larkFiles: 接入附件上传(new LarkFileDownloader({ openApiClient }), openApiClient),
-      读取附件: nativeBridgeBinary ? (...参数) => 读取飞书附件(nativeBridgeBinary, ...参数) : undefined,
+      附件授权: nativeBridgeBinary ? (...参数) => 打开飞书附件授权(nativeBridgeBinary, ...参数) : undefined,
       larkMessages: new LarkMessageReader({ openApiClient }),
       botOpenId: "ou_bot",
       logger: silentLogger(),

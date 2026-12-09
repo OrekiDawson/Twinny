@@ -1,10 +1,8 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { PassThrough, Writable, type Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
-import { promisify } from "node:util";
 
 const 消息上限 = 8 * 1024 * 1024;
-const 执行桥接程序 = promisify(execFile);
 
 export interface 原生附件 {
   body: Buffer;
@@ -12,20 +10,66 @@ export interface 原生附件 {
   contentType?: string;
 }
 
-export async function 读取飞书附件(桥接程序: string, 工作区: string, 文件: string, 配置域?: string): Promise<原生附件> {
-  try {
-    const { stdout } = await 执行桥接程序(桥接程序, ["--read-attachment", 工作区, 文件, ...(配置域 ? [配置域] : [])], {
-      encoding: "buffer", maxBuffer: 30 * 1024 * 1024 + 512, timeout: 30_000, windowsHide: true
-    });
-    const 边界 = stdout.indexOf(10);
-    if (边界 < 1 || 边界 > 512) throw new Error();
-    const { fileType, contentType } = JSON.parse(stdout.toString("utf8", 0, 边界));
-    if (typeof fileType !== "string" || (contentType !== null && typeof contentType !== "string")) throw new Error();
-    return { body: stdout.subarray(边界 + 1), fileType, contentType: contentType ?? undefined };
-  } catch (错误) {
-    const 状态 = 错误 && typeof 错误 === "object" && "code" in 错误 ? 错误.code : undefined;
-    throw new Error(状态 === 3 ? "文件不在授权目录内" : 状态 === 4 ? "文件不存在" : "无法读取附件");
+export interface 原生附件授权 {
+  读取(文件: string, 允许生成目录: boolean): Promise<原生附件>;
+  关闭(): void;
+}
+
+export async function 打开飞书附件授权(程序: string, 工作区: string, 配置域: string): Promise<原生附件授权> {
+  const 进程 = spawn(程序, ["--attachment-session", 工作区, 配置域], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  const 块 = 进程.stdout[Symbol.asyncIterator]();
+  let 剩余: Buffer = Buffer.alloc(0);
+  const 关闭 = () => { 进程.stdin.destroy(); 进程.kill(); };
+  进程.on("error", error => 进程.stdout.destroy(error));
+  进程.stdin.on("error", error => 进程.stdout.destroy(error));
+  async function 取块(): Promise<Buffer> {
+    const 结果 = await 块.next();
+    if (结果.done) throw new Error("附件读取服务已退出");
+    return 结果.value;
   }
+  async function 响应头() {
+    for (;;) {
+      const 换行 = 剩余.indexOf(10);
+      if (换行 >= 0 && 换行 <= 512) {
+        const 响应 = JSON.parse(剩余.toString("utf8", 0, 换行));
+        剩余 = 剩余.subarray(换行 + 1);
+        return 响应;
+      }
+      if (剩余.length > 512) throw new Error("附件响应头过长");
+      剩余 = Buffer.concat([剩余, await 取块()]);
+    }
+  }
+  async function 受限<T>(操作: () => Promise<T>): Promise<T> {
+    const 超时 = setTimeout(关闭, 30_000);
+    try { return await 操作(); }
+    catch (错误) { 关闭(); throw 错误; }
+    finally { clearTimeout(超时); }
+  }
+  await 受限(async () => {
+    if ((await 响应头()).ready !== true) throw new Error("附件授权未就绪");
+  });
+  let 空闲 = Promise.resolve();
+  return { 关闭, 读取(文件, 允许生成目录) {
+    const 执行 = 空闲.then(() => 受限(async () => {
+      进程.stdin.write(JSON.stringify([文件, 允许生成目录]) + "\n");
+      const { error, size, fileType, contentType } = await 响应头();
+      if (error) return { error } as const;
+      if (!Number.isSafeInteger(size) || size < 0 || size > 30 * 1024 * 1024 || typeof fileType !== "string" || (contentType !== null && typeof contentType !== "string")) throw new Error("附件响应无效");
+      const body = Buffer.alloc(size);
+      for (let 已读 = 0; 已读 < size;) {
+        if (剩余.length === 0) 剩余 = await 取块();
+        const 数量 = 剩余.copy(body, 已读);
+        已读 += 数量;
+        剩余 = 剩余.subarray(数量);
+      }
+      return { body, fileType, contentType: contentType ?? undefined };
+    }));
+    空闲 = 执行.then(() => {}, () => {});
+    return 执行.then(结果 => {
+      if ("error" in 结果) throw new Error(结果.error === "outside" ? "文件不在授权目录内" : 结果.error === "missing" ? "文件不存在" : "无法读取附件");
+      return 结果;
+    });
+  } };
 }
 
 /** 将桥接信封还原为现有协议流；生命周期状态由 Rust 控制器处理。 */
