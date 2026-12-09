@@ -11,7 +11,7 @@ use twinny_core::codex::重试配置::{
 
 use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
 
-const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
+const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-defaults\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
@@ -67,6 +67,9 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
     match 动作.as_str() {
         "show-default" if 参数.next().is_none() => {
             return Ok(默认值存储.读取()?.展示());
+        }
+        "reset-defaults" if 参数.next().is_none() => {
+            return Ok(默认值存储.恢复默认()?.展示());
         }
         "set-default" => {
             let 类别 = 解析类别(参数.next().as_deref().and_then(|类别| 类别.to_str()))?;

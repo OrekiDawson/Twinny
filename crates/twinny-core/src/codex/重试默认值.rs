@@ -64,6 +64,23 @@ impl 重试默认值存储 {
         if 次数.is_some_and(|次数| 次数 > 原生最大重试次数) {
             return Err(重试默认值错误::次数超限);
         }
+        self.更新(|mut 配置| {
+            match 类别 {
+                重试类别::请求 => 配置.请求 = 次数,
+                重试类别::流重连 => 配置.流重连 = 次数,
+            }
+            配置
+        })
+    }
+
+    pub fn 恢复默认(&self) -> Result<配置域重试默认值, 重试默认值错误> {
+        self.更新(|_| 配置域重试默认值::default())
+    }
+
+    fn 更新(
+        &self,
+        修改: impl FnOnce(配置域重试默认值) -> 配置域重试默认值,
+    ) -> Result<配置域重试默认值, 重试默认值错误> {
         let 锁路径 = self.根.join(默认配置锁);
         检查文件(&锁路径)?;
         let 锁 = OpenOptions::new()
@@ -79,15 +96,11 @@ impl 重试默认值存储 {
         }
         let 路径 = self.根.join(默认配置文件);
         let 原内容 = 读取文件(&路径)?;
-        let mut 配置 = 解析配置(原内容.as_deref())?;
-        let 目标 = match 类别 {
-            重试类别::请求 => &mut 配置.请求,
-            重试类别::流重连 => &mut 配置.流重连,
-        };
-        if *目标 == 次数 {
+        let 原配置 = 解析配置(原内容.as_deref())?;
+        let 配置 = 修改(原配置);
+        if 配置 == 原配置 {
             return Ok(配置);
         }
-        *目标 = 次数;
         let 内容 = 配置.展示().to_string();
 
         let 临时路径 = self.根.join(format!(
@@ -198,9 +211,26 @@ mod tests {
             重试默认值存储::打开(&二).unwrap().读取().unwrap(),
             配置域重试默认值::default()
         );
+        let 另一域 = 重试默认值存储::打开(&二).unwrap();
+        另一域.设置(重试类别::请求, Some(7)).unwrap();
+        fs::write(一.join("config.toml"), "model_provider = \"custom\"\n").unwrap();
         存储.设置(重试类别::请求, None).unwrap();
         assert_eq!(存储.读取().unwrap().流重连, Some(4));
         assert_eq!(存储.读取().unwrap().请求, None);
+        存储.设置(重试类别::请求, Some(0)).unwrap();
+        assert_eq!(存储.恢复默认().unwrap(), 配置域重试默认值::default());
+        assert_eq!(
+            重试默认值存储::打开(&一).unwrap().读取().unwrap(),
+            配置域重试默认值::default()
+        );
+        assert_eq!(另一域.读取().unwrap().请求, Some(7));
+        assert_eq!(
+            fs::read_to_string(一.join("config.toml")).unwrap(),
+            "model_provider = \"custom\"\n"
+        );
+        fs::remove_file(一.join("config.toml")).unwrap();
+        fs::remove_file(二.join(默认配置文件)).unwrap();
+        fs::remove_file(二.join(默认配置锁)).unwrap();
         fs::remove_file(一.join(默认配置文件)).unwrap();
         fs::remove_file(一.join(默认配置锁)).unwrap();
         fs::remove_dir(一).unwrap();
