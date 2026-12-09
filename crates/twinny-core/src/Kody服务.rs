@@ -458,11 +458,15 @@ impl Kody服务 {
         评论关停结果 {
             等待超时: 屏障.is_err(),
             落盘失败: 关停.落盘失败.load(Ordering::Acquire),
-            提交结果未知: 关停.未交付的未知提交.load(Ordering::Acquire) != 0,
+            提交结果未知: self.存在未交付的未知评论(),
         }
     }
 
-    /// 桥接已将一次评论提交结果未知的响应交付给输出队列。
+    pub fn 存在未交付的未知评论(&self) -> bool {
+        self.评论写入关停.未交付的未知提交.load(Ordering::Acquire) != 0
+    }
+
+    /// 对本服务已登记的每条未知评论响应，在写出并刷新后确认一次。
     pub fn 确认未知评论已交付(&self) {
         let _ = self.评论写入关停.未交付的未知提交.try_update(
             Ordering::AcqRel,
