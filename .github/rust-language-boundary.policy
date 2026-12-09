@@ -160,6 +160,7 @@
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
     "scripts/verify-offline-package.mjs": "构建、发行及 CI 工具",
+    "scripts/vitest-install-wizard-setup.ts": "安装向导测试的宿主探测隔离",
     "scripts/上一稳定版发行基线.py": "构建、发行及 CI 工具",
     "scripts/发行渠道.py": "构建、发行及 CI 工具",
     "scripts/发行网络.py": "构建、发行及 CI 工具",
