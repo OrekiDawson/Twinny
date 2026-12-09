@@ -10,6 +10,9 @@ import "./style.css";
 const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" : "en-US";
 const t = messages[locale];
 document.documentElement.lang = locale;
+type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
+type ChatSummary = { id: string; preview: string; status: string | null };
+type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type History = { id: string; status: string | null; recovered_turn_status: string | null; entries: { kind: string; text: string }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
@@ -77,9 +80,12 @@ function ReviewPanel() {
 function App() {
   const [host, setHost] = useState<{ version: string } | null>(null);
   const [failed, setFailed] = useState(false);
-  const [sessions, setSessions] = useState<{id: string; preview: string; status: string | null}[] | null>(null);
+  const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [sessionError, setSessionError] = useState(false);
+  const [sessionError, setSessionError] = useState("");
+  const [mode, setMode] = useState<ChatScope["mode"]>("project");
+  const [projectPath, setProjectPath] = useState("");
+  const [scope, setScope] = useState<ChatScope | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [historyError, setHistoryError] = useState(false);
@@ -142,19 +148,62 @@ function App() {
     catch { setHistoryError(true); }
     finally { setOpening(false); }
   }
-  async function refreshSessions(cursor: string | null = null) {
-    if (loadingSessions) return;
+  function clearChat() {
+    ++goalRequest.current;
+    setHistory(null);
+    setHistoryError(false);
+    setPrompt("");
+    setTurnError("");
+    setLive({ status: "", items: {} });
+    setGoal(null);
+    setGoalState("idle");
+  }
+
+  function chatError(error: unknown, fallback: string) {
+    switch (error) {
+      case "directory_missing": return t.directoryMissing;
+      case "directory_denied": return t.directoryDenied;
+      case "directory_invalid": return t.directoryInvalid;
+      case "working_directory_unavailable": return t.directoryUnavailable;
+      default: return fallback;
+    }
+  }
+
+  async function refreshSessions(target: ChatScope, cursor: string | null = null) {
+    if (loadingSessions || opening) return;
     setLoadingSessions(true);
-    setSessionError(false);
+    setSessionError("");
     if (!cursor) { setSessions(null); setNextCursor(null); }
     try {
-      const page = await invoke<{sessions: {id: string; preview: string; status: string | null}[]; next_cursor: string | null}>("list_sessions", { cursor });
+      const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor });
       setSessions(previous => cursor ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))] : page.sessions);
       setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
-    } catch {
-      setSessionError(true);
+    } catch (error) {
+      setSessionError(chatError(error, t.sessionFailed));
     } finally {
       setLoadingSessions(false);
+    }
+  }
+
+  function openScope(target: ChatScope) {
+    if (opening || loadingSessions) return;
+    clearChat();
+    setMode(target.mode);
+    setScope(target);
+    void refreshSessions(target);
+  }
+
+  async function createAssistantChat() {
+    if (opening || loadingSessions || mode !== "personalAssistant") return;
+    clearChat();
+    setSessionError("");
+    setOpening(true);
+    try {
+      setHistory(await invoke<History>("new_assistant_chat"));
+    } catch (error) {
+      setSessionError(chatError(error, t.createChatFailed));
+    } finally {
+      setOpening(false);
     }
   }
   useEffect(() => {
@@ -168,13 +217,48 @@ function App() {
 
   return <div className="app">
     <header><strong>Twinny</strong><span>{t.workspace}</span><small role="status">{host ? `${t.version} ${host.version}` : failed ? t.hostUnavailable : t.loading}</small></header>
-    <main>
-      <aside><h2>{t.sessions}</h2><button onClick={() => void refreshSessions()} disabled={loadingSessions}>{t.refresh}</button>
-        {sessions === null ? !loadingSessions && !sessionError && <p>{t.sessionUnavailable}</p> : sessions.length === 0 ? <p>{t.sessionEmpty}</p> : <ul>{sessions.map(session => <li key={session.id}><button className="session" disabled={opening} onClick={() => openSession(session.id)}><span>{session.preview || t.sessionUntitled}</span><small>{session.status || t.sessionUnknown}</small></button></li>)}</ul>}
-        {loadingSessions && <p role="status">{t.sessionLoading}</p>}{sessionError && <p role="alert">{t.sessionFailed}</p>}{nextCursor && <button disabled={loadingSessions} onClick={() => void refreshSessions(nextCursor)}>{t.loadMore}</button>}
+    <main className={mode === "personalAssistant" ? "personal-assistant" : undefined}>
+      <aside>
+        <nav aria-label={t.workspace}>
+          <button aria-pressed={mode === "project"} disabled={opening || loadingSessions} onClick={() => {
+            if (mode === "project") return;
+            if (projectPath.trim()) {
+              openScope({ mode: "project", directory: projectPath.trim() });
+            } else {
+              clearChat();
+              setMode("project");
+              setScope(null);
+              setSessions(null);
+              setSessionError("");
+              setNextCursor(null);
+            }
+          }}>{t.projectMode}</button>
+          <button aria-pressed={mode === "personalAssistant"} disabled={opening || loadingSessions}
+            onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+        </nav>
+        {mode === "project" ? <form onSubmit={event => {
+          event.preventDefault();
+          const directory = projectPath.trim();
+          if (directory) openScope({ mode: "project", directory });
+        }}>
+          <label htmlFor="project-directory">{t.workingDirectory}</label>
+          <input id="project-directory" value={projectPath} onChange={event => setProjectPath(event.target.value)}
+            required disabled={opening || loadingSessions} />
+          <button disabled={opening || loadingSessions || !projectPath.trim()}>{t.openProject}</button>
+        </form> : <button disabled={opening || loadingSessions} onClick={() => void createAssistantChat()}>{t.newChat}</button>}
+        <h2>{t.sessions}</h2>
+        {scope && <button disabled={opening || loadingSessions} onClick={() => void refreshSessions(scope)}>{t.refresh}</button>}
+        {sessions?.length === 0 && <p>{t.sessionEmpty}</p>}
+        {sessions && sessions.length > 0 && <ul>{sessions.map(chat => <li key={chat.id}><button className="session"
+          disabled={opening || loadingSessions} onClick={() => openSession(chat.id)}><span>{chat.preview || t.sessionUntitled}</span>
+          <small>{reviewField(chat.status, locale)}</small></button></li>)}</ul>}
+        {loadingSessions && <p role="status">{t.sessionLoading}</p>}
+        {sessionError && <p role="alert">{sessionError}</p>}
+        {scope && nextCursor && <button disabled={opening || loadingSessions}
+          onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
       </aside>
-      <section><h1>{t.activity}</h1><RetrySettings labels={t.retry} />{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{goal.status}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{history.status || t.sessionUnknown}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus}: {history.recovered_turn_status}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} /><button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && <p>{t.activityUnavailable}</p>}</section>
-      <aside><ReviewPanel /><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>
+      <section><h1>{t.activity}</h1><RetrySettings labels={t.retry} />{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{reviewField(history.status, locale)}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening || mode === "personalAssistant"} maxLength={65536} /><button type="submit" disabled={opening || mode === "personalAssistant" || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{mode === "personalAssistant" && <p>{t.sendUnavailable}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && mode === "project" && scope && <p>{t.activityUnavailable}</p>}</section>
+      {mode === "project" && <aside><ReviewPanel /><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>}
     </main>
   </div>;
 }

@@ -10,3 +10,6 @@ pub mod workspace_file;
 
 #[path = "Kody外观设置.rs"]
 pub mod kody_appearance;
+
+#[path = "个人助理目录.rs"]
+pub mod personal_workspace;

@@ -5,6 +5,9 @@ header { display: flex; align-items: center; gap: 18px; min-height: 56px; paddin
 header strong { font-size: 18px; color: #245c4d; }
 header small { margin-left: auto; color: #525c55; }
 main { display: grid; grid-template-columns: minmax(180px, 230px) minmax(260px, 1fr) minmax(200px, 260px); min-height: calc(100vh - 56px); }
+main.personal-assistant { grid-template-columns: minmax(180px, 230px) minmax(0, 1fr); }
+aside nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+aside nav button[aria-pressed="true"] { background: #dceee5; }
 aside, section { padding: 20px; min-width: 0; }
 aside:first-child { border-right: 1px solid #d6dcd4; }
 aside:last-child { border-left: 1px solid #d6dcd4; }

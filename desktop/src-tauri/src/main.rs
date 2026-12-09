@@ -13,6 +13,7 @@ use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
+use twinny_core::personal_workspace;
 use twinny_core::kody_appearance::{Kody外观快照, Kody外观操作, Kody外观存储};
 
 #[tauri::command]
@@ -491,15 +492,78 @@ fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {
     Ok(SessionPage { sessions, next_cursor })
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+enum ChatScope {
+    PersonalAssistant,
+    Project { directory: PathBuf },
+}
+
+async fn chat_scope_directory(scope: ChatScope) -> Result<PathBuf, &'static str> {
+    tokio::task::spawn_blocking(move || match scope {
+        ChatScope::PersonalAssistant => personal_workspace::个人助理目录::从环境解析()
+            .and_then(|paths| paths.准备工作目录()),
+        ChatScope::Project { directory } => personal_workspace::核验工作目录(&directory),
+    })
+    .await
+    .map_err(|_| "working_directory_unavailable")?
+    .map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => "directory_missing",
+        std::io::ErrorKind::PermissionDenied => "directory_denied",
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotADirectory => "directory_invalid",
+        _ => "working_directory_unavailable",
+    })
+}
+
+#[tauri::command]
+async fn scoped_chats(scope: ChatScope, cursor: Option<String>) -> Result<SessionPage, &'static str> {
+    let directory = chat_scope_directory(scope).await?;
+    list_sessions_in(directory, cursor, true).await
+}
+
+#[tauri::command]
+async fn new_assistant_chat() -> Result<SessionHistory, &'static str> {
+    let directory = chat_scope_directory(ChatScope::PersonalAssistant).await?;
+    new_assistant_chat_in(directory, None).await
+}
+
+async fn new_assistant_chat_in(directory: PathBuf, codex_home: Option<&std::path::Path>) -> Result<SessionHistory, &'static str> {
+    let mut process = AppServerProcess::spawn(
+        if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
+    ).await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
+            .await.map_err(|_| "connection_failed")?;
+        let response = process.request(2, "thread/start", json!({"cwd": directory}))
+            .await.map_err(|_| "request_failed")?;
+        let id = response.pointer("/result/thread/id").and_then(Value::as_str)
+            .filter(|id| !id.is_empty()).ok_or("request_failed")?.to_owned();
+        parse_history(response, &id)
+    }).await.unwrap_or(Err("timeout"));
+    process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+    result
+}
+
 #[tauri::command]
 async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static str> {
-    if cursor.as_ref().is_some_and(|v| v.is_empty() || v.len() > 16384) { return Err("invalid_cursor"); }
     let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+    list_sessions_in(cwd, cursor, false).await
+}
+
+async fn list_sessions_in(cwd: PathBuf, cursor: Option<String>, filter_directory: bool) -> Result<SessionPage, &'static str> {
+    if cursor.as_ref().is_some_and(|v| v.is_empty() || v.len() > 16384) { return Err("invalid_cursor"); }
+    let launch_directory = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, launch_directory, None)
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
-        let response = process.request(2, "thread/list", json!({"limit": 50, "cursor": cursor})).await.map_err(|_| "request_failed")?;
+        let mut params = json!({"limit": 50, "cursor": cursor});
+        if filter_directory {
+            params["cwd"] = json!(cwd);
+            params["sourceKinds"] = json!(["cli", "vscode", "appServer"]);
+            params["modelProviders"] = json!([]);
+        }
+        let response = process.request(2, "thread/list", params).await.map_err(|_| "request_failed")?;
         parse_sessions(response)
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() {
@@ -510,6 +574,32 @@ async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static s
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "需要本机官方 Codex App Server，无需模型凭据"]
+    async fn 个人助理可在无版本库的独立目录创建官方聊天() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!(
+            "twinny-assistant-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let directory = root.join("个人 workspace");
+        let home = root.join("engine");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "[features]\nhooks = false\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let result = new_assistant_chat_in(directory.clone(), Some(&home)).await;
+        let git_exists = directory.join(".git").exists();
+        let actual = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let chat = result.expect("官方 App Server 应在无版本库的工作目录创建聊天");
+        assert!(!chat.id.is_empty());
+        assert!(chat.entries.is_empty());
+        assert!(!git_exists);
+        assert_eq!(actual, config);
+    }
+
     #[tokio::test]
     #[ignore = "requires configured GitHub and Kodus access"]
     async fn actual_kody_status() {
@@ -945,7 +1035,7 @@ fn main() {
             Ok(())
         })
         .manage(Kody服务::default())
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
