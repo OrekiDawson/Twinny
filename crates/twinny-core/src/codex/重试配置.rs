@@ -5,6 +5,8 @@ use serde_json::{Map, Value, json};
 
 use super::connection::Codex连接;
 use super::重试默认值::配置域重试默认值;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 /// Codex 0.174 的请求次数与流重连次数使用相同的有限上界。
 pub const 原生最大重试次数: u64 = 100;
@@ -111,12 +113,31 @@ impl<'a> Codex重试配置<'a> {
         })
     }
 
+    /// 配置域已在受限的文件系统任务中解析。
+    pub fn 已解析配置域(
+        连接: &'a Codex连接,
+        规范配置域: PathBuf,
+        工作目录: &'a Path,
+    ) -> Self {
+        Self {
+            连接,
+            用户配置文件: 规范配置域.join("config.toml"),
+            工作目录,
+        }
+    }
+
     pub async fn 读取(
         &self, 供应商: &str
     ) -> Result<Provider重试配置, 重试配置错误> {
         let 响应 = self.读取官方配置().await?;
         let 用户层 = 校验用户配置域(&响应, &self.用户配置文件)?;
         读取配置快照(&响应, 供应商, 用户层)
+    }
+
+    pub async fn 读取域连接设置(&self) -> Result<Provider重试配置, 重试配置错误> {
+        let 响应 = self.读取官方配置().await?;
+        let 用户层 = 校验用户配置域(&响应, &self.用户配置文件)?;
+        读取配置快照内部(&响应, None, 用户层)
     }
 
     async fn 读取官方配置(&self) -> Result<Value, 重试配置错误> {
@@ -134,12 +155,25 @@ impl<'a> Codex重试配置<'a> {
         &self,
         参数: &mut Map<String, Value>,
         默认值: 配置域重试默认值,
+        文件检查额度: Arc<Semaphore>,
     ) -> Result<(), 重试配置错误> {
         if 默认值 == 配置域重试默认值::default() {
             return Ok(());
         }
         let 响应 = self.读取官方配置().await?;
-        校验用户配置域(&响应, &self.用户配置文件)?;
+        let 预期 = self.用户配置文件.clone();
+        let 许可 = 文件检查额度
+            .try_acquire_owned()
+            .map_err(|_| 重试配置错误::读取失败)?;
+        let 检查 = tokio::task::spawn_blocking(move || {
+            let _许可 = 许可;
+            校验用户配置域(&响应, &预期)?;
+            Ok::<_, 重试配置错误>(响应)
+        });
+        let 响应 = tokio::time::timeout(配置请求时限, 检查)
+            .await
+            .map_err(|_| 重试配置错误::读取失败)?
+            .map_err(|_| 重试配置错误::读取失败)??;
         填充新会话默认值(参数, &响应["config"], 默认值)
     }
 
@@ -151,7 +185,12 @@ impl<'a> Codex重试配置<'a> {
         版本: &str,
     ) -> Result<重试配置写入结果, 重试配置错误> {
         let 参数 = 生成编辑参数(供应商, 修改, 版本)?;
-        let 当前 = self.读取(供应商).await?;
+        let 仅连接 = 是域连接修改(修改);
+        let 当前 = if 仅连接 {
+            self.读取域连接设置().await?
+        } else {
+            self.读取(供应商).await?
+        };
         match 当前.用户配置版本.as_deref() {
             None => return Err(重试配置错误::缺少用户配置版本),
             Some(当前版本) if 当前版本 != 版本 => {
@@ -172,10 +211,12 @@ impl<'a> Codex重试配置<'a> {
         if !核对配置文件(Path::new(返回路径), &self.用户配置文件) {
             return Err(重试配置错误::写入未确认);
         }
-        let 配置 = self
-            .读取(供应商)
-            .await
-            .map_err(|_| 重试配置错误::写入未确认)?;
+        let 配置 = if 仅连接 {
+            self.读取域连接设置().await
+        } else {
+            self.读取(供应商).await
+        }
+        .map_err(|_| 重试配置错误::写入未确认)?;
         let 请求值未确认 = !读取值符合修改(&配置, 修改)
             || (被其他配置层覆盖
                 && !matches!(
@@ -253,12 +294,27 @@ fn 读取配置快照(
     供应商: &str,
     用户层: &Value,
 ) -> Result<Provider重试配置, 重试配置错误> {
-    检查内置供应商(供应商)?;
-    let 供应商配置 = 响应["config"]["model_providers"]
-        .get(供应商)
-        .and_then(Value::as_object)
-        .ok_or(重试配置错误::Provider不支持)?;
-    let 次数 = |类别: 重试类别| match 供应商配置.get(类别.配置键()) {
+    读取配置快照内部(响应, Some(供应商), 用户层)
+}
+
+fn 读取配置快照内部(
+    响应: &Value,
+    供应商: Option<&str>,
+    用户层: &Value,
+) -> Result<Provider重试配置, 重试配置错误> {
+    let 供应商配置 = if let Some(供应商) = 供应商 {
+        检查内置供应商(供应商)?;
+        Some(
+            响应["config"]["model_providers"]
+                .get(供应商)
+                .and_then(Value::as_object)
+                .ok_or(重试配置错误::Provider不支持)?,
+        )
+    } else {
+        None
+    };
+    let 次数 = |类别: 重试类别| match 供应商配置.and_then(|配置| 配置.get(类别.配置键()))
+    {
         None | Some(Value::Null) => Ok(None),
         Some(值) => 值.as_u64().map(Some).ok_or(重试配置错误::配置无效),
     };
@@ -272,14 +328,14 @@ fn 读取配置快照(
         .is_some_and(|特性| 特性.get(无界连接重试键).is_some());
     let 用户供应商 = 用户配置
         .get("model_providers")
-        .and_then(|供应商列表| 供应商列表.get(供应商));
+        .and_then(|供应商列表| 供应商.and_then(|供应商| 供应商列表.get(供应商)));
     let 有覆盖 = |类别: 重试类别| 用户供应商.is_some_and(|配置| 配置.get(类别.配置键()).is_some());
     let 用户配置版本 = 用户层["version"]
         .as_str()
         .filter(|版本| !版本.is_empty())
         .map(str::to_owned);
     Ok(Provider重试配置 {
-        供应商: 供应商.to_owned(),
+        供应商: 供应商.unwrap_or_default().to_owned(),
         请求: 次数(重试类别::请求)?,
         流重连: 次数(重试类别::流重连)?,
         无界连接重试配置,
@@ -299,11 +355,11 @@ fn 填充新会话默认值(
     if 会话配置.is_some_and(|值| !值.is_null() && !值.is_object()) {
         return Err(重试配置错误::配置无效);
     }
-    // 会话所选择的 profile 或完整 Provider 表由引擎解析，避免覆盖或绕过其优先级。
+    // 显式 profile 和其他点路径覆盖的优先级由引擎决定。
     if 会话配置.is_some_and(|配置| {
         配置.as_object().is_some_and(|配置| {
             配置.keys().any(|键| {
-                matches!(键.as_str(), "profile" | "profiles" | "model_providers")
+                matches!(键.as_str(), "profile" | "profiles")
                     || 键.starts_with("profiles.")
                     || (键.starts_with("model_providers.")
                         && !键.ends_with(".request_max_retries")
@@ -318,14 +374,29 @@ fn 填充新会话默认值(
         .and_then(Value::as_str)
         .or_else(|| 会话配置.and_then(|配置| 配置["model_provider"].as_str()))
         .or_else(|| 官方配置["model_provider"].as_str())
-        .unwrap_or("openai");
+        .unwrap_or("openai")
+        .to_owned();
+    let 供应商 = 供应商.as_str();
     if 检查内置供应商(供应商).is_err() {
         return Ok(());
     }
+    let 内联供应商 = 会话配置
+        .and_then(|配置| 配置.get("model_providers"))
+        .filter(|表| !表.is_null())
+        .map(|表| {
+            let 表 = 表.as_object().ok_or(重试配置错误::配置无效)?;
+            表.get(供应商)
+                .map(|配置| 配置.as_object().ok_or(重试配置错误::配置无效))
+                .transpose()
+        })
+        .transpose()?
+        .flatten();
     let 供应商配置 = 官方配置["model_providers"]
         .get(供应商)
-        .and_then(Value::as_object)
-        .ok_or(重试配置错误::Provider不支持)?;
+        .and_then(Value::as_object);
+    if 内联供应商.is_none() && 供应商配置.is_none() {
+        return Err(重试配置错误::Provider不支持);
+    }
     let 补充: Vec<_> = [
         (重试类别::请求, 默认值.请求),
         (重试类别::流重连, 默认值.流重连),
@@ -335,13 +406,13 @@ fn 填充新会话默认值(
         let 次数 = 次数?;
         let 键 = 供应商配置键(供应商, 类别);
         if 会话配置.is_some_and(|配置| 配置.get(&键).is_some())
+            || 内联供应商.is_some_and(|配置| 配置.contains_key(类别.配置键()))
             || 供应商配置
-                .get(类别.配置键())
-                .is_some_and(|值| !值.is_null())
+                .is_some_and(|配置| 配置.get(类别.配置键()).is_some_and(|值| !值.is_null()))
         {
             return None;
         }
-        Some((键, json!(次数)))
+        Some((类别, 键, json!(次数)))
     })
     .collect();
     if !补充.is_empty() {
@@ -349,9 +420,28 @@ fn 填充新会话默认值(
         if 配置.is_null() {
             *配置 = json!({});
         }
-        配置.as_object_mut().expect("已验证配置类型").extend(补充);
+        let 配置 = 配置.as_object_mut().expect("已验证配置类型");
+        let 写入内联 = 配置
+            .get("model_providers")
+            .and_then(|表| 表.get(供应商))
+            .is_some();
+        for (类别, 键, 值) in 补充 {
+            if 写入内联 {
+                配置.get_mut("model_providers").expect("已验证供应商表")[供应商][类别.配置键()] =
+                    值;
+            } else {
+                配置.insert(键, 值);
+            }
+        }
     }
     Ok(())
+}
+
+fn 是域连接修改(修改: 重试配置修改) -> bool {
+    matches!(
+        修改,
+        重试配置修改::启用有限连接重试 | 重试配置修改::恢复连接重试默认
+    )
 }
 
 fn 生成编辑参数(
@@ -359,9 +449,11 @@ fn 生成编辑参数(
     修改: 重试配置修改,
     版本: &str,
 ) -> Result<Value, 重试配置错误> {
-    检查内置供应商(供应商)?;
-    if 供应商.is_empty() {
-        return Err(重试配置错误::Provider不支持);
+    if !是域连接修改(修改) {
+        检查内置供应商(供应商)?;
+        if 供应商.is_empty() {
+            return Err(重试配置错误::Provider不支持);
+        }
     }
     if 版本.is_empty() {
         return Err(重试配置错误::缺少用户配置版本);
@@ -507,6 +599,58 @@ mod tests {
                 "model_providers.other.request_max_retries":4
             })
         );
+    }
+
+    #[test]
+    fn 新会话内联表只补齐缺失的重连字段() {
+        let mut 参数 = json!({
+            "modelProvider": "selected",
+            "config": {
+                "model_providers": {
+                    "selected": {"name": "Local", "request_max_retries": 3},
+                    "other": {"name": "Other", "stream_max_retries": 8}
+                }
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        填充新会话默认值(
+            &mut 参数,
+            &json!({"model_providers": {}}),
+            配置域重试默认值 {
+                请求: Some(4),
+                流重连: Some(0),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            参数["config"]["model_providers"],
+            json!({
+                "selected": {"name": "Local", "request_max_retries": 3, "stream_max_retries": 0},
+                "other": {"name": "Other", "stream_max_retries": 8}
+            })
+        );
+    }
+
+    #[test]
+    fn 内置供应商配置域仍可修改连接重试() {
+        let 官方配置 = json!({"config":{
+            "model_provider":"openai", "features":{"unbounded_connection_retries":false}
+        }});
+        let 用户层 = json!({"version":"sha256:1","config":{"features":{"unbounded_connection_retries":false}}});
+        let 配置 = 读取配置快照内部(&官方配置, None, &用户层).unwrap();
+        assert_eq!(配置.请求, None);
+        assert_eq!(配置.流重连, None);
+        assert!(读取值符合修改(&配置, 重试配置修改::启用有限连接重试));
+        let 编辑 = 生成编辑参数("openai", 重试配置修改::恢复连接重试默认, "sha256:1").unwrap();
+        assert_eq!(
+            编辑["edits"],
+            json!([{
+                "keyPath":"features.unbounded_connection_retries", "mergeStrategy":"replace", "value":null
+            }])
+        );
+        assert_eq!(编辑["reloadUserConfig"], false);
     }
 
     #[test]

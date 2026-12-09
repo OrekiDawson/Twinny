@@ -11,7 +11,7 @@ use twinny_core::codex::重试配置::{
 
 use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
 
-const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-provider <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-defaults\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
+const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-provider <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-connections\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-defaults\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
@@ -87,10 +87,12 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
         _ => {}
     }
     let 默认值 = 默认值存储.读取()?;
-    let 供应商 = 参数
-        .next()
-        .and_then(|名称| 名称.into_string().ok())
-        .ok_or(命令用法)?;
+    let 仅连接 = matches!(动作.as_str(), "bound-connections" | "reset-connections");
+    let 供应商 = match 参数.next() {
+        Some(名称) => 名称.into_string().map_err(|_| 命令用法)?,
+        None if 仅连接 => String::new(),
+        None => return Err(命令用法.into()),
+    };
     let 编辑 = match 动作.as_str() {
         "show" => None,
         "reset-provider" => Some(重试配置修改::恢复Provider默认 { 类别: None }),
@@ -149,13 +151,29 @@ async fn 异步执行(
     默认值: 配置域重试默认值,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let 服务 = Codex重试配置::新建(连接, 配置域, 工作目录)?;
-    let 当前 = 服务.读取(供应商).await?;
+    let 仅连接 = matches!(
+        编辑,
+        Some(重试配置修改::启用有限连接重试 | 重试配置修改::恢复连接重试默认)
+    );
+    let 当前 = if 仅连接 {
+        服务.读取域连接设置().await?
+    } else {
+        服务.读取(供应商).await?
+    };
     let Some(修改) = 编辑 else {
         return Ok(展示配置(当前, 默认值));
     };
     let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
     let 更新 = 服务.设置(供应商, 修改, &版本).await?;
     let mut 结果 = 展示配置(更新.配置, 默认值);
+    if 仅连接 {
+        结果 = json!({
+            "configuredUnboundedConnectionRetries":结果["configuredUnboundedConnectionRetries"],
+            "connectionRetryMode":结果["connectionRetryMode"],
+            "atDefault": {"connections": 结果["atDefault"]["connections"]},
+            "canEditUserConfig":结果["canEditUserConfig"]
+        });
+    }
     结果["requestedValueNotConfirmed"] = json!(更新.请求值未确认);
     结果["activeThreadsReloaded"] = json!(false);
     Ok(结果)

@@ -177,23 +177,28 @@ async fn 准备新会话重试配置(
         return Ok(请求);
     };
     let 许可 = 名额
+        .clone()
         .try_acquire_owned()
         .map_err(|_| "配置检查仍在运行，请稍后重试")?;
-    let 根 = 配置域.clone();
     let 读取 = tokio::task::spawn_blocking(move || {
         let _许可 = 许可;
-        match std::fs::metadata(&根) {
-            Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound => {
-                Ok(配置域重试默认值::default())
-            }
-            _ => 重试默认值存储::打开(&根).and_then(|存储| 存储.读取()),
-        }
+        let 根 = match 配置域.canonicalize() {
+            Ok(根) => 根,
+            Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(错误) => return Err(错误.to_string()),
+        };
+        let 默认值 = 重试默认值存储::打开(&根)
+            .and_then(|存储| 存储.读取())
+            .map_err(|错误| 错误.to_string())?;
+        Ok::<_, String>(Some((根, 默认值)))
     });
-    let 默认值 = tokio::time::timeout(写入超时, 读取)
+    let 读取结果 = tokio::time::timeout(写入超时, 读取)
         .await
         .map_err(|_| "读取重试默认值超时")?
-        .map_err(|_| "无法读取重试默认值")?
-        .map_err(|错误| 错误.to_string())?;
+        .map_err(|_| "无法读取重试默认值")??;
+    let Some((配置域, 默认值)) = 读取结果 else {
+        return Ok(请求);
+    };
     if 默认值 == 配置域重试默认值::default() {
         return Ok(请求);
     }
@@ -210,9 +215,9 @@ async fn 准备新会话重试配置(
         Some(目录) => 桥接目录.join(目录),
         None => 桥接目录,
     };
-    let 服务 = Codex重试配置::新建(&连接, &配置域, &工作目录).map_err(|错误| 错误.to_string())?;
+    let 服务 = Codex重试配置::已解析配置域(&连接, 配置域, &工作目录);
     服务
-        .应用新会话默认值(参数, 默认值)
+        .应用新会话默认值(参数, 默认值, 名额)
         .await
         .map_err(|错误| 错误.to_string())?;
     Ok(请求)
