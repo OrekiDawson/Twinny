@@ -21,6 +21,7 @@ fn main() {
  let mut pending_turn: Option<String> = None;
  let mut pending_pause_prepare: Option<String> = None;
  let mut pending_delayed_goal: Option<String> = None;
+ let mut 待取消订阅: Option<String> = None;
  let mut delayed_goal_released = false;
  let mut pause_prepare_status = "active";
  let mut resume_status = "active";
@@ -50,6 +51,11 @@ fn main() {
    writeln!(out, "{{\"method\":\"test/readonly-pending\"}}").unwrap();
   } else if line.contains("test/readonly-ping") {
    writeln!(out, "{{\"id\":{},\"result\":\"pong\"}}", request_id(&line)).unwrap();
+  } else if line.contains("test/retry-finish-unsubscribe") {
+   writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
+   if let Some(编号) = 待取消订阅.take() {
+    writeln!(out, "{{\"id\":{编号},\"result\":{{\"status\":\"unsubscribed\"}}}}").unwrap();
+   }
   } else if line.contains("config/read") {
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
    let 配置 = std::fs::read_to_string(&路径).unwrap();
@@ -68,7 +74,8 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}", request_id(&line)).unwrap();
    if 首次 { writeln!(out, "{{\"method\":\"thread/started\",\"params\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}").unwrap(); }
   } else if line.contains("thread/unsubscribe") && line.contains("provisional-thread") {
-   writeln!(out, "{{\"id\":{},\"result\":{{\"status\":\"unsubscribed\"}}}}", request_id(&line)).unwrap();
+   待取消订阅 = Some(request_id(&line).to_owned());
+   writeln!(out, "{{\"method\":\"fixture/retry-unsubscribe-pending\"}}").unwrap();
   } else if line.contains("turn/start") && line.contains("provisional-thread") {
    std::fs::write("不应派发过期轮次", "").unwrap();
   } else if line.contains("test/stderr") {
@@ -330,7 +337,20 @@ fn 新会话拒绝过期重试覆盖并允许重新创建() {
     桥.next();
 
     桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"thread/start","params":{}}}));
-    let 拒绝 = 桥.next();
+    assert_eq!(
+        桥.next()["message"]["method"],
+        "fixture/retry-unsubscribe-pending"
+    );
+    桥.send(json!({"type":"send","message":{"id":5,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
+    let 健康会话 = 桥.next();
+    assert_eq!(健康会话["message"]["id"], 5);
+    assert_eq!(健康会话["message"]["result"], "pong");
+    桥.send(json!({"type":"send","message":{"id":6,"method":"test/retry-finish-unsubscribe","params":{"threadId":"healthy-thread"}}}));
+    let mut 响应 = [桥.next(), 桥.next()];
+    响应.sort_by_key(|帧| 帧["message"]["id"].as_u64());
+    let [拒绝, 放行] = 响应;
+    assert_eq!(拒绝["message"]["id"], 2);
+    assert_eq!(放行["message"]["id"], 6);
     assert_eq!(拒绝["ticket"], 1);
     assert_eq!(
         拒绝["message"]["error"]["data"]["code"],

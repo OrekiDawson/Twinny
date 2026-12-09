@@ -1031,6 +1031,8 @@ async fn 运行(
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 原始隔离 = 原始隔离::default();
     let mut 待核对新会话 = Vec::<(Value, 待核对重试配置)>::new();
+    let mut 重试清理任务 = tokio::task::JoinSet::<(Value, Value)>::new();
+    let mut 待交付清理 = Vec::<(Value, Option<u64>, bool)>::new();
     let mut 配对协调 = codex主目录(&配置)
         .map(多会话配对协调器::新建带持久化目录)
         .unwrap_or_else(多会话配对协调器::新建);
@@ -1114,6 +1116,17 @@ async fn 运行(
         }
         let 等待检查 = 检查中.is_some();
         tokio::select! {
+            Some(返回) = 重试清理任务.join_next(), if !重试清理任务.is_empty() => {
+                let Ok((编号, 响应)) = 返回 else { break Err("retry settings cleanup task failed".into()); };
+                let Some(位置) = 待交付清理.iter().position(|(等待编号, _, _)| 等待编号 == &编号)
+                    else { break Err("retry settings cleanup response has no request".into()); };
+                let (_, 票据, 已取消) = 待交付清理.swap_remove(位置);
+                原始隔离.结束(&编号);
+                if 已取消 { continue; }
+                let mut 帧 = json!({"type":"upstream","message":响应});
+                if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+            },
             结果 = async { 检查中.as_mut().expect("check pending").结果.as_mut().await }, if 检查中.is_some() => {
                 let 检查 = 检查中.take().expect("check pending");
                 已检查结果 = Some(结果);
@@ -1134,13 +1147,13 @@ async fn 运行(
             Some(()) = 协调失败接收.recv() => break Err("Goal coordination response could not be delivered; outcome unknown".into()),
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(mut 响应), .. }) => {
-                    if let Some(id) = 响应.get("id") { 原始隔离.结束(id); }
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(响应), .. }) => {
                     let 待核对 = 待核对新会话.iter().position(|(编号, _)| 响应.get("id") == Some(编号))
                         .map(|位置| 待核对新会话.swap_remove(位置));
                     let 票据 = 响应.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 票据.is_some_and(|ticket| 取消待交付.remove(&ticket)) {
+                        if let Some(id) = 响应.get("id") { 原始隔离.结束(id); }
                         continue;
                     }
                     if 初始化请求.as_ref().is_some_and(|id| 响应.get("id") == Some(id)) {
@@ -1155,13 +1168,21 @@ async fn 运行(
                         if !matches!(一致, Ok(Ok(true))) {
                             let 新会话 = 响应.pointer("/result/thread/id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
                             if let Some(新会话) = &新会话 { 原始隔离.重试配置失效.insert(新会话.clone()); }
-                            let 清理已确认 = if let Some(新会话) = &新会话 {
-                                let 清理 = tokio::time::timeout(写入超时, 连接.请求("thread/unsubscribe", json!({"threadId":新会话}))).await;
-                                matches!(清理, Ok(Ok(结果)) if matches!(结果.get("status").and_then(Value::as_str), Some("unsubscribed" | "notLoaded")))
-                            } else { false };
-                            响应 = json!({"id":编号,"error":{"code":-32000,"message":"新会话的重试配置已变化或无法确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED","threadId":新会话,"cleanupConfirmed":清理已确认}}});
+                            // 保留原请求编号直到清理结果就绪，其他会话继续消费事件和发送取消。
+                            待交付清理.push((编号.clone(), 票据, false));
+                            let 清理连接 = 连接.clone();
+                            重试清理任务.spawn(async move {
+                                let 清理已确认 = if let Some(新会话) = &新会话 {
+                                    let 清理 = tokio::time::timeout(写入超时, 清理连接.请求("thread/unsubscribe", json!({"threadId":新会话}))).await;
+                                    matches!(清理, Ok(Ok(结果)) if matches!(结果.get("status").and_then(Value::as_str), Some("unsubscribed" | "notLoaded")))
+                                } else { false };
+                                let 响应 = json!({"id":编号,"error":{"code":-32000,"message":"新会话的重试配置已变化或无法确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED","threadId":新会话,"cleanupConfirmed":清理已确认}}});
+                                (编号, 响应)
+                            });
+                            continue;
                         }
                     }
+                    if let Some(id) = 响应.get("id") { 原始隔离.结束(id); }
                     let mut 帧 = json!({"type":"upstream","message":响应});
                     if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
                     if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
@@ -1608,6 +1629,10 @@ async fn 运行(
                     },
                     Some("cancelRequest") if 消息.as_object().is_some_and(|o| o.len() == 2) => {
                         let Some(票据) = 消息.get("ticket").and_then(|值| 新票据(值, 0)) else { break Err("invalid request ticket".into()); };
+                        if let Some((_, _, 已取消)) = 待交付清理.iter_mut().find(|(_, 任务票据, _)| *任务票据 == Some(票据)) {
+                            *已取消 = true;
+                            continue;
+                        }
                         if let Some((编号, 令牌)) = 原始请求.get(&票据).cloned() {
                             原始隔离.取消(&编号);
                             match tokio::time::timeout(写入超时, 连接.取消外部请求(令牌)).await {
