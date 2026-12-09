@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::connection::Codex连接;
+use super::重试默认值::配置域重试默认值;
 
 /// Codex 0.174 的请求次数与流重连次数使用相同的有限上界。
 pub const 原生最大重试次数: u64 = 100;
@@ -98,6 +99,11 @@ impl<'a> Codex重试配置<'a> {
     pub async fn 读取(
         &self, 供应商: &str
     ) -> Result<Provider重试配置, 重试配置错误> {
+        let 响应 = self.读取官方配置().await?;
+        读取配置快照(&响应, 供应商, &self.用户配置文件)
+    }
+
+    async fn 读取官方配置(&self) -> Result<Value, 重试配置错误> {
         let 工作目录 = self.工作目录.to_str().ok_or(重试配置错误::配置域不可用)?;
         let 参数 = json!({"cwd": 工作目录, "includeLayers": true});
         let 响应 = tokio::time::timeout(配置请求时限, self.连接.请求("config/read", 参数))
@@ -105,7 +111,20 @@ impl<'a> Codex重试配置<'a> {
             .map_err(|_| 重试配置错误::读取失败)?
             .map_err(|_| 重试配置错误::读取失败)?;
         校验用户配置域(&响应, &self.用户配置文件)?;
-        读取配置快照(&响应, 供应商, &self.用户配置文件)
+        Ok(响应)
+    }
+
+    /// 仅填充自定义 Provider 缺少的值，由官方引擎加载到新会话。
+    pub async fn 应用新会话默认值(
+        &self,
+        参数: &mut Map<String, Value>,
+        默认值: 配置域重试默认值,
+    ) -> Result<(), 重试配置错误> {
+        if 默认值 == 配置域重试默认值::default() {
+            return Ok(());
+        }
+        let 响应 = self.读取官方配置().await?;
+        填充新会话默认值(参数, &响应["config"], 默认值)
     }
 
     /// 由 App Server 按版本原子更新用户配置，不重新载入已运行的线程。
@@ -245,6 +264,70 @@ fn 读取配置快照(
     })
 }
 
+fn 填充新会话默认值(
+    参数: &mut Map<String, Value>,
+    官方配置: &Value,
+    默认值: 配置域重试默认值,
+) -> Result<(), 重试配置错误> {
+    let 会话配置 = 参数.get("config");
+    if 会话配置.is_some_and(|值| !值.is_null() && !值.is_object()) {
+        return Err(重试配置错误::配置无效);
+    }
+    // 会话所选择的 profile 或完整 Provider 表由引擎解析，避免覆盖或绕过其优先级。
+    if 会话配置.is_some_and(|配置| {
+        配置.as_object().is_some_and(|配置| {
+            配置.keys().any(|键| {
+                matches!(键.as_str(), "profile" | "profiles" | "model_providers")
+                    || 键.starts_with("profiles.")
+                    || (键.starts_with("model_providers.")
+                        && !键.ends_with(".request_max_retries")
+                        && !键.ends_with(".stream_max_retries"))
+            })
+        })
+    }) {
+        return Ok(());
+    }
+    let 供应商 = 参数
+        .get("modelProvider")
+        .and_then(Value::as_str)
+        .or_else(|| 会话配置.and_then(|配置| 配置["model_provider"].as_str()))
+        .or_else(|| 官方配置["model_provider"].as_str())
+        .unwrap_or("openai");
+    if 检查内置供应商(供应商).is_err() {
+        return Ok(());
+    }
+    let 供应商配置 = 官方配置["model_providers"]
+        .get(供应商)
+        .and_then(Value::as_object)
+        .ok_or(重试配置错误::Provider不支持)?;
+    let 补充: Vec<_> = [
+        (重试类别::请求, 默认值.请求),
+        (重试类别::流重连, 默认值.流重连),
+    ]
+    .into_iter()
+    .filter_map(|(类别, 次数)| {
+        let 次数 = 次数?;
+        let 键 = 供应商配置键(供应商, 类别);
+        if 会话配置.is_some_and(|配置| 配置.get(&键).is_some())
+            || 供应商配置
+                .get(类别.配置键())
+                .is_some_and(|值| !值.is_null())
+        {
+            return None;
+        }
+        Some((键, json!(次数)))
+    })
+    .collect();
+    if !补充.is_empty() {
+        let 配置 = 参数.entry("config").or_insert(Value::Null);
+        if 配置.is_null() {
+            *配置 = json!({});
+        }
+        配置.as_object_mut().expect("已验证配置类型").extend(补充);
+    }
+    Ok(())
+}
+
 fn 生成编辑参数(
     供应商: &str,
     修改: 重试配置修改,
@@ -321,6 +404,65 @@ fn 检查内置供应商(供应商: &str) -> Result<(), 重试配置错误> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 新会话默认值保留独立供应商覆盖和其他设置() {
+        let 官方配置 = json!({
+            "model_provider":"selected",
+            "model_providers":{"selected":{"request_max_retries":2},"other":{}}
+        });
+        let 默认值 = 配置域重试默认值 {
+            请求: Some(4),
+            流重连: Some(0),
+        };
+        let mut 参数 = json!({"config":{"model_reasoning_effort":"high"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        填充新会话默认值(&mut 参数, &官方配置, 默认值).unwrap();
+        assert_eq!(
+            参数["config"],
+            json!({
+                "model_reasoning_effort":"high", "model_providers.selected.stream_max_retries":0
+            })
+        );
+        let mut 参数 = json!({"modelProvider":"other"})
+            .as_object()
+            .unwrap()
+            .clone();
+        填充新会话默认值(&mut 参数, &官方配置, 默认值).unwrap();
+        assert_eq!(
+            参数["config"],
+            json!({
+                "model_providers.other.request_max_retries":4, "model_providers.other.stream_max_retries":0
+            })
+        );
+        let 前 = json!({"config":{"model_providers.other.stream_max_retries":2}});
+        let mut 参数 = 前.as_object().unwrap().clone();
+        填充新会话默认值(&mut 参数, &官方配置, 默认值).unwrap();
+        assert_eq!(
+            参数["config"],
+            json!({
+                "model_providers.other.stream_max_retries":2,
+                "model_providers.selected.stream_max_retries":0
+            })
+        );
+        let mut 参数 = json!({
+            "modelProvider":"other",
+            "config":{"model_providers.other.stream_max_retries":2}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        填充新会话默认值(&mut 参数, &官方配置, 默认值).unwrap();
+        assert_eq!(
+            参数["config"],
+            json!({
+                "model_providers.other.stream_max_retries":2,
+                "model_providers.other.request_max_retries":4
+            })
+        );
+    }
 
     #[test]
     fn 用户配置层必须属于选定配置域() {

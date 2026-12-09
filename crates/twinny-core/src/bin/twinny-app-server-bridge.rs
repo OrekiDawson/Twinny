@@ -34,6 +34,8 @@ use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::tool_call_integrity::多会话配对协调器;
 use twinny_core::codex::重试状态::上游重试状态;
+use twinny_core::codex::重试配置::Codex重试配置;
+use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -147,7 +149,65 @@ fn codex主目录(配置: &配置) -> Option<PathBuf> {
 
 struct 原始检查 {
     消息: Value,
-    结果: Pin<Box<dyn Future<Output = bool> + Send>>,
+    结果: Pin<Box<dyn Future<Output = 原始检查结果> + Send>>,
+}
+
+enum 原始检查结果 {
+    封存(bool),
+    重试配置(Result<Value, String>),
+    已取消,
+}
+
+async fn 准备新会话重试配置(
+    连接: Codex连接,
+    配置域: Option<PathBuf>,
+    桥接目录: PathBuf,
+    名额: Arc<tokio::sync::Semaphore>,
+    mut 请求: Value,
+) -> Result<Value, String> {
+    let Some(配置域) = 配置域 else {
+        return Ok(请求);
+    };
+    let 许可 = 名额
+        .try_acquire_owned()
+        .map_err(|_| "配置检查仍在运行，请稍后重试")?;
+    let 根 = 配置域.clone();
+    let 读取 = tokio::task::spawn_blocking(move || {
+        let _许可 = 许可;
+        match std::fs::metadata(&根) {
+            Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound => {
+                Ok(配置域重试默认值::default())
+            }
+            _ => 重试默认值存储::打开(&根).and_then(|存储| 存储.读取()),
+        }
+    });
+    let 默认值 = tokio::time::timeout(写入超时, 读取)
+        .await
+        .map_err(|_| "读取重试默认值超时")?
+        .map_err(|_| "无法读取重试默认值")?
+        .map_err(|错误| 错误.to_string())?;
+    if 默认值 == 配置域重试默认值::default() {
+        return Ok(请求);
+    }
+    let 参数 = match 请求.get_mut("params") {
+        Some(值) if !值.is_null() && !值.is_object() => return Ok(请求),
+        _ => {
+            if 请求["params"].is_null() {
+                请求["params"] = json!({});
+            }
+            请求["params"].as_object_mut().expect("已验证会话参数")
+        }
+    };
+    let 工作目录 = match 参数.get("cwd").and_then(Value::as_str) {
+        Some(目录) => 桥接目录.join(目录),
+        None => 桥接目录,
+    };
+    let 服务 = Codex重试配置::新建(&连接, &配置域, &工作目录).map_err(|错误| 错误.to_string())?;
+    服务
+        .应用新会话默认值(参数, 默认值)
+        .await
+        .map_err(|错误| 错误.to_string())?;
+    Ok(请求)
 }
 
 async fn 有界封存检查<F>(
@@ -1021,7 +1081,7 @@ async fn 运行(
         tokio::select! {
             结果 = async { 检查中.as_mut().expect("check pending").结果.as_mut().await }, if 检查中.is_some() => {
                 let 检查 = 检查中.take().expect("check pending");
-                已检查结果 = Some((结果, false));
+                已检查结果 = Some(结果);
                 待重放输入 = Some(Some(Ok(检查.消息)));
             },
             _ = 租约引用已释放.notified() => {
@@ -1284,7 +1344,7 @@ async fn 运行(
                         && 值.get("ticket").and_then(|值| 新票据(值, 0)).is_some()
                     {
                         let 检查 = 检查中.take().expect("check pending");
-                        已检查结果 = Some((true, true));
+                        已检查结果 = Some(原始检查结果::已取消);
                         待重放输入 = Some(Some(Ok(检查.消息)));
                     } else { 待处理输入 = Some(消息); }
                     continue;
@@ -1299,16 +1359,28 @@ async fn 运行(
                     },
                     Some("close") if 消息.as_object().is_some_and(|o| o.len() == 1) => { let 控制 = 控制.clone(); 关闭任务 = Some(tokio::spawn(async move { 控制.关闭().await })); },
                     Some(种类 @ ("send" | "sendCancelable")) if 消息.as_object().is_some_and(|o| o.len() == if 种类 == "send" { 2 } else { 3 }) && 消息.get("message").is_some_and(Value::is_object) => {
-                        let 原始 = 消息["message"].clone();
+                        let 检查 = 已检查结果.take();
+                        let mut 原始 = 消息["message"].clone();
+                        let mut 重试配置错误 = None;
+                        let mut 已检查封存 = None;
+                        let mut 已取消 = false;
+                        let 已检查 = 检查.is_some();
+                        match 检查 {
+                            Some(原始检查结果::封存(结果)) => 已检查封存 = Some(结果),
+                            Some(原始检查结果::重试配置(Ok(请求))) => 原始 = 请求,
+                            Some(原始检查结果::重试配置(Err(错误))) => 重试配置错误 = Some(错误),
+                            Some(原始检查结果::已取消) => 已取消 = true,
+                            None => {}
+                        }
                         let 方法 = 原始.get("method").and_then(Value::as_str);
                         let 目标线程 = 原始.pointer("/params/threadId").and_then(Value::as_str).filter(|线程| !线程.is_empty()).map(str::to_owned);
-                        if 已检查结果.is_none() && 方法.is_some() && let Some(线程) = 目标线程.clone() {
+                        if !已检查 && 方法.is_some() && let Some(线程) = 目标线程.clone() {
                             let home = 配置.home.clone().or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from));
                             let cwd = 配置.cwd.clone();
                             let 名额 = 检查名额.clone();
                             #[cfg(test)]
                             let 测试目录 = 配置.测试闸门.as_ref().and_then(|闸门| 闸门.原始检查目录.clone());
-                            检查中 = Some(原始检查 { 消息, 结果: Box::pin(有界封存检查(名额, 写入超时, move || {
+                            检查中 = Some(原始检查 { 消息, 结果: Box::pin(async move { 原始检查结果::封存(有界封存检查(名额, 写入超时, move || {
                                 #[cfg(test)]
                                 if let Some(目录) = 测试目录 && 线程 == "t" && 目录.join("hold").exists() {
                                     let _ = std::fs::write(目录.join("entered"), b"");
@@ -1321,7 +1393,17 @@ async fn 运行(
                                 let 根 = 解析主目录(home.as_deref().map(std::path::Path::as_os_str), &cwd, dirs::home_dir());
                                 !matches!(根.as_ref().map(|根| goal_unknown_store::is_blocked(根, &线程)), Some(Ok(false)))
                                     || 根.as_ref().is_some_and(|根| 多会话配对协调器::检查持久化隔离(根, &线程))
-                            })) });
+                            }).await) }) });
+                            continue;
+                        }
+                        if !已检查 && 已初始化 && 方法 == Some("thread/start") && 原始.get("id").is_some() {
+                            let 连接 = 连接.clone();
+                            let 配置域 = codex主目录(&配置);
+                            let 目录 = 配置.cwd.clone();
+                            let 名额 = 检查名额.clone();
+                            检查中 = Some(原始检查 { 消息, 结果: Box::pin(async move {
+                                原始检查结果::重试配置(准备新会话重试配置(连接, 配置域, 目录, 名额, 原始).await)
+                            }) });
                             continue;
                         }
                         if 原始.get("method").is_some() && 原始.get("id").is_some_and(|编号| 原始隔离.待确认.iter().any(|(旧编号, _, _)| 旧编号 == 编号)) {
@@ -1333,11 +1415,17 @@ async fn 运行(
                             最大票据 = 票据;
                             Some(票据)
                         } else { None };
-                        let 检查 = 已检查结果.take();
-                        if 检查.is_some_and(|(_, 取消)| 取消) { continue; }
+                        if 已取消 { continue; }
+                        if let Some(错误) = 重试配置错误 {
+                            let 编号 = &原始["id"];
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":错误,"data":{"code":"CODEX_RETRY_SETTINGS_UNAVAILABLE"}}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
                         let 持久封存 = if 方法.is_some() {
                             match 目标线程.as_deref() {
-                                Some(_) => 检查.is_none_or(|(封存, _)| 封存),
+                                Some(_) => 已检查封存.unwrap_or(true),
                                 None => matches!(方法, Some("thread/resume" | "turn/start")),
                             }
                         } else { false };
