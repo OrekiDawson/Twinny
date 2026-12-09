@@ -202,6 +202,25 @@ impl 待交付重试冲突 {
     }
 }
 
+fn 交付退出前的重试冲突(
+    清理任务: &mut tokio::task::JoinSet<bool>,
+    待交付: &mut HashMap<tokio::task::Id, 待交付重试冲突>,
+    输出队列: &mpsc::Sender<Vec<u8>>,
+    字节: &AtomicUsize,
+) -> Result<(), &'static str> {
+    while let Some(结果) = 清理任务.try_join_next_with_id() {
+        if let Ok((任务, 清理已确认)) = 结果
+            && let Some(冲突) = 待交付.remove(&任务)
+        {
+            输出(输出队列, 字节, 冲突.响应(清理已确认))?;
+        }
+    }
+    for (_, 冲突) in 待交付.drain() {
+        输出(输出队列, 字节, 冲突.响应(false))?;
+    }
+    Ok(())
+}
+
 async fn 准备新会话重试配置(
     连接: Codex连接,
     配置域: Option<PathBuf>,
@@ -1250,8 +1269,8 @@ async fn 运行(
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Exited(status), .. }) => {
                     配对协调.记录传输中断();
-                    for (_, 响应) in 待交付清理.drain() {
-                        if let Err(e) = 输出(输出队列, 字节, 响应.响应(false)) { break '运行 Err(e.into()); }
+                    if let Err(e) = 交付退出前的重试冲突(&mut 重试清理任务, &mut 待交付清理, 输出队列, 字节) {
+                        break Err(e.into());
                     }
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"exit","code":status.code()})) { break Err(e.into()); }
                     退出成功 = Some(status.success());
@@ -1357,8 +1376,8 @@ async fn 运行(
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/event","operationId":操作,"threadId":线程,"generation":代次.to_string(),"event":内容})) { break Err(e.into()); }
                 },
                 None => {
-                    for (_, 响应) in 待交付清理.drain() {
-                        if let Err(e) = 输出(输出队列, 字节, 响应.响应(false)) { break '运行 Err(e.into()); }
+                    if let Err(e) = 交付退出前的重试冲突(&mut 重试清理任务, &mut 待交付清理, 输出队列, 字节) {
+                        break Err(e.into());
                     }
                     上游已结束 = true;
                     事件已结束 = true;
@@ -1537,6 +1556,15 @@ async fn 运行(
                             Some(票据)
                         } else { None };
                         if 已取消 { continue; }
+                        if 新会话重试凭证.is_some()
+                            && 待核对新会话.len() + 重试清理任务.len() >= 原始请求上限
+                            && let Some(请求编号) = 原始.get("id")
+                        {
+                            let mut 帧 = json!({"type":"upstream","message":{"id":请求编号,"error":{"code":-32000,"message":"新会话清理请求过多，请稍后重试","data":{"code":"CODEX_RETRY_SETTINGS_UNAVAILABLE"}}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
                         if 方法.is_some() && 目标线程.as_ref().is_some_and(|线程| 原始隔离.重试配置失效.contains(线程)) {
                             let Some(编号) = 原始.get("id") else { continue; };
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"此新会话的重试配置未确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED"}}}});
@@ -1598,10 +1626,7 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
                         }
-                        if 方法.is_some() && 原始.get("id").is_some()
-                            && 原始隔离.待确认.len() + 重试清理任务.len() >= 128 {
-                            break Err("too many pending raw requests".into());
-                        }
+                        if 方法.is_some() && 原始.get("id").is_some() && 原始隔离.待确认.len() >= 128 { break Err("too many pending raw requests".into()); }
                         let 初始化编号 = if 方法 == Some("initialize") { 原始.get("id").cloned() } else { None };
                         let 完成初始化 = 方法 == Some("initialized") && 初始化成功;
                         let 写入任务 = tokio::time::timeout(写入超时, async {
@@ -2271,6 +2296,49 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 退出前保留已确认的重试清理结果() {
+        let mut 清理任务 = tokio::task::JoinSet::new();
+        let 已完成 = 清理任务.spawn(async { true });
+        let 未完成 = 清理任务.spawn(std::future::pending::<bool>());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !已完成.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut 待交付 = HashMap::from([
+            (
+                已完成.id(),
+                待交付重试冲突 {
+                    请求编号: json!(5),
+                    票据: Some(1),
+                    已隔离会话: Some("closed".into()),
+                },
+            ),
+            (
+                未完成.id(),
+                待交付重试冲突 {
+                    请求编号: json!(6),
+                    票据: Some(2),
+                    已隔离会话: Some("pending".into()),
+                },
+            ),
+        ]);
+        let (发送, mut 接收) = mpsc::channel(2);
+        交付退出前的重试冲突(&mut 清理任务, &mut 待交付, &发送, &AtomicUsize::new(0)).unwrap();
+        let 已确认: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
+        let 未确认: Value = serde_json::from_slice(&接收.try_recv().unwrap()).unwrap();
+        assert_eq!(已确认["ticket"], 1);
+        assert_eq!(已确认["message"]["error"]["data"]["cleanupConfirmed"], true);
+        assert_eq!(未确认["ticket"], 2);
+        assert_eq!(
+            未确认["message"]["error"]["data"]["cleanupConfirmed"],
+            false
+        );
+    }
 
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {

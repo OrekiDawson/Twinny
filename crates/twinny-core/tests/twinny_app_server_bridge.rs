@@ -414,7 +414,7 @@ fn 重试冲突请求取消后可用新票据复用编号() {
 }
 
 #[test]
-fn 上游退出前交付未完成清理的重试冲突() {
+fn 转发退出事件前交付尚未确认清理的重试冲突() {
     let (mut 桥, 根) = 启动重试配置冲突();
     桥.send(json!({"type":"send","message":{"id":5,"method":"test/retry-upstream-exit","params":{"threadId":"healthy-thread"}}}));
     let 冲突 = 桥.next();
