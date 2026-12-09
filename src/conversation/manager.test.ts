@@ -6642,7 +6642,7 @@ describe("ConversationManager", () => {
       profile: "guest",
       input: "/kody status --repo OrekiDawson/Twinny --pr 63",
       cwd: expect.any(String),
-      timeoutMs: 120000
+      timeoutMs: expect.any(Number)
     });
     const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
     expect(回复).toContain("仓库：OrekiDawson/Twinny");
@@ -6690,6 +6690,49 @@ describe("ConversationManager", () => {
     首个结果.resolve({ display: "完成" });
     await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["kody_4"]));
     expect(codex.执行原生命令).toHaveBeenCalledTimes(4);
+  });
+
+  it("deducts Kody queue time from the execution timeout", async () => {
+    const 时间 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const { repository } = createRepository();
+    const 首个结果 = deferred<{ display: string }>();
+    const codex = createCodex({
+      执行原生命令: vi.fn().mockImplementationOnce(() => 首个结果.promise).mockResolvedValue({ display: "完成" })
+    });
+    const manager = createManager({ repository, codex });
+    manager.submitIncoming(message("kody_first", "/kody status"));
+    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("kody_second", "/kody status"));
+    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ larkMessageId: "kody_second" })
+    ));
+    时间.mockReturnValue(5_000);
+    首个结果.resolve({ display: "完成" });
+    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(codex.执行原生命令!).mock.calls[1]![0].timeoutMs).toBe(115_000);
+  });
+
+  it("does not dispatch Kody commands that expire while queued", async () => {
+    const 时间 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const { repository } = createRepository();
+    const 首个结果 = deferred<{ display: string }>();
+    const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
+    const lark = createLarkResponder();
+    const manager = createManager({ repository, codex, lark });
+
+    manager.submitIncoming(message("kody_first", "/kody status"));
+    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("kody_expired", "/kody review"));
+    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ larkMessageId: "kody_expired" })
+    ));
+    时间.mockReturnValue(121_000);
+    首个结果.resolve({ display: "完成" });
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
+      "kody_expired", expect.stringContaining("派发前过期")
+    ));
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_expired"]);
   });
 
   it("marks queued Kody commands failed during shutdown", async () => {

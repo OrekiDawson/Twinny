@@ -1534,6 +1534,7 @@ export class ConversationManager {
       return;
     }
 
+    const 收到时间 = performance.now();
     const context = createMessageContext(type, message);
     const state = this.getState(context.stateKey);
     state.submittedMessages.set(message.messageId, message);
@@ -1547,7 +1548,7 @@ export class ConversationManager {
           active.terminalCheckpointRecoveryRetryAt = Date.now() + 60_000;
           await this.finishActiveTurn(state, active.conversationKey, active);
         }
-        await this.processSubmittedMessage(state, context, message);
+        await this.processSubmittedMessage(state, context, message, 收到时间);
       })
       .catch((error) => {
         this.options.telemetry?.captureError(error, {
@@ -2796,7 +2797,8 @@ export class ConversationManager {
   private async processSubmittedMessage(
     state: ConversationState,
     context: MessageContext,
-    message: IncomingLarkMessage
+    message: IncomingLarkMessage,
+    收到时间: number
   ): Promise<void> {
     const submitted = state.submittedMessages.get(message.messageId);
     if (!submitted) {
@@ -2812,7 +2814,7 @@ export class ConversationManager {
       if (await this.isPersistedDuplicateMessage(message)) {
         return;
       }
-      await this.routeMessage(state, context, message);
+      await this.routeMessage(state, context, message, 收到时间);
     } catch (error) {
       await this.markMessagesFailedBestEffort([message.messageId]);
       throw error;
@@ -2878,7 +2880,8 @@ export class ConversationManager {
   private async routeMessage(
     state: ConversationState,
     context: MessageContext,
-    message: IncomingLarkMessage
+    message: IncomingLarkMessage,
+    收到时间: number
   ): Promise<void> {
     const routed = await this.applyGroupResponsePolicy(context, message);
     if (routed.kind === "ignored") {
@@ -2915,7 +2918,7 @@ export class ConversationManager {
           await this.markMessagesFailedBestEffort([message.messageId]);
           return;
         }
-        await this.handleKodyCommand(工作树, context, message, 原生命令输入);
+        await this.handleKodyCommand(工作树, context, message, 原生命令输入, 收到时间);
       }).catch(async (error) => {
         await this.markMessagesFailedBestEffort([message.messageId]);
         await this.handleSubmittedMessageFailure(message, error);
@@ -6059,7 +6062,8 @@ export class ConversationManager {
     工作树快照: string | undefined,
     context: MessageContext,
     message: IncomingLarkMessage,
-    text: string
+    text: string,
+    收到时间: number
   ): Promise<void> {
     const 发送结果 = async (内容: string) => {
       if (!isGroupConversationType(context.type)) {
@@ -6080,11 +6084,17 @@ export class ConversationManager {
     }
     try {
       const 工作树 = 工作树快照 ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
+      const 剩余时间 = 120_000 - Math.ceil(Math.max(0, performance.now() - 收到时间));
+      if (剩余时间 < 1_000) {
+        await 发送结果("Kody 命令已在派发前过期，未执行任何审查请求。");
+        await this.markMessagesFailedBestEffort([message.messageId]);
+        return;
+      }
       const 结果 = await this.options.codex.执行原生命令({
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
         cwd: 工作树,
-        timeoutMs: 120_000
+        timeoutMs: 剩余时间
       });
       const 显示 = typeof 结果.display === "string" && 结果.display.trim()
         ? 结果.display
