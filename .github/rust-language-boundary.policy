@@ -178,6 +178,11 @@
     "vitest.config.ts": "测试基础设施"
   },
   "nonCodeResources": {
+    ".gitignore": {
+      "purpose": "Git 忽略生成的桌面构建文件与本地缓存",
+      "kind": "text",
+      "sha256": "ad9eaed5d913b9326858c1de0bef18a1379204b07706498cadf8f4af52d99646"
+    },
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
