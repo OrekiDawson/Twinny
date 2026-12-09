@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use twinny_core::Kody服务::{
-    Kody执行错误, Kody服务, Kody调用者, Kody运行上下文, 已授权审查命令, 评论关停结果,
+    Kody执行错误, Kody服务, Kody调用者, Kody运行上下文, 已授权审查命令
 };
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
@@ -2362,16 +2362,25 @@ async fn 运行(
         .and_then(Result::ok);
     let 回执交接 = kody服务.等待评论回执交接(清理等待上限).await;
     原错误输出.map_err(str::to_owned)?;
-    let 回执诊断 = match 回执交接 {
-        评论关停结果::完成 => None,
-        评论关停结果::落盘失败 => Some("KODY_RECEIPT_WRITE_FAILED: Kody 本地评论回执写入失败，补审预留已保留"),
-        评论关停结果::等待超时 => Some("KODY_RECEIPT_PENDING: Kody 评论写入或回执落盘尚未完成，补审预留已保留"),
-    };
-    if let Some(诊断) = 回执诊断 {
+    let 回执诊断 = [
+        (
+            回执交接.等待超时,
+            "KODY_RECEIPT_PENDING: Kody 评论写入或回执落盘尚未完成，补审预留已保留",
+        ),
+        (
+            回执交接.落盘失败,
+            "KODY_RECEIPT_WRITE_FAILED: Kody 本地评论回执写入失败，补审预留已保留",
+        ),
+        (
+            回执交接.提交结果未知,
+            "KODY_COMMENT_OUTCOME_UNKNOWN: GitHub 评论提交结果未知，补审预留已保留",
+        ),
+    ];
+    for (_, 诊断) in 回执诊断.iter().filter(|(失败, _)| *失败) {
         输出(输出队列, 字节, json!({"type":"stderr","message":诊断})).map_err(str::to_owned)?;
     }
     输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
-    Ok(关闭成功(结果.is_ok(), 报告.as_ref()) && 回执诊断.is_none())
+    Ok(关闭成功(结果.is_ok(), 报告.as_ref()) && !回执诊断.iter().any(|(失败, _)| *失败))
 }
 
 #[tokio::main(flavor = "current_thread")]

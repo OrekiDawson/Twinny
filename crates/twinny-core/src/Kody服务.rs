@@ -192,13 +192,14 @@ struct 评论写入关停 {
     停止接收: AtomicBool,
     在途写入: Arc<RwLock<()>>,
     落盘失败: AtomicBool,
+    提交结果未知: AtomicBool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum 评论关停结果 {
-    完成,
-    落盘失败,
-    等待超时,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct 评论关停结果 {
+    pub 等待超时: bool,
+    pub 落盘失败: bool,
+    pub 提交结果未知: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -448,16 +449,16 @@ impl Kody服务 {
         self.评论写入关停.停止接收.store(true, Ordering::Release);
     }
 
+    /// 停止接收新写入，限时等待已登记的评论提交及回执落盘。
+    /// 等待超时后仍保持关停，并保留已知失败和未知提交的记录。
     pub async fn 等待评论回执交接(&self, 上限: Duration) -> 评论关停结果 {
         self.停止接收评论写入();
         let 关停 = &self.评论写入关停;
-        let Ok(_屏障) = tokio::time::timeout(上限, 关停.在途写入.write()).await else {
-            return 评论关停结果::等待超时;
-        };
-        if 关停.落盘失败.load(Ordering::Acquire) {
-            评论关停结果::落盘失败
-        } else {
-            评论关停结果::完成
+        let 屏障 = tokio::time::timeout(上限, 关停.在途写入.write()).await;
+        评论关停结果 {
+            等待超时: 屏障.is_err(),
+            落盘失败: 关停.落盘失败.load(Ordering::Acquire),
+            提交结果未知: 关停.提交结果未知.load(Ordering::Acquire),
         }
     }
 
@@ -793,7 +794,11 @@ impl Kody服务 {
                                 let 评论 = match self.触发审查(&定位, 上下文).await {
                                     Ok(评论) => 评论,
                                     Err(错误) => {
-                                        if !错误.写入结果未知() {
+                                        if 错误.写入结果未知() {
+                                            self.评论写入关停
+                                                .提交结果未知
+                                                .store(true, Ordering::Release);
+                                        } else {
                                             触发锁.保留 = false;
                                             self.审查协调器
                                                 .lock()
@@ -823,9 +828,7 @@ impl Kody服务 {
                                             .and_then(Result::ok)
                                     }
                                 } else {
-                                    self.评论写入关停
-                                        .落盘失败
-                                        .store(true, Ordering::Release);
+                                    self.评论写入关停.落盘失败.store(true, Ordering::Release);
                                     Some(false)
                                 };
                                 Ok(json!({
@@ -4898,6 +4901,13 @@ fn main() {
         assert_eq!(结果, Kody执行错误::命令结果未知("外部命令"));
         assert!(结果.写入结果未知());
         assert!(夹具.预留目录.exists());
+        assert_eq!(
+            服务.等待评论回执交接(Duration::ZERO).await,
+            评论关停结果 {
+                提交结果未知: true,
+                ..评论关停结果::default()
+            }
+        );
         let 重试服务 =
             Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
         let 重试上下文 = Kody运行上下文 {
@@ -5039,7 +5049,7 @@ fn main() {
         assert!(已提交["commentReceiptSaved"].is_null());
         assert_eq!(
             服务.等待评论回执交接(Duration::from_secs(4)).await,
-            评论关停结果::完成
+            评论关停结果::default()
         );
         let 仓库 = 仓库身份::解析(&夹具.仓库名).unwrap();
         let 回执 = tokio::time::timeout(Duration::from_secs(4), async {
@@ -5061,7 +5071,7 @@ fn main() {
         let _复核容量 = 服务.回执交接名额.try_acquire().unwrap();
         assert_eq!(
             服务.等待评论回执交接(Duration::ZERO).await,
-            评论关停结果::完成
+            评论关停结果::default()
         );
         assert!(服务.登记评论写入().is_err());
     }
@@ -5077,7 +5087,10 @@ fn main() {
         let 写入登记 = 服务.登记评论写入().unwrap();
         assert_eq!(
             服务.等待评论回执交接(Duration::ZERO).await,
-            评论关停结果::等待超时
+            评论关停结果 {
+                等待超时: true,
+                ..评论关停结果::default()
+            }
         );
         let 回执交接许可 = 服务.回执交接名额.clone().try_acquire_owned().unwrap();
         let 后台 = 服务.派发评论回执(
@@ -5088,7 +5101,10 @@ fn main() {
         );
         assert_eq!(
             服务.等待评论回执交接(Duration::from_secs(4)).await,
-            评论关停结果::落盘失败
+            评论关停结果 {
+                落盘失败: true,
+                ..评论关停结果::default()
+            }
         );
         assert!(!后台.await.unwrap());
         assert!(夹具.预留目录.is_dir());
