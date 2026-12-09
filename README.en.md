@@ -62,7 +62,7 @@ codex-twinny-bridge install
 
 Installing the package can be offline; setting up Feishu and using remote models still require a network connection. Users need Node.js and npm, but not pnpm.
 
-Releases that include the native retry tool provide `twinny-retry --help`. Specify the Codex executable, `CODEX_HOME`, and the project directory. Use `show-default` to read domain defaults, `set-default request 0` to disable request retries by default in that domain, `reset-defaults` to restore inheritance for request retries and stream reconnects together, and `show <Provider>` to see provider overrides. Open sessions keep the settings they started with.
+Releases that include the native retry tool provide `twinny-retry --help`. Specify the Codex executable, `CODEX_HOME`, and the project directory. Use `show-default` to read domain defaults, `set-default request 0` to disable request retries by default in that domain, `reset-defaults` to restore inheritance for request retries and stream reconnects together, and `show <Provider>` to see provider overrides. Use `set <Provider> request inherit` to clear the request retry override or `reset-provider <Provider>` to clear both retry overrides for that provider. Open sessions keep the settings they started with.
 
 The installer defaults to the CC Switch directory `~/.codex-3rdparty`, respecting an explicit `CODEX_HOME` or profile setting. Keep `~/.codex` for ChatGPT Desktop; use `-C` to select the separate project working directory. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in the selected directory's `config.toml` first.
 

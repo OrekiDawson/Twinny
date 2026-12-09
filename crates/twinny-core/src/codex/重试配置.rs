@@ -28,6 +28,7 @@ impl 重试类别 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum 重试配置修改 {
     Provider次数 { 类别: 重试类别, 次数: u64 },
+    恢复Provider默认 { 类别: Option<重试类别> },
     启用有限连接重试,
 }
 
@@ -39,6 +40,17 @@ pub struct Provider重试配置 {
     pub 流重连: Option<u64>,
     pub 无界连接重试配置: Option<bool>,
     pub 用户配置版本: Option<String>,
+    pub 请求有用户覆盖: bool,
+    pub 流重连有用户覆盖: bool,
+}
+
+impl Provider重试配置 {
+    pub fn 已继承(&self, 类别: 重试类别) -> bool {
+        match 类别 {
+            重试类别::请求 => !self.请求有用户覆盖,
+            重试类别::流重连 => !self.流重连有用户覆盖,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -100,7 +112,8 @@ impl<'a> Codex重试配置<'a> {
         &self, 供应商: &str
     ) -> Result<Provider重试配置, 重试配置错误> {
         let 响应 = self.读取官方配置().await?;
-        读取配置快照(&响应, 供应商, &self.用户配置文件)
+        let 用户层 = 校验用户配置域(&响应, &self.用户配置文件)?;
+        读取配置快照(&响应, 供应商, 用户层)
     }
 
     async fn 读取官方配置(&self) -> Result<Value, 重试配置错误> {
@@ -110,7 +123,6 @@ impl<'a> Codex重试配置<'a> {
             .await
             .map_err(|_| 重试配置错误::读取失败)?
             .map_err(|_| 重试配置错误::读取失败)?;
-        校验用户配置域(&响应, &self.用户配置文件)?;
         Ok(响应)
     }
 
@@ -124,6 +136,7 @@ impl<'a> Codex重试配置<'a> {
             return Ok(());
         }
         let 响应 = self.读取官方配置().await?;
+        校验用户配置域(&响应, &self.用户配置文件)?;
         填充新会话默认值(参数, &响应["config"], 默认值)
     }
 
@@ -160,29 +173,33 @@ impl<'a> Codex重试配置<'a> {
             .读取(供应商)
             .await
             .map_err(|_| 重试配置错误::写入未确认)?;
-        let 请求值未确认 = 被其他配置层覆盖 || !读取值符合修改(&配置, 修改);
+        let 请求值未确认 = !读取值符合修改(&配置, 修改)
+            || (被其他配置层覆盖 && !matches!(修改, 重试配置修改::恢复Provider默认 { .. }));
         Ok(重试配置写入结果 {
             配置, 请求值未确认
         })
     }
 }
 
-fn 校验用户配置域(响应: &Value, 预期: &Path) -> Result<(), 重试配置错误> {
+fn 校验用户配置域<'a>(
+    响应: &'a Value,
+    预期: &Path,
+) -> Result<&'a Value, 重试配置错误> {
     let 层 = 响应["layers"]
         .as_array()
         .ok_or(重试配置错误::配置域不匹配)?;
     let mut 用户层 = 层
         .iter()
         .filter(|项| 项.pointer("/name/type").and_then(Value::as_str) == Some("user"));
-    let 路径 = 用户层
-        .next()
-        .and_then(|项| 项.pointer("/name/file"))
+    let 选定 = 用户层.next().ok_or(重试配置错误::配置域不匹配)?;
+    let 路径 = 选定
+        .pointer("/name/file")
         .and_then(Value::as_str)
         .ok_or(重试配置错误::配置域不匹配)?;
     if 用户层.next().is_some() || !核对配置文件(Path::new(路径), 预期) {
         return Err(重试配置错误::配置域不匹配);
     }
-    Ok(())
+    Ok(选定)
 }
 
 fn 核对配置文件(路径: &Path, 预期: &Path) -> bool {
@@ -226,7 +243,7 @@ fn 核对配置文件(路径: &Path, 预期: &Path) -> bool {
 fn 读取配置快照(
     响应: &Value,
     供应商: &str,
-    用户配置文件: &Path,
+    用户层: &Value,
 ) -> Result<Provider重试配置, 重试配置错误> {
     检查内置供应商(供应商)?;
     let 供应商配置 = 响应["config"]["model_providers"]
@@ -241,26 +258,23 @@ fn 读取配置快照(
         None | Some(Value::Null) => None,
         Some(值) => Some(值.as_bool().ok_or(重试配置错误::配置无效)?),
     };
-    let 用户配置版本 = 响应["layers"].as_array().and_then(|层| {
-        层.iter().find_map(|项| {
-            let 路径 = 项.pointer("/name/file")?.as_str()?;
-            if 项.pointer("/name/type")?.as_str()? != "user"
-                || !核对配置文件(Path::new(路径), 用户配置文件)
-            {
-                return None;
-            }
-            项["version"]
-                .as_str()
-                .filter(|版本| !版本.is_empty())
-                .map(str::to_owned)
-        })
-    });
+    let 用户配置 = 用户层["config"].as_object().ok_or(重试配置错误::配置无效)?;
+    let 用户供应商 = 用户配置
+        .get("model_providers")
+        .and_then(|供应商列表| 供应商列表.get(供应商));
+    let 有覆盖 = |类别: 重试类别| 用户供应商.is_some_and(|配置| 配置.get(类别.配置键()).is_some());
+    let 用户配置版本 = 用户层["version"]
+        .as_str()
+        .filter(|版本| !版本.is_empty())
+        .map(str::to_owned);
     Ok(Provider重试配置 {
         供应商: 供应商.to_owned(),
         请求: 次数(重试类别::请求)?,
         流重连: 次数(重试类别::流重连)?,
         无界连接重试配置,
         用户配置版本,
+        请求有用户覆盖: 有覆盖(重试类别::请求),
+        流重连有用户覆盖: 有覆盖(重试类别::流重连),
     })
 }
 
@@ -340,24 +354,29 @@ fn 生成编辑参数(
     if 版本.is_empty() {
         return Err(重试配置错误::缺少用户配置版本);
     }
-    let (键, 值) = match 修改 {
+    let 编辑 = |键: String, 策略: &str, 值: Value| json!({"keyPath": 键, "mergeStrategy": 策略, "value": 值});
+    let 清除 = |类别| 编辑(供应商配置键(供应商, 类别), "replace", Value::Null);
+    let 编辑列表 = match 修改 {
         重试配置修改::Provider次数 { 类别, 次数 } => {
             if 次数 > 原生最大重试次数 {
                 return Err(重试配置错误::次数超限);
             }
-            (供应商配置键(供应商, 类别), json!(次数))
+            vec![编辑(供应商配置键(供应商, 类别), "upsert", json!(次数))]
         }
-        重试配置修改::启用有限连接重试 => (
+        重试配置修改::恢复Provider默认 {
+            类别: Some(类别)
+        } => vec![清除(类别)],
+        重试配置修改::恢复Provider默认 { 类别: None } => {
+            vec![清除(重试类别::请求), 清除(重试类别::流重连)]
+        }
+        重试配置修改::启用有限连接重试 => vec![编辑(
             "features.unbounded_connection_retries".to_owned(),
+            "upsert",
             json!(false),
-        ),
+        )],
     };
     Ok(json!({
-        "edits": [{
-            "keyPath": 键,
-            "mergeStrategy": "upsert",
-            "value": 值,
-        }],
+        "edits": 编辑列表,
         "expectedVersion": 版本,
         "reloadUserConfig": false
     }))
@@ -373,6 +392,12 @@ fn 读取值符合修改(配置: &Provider重试配置, 修改: 重试配置修�
             类别: 重试类别::流重连,
             次数,
         } => 配置.流重连 == Some(次数),
+        重试配置修改::恢复Provider默认 {
+            类别: Some(类别)
+        } => 配置.已继承(类别),
+        重试配置修改::恢复Provider默认 { 类别: None } => {
+            配置.已继承(重试类别::请求) && 配置.已继承(重试类别::流重连)
+        }
         重试配置修改::启用有限连接重试 => 配置.无界连接重试配置 == Some(false),
     }
 }
@@ -518,11 +543,42 @@ mod tests {
     #[test]
     fn 配置缺省与零次重试分别保留() {
         let 配置 = json!({"config":{"model_providers":{"test":{"request_max_retries":0,"stream_max_retries":null}}}});
-        let 结果 = 读取配置快照(&配置, "test", Path::new("config.toml")).unwrap();
+        let 结果 = 读取配置快照(&配置, "test", &json!({"config":{}})).unwrap();
         assert_eq!(结果.请求, Some(0));
         assert_eq!(结果.流重连, None);
         assert_eq!(结果.无界连接重试配置, None);
         assert_eq!(结果.用户配置版本, None);
+    }
+
+    #[test]
+    fn 恢复供应商覆盖只核验用户层且整组原子提交() {
+        let 生效配置 = json!({"config":{"model_providers":{"test":{
+            "request_max_retries":5,"stream_max_retries":4
+        }}}});
+        let 用户层 = json!({"version":"sha256:1","config":{"model_providers":{"test":{
+            "request_max_retries":5
+        }}}});
+        let 配置 = 读取配置快照(&生效配置, "test", &用户层).unwrap();
+        let 单项 = 重试配置修改::恢复Provider默认 {
+            类别: Some(重试类别::请求),
+        };
+        let 整组 = 重试配置修改::恢复Provider默认 { 类别: None };
+        assert!(!读取值符合修改(&配置, 单项));
+        assert!(!读取值符合修改(&配置, 整组));
+        let 恢复后 = 读取配置快照(&生效配置, "test", &json!({"config":{}})).unwrap();
+        assert!(读取值符合修改(&恢复后, 单项));
+        assert!(读取值符合修改(&恢复后, 整组));
+        assert_eq!(恢复后.请求, Some(5));
+        assert_eq!(恢复后.流重连, Some(4));
+        let 参数 = 生成编辑参数("test", 整组, "sha256:1").unwrap();
+        assert_eq!(参数["expectedVersion"], "sha256:1");
+        assert_eq!(
+            参数["edits"],
+            json!([
+                {"keyPath":"model_providers.test.request_max_retries","mergeStrategy":"replace","value":null},
+                {"keyPath":"model_providers.test.stream_max_retries","mergeStrategy":"replace","value":null}
+            ])
+        );
     }
 
     #[test]
@@ -533,12 +589,12 @@ mod tests {
             (Value::Null, None),
         ] {
             let 配置 = json!({"config":{"features":{"unbounded_connection_retries":值},"model_providers":{"test":{}}}});
-            let 结果 = 读取配置快照(&配置, "test", Path::new("config.toml")).unwrap();
+            let 结果 = 读取配置快照(&配置, "test", &json!({"config":{}})).unwrap();
             assert_eq!(结果.无界连接重试配置, 预期);
         }
         let 配置 = json!({"config":{"features":{"unbounded_connection_retries":"false"},"model_providers":{"test":{}}}});
         assert!(matches!(
-            读取配置快照(&配置, "test", Path::new("config.toml")),
+            读取配置快照(&配置, "test", &json!({"config":{}})),
             Err(重试配置错误::配置无效)
         ));
     }
@@ -603,6 +659,8 @@ mod tests {
             流重连: Some(0),
             无界连接重试配置: None,
             用户配置版本: None,
+            请求有用户覆盖: false,
+            流重连有用户覆盖: false,
         };
         assert!(!读取值符合修改(&配置, 修改));
         配置.无界连接重试配置 = Some(true);
@@ -623,7 +681,7 @@ mod tests {
         ] {
             let 配置 = json!({"config":{"model_providers":{供应商:{"request_max_retries":0}}}});
             assert!(matches!(
-                读取配置快照(&配置, 供应商, Path::new("config.toml")),
+                读取配置快照(&配置, 供应商, &json!({"config":{}})),
                 Err(重试配置错误::内置Provider不支持)
             ));
             assert!(matches!(
