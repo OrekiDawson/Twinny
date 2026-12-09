@@ -61,6 +61,15 @@ fn desktop_domain() -> Result<PathBuf, &'static str> {
 #[tauri::command]
 pub async fn retry_settings(operation: RetryOperation) -> Result<Value, &'static str> {
     let domain = desktop_domain()?;
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    execute_retry_settings(operation, domain, cwd).await
+}
+
+async fn execute_retry_settings(
+    operation: RetryOperation,
+    domain: PathBuf,
+    cwd: PathBuf,
+) -> Result<Value, &'static str> {
     let path = domain.to_str().ok_or("domain_unavailable")?.to_owned();
     let (provider, edit) = match operation {
         RetryOperation::ReadDefaults | RetryOperation::SetDefault { .. } => {
@@ -93,7 +102,6 @@ pub async fn retry_settings(operation: RetryOperation) -> Result<Value, &'static
         }
     };
 
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" },
         &cwd,
@@ -157,4 +165,98 @@ pub async fn retry_settings(operation: RetryOperation) -> Result<Value, &'static
         return Err("cleanup_failed");
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "需要 Windows 或 WSL2 原生官方 Codex App Server"]
+    async fn 桌面重试命令写回配置且不会影响另一配置域() {
+        let 根 = std::env::temp_dir().join(format!(
+            "twinny-desktop-retry-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let 主域 = 根.join("desktop");
+        let 隔离域 = 根.join("other");
+        let 配置 = r#"model_provider = "desktop_probe"
+model = "retry-probe"
+[model_providers.desktop_probe]
+name = "Desktop probe"
+base_url = "http://127.0.0.1:9/v1"
+wire_api = "responses"
+request_max_retries = 2
+"#;
+        for 域 in [&主域, &隔离域] {
+            std::fs::create_dir_all(域).unwrap();
+            std::fs::write(域.join("config.toml"), 配置).unwrap();
+        }
+
+        let 执行 = |域: &PathBuf, 消息: Value| {
+            execute_retry_settings(
+                serde_json::from_value(消息).unwrap(),
+                域.clone(),
+                根.clone(),
+            )
+        };
+        let 当前 = 执行(
+            &主域,
+            json!({"action":"readProvider","provider":"desktop_probe"}),
+        )
+        .await
+        .unwrap();
+        let 旧版本 = &当前["version"];
+        assert_eq!(当前["request"], 2);
+        let 写入 = 执行(
+            &主域,
+            json!({
+                "action":"setProvider", "provider":"desktop_probe",
+                "field":"request", "count":0, "version":旧版本,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(写入["request"], 0);
+        let 拒绝 = 执行(
+            &主域,
+            json!({
+                "action":"setProvider", "provider":"desktop_probe",
+                "field":"request", "count":4, "version":旧版本,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(拒绝, "provider_write_unconfirmed");
+        let 隔离 = 执行(
+            &隔离域,
+            json!({"action":"readProvider","provider":"desktop_probe"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(隔离["request"], 2);
+
+        执行(
+            &主域,
+            json!({"action":"setDefault","field":"stream","count":0}),
+        )
+        .await
+        .unwrap();
+        let 保存 = 执行(&主域, json!({"action":"readDefaults"})).await.unwrap();
+        assert_eq!(保存["defaults"]["streamMaxRetries"], 0);
+        let 继承 = 执行(
+            &主域,
+            json!({"action":"setDefault","field":"stream","count":null}),
+        )
+        .await
+        .unwrap();
+        assert!(继承["defaults"]["streamMaxRetries"].is_null());
+        assert!(!隔离域.join("twinny-retry-defaults.json").exists());
+
+        std::fs::remove_dir_all(根).unwrap();
+    }
 }
