@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,14 +15,26 @@ const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <�
 async fn main() -> std::process::ExitCode {
     match 执行().await {
         Ok(结果) => {
-            println!("{结果}");
-            退出状态(&结果)
+            if 输出结果(&mut io::stdout().lock(), &结果).is_err() {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "输出失败，配置操作可能已经执行，请重新读取配置后再决定是否重试"
+                );
+                std::process::ExitCode::FAILURE
+            } else {
+                退出状态(&结果)
+            }
         }
         Err(错误) => {
             eprintln!("{错误}");
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn 输出结果(输出: &mut impl Write, 结果: &Value) -> io::Result<()> {
+    writeln!(输出, "{结果}")?;
+    输出.flush()
 }
 
 fn 退出状态(结果: &Value) -> std::process::ExitCode {
@@ -137,6 +150,25 @@ fn 展示配置(配置: Provider重试配置) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 输出或刷新失败时返回错误() {
+        struct 失败输出(bool);
+        impl Write for 失败输出 {
+            fn write(&mut self, 数据: &[u8]) -> io::Result<usize> {
+                if self.0 {
+                    Ok(数据.len())
+                } else {
+                    Err(io::Error::other("write failed"))
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+        assert!(输出结果(&mut 失败输出(false), &json!({})).is_err());
+        assert!(输出结果(&mut 失败输出(true), &json!({})).is_err());
+    }
 
     #[test]
     fn 未确认的配置写入返回失败状态() {
