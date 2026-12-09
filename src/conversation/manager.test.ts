@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
+import { 读取飞书附件 } from "../codex/原生桥接传输.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -10010,6 +10011,7 @@ describe("ConversationManager", () => {
       expect(patchesAfterFinalAnswer.at(-1)).not.toContain("fallback final");
       expect(larkFiles.uploadFile).toHaveBeenCalledWith({
         filePath,
+        body: expect.any(Buffer),
         fileName: "side-report.txt",
         fileType: "stream",
         contentType: "text/plain"
@@ -15530,7 +15532,14 @@ describe("ConversationManager", () => {
   });
 
   it("shows imageGeneration placeholders and appends generated images to final cards", async () => {
-    const generatedPath = path.join(os.tmpdir(), "twinny-generated-image.png");
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-images-"));
+    const codexHome = path.join(workspaceRoot, "guest-home");
+    const generatedPath = path.join(codexHome, "generated_images", "twinny-generated-image.png");
+    const outsidePath = path.join(workspaceRoot, "host-home", "generated_images", "private.png");
+    for (const 文件 of [generatedPath, outsidePath]) {
+      fs.mkdirSync(path.dirname(文件), { recursive: true });
+      fs.writeFileSync(文件, 文件 === generatedPath ? "generated" : "private");
+    }
     const generatedImage = {
       id: "ig_1",
       status: "completed",
@@ -15545,7 +15554,7 @@ describe("ConversationManager", () => {
           turnId: "turn_1",
           text: "",
           status: "completed" as const,
-          generatedImages: [generatedImage]
+          generatedImages: [generatedImage, { ...generatedImage, id: "outside", savedPath: outsidePath }]
         };
       })
     });
@@ -15554,7 +15563,9 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadImage: vi.fn(async () => ({ imageKey: "img_generated" }))
     };
-    const manager = createManager({ codex, lark, larkFiles, config: cardModeConfig() });
+    const 配置 = cardModeConfig();
+    配置.profiles = { ...配置.profiles, guest: { ...配置.profiles.guest, codexHome } };
+    const manager = createManager({ codex, lark, larkFiles, workspaceRoot, config: 配置 });
 
     manager.submitIncoming(message("m1", "first"));
     await waitForExpect(() =>
@@ -15572,13 +15583,15 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: generatedPath,
+      body: Buffer.from("generated"),
       fileName: "twinny-generated-image.png",
       contentType: "image/png"
     });
-    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${generatedPath}`);
+    expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`[已生成图片] ${generatedPath}`);
+    expect(serialized).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     expect(serialized).toContain("img_generated");
   });
 
@@ -15639,6 +15652,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: explicitPath,
+      body: Buffer.from("png"),
       fileName: "explicit.png",
       contentType: "image/png"
     });
@@ -15695,6 +15709,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -15757,7 +15772,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).not.toHaveBeenCalled();
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`文件 ${outsideImage} 不在工作区内，无法显示图片`);
+    expect(serialized).toContain(`文件 ${JSON.stringify(outsideImage).slice(1, -1)} 不在工作区内，无法显示图片`);
     expect(serialized).toContain(`无法显示远端图片: ${remoteImage}`);
     expect(serialized).not.toContain(`![outside](${outsideImage})`);
     expect(serialized).not.toContain(`![remote](${remoteImage})`);
@@ -17449,6 +17464,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "result.png",
       contentType: "image/png"
     });
@@ -17490,6 +17506,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -17642,6 +17659,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadFile).toHaveBeenCalledWith({
       filePath,
+      body: Buffer.from("report"),
       fileName: "report.txt",
       fileType: "stream",
       contentType: "text/plain"
@@ -17678,7 +17696,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).not.toHaveBeenCalled();
     expect(lark.replyPost).toHaveBeenCalledWith("m1", [
-      [{ tag: "md", text: "❌ 发送图片/视频/附件失败：真实文件不在 workspace 内" }]
+      [{ tag: "md", text: expect.stringContaining("发送图片/视频/附件失败") }]
     ]);
   });
 
@@ -18960,6 +18978,9 @@ function createManager(options: {
     larkUsers: options.larkUsers ?? createLarkUserDirectory(),
     larkChats: options.larkChats,
     larkFiles: options.larkFiles,
+    读取附件: process.env.TWINNY_TEST_BRIDGE
+      ? (...参数) => 读取飞书附件(process.env.TWINNY_TEST_BRIDGE!, ...参数)
+      : 读取测试附件,
     larkMessages: options.larkMessages,
     larkDocs: options.larkDocs,
     larkDocComments: options.larkDocComments,
@@ -18971,6 +18992,20 @@ function createManager(options: {
     logger: options.logger,
     nameLookupFailureTtlMs: 60_000
   });
+}
+
+async function 读取测试附件(工作区: string, 文件: string, 配置域?: string): Promise<Buffer> {
+  const 根 = [工作区, ...(配置域 ? [path.join(配置域, "generated_images")] : [])].find(目录 => {
+    const 相对 = path.relative(目录, 文件);
+    return 相对 !== ".." && !相对.startsWith(`..${path.sep}`) && !path.isAbsolute(相对);
+  });
+  if (!根) throw new Error("文件不在授权目录内");
+  const 实际文件 = await fs.promises.realpath(文件);
+  const 相对 = path.relative(await fs.promises.realpath(根), 实际文件);
+  if (相对 === ".." || 相对.startsWith(`..${path.sep}`) || path.isAbsolute(相对)) {
+    throw new Error("文件不在授权目录内");
+  }
+  return fs.promises.readFile(实际文件);
 }
 
 function missingFeatureResult(

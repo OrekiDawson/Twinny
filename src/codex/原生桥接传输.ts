@@ -1,7 +1,22 @@
+import { execFile } from "node:child_process";
 import { PassThrough, Writable, type Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 const 消息上限 = 8 * 1024 * 1024;
+const 执行桥接程序 = promisify(execFile);
+
+export async function 读取飞书附件(桥接程序: string, 工作区: string, 文件: string, 配置域?: string): Promise<Buffer> {
+  try {
+    const { stdout } = await 执行桥接程序(桥接程序, ["--read-attachment", 工作区, 文件, ...(配置域 ? [配置域] : [])], {
+      encoding: "buffer", maxBuffer: 30 * 1024 * 1024, timeout: 30_000, windowsHide: true
+    });
+    return stdout;
+  } catch (错误) {
+    const 状态 = 错误 && typeof 错误 === "object" && "code" in 错误 ? 错误.code : undefined;
+    throw new Error(状态 === 3 ? "文件不在授权目录内" : 状态 === 4 ? "文件不存在" : "无法读取附件");
+  }
+}
 
 /** 将桥接信封还原为现有协议流；生命周期状态由 Rust 控制器处理。 */
 export class 原生桥接传输 {

@@ -2030,10 +2030,10 @@ async fn main() {
         };
         if let Err(错误) = 结果 {
             eprintln!("attachment read failed: {错误}");
-            std::process::exit(if matches!(错误, 附件读取错误::不在授权范围) {
-                3
-            } else {
-                1
+            std::process::exit(match 错误 {
+                附件读取错误::不在授权范围 => 3,
+                附件读取错误::读取(错误) if 错误.kind() == io::ErrorKind::NotFound => 4,
+                _ => 1,
             });
         }
         return;
