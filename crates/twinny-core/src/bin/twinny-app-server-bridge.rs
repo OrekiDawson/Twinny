@@ -215,7 +215,7 @@ async fn 准备新会话重试配置(
         Some(目录) => 桥接目录.join(目录),
         None => 桥接目录,
     };
-    let 服务 = Codex重试配置::已解析配置域(&连接, 配置域, &工作目录);
+    let 服务 = Codex重试配置::从规范目录创建(&连接, 配置域, &工作目录);
     服务
         .应用新会话默认值(参数, 默认值, 名额)
         .await
@@ -1026,6 +1026,7 @@ async fn 运行(
     let mut 已检查结果 = None;
     let mut 检查中: Option<原始检查> = None;
     let 检查名额 = Arc::new(tokio::sync::Semaphore::new(1));
+    let 重试配置名额 = Arc::new(tokio::sync::Semaphore::new(1));
     let 结果 = '运行: loop {
         if 创建.is_some() && 原始隔离.待确认.is_empty() {
             let 预留 = 创建.take().expect("creation reservation");
@@ -1425,7 +1426,7 @@ async fn 运行(
                             let 连接 = 连接.clone();
                             let 配置域 = codex主目录(&配置);
                             let 目录 = 配置.cwd.clone();
-                            let 名额 = 检查名额.clone();
+                            let 名额 = 重试配置名额.clone();
                             检查中 = Some(原始检查 { 消息, 结果: Box::pin(async move {
                                 请求检查结果::重试配置(准备新会话重试配置(连接, 配置域, 目录, 名额, 原始).await)
                             }) });

@@ -114,7 +114,7 @@ impl<'a> Codex重试配置<'a> {
     }
 
     /// 配置域已在受限的文件系统任务中解析。
-    pub fn 已解析配置域(
+    pub fn 从规范目录创建(
         连接: &'a Codex连接,
         规范配置域: PathBuf,
         工作目录: &'a Path,

@@ -94,6 +94,18 @@ impl 重试默认值存储 {
             Err(fs::TryLockError::WouldBlock) => return Err(重试默认值错误::正在更新),
             Err(fs::TryLockError::Error(错误)) => return Err(错误.into()),
         }
+        let 结果 = self.持锁更新(修改);
+        // 子进程启动可能短暂继承该文件描述符。主动解锁避免下一次写入误报占用。
+        let 解锁 = 锁.unlock();
+        let 配置 = 结果?;
+        解锁?;
+        Ok(配置)
+    }
+
+    fn 持锁更新(
+        &self,
+        修改: impl FnOnce(配置域重试默认值) -> 配置域重试默认值,
+    ) -> Result<配置域重试默认值, 重试默认值错误> {
         let 路径 = self.根.join(默认配置文件);
         let 原内容 = 读取文件(&路径)?;
         let 原配置 = 解析配置(原内容.as_deref())?;

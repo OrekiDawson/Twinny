@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use twinny_core::codex::app_server::AppServerProcess;
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::重试配置::{
-    Codex重试配置, Provider重试配置, 原生最大重试次数, 重试类别, 重试配置修改,
+    Codex重试配置, Provider重试配置, 原生最大重试次数, 重试类别, 重试配置修改, 重试配置错误,
 };
 
 use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
@@ -163,10 +163,33 @@ async fn 异步执行(
     let Some(修改) = 编辑 else {
         return Ok(展示配置(当前, 默认值));
     };
+    let 兼容输出 = if 仅连接 && !供应商.is_empty() {
+        match 服务.读取(供应商).await {
+            Ok(配置) => Some(展示配置(配置, 默认值)),
+            Err(重试配置错误::内置Provider不支持) => {
+                let mut 结果 = 展示配置(服务.读取域连接设置().await?, 默认值);
+                结果["provider"] = json!(供应商);
+                Some(结果)
+            }
+            Err(错误) => return Err(错误.into()),
+        }
+    } else {
+        None
+    };
     let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
     let 更新 = 服务.设置(供应商, 修改, &版本).await?;
     let mut 结果 = 展示配置(更新.配置, 默认值);
-    if 仅连接 {
+    if let Some(mut 兼容) = 兼容输出 {
+        for 字段 in [
+            "configuredUnboundedConnectionRetries",
+            "connectionRetryMode",
+            "canEditUserConfig",
+        ] {
+            兼容[字段] = 结果[字段].take();
+        }
+        兼容["atDefault"]["connections"] = 结果["atDefault"]["connections"].take();
+        结果 = 兼容;
+    } else if 仅连接 {
         结果 = json!({
             "configuredUnboundedConnectionRetries":结果["configuredUnboundedConnectionRetries"],
             "connectionRetryMode":结果["connectionRetryMode"],
