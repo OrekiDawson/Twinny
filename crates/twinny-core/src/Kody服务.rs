@@ -569,120 +569,6 @@ impl Kody服务 {
                         )
                         .await
                         .map_err(|_| Kody执行错误::请求过期("锁内审查签名查询"))??;
-                        let 最新拉取请求 = tokio::time::timeout_at(
-                            写入期限.into(),
-                            self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
-                        )
-                        .await
-                        .map_err(|_| Kody执行错误::请求过期("锁内 Pull Request 查询"))??;
-                        if 最新拉取请求 != 定位.拉取请求 {
-                            return Err(Kody执行错误::拉取请求状态已变化);
-                        }
-                        let 最终历史 = tokio::time::timeout_at(
-                            写入期限.into(),
-                            self.按初始条数上限读取审查历史(
-                                &定位,
-                                上下文,
-                                历史.len().saturating_add(1),
-                            ),
-                        )
-                        .await
-                        .map_err(|_| Kody执行错误::请求过期("锁内审查历史查询"))??;
-                        if let Some(活动) = 活动审查(&最终历史) {
-                            return Ok(json!({
-                                "status":"existing_review",
-                                "submitted":false,
-                                "coverage":"unknown",
-                                "active":活动,
-                                "pullRequest":拉取请求协议值(&定位.拉取请求),
-                            }));
-                        }
-                        if 最终历史 != 历史 {
-                            return Ok(json!({
-                                "status":"coordination_busy",
-                                "submitted":false,
-                                "coverage":"unknown",
-                                "message":"审查历史已变化，请重新查询",
-                                "pullRequest":拉取请求协议值(&定位.拉取请求),
-                            }));
-                        }
-                        let 写入前快照 = tokio::time::timeout_at(
-                            写入期限.into(),
-                            self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
-                        )
-                        .await
-                        .map_err(|_| {
-                            Kody执行错误::请求过期("写入前 Pull Request 查询")
-                        })??;
-                        if 写入前快照 != 定位.拉取请求 {
-                            return Err(Kody执行错误::拉取请求状态已变化);
-                        }
-                        let 写入前历史 = tokio::time::timeout_at(
-                            写入期限.into(),
-                            self.按初始条数上限读取审查历史(
-                                &定位,
-                                上下文,
-                                最终历史.len().saturating_add(1),
-                            ),
-                        )
-                        .await
-                        .map_err(|_| Kody执行错误::请求过期("写入前审查历史查询"))??;
-                        if let Some(活动) = 活动审查(&写入前历史) {
-                            return Ok(json!({
-                                "status":"existing_review",
-                                "submitted":false,
-                                "coverage":"unknown",
-                                "active":活动,
-                                "pullRequest":拉取请求协议值(&定位.拉取请求),
-                            }));
-                        }
-                        if 写入前历史 != 最终历史 {
-                            return Ok(json!({
-                                "status":"coordination_busy",
-                                "submitted":false,
-                                "coverage":"unknown",
-                                "message":"审查历史已变化，请重新查询",
-                                "pullRequest":拉取请求协议值(&定位.拉取请求),
-                            }));
-                        }
-                        let 写入前最终快照 = tokio::time::timeout_at(
-                            写入期限.into(),
-                            self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
-                        )
-                        .await
-                        .map_err(|_| Kody执行错误::请求过期("最终 Pull Request 查询"))??;
-                        if 写入前最终快照 != 定位.拉取请求 {
-                            return Err(Kody执行错误::拉取请求状态已变化);
-                        }
-                        // 最终 PR 查询期间，GitHub 自动审查可能已入队。
-                        let 最新审查 = tokio::time::timeout_at(
-                            写入期限.into(),
-                            self.按初始条数上限读取审查历史(
-                                &定位,
-                                上下文,
-                                写入前历史.len().saturating_add(1),
-                            ),
-                        )
-                        .await
-                        .map_err(|_| Kody执行错误::请求过期("最终审查历史查询"))??;
-                        if let Some(活动) = 活动审查(&最新审查) {
-                            return Ok(json!({
-                                "status":"existing_review",
-                                "submitted":false,
-                                "coverage":"unknown",
-                                "active":活动,
-                                "pullRequest":拉取请求协议值(&定位.拉取请求),
-                            }));
-                        }
-                        if 最新审查 != 写入前历史 {
-                            return Ok(json!({
-                                "status":"coordination_busy",
-                                "submitted":false,
-                                "coverage":"unknown",
-                                "message":"审查历史已变化，请重新查询",
-                                "pullRequest":拉取请求协议值(&定位.拉取请求),
-                            }));
-                        }
                         let 写入目标 = tokio::time::timeout_at(
                             写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
@@ -699,7 +585,7 @@ impl Kody服务 {
                             self.按初始条数上限读取审查历史(
                                 &定位,
                                 上下文,
-                                最新审查.len().saturating_add(1),
+                                历史.len().saturating_add(1),
                             ),
                         )
                         .await
@@ -713,7 +599,7 @@ impl Kody服务 {
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
-                        if 评论前审查 != 最新审查 {
+                        if 评论前审查 != 历史 {
                             return Ok(json!({
                                 "status":"coordination_busy",
                                 "submitted":false,

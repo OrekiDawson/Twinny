@@ -229,8 +229,7 @@ case "$1 $2" in
   'pr view')
     printf 'view\n' >> gh.log
     pr_view_count=$(wc -l < gh.log)
-    if [ "$pr_view_count" -eq 5 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = last-view-active ]; then : > external-active; fi
-    if [ "$pr_view_count" -eq 6 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 评论前快照入队 ]; then : > external-active; fi
+    if [ "$pr_view_count" -eq 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 评论前快照入队 ]; then : > external-active; fi
     if [ "$pr_view_count" -eq 2 ] || { [ "$pr_view_count" -ge 3 ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != lock ] && [ "$TWINNY_TEST_SNAPSHOT_CHANGE" != timeout ]; }; then
       TWINNY_TEST_PROBE=locked "$TWINNY_TEST_BINARY" --exact 探测预留 --ignored > probe.log 2>&1 || exit 10
       printf 'contended\n' >> 预留锁竞争结果
@@ -260,15 +259,14 @@ case "$1 $2" in
   'pr reviews')
     printf 'reviews\n' >> kodus.log
     count=$(wc -l < kodus.log | tr -d '[:space:]')
-    if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 写入前历史并发变化 ] && [ "$count" -eq 4 ]; then
+    if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 写入前历史并发变化 ] && [ "$count" -eq 2 ]; then
       : > history-ready
       while [ ! -f history-continue ]; do sleep 0.01; done
     fi
-    if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史并发推送 ] && [ "$count" -eq 5 ]; then : > changed; fi
     if [ -f external-active ]; then printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":false}\n'; exit 0; fi
-    if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$count" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$count" -eq 3 ]; }; then : > changed; fi
     case "$TWINNY_TEST_SNAPSHOT_CHANGE:$count" in
       最终复核发现进行中审查:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}]}\n' ;;
+      评论前历史新增失败:3) printf '{"runs":[{"reviewedCommitSha":"old-head","automationExecution":{"status":"error"}}],"truncated":false}\n' ;;
       截断1pending:1|截断2pending:2|截断3pending:3) printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":true}\n' ;;
       截断1running:1|截断2running:2|截断3running:3) printf '{"runs":[{"automationExecution":{"status":"in_progress"}}],"truncated":true}\n' ;;
       *) printf '{"runs":[],"truncated":false}\n' ;;
@@ -350,15 +348,7 @@ esac
     }
     assert_eq!(
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
-        if matches!(变化, "lock" | "timeout") {
-            "contended\n"
-        } else if matches!(变化, "none" | "最终历史并发推送" | "评论前快照入队") {
-            "contended\ncontended\ncontended\ncontended\ncontended\n"
-        } else if matches!(变化, "写入前历史并发变化" | "last-view-active") {
-            "contended\ncontended\ncontended\ncontended\n"
-        } else if 变化 == "最终历史时头提交变化" {
-            "contended\ncontended\ncontended\n"
-        } else if 变化.starts_with("截断2") {
+        if matches!(变化, "lock" | "timeout") || 变化.starts_with("截断2") {
             "contended\n"
         } else {
             "contended\ncontended\n"
@@ -382,7 +372,6 @@ esac
         );
         assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
     } else if 变化 == "最终复核发现进行中审查"
-        || 变化 == "last-view-active"
         || 变化 == "评论前快照入队"
         || 变化.starts_with("截断")
     {
@@ -392,51 +381,33 @@ esac
         assert_eq!(结果["coverage"], "unknown");
         assert_eq!(
             结果["active"]["status"],
-            if 变化.ends_with("pending") || matches!(变化, "last-view-active" | "评论前快照入队")
-            {
+            if 变化.ends_with("pending") || 变化 == "评论前快照入队" {
                 "pending"
             } else {
                 "in_progress"
             }
         );
-        let 次数 = if 变化.starts_with("截断2") {
-            2
-        } else if 变化 == "last-view-active" {
-            5
-        } else if 变化 == "评论前快照入队" {
-            6
-        } else {
-            3
-        };
+        let 次数 = if 变化.starts_with("截断2") { 2 } else { 3 };
         assert_eq!(调用.lines().collect::<Vec<_>>(), vec!["view"; 次数]);
         assert_eq!(历史调用.lines().count(), 次数);
+        assert!(!根.0.join("评论时锁竞争结果").exists());
+    } else if 变化 == "评论前历史新增失败" {
+        let 结果 = 结果.unwrap();
+        assert_eq!(结果["status"], "coordination_busy");
+        assert_eq!(结果["submitted"], false);
+        assert_eq!(调用.lines().collect::<Vec<_>>(), ["view"; 3]);
+        assert_eq!(历史调用.lines().count(), 3);
         assert!(!根.0.join("评论时锁竞争结果").exists());
     } else if 变化 != "none" {
         assert_eq!(结果.unwrap_err(), Kody执行错误::拉取请求状态已变化);
         if 变化 == "lock" {
             assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view"]);
             assert_eq!(历史调用.lines().count(), 1);
-        } else if 变化 == "最终历史时头提交变化" {
-            assert_eq!(
-                调用.lines().collect::<Vec<_>>(),
-                ["view", "view", "view", "view"]
-            );
-            assert_eq!(历史调用.lines().count(), 3);
-        } else if 变化 == "最终历史并发推送" {
-            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view"; 6]);
-            assert_eq!(历史调用.lines().count(), 5);
-            assert!(!根.0.join("评论时锁竞争结果").exists());
-        } else if 变化 == "写入前历史并发变化" {
-            assert_eq!(
-                调用.lines().collect::<Vec<_>>(),
-                ["view", "view", "view", "view", "view"]
-            );
-            assert_eq!(历史调用.lines().count(), 4);
-            assert!(!根.0.join("评论时锁竞争结果").exists());
         } else {
-            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view", "view", "view"]);
+            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view"; 3]);
             assert_eq!(历史调用.lines().count(), 2);
         }
+        assert!(!根.0.join("评论时锁竞争结果").exists());
     } else {
         let 结果 = 结果.unwrap();
         assert_eq!(结果["submitted"], true);
@@ -446,9 +417,9 @@ esac
         );
         assert_eq!(
             调用.lines().collect::<Vec<_>>(),
-            ["view", "view", "view", "view", "view", "view", "comment"]
+            ["view", "view", "view", "comment"]
         );
-        assert_eq!(历史调用.lines().count(), 6);
+        assert_eq!(历史调用.lines().count(), 3);
     }
 }
 
@@ -494,23 +465,8 @@ fn 锁内头提交变化时不发送评论() {
 }
 
 #[test]
-fn 历史读取期间头提交变化时不发送评论() {
-    隔离运行("读取历史时头提交变化");
-}
-
-#[test]
-fn 最终历史读取期间头提交变化时不发送评论() {
-    隔离运行("最终历史时头提交变化");
-}
-
-#[test]
 fn 写入前历史读取期间并发推送时不发送评论() {
     隔离运行("写入前历史并发变化");
-}
-
-#[test]
-fn 最终历史查询时头提交变化不发送评论() {
-    隔离运行("最终历史并发推送");
 }
 
 #[test]
@@ -529,8 +485,8 @@ fn 最终复核发现进行中的审查时不发送评论() {
 }
 
 #[test]
-fn 最后一次快照查询期间入队时不发送评论() {
-    隔离运行("last-view-active");
+fn 写入前历史新增终态结果时不发送评论() {
+    隔离运行("评论前历史新增失败");
 }
 
 #[test]
@@ -559,14 +515,11 @@ async fn 隔离子进程() {
         变化.as_str(),
         "none"
             | "lock"
-            | "读取历史时头提交变化"
-            | "最终历史时头提交变化"
             | "写入前历史并发变化"
-            | "最终历史并发推送"
             | "timeout"
             | "最终复核发现进行中审查"
-            | "last-view-active"
             | "评论前快照入队"
+            | "评论前历史新增失败"
             | "截断1pending"
             | "截断1running"
             | "截断2pending"
@@ -611,7 +564,7 @@ fn 探测预留() {
             let 场景 = std::env::var("TWINNY_TEST_SNAPSHOT_CHANGE").unwrap();
             if matches!(
                 场景.as_str(),
-                "lock" | "读取历史时头提交变化" | "最终历史时头提交变化" | "写入前历史并发变化"
+                "lock" | "写入前历史并发变化" | "评论前快照入队" | "评论前历史新增失败" | "timeout"
             ) {
                 assert!(
                     matches!(std::fs::symlink_metadata(根.join(&标识)), Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound),
