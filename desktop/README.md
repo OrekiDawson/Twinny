@@ -4,9 +4,12 @@ The desktop preview opens local folders from the system picker, keeps recent pro
 in the sidebar, and offers a separate Personal Assistant workspace. The Rust core
 queries the locally installed Codex App Server using the inherited CODEX_HOME.
 Search and archived chats use App Server filters, with 50 chats per page.
-Selecting a chat reads its returned messages and turn errors. Sending and
-interactive approvals await integration with the production turn coordinator
-and recovery barrier.
+New chats use their original App Server connection for sending and streaming
+follow-up messages. The Rust host verifies the bound thread is idle before a
+turn and records uncertain outcomes before dispatch. Opening stored history
+uses a read-only request. Chats whose native connection has closed remain
+read-only pending a coordinated resume. Interactive approvals also await that
+integration.
 Concurrent turns for the same session are rejected by the host. An uncertain
 turn remains blocked across restarts. Checking its result only unblocks a turn
 with a recorded turn ID and a matching terminal status in an idle thread.
@@ -14,7 +17,8 @@ Older unknown turns without an ID remain blocked and require separate recovery.
 Cold threads may report `notLoaded`; recovery does not resume them because a
 resume can dispatch persisted queued work. They remain blocked until a safe
 way to verify the result without dispatch is available.
-The app-server process is closed after each request. Kody review status and
+Read-only requests close their separate App Server process after completion.
+Kody review status and
 original comments can be loaded for a local Git worktree and an optional pull
 request number. The read-only view uses the native Kody service and requires
 the Kodus and GitHub CLIs and their configured access. Status and comments

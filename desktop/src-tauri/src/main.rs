@@ -127,7 +127,7 @@ struct DesktopInfo {
 #[tauri::command]
 fn desktop_info() -> DesktopInfo {
     DesktopInfo {
-        can_send: false,
+        can_send: true,
     }
 }
 
@@ -173,6 +173,7 @@ struct SessionHistory {
     status: Option<String>,
     recovered_turn_status: Option<String>,
     recovered_user_text: Option<String>,
+    can_send: bool,
     entries: Vec<HistoryEntry>,
 }
 
@@ -239,6 +240,7 @@ impl TurnRegistry {
         Ok(files)
     }
 
+    #[cfg(test)]
     fn load(journal: PathBuf) -> Result<Self, &'static str> {
         Self::load_many(vec![journal])
     }
@@ -341,12 +343,14 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
             entries.push(HistoryEntry { kind: "error".into(), text: text.into() });
         }
     }
-    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, entries })
+    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, can_send: false, entries })
 }
 
 #[tauri::command]
-async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<SessionHistory, &'static str> {
-    resume_session_checked(id, &registry).await
+async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>) -> Result<SessionHistory, &'static str> {
+    let mut 历史 = resume_session_checked(id, &registry).await?;
+    历史.can_send = 运行时.0.lock().await.contains_key(&历史.id);
+    Ok(历史)
 }
 
 async fn resume_session_checked(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
@@ -455,10 +459,80 @@ fn is_approval(value: &Value) -> bool {
     matches!(value.get("method").and_then(Value::as_str), Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "execCommandApproval" | "applyPatchApproval"))
 }
 
+struct 活动线程 {
+    进程: AppServerProcess,
+    请求编号: u64,
+    助理权限: Option<个人助理权限>,
+}
+
+impl 活动线程 {
+    async fn 发送(
+        &mut self, 租约: &TurnLease<'_>, 聊天: &str, 文本: &str,
+        回调: &(impl Fn(LiveEvent) + Sync),
+    ) -> Result<SessionHistory, &'static str> {
+        let 编号 = self.请求编号;
+        self.请求编号 = 编号.checked_add(3).ok_or("turn_guard_unavailable")?;
+        let 状态 = tokio::time::timeout(Duration::from_secs(30), self.进程.request(
+            编号, "thread/read", json!({"threadId": 聊天, "includeTurns": false}),
+        )).await.map_err(|_| "resume_guard_unavailable")?
+            .map_err(|_| "resume_guard_unavailable")?;
+        if 状态.pointer("/result/thread/id").and_then(Value::as_str) != Some(聊天) {
+            return Err("resume_guard_unavailable");
+        }
+        match 状态.pointer("/result/thread/status/type").and_then(Value::as_str) {
+            Some("idle") => {}
+            Some("active") => return Err("turn_busy"),
+            _ => return Err("resume_guard_unavailable"),
+        }
+        租约.mark_unknown()?;
+        tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
+            &mut self.进程, 租约, 聊天, 文本, 编号 + 1, 回调,
+        )).await.unwrap_or(Err("result_unknown"))
+    }
+}
+
+#[derive(Default)]
+struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
+
 #[tauri::command]
-async fn send_turn(id: String, text: String, registry: tauri::State<'_, TurnRegistry>, on_event: Channel<LiveEvent>) -> Result<SessionHistory, &'static str> {
-    let _ = (id, text, registry, on_event);
-    Err("resume_guard_unavailable")
+async fn send_turn(
+    id: String, text: String, registry: tauri::State<'_, TurnRegistry>,
+    运行时: tauri::State<'_, 活动聊天>, on_event: Channel<LiveEvent>,
+) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
+        return Err("invalid_input");
+    }
+    let 租约 = registry.begin(&id)?;
+    let mut 线程 = 运行时.0.lock().await.remove(&id).ok_or("resume_guard_unavailable")?;
+    if let Some(现行权限) = 线程.助理权限 {
+        let 设置权限 = personal_workspace::个人助理目录::从环境解析()
+            .and_then(|路径| 路径.读取权限());
+        if !matches!(设置权限, Ok(选择) if 选择 == 现行权限) {
+            线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+            return Err("assistant_permission_changed");
+        }
+    }
+
+    let result = 线程.发送(&租约, &id, &text, &|事件| {
+        let _ = on_event.send(事件);
+    }).await;
+
+    match result {
+        Ok(mut 历史) => {
+            租约.complete()?;
+            历史.can_send = true;
+            运行时.0.lock().await.insert(id, 线程);
+            Ok(历史)
+        }
+        Err("turn_busy") => {
+            运行时.0.lock().await.insert(id, 线程);
+            Err("turn_busy")
+        }
+        Err(错误) => {
+            线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+            Err(错误)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +540,7 @@ async fn send_turn_inner(id: String, text: String, registry: &TurnRegistry) -> R
     send_turn_stream(id, text, registry, &|_| {}).await
 }
 
+#[cfg(test)]
 async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emit: &(impl Fn(LiveEvent) + Sync)) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
         return Err("invalid_input");
@@ -485,52 +560,59 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
                 _ => Ok(None),
             }
         }).await.map_err(|_| "result_unknown")?;
-        let mut early = Vec::new();
-        let mut early_bytes = 0usize;
-        let mut approval = false;
-        let response = process.request_with_event_handler(3, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]}), |event| {
-            match event {
-                AppServerEvent::ServerRequest(value) => {
-                    approval = is_approval(&value);
-                    Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest)
-                },
-                AppServerEvent::Notification(value) => {
-                    early_bytes = early_bytes.saturating_add(value.to_string().len());
-                    if early_bytes > 1024 * 1024 { return Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest); }
-                    early.push(value); Ok(None)
-                },
-                _ => Ok(None),
-            }
-        }).await.map_err(|_| if approval { "approval_unhandled" } else { "result_unknown" })?;
-        let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
-        if turn_id.is_empty() { return Err("result_unknown"); }
-        lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
-        emit(LiveEvent { thread_id: id.clone(), turn_id: turn_id.clone(), kind: "running", item_id: None, text: None });
-        let mut finished = false;
-        for event in early { if let Some(event) = live_notification(&event, &id, &turn_id) { finished |= event.kind == "terminal"; emit(event); } }
-        while !finished {
-            match process.next_event().await.map_err(|_| "result_unknown")? {
-                AppServerEvent::Notification(event) => {
-                    if let Some(live) = live_notification(&event, &id, &turn_id) {
-                        let terminal = live.kind == "terminal";
-                        emit(live);
-                        if terminal { finished = true; }
-                    }
-                },
-                AppServerEvent::ServerRequest(value) if is_approval(&value) => {
-                    emit(LiveEvent { thread_id: id.clone(), turn_id: turn_id.clone(), kind: "approval", item_id: None, text: None });
-                    return Err("approval_unhandled");
-                },
-                AppServerEvent::Message(_) | AppServerEvent::Response(_) | AppServerEvent::Stderr(_) => {},
-                _ => return Err("result_unknown"),
-            }
-        }
-        let response = process.request(4, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
-        parse_history(response, &id).map_err(|_| "result_unknown")
+        运行已绑定轮次(&mut process, &lease, &id, &text, 3, emit).await
     }).await.unwrap_or(Err("result_unknown"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     if result.is_ok() { lease.complete()?; }
     result
+}
+
+async fn 运行已绑定轮次(
+    process: &mut AppServerProcess, lease: &TurnLease<'_>, id: &str, text: &str,
+    编号: u64, emit: &(impl Fn(LiveEvent) + Sync),
+) -> Result<SessionHistory, &'static str> {
+    let mut early = Vec::new();
+    let mut early_bytes = 0usize;
+    let mut approval = false;
+    let response = process.request_with_event_handler(编号, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]}), |event| {
+        match event {
+            AppServerEvent::ServerRequest(value) => {
+                approval = is_approval(&value);
+                Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest)
+            },
+            AppServerEvent::Notification(value) => {
+                early_bytes = early_bytes.saturating_add(value.to_string().len());
+                if early_bytes > 1024 * 1024 { return Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest); }
+                early.push(value); Ok(None)
+            },
+            _ => Ok(None),
+        }
+    }).await.map_err(|_| if approval { "approval_unhandled" } else { "result_unknown" })?;
+    let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+    if turn_id.is_empty() { return Err("result_unknown"); }
+    lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
+    emit(LiveEvent { thread_id: id.to_owned(), turn_id: turn_id.clone(), kind: "running", item_id: None, text: None });
+    let mut finished = false;
+    for event in early { if let Some(event) = live_notification(&event, id, &turn_id) { finished |= event.kind == "terminal"; emit(event); } }
+    while !finished {
+        match process.next_event().await.map_err(|_| "result_unknown")? {
+            AppServerEvent::Notification(event) => {
+                if let Some(live) = live_notification(&event, id, &turn_id) {
+                    let terminal = live.kind == "terminal";
+                    emit(live);
+                    if terminal { finished = true; }
+                }
+            },
+            AppServerEvent::ServerRequest(value) if is_approval(&value) => {
+                emit(LiveEvent { thread_id: id.to_owned(), turn_id: turn_id.clone(), kind: "approval", item_id: None, text: None });
+                return Err("approval_unhandled");
+            },
+            AppServerEvent::Message(_) | AppServerEvent::Response(_) | AppServerEvent::Stderr(_) => {},
+            _ => return Err("result_unknown"),
+        }
+    }
+    let response = process.request(编号 + 1, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+    parse_history(response, id).map_err(|_| "result_unknown")
 }
 
 #[derive(serde::Deserialize)]
@@ -627,7 +709,7 @@ async fn assistant_permission(
 }
 
 #[tauri::command]
-async fn new_chat(scope: ChatScope) -> Result<SessionHistory, &'static str> {
+async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>) -> Result<SessionHistory, &'static str> {
     let (目录, 助理权限) = match scope {
         ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
             let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
@@ -636,12 +718,15 @@ async fn new_chat(scope: ChatScope) -> Result<SessionHistory, &'static str> {
         }).await.map_err(|_| "working_directory_unavailable")??,
         项目 => (chat_scope_directory(项目).await?, None),
     };
-    new_chat_in(目录, None, 助理权限).await
+    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限).await?;
+    历史.can_send = true;
+    运行时.0.lock().await.insert(历史.id.clone(), 线程);
+    Ok(历史)
 }
 
-async fn new_chat_in(
+async fn 创建活动线程(
     directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
-) -> Result<SessionHistory, &'static str> {
+) -> Result<(SessionHistory, 活动线程), &'static str> {
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
@@ -665,8 +750,22 @@ async fn new_chat_in(
             .filter(|id| !id.is_empty()).ok_or("request_failed")?.to_owned();
         parse_history(response, &id)
     }).await.unwrap_or(Err("timeout"));
-    process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
-    result
+    match result {
+        Ok(历史) => Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限 })),
+        Err(错误) => {
+            process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+            Err(错误)
+        }
+    }
+}
+
+#[cfg(test)]
+async fn new_chat_in(
+    目录: PathBuf, Codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+) -> Result<SessionHistory, &'static str> {
+    let (历史, mut 线程) = 创建活动线程(目录, Codex目录, 助理权限).await?;
+    线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+    Ok(历史)
 }
 
 #[tauri::command]
@@ -1139,6 +1238,7 @@ fn main() {
             Ok(())
         })
         .manage(Kody服务::default())
+        .manage(活动聊天::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(appearance::window_event)
         .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])

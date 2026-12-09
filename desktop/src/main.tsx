@@ -14,7 +14,7 @@ type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
-type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_user_text: string | null; entries: { kind: string; text: string }[] };
+type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_user_text: string | null; can_send: boolean; entries: { kind: string; text: string }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
@@ -198,7 +198,7 @@ function App() {
   const [prompt, setPrompt] = useState("");
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const 待核验发送 = useRef<{ 聊天: string; 内容: string } | null>(null);
-  const [turnError, setTurnError] = useState<"sendUnavailable" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
+  const [turnError, setTurnError] = useState<"sendUnavailable" | "assistantPermissionChanged" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
@@ -229,7 +229,7 @@ function App() {
     finally { setOpening(false); }
   }
   async function sendTurn(chat: History, text: string) {
-    if (!canSend || !text.trim() || opening) return;
+    if (!chat.can_send || !text.trim() || opening) return;
     setOpening(true);
     setTurnError(null);
     setLive({ status: "", items: {} });
@@ -246,7 +246,7 @@ function App() {
       setPrompt("");
       setLive(previous => ({ ...previous, items: {} }));
     } catch (error) {
-      const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
+      const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
       if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current = { 聊天: chat.id, 内容: text };
       setLive(previous => ({ ...previous, status: "" }));
       setTurnError(状态);
@@ -268,7 +268,7 @@ function App() {
       const state = await invoke<string>("turn_state", { id });
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
-        setHistory({ id, status: null, recovered_turn_status: null, recovered_user_text: null, entries: [] });
+        setHistory({ id, status: null, recovered_turn_status: null, recovered_user_text: null, can_send: false, entries: [] });
         setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
@@ -605,7 +605,7 @@ function App() {
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
-          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send}
             发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)} />
         </div>}
       </section>
