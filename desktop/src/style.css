@@ -90,8 +90,8 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   .setting-row .settings-actions { max-width: 17rem; }
 }
 @media (max-width: 510px) {
-  .settings-window { grid-template-columns: minmax(0, 1fr); }
-  .settings-navigation { flex-direction: row; flex-wrap: wrap; }
+  .settings-window { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .settings-navigation { flex-direction: row; flex-wrap: wrap; align-items: center; }
   .settings-navigation button { width: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
