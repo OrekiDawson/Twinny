@@ -564,7 +564,16 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async 关停原生命令队列(): Promise<void> {
-    await this.nativeTransport?.发送控制({ type: "command/drain" });
+    const { nativeTransport, protocolClient } = this;
+    if (!nativeTransport || !protocolClient) return;
+    const result = await protocolClient.request<{ drained?: boolean }>("command/drain", undefined, {
+      timeoutMs: 5_000,
+      control: {
+        response: "command/drainResponse",
+        send: (requestId) => nativeTransport.发送控制({ type: "command/drain", requestId })
+      }
+    });
+    if (result.drained !== true) throw new Error("Kody 原生命令队列关停未确认");
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {

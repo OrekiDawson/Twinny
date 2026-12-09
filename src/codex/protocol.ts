@@ -197,7 +197,7 @@ export class CodexProtocolClient extends EventEmitter {
         ? new TwinnyError("Native command bridge is unavailable", "COMMAND_UNAVAILABLE")
         : new TwinnyError("Codex protocol connection is closed", "CODEX_PROTOCOL_CLOSED"));
     }
-    if (control && [...this.pending.values()].filter((item) => item.controlResponse).length >= 64) {
+    if (control && [...this.pending.values()].filter((item) => item.controlResponse === control.response).length >= 64) {
       return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
     }
     if (options.signal?.aborted) return Promise.reject(new TwinnyError("Codex request cancelled", "CODEX_REQUEST_CANCELLED"));

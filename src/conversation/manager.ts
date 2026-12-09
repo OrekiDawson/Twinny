@@ -1930,7 +1930,9 @@ export class ConversationManager {
       return;
     }
     this.shuttingDown = true;
-    const 原生队列关停 = this.options.codex.关停原生命令队列?.();
+    const 原生队列关停 = this.options.codex.关停原生命令队列?.().catch((error) => {
+      this.log.warn({ error }, "failed to confirm native Kody queue shutdown");
+    });
     for (const [key, job] of this.terminalCardRecoveryJobs) {
       if (!job.started) {
         this.terminalCardRecoveryJobs.delete(key);
@@ -6102,12 +6104,12 @@ export class ConversationManager {
       const 工作树 = 工作树快照 ?? 已准备工作树;
       if (!工作树) throw new Error("Kody 工作树不可用");
       if (this.shuttingDown || !state.待投递Kody消息.has(message.messageId)) return;
-      const 精确剩余时间 = 120_000 - Math.max(0, performance.now() - 收到时间);
-      if (精确剩余时间 < 1_000) {
-        await 未派发(精确剩余时间);
+      const 耗时 = Math.ceil(Math.max(0, performance.now() - 收到时间));
+      const 剩余时间 = 120_000 - 耗时;
+      if (剩余时间 < 1_000) {
+        await 未派发(剩余时间);
         return;
       }
-      const 剩余时间 = Math.floor(精确剩余时间);
       state.待投递Kody消息.delete(message.messageId);
       已交给原生桥 = true;
       const 结果 = await this.options.codex.执行原生命令({
@@ -6116,7 +6118,7 @@ export class ConversationManager {
         cwd: 工作树,
         timeoutMs: 剩余时间,
         conversationKey: context.stateKey,
-        reviewStartTimeoutMs: Math.max(0, 30_000 - Math.ceil(Math.max(0, performance.now() - 收到时间)))
+        reviewStartTimeoutMs: Math.max(0, 30_000 - 耗时)
       });
       await 发送结果(结果.display);
     } catch (错误) {

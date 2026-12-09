@@ -317,7 +317,11 @@ fn 旧目标入口拒绝请求且不写入上游() {
 #[test]
 fn 关停_kody队列继续处理其他桥接请求() {
     let (mut 桥, 目录) = 启动();
-    桥.send(json!({"type":"command/drain"}));
+    桥.send(json!({"type":"command/drain","requestId":"drain"}));
+    assert_eq!(
+        桥.next(),
+        json!({"type":"command/drainResponse","requestId":"drain","drained":true})
+    );
     let 截止 = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

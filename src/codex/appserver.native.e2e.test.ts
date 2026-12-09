@@ -205,6 +205,9 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       await expect(server.执行原生命令(
         "/kody status --repo ../Twinny", dir
       )).rejects.toMatchObject({ code: "COMMAND_INVALID_ARGUMENT" });
+      await expect(server.关停原生命令队列()).resolves.toBeUndefined();
+      await expect(server.执行原生命令("/kody help", dir))
+        .rejects.toMatchObject({ code: "COMMAND_UNAVAILABLE" });
     } catch (错误) {
       业务错误 = 错误;
       throw new Error(`${String(错误)}; diagnostics=${诊断.join(" | ")}`, { cause: 错误 });

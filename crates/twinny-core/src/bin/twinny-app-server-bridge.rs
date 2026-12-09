@@ -123,6 +123,29 @@ impl Kody会话排队 {
 
 type Kody响应 = (String, Option<String>, Value);
 
+fn 关停审查队列(
+    队列: &mut Kody会话排队,
+    在途编号: &mut HashSet<String>,
+    预算: &mut 在途命令预算,
+    输出队列: &输出通道,
+    字节: &AtomicUsize,
+) -> Result<(), &'static str> {
+    for 请求 in 队列.取消等待() {
+        在途编号.remove(&请求.编号);
+        预算.释放(&请求.编号);
+        输出(
+            输出队列,
+            字节,
+            kody拒绝帧(
+                &请求.编号,
+                "COMMAND_UNAVAILABLE",
+                "桥接已关停，排队命令未执行",
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 fn kody拒绝帧(编号: &str, 代码: &str, 原因: &str) -> Value {
     json!({
         "type":"command/executeResponse",
@@ -1236,19 +1259,16 @@ async fn 运行(
             || 退出成功.is_some()
             || 事件已结束
             || 上游已结束;
-        if kody已关停 {
-            for 请求 in kody会话队列.取消等待() {
-                kody请求编号.remove(&请求.编号);
-                kody预算.释放(&请求.编号);
-                let 帧 = kody拒绝帧(
-                    &请求.编号,
-                    "COMMAND_UNAVAILABLE",
-                    "桥接已关停，排队命令未执行",
-                );
-                if let Err(e) = 输出(输出队列, 字节, 帧) {
-                    break '运行 Err(e.into());
-                }
-            }
+        if kody已关停
+            && let Err(e) = 关停审查队列(
+                &mut kody会话队列,
+                &mut kody请求编号,
+                &mut kody预算,
+                输出队列,
+                字节,
+            )
+        {
+            break '运行 Err(e.into());
         }
         if 创建.is_some() && 原始隔离.待确认.is_empty() {
             let 预留 = 创建.take().expect("creation reservation");
@@ -1810,8 +1830,20 @@ async fn 运行(
                         if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                         continue;
                     },
-                    Some("command/drain") if 消息.as_object().is_some_and(|值| 值.len() == 1) => {
+                    Some("command/drain") => {
+                        let 编号 = 消息.get("requestId").and_then(Value::as_str)
+                            .filter(|值| !值.is_empty() && 值.len() <= 1024);
+                        let 字段数 = 消息.as_object().map_or(0, |值| 值.len());
+                        if 字段数 != 1 && !(字段数 == 2 && 编号.is_some()) {
+                            break Err("invalid command drain request".into());
+                        }
                         kody接受请求 = false;
+                        if let Err(e) = 关停审查队列(
+                            &mut kody会话队列, &mut kody请求编号, &mut kody预算, 输出队列, 字节,
+                        ) { break Err(e.into()); }
+                        if let Some(编号) = 编号
+                            && let Err(e) = 输出(输出队列, 字节, json!({"type":"command/drainResponse","requestId":编号,"drained":true}))
+                        { break Err(e.into()); }
                     },
                     Some("command/execute") => {
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
