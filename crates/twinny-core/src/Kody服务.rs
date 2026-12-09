@@ -208,7 +208,25 @@ struct 审查触发锁 {
 const 评论回执名: &str = "评论回执.json";
 
 impl 审查触发锁 {
-    fn 保存评论回执(&self, 主机: &str, 提交: &str, 评论: u64) -> std::io::Result<()> {
+    async fn 保存评论回执(
+        self,
+        主机: String,
+        提交: String,
+        评论: u64,
+        截止时间: Instant,
+    ) -> Option<bool> {
+        static 名额: Semaphore = Semaphore::const_new(4);
+        let 保存 = 有界文件系统操作(&名额, move || {
+            Ok(self.写入评论回执(&主机, &提交, 评论).is_ok())
+        });
+        // 请求取消或超时后，正在写入的工作线程仍独占原预留。
+        tokio::time::timeout_at(截止时间.into(), 保存)
+            .await
+            .ok()?
+            .ok()
+    }
+
+    fn 写入评论回执(&self, 主机: &str, 提交: &str, 评论: u64) -> std::io::Result<()> {
         let mut 文件 = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -713,9 +731,16 @@ impl Kody服务 {
                                 let 回执已保存 = if let Some(评论) = 评论
                                     && let Some(主机) = 拉取请求主机(&定位.拉取请求.来源链接)
                                 {
-                                    触发锁.保存评论回执(主机, &签名.头提交, 评论).is_ok()
+                                    触发锁
+                                        .保存评论回执(
+                                            主机.to_owned(),
+                                            签名.头提交.clone(),
+                                            评论,
+                                            上下文.截止时间,
+                                        )
+                                        .await
                                 } else {
-                                    false
+                                    Some(false)
                                 };
                                 Ok(json!({
                                     "status":"accepted",
@@ -4894,9 +4919,9 @@ fn main() {
             );
         }
         std::fs::write(&记录, json!([[], [终态]]).to_string()).unwrap();
-        let 新提交 = 服务.执行(&命令, &上下文).await.unwrap();
-        assert_eq!(新提交["headSha"], "next-head");
-        assert_eq!(新提交["coverage"], "unknown");
+        let 重新触发响应 = 服务.执行(&命令, &上下文).await.unwrap();
+        assert_eq!(重新触发响应["headSha"], "next-head");
+        assert_eq!(重新触发响应["coverage"], "unknown");
         assert_eq!(
             std::fs::read_to_string(夹具.目录.join("post.log"))
                 .unwrap()
