@@ -153,13 +153,15 @@
     "scripts/检查换行.py": "构建、发行及 CI 工具",
     "scripts/build.mjs": "构建、发行及 CI 工具",
     "scripts/cargo-msvc.cmd": "构建、发行及 CI 工具",
-    "scripts/check-rust-migration-guard.mjs": "构建、发行及 CI 工具",
-    "scripts/check-rust-migration-guard.test.mjs": "测试基础设施",
+    "scripts/检查Rust迁移守卫.py": "构建、发行及 CI 工具",
+    "scripts/test_Rust迁移守卫.py": "测试基础设施",
     "scripts/pack-release.mjs": "构建、发行及 CI 工具",
     "scripts/test_上一稳定版发行基线.py": "测试基础设施",
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
+    "scripts/twinny-retry.mjs": "发行包重试设置命令的原生二进制启动入口",
     "scripts/verify-offline-package.mjs": "构建、发行及 CI 工具",
+    "scripts/vitest-install-wizard-setup.ts": "安装向导测试的宿主探测隔离",
     "scripts/上一稳定版发行基线.py": "构建、发行及 CI 工具",
     "scripts/发行渠道.py": "构建、发行及 CI 工具",
     "scripts/发行网络.py": "构建、发行及 CI 工具",
@@ -171,7 +173,7 @@
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
-      "sha256": "213f719b23cf77069c6dcc6936b2ad41319044e417f41d89ecc84647418f420e"
+      "sha256": "51d6170e1f353b77f965627ba9dd9ee89401a1eb0bd3f2feb55acd09b37470ea"
     }
   }
 }

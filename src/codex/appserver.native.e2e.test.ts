@@ -363,7 +363,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
     const trace = join(dir, "trace.txt");
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
-      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_AUTORUN: "1" }, requestTimeoutMs: 5000 });
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_AUTORUN: "1", TWINNY_FIXTURE_TURN_BEFORE_GOAL: "1" }, requestTimeoutMs: 5000 });
     let finish!: () => void;
     const gate = new Promise<void>((resolve) => { finish = resolve; });
     let started!: () => void;
