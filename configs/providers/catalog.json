@@ -13,15 +13,15 @@
       "keyEnvironmentVariable": "TWINNY_KIMIARENA_API_KEY",
       "endpoints": {
         "openaiResponses": "verified",
-        "openaiChatCompletions": "authenticationRequired",
-        "anthropicMessages": "authenticationRequired",
+        "openaiChatCompletions": "verified",
+        "anthropicMessages": "forbiddenWithTestKey",
         "geminiModels": "notAvailableWithTestKey",
         "openaiModels": "verified"
       },
       "features": {
         "streaming": "verified",
-        "tools": "unverified",
-        "reasoningEffort": "unverified",
+        "tools": "functionCallVerified",
+        "reasoningEffort": "lowParameterAccepted",
         "quota": "unverified"
       },
       "verification": {
