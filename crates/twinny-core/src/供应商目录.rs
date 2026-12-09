@@ -44,6 +44,7 @@ pub fn 生成供应商预览(
                 ),
                 None => (权威部分, true),
             };
+            let 有域名分隔符 = 主机.contains('.');
             let 主机 = 主机.strip_suffix('.').unwrap_or(主机);
             let 尾标签 = 主机.rsplit('.').next().unwrap_or_default();
             // HTTPS 客户端可能把数字尾标签解释为 IPv4。只接受标准点分十进制地址。
@@ -53,7 +54,7 @@ pub fn 生成供应商预览(
                     .is_some_and(|前缀| 前缀.eq_ignore_ascii_case("0x"))
                     && 尾标签[2..].bytes().all(|值| 值.is_ascii_hexdigit());
             端口有效
-                && 主机.contains('.')
+                && 有域名分隔符
                 && (!数字主机 || 主机.parse::<std::net::Ipv4Addr>().is_ok())
                 && 主机.split('.').all(|标签| {
                     !标签.is_empty()
@@ -130,6 +131,9 @@ mod tests {
         assert!(生成供应商预览("kimiarena", "https://secret@example.org/v1", None, None).is_err());
         assert!(生成供应商预览("kimiarena", "https://192.168.1.25:8443/v1", None, None).is_ok());
         for 地址 in [
+            "https://gateway/v2",
+            "https://gateway../v2",
+            "https://127./v2",
             "https://gateway.example:abc/v2",
             "https://gateway.example:65536/v2",
             "https://gateway.example:0/v2",
@@ -147,6 +151,7 @@ mod tests {
                 "{地址}"
             );
         }
+        assert!(生成供应商预览("kimiarena", "https://gateway./v2", None, None).is_ok());
         assert!(生成供应商预览("kimiarena", "https://gateway.example:8443/v2", None, None).is_ok());
     }
 }
