@@ -13,6 +13,8 @@ h2:not(:first-child) { margin-top: 32px; }
 p { color: #606a62; line-height: 1.5; }
 button { font: inherit; padding: 8px 12px; border: 1px solid #9aa99f; border-radius: 4px; background: #fff; color: #245c4d; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
+.setting-number { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.setting-number small { white-space: nowrap; }
 .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 button.settings-reset { min-height: 40px; border-radius: 20px; padding-inline: 16px; background: transparent; }
 button.settings-reset:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
