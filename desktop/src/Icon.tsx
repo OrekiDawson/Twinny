@@ -12,7 +12,7 @@ const symbols = {
   appearance: 0xe40a,
   providers: 0xe875,
   retry: 0xe429,
-  reset: 0xe8b3,
+  reset: 0xf053,
 } as const;
 
 export type SymbolName = keyof typeof symbols;

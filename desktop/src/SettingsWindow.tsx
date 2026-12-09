@@ -20,7 +20,7 @@ export function SettingsWindow() {
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
   ];
 
-  async function updateSettings(command: string, value: Record<string, string>) {
+  async function updateSettings(command: string, value: Record<string, string | null>) {
     setSaving(true);
     setFailed(false);
     try {
@@ -35,6 +35,8 @@ export function SettingsWindow() {
   const setTheme = (preference: ThemePreference) => updateSettings("set_theme_preference", { preference });
   const setLanguage = (language: LanguagePreference) =>
     updateSettings("set_language_preference", { language, systemLocale: navigator.language });
+  const setProjectRoot = (choose: boolean) =>
+    updateSettings("set_project_root", { title: choose ? labels.projectStorage.choose : null });
 
   return <div className="settings-window">
     <nav className="settings-navigation" aria-label={labels.settings}>
@@ -44,14 +46,10 @@ export function SettingsWindow() {
         <span className="button-label">{item.label}</span></button>)}
     </nav>
     <main className="settings-content">
-      <section id="appearance" hidden={page !== "appearance"}>
-        <h1>{labels.appearance.title}</h1>
+      <section id="appearance" aria-label={labels.appearance.title} hidden={page !== "appearance"}>
         {appearance && <div className="setting-row">
-          <label htmlFor="appearance-theme">
-            {labels.appearance.theme}
-            <small>{labels.appearance.themeScope}</small>
-          </label>
-          <div className="settings-actions">
+          <label htmlFor="appearance-theme">{labels.appearance.theme}</label>
+          <div className="setting-controls">
             <select id="appearance-theme" disabled={saving} value={appearance.preference}
               onChange={event => void setTheme(event.target.value as ThemePreference)}>
               <option value="system">{labels.appearance.system}</option>
@@ -65,10 +63,10 @@ export function SettingsWindow() {
         </div>}
         {appearance && <div className="setting-row">
           <label htmlFor="appearance-language">{labels.appearance.language}</label>
-          <div className="settings-actions">
+          <div className="setting-controls">
             <select id="appearance-language" disabled={saving} value={appearance.language}
               onChange={event => void setLanguage(event.target.value as LanguagePreference)}>
-              <option value="system">{labels.appearance.systemLanguage}</option>
+              <option value="system">{labels.appearance.system}</option>
               <option value="zh-CN">{labels.appearance.chinese}</option>
               <option value="en-US">{labels.appearance.english}</option>
             </select>
@@ -79,19 +77,25 @@ export function SettingsWindow() {
         </div>}
         {(failed || unavailable) && <p role="alert">{labels.appearance.unavailable}</p>}
       </section>
-      <section id="models" hidden={page !== "models"}>
-        <h1>{labels.settingsPages.models}</h1>
-        <details className="settings-disclosure">
-          <summary>{labels.providers.title}</summary>
-          <ProviderPresets labels={labels.providers} />
-        </details>
+      <section id="models" aria-label={labels.settingsPages.models} hidden={page !== "models"}>
+        <h2>{labels.providers.title}</h2>
+        <ProviderPresets labels={labels.providers} />
       </section>
-      <section id="advanced" hidden={page !== "advanced"}>
-        <h1>{labels.settingsPages.advanced}</h1>
-        <details className="settings-disclosure">
-          <summary>{labels.retry.title}</summary>
-          <RetrySettings labels={labels.retry} />
-        </details>
+      <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
+        {appearance && <div className="setting-row">
+          <div>
+            {labels.projectStorage.root}
+            <small className="settings-path">{appearance.projectRoot ?? labels.projectStorage.unavailable}</small>
+          </div>
+          <div className="setting-controls">
+            <button disabled={saving} onClick={() => void setProjectRoot(true)}>{labels.projectStorage.choose}</button>
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.projectStorage.root}
+              atDefault={appearance.projectRootIsDefault} disabled={saving} onReset={() => void setProjectRoot(false)} />
+          </div>
+        </div>}
+        {failed && <p role="alert">{labels.appearance.unavailable}</p>}
+        <h2>{labels.retry.title}</h2>
+        <RetrySettings labels={labels.retry} />
       </section>
     </main>
   </div>;

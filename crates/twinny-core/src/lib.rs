@@ -13,6 +13,8 @@ pub mod kody_appearance;
 
 #[path = "个人助理目录.rs"]
 pub mod personal_workspace;
+#[path = "项目目录.rs"]
+pub mod project_directory;
 
 #[path = "供应商目录.rs"]
 pub mod provider_catalog;

@@ -21,6 +21,8 @@ code, pre, samp { font-family: var(--font-code); }
 .workspace-empty h1 { font-size: var(--text-display); font-weight: var(--weight-medium); margin-bottom: var(--space-6); }
 .workspace-empty .workbench-welcome { font-weight: var(--weight-semibold); }
 .empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+.new-chat-form { max-width: 27rem; margin-inline: auto; text-align: start; gap: var(--space-3); }
+.new-chat-form label > :is(select, input) { width: 100%; margin-top: var(--space-1); min-height: 36px; padding: var(--space-2); }
 .workspace-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-block: 18px 8px; }
 .workspace-heading h2, .chat-goal summary { margin: 0; }
 .chat-search { grid-template-columns: minmax(0, 1fr) auto; margin-bottom: 8px; }
@@ -50,7 +52,8 @@ button.primary-button { border-color: transparent; background: var(--primary); c
 .setting-number { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .setting-number small { white-space: nowrap; }
 .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-button.settings-reset { min-height: 40px; padding-inline: var(--space-4); }
+button.settings-reset { display: inline-grid; inline-size: 36px; min-block-size: 36px; place-items: center; padding: 0; border-color: transparent; color: var(--on-surface-variant); }
+button.settings-reset:disabled { opacity: .36; }
 button.settings-reset:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 ul { list-style: none; padding: 0; }
 li { padding: 10px 0; border-bottom: 1px solid var(--outline-variant); overflow-wrap: anywhere; }
@@ -76,26 +79,30 @@ button.primary-button:hover:not(:disabled) { background: color-mix(in srgb, var(
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 input, select, textarea { background: var(--surface-input); color: var(--on-surface); border: 1px solid var(--outline-variant); border-radius: var(--shape-field); }
 [role="alert"] { color: var(--error); }
-.settings-window { display: grid; grid-template-columns: clamp(150px, 28vw, 212px) minmax(0, 1fr); min-height: 100dvh; }
+.settings-window { display: grid; grid-template-columns: clamp(142px, 23vw, 208px) minmax(0, 1fr); min-height: 100dvh; }
 .settings-navigation { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-4); background: var(--surface-raised); }
-.settings-content { min-width: 0; padding: var(--space-8) clamp(16px, 5vw, 48px); }
+.settings-content { min-width: 0; padding: clamp(16px, 3vw, 32px); container-type: inline-size; }
+.settings-content > section { max-width: 760px; margin-inline: auto; }
 .settings-content form { margin-block: var(--space-3); }
+.settings-content form.setting-row { margin-block: 0; }
+.settings-path { display: block; color: var(--on-surface-variant); overflow-wrap: anywhere; }
+.retry-field-controls { display: grid; gap: var(--space-1); }
+.retry-field-controls .settings-actions { justify-content: flex-end; }
 .settings-content label > input, .settings-content label > select { margin-block-start: var(--space-1); }
-.settings-disclosure { padding-block: var(--space-2); border-top: 1px solid var(--outline-variant); }
+.settings-disclosure { padding-block: var(--space-2); }
 .settings-disclosure > summary { cursor: pointer; padding-block: var(--space-1); font-weight: var(--weight-medium); }
-.provider-connection { display: grid; justify-items: start; gap: var(--space-2); padding-block: var(--space-2); }
-.provider-connection label { width: 100%; }
+.provider-connection { display: grid; gap: var(--space-2); padding-block: var(--space-2); }
+.provider-settings { gap: 0; }
 .provider-connection p { margin: 0; overflow-wrap: anywhere; }
-.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); align-items: center; gap: var(--space-3); padding-block: var(--space-4); border-top: 1px solid var(--outline-variant); }
-.setting-row label { display: grid; gap: var(--space-1); }
-.setting-row .settings-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-.setting-row label small { color: var(--on-surface-variant); }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(62%, 19rem)); align-items: center; gap: var(--space-3); min-height: 54px; padding-block: var(--space-2); }
+.setting-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); min-width: 0; padding-inline-end: 0; }
+.setting-controls:has(> :only-child) { padding-inline-end: calc(36px + var(--space-1)); }
 .settings-window .settings-actions { align-items: center; }
-.settings-window select { min-width: 120px; min-height: 36px; padding: var(--space-2); }
-.settings-window .setting-row select { width: 100%; min-width: 0; }
-@media (max-width: 650px) {
+.settings-window :is(select, input) { min-height: 36px; padding: var(--space-2); }
+.setting-controls :is(select, input) { width: 100%; }
+@container (max-width: 350px) {
   .setting-row { grid-template-columns: minmax(0, 1fr); }
-  .setting-row .settings-actions { max-width: 17rem; }
+  .setting-controls { max-width: 19rem; }
 }
 @media (max-width: 510px) {
   .settings-window { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }

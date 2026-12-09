@@ -529,16 +529,21 @@ async fn chat_scope_directory(scope: ChatScope) -> Result<PathBuf, &'static str>
     tokio::task::spawn_blocking(move || match scope {
         ChatScope::PersonalAssistant => personal_workspace::个人助理目录::从环境解析()
             .and_then(|paths| paths.准备工作目录()),
-        ChatScope::Project { directory } => personal_workspace::核验工作目录(&directory),
+        ChatScope::Project { directory } => twinny_core::project_directory::核验现有项目目录(&directory),
     })
     .await
     .map_err(|_| "working_directory_unavailable")?
-    .map_err(|error| match error.kind() {
+    .map_err(directory_error)
+}
+
+fn directory_error(error: std::io::Error) -> &'static str {
+    match error.kind() {
         std::io::ErrorKind::NotFound => "directory_missing",
         std::io::ErrorKind::PermissionDenied => "directory_denied",
         std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotADirectory => "directory_invalid",
+        std::io::ErrorKind::AlreadyExists => "directory_exists",
         _ => "working_directory_unavailable",
-    })
+    }
 }
 
 #[tauri::command]
@@ -549,14 +554,45 @@ async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<S
 
 #[tauri::command]
 async fn pick_project(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
-    use tauri_plugin_dialog::DialogExt;
     if window.label() != "main" { return Err("invalid_window"); }
+    let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
+    chat_scope_directory(ChatScope::Project { directory }).await.map(Some)
+}
+
+async fn select_directory(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+    use tauri_plugin_dialog::DialogExt;
     let selected = tokio::task::spawn_blocking(move || {
         window.dialog().file().set_parent(&window).set_title(title).blocking_pick_folder()
     }).await.map_err(|_| "directory_unavailable")?;
-    let Some(selected) = selected else { return Ok(None); };
-    let directory = selected.into_path().map_err(|_| "directory_invalid")?;
-    chat_scope_directory(ChatScope::Project { directory }).await.map(Some)
+    selected.map(|path| path.into_path().map_err(|_| "directory_invalid")).transpose()
+}
+
+#[tauri::command]
+async fn pick_project_parent(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+    if window.label() != "main" { return Err("invalid_window"); }
+    let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
+    tokio::task::spawn_blocking(move || twinny_core::project_directory::核验项目根目录(&directory))
+        .await.map_err(|_| "working_directory_unavailable")?.map(Some).map_err(directory_error)
+}
+
+#[tauri::command]
+async fn allocate_project(
+    window: tauri::WebviewWindow,
+    appearance: tauri::State<'_, appearance::Appearance>,
+    parent: Option<PathBuf>,
+    name: Option<String>,
+) -> Result<PathBuf, &'static str> {
+    if window.label() != "main" { return Err("invalid_window"); }
+    let root = parent.or(appearance.project_root()?);
+    tokio::task::spawn_blocking(move || {
+        twinny_core::project_directory::分配项目目录(root.as_deref(), name.as_deref()).map_err(|error| {
+            if root.is_none() && matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory) {
+                "project_default_unavailable"
+            } else {
+                directory_error(error)
+            }
+        })
+    }).await.map_err(|_| "working_directory_unavailable")?
 }
 
 #[tauri::command]
@@ -1040,7 +1076,7 @@ fn main() {
         .manage(Kody服务::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(appearance::window_event)
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

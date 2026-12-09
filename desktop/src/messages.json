@@ -161,7 +161,10 @@
       "unavailable": "Provider presets are unavailable."
     },
     "settings": "Settings",
-    "settingsPages": { "models": "Models", "advanced": "Advanced" },
+    "settingsPages": {
+      "models": "Models",
+      "advanced": "Advanced"
+    },
     "nativeMenuUnavailable": "Couldn’t open settings. Try again from the main window.",
     "nativeMenu": {
       "settings": "Settings",
@@ -193,14 +196,12 @@
     "appearance": {
       "title": "Appearance",
       "theme": "Theme",
-      "system": "System",
+      "system": "Follow system",
       "light": "Light",
       "dark": "Dark",
       "reset": "Restore default",
       "unavailable": "Couldn’t update appearance settings.",
-      "themeScope": "Applies to all Twinny windows.",
       "language": "Language",
-      "systemLanguage": "System default",
       "chinese": "简体中文",
       "english": "English"
     },
@@ -217,7 +218,17 @@
     "welcome": "What are you working on?",
     "startChat": "Start a chat",
     "assistantWelcome": "Personal Assistant",
-    "assistantHome": "Start a chat in your personal workspace."
+    "assistantHome": "Start a chat in your personal workspace.",
+    "projectStorage": {
+      "root": "Default project location",
+      "choose": "Choose project location",
+      "unavailable": "Documents is unavailable. Choose a location."
+    },
+    "newProject": "New project",
+    "projectName": "Project name (optional)",
+    "chatDestination": "Start in",
+    "directoryExists": "This project folder already exists. Choose a different name or open the folder.",
+    "projectDefaultUnavailable": "The default project location is unavailable. Choose a project location."
   },
   "zh-CN": {
     "retry": {
@@ -349,7 +360,7 @@
     "personalAssistant": "个人助理",
     "workingDirectory": "工作目录",
     "openProject": "打开项目",
-    "newChat": "新建聊天",
+    "newChat": "新建会话",
     "createChatFailed": "无法确认聊天是否已创建。请刷新聊天列表后再试。",
     "directoryMissing": "此工作目录已不存在。",
     "directoryDenied": "无法访问此目录。请检查目录权限。",
@@ -381,7 +392,10 @@
       "unavailable": "无法读取供应商预设。"
     },
     "settings": "设置",
-    "settingsPages": { "models": "模型", "advanced": "高级" },
+    "settingsPages": {
+      "models": "模型",
+      "advanced": "高级"
+    },
     "nativeMenuUnavailable": "无法打开设置，请在主窗口重试。",
     "nativeMenu": {
       "settings": "设置",
@@ -418,9 +432,7 @@
       "dark": "深色",
       "reset": "恢复默认",
       "unavailable": "无法更新外观设置。",
-      "themeScope": "适用于所有 Twinny 窗口。",
       "language": "语言",
-      "systemLanguage": "系统默认",
       "chinese": "简体中文",
       "english": "English"
     },
@@ -437,6 +449,16 @@
     "welcome": "今天要做什么？",
     "startChat": "开始聊天",
     "assistantWelcome": "个人助理",
-    "assistantHome": "在你的个人工作空间中开始聊天。"
+    "assistantHome": "在你的个人工作空间中开始聊天。",
+    "projectStorage": {
+      "root": "默认项目位置",
+      "choose": "选择项目位置",
+      "unavailable": "无法读取文档目录。请选择项目位置。"
+    },
+    "newProject": "新建项目",
+    "projectName": "项目名称（可选）",
+    "chatDestination": "会话位置",
+    "directoryExists": "项目目录已存在。请更换名称或打开已有目录。",
+    "projectDefaultUnavailable": "默认项目位置不可用，请选择项目位置。"
   }
 }

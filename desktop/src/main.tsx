@@ -131,9 +131,12 @@ function App() {
   }
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [sessionError, setSessionError] = useState<"directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
+  const [sessionError, setSessionError] = useState<"directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
   const [projects, setProjects] = useState(recentProjects);
   const [picking, setPicking] = useState(false);
+  const [destination, setDestination] = useState("new");
+  const [draftProjectName, setDraftProjectName] = useState("");
+  const [draftProjectRoot, setDraftProjectRoot] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [archived, setArchived] = useState(false);
@@ -218,6 +221,8 @@ function App() {
       case "directory_missing": return "directoryMissing";
       case "directory_denied": return "directoryDenied";
       case "directory_invalid": return "directoryInvalid";
+      case "directory_exists": return "directoryExists";
+      case "project_default_unavailable": return "projectDefaultUnavailable";
       case "working_directory_unavailable": return "directoryUnavailable";
       default: return fallback;
     }
@@ -248,6 +253,63 @@ function App() {
     void refreshSessions(target, null, "", false);
   }
 
+  function rememberProject(directory: string) {
+    const next = [directory, ...projects.filter(path => path !== directory)];
+    setProjects(next);
+    try { localStorage.setItem("twinny.projects", JSON.stringify(next)); } catch { /* 当前窗口仍保留项目。 */ }
+  }
+
+  function showNewChat() {
+    if (busy) return;
+    clearChat();
+    setScope(null);
+    setSessionError(null);
+    setDestination("new");
+    setDraftProjectName("");
+    setDraftProjectRoot(null);
+  }
+
+  async function chooseProjectRoot() {
+    if (busy) return;
+    setPicking(true);
+    setSessionError(null);
+    try {
+      const directory = await invoke<string | null>("pick_project_parent", { title: t.projectStorage.choose });
+      if (directory) setDraftProjectRoot(directory);
+    } catch (error) {
+      setSessionError(chatError(error, "openProjectFailed"));
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function startNewChat(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setOpening(true);
+    setSessionError(null);
+    try {
+      let target: ChatScope;
+      if (destination === "assistant") {
+        target = { mode: "personalAssistant" };
+      } else {
+        const directory = destination === "new" ? await invoke<string>("allocate_project", {
+          parent: draftProjectRoot,
+          name: draftProjectName.trim() || null,
+        }) : destination.slice("project:".length);
+        rememberProject(directory);
+        target = { mode: "project", directory };
+      }
+      const chat = await invoke<History>("new_chat", { scope: target });
+      openScope(target);
+      setHistory(chat);
+    } catch (error) {
+      setSessionError(chatError(error, "createChatFailed"));
+    } finally {
+      setOpening(false);
+    }
+  }
+
   async function pickProject() {
     if (busy) return;
     setPicking(true);
@@ -255,9 +317,7 @@ function App() {
     try {
       const directory = await invoke<string | null>("pick_project", { title: t.openProject });
       if (!directory) return;
-      const next = [directory, ...projects.filter(path => path !== directory)];
-      setProjects(next);
-      localStorage.setItem("twinny.projects", JSON.stringify(next));
+      rememberProject(directory);
       openScope({ mode: "project", directory });
     } catch (error) {
       setSessionError(chatError(error, "openProjectFailed"));
@@ -320,6 +380,9 @@ function App() {
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
+          <button className="navigation-item icon-label" disabled={busy} onClick={showNewChat}>
+            <Icon name="newChat" /><span className="button-label">{t.newChat}</span>
+          </button>
           <button className="navigation-item icon-label" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
             onClick={() => openScope({ mode: "personalAssistant" })}>
             <Icon name="assistant" filled={scope?.mode === "personalAssistant"} />
@@ -366,12 +429,28 @@ function App() {
         </div>}
       </aside>
       <section className="conversation" aria-label={t.sessions}>
-        {!scope && <div className="workspace-empty">
+        {!scope && !opening && <div className="workspace-empty">
           <h1 className="workbench-welcome">{t.welcome}</h1>
-          <div className="empty-actions">
-            <button className="primary-button icon-label" disabled={busy} onClick={() => void pickProject()}><Icon name="openProject" />{t.openProject}</button>
-            <button className="quiet-button icon-label" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}><Icon name="assistant" />{t.personalAssistant}</button>
-          </div>
+          <form className="new-chat-form" onSubmit={event => void startNewChat(event)}>
+            <label>{t.chatDestination}
+              <select value={destination} disabled={busy} onChange={event => setDestination(event.target.value)}>
+                <option value="new">{t.newProject}</option>
+                <option value="assistant">{t.personalAssistant}</option>
+                {projects.map(directory => <option key={directory} value={`project:${directory}`}>{projectName(directory)}</option>)}
+              </select>
+            </label>
+            {destination === "new" && <>
+              <label>{t.projectName}
+                <input value={draftProjectName} maxLength={120} disabled={busy}
+                  onChange={event => setDraftProjectName(event.target.value)} />
+              </label>
+              {draftProjectRoot && <small className="settings-path">{draftProjectRoot}</small>}
+              <button type="button" className="quiet-button icon-label" disabled={busy} onClick={() => void chooseProjectRoot()}>
+                <Icon name="openProject" />{t.projectStorage.choose}
+              </button>
+            </>}
+            <button type="submit" className="primary-button icon-label" disabled={busy}><Icon name="newChat" />{t.newChat}</button>
+          </form>
         </div>}
         {scope && !history && !opening && !historyError && <div className="workspace-empty">
           {loadingSessions ? <p role="status">{t.sessionLoading}</p> : <>

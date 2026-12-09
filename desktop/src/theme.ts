@@ -13,6 +13,8 @@ export type ThemeState = {
   language: LanguagePreference;
   defaultLanguage: LanguagePreference;
   locale: Locale;
+  projectRoot: string | null;
+  projectRootIsDefault: boolean;
 };
 
 export function useAppearance() {

@@ -62,36 +62,53 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
   }
 
   return <>
-    <form onSubmit={loadProfile}>
-      <label>{labels.provider}
-        <select value={selected} disabled={busy} onChange={event => select(event.target.value)}>
+    <form className="provider-settings" onSubmit={loadProfile}>
+      <div className="setting-row">
+        <label htmlFor="preset-provider">{labels.provider}</label>
+        <div className="setting-controls">
+        <select id="preset-provider" value={selected} disabled={busy} onChange={event => select(event.target.value)}>
           <option value="">{labels.select}</option>
           {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
-      </label>
+        </div>
+      </div>
       {preset && <>
-        <label>{labels.model}<input value={model} maxLength={256} disabled={busy}
-          onChange={event => { setModel(event.target.value); setPreview(""); }} /></label>
-        <ResetSettingButton label={labels.reset} setting={labels.model} atDefault={!model}
-          disabled={busy} onReset={() => { setModel(""); setPreview(""); }} />
-        <label>{labels.effort}
-          <select value={effort} disabled={busy} onChange={event => { setEffort(event.target.value); setPreview(""); }}>
-            {Object.entries(labels.efforts).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-          </select>
-        </label>
-        <ResetSettingButton label={labels.reset} setting={labels.effort} atDefault={!effort}
-          disabled={busy} onReset={() => { setEffort(""); setPreview(""); }} />
+        <div className="setting-row">
+          <label htmlFor="preset-model">{labels.model}</label>
+          <div className="setting-controls">
+            <input id="preset-model" value={model} maxLength={256} disabled={busy}
+              onChange={event => { setModel(event.target.value); setPreview(""); }} />
+            <ResetSettingButton label={labels.reset} setting={labels.model} atDefault={!model}
+              disabled={busy} onReset={() => { setModel(""); setPreview(""); }} />
+          </div>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="preset-effort">{labels.effort}</label>
+          <div className="setting-controls">
+            <select id="preset-effort" value={effort} disabled={busy}
+              onChange={event => { setEffort(event.target.value); setPreview(""); }}>
+              {Object.entries(labels.efforts).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </select>
+            <ResetSettingButton label={labels.reset} setting={labels.effort} atDefault={!effort}
+              disabled={busy} onReset={() => { setEffort(""); setPreview(""); }} />
+          </div>
+        </div>
         <details className="settings-disclosure">
           <summary>{labels.connection}</summary>
           <div className="provider-connection">
-            <label>{labels.endpoint}<input type="url" value={endpoint} maxLength={2048}
-              disabled={busy} onInvalid={event => {
-                const disclosure = event.currentTarget.closest("details");
-                if (disclosure) disclosure.open = true;
-              }}
-              onChange={event => { setEndpoint(event.target.value); setPreview(""); }} /></label>
-            <ResetSettingButton label={labels.reset} setting={labels.endpoint} atDefault={endpoint === preset.codexBaseUrl}
-              disabled={busy} onReset={() => { setEndpoint(preset.codexBaseUrl); setPreview(""); }} />
+            <div className="setting-row">
+              <label htmlFor="preset-endpoint">{labels.endpoint}</label>
+              <div className="setting-controls">
+                <input id="preset-endpoint" type="url" value={endpoint} maxLength={2048}
+                  disabled={busy} onInvalid={event => {
+                    const disclosure = event.currentTarget.closest("details");
+                    if (disclosure) disclosure.open = true;
+                  }}
+                  onChange={event => { setEndpoint(event.target.value); setPreview(""); }} />
+                <ResetSettingButton label={labels.reset} setting={labels.endpoint} atDefault={endpoint === preset.codexBaseUrl}
+                  disabled={busy} onReset={() => { setEndpoint(preset.codexBaseUrl); setPreview(""); }} />
+              </div>
+            </div>
             <p>{labels.keyVariable} <code>{preset.keyEnvironmentVariable}</code></p>
             <p>{preset.verification.inference === "verified" && preset.verification.codexVersion
               ? labels.verified.replace("{version}", preset.verification.codexVersion)

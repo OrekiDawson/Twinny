@@ -11,8 +11,8 @@ use tauri::{
 
 pub const SETTINGS_WINDOW: &str = "settings";
 const CHANGE_EVENT: &str = "twinny:appearance-changed";
-const WIDTH: f64 = 720.0;
-const HEIGHT: f64 = 660.0;
+const WIDTH: f64 = 900.0;
+const HEIGHT: f64 = 680.0;
 const MIN_WIDTH: f64 = 400.0;
 const MIN_HEIGHT: f64 = 360.0;
 
@@ -76,12 +76,13 @@ impl Geometry {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
     theme: ThemePreference,
     language: LanguagePreference,
     geometry: Option<Geometry>,
+    project_root: Option<PathBuf>,
 }
 
 pub struct Appearance {
@@ -99,6 +100,8 @@ pub struct ThemeState {
     language: LanguagePreference,
     default_language: LanguagePreference,
     locale: &'static str,
+    project_root: Option<PathBuf>,
+    project_root_is_default: bool,
 }
 
 impl Appearance {
@@ -123,6 +126,13 @@ impl Appearance {
             .map_err(|_| io::Error::other("appearance unavailable"))?;
         app.set_theme(preferences.theme.native());
         Ok(())
+    }
+
+    pub fn project_root(&self) -> Result<Option<PathBuf>, &'static str> {
+        self.preferences
+            .lock()
+            .map(|preferences| preferences.project_root.clone())
+            .map_err(|_| "appearance_unavailable")
     }
 
     fn save(&self, preferences: &Preferences) -> io::Result<()> {
@@ -167,7 +177,7 @@ impl Appearance {
                 .map_err(|_| io::Error::other("appearance unavailable"))?;
             let updated = Preferences {
                 geometry: Some(geometry),
-                ..*preferences
+                ..preferences.clone()
             };
             self.save(&updated)?;
             *preferences = updated;
@@ -210,10 +220,11 @@ pub async fn theme_state(
     state: tauri::State<'_, Appearance>,
     system_locale: String,
 ) -> Result<ThemeState, &'static str> {
-    let preferences = *state
+    let preferences = state
         .preferences
         .lock()
-        .map_err(|_| "appearance_unavailable")?;
+        .map_err(|_| "appearance_unavailable")?
+        .clone();
     let preference = preferences.theme;
     let actual = if let Some(theme) = preference.native() {
         Some(theme)
@@ -228,12 +239,58 @@ pub async fn theme_state(
         language: preferences.language,
         default_language: LanguagePreference::default(),
         locale: preferences.language.locale(&system_locale),
+        project_root_is_default: preferences.project_root.is_none(),
+        project_root: preferences
+            .project_root
+            .or_else(|| twinny_core::project_directory::默认项目根目录().ok()),
         effective: if actual == Some(Theme::Light) {
             "light"
         } else {
             "dark"
         },
     })
+}
+
+#[tauri::command]
+pub async fn set_project_root(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: tauri::State<'_, Appearance>,
+    title: Option<String>,
+) -> Result<(), &'static str> {
+    if window.label() != SETTINGS_WINDOW {
+        return Err("invalid_window");
+    }
+    let directory = match title {
+        Some(title) => {
+            let Some(directory) = super::select_directory(window, title).await? else {
+                return Ok(());
+            };
+            tokio::task::spawn_blocking(move || {
+                twinny_core::project_directory::核验项目根目录(&directory)?;
+                Ok::<_, io::Error>(directory)
+            })
+            .await
+            .map_err(|_| "working_directory_unavailable")?
+            .map(Some)
+            .map_err(super::directory_error)?
+        }
+        None => None,
+    };
+    {
+        let mut preferences = state
+            .preferences
+            .lock()
+            .map_err(|_| "appearance_unavailable")?;
+        let updated = Preferences {
+            project_root: directory,
+            ..preferences.clone()
+        };
+        state.save(&updated).map_err(|_| "appearance_save_failed")?;
+        *preferences = updated;
+    }
+    app.emit(CHANGE_EVENT, ())
+        .map_err(|_| "appearance_update_unavailable")
 }
 
 #[tauri::command]
@@ -255,7 +312,7 @@ pub fn set_language_preference(
         if preferences.language != language {
             let updated = Preferences {
                 language,
-                ..*preferences
+                ..preferences.clone()
             };
             state.save(&updated).map_err(|_| "appearance_save_failed")?;
             *preferences = updated;
@@ -288,7 +345,7 @@ pub fn set_theme_preference(
         if preferences.theme != preference {
             let updated = Preferences {
                 theme: preference,
-                ..*preferences
+                ..preferences.clone()
             };
             state.save(&updated).map_err(|_| "appearance_save_failed")?;
             *preferences = updated;
@@ -331,10 +388,11 @@ fn open_settings_window(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std
     }
 
     let title = settings_title(locale)?;
-    let preferences = *appearance
+    let preferences = appearance
         .preferences
         .lock()
-        .map_err(|_| io::Error::other("appearance unavailable"))?;
+        .map_err(|_| io::Error::other("appearance unavailable"))?
+        .clone();
     let geometry = preferences
         .geometry
         .filter(|geometry| geometry.valid_size());
@@ -349,6 +407,7 @@ fn open_settings_window(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std
         geometry.map_or(HEIGHT, |geometry| geometry.height),
     )
     .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+    .prevent_overflow()
     .focused(false)
     .visible(false)
     .theme(preferences.theme.native())
