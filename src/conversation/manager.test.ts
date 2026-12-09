@@ -17921,13 +17921,15 @@ describe("ConversationManager", () => {
         })
       ]
     });
+    const 授权 = vi.fn(async () => ({ 发送: vi.fn(), 关闭: vi.fn() }));
     const codex = createCodex({
       resumeGoal: vi.fn(async () => {
+        expect(授权).toHaveBeenCalledOnce();
         throw new Error("Goal missed after relaunching");
       })
     });
     const lark = createLarkResponder();
-    const manager = createManager({ repository, codex, lark });
+    const manager = createManager({ repository, codex, lark, 附件授权: 授权, larkFiles: { downloadMessageResource: vi.fn() } });
 
     await manager.recoverUnfinishedMessages();
 
@@ -18951,6 +18953,7 @@ function createManager(options: {
   larkUsers?: LarkUserDirectory;
   larkChats?: LarkChatDirectory;
   larkFiles?: LarkFileDownloader;
+  附件授权?: ConstructorParameters<typeof ConversationManager>[0]["附件授权"];
   larkMessages?: LarkMessageReader;
   larkDocs?: LarkDocResolver;
   larkDocComments?: LarkDocCommentClient;
@@ -18979,7 +18982,7 @@ function createManager(options: {
     larkUsers: options.larkUsers ?? createLarkUserDirectory(),
     larkChats: options.larkChats,
     larkFiles: options.larkFiles,
-    附件授权: async (工作区, 配置域) => {
+    附件授权: options.附件授权 ?? (async (工作区, 配置域) => {
       const 原生 = process.env.TWINNY_TEST_BRIDGE && await 打开飞书附件授权(process.env.TWINNY_TEST_BRIDGE, 工作区, 配置域);
       return {
         关闭: () => { if (原生) 原生.关闭(); },
@@ -18992,7 +18995,7 @@ function createManager(options: {
           return { 标识, 文件名: fileName };
         }
       };
-    },
+    }),
     larkMessages: options.larkMessages,
     larkDocs: options.larkDocs,
     larkDocComments: options.larkDocComments,

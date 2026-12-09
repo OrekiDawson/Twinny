@@ -8587,7 +8587,7 @@ export class ConversationManager {
 
     const runGoal = async (): Promise<void> => {
       try {
-        if (!params.recovering) await this.绑定附件授权(active);
+        await this.绑定附件授权(active);
         const callbacks = {
           triggerOpenId: active.triggerOpenId,
           onTurnStarted: (turnId: string) => this.handleTurnStarted(state, active, turnId),
@@ -15437,9 +15437,9 @@ export class ConversationManager {
 
   private async *飞书附件输出(文本: string, active: ActiveTurn, files: PreparedLarkFileReply[]) {
     const 代码 = markdownCodeRanges(文本);
-    for (const line of markdownLines(文本)) {
-      const 指令 = parseSendToLarkDirective(line.text, line.start, 代码);
-      if (指令.kind === "none") { yield { ...line, kind: "line" as const }; continue; }
+    for (const 消息行 of markdownLines(文本)) {
+      const 指令 = parseSendToLarkDirective(消息行.text, 消息行.start, 代码);
+      if (指令.kind === "none") { yield { ...消息行, kind: "line" as const }; continue; }
       if (指令.kind === "invalid") { yield { kind: "text" as const, text: formatSendToLarkError(指令.reason) }; continue; }
       try {
         const { 标识, 文件名 } = await this.发送附件(active, 指令.path, 指令.tag);
