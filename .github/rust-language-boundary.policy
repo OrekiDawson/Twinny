@@ -49,8 +49,8 @@
     "src/lark/events.ts": "8e232518eee8df5dce24cd86500043bc71f202a4855da8a87cf3176ded6ee186",
     "src/lark/feature-config.test.ts": "cb5b18e07118622d6cb74466fc0d92898e0450f3f525489c754d8970b2e58652",
     "src/lark/feature-config.ts": "48a9161beec094c9f8d4383537562629149021d3cc76958f4b31de0e1b3efdb7",
-    "src/lark/files.test.ts": "1ca00cd85a2ec135dcb3c9d086947923a8c435e3cc4d6d6c9be8a2a0f7e8cc64",
-    "src/lark/files.ts": "c79e02184d8b61450c6eab10924220d475e2f7a5cb699adba0ac9efb65acf11d",
+    "src/lark/files.test.ts": "8aec792ae27541109f4c390a364cdf1578ba8adda20ec8afac7a38d4fbc9f5dc",
+    "src/lark/files.ts": "d588bc56a9788018d52954bfaeb9ba8ab9eed2177c783ee7ba5293894b3c512e",
     "src/lark/filters.test.ts": "814635b10790d908565f698781c8901337f20a9a6cc4191318cc1e7cd5197174",
     "src/lark/filters.ts": "00bb634881a9d429fba2864b656948b1213c203ccd104d5ce4354d7af66eb219",
     "src/lark/index.ts": "7bab47d438570b490a8a56f64df69ccdadc102c50eb4737aea05b42e8fd0eb1e",
@@ -160,6 +160,7 @@
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
     "scripts/verify-offline-package.mjs": "构建、发行及 CI 工具",
+    "scripts/vitest-install-wizard-setup.ts": "安装向导测试的宿主探测隔离",
     "scripts/上一稳定版发行基线.py": "构建、发行及 CI 工具",
     "scripts/发行渠道.py": "构建、发行及 CI 工具",
     "scripts/发行网络.py": "构建、发行及 CI 工具",
@@ -173,14 +174,5 @@
       "kind": "text",
       "sha256": "213f719b23cf77069c6dcc6936b2ad41319044e417f41d89ecc84647418f420e"
     }
-  },
-  "approvedBackendGrowth": [
-    {
-      "path": "src/lark/files.ts",
-      "before": "eab85b8453eb74e5eabbb8ed93e61382a3ec4053",
-      "after": "f238a83619e8a7d8e3554def010c56826688658e",
-      "issue": 107,
-      "reason": "所有者授权在上传边界使用 Rust 验证传入的独立字节快照以避免 TOCTOU (#107)"
-    }
-  ]
+  }
 }

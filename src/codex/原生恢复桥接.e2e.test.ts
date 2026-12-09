@@ -79,11 +79,10 @@ describe.skipIf(!bridge)("recovery over the TS transport and Rust bridge", () =>
     const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/goal_recovery_fixture.rs", import.meta.url));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [source, "-o", exe]);
-    const 客户端协议 = "c1".repeat(16);
-    const child = spawn(bridge!, ["--codex", exe, "--cwd", dir, "--codex-home", dir, "--client-protocol", 客户端协议], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(bridge!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (part) => { stderr += String(part); });
-    const transport = new 原生桥接传输(child.stdout, child.stdin, 客户端协议);
+    const transport = new 原生桥接传输(child.stdout, child.stdin);
     const frames: Frame[] = [];
     let wake = () => {};
     const record = (frame: Frame) => { frames.push(frame); wake(); };

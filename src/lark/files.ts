@@ -14,14 +14,12 @@ export interface DownloadLarkMessageResourceParams extends IncomingLarkMessageRe
 
 export interface UploadLarkImageParams {
   filePath: string;
-  body?: Buffer;
   fileName?: string;
   contentType?: string;
 }
 
 export interface UploadLarkFileParams {
   filePath: string;
-  body?: Buffer;
   fileName?: string;
   fileType?: string;
   contentType?: string;
@@ -67,7 +65,7 @@ export class LarkFileDownloader {
 
   async uploadImage(params: UploadLarkImageParams): Promise<UploadedLarkImage> {
     const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = params.body === undefined ? await fs.readFile(params.filePath) : Buffer.from(params.body);
+    const body = await fs.readFile(params.filePath);
     const raw = await this.options.openApiClient.uploadMultipart(
       "/im/v1/images",
       { image_type: "message" },
@@ -89,7 +87,7 @@ export class LarkFileDownloader {
 
   async uploadFile(params: UploadLarkFileParams): Promise<UploadedLarkFile> {
     const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = params.body === undefined ? await fs.readFile(params.filePath) : Buffer.from(params.body);
+    const body = await fs.readFile(params.filePath);
     const raw = await this.options.openApiClient.uploadMultipart(
       "/im/v1/files",
       {

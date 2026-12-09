@@ -4,34 +4,6 @@ import { TWINNY_VERSION } from "../version.js";
 import { CodexProtocolClient, createInitializeParams } from "./protocol.js";
 
 describe("CodexProtocolClient", () => {
-  it("原生命令同步抛错后释放名额，关停拥有独立回执名额", async () => {
-    const 输入 = new PassThrough();
-    const 协议 = new CodexProtocolClient(输入, new PassThrough(), {
-      bridgeControl: { method: "bridge/control", onEvent: vi.fn() }
-    });
-    协议.start();
-    const 执行 = (send: (id: string) => Promise<void>) => 协议.request("command/execute", undefined, {
-      timeoutMs: 0, control: { response: "command/executeResponse", send }
-    });
-    await expect(执行(() => { throw new Error("sync"); }))
-      .rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
-    const 在途 = Array.from({ length: 64 }, () => 执行(async () => undefined));
-    const 等待拒绝 = Promise.allSettled(在途);
-    await expect(执行(async () => undefined)).rejects.toMatchObject({ code: "COMMAND_BUSY" });
-    await expect(协议.request("command/drain", undefined, {
-      timeoutMs: 0,
-      control: { response: "command/drainResponse", send: async (requestId) => {
-        输入.write(JSON.stringify({
-          method: "bridge/control", params: { type: "command/drainResponse", requestId, drained: true }
-        }) + "\n");
-      } }
-    })).resolves.toMatchObject({ drained: true });
-    协议.close();
-    expect((await 等待拒绝).every((结果) => 结果.status === "rejected")).toBe(true);
-    输入.end();
-    await 协议.waitForDrain();
-  });
-
   it("读取循环未启动时不声称已排空", async () => {
     const protocol = new CodexProtocolClient(new PassThrough(), new PassThrough());
     await expect(protocol.waitForDrain()).rejects.toMatchObject({ code: "CODEX_PROTOCOL_NOT_STARTED" });

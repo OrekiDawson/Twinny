@@ -19,11 +19,10 @@ describe.skipIf(!bridge)("Rust bridge and native Goal adapter", () => {
     const 夹具源码路径 = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/goal_adapter_fixture.rs", import.meta.url));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [夹具源码路径, "-o", exe]);
-    const 客户端协议 = "c1".repeat(16);
-    const child = spawn(bridge!, ["--codex", exe, "--cwd", dir, "--codex-home", dir, "--client-protocol", 客户端协议], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(bridge!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (part) => { stderr += String(part); });
-    const transport = new 原生桥接传输(child.stdout, child.stdin, 客户端协议);
+    const transport = new 原生桥接传输(child.stdout, child.stdin);
     let goal!: 原生目标调用;
     const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
       bridgeControl: { method: transport.控制方法, onEvent: (event) => goal.处理事件(event) }

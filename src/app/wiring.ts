@@ -12,7 +12,6 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
-import { readAttachment } from "../codex/原生桥接传输.js";
 import { ConversationManager, type CodexBridge, type ConversationQueueOptions } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
@@ -218,7 +217,6 @@ export class TwinnyRuntime {
         config: this.config,
         repository: adaptConversationRepository(repository),
         workspaces: workspaceManager,
-        readAttachment: (workspace, filePath, codexHome) => readAttachment(resolveNativeBridgeBinary(), workspace, filePath, codexHome),
         codex: adaptCodexPool(this.codexPool),
         lark: adaptLarkSender(
           larkSender,
@@ -1200,16 +1198,6 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       profile,
       ...options
     }: Parameters<NonNullable<CodexBridge["resumeGoal"]>>[0]) => pool.get(profile).resumeGoal(options),
-    执行原生命令: async ({
-      profile,
-      input,
-      cwd,
-      timeoutMs,
-      reviewStartTimeoutMs,
-      conversationKey
-    }: Parameters<NonNullable<CodexBridge["执行原生命令"]>>[0]) =>
-      pool.get("host").执行原生命令(input, cwd, timeoutMs, reviewStartTimeoutMs, conversationKey, profile),
-    关停原生命令队列: async () => pool.get("host").关停原生命令队列(),
     steerTurn: async ({
       profile,
       threadId,

@@ -1,12 +1,4 @@
 use std::io::{self, BufRead, Write};
-fn request_id(line: &str) -> &str {
-    let value = line.split("\"id\":").nth(1).unwrap();
-    if value.starts_with('"') {
-        &value[..value[1..].find('"').unwrap() + 2]
-    } else {
-        value.split(|c: char| !c.is_ascii_digit()).next().unwrap()
-    }
-}
 fn main() {
     let trace = std::env::var("TWINNY_FIXTURE_TRACE").unwrap();
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(trace).unwrap();
@@ -27,42 +19,6 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         writeln!(file, "RPC={line}").unwrap();
-        if line.contains("\"method\":\"test/large-invalid-thread-name\"") {
-            let id = request_id(&line);
-            let prefix = "{\"method\":\"thread/name/updated\",\"params\":{\"threadId\":\" \",\"name\":\"bad\"},\"extra\":\"";
-            let suffix = "\"}";
-            let extra = "x".repeat(8 * 1024 * 1024 - 256 - prefix.len() - suffix.len());
-            writeln!(out, "{prefix}{extra}{suffix}").unwrap();
-            writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
-            out.flush().unwrap();
-            continue;
-        }
-        if line.contains("\"method\":\"test/large-thread-name\"") {
-            let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
-            let prefix = "{\"method\":\"thread/name/updated\",\"params\":{\"threadId\":\" t \",\"name\":\"";
-            let suffix = "\"}}";
-            let name = "x".repeat(8 * 1024 * 1024 - 256 - prefix.len() - suffix.len());
-            writeln!(out, "{prefix}{name}{suffix}").unwrap();
-            writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
-            out.flush().unwrap();
-            continue;
-        }
-        if line.contains("\"method\":\"thread/rollback\"") {
-            let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
-            writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"turn\",\"tokenUsage\":{{\"total\":{{\"totalTokens\":42}}}}}}}}").unwrap();
-            writeln!(out, "{{\"method\":\"thread/tokenUsage/updated\",\"params\":{{\"threadId\":\"other\",\"totalTokens\":99}}}}").unwrap();
-            writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\",\"turns\":[]}}}}}}").unwrap();
-            out.flush().unwrap();
-            continue;
-        }
-        if line.contains("\"method\":\"test/thread-name\"") {
-            let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
-            writeln!(out, "{{\"method\":\"thread/name/updated\",\"params\":{{\"threadId\":\" \",\"thread_id\":\" t \",\"thread_name\":\" Title \"}}}}").unwrap();
-            writeln!(out, "{{\"method\":\"thread/name/updated\",\"params\":{{\"threadId\":\" \",\"name\":\"bad\"}}}}").unwrap();
-            writeln!(out, "{{\"id\":{id},\"result\":{{}}}}").unwrap();
-            out.flush().unwrap();
-            continue;
-        }
         if line.contains("\"method\":\"initialized\"") { writeln!(file, "INITIALIZED").unwrap(); }
         if line.contains("\"method\":\"thread/goal/clear\"") {
             let id = line.split("\"id\":").nth(1).unwrap()
@@ -94,7 +50,13 @@ fn main() {
         } else if line.contains("\"method\":\"initialize\"")
             || line.contains("\"method\":\"thread/goal/get\"")
         {
-            let id = request_id(&line);
+            let id = line
+                .split("\"id\":")
+                .nth(1)
+                .unwrap()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap();
             if line.contains("initialize") && std::env::var_os("TWINNY_FIXTURE_FAIL_INITIALIZE").is_some() {
                 writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32603,\"message\":\"initialize rejected\"}}}}").unwrap();
             } else if line.contains("initialize") {

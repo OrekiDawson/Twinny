@@ -5,7 +5,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ProfileCodexAppServerPool } from "../codex/appserver.js";
-import { readAttachment } from "../codex/原生桥接传输.js";
 import type { CodexRequestUserInputResponder, CodexTurnInput } from "../codex/turn.js";
 import { createTwinnyConfig } from "../config/loader.js";
 import {
@@ -52,20 +51,6 @@ afterEach(async () => {
 });
 
 describe("Lark to Codex integration flow", () => {
-  it("允许目录内双点前缀文件并拒绝父目录文件", async () => {
-    const 目录 = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-file-boundary-"));
-    const 工作区 = path.join(目录, "workspace");
-    try {
-      fs.mkdirSync(工作区);
-      fs.writeFileSync(path.join(工作区, "..report.pdf"), "inside");
-      fs.writeFileSync(path.join(目录, "outside.pdf"), "outside");
-      await expect(读取测试目录内文件(工作区, "..report.pdf")).resolves.toEqual(Buffer.from("inside"));
-      await expect(读取测试目录内文件(工作区, "../outside.pdf")).rejects.toThrow("真实文件不在允许目录内");
-    } finally {
-      fs.rmSync(目录, { recursive: true, force: true });
-    }
-  });
-
   it("starts a P2P Codex turn, steers a later Lark message, and replies through Lark APIs in order", async () => {
     const harness = await IntegrationHarness.create(`
 {"profile":"guest","after":{"method":"turn/start","nth":1},"notify":{"method":"turn/started","params":{"threadId":"guest_thread_1","turn":{"id":"turn_1"}}}}
@@ -1374,18 +1359,10 @@ class IntegrationHarness {
       maxRetries: 0
     });
     const larkSender = new LarkMessageSender({ openApiClient });
-    const 读取附件 = (workspace: string, file: string, home?: string) => {
-      if (nativeBridgeBinary) return readAttachment(nativeBridgeBinary, workspace, file, home);
-      const relative = path.relative(workspace, file);
-      const selected = home && (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-        ? path.join(home, "generated_images") : workspace;
-      return 读取测试目录内文件(selected, path.relative(selected, file));
-    };
     const manager = new ConversationManager({
       config,
       repository: adaptConversationRepository(repository),
       workspaces: WorkspaceManager.fromTwinnyHome(tempDir),
-      readAttachment: 读取附件,
       profiles: {
         codexHomeFor: (profile) => config.profiles[profile].codexHome
       },
@@ -2189,16 +2166,6 @@ rl.on("line", (line) => {
     "utf8"
   );
   return launcher;
-}
-
-async function 读取测试目录内文件(rootDir: string, relative: string): Promise<Buffer> {
-  const realRoot = await fs.promises.realpath(rootDir);
-  const realTarget = await fs.promises.realpath(path.join(realRoot, relative));
-  const part = path.relative(realRoot, realTarget);
-  if (part === ".." || part.startsWith(`..${path.sep}`) || path.isAbsolute(part)) {
-    throw new Error("真实文件不在允许目录内");
-  }
-  return fs.promises.readFile(realTarget);
 }
 
 function receiveMessageEvent(options: {
