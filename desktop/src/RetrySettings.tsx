@@ -112,8 +112,7 @@ export function RetrySettings({ labels }: { labels: Labels }) {
   }
 
   return (
-    <details className="retry-settings">
-      <summary>{labels.title}</summary>
+    <div className="retry-settings">
       <p>{labels.effect}</p>
       {(defaults || provider) && <p className="message">{labels.domain} {(defaults || provider)?.domain}</p>}
       <h2>{labels.defaults}</h2>
@@ -164,6 +163,6 @@ export function RetrySettings({ labels }: { labels: Labels }) {
       )}
       {busy && <p role="status">{labels.loading}</p>}
       {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
-    </details>
+    </div>
   );
 }

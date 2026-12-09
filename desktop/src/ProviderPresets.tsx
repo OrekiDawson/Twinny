@@ -61,8 +61,7 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
     }
   }
 
-  return <details>
-    <summary>{labels.title}</summary>
+  return <>
     <form onSubmit={loadProfile}>
       <label>{labels.provider}
         <select value={selected} disabled={busy} onChange={event => select(event.target.value)}>
@@ -95,5 +94,5 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
     </form>
     {error && <p role="alert">{error}</p>}
     {preview && <label>{labels.profile}<textarea readOnly value={preview} rows={8} /></label>}
-  </details>;
+  </>;
 }

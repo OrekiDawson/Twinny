@@ -195,7 +195,8 @@
       "light": "Light",
       "dark": "Dark",
       "reset": "Restore default",
-      "unavailable": "Couldn’t apply the theme. Check the setting and try again."
+      "unavailable": "Couldn’t apply the theme. Check the setting and try again.",
+      "themeScope": "Applies to all Twinny windows."
     },
     "sidebar": "Sidebar",
     "search": "Search",
@@ -204,9 +205,13 @@
     "noSearchResults": "No chats match your search.",
     "noArchivedChats": "No archived chats",
     "selectChat": "Select an existing chat or start a new one.",
-    "workspaceEmpty": "Open a local folder or choose Personal Assistant in the sidebar.",
     "openProjectFailed": "Couldn’t open the project. Select a local folder and try again.",
-    "menuFailed": "Couldn’t load the app menu."
+    "menuFailed": "Couldn’t load the app menu.",
+    "addProject": "Add project",
+    "welcome": "What are you working on?",
+    "startChat": "Start a chat",
+    "assistantWelcome": "Personal Assistant",
+    "assistantHome": "Start a chat in your personal workspace."
   },
   "zh-CN": {
     "retry": {
@@ -404,7 +409,8 @@
       "light": "浅色",
       "dark": "深色",
       "reset": "恢复默认",
-      "unavailable": "无法应用主题。请检查设置后重试。"
+      "unavailable": "无法应用主题。请检查设置后重试。",
+      "themeScope": "适用于所有 Twinny 窗口。"
     },
     "sidebar": "侧栏",
     "search": "搜索",
@@ -413,8 +419,12 @@
     "noSearchResults": "没有符合搜索条件的聊天。",
     "noArchivedChats": "没有已归档的聊天",
     "selectChat": "选择已有聊天，或开始新聊天。",
-    "workspaceEmpty": "打开本地目录，或从侧栏进入个人助理。",
     "openProjectFailed": "无法打开项目。请选择本地目录后重试。",
-    "menuFailed": "无法加载应用菜单。"
+    "menuFailed": "无法加载应用菜单。",
+    "addProject": "添加项目",
+    "welcome": "今天要做什么？",
+    "startChat": "开始聊天",
+    "assistantWelcome": "个人助理",
+    "assistantHome": "在你的个人工作空间中开始聊天。"
   }
 }

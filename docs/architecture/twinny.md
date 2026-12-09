@@ -58,8 +58,10 @@
 
 | 职责 | 参考 |
 | --- | --- |
-| UI、UX、信息架构、交互和术语 | 本机正式版 Codex Desktop 的实际界面及双语资源。按 [GUI 设计](../acceptance/platform-matrix.md#跨平台-gui-设计) 适配 Twinny 工作台。 |
+| 编程工作台交互、信息架构及官方术语 | 本机正式版 Codex Desktop 的实际界面及双语资源。按 [GUI 设计](../acceptance/platform-matrix.md#跨平台-gui-设计) 适配。 |
+| 个人助理交互与信息架构 | 本机 WorkBuddy 和 [官方产品资料](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Product-Guide)。考察从打开主页到执行任务、干预与查看成果的流程。 |
 | Rust 后端、Tauri 适配、Daemon 及运行时管理 | [CodexMonitor 的工程结构](https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/docs/codebase-map.md) |
+| Web-first 架构、宿主生命周期与扩展体验 | [DeepSeek Harness](https://www.deepseek.com/harness/) 的官方 Web 和桌面实机、宿主连接和翻译插件体验。 |
 | 执行引擎、会话语义及兼容性 | [OpenAI Codex](https://github.com/openai/codex) 与 [官方 App Server](https://learn.chatgpt.com/docs/app-server) |
 | 视觉与原生交互 | [Material Design 3](https://m3.material.io/) 与宿主平台交互规范 |
 
@@ -69,7 +71,21 @@ Twinny 以 `crates/twinny-core` 为跨入口权威实现。GUI、CLI、TUI、Dae
 
 持续跟进 CodexMonitor 的架构改进及官方 Codex 的协议更新和关键缺陷。按实际收益复用，锁定来源提交，核对许可和依赖并保留所需版权及许可。保留 Twinny 的 Kody、多供应商、个人助理、GitHub 备份、当前仓库集成、跨端及授权无人值守开发能力。
 
+### 统一 Web 前端与宿主生命周期
+
+浏览器与 Tauri 共享 Vite 构建的主要 UI、路由与 MD3 组件，由同一 Rust 宿主维护权威聊天、执行状态、审批、工具事件和设置。桌面适配层管理原生菜单、独立设置窗口、系统快捷键、目录选择、通知及托盘。浏览器通过受控 API 和流式事件接入，同源呈现实际宿主状态。服务默认绑定回环地址。远程入口必须明确启用，使用身份验证、设备授权与安全传输。守护进程独立于窗口，区分断开客户端、关闭窗口与显式退出，启动就绪、订阅恢复和未知执行状态均按实际结果处理。运行架构继续采用 Rust、Tauri、Vite 与 MD3。
+
+DeepSeek Harness 作为实现对照，实机核验服务启动与就绪、共享会话、事件与重连、关窗后任务存续、托盘及退出、移动视口、插件入口和设置。调查中使用隔离环境和已授权低成本模型，按用途做一至两次实测。官方人民币余额低于 10 元或无法核实时停止付费调用，禁止充值或订阅变更。评估社区翻译插件时记录版本、权限、原译文管理和实际失败行为。
+
+### 聊天消息翻译
+
+聊天翻译是内置显示功能。复用 Rust 共享模型、网络代理、权限和配置能力。用消息原文、目标语言和翻译来源定位已缓存结果。模型翻译使用既有授权能力与增量输出，Google 免费路径仅在可确认可用且符合免费约束时提供。Google Cloud 免费额度需启用计费项目，按实际授权和可核验配额控制，保持产品对 Google 免费翻译的正常接入要求。翻译只向用户选择的来源发送所选消息中可翻译的文本，保护代码、Markdown 结构、命令、路径和技术标识符。译文独立显示与复制，隔离上下文和原始会话记录。复用已有依赖与协议。
+
 ## 设置容器与全局外观
+
+桌面与 Web 的工作台按任务、聊天、审查及设置组织信息。共享 MD3 色彩、字体、密度、间距、形状、层级、状态和动效，允许容器随平台调整。长时间执行、审批、审查和差异由 Rust 事件与持久状态驱动，前端负责呈现实际加载、空态、失败、执行和完成。Windows P0 须通过 [产品界面验收](../acceptance/platform-matrix.md#p0-产品界面验收) 的运行、截图与交互验证。
+
+个人助理使用同一聊天、权限、工作目录及事件接口。工作台呈现自然语言任务入口和与任务相关的文件及成果，进度与干预动作根据宿主实际能力投影。参考 WorkBuddy 的信息组织及非技术用户表达，统一使用 Twinny 的导航、组件、术语及视觉。
 
 桌面工作台及设置分别使用 Tauri 原生窗口，同一进程管理设置窗口单实例。关闭、移动或调整设置窗口不改变工作台和执行进程。Android 使用全屏页面，Web 使用独立路由。通过共享 Rust 配置及只读状态广播同步主题和设置，容器保留平台导航。启动及主题切换采用 [设置容器与主题同步](../acceptance/platform-matrix.md#设置容器与主题同步) 的规则。
 

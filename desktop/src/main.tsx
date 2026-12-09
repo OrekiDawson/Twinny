@@ -309,10 +309,10 @@ function App() {
   const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
   return <div className="app">
     <header className="workbench-toolbar">
-      <button type="button" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
-        onClick={() => setNavigationVisible(!navigationVisible)}>{t.sidebar}</button>
+      <button type="button" className="quiet-button" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
+        onClick={() => setNavigationVisible(!navigationVisible)}><span className="sidebar-symbol" aria-hidden="true" />{t.sidebar}</button>
       <strong>{title}</strong>
-      {project && <button type="button" aria-controls="kody-panel" aria-expanded={reviewVisible}
+      {project && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
     </header>
     {menuError && <p className="workbench-alert" role="alert">{menuError}</p>}
@@ -320,11 +320,11 @@ function App() {
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
-          <button aria-pressed={scope?.mode === "personalAssistant"} disabled={busy}
+          <button className="navigation-item" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
             onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
           <div className="workspace-heading">
             <h2>{t.projectMode}</h2>
-            <button disabled={busy} onClick={() => void pickProject()}>{t.openProject}</button>
+            <button className="quiet-button" disabled={busy} onClick={() => void pickProject()}>{t.addProject}</button>
           </div>
           <ul className="project-list">{projects.map(directory => <li key={directory}>
             <button type="button" className="project-row" title={directory} aria-current={project === directory ? "true" : undefined}
@@ -334,7 +334,7 @@ function App() {
         {scope && <div className="chat-navigation">
           <div className="workspace-heading">
             <h2>{t.sessions}</h2>
-            <button disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+            <button className="quiet-button" disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
           </div>
           <form role="search" className="chat-search" onSubmit={event => {
             event.preventDefault();
@@ -346,7 +346,7 @@ function App() {
               placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
             <button disabled={busy}>{t.search}</button>
           </form>
-          <button aria-pressed={archived} disabled={busy} onClick={() => {
+          <button className="quiet-button" aria-pressed={archived} disabled={busy} onClick={() => {
             setArchived(!archived);
             void refreshSessions(scope, null, query, !archived);
           }}>{t.archivedChats}</button>
@@ -361,8 +361,20 @@ function App() {
         </div>}
       </aside>
       <section className="conversation" aria-label={t.sessions}>
-        {!scope && <div className="workspace-empty"><h1>{t.openProject}</h1><p>{t.workspaceEmpty}</p></div>}
-        {scope && !history && !opening && !historyError && <div className="workspace-empty"><h1>{t.sessions}</h1><p>{t.selectChat}</p></div>}
+        {!scope && <div className="workspace-empty">
+          <h1>{t.welcome}</h1>
+          <div className="empty-actions">
+            <button className="primary-button" disabled={busy} onClick={() => void pickProject()}>{t.openProject}</button>
+            <button className="quiet-button" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+          </div>
+        </div>}
+        {scope && !history && !opening && !historyError && <div className="workspace-empty">
+          {loadingSessions ? <p role="status">{t.sessionLoading}</p> : <>
+            <h1>{scope.mode === "personalAssistant" ? t.assistantWelcome : t.startChat}</h1>
+            <p>{scope.mode === "personalAssistant" ? t.assistantHome : t.selectChat}</p>
+            <button className="primary-button" disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+          </>}
+        </div>}
         {opening && !history && <p role="status">{t.historyLoading}</p>}
         {historyError && <p role="alert">{t.historyFailed}</p>}
         {history && <div className="conversation-content">
@@ -389,7 +401,7 @@ function App() {
           {canSend ? <form className="composer" onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}>
             <label htmlFor="prompt">{t.prompt}</label>
             <textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} />
-            <button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button>
+            <button className="primary-button" type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button>
           </form> : <p className="composer-status">{t.sendUnavailable}</p>}
         </div>}
       </section>
