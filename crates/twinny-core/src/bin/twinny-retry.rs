@@ -15,6 +15,13 @@ const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <�
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|参数| 参数 == "--help" || 参数 == "-h")
+    {
+        println!("{命令用法}");
+        return std::process::ExitCode::SUCCESS;
+    }
     match 执行().await {
         Ok(结果) => {
             if 输出结果(&mut io::stdout().lock(), &结果).is_err() {
