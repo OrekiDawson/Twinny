@@ -4,8 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { readWorkspaceFile } from "../codex/原生桥接传输.js";
-import { 创建受限文件读取器 } from "../app/wiring.js";
+import { readAttachment } from "../codex/原生桥接传输.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -15824,8 +15823,8 @@ describe("ConversationManager", () => {
     const nativeBridge = process.env.TWINNY_TEST_NATIVE_BRIDGE ?? process.env.TWINNY_TEST_BRIDGE;
     const manager = createManager({
       codex, lark, larkFiles, workspaceRoot, config: cardConfig,
-      readGeneratedImage: nativeBridge
-        ? 创建受限文件读取器(() => nativeBridge).readGeneratedImage
+      readAttachment: nativeBridge
+        ? (workspace, file, home) => readAttachment(nativeBridge, workspace, file, home)
         : undefined
     });
 
@@ -15857,20 +15856,18 @@ describe("ConversationManager", () => {
     expect(serialized).toContain("img_generated");
   }, 10000);
 
-  it("does not use the workspace reader for generated images when the generated reader is unavailable", async () => {
+  it("does not upload generated images when the restricted reader is unavailable", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-reader-"));
     const workspace = path.join(root, "workspace");
     const codexHome = path.join(root, "codex-home");
     const imagePath = path.join(codexHome, "generated_images", "thread", "image.png");
     const cardConfig = cardModeConfig();
     cardConfig.profiles = { ...cardConfig.profiles, guest: { ...cardConfig.profiles.guest, codexHome } };
-    const readWorkspace = vi.fn(async () => Buffer.from("wrong file"));
     const uploadImage = vi.fn(async () => ({ imageKey: "unexpected" }));
-    const manager = createManager({ config: cardConfig, readWorkspaceFile: readWorkspace, readGeneratedImage: null,
+    const manager = createManager({ config: cardConfig, readAttachment: null,
       larkFiles: { downloadMessageResource: vi.fn(), uploadImage } });
     const prepare = manager as unknown as { prepareAgentFinalCardOutputForLark(text: string, workspace: string, profile: "guest", images: string[]): Promise<unknown> };
     const result = await prepare.prepareAgentFinalCardOutputForLark("", workspace, "guest", [imagePath]);
-    expect(readWorkspace).not.toHaveBeenCalled();
     expect(uploadImage).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).toContain("受限文件读取桥不可用");
   });
@@ -17951,10 +17948,13 @@ describe("ConversationManager", () => {
     const 根目录 = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-upload-boundary-"));
     const 工作区 = path.join(根目录, "workspace");
     fs.mkdirSync(工作区);
-    const 读取文件 = vi.fn(async (_工作区: string, 相对路径: string) => Buffer.from(相对路径));
+    const 读取文件 = vi.fn(async (根: string, 文件: string) => {
+      if (path.relative(根, 文件) === path.join("..", "private.txt")) throw new Error("文件不在 workspace 内");
+      return Buffer.from(path.basename(文件));
+    });
     const 上传文件 = vi.fn(async () => ({ fileKey: "uploaded" }));
     const 会话管理器 = createManager({
-      readWorkspaceFile: 读取文件,
+      readAttachment: 读取文件,
       larkFiles: { downloadMessageResource: vi.fn(), uploadFile: 上传文件 }
     });
     const 准备回复 = 会话管理器 as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<unknown> };
@@ -17962,11 +17962,11 @@ describe("ConversationManager", () => {
     const 外部路径 = path.join(根目录, "private.txt");
 
     await 准备回复.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${合法路径}"></file>`, 工作区);
-    expect(读取文件).toHaveBeenCalledWith(工作区, "..report.txt");
+    expect(读取文件).toHaveBeenCalledWith(工作区, 合法路径, undefined);
     expect(上传文件).toHaveBeenCalledWith(expect.objectContaining({ body: Buffer.from("..report.txt") }));
 
     const 结果 = await 准备回复.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${外部路径}"></file>`, 工作区);
-    expect(读取文件).toHaveBeenCalledTimes(1);
+    expect(读取文件).toHaveBeenLastCalledWith(工作区, 外部路径, undefined);
     expect(上传文件).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(结果)).toContain("文件不在 workspace 内");
     fs.rmSync(根目录, { recursive: true, force: true });
@@ -17977,7 +17977,7 @@ describe("ConversationManager", () => {
     const filePath = path.join(root, "report.txt");
     fs.writeFileSync(filePath, "private");
     const uploadFile = vi.fn(async () => ({ fileKey: "unexpected" }));
-    const manager = createManager({ larkFiles: { downloadMessageResource: vi.fn(), uploadFile }, readWorkspaceFile: null });
+    const manager = createManager({ larkFiles: { downloadMessageResource: vi.fn(), uploadFile }, readAttachment: null });
     const prepare = manager as unknown as { prepareAgentReplyForLark(text: string, workspace: string): Promise<{ postContent: unknown }> };
     const result = await prepare.prepareAgentReplyForLark(`SEND_TO_LARK: <file path="${filePath}"></file>`, root);
     expect(uploadFile).not.toHaveBeenCalled();
@@ -17991,8 +17991,8 @@ describe("ConversationManager", () => {
     const uploadFile = vi.fn(async () => ({ fileKey: "uploaded" }));
     const manager = createManager({
       larkFiles: { downloadMessageResource: vi.fn(), uploadFile },
-      readWorkspaceFile: async (workspace, relative) => {
-        const body = await readWorkspaceFile(process.env.TWINNY_TEST_NATIVE_BRIDGE!, workspace, relative);
+      readAttachment: async (workspace, file) => {
+        const body = await readAttachment(process.env.TWINNY_TEST_NATIVE_BRIDGE!, workspace, file);
         fs.writeFileSync(filePath, "replaced");
         return body;
       }
@@ -19294,8 +19294,7 @@ function createManager(options: {
   assetImageKeys?: ConstructorParameters<typeof ConversationManager>[0]["assetImageKeys"];
   workspaceRoot?: string;
   ensureWorkspace?: (key: string) => Promise<string> | string;
-  readWorkspaceFile?: ((workspace: string, relative: string) => Promise<Buffer>) | null;
-  readGeneratedImage?: ((codexHome: string, relative: string) => Promise<Buffer>) | null;
+  readAttachment?: NonNullable<ConstructorParameters<typeof ConversationManager>[0]["readAttachment"]> | null;
   logger?: ConstructorParameters<typeof ConversationManager>[0]["logger"];
   config?: TwinnyConfig;
   telemetry?: TelemetryClient;
@@ -19309,18 +19308,20 @@ function createManager(options: {
     workspaces: {
       ensureWorkspace: options.ensureWorkspace ?? ((key) => path.join(workspaceRoot, key))
     },
-    readWorkspaceFile: options.readWorkspaceFile === null ? undefined : options.readWorkspaceFile ?? (async (workspace, relative) => {
-      const target = await fs.promises.realpath(path.join(workspace, relative));
-      const root = await fs.promises.realpath(workspace);
-      const part = path.relative(root, target);
-      if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在 workspace 内");
-      return fs.promises.readFile(target);
-    }),
-    readGeneratedImage: options.readGeneratedImage === null ? undefined : options.readGeneratedImage ?? (async (home, relative) => {
-      const root = await fs.promises.realpath(path.join(home, "generated_images"));
-      const target = await fs.promises.realpath(path.join(root, relative));
-      const part = path.relative(root, target);
-      if (part.startsWith("..") || path.isAbsolute(part)) throw new Error("真实文件不在生成图片目录内");
+    readAttachment: options.readAttachment === null ? undefined : options.readAttachment ?? (async (workspace, file, home) => {
+      const isWithin = (root: string, target: string) => {
+        const part = path.relative(root, target);
+        return part !== ".." && !part.startsWith(`..${path.sep}`) && !path.isAbsolute(part);
+      };
+      const generated = home && path.join(home, "generated_images");
+      const withinWorkspace = isWithin(workspace, file);
+      const selected = withinWorkspace ? workspace : generated;
+      if (!selected || !isWithin(selected, file)) {
+        throw new Error(home ? "生成图片不在允许的目录内" : "文件不在 workspace 内");
+      }
+      const target = await fs.promises.realpath(file);
+      const root = await fs.promises.realpath(selected);
+      if (!isWithin(root, target)) throw new Error(withinWorkspace ? "真实文件不在 workspace 内" : "真实文件不在生成图片目录内");
       return fs.promises.readFile(target);
     }),
     profiles: {

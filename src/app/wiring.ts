@@ -12,7 +12,7 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
-import { readGeneratedImage, readWorkspaceFile } from "../codex/原生桥接传输.js";
+import { readAttachment } from "../codex/原生桥接传输.js";
 import { ConversationManager, type CodexBridge, type ConversationQueueOptions } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
@@ -218,7 +218,7 @@ export class TwinnyRuntime {
         config: this.config,
         repository: adaptConversationRepository(repository),
         workspaces: workspaceManager,
-        ...创建受限文件读取器(resolveNativeBridgeBinary),
+        readAttachment: (workspace, filePath, codexHome) => readAttachment(resolveNativeBridgeBinary(), workspace, filePath, codexHome),
         codex: adaptCodexPool(this.codexPool),
         lark: adaptLarkSender(
           larkSender,
@@ -845,13 +845,6 @@ export class TwinnyRuntime {
       this.log.warn({ error }, "failed to shutdown telemetry");
     }
   }
-}
-
-export function 创建受限文件读取器(解析桥路径: () => string) {
-  return {
-    readWorkspaceFile: (工作区: string, 相对路径: string) => readWorkspaceFile(解析桥路径(), 工作区, 相对路径),
-    readGeneratedImage: (主目录: string, 相对路径: string) => readGeneratedImage(解析桥路径(), 主目录, 相对路径)
-  };
 }
 
 function resolveNativeBridgeBinary(): string {

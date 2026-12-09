@@ -916,8 +916,7 @@ export interface ConversationManagerOptions {
   config: TwinnyConfig;
   repository: ConversationRepository;
   workspaces: WorkspaceManagerLike;
-  readWorkspaceFile?: (workspace: string, relative: string) => Promise<Buffer>;
-  readGeneratedImage?: (codexHome: string, relative: string) => Promise<Buffer>;
+  readAttachment?: (workspace: string, filePath: string, codexHome?: string) => Promise<Buffer>;
   codex: CodexBridge;
   lark: LarkResponder;
   larkUsers?: LarkUserDirectory;
@@ -15466,36 +15465,16 @@ export class ConversationManager {
       }
 
       try {
-        const file = await resolveWorkspaceFileForLark(directive.path, workspace, this.options.readWorkspaceFile);
+        const file = await resolveWorkspaceFileForLark(directive.path, workspace, this.options.readAttachment);
         if (directive.tag === "img") {
-          if (!this.options.larkFiles?.uploadImage) {
-            throw new Error("Lark image uploader is not configured");
-          }
-          const uploaded = await this.options.larkFiles.uploadImage({
-            filePath: file.filePath,
-            body: file.body,
-            fileName: file.fileName,
-            contentType: contentTypeForFileName(file.fileName)
-          });
-          builder.addImage(uploaded.imageKey);
+          builder.addImage(await this.uploadLarkImage(file));
           continue;
         }
-
-        if (!this.options.larkFiles?.uploadFile) {
-          throw new Error("Lark file uploader is not configured");
-        }
-        const uploaded = await this.options.larkFiles.uploadFile({
-          filePath: file.filePath,
-          body: file.body,
-          fileName: file.fileName,
-          fileType: directive.tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName),
-          contentType: contentTypeForFileName(file.fileName)
-        });
-        if (directive.tag === "video") {
-          builder.addVideo(uploaded.fileKey);
-        } else {
+        const fileKey = await this.uploadLarkFile(file, directive.tag);
+        if (directive.tag === "video") builder.addVideo(fileKey);
+        else {
           builder.addTextLine(`📎 ${file.fileName}`);
-          files.push({ fileName: file.fileName, fileKey: uploaded.fileKey });
+          files.push({ fileName: file.fileName, fileKey });
         }
       } catch (error) {
         builder.addTextLine(formatSendToLarkError(toErrorMessage(error)));
@@ -15568,36 +15547,16 @@ export class ConversationManager {
       }
 
       try {
-        const file = await resolveWorkspaceFileForLark(directive.path, workspace, this.options.readWorkspaceFile);
+        const file = await resolveWorkspaceFileForLark(directive.path, workspace, this.options.readAttachment);
         if (directive.tag === "img") {
-          if (!this.options.larkFiles?.uploadImage) {
-            throw new Error("Lark image uploader is not configured");
-          }
-          const uploaded = await this.options.larkFiles.uploadImage({
-            filePath: file.filePath,
-            body: file.body,
-            fileName: file.fileName,
-            contentType: contentTypeForFileName(file.fileName)
-          });
-          elements.push(imageElement(uploaded.imageKey));
+          elements.push(imageElement(await this.uploadLarkImage(file)));
           continue;
         }
-
-        if (!this.options.larkFiles?.uploadFile) {
-          throw new Error("Lark file uploader is not configured");
-        }
-        const uploaded = await this.options.larkFiles.uploadFile({
-          filePath: file.filePath,
-          body: file.body,
-          fileName: file.fileName,
-          fileType: directive.tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName),
-          contentType: contentTypeForFileName(file.fileName)
-        });
-        if (directive.tag === "video") {
-          elements.push(mediaElement(uploaded.fileKey));
-        } else {
+        const fileKey = await this.uploadLarkFile(file, directive.tag);
+        if (directive.tag === "video") elements.push(mediaElement(fileKey));
+        else {
           elements.push(markdownElement(`📎 ${file.fileName}`));
-          files.push({ fileName: file.fileName, fileKey: uploaded.fileKey });
+          files.push({ fileName: file.fileName, fileKey });
         }
       } catch (error) {
         elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
@@ -15611,22 +15570,8 @@ export class ConversationManager {
             throw new Error("Lark image uploader is not configured");
           }
           const codexHome = this.options.profiles.codexHomeFor(profile);
-          const generatedRoot = path.join(codexHome, "generated_images");
-          const inWorkspace = isPathInside(path.resolve(imagePath), path.resolve(workspace));
-          if (!inWorkspace && !isPathInside(path.resolve(imagePath), path.resolve(generatedRoot))) {
-            throw new Error("生成图片不在允许的目录内");
-          }
-          const file = inWorkspace
-            ? await resolveWorkspaceFileForLark(imagePath, workspace, this.options.readWorkspaceFile)
-            : await resolveWorkspaceFileForLark(imagePath, generatedRoot, this.options.readGeneratedImage &&
-                ((_root, relative) => this.options.readGeneratedImage!(codexHome, relative)));
-          const uploaded = await this.options.larkFiles.uploadImage({
-            filePath: file.filePath,
-            body: file.body,
-            fileName: file.fileName,
-            contentType: contentTypeForFileName(file.fileName)
-          });
-          elements.push(imageElement(uploaded.imageKey));
+          const file = await resolveWorkspaceFileForLark(imagePath, workspace, this.options.readAttachment, codexHome);
+          elements.push(imageElement(await this.uploadLarkImage(file)));
         } catch (error) {
           elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
         }
@@ -15638,6 +15583,25 @@ export class ConversationManager {
       files,
       summaryText: renderCodexAtTagsAsPlainText(renderMarkdownImagesAsPlainText(larkMarkdown))
     };
+  }
+
+  private async uploadLarkImage(file: LarkAttachmentSnapshot): Promise<string> {
+    if (!this.options.larkFiles?.uploadImage) throw new Error("Lark image uploader is not configured");
+    const uploaded = await this.options.larkFiles.uploadImage({
+      ...file,
+      contentType: contentTypeForFileName(file.fileName)
+    });
+    return uploaded.imageKey;
+  }
+
+  private async uploadLarkFile(file: LarkAttachmentSnapshot, tag: "file" | "video"): Promise<string> {
+    if (!this.options.larkFiles?.uploadFile) throw new Error("Lark file uploader is not configured");
+    const uploaded = await this.options.larkFiles.uploadFile({
+      ...file,
+      fileType: tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName),
+      contentType: contentTypeForFileName(file.fileName)
+    });
+    return uploaded.fileKey;
   }
 
   private async addMarkdownLineToPostBuilder(
@@ -15724,7 +15688,7 @@ export class ConversationManager {
       if (!this.options.larkFiles?.uploadImage) {
         throw new Error("Lark image uploader is not configured");
       }
-      const file = await resolveWorkspaceFileForLark(resolvedTarget.filePath, workspace, this.options.readWorkspaceFile);
+      const file = await resolveWorkspaceFileForLark(resolvedTarget.filePath, workspace, this.options.readAttachment);
       const uploaded = await this.options.larkFiles.uploadImage({
         filePath: file.filePath,
         body: file.body,
@@ -16076,23 +16040,22 @@ function parseXmlAttribute(attributes: string, name: string): string | undefined
   return match?.[1];
 }
 
+type LarkAttachmentSnapshot = { filePath: string; fileName: string; body: Buffer };
+
 async function resolveWorkspaceFileForLark(
   filePath: string,
   workspace: string,
-  readWorkspaceFile: ConversationManagerOptions["readWorkspaceFile"]
-): Promise<{ filePath: string; fileName: string; body: Buffer }> {
+  readAttachment: ConversationManagerOptions["readAttachment"],
+  codexHome?: string
+): Promise<LarkAttachmentSnapshot> {
   if (!path.isAbsolute(filePath)) {
     throw new Error("文件路径必须是绝对路径");
   }
 
   const workspacePath = path.resolve(workspace);
   const requestedPath = path.resolve(filePath);
-  if (!isPathInside(requestedPath, workspacePath)) {
-    throw new Error("文件不在 workspace 内");
-  }
-
-  if (!readWorkspaceFile) throw new Error("受限文件读取桥不可用");
-  const body = await readWorkspaceFile(workspacePath, path.relative(workspacePath, requestedPath));
+  if (!readAttachment) throw new Error("受限文件读取桥不可用");
+  const body = await readAttachment(workspacePath, requestedPath, codexHome);
 
   return {
     filePath: requestedPath,

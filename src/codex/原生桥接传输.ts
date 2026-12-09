@@ -199,24 +199,20 @@ function 是对象(值: unknown): 值 is Record<string, unknown> {
 
 const MAX_WORKSPACE_FILE_BYTES = 30 * 1024 * 1024;
 
-export function readWorkspaceFile(binary: string, workspace: string, relative: string): Promise<Buffer> {
-  return readRestrictedFile(binary, "--read-workspace-file", workspace, relative);
-}
-
-export function readGeneratedImage(binary: string, codexHome: string, relative: string): Promise<Buffer> {
-  return readRestrictedFile(binary, "--read-generated-image", codexHome, relative);
-}
-
-function readRestrictedFile(binary: string, mode: string, workspace: string, relative: string): Promise<Buffer> {
+export function readAttachment(binary: string, workspace: string, filePath: string, codexHome?: string): Promise<Buffer> {
+  const args = ["--read-attachment", workspace, filePath];
+  if (codexHome) args.push(codexHome);
   return new Promise((resolve, reject) => {
-    execFile(binary, [mode, workspace, relative], {
+    execFile(binary, args, {
       encoding: "buffer",
       maxBuffer: MAX_WORKSPACE_FILE_BYTES,
       timeout: 30_000,
       windowsHide: true
     }, (error, stdout) => {
-      if (error) return reject(new Error("受限文件读取失败或原生桥不可用"));
-      resolve(stdout);
+      if (!error) return resolve(stdout);
+      reject(new Error(error.code === 3
+        ? codexHome ? "生成图片不在允许的目录内" : "文件不在 workspace 内"
+        : "受限文件读取失败或原生桥不可用"));
     });
   });
 }

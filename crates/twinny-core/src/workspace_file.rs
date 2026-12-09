@@ -3,6 +3,56 @@ use cap_std::fs::Dir;
 use std::io::{self, Read};
 use std::path::{Component, Path};
 
+#[derive(Debug, thiserror::Error)]
+pub enum 附件读取错误 {
+    #[error("attachment is outside allowed roots")]
+    不在授权范围,
+    #[error(transparent)]
+    读取(#[from] io::Error),
+}
+
+/// 工作区优先。工作区打开失败时，不向其他配置域查找同名文件。
+pub fn 读取附件(
+    工作区: &Path,
+    文件: &Path,
+    配置域: Option<&Path>,
+    上限: usize,
+) -> Result<Vec<u8>, 附件读取错误> {
+    if !工作区.is_absolute() || !文件.is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment path").into());
+    }
+    if let Some(相对) = 授权相对路径(工作区, 文件) {
+        return Ok(read_workspace_file(工作区, 相对, 上限)?);
+    }
+    if let Some(配置域) = 配置域
+        && 配置域.is_absolute()
+        && let Some(相对) = 授权相对路径(&配置域.join("generated_images"), 文件)
+    {
+        return Ok(read_generated_image(配置域, 相对, 上限)?);
+    }
+    Err(附件读取错误::不在授权范围)
+}
+
+#[cfg(not(windows))]
+fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
+    文件.strip_prefix(根).ok()
+}
+
+#[cfg(windows)]
+fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
+    let mut 组件 = 文件.components();
+    for 预期 in 根.components() {
+        let 预期 = 预期.as_os_str();
+        let 实际 = 组件.next()?.as_os_str();
+        if !实际.eq_ignore_ascii_case(预期)
+            && 实际.to_str()?.to_lowercase() != 预期.to_str()?.to_lowercase()
+        {
+            return None;
+        }
+    }
+    Some(组件.as_path())
+}
+
 /// Open a regular file relative to the trusted workspace handle and read it once.
 pub fn read_workspace_file(root: &Path, relative: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
     read_file(root, relative, max_bytes, false)
@@ -70,6 +120,72 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn 附件只能在当前工作区及当前配置域生成目录中读取() {
+        let root = std::env::temp_dir().join(format!(
+            "twinny-attachment-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let workspace = root.join("workspace");
+        let adjacent = root.join("workspace-other");
+        let home = root.join("codex");
+        let other_home = root.join("codex-other");
+        let file = workspace.join("..report.txt");
+        let generated = home.join("generated_images").join("image.png");
+        let other = other_home.join("generated_images").join("image.png");
+        for (target, bytes) in [
+            (&file, b"workspace".as_slice()),
+            (&generated, b"generated".as_slice()),
+            (&other, b"outside".as_slice()),
+            (&adjacent.join("..report.txt"), b"outside".as_slice()),
+        ] {
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, bytes).unwrap();
+        }
+
+        assert_eq!(读取附件(&workspace, &file, None, 64).unwrap(), b"workspace");
+        assert_eq!(
+            读取附件(&workspace, &generated, Some(&home), 64).unwrap(),
+            b"generated"
+        );
+        for target in [&generated, &other, &adjacent.join("..report.txt")] {
+            assert!(matches!(
+                读取附件(&workspace, target, None, 64),
+                Err(附件读取错误::不在授权范围)
+            ));
+        }
+        assert!(matches!(
+            读取附件(&workspace, &other, Some(&home), 64),
+            Err(附件读取错误::不在授权范围)
+        ));
+        assert!(
+            读取附件(
+                &workspace,
+                &workspace.join("../workspace-other/..report.txt"),
+                Some(&home),
+                64
+            )
+            .is_err()
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 文件范围以完整的路径组件匹配大小写变体() {
+        let root = Path::new(r"C:\Twinny\Übersicht");
+        assert_eq!(
+            授权相对路径(root, Path::new(r"c:\TWINNY\übersicht\..report.txt")),
+            Some(Path::new("..report.txt"))
+        );
+        assert!(授权相对路径(root, Path::new(r"c:\TWINNY\übersicht-other\report.txt")).is_none());
+    }
 
     #[test]
     fn generated_images_are_confined_to_their_directory() {

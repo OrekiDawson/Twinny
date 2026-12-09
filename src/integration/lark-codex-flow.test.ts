@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ProfileCodexAppServerPool } from "../codex/appserver.js";
-import { readGeneratedImage, readWorkspaceFile } from "../codex/原生桥接传输.js";
+import { readAttachment } from "../codex/原生桥接传输.js";
 import type { CodexRequestUserInputResponder, CodexTurnInput } from "../codex/turn.js";
 import { createTwinnyConfig } from "../config/loader.js";
 import {
@@ -1374,18 +1374,18 @@ class IntegrationHarness {
       maxRetries: 0
     });
     const larkSender = new LarkMessageSender({ openApiClient });
-    const 读取工作区文件 = nativeBridgeBinary
-      ? (workspace: string, relative: string) => readWorkspaceFile(nativeBridgeBinary, workspace, relative)
-      : (workspace: string, relative: string) => 读取测试目录内文件(workspace, relative);
-    const 读取生成图片 = nativeBridgeBinary
-      ? (home: string, relative: string) => readGeneratedImage(nativeBridgeBinary, home, relative)
-      : (home: string, relative: string) => 读取测试目录内文件(path.join(home, "generated_images"), relative);
+    const 读取附件 = (workspace: string, file: string, home?: string) => {
+      if (nativeBridgeBinary) return readAttachment(nativeBridgeBinary, workspace, file, home);
+      const relative = path.relative(workspace, file);
+      const selected = home && (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+        ? path.join(home, "generated_images") : workspace;
+      return 读取测试目录内文件(selected, path.relative(selected, file));
+    };
     const manager = new ConversationManager({
       config,
       repository: adaptConversationRepository(repository),
       workspaces: WorkspaceManager.fromTwinnyHome(tempDir),
-      readWorkspaceFile: 读取工作区文件,
-      readGeneratedImage: 读取生成图片,
+      readAttachment: 读取附件,
       profiles: {
         codexHomeFor: (profile) => config.profiles[profile].codexHome
       },

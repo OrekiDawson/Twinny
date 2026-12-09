@@ -2409,30 +2409,27 @@ async fn 运行(
 async fn main() {
     let mut args = std::env::args_os().skip(1);
     let first_arg = args.next();
-    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-workspace-file"))
-        || first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image"))
-    {
-        let result = match (args.next(), args.next(), args.next()) {
-            (Some(root), Some(relative), None) => {
-                (if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-generated-image")) {
-                    twinny_core::workspace_file::read_generated_image
-                } else {
-                    twinny_core::workspace_file::read_workspace_file
-                })(
-                    std::path::Path::new(&root),
-                    std::path::Path::new(&relative),
-                    30 * 1024 * 1024,
-                )
-                .and_then(|bytes| std::io::stdout().lock().write_all(&bytes))
-            }
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid workspace read arguments",
-            )),
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-attachment")) {
+        use twinny_core::workspace_file::{读取附件, 附件读取错误};
+        let 结果 = match (args.next(), args.next(), args.next(), args.next()) {
+            (Some(工作区), Some(文件), 配置域, None) => 读取附件(
+                std::path::Path::new(&工作区),
+                std::path::Path::new(&文件),
+                配置域.as_deref().map(std::path::Path::new),
+                30 * 1024 * 1024,
+            )
+            .and_then(|字节| Ok(io::stdout().lock().write_all(&字节)?)),
+            _ => Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment arguments").into(),
+            ),
         };
-        if let Err(error) = result {
-            eprintln!("workspace read failed: {error}");
-            std::process::exit(1);
+        if let Err(错误) = 结果 {
+            eprintln!("attachment read failed: {错误}");
+            std::process::exit(if matches!(错误, 附件读取错误::不在授权范围) {
+                3
+            } else {
+                1
+            });
         }
         return;
     }
