@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -204,6 +205,44 @@ struct 审查触发锁 {
     _拥有锁: std::fs::File,
 }
 
+const 评论回执名: &str = "评论回执.json";
+
+impl 审查触发锁 {
+    fn 保存评论回执(&self, 主机: &str, 提交: &str, 评论: u64) -> std::io::Result<()> {
+        let mut 文件 = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.路径.join(评论回执名))?;
+        serde_json::to_writer(&mut 文件, &(主机, 提交, 评论))?;
+        文件.flush()?;
+        文件.sync_all()
+    }
+
+    fn 读取评论回执(&self) -> Option<(String, String, u64)> {
+        let 路径 = self.路径.join(评论回执名);
+        if !std::fs::symlink_metadata(&路径).ok()?.is_file() {
+            return None;
+        }
+        let mut 内容 = Vec::new();
+        std::fs::File::open(路径)
+            .ok()?
+            .take(1025)
+            .read_to_end(&mut 内容)
+            .ok()?;
+        if 内容.len() > 1024 {
+            return None;
+        }
+        let 回执: (String, String, u64) = serde_json::from_slice(&内容).ok()?;
+        (!回执.0.is_empty() && !回执.1.is_empty() && 回执.2 > 0).then_some(回执)
+    }
+
+    fn 复用已结案预留(&mut self) -> std::io::Result<()> {
+        std::fs::remove_file(self.路径.join(评论回执名))?;
+        self.保留 = false;
+        Ok(())
+    }
+}
+
 impl Drop for 审查触发锁 {
     fn drop(&mut self) {
         if !self.保留 {
@@ -258,8 +297,18 @@ fn 获取审查触发锁于根(
             保留: false,
             _拥有锁: 拥有锁,
         })),
-        // 时间流逝无法证明评论未写入，未知结果须保留预留供后续核验。
-        Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        Err(错误) if 错误.kind() == std::io::ErrorKind::AlreadyExists => {
+            // 无回执意味着可能仍有未知写入。只让具备完整回执的占位进入远端核对。
+            if !std::fs::symlink_metadata(&路径)?.is_dir() {
+                return Ok(None);
+            }
+            let 锁 = 审查触发锁 {
+                路径,
+                保留: true,
+                _拥有锁: 拥有锁,
+            };
+            Ok(锁.读取评论回执().is_some().then_some(锁))
+        }
         Err(错误) => Err(错误),
     }
 }
@@ -472,7 +521,35 @@ impl Kody服务 {
                         }
                         let mut 触发锁 = 获取审查触发锁(&定位.仓库, 定位.拉取请求.编号)
                             .map_err(|_| Kody执行错误::协调状态不可用)?;
-                        if 触发锁.is_none() {
+                        if let Some(锁) = &mut 触发锁
+                            && 锁.保留
+                        {
+                            let 已结案 = match 锁.读取评论回执() {
+                                Some((主机, 提交, 评论))
+                                    if 主机 == "github.com"
+                                        && Some(主机.as_str())
+                                            == 拉取请求主机(&定位.拉取请求.来源链接)
+                                        && 提交 != 定位.拉取请求.头提交 =>
+                                {
+                                    tokio::time::timeout_at(
+                                        写入期限.into(),
+                                        self.评论已结案(&定位, 评论, 上下文),
+                                    )
+                                    .await
+                                    .unwrap_or(false)
+                                }
+                                _ => false,
+                            };
+                            if 已结案 {
+                                锁.复用已结案预留()
+                                    .map_err(|_| Kody执行错误::协调状态不可用)?;
+                                self.审查协调器
+                                    .lock()
+                                    .map_err(|_| Kody执行错误::协调状态不可用)?
+                                    .标记失败(&键);
+                            }
+                        }
+                        let Some(mut 触发锁) = 触发锁.filter(|锁| !锁.保留) else {
                             return Ok(json!({
                                 "status":"coordination_busy",
                                 "submitted":false,
@@ -480,7 +557,7 @@ impl Kody服务 {
                                 "message":"审查触发预留未解除，请核验远端审查状态",
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
-                        }
+                        };
                         let 最新拉取请求 = tokio::time::timeout_at(
                             写入期限.into(),
                             self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
@@ -617,26 +694,34 @@ impl Kody服务 {
                             .请求审查(键.clone(), 签名.clone());
                         match 决定 {
                             审查请求决定::开始请求 => {
-                                if let Some(锁) = &mut 触发锁 {
-                                    锁.保留 = true;
-                                }
-                                let 触发 = self.触发审查(&定位, 上下文).await;
-                                if let Err(错误) = 触发 {
-                                    if 错误.写入结果未知() {
+                                触发锁.保留 = true;
+                                let 评论 = match self.触发审查(&定位, 上下文).await {
+                                    Ok(评论) => 评论,
+                                    Err(错误) => {
+                                        if !错误.写入结果未知() {
+                                            触发锁.保留 = false;
+                                            self.审查协调器
+                                                .lock()
+                                                .map_err(|_| {
+                                                    Kody执行错误::协调状态不可用
+                                                })?
+                                                .标记失败(&键);
+                                        }
                                         return Err(错误);
                                     }
-                                    if let Some(锁) = &mut 触发锁 {
-                                        锁.保留 = false;
-                                    }
-                                    self.审查协调器
-                                        .lock()
-                                        .map_err(|_| Kody执行错误::协调状态不可用)?
-                                        .标记失败(&键);
-                                    return Err(错误);
-                                }
+                                };
+                                let 回执已保存 = if let Some(评论) = 评论
+                                    && let Some(主机) = 拉取请求主机(&定位.拉取请求.来源链接)
+                                {
+                                    触发锁.保存评论回执(主机, &签名.头提交, 评论).is_ok()
+                                } else {
+                                    false
+                                };
                                 Ok(json!({
                                     "status":"accepted",
                                     "submitted":true,
+                                    "commentId":评论,
+                                    "commentReceiptSaved":回执已保存,
                                     "coverage":"unknown",
                                     "headSha":签名.头提交,
                                     "reviewType": 审查类型名称(签名.类型),
@@ -1646,7 +1731,7 @@ impl Kody服务 {
         &self,
         定位: &定位结果,
         上下文: &Kody运行上下文,
-    ) -> Result<(), Kody执行错误> {
+    ) -> Result<Option<u64>, Kody执行错误> {
         let 写入启动截止时间 = 上下文
             .审查写入启动截止时间
             .unwrap_or(上下文.截止时间)
@@ -1681,6 +1766,30 @@ impl Kody服务 {
         .map_err(|_| Kody执行错误::命令结果未知(程序名称(&self.gh程序)))?
     }
 
+    async fn 评论已结案(
+        &self, 定位: &定位结果, 评论: u64, 上下文: &Kody运行上下文
+    ) -> bool {
+        let 端点 = format!(
+            "repos/{}/issues/comments/{评论}/reactions?per_page=100",
+            定位.仓库.全名()
+        );
+        let 输出 = self
+            .运行文本(
+                &self.gh程序,
+                &[
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    "--paginate",
+                    "--slurp",
+                    &端点,
+                ],
+                Some(&上下文.工作树),
+            )
+            .await;
+        输出.ok().is_some_and(|内容| kody终态评论反应(&内容))
+    }
+
     async fn 运行文本(
         &self,
         程序: &Path,
@@ -1703,11 +1812,11 @@ impl Kody服务 {
         参数: &[&str],
         工作目录: Option<&Path>,
         截止时间: Instant,
-    ) -> Result<(), Kody执行错误> {
+    ) -> Result<Option<u64>, Kody执行错误> {
         let (输出, 状态) =
             Box::pin(self.运行原始输出(程序, 参数, 工作目录, Some(截止时间))).await?;
         match (状态.success(), 解析HTTP状态码(&输出)) {
-            (true, Some(201)) => Ok(()),
+            (true, Some(201)) => Ok(解析评论回执(&输出)),
             (false, Some(状态码 @ (400 | 401 | 403 | 404 | 410 | 422))) => Err(
                 Kody执行错误::命令失败(程序名称(程序), format!("HTTP {状态码}")),
             ),
@@ -1838,6 +1947,41 @@ fn 解析HTTP状态码(输出: &[u8]) -> Option<u16> {
     let 状态码文本 = std::str::from_utf8(&余下[..3]).ok()?;
     let 状态码 = 状态码文本.parse().ok()?;
     (100..=599).contains(&状态码).then_some(状态码)
+}
+
+fn 解析评论回执(输出: &[u8]) -> Option<u64> {
+    let mut 偏移 = 0;
+    for 行 in 输出.split_inclusive(|字节| *字节 == b'\n') {
+        偏移 += 行.len();
+        if matches!(行, b"\r\n" | b"\n") {
+            return serde_json::from_slice::<Value>(&输出[偏移..])
+                .ok()?
+                .get("id")?
+                .as_u64()
+                .filter(|编号| *编号 > 0);
+        }
+    }
+    None
+}
+
+fn kody终态评论反应(输出: &str) -> bool {
+    // 对照 GitHub 上 Kody 官方 App 在触发评论上的状态反应。
+    // 这里只释放本地占位，审查覆盖仍以独立的运行记录和提交为准。
+    let Ok(页面) = serde_json::from_str::<Vec<Vec<Value>>>(输出) else {
+        return false;
+    };
+    let mut 终态数量 = 0;
+    for 反应 in 页面.iter().flatten().filter(|反应| {
+        反应.pointer("/user/id").and_then(Value::as_u64) == Some(148_880_201)
+            && 反应.pointer("/user/login").and_then(Value::as_str) == Some("kody-ai[bot]")
+            && 反应.pointer("/user/type").and_then(Value::as_str) == Some("Bot")
+    }) {
+        match 反应.get("content").and_then(Value::as_str) {
+            Some("hooray" | "confused" | "eyes") => 终态数量 += 1,
+            _ => return false,
+        }
+    }
+    终态数量 == 1
 }
 
 fn 写入输出错误(程序: &Path, 可能写入: bool) -> Kody执行错误 {
@@ -4409,7 +4553,8 @@ fn main() {
         return;
     }
     if 参数.get(1).map(String::as_str) == Some("pr") && 参数.get(2).map(String::as_str) == Some("view") {
-        println!(r#"{{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/source"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
+        let 提交 = if Path::new("新提交").exists() { "next-head" } else { "head" };
+        println!(r#"{{"number":108,"headRefOid":"{提交}","baseRefOid":"base","headRepository":{{"nameWithOwner":"example/source"}},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}}"#);
         return;
     }
     if 参数.get(1).map(String::as_str) == Some("-C") {
@@ -4424,6 +4569,12 @@ fn main() {
     if 参数.get(1).map(String::as_str) == Some("api") {
         assert_eq!(参数.get(2).map(String::as_str), Some("--hostname"));
         assert_eq!(参数.get(3).map(String::as_str), Some("github.com"));
+        if 参数.get(4).map(String::as_str) == Some("--paginate") {
+            assert_eq!(参数.get(5).map(String::as_str), Some("--slurp"));
+            assert!(参数[6].ends_with("/issues/comments/1/reactions?per_page=100"));
+            print!("{}", std::fs::read_to_string("评论反应.json").unwrap_or_else(|_| "[[]]".into()));
+            return;
+        }
         assert_eq!(参数.get(4).map(String::as_str), Some("--include"));
         assert_eq!(参数.get(5).map(String::as_str), Some("-X"));
         assert_eq!(参数.get(6).map(String::as_str), Some("POST"));
@@ -4704,5 +4855,54 @@ fn main() {
             let 日志 = std::fs::read_to_string(夹具.目录.join("post.log")).unwrap();
             assert_eq!(日志.lines().count(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn 原评论结案后新提交可重新触发审查() {
+        let 夹具 = 准备评论替身夹具("Kody原评论结案");
+        let 服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 上下文 = Kody运行上下文 {
+            工作树: 夹具.目录.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
+            截止时间: Instant::now() + Duration::from_secs(60),
+        };
+        let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
+        let 首次 = 服务.执行(&命令, &上下文).await.unwrap();
+        assert_eq!(首次["commentId"], 1);
+        assert_eq!(首次["commentReceiptSaved"], true);
+        let 记录 = 夹具.目录.join("评论反应.json");
+        let 正式账号 = json!({"id":148880201,"login":"kody-ai[bot]","type":"Bot"});
+        let 终态 = json!({"content":"hooray","user":正式账号});
+        std::fs::write(&记录, json!([[终态]]).to_string()).unwrap();
+        assert_eq!(
+            服务.执行(&命令, &上下文).await.unwrap()["status"],
+            "coordination_busy"
+        );
+        std::fs::write(夹具.目录.join("新提交"), "").unwrap();
+        for 反应 in [
+            json!({"content":"hooray","user":{"id":1,"login":"kody-ai[bot]","type":"Bot"}}),
+            json!({"content":"rocket","user":正式账号}),
+        ] {
+            std::fs::write(&记录, json!([[反应]]).to_string()).unwrap();
+            assert_eq!(
+                服务.执行(&命令, &上下文).await.unwrap()["status"],
+                "coordination_busy"
+            );
+        }
+        std::fs::write(&记录, json!([[], [终态]]).to_string()).unwrap();
+        let 新提交 = 服务.执行(&命令, &上下文).await.unwrap();
+        assert_eq!(新提交["headSha"], "next-head");
+        assert_eq!(新提交["coverage"], "unknown");
+        assert_eq!(
+            std::fs::read_to_string(夹具.目录.join("post.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
     }
 }
