@@ -44,15 +44,20 @@ def main():
         content = subprocess.check_output(["git", "-C", str(args.openhub), "show", source], encoding="utf-8")
         upstream = json.loads(content)
         catalog = Path(__file__).resolve().parents[1] / "configs/providers/catalog.json"
-        current = next(item for item in json.loads(catalog.read_text(encoding="utf-8"))["providers"]
+        directory = json.loads(catalog.read_text(encoding="utf-8"))
+        current = next(item for item in directory["providers"]
                        if item["id"] == args.provider)
+        if upstream["schemaVersion"] != 1 or directory["schemaVersion"] != 1:
+            parser.exit(1, "目录版本不受支持\n")
+        if current["openHubSourceCommit"] != args.commit:
+            parser.exit(1, f"{args.provider} 的 openHubSourceCommit 与核对提交不符\n")
         fields = [twinny for origin, twinny in COMMON_FIELDS if upstream[origin] != current[twinny]]
         if AUTHENTICATION[upstream["authentication"]] != current["authentication"]:
             fields.append("authentication")
         for evidence, field, value, group, capability, expected in EVIDENCE_FIELDS:
             if upstream["evidence"].get(evidence, {}).get(field) == value and current[group].get(capability) != expected:
                 fields.append(f"{group}.{capability}")
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, StopIteration) as failure:
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration) as failure:
         parser.exit(1, f"无法读取或核对目录：{failure}\n")
     if fields:
         parser.exit(1, f"{args.provider} 元数据需要同步：{', '.join(fields)}\n")

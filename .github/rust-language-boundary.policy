@@ -126,15 +126,7 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
-    "desktop/index.html": "Tauri 桌面前端宿主页",
-    "desktop/src/ResetSettingButton.tsx": "桌面设置恢复默认的共享按钮",
-    "desktop/src/RetrySettings.tsx": "原生重试设置的桌面展示与输入",
-    "desktop/src/live.ts": "桌面实时事件展示",
-    "desktop/src/main.tsx": "Tauri 桌面工作台前端入口",
-    "desktop/src/review.ts": "桌面展示审查与提交覆盖状态",
-    "desktop/tests/live.test.ts": "桌面实时事件展示测试",
-    "desktop/tests/review.test.ts": "桌面审查状态展示测试",
-    "desktop/vite.config.ts": "桌面前端构建配置",
+    "scripts/check-openhub-provider.py": "离线核对供应商目录的开发工具",
     "src/app/wiring.test.ts": "Rust 桥接与运行时装配边界测试",
     "src/app/wiring.ts": "Rust 原生桥接与运行时装配",
     "src/codex/appserver.native.e2e.test.ts": "真实原生桥接与官方 App Server 边界验收",
@@ -168,7 +160,6 @@
     "scripts/test_上一稳定版发行基线.py": "测试基础设施",
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
-    "scripts/twinny-retry.mjs": "发行包重试设置命令的原生二进制启动入口",
     "scripts/verify-offline-package.mjs": "构建、发行及 CI 工具",
     "scripts/vitest-install-wizard-setup.ts": "安装向导测试的宿主探测隔离",
     "scripts/上一稳定版发行基线.py": "构建、发行及 CI 工具",
@@ -179,15 +170,10 @@
     "vitest.config.ts": "测试基础设施"
   },
   "nonCodeResources": {
-    ".gitignore": {
-      "purpose": "Git 忽略生成的桌面构建文件与本地缓存",
-      "kind": "text",
-      "sha256": "ad9eaed5d913b9326858c1de0bef18a1379204b07706498cadf8f4af52d99646"
-    },
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
-      "sha256": "51d6170e1f353b77f965627ba9dd9ee89401a1eb0bd3f2feb55acd09b37470ea"
+      "sha256": "213f719b23cf77069c6dcc6936b2ad41319044e417f41d89ecc84647418f420e"
     }
   }
 }

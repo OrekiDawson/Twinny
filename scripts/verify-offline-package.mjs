@@ -48,46 +48,6 @@ function installedCommandVersion() {
   return 批处理版本;
 }
 
-function verifyInstalledRetry() {
-  const firstHome = path.join(root, "retry home A");
-  const secondHome = path.join(root, "retry home B");
-  mkdirSync(firstHome);
-  mkdirSync(secondHome);
-  const retry = (args, shim = "cmd") => {
-    if (process.platform !== "win32") return run(path.join(prefix, "bin", "twinny-retry"), args);
-    return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "$arguments = @(ConvertFrom-Json $env:TWINNY_TEST_ARGS); & $env:TWINNY_TEST_BIN @arguments; exit $LASTEXITCODE"], {
-      ...env,
-      TWINNY_TEST_BIN: path.join(prefix, `twinny-retry.${shim}`),
-      TWINNY_TEST_ARGS: JSON.stringify(args)
-    });
-  };
-  if (!retry(["--help"]).includes("reset-defaults")) throw new Error("Installed retry help is unavailable");
-  const configure = (home, ...args) => JSON.parse(retry([process.execPath, home, root, ...args]));
-  configure(firstHome, "set-default", "request", "0");
-  if (configure(firstHome, "show-default").requestMaxRetries !== 0 ||
-      configure(secondHome, "show-default").requestMaxRetries !== null) {
-    throw new Error("Installed retry command did not persist zero in the selected domain");
-  }
-  configure(firstHome, "set-default", "stream", "4");
-  configure(firstHome, "set-default", "request", "inherit");
-  const single = configure(firstHome, "show-default");
-  if (single.requestMaxRetries !== null || single.streamMaxRetries !== 4) {
-    throw new Error("Installed retry command did not restore inheritance");
-  }
-  configure(firstHome, "set-default", "request", "0");
-  configure(secondHome, "set-default", "request", "7");
-  configure(firstHome, "reset-defaults");
-  const restored = configure(firstHome, "show-default");
-  if (restored.requestMaxRetries !== null || restored.streamMaxRetries !== null ||
-      configure(secondHome, "show-default").requestMaxRetries !== 7) {
-    throw new Error("Installed retry command did not restore both defaults in the selected domain");
-  }
-  if (process.platform === "win32" && !retry(["--help"], "ps1").includes("reset-defaults")) {
-    throw new Error("Installed PowerShell retry help is unavailable");
-  }
-}
-
 try {
   mkdirSync(data);
   writeFileSync(marker, "preserve user data\n");
@@ -108,7 +68,6 @@ try {
   if (上一版本 && readFileSync(marker, "utf8") !== "preserve user data\n") throw new Error("User data marker changed during GitHub stable upgrade");
   const actualVersion = installedCommandVersion();
   if (actualVersion !== installedVersion) throw new Error(`Version mismatch: ${actualVersion} != ${installedVersion}`);
-  verifyInstalledRetry();
   const target = {
     "linux:x64": "x86_64-unknown-linux-gnu",
     "win32:x64": "x86_64-pc-windows-msvc",

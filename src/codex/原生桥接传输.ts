@@ -1,66 +1,14 @@
 import { PassThrough, Writable, type Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
-import { TwinnyError } from "../errors.js";
 
 const 消息上限 = 8 * 1024 * 1024;
-const 拉取上限 = 64 * 1024;
-const 命令等待上限 = 64;
-const 命令输入上限 = 64 * 1024;
-
-function 解码名称范围(帧: unknown): { message: Record<string, unknown>; event: unknown } | undefined {
-  if (!Array.isArray(帧) || 帧.length !== 2 || typeof 帧[0] !== "string" || !是对象(帧[1])) return;
-  const 标记 = 帧[0];
-  const 字母 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  const 字段 = 字母.indexOf(标记[1] ?? "");
-  if (标记[0] !== "N" || 字段 < 0 || 字段 >= 6 || 标记.length > 22) return;
-  let 位置 = 2;
-  const 范围: number[] = [];
-  for (let i = 0; i < 4; i++) {
-    let 值 = 0;
-    let 位 = 0;
-    for (;;) {
-      if (位置 >= 标记.length || 位 >= 25) return;
-      const 数字 = 字母.indexOf(标记[位置++]);
-      if (数字 < 0) return;
-      值 += (数字 & 31) * 2 ** 位;
-      位 += 5;
-      if (!(数字 & 32)) break;
-    }
-    范围.push(值);
-  }
-  if (位置 !== 标记.length || !是对象(帧[1].params)) return;
-  const event = { type: "thread/nameRange", field: 字段, range: 范围 };
-  if (!还原名称范围(帧[1], event)) return;
-  return { message: 帧[1], event };
-}
-
-export function 还原名称范围(message: Record<string, unknown>, event: unknown): unknown {
-  if (!是对象(event) || event.type !== "thread/nameRange") return event;
-  if (!是对象(message.params) || typeof event.field !== "number" || !Number.isInteger(event.field)
-      || event.field < 0 || event.field >= 6 || !Array.isArray(event.range) || event.range.length !== 4
-      || !event.range.every((value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0)) return undefined;
-  const thread = message.params[["threadId", "thread_id"][Math.floor(event.field / 3)]];
-  const name = message.params[["name", "threadName", "thread_name"][event.field % 3]];
-  const [threadStart, threadEnd, nameStart, nameEnd] = event.range as number[];
-  if (typeof thread !== "string" || typeof name !== "string" || threadStart >= threadEnd || threadEnd > thread.length
-      || nameStart >= nameEnd || nameEnd > name.length) return undefined;
-  return { type: "thread/nameUpdated", threadId: thread.slice(threadStart, threadEnd), name: name.slice(nameStart, nameEnd) };
-}
-
-type 命令等待响应 = {
-  结束: ReturnType<typeof setTimeout>;
-  完成: (结果: Kody执行结果) => void;
-  拒绝: (错误: Error) => void;
-};
-
-export type Kody执行结果 = Record<string, unknown>;
 
 /** 将桥接信封还原为现有协议流；生命周期状态由 Rust 控制器处理。 */
 export class 原生桥接传输 {
   readonly 协议输入 = new PassThrough();
   readonly 协议输出: Writable;
   readonly 控制方法 = `$/twinny-bridge/${randomUUID()}`;
-  private 输入块: Array<{ 数据: Buffer; 已持有: boolean }> = [];
+  private 输入块: Buffer[] = [];
   private 块位置 = 0;
   private 帧片段: Buffer[] = [];
   private 帧字节 = 0;
@@ -69,7 +17,6 @@ export class 原生桥接传输 {
   private 结束 = false;
   private 上游已结束 = false;
   private 等待排空 = false;
-  private 正在拉取 = false;
   private readonly 取消方法 = `$/twinny-cancel/${randomUUID()}`;
   private readonly 响应票据键 = `__twinny_ticket_${randomUUID()}`;
   private 检查分发票据 = false;
@@ -79,8 +26,7 @@ export class 原生桥接传输 {
 
   constructor(
     private readonly 上游输出: Readable,
-    private readonly 上游输入: Writable,
-    private readonly 独占拉取 = false
+    private readonly 上游输入: Writable
   ) {
     this.协议输出 = new Writable({
       write: (块: Buffer, _编码, 完成) => {
@@ -161,17 +107,11 @@ export class 原生桥接传输 {
       return true;
     } });
     this.协议输出.once("close", () => this.排队请求.clear());
-    if (this.独占拉取) {
-      // 仅用于独占且生产者不复用缓冲区的字节流，例如子进程 stdout。
-      上游输出.on("readable", () => this.拉取());
-    } else {
-      上游输出.on("data", (块: Buffer) => {
-        if (this.结束) return;
-        this.输入块.push({ 数据: 块, 已持有: false });
-        this.消费();
-        this.固定输入块();
-      });
-    }
+    上游输出.on("data", (块: Buffer) => {
+      if (this.结束) return;
+      this.输入块.push(Buffer.from(块));
+      this.消费();
+    });
     上游输出.on("end", () => {
       this.上游已结束 = true;
       this.消费();
@@ -182,27 +122,8 @@ export class 原生桥接传输 {
     this.协议输入.on("drain", () => {
       this.等待排空 = false;
       this.消费();
-      if (!this.等待排空 && !this.结束) {
-        if (this.独占拉取) this.拉取();
-        else this.上游输出.resume();
-      }
+      if (!this.等待排空 && !this.结束) this.上游输出.resume();
     });
-  }
-
-  private 拉取(): void {
-    if (this.正在拉取 || this.结束 || this.等待排空) return;
-    this.正在拉取 = true;
-    try {
-      while (!this.结束 && !this.等待排空 && this.上游输出.readableLength > 0) {
-        const 块: Buffer | null = this.上游输出.read(Math.min(拉取上限, this.上游输出.readableLength));
-        if (!块) break;
-        this.输入块.push({ 数据: Buffer.from(块), 已持有: true });
-        this.消费();
-      }
-      if (!this.结束 && !this.等待排空) this.上游输出.read(0);
-    } finally {
-      this.正在拉取 = false;
-    }
   }
 
   发送控制(命令: Record<string, unknown>): Promise<void> {
@@ -220,8 +141,8 @@ export class 原生桥接传输 {
 
   private 消费(): void {
     while (!this.等待排空 && !this.结束) {
-      const 项 = this.输入块[0];
-      if (!项) {
+      const 块 = this.输入块[0];
+      if (!块) {
         if (this.上游已结束 && this.帧字节 !== 0) this.失败();
         else if (this.上游已结束) {
           this.结束 = true;
@@ -229,7 +150,6 @@ export class 原生桥接传输 {
         }
         return;
       }
-      const 块 = 项.数据;
       const 末尾 = 块.indexOf(10, this.块位置);
       const 片段末尾 = 末尾 < 0 ? 块.length : 末尾;
       const 片段 = 块.subarray(this.块位置, 片段末尾);
@@ -250,14 +170,9 @@ export class 原生桥接传输 {
       this.缓存页 = undefined;
       this.缓存页已用 = 0;
       try {
-        const 原帧: unknown = JSON.parse(行.toString("utf8"));
-        const 范围帧 = Array.isArray(原帧) ? 解码名称范围(原帧) : undefined;
-        if (Array.isArray(原帧) && !范围帧) return this.失败();
-        const 事件: unknown = 范围帧 ? { type: "upstream", message: 范围帧.message, derivedEvent: 范围帧.event } : 原帧;
+        const 事件: unknown = JSON.parse(行.toString("utf8"));
         if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
-        const 名称字段 = /^name\/([01])([012])_$/.exec(事件.type);
-        const 上游帧 = 事件.type === "upstream" || 名称字段 !== null;
-        if (上游帧 && !是对象(事件.message)) return this.失败();
+        if (事件.type === "upstream" && !是对象(事件.message)) return this.失败();
         if (事件.type === "upstream" && 是对象(事件.message) && typeof 事件.message.method !== "string"
             && (typeof 事件.message.id === "string" || typeof 事件.message.id === "number")
             && typeof 事件.ticket === "number") {
@@ -265,23 +180,9 @@ export class 原生桥接传输 {
           if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
           else this.票据.delete(事件.message.id);
         }
-        let 消息 = 上游帧
+        const 消息 = 事件.type === "upstream"
           ? 事件.message
           : { method: this.控制方法, params: 事件 };
-        if (事件.type === "upstream" && 事件.derivedEvent !== undefined && !是对象(事件.derivedEvent)) return this.失败();
-        let 派生事件 = 事件.type === "upstream" ? 事件.derivedEvent : undefined;
-        if (名称字段) {
-          if (!是对象(事件.message) || !是对象(事件.message.params)) return this.失败();
-          const 参数 = 事件.message.params;
-          const 线程 = 参数[["threadId", "thread_id"][Number(名称字段[1])]];
-          const 名称 = 参数[["name", "threadName", "thread_name"][Number(名称字段[2])]];
-          if (typeof 线程 !== "string" || typeof 名称 !== "string" || !线程.trim() || !名称.trim()) return this.失败();
-          派生事件 = { type: "thread/nameUpdated", threadId: 线程.trim(), name: 名称.trim() };
-        }
-        if (派生事件 !== undefined) {
-          消息 = { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 派生事件 } };
-        }
-        if (!this.固定输入块()) return;
         if (!this.协议输入.write(`${JSON.stringify(消息)}\n`)) {
           this.等待排空 = true;
           this.上游输出.pause();
@@ -290,22 +191,6 @@ export class 原生桥接传输 {
         return this.失败();
       }
     }
-  }
-
-  private 固定输入块(): boolean {
-    if (this.结束) return false;
-    const 待处理 = this.输入块.reduce((总数, 项, 位置) => 总数 + 项.数据.length - (位置 === 0 ? this.块位置 : 0), 0);
-    if (待处理 + this.帧字节 > 消息上限) {
-      this.失败();
-      return false;
-    }
-    for (const [位置, 项] of this.输入块.entries()) {
-      if (项.已持有) continue;
-      项.数据 = Buffer.from(项.数据.subarray(位置 === 0 ? this.块位置 : 0));
-      项.已持有 = true;
-      if (位置 === 0) this.块位置 = 0;
-    }
-    return true;
   }
 
   private 缓存帧片段(片段: Buffer): void {
@@ -339,82 +224,6 @@ export class 原生桥接传输 {
     this.协议输出.destroy(错误);
     this.上游输出.destroy();
     this.上游输入.destroy();
-  }
-}
-
-/** 只负责 Kody 请求编号、Promise 和事件关联；命令语义由 Rust Core 决定。 */
-export class 原生命令调用 {
-  private readonly 等待中 = new Map<string, 命令等待响应>();
-
-  constructor(private readonly 传输: 原生桥接传输) {}
-
-  执行(
-    输入: string,
-    工作树: string,
-    超时: number,
-    调用者: "host" | "guest"
-  ): Promise<Kody执行结果> {
-    if (!输入 || Buffer.byteLength(输入) > 命令输入上限 || !工作树 ||
-        !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 30_000 ||
-        (调用者 !== "host" && 调用者 !== "guest")) {
-      return Promise.reject(new TwinnyError("Kody command input is unavailable", "COMMAND_INVALID_ARGUMENT"));
-    }
-    if (this.等待中.size >= 命令等待上限) {
-      return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
-    }
-    const 请求编号 = randomUUID();
-    const 截止时间 = Date.now() + 超时;
-    return new Promise((完成, 拒绝) => {
-      const 结束 = setTimeout(() => {
-        this.等待中.delete(请求编号);
-        拒绝(new TwinnyError("Kody command parsing timed out", "COMMAND_TIMEOUT"));
-      }, 超时);
-      this.等待中.set(请求编号, { 结束, 完成, 拒绝 });
-      void this.传输.发送控制({
-        type: "command/execute",
-        requestId: 请求编号,
-        input: 输入,
-        cwd: 工作树,
-        actorProfile: 调用者,
-        deadlineEpochMs: 截止时间
-      }).catch((错误) => {
-        this.结束(请求编号, new TwinnyError("Kody command bridge is unavailable", "COMMAND_UNAVAILABLE", 错误));
-      });
-    });
-  }
-
-  处理事件(事件: unknown): boolean {
-    if (!是对象(事件) || 事件.type !== "command/executeResponse" || typeof 事件.requestId !== "string") return false;
-    if (!this.等待中.has(事件.requestId)) return true;
-    if (是对象(事件.result)) {
-      this.结束(事件.requestId, 事件.result);
-      return true;
-    }
-    const 代码 = 是对象(事件.error) && typeof 事件.error.code === "string"
-      ? 事件.error.code
-      : "COMMAND_PROTOCOL_INVALID";
-    const 文案 = 是对象(事件.error) && typeof 事件.error.message === "string"
-      ? 事件.error.message
-      : "Rust returned an invalid command response";
-    this.结束(事件.requestId, new TwinnyError(文案, 代码, 事件.error));
-    return true;
-  }
-
-  关闭(): void {
-    for (const 请求 of [...this.等待中.values()]) {
-      clearTimeout(请求.结束);
-      请求.拒绝(new TwinnyError("Kody command bridge closed", "COMMAND_UNAVAILABLE"));
-    }
-    this.等待中.clear();
-  }
-
-  private 结束(请求编号: string, 结果: Kody执行结果 | Error): void {
-    const 等待 = this.等待中.get(请求编号);
-    if (!等待) return;
-    this.等待中.delete(请求编号);
-    clearTimeout(等待.结束);
-    if (结果 instanceof Error) 等待.拒绝(结果);
-    else 等待.完成(结果);
   }
 }
 

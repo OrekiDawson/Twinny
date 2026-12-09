@@ -1,6 +1,5 @@
 import type { CodexThreadMode, CodexThreadTokenUsageUpdate } from "../types.js";
 import type { CodexNotificationMessage, CodexProtocolClient } from "./protocol.js";
-import { extractTotalTokens } from "./turn.js";
 
 export type CodexApprovalPolicy = "never";
 export type CodexThreadSandbox = "read-only" | "workspace-write" | "danger-full-access";
@@ -668,7 +667,7 @@ export async function rollbackCodexThread(
     resolveTokenUsage = resolve;
   });
   const onNotification = (message: CodexNotificationMessage) => {
-    const parsed = parseThreadTokenUsageNotification(message, params.threadId, protocol.bridgeNotificationEvent?.(message));
+    const parsed = parseThreadTokenUsageNotification(message, params.threadId);
     if (!parsed) {
       return;
     }
@@ -697,14 +696,12 @@ export async function setCodexThreadName(
 
 function parseThreadTokenUsageNotification(
   message: CodexNotificationMessage,
-  threadId: string,
-  event: unknown
+  threadId: string
 ): CodexThreadTokenUsageUpdate | undefined {
   if (message.method !== "thread/tokenUsage/updated" || !isRecord(message.params) || message.params.threadId !== threadId) {
     return undefined;
   }
-  const totalTokens = isRecord(event) && event.type === "thread/tokenUsageTotal" && typeof event.totalTokens === "number" && Number.isFinite(event.totalTokens)
-    ? event.totalTokens : extractTotalTokens(message.params);
+  const totalTokens = extractTotalTokens(message.params);
   if (totalTokens === undefined) {
     return undefined;
   }
@@ -729,6 +726,57 @@ async function waitForTokenUsage(
       setTimeout(() => resolve(undefined), waitMs);
     })
   ]);
+}
+
+function extractTotalTokens(params: Record<string, unknown>): number | undefined {
+  return firstFiniteNumber(
+    params.totalTokens,
+    params.total_tokens,
+    nestedValue(params, ["usage", "totalTokens"]),
+    nestedValue(params, ["usage", "total_tokens"]),
+    nestedValue(params, ["usage", "total", "totalTokens"]),
+    nestedValue(params, ["usage", "total", "total_tokens"]),
+    nestedValue(params, ["total", "totalTokens"]),
+    nestedValue(params, ["total", "total_tokens"]),
+    nestedValue(params, ["tokenUsage", "totalTokens"]),
+    nestedValue(params, ["tokenUsage", "total_tokens"]),
+    nestedValue(params, ["tokenUsage", "total", "totalTokens"]),
+    nestedValue(params, ["tokenUsage", "total", "total_tokens"])
+  );
+}
+
+function nestedValue(record: Record<string, unknown>, path: string[]): unknown {
+  let current: unknown = record;
+  for (const key of path) {
+    if (!isRecord(current)) {
+      return undefined;
+    }
+    current = current[key];
+  }
+  return current;
+}
+
+function firstFiniteNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const parsed = finiteNumber(value);
+    if (parsed !== undefined) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return undefined;
 }
 
 function stringValue(value: unknown): string | undefined {

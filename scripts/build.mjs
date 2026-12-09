@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,10 +22,7 @@ function main() {
   cleanDist();
   const require = createRequire(import.meta.url);
   run(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", "tsconfig.build.json"]);
-  chmodSync(path.join(repoRoot, "dist", "main.js"), 0o755);
-  const retryLauncher = path.join(repoRoot, "dist", "twinny-retry.mjs");
-  copyFileSync(path.join(repoRoot, "scripts", "twinny-retry.mjs"), retryLauncher);
-  chmodSync(retryLauncher, 0o755);
+  ensureBinExecutable();
   writeDistVersion(buildVersion);
   console.log(`Injected Twinny version ${buildVersion} into dist/version.js`);
 }
@@ -82,6 +79,10 @@ function run(command, args) {
 
 function cleanDist() {
   rmSync(path.join(repoRoot, "dist"), { recursive: true, force: true });
+}
+
+function ensureBinExecutable() {
+  chmodSync(path.join(repoRoot, "dist", "main.js"), 0o755);
 }
 
 function writeDistVersion(version) {

@@ -240,11 +240,7 @@ describe("codex thread payloads", () => {
     });
   });
 
-  it.each([
-    ["旧桥数值", { tokenUsage: { total: { totalTokens: 42 } } }, undefined, 42],
-    ["旧桥字符串优先级", { totalTokens: "0x10", usage: { totalTokens: 42 } }, undefined, 16],
-    ["原生判定", { tokenUsage: { total: { totalTokens: 42 } } }, { type: "thread/tokenUsageTotal", totalTokens: 17 }, 17]
-  ])("回滚使用匹配线程的用量通知：%s", async (_label, usage, event, expected) => {
+  it("rolls back a thread and captures the matching token usage notification", async () => {
     const notificationListeners = new Set<(message: CodexNotificationMessage) => void>();
     const request = vi.fn(async (method: string, params: unknown) => {
       queueMicrotask(() => {
@@ -254,7 +250,10 @@ describe("codex thread payloads", () => {
             params: {
               threadId: "thread_123",
               turnId: "turn_1",
-              ...usage
+              tokenUsage: {
+                total: { totalTokens: 42 },
+                last: { totalTokens: 21 }
+              }
             }
           });
         }
@@ -263,7 +262,6 @@ describe("codex thread payloads", () => {
     });
     const protocol = {
       request,
-      bridgeNotificationEvent: () => event,
       on: vi.fn((event: string, listener: (message: CodexNotificationMessage) => void) => {
         if (event === "notification") {
           notificationListeners.add(listener);
@@ -283,7 +281,7 @@ describe("codex thread payloads", () => {
       tokenUsage: {
         threadId: "thread_123",
         turnId: "turn_1",
-        totalTokens: expected
+        totalTokens: 42
       }
     });
     expect(request).toHaveBeenCalledWith("thread/rollback", { threadId: "thread_123", numTurns: 2 });

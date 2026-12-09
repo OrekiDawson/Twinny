@@ -9,8 +9,9 @@ import path from "node:path";
 import { execa } from "execa";
 import { TwinnyError } from "../errors.js";
 import { createSafeStderrLogger } from "../observability/credentials.js";
+import { ensureGuestWorkspaceTrust, ensureProjectTrust } from "../profiles/index.js";
 import { commandForPlatform } from "../platform/commands.js";
-import { HOST_PROFILE_NAME, type CodexThreadNameUpdate, type ProfileName } from "../types.js";
+import { GUEST_PROFILE_NAME, HOST_PROFILE_NAME, type CodexThreadNameUpdate, type ProfileName } from "../types.js";
 import {
   CodexProtocolClient,
   createInitializeParams,
@@ -21,7 +22,7 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
-import { 原生桥接传输, 原生命令调用, type Kody执行结果 } from "./原生桥接传输.js";
+import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 import {
   type GoalResumeOptions,
@@ -149,7 +150,6 @@ export class CodexAppServer extends EventEmitter {
   private codexVersion: string | undefined;
   private bashContext: CodexBashContext | undefined;
   private nativeGoal: 原生目标调用 | undefined;
-  private nativeCommand: 原生命令调用 | undefined;
   private readonly appliedThreadModelSettings = new Map<string, string>();
   private readonly freshThreads = new Set<string>();
   private threadSettingsUpdateSupported: boolean | undefined;
@@ -219,7 +219,6 @@ export class CodexAppServer extends EventEmitter {
       }, process.platform),
       windowsVerbatimArguments: invocation.windowsVerbatimArguments
     };
-    if (this.options.nativeBridgeBinary) spawnOptions.env = { ...spawnOptions.env, TWINNY_NAME_RANGE_V1: "1" };
     const child = spawn(invocation.command, invocation.args, spawnOptions);
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 
@@ -229,35 +228,29 @@ export class CodexAppServer extends EventEmitter {
     child.stderr.on("data", (chunk: string) => stderr.write(chunk));
     child.stderr.on("end", () => stderr.end());
 
-    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin, true) : undefined;
+    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin) : undefined;
     let nativeGoal: 原生目标调用 | undefined;
-    let nativeCommand: 原生命令调用 | undefined;
     const protocol = new CodexProtocolClient(transport?.协议输入 ?? child.stdout, transport?.协议输出 ?? child.stdin, {
       requestTimeoutMs: this.options.requestTimeoutMs,
       requestIdPrefix: `twinny-${this.profileName()}`,
       bridgeControl: transport ? { method: transport.控制方法, onEvent: (event) => {
         if (typeof event !== "object" || event === null) return;
-        const frame = event as { type?: unknown; message?: unknown; code?: unknown; threadId?: unknown; name?: unknown };
+        const frame = event as { type?: unknown; message?: unknown; code?: unknown };
         if (frame.type === "stderr" && typeof frame.message === "string") upstreamStderr.write(`${frame.message}\n`);
         else if (frame.type === "error" && typeof frame.message === "string") upstreamStderr.write(`Native bridge: ${frame.message}\n`);
-        else if (frame.type === "thread/nameUpdated" && typeof frame.threadId === "string" && typeof frame.name === "string") {
-          this.emit("threadNameUpdated", { threadId: frame.threadId, name: frame.name });
-        } else if (frame.type === "exit") {
+        else if (frame.type === "exit") {
           upstreamStderr.end();
-          nativeCommand?.关闭();
           nativeGoal?.关闭();
           protocol.close();
-        } else if (!nativeCommand?.处理事件(event)) nativeGoal?.处理事件(event);
+        } else nativeGoal?.处理事件(event);
       } } : undefined
     });
-    if (transport) nativeCommand = new 原生命令调用(transport);
     if (transport) nativeGoal = new 原生目标调用(transport, protocol, (threadId, report) => {
       this.emit("stderr", "GOAL_SHORT_TURN_DIAGNOSTIC: inspect model, provider, network, and harness evidence");
       this.emit("goalDiagnostic", { threadId, report });
     });
-    this.nativeCommand = nativeCommand;
     this.nativeGoal = nativeGoal;
-    this.attachProtocolNotifications(protocol, !!transport);
+    this.attachProtocolNotifications(protocol);
     this.child = child;
     this.processTree = processTree;
     this.protocolClient = protocol;
@@ -265,7 +258,6 @@ export class CodexAppServer extends EventEmitter {
     this.attachProtocolHealth(protocol, child, processTree);
     child.on("exit", (code, signal) => {
       upstreamStderr.end();
-      nativeCommand?.关闭();
       nativeGoal?.关闭();
       bashContext.close();
       if (this.bashContext === bashContext) this.bashContext = undefined;
@@ -277,7 +269,6 @@ export class CodexAppServer extends EventEmitter {
       }
       this.child = undefined;
       this.protocolClient = undefined;
-      this.nativeCommand = undefined;
       this.nativeGoal = undefined;
       this.initializeResponse = undefined;
       this.appliedThreadModelSettings.clear();
@@ -297,7 +288,6 @@ export class CodexAppServer extends EventEmitter {
       return this.initializeResponse;
     } catch (error) {
       bashContext.close();
-      nativeCommand?.关闭();
       nativeGoal?.关闭();
       protocol.close();
       await this.terminateProcessTreeBestEffort(processTree, "SIGTERM", "start failure");
@@ -310,7 +300,6 @@ export class CodexAppServer extends EventEmitter {
       }
       if (this.protocolClient === protocol) {
         this.protocolClient = undefined;
-        this.nativeCommand = undefined;
         this.nativeGoal = undefined;
         this.initializeResponse = undefined;
         this.appliedThreadModelSettings.clear();
@@ -330,15 +319,10 @@ export class CodexAppServer extends EventEmitter {
     });
   }
 
-  private attachProtocolNotifications(protocol: CodexProtocolClient, native: boolean): void {
+  private attachProtocolNotifications(protocol: CodexProtocolClient): void {
     protocol.on("notification", (message) => {
       this.emit("notification", message);
-      const event = native ? protocol.bridgeNotificationEvent(message) : undefined;
-      const frame = event as { type?: unknown; threadId?: unknown; name?: unknown } | undefined;
-      const update = frame?.type === "thread/nameUpdated"
-        ? typeof frame.threadId === "string" && typeof frame.name === "string"
-          ? { threadId: frame.threadId, name: frame.name } : undefined
-        : frame?.type === "thread/nameIgnored" ? undefined : parseCodexThreadNameUpdatedNotification(message);
+      const update = parseCodexThreadNameUpdatedNotification(message);
       if (update) {
         this.emit("threadNameUpdated", update);
       }
@@ -381,6 +365,7 @@ export class CodexAppServer extends EventEmitter {
     cwd: string,
     options: { developerInstructions?: string; model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadStartResponse> {
+    await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
     const response = await startCodexThread(this.protocol, {
@@ -401,6 +386,7 @@ export class CodexAppServer extends EventEmitter {
     options: { model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadResumeResponse> {
     this.freshThreads.delete(threadId);
+    await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
     this.appliedThreadModelSettings.delete(threadId);
@@ -456,6 +442,7 @@ export class CodexAppServer extends EventEmitter {
       modelProvider?: string;
     } = {}
   ): Promise<ThreadForkResponse> {
+    await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
     const response = await forkCodexThread(this.protocol, threadId, {
@@ -508,6 +495,9 @@ export class CodexAppServer extends EventEmitter {
 
   async startTurn(options: TurnStartOptions): Promise<import("../types.js").CodexTurnResult> {
     this.freshThreads.delete(options.threadId);
+    if (options.cwd) {
+      await this.prepareThreadWorkspace(options.cwd);
+    }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     return this.requireBashContext().run(this.buildTurnStartOptions({
@@ -525,6 +515,7 @@ export class CodexAppServer extends EventEmitter {
     if (!threadCwd) {
       throw new TwinnyError("Cannot compact this Codex thread because its workspace is unavailable.", "CODEX_THREAD_CWD_MISSING");
     }
+    await this.prepareThreadWorkspace(threadCwd);
     const modelSettings = await this.currentModelSettings(threadCwd);
     const config = await this.threadModelConfig(threadCwd, modelSettings);
     return compactCodexThread(this.protocol, {
@@ -536,6 +527,9 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async steerTurn(options: { threadId: string; turnId: string; text?: string; input?: CodexTurnInput; cwd?: string }): Promise<void> {
+    if (options.cwd) {
+      await this.prepareThreadWorkspace(options.cwd);
+    }
     if (this.nativeGoal?.是否跟踪(options.threadId)) {
       return this.nativeGoal.引导轮次(options, this.options.requestTimeoutMs);
     }
@@ -551,13 +545,6 @@ export class CodexAppServer extends EventEmitter {
 
   async readAccountRateLimits(): Promise<unknown> {
     return this.protocol.request("account/rateLimits/read");
-  }
-
-  async 执行原生命令(输入: string, 工作树: string, 超时 = 25_000): Promise<Kody执行结果> {
-    if (!this.nativeCommand) {
-      throw new TwinnyError("Native command routing is unavailable.", "COMMAND_UNAVAILABLE");
-    }
-    return this.nativeCommand.执行(输入, 工作树, 超时, this.profileName() === "host" ? "host" : "guest");
   }
 
   async setThreadGoal(threadId: string, objective: string): Promise<ThreadGoal> {
@@ -585,6 +572,9 @@ export class CodexAppServer extends EventEmitter {
       throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
     }
     this.nativeGoal.确认可运行(options.threadId);
+    if (options.cwd) {
+      await this.prepareThreadWorkspace(options.cwd);
+    }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     const reuseLoaded = this.freshThreads.delete(options.threadId) &&
@@ -620,6 +610,7 @@ export class CodexAppServer extends EventEmitter {
     {
       if (!this.nativeGoal) throw new TwinnyError("Native Goal recovery is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
       this.nativeGoal.确认可运行(options.threadId);
+      if (options.cwd) await this.prepareThreadWorkspace(options.cwd);
       const modelSettings = await this.currentModelSettings(options.cwd);
       const config = await this.threadModelConfig(options.cwd, modelSettings);
       this.freshThreads.delete(options.threadId);
@@ -646,11 +637,9 @@ export class CodexAppServer extends EventEmitter {
     this.threadSettingsUpdateSupported = undefined;
     const child = this.child;
     const processTree = this.processTree;
-    this.nativeCommand?.关闭();
     this.nativeGoal?.关闭();
     this.protocolClient?.close();
     this.protocolClient = undefined;
-    this.nativeCommand = undefined;
     this.nativeGoal = undefined;
     this.initializeResponse = undefined;
 
@@ -691,6 +680,14 @@ export class CodexAppServer extends EventEmitter {
     } catch (error) {
       this.emit("stderr", `failed to terminate Codex app-server process tree after ${reason}: ${errorMessage(error)}`);
     }
+  }
+
+  private async prepareThreadWorkspace(cwd: string): Promise<void> {
+    if (this.options.profile === GUEST_PROFILE_NAME) {
+      await ensureGuestWorkspaceTrust(this.options.codexHome, cwd);
+      return;
+    }
+    await ensureProjectTrust(this.options.codexHome, cwd);
   }
 
   private async currentModelSettings(cwd?: string): Promise<{
