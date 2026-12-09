@@ -9,30 +9,6 @@ import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
 describe("原生桥接客户端请求取消", () => {
-  it("紧凑范围帧使用 Rust 指定的 UTF-16 范围并保持原始通知", async () => {
-    const output = new PassThrough();
-    const input = new PassThrough();
-    const transport = new 原生桥接传输(output, input);
-    const chunks: Buffer[] = [];
-    transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
-    const ended = new Promise<void>((resolve) => transport.协议输入.once("end", resolve));
-    const message = { method: "thread/name/updated", params: { threadId: " t ", name: " 😀 " } };
-    output.end(`${JSON.stringify(["NABCBD", message])}\n`);
-    await ended;
-    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ method: transport.控制方法, params: {
-      type: "upstream/notification", message, event: { type: "thread/nameRange", field: 0, range: [1, 2, 1, 3] }
-    } });
-  });
-  it("拒绝无效的紧凑范围帧", async () => {
-    const output = new PassThrough();
-    const transport = new 原生桥接传输(output, new PassThrough());
-    transport.协议输入.on("error", () => {});
-    transport.协议输出.on("error", () => {});
-    const closed = new Promise<void>((resolve) => transport.协议输入.once("close", resolve));
-    output.end(`${JSON.stringify(["NABCBE", { params: { threadId: " t ", name: "x" } }])}\n`);
-    await closed;
-    expect(transport.协议输入.readableLength).toBe(0);
-  });
   it("排队的超限输入块立即拒绝且不分发", async () => {
     const output = new PassThrough();
     const input = new PassThrough();
@@ -105,7 +81,7 @@ describe("原生桥接客户端请求取消", () => {
   });
   it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
     const max = 8 * 1024 * 1024;
-    for (const [compact, extra] of [[false, 0], [false, 1], [true, 0], [true, 1]] as const) {
+    for (const extra of [0, 1]) {
       const output = new PassThrough();
       const input = new PassThrough();
       const transport = new 原生桥接传输(output, input);
@@ -113,8 +89,7 @@ describe("原生桥接客户端请求取消", () => {
       transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
       const name = "n".repeat(4 * 1024 * 1024);
       const message = { method: "thread/name/updated", params: { threadId: " t ", name: ` ${name} `, padding: "" } };
-      const marker = "NABCBhgggE";
-      const encode = () => JSON.stringify(compact ? [marker, message] : { type: "name/00_", message });
+      const encode = () => JSON.stringify({ type: "upstream", message });
       const empty = `${encode()}\n`;
       message.params.padding = "x".repeat(max - Buffer.byteLength(empty) + extra);
       const frame = `${encode()}\n`;
@@ -128,8 +103,7 @@ describe("原生桥接客户端请求取消", () => {
       if (extra) expect(chunks).toHaveLength(0);
       else {
         expect(lines).toHaveLength(1);
-        const event = { type: "thread/nameRange", field: 0, range: [1, 2, 1, name.length + 1] };
-        expect(JSON.parse(lines[0])).toEqual({ method: transport.控制方法, params: { type: "upstream/notification", message, event } });
+        expect(JSON.parse(lines[0])).toEqual(message);
         expect(Buffer.byteLength(lines[0])).toBeLessThan(max + 512);
       }
     }

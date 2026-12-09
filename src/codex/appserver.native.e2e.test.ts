@@ -19,16 +19,16 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
       nativeBridgeBinary: native ? bridge! : undefined,
       env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 30000 });
-    const decisions: unknown[] = [];
+    const notifications: unknown[] = [];
     const updates: unknown[] = [];
     server.on("notification", message => {
-      if (message.method === "thread/name/updated") decisions.push(server.protocol.bridgeNotificationEvent(message));
+      if (message.method === "thread/name/updated") notifications.push(message);
     });
     server.on("threadNameUpdated", update => updates.push(update));
     try {
       await server.start();
       await server.protocol.request("test/large-invalid-thread-name", {});
-      expect(decisions).toEqual([native ? { type: "thread/nameIgnored" } : undefined]);
+      expect(notifications).toHaveLength(1);
       expect(updates).toEqual([]);
     } finally {
       await server.stop();
@@ -121,7 +121,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30000);
-  it("forwards raw thread-name notifications before Rust-derived updates", async () => {
+  it("delivers raw thread-name notifications before the single name update", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-thread-name-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
@@ -129,12 +129,8 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
       nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
     const events: unknown[] = [];
-    const decisions: unknown[] = [];
     server.on("notification", (message) => {
-      if (message.method === "thread/name/updated") {
-        events.push(message);
-        decisions.push(server.protocol.bridgeNotificationEvent(message));
-      }
+      if (message.method === "thread/name/updated") events.push(message);
     });
     server.on("threadNameUpdated", (update) => events.push(update));
     try {
@@ -144,10 +140,6 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
         { method: "thread/name/updated", params: { threadId: " ", thread_id: " t ", thread_name: " Title " } },
         { threadId: "t", name: "Title" },
         { method: "thread/name/updated", params: { threadId: " ", name: "bad" } },
-      ]);
-      expect(decisions).toEqual([
-        { type: "thread/nameUpdated", threadId: "t", name: "Title" },
-        { type: "thread/nameIgnored" }
       ]);
     } finally {
       await server.stop();

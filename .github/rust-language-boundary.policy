@@ -176,41 +176,6 @@
   },
   "approvedBackendGrowth": [
     {
-      "path": "src/app/wiring.ts",
-      "before": "5113994cea6371921bbb6814cbc3cfed31179e6b",
-      "after": "83a71a0aea09d13dc03c3853c192922f4d86c688",
-      "issue": 107,
-      "reason": "所有者授权接入 Rust 原生 Kody 命令路由器与受限文件读取封装 (#107)"
-    },
-    {
-      "path": "src/codex/appserver.ts",
-      "before": "333aa3baf77fa0b430139665ad8784b205e58dc0",
-      "after": "483df70118eac0cbdcaac99956d3f7fb7ba6edd5",
-      "issue": 107,
-      "reason": "所有者授权转发 Rust bridgeNotificationEvent 与原生命令桥接通道 (#107)"
-    },
-    {
-      "path": "src/codex/protocol.ts",
-      "before": "3d9682c30032d717d31c8e99911304f470bdf44e",
-      "after": "7ca0f5aa00ff992affd40e3e943506a805089938",
-      "issue": 107,
-      "reason": "所有者授权暴露受控命令桥接接口类型与通知转发 (#107)"
-    },
-    {
-      "path": "src/codex/原生桥接传输.ts",
-      "before": "51f41942b10aa23831b72448bf1f6c335bb97053",
-      "after": "d3af6c6437c7881a120dbc31af50ad1f38cfe4a6",
-      "issue": 107,
-      "reason": "所有者授权扩展原生桥接传输以执行受限命令响应与工作区安全读取 (#107)"
-    },
-    {
-      "path": "src/conversation/manager.ts",
-      "before": "586e49d24788bad06e99844db50ca540c6399fce",
-      "after": "22cc0c56394e3a3b8037e36daacb343b42cd8d3b",
-      "issue": 107,
-      "reason": "所有者授权将 Kody 与命名空间命令路由至 Rust 原生核心并消费已验证缓冲结果 (#107)"
-    },
-    {
       "path": "src/lark/files.ts",
       "before": "eab85b8453eb74e5eabbb8ed93e61382a3ec4053",
       "after": "f238a83619e8a7d8e3554def010c56826688658e",

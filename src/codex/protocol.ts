@@ -4,7 +4,6 @@ import type { Logger } from "pino";
 import { TwinnyError, toErrorMessage } from "../errors.js";
 import { logger as defaultLogger } from "../observability/logs.js";
 import { TWINNY_VERSION } from "../version.js";
-import { 还原名称范围 } from "./原生桥接传输.js";
 
 export type CodexRequestId = string | number;
 
@@ -339,8 +338,7 @@ export class CodexProtocolClient extends EventEmitter {
     if (this.bridgeControl && parsed.method === this.bridgeControl.method && isRecord(parsed.params)
         && parsed.params.type === "upstream/notification" && isRecord(parsed.params.message)) {
       const original = parsed.params.message;
-      const event = 还原名称范围(original, parsed.params.event);
-      this.bridgeNotificationEvents.set(original, event);
+      this.bridgeNotificationEvents.set(original, parsed.params.event);
       parsed = original;
     }
     const message = parsed as unknown as CodexIncomingMessage;

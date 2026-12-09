@@ -8,57 +8,6 @@ const 拉取上限 = 64 * 1024;
 const 命令等待上限 = 64;
 const 命令输入上限 = 64 * 1024;
 
-function 解码名称范围(帧: unknown): { message: Record<string, unknown>; event: unknown } | undefined {
-  if (!Array.isArray(帧) || 帧.length !== 2 || typeof 帧[0] !== "string" || !是对象(帧[1])) return;
-  const 标记 = 帧[0];
-  if (标记 === "I" && 帧[1].method === "thread/name/updated" && !("id" in 帧[1])) {
-    return { message: 帧[1], event: { type: "thread/nameIgnored" } };
-  }
-  const 字母 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  const 字段 = 字母.indexOf(标记[1] ?? "");
-  if (标记[0] !== "N" || 字段 < 0 || 字段 >= 6 || 标记.length > 22) return;
-  let 位置 = 2;
-  const 范围: number[] = [];
-  for (let i = 0; i < 4; i++) {
-    let 值 = 0;
-    let 位 = 0;
-    for (;;) {
-      if (位置 >= 标记.length || 位 >= 25) return;
-      const 数字 = 字母.indexOf(标记[位置++]);
-      if (数字 < 0) return;
-      值 += (数字 & 31) * 2 ** 位;
-      位 += 5;
-      if (!(数字 & 32)) break;
-    }
-    范围.push(值);
-  }
-  if (位置 !== 标记.length || !是对象(帧[1].params)) return;
-  const event = { type: "thread/nameRange", field: 字段, range: 范围 };
-  if (!校验名称范围(帧[1], event)) return;
-  return { message: 帧[1], event };
-}
-
-function 校验名称范围(message: Record<string, unknown>, event: unknown): [string, string, number, number, number, number] | undefined {
-  if (!是对象(event) || event.type !== "thread/nameRange" || !是对象(message.params)
-      || typeof event.field !== "number" || !Number.isInteger(event.field)
-      || event.field < 0 || event.field >= 6 || !Array.isArray(event.range) || event.range.length !== 4
-      || !event.range.every((value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0)) return undefined;
-  const thread = message.params[["threadId", "thread_id"][Math.floor(event.field / 3)]];
-  const name = message.params[["name", "threadName", "thread_name"][event.field % 3]];
-  const [threadStart, threadEnd, nameStart, nameEnd] = event.range as number[];
-  if (typeof thread !== "string" || typeof name !== "string" || threadStart >= threadEnd || threadEnd > thread.length
-      || nameStart >= nameEnd || nameEnd > name.length) return undefined;
-  return [thread, name, threadStart, threadEnd, nameStart, nameEnd];
-}
-
-export function 还原名称范围(message: Record<string, unknown>, event: unknown): unknown {
-  if (!是对象(event) || event.type !== "thread/nameRange") return event;
-  const 范围 = 校验名称范围(message, event);
-  if (!范围) return undefined;
-  const [thread, name, threadStart, threadEnd, nameStart, nameEnd] = 范围;
-  return { type: "thread/nameUpdated", threadId: thread.slice(threadStart, threadEnd), name: name.slice(nameStart, nameEnd) };
-}
-
 type 命令等待响应 = {
   结束: ReturnType<typeof setTimeout>;
   完成: (结果: Kody执行结果) => void;
@@ -264,14 +213,9 @@ export class 原生桥接传输 {
       this.缓存页 = undefined;
       this.缓存页已用 = 0;
       try {
-        const 原帧: unknown = JSON.parse(行.toString("utf8"));
-        const 范围帧 = Array.isArray(原帧) ? 解码名称范围(原帧) : undefined;
-        if (Array.isArray(原帧) && !范围帧) return this.失败();
-        const 事件: unknown = 范围帧 ? { type: "upstream", message: 范围帧.message, derivedEvent: 范围帧.event } : 原帧;
+        const 事件: unknown = JSON.parse(行.toString("utf8"));
         if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
-        const 名称字段 = /^name\/([01])([012])_$/.exec(事件.type);
-        const 上游帧 = 事件.type === "upstream" || 名称字段 !== null;
-        if (上游帧 && !是对象(事件.message)) return this.失败();
+        if (事件.type === "upstream" && !是对象(事件.message)) return this.失败();
         if (事件.type === "upstream" && 是对象(事件.message) && typeof 事件.message.method !== "string"
             && (typeof 事件.message.id === "string" || typeof 事件.message.id === "number")
             && typeof 事件.ticket === "number") {
@@ -279,29 +223,15 @@ export class 原生桥接传输 {
           if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
           else this.票据.delete(事件.message.id);
         }
-        let 消息 = 上游帧
+        const 消息 = 事件.type === "upstream"
           ? 事件.message
           : { method: this.控制方法, params: 事件 };
         if (事件.type === "upstream" && 事件.derivedEvent !== undefined && !是对象(事件.derivedEvent)) return this.失败();
-        let 派生事件 = 事件.type === "upstream" ? 事件.derivedEvent : undefined;
-        if (名称字段) {
-          if (!是对象(事件.message) || !是对象(事件.message.params)) return this.失败();
-          const 参数 = 事件.message.params;
-          const 线程 = 参数[["threadId", "thread_id"][Number(名称字段[1])]];
-          const 名称 = 参数[["name", "threadName", "thread_name"][Number(名称字段[2])]];
-          if (typeof 线程 !== "string" || typeof 名称 !== "string" || !线程.trim() || !名称.trim()) return this.失败();
-          派生事件 = {
-            type: "thread/nameRange",
-            field: Number(名称字段[1]) * 3 + Number(名称字段[2]),
-            range: [线程.length - 线程.trimStart().length, 线程.trimEnd().length,
-              名称.length - 名称.trimStart().length, 名称.trimEnd().length]
-          };
-        }
-        if (派生事件 !== undefined) {
-          消息 = { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 派生事件 } };
-        }
+        const 帧 = 事件.type === "upstream" && 事件.derivedEvent !== undefined
+          ? { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 事件.derivedEvent } }
+          : 消息;
         if (!this.固定输入块()) return;
-        if (!this.协议输入.write(`${JSON.stringify(消息)}\n`)) {
+        if (!this.协议输入.write(`${JSON.stringify(帧)}\n`)) {
           this.等待排空 = true;
           this.上游输出.pause();
         }

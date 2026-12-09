@@ -220,7 +220,6 @@ export class CodexAppServer extends EventEmitter {
       }, process.platform),
       windowsVerbatimArguments: invocation.windowsVerbatimArguments
     };
-    if (this.options.nativeBridgeBinary) spawnOptions.env = { ...spawnOptions.env, TWINNY_NAME_RANGE_V1: "1", TWINNY_NAME_IGNORED_V1: "1" };
     const child = spawn(invocation.command, invocation.args, spawnOptions);
     const processTree = createCodexAppServerProcessTreeTarget(child, process.platform, spawnOptions.detached === true);
 
@@ -238,12 +237,10 @@ export class CodexAppServer extends EventEmitter {
       requestIdPrefix: `twinny-${this.profileName()}`,
       bridgeControl: transport ? { method: transport.控制方法, onEvent: (event) => {
         if (typeof event !== "object" || event === null) return;
-        const frame = event as { type?: unknown; message?: unknown; code?: unknown; threadId?: unknown; name?: unknown };
+        const frame = event as { type?: unknown; message?: unknown; code?: unknown };
         if (frame.type === "stderr" && typeof frame.message === "string") upstreamStderr.write(`${frame.message}\n`);
         else if (frame.type === "error" && typeof frame.message === "string") upstreamStderr.write(`Native bridge: ${frame.message}\n`);
-        else if (frame.type === "thread/nameUpdated" && typeof frame.threadId === "string" && typeof frame.name === "string") {
-          this.emit("threadNameUpdated", { threadId: frame.threadId, name: frame.name });
-        } else if (frame.type === "exit") {
+        else if (frame.type === "exit") {
           upstreamStderr.end();
           nativeCommand?.关闭();
           nativeGoal?.关闭();
@@ -258,7 +255,7 @@ export class CodexAppServer extends EventEmitter {
     });
     this.nativeCommand = nativeCommand;
     this.nativeGoal = nativeGoal;
-    this.attachProtocolNotifications(protocol, !!transport);
+    this.attachProtocolNotifications(protocol);
     this.child = child;
     this.processTree = processTree;
     this.protocolClient = protocol;
@@ -331,15 +328,10 @@ export class CodexAppServer extends EventEmitter {
     });
   }
 
-  private attachProtocolNotifications(protocol: CodexProtocolClient, native: boolean): void {
+  private attachProtocolNotifications(protocol: CodexProtocolClient): void {
     protocol.on("notification", (message) => {
       this.emit("notification", message);
-      const event = native ? protocol.bridgeNotificationEvent(message) : undefined;
-      const frame = event as { type?: unknown; threadId?: unknown; name?: unknown } | undefined;
-      const update = frame?.type === "thread/nameUpdated"
-        ? typeof frame.threadId === "string" && typeof frame.name === "string"
-          ? { threadId: frame.threadId, name: frame.name } : undefined
-        : frame?.type === "thread/nameIgnored" ? undefined : parseCodexThreadNameUpdatedNotification(message);
+      const update = parseCodexThreadNameUpdatedNotification(message);
       if (update) {
         this.emit("threadNameUpdated", update);
       }
