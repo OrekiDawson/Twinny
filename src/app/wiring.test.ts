@@ -8,8 +8,8 @@ import { createTwinnyConfig } from "../config/index.js";
 import type { CodexAppServer, ProfileCodexAppServerPool } from "../codex/index.js";
 import type { TelemetryClient } from "../telemetry/index.js";
 import type { ProfileName } from "../types.js";
-import { LarkMessageSender, type LarkOpenApiClient } from "../lark/index.js";
-import { adaptConversationRepository, adaptLarkSender, startupLarkFeatureSetDefinitions, TwinnyRuntime } from "./wiring.js";
+import { LarkFileDownloader, LarkMessageSender, type LarkOpenApiClient } from "../lark/index.js";
+import { adaptConversationRepository, adaptLarkSender, startupLarkFeatureSetDefinitions, TwinnyRuntime, 接入附件上传 } from "./wiring.js";
 import type { ConversationRepository } from "../store/repositories.js";
 
 it("exposes transactional completion and conditional checkpoint writes", () => {
@@ -38,6 +38,21 @@ it("preserves the attachment UUID through the sender adapter on retry", async ()
     expect(endpoint).toBe("/im/v1/messages/message/reply");
     expect(requestOptions.body).toMatchObject({ msg_type: "file", uuid: options.uuid });
   }
+});
+
+it("uploads authorized attachment bytes without reading the original path again", async () => {
+  const 请求 = vi.fn().mockResolvedValue({ data: { file_key: "uploaded" } });
+  const 客户端 = { uploadMultipart: 请求 } as unknown as LarkOpenApiClient;
+  const 下载器 = new LarkFileDownloader({ openApiClient: 客户端 });
+  const 旧读取 = vi.spyOn(下载器, "uploadFile");
+  const 上传 = 接入附件上传(下载器, 客户端).uploadFile!;
+  const 内容 = Buffer.from("Rust authorized bytes");
+
+  await expect(上传({ filePath: "missing.pdf", body: 内容, fileType: "pdf" })).resolves.toEqual({ fileKey: "uploaded" });
+  expect(旧读取).not.toHaveBeenCalled();
+  expect(请求).toHaveBeenCalledWith("/im/v1/files", { file_type: "pdf", duration: undefined }, [
+    { fieldName: "file", fileName: "missing.pdf", body: 内容, contentType: undefined }
+  ]);
 });
 
 it("preserves the final reply UUID for markdown and post requests", async () => {

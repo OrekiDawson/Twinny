@@ -48,10 +48,12 @@ import {
   stringifyRawLarkMessageForCodex
 } from "../lark/filters.js";
 import { isLarkMessageUnavailableError } from "../lark/messages.js";
+import type { UploadLarkFileParams, UploadLarkImageParams } from "../lark/files.js";
 import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
+import type { 原生附件 } from "../codex/原生桥接传输.js";
 import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
@@ -562,15 +564,8 @@ export interface LarkFileDownloader {
     size: number;
     contentType?: string;
   }>;
-  uploadImage?(params: { filePath: string; body?: Buffer; fileName?: string; contentType?: string }): Promise<{ imageKey: string; raw?: unknown }>;
-  uploadFile?(params: {
-    filePath: string;
-    body?: Buffer;
-    fileName?: string;
-    fileType?: string;
-    contentType?: string;
-    durationMs?: number;
-  }): Promise<{ fileKey: string; raw?: unknown }>;
+  uploadImage?(params: UploadLarkImageParams & { body?: Buffer }): Promise<{ imageKey: string; raw?: unknown }>;
+  uploadFile?(params: UploadLarkFileParams & { body?: Buffer }): Promise<{ fileKey: string; raw?: unknown }>;
 }
 
 export interface LarkMessageReader {
@@ -911,7 +906,7 @@ export interface ConversationManagerOptions {
   larkUsers?: LarkUserDirectory;
   larkChats?: LarkChatDirectory;
   larkFiles?: LarkFileDownloader;
-  读取附件?: (工作区: string, 文件: string, 配置域?: string) => Promise<Buffer>;
+  读取附件?: (工作区: string, 文件: string, 配置域?: string) => Promise<原生附件>;
   larkMessages?: LarkMessageReader;
   larkDocs?: LarkDocResolver;
   larkDocComments?: LarkDocCommentClient;
@@ -15343,28 +15338,14 @@ export class ConversationManager {
       }
 
       try {
-        const file = await this.读取附件(directive.path, workspace);
+        const { 标识, 文件名 } = await this.上传飞书附件(directive, workspace);
         if (directive.tag === "img") {
-          if (!this.options.larkFiles?.uploadImage) {
-            throw new Error("Lark image uploader is not configured");
-          }
-          const uploaded = await this.options.larkFiles.uploadImage(file);
-          builder.addImage(uploaded.imageKey);
-          continue;
-        }
-
-        if (!this.options.larkFiles?.uploadFile) {
-          throw new Error("Lark file uploader is not configured");
-        }
-        const uploaded = await this.options.larkFiles.uploadFile({
-          ...file,
-          fileType: directive.tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName)
-        });
-        if (directive.tag === "video") {
-          builder.addVideo(uploaded.fileKey);
+          builder.addImage(标识);
+        } else if (directive.tag === "video") {
+          builder.addVideo(标识);
         } else {
-          builder.addTextLine(`📎 ${file.fileName}`);
-          files.push({ fileName: file.fileName, fileKey: uploaded.fileKey });
+          builder.addTextLine(`📎 ${文件名}`);
+          files.push({ fileName: 文件名, fileKey: 标识 });
         }
       } catch (error) {
         builder.addTextLine(formatSendToLarkError(toErrorMessage(error)));
@@ -15437,28 +15418,14 @@ export class ConversationManager {
       }
 
       try {
-        const file = await this.读取附件(directive.path, workspace);
+        const { 标识, 文件名 } = await this.上传飞书附件(directive, workspace);
         if (directive.tag === "img") {
-          if (!this.options.larkFiles?.uploadImage) {
-            throw new Error("Lark image uploader is not configured");
-          }
-          const uploaded = await this.options.larkFiles.uploadImage(file);
-          elements.push(imageElement(uploaded.imageKey));
-          continue;
-        }
-
-        if (!this.options.larkFiles?.uploadFile) {
-          throw new Error("Lark file uploader is not configured");
-        }
-        const uploaded = await this.options.larkFiles.uploadFile({
-          ...file,
-          fileType: directive.tag === "video" ? "mp4" : larkFileTypeForFileName(file.fileName)
-        });
-        if (directive.tag === "video") {
-          elements.push(mediaElement(uploaded.fileKey));
+          elements.push(imageElement(标识));
+        } else if (directive.tag === "video") {
+          elements.push(mediaElement(标识));
         } else {
-          elements.push(markdownElement(`📎 ${file.fileName}`));
-          files.push({ fileName: file.fileName, fileKey: uploaded.fileKey });
+          elements.push(markdownElement(`📎 ${文件名}`));
+          files.push({ fileName: 文件名, fileKey: 标识 });
         }
       } catch (error) {
         elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
@@ -15468,12 +15435,8 @@ export class ConversationManager {
     if (!hasSendToLarkDirective && !hasExplicitImageReference) {
       for (const imagePath of generatedImagePaths) {
         try {
-          if (!this.options.larkFiles?.uploadImage) {
-            throw new Error("Lark image uploader is not configured");
-          }
           const 文件 = await this.读取附件(imagePath, workspace, this.options.profiles.codexHomeFor(profile));
-          const uploaded = await this.options.larkFiles.uploadImage(文件);
-          elements.push(imageElement(uploaded.imageKey));
+          elements.push(imageElement(await this.上传飞书图片(文件)));
         } catch (error) {
           elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
         }
@@ -15568,12 +15531,8 @@ export class ConversationManager {
     }
 
     try {
-      if (!this.options.larkFiles?.uploadImage) {
-        throw new Error("Lark image uploader is not configured");
-      }
       const 文件 = await this.读取附件(resolvedTarget.filePath, workspace);
-      const uploaded = await this.options.larkFiles.uploadImage(文件);
-      return { kind: "image", imageKey: uploaded.imageKey };
+      return { kind: "image", imageKey: await this.上传飞书图片(文件) };
     } catch (error) {
       return { kind: "text", text: formatMarkdownImageLocalError(imageReference.target, toErrorMessage(error)) };
     }
@@ -15581,9 +15540,25 @@ export class ConversationManager {
 
   private async 读取附件(filePath: string, 工作区: string, 配置域?: string) {
     if (!this.options.读取附件) throw new Error("附件读取服务不可用");
-    const body = await this.options.读取附件(path.resolve(工作区), filePath, 配置域);
-    const fileName = path.basename(filePath);
-    return { filePath, fileName, body, contentType: contentTypeForFileName(fileName) };
+    const 附件 = await this.options.读取附件(path.resolve(工作区), filePath, 配置域);
+    return { ...附件, filePath, fileName: path.basename(filePath) };
+  }
+
+  private async 上传飞书图片({ filePath, fileName, body, contentType }: UploadLarkImageParams & { body: Buffer }) {
+    if (!this.options.larkFiles?.uploadImage) throw new Error("飞书图片上传不可用");
+    return (await this.options.larkFiles.uploadImage({ filePath, fileName, body, contentType })).imageKey;
+  }
+
+  private async 上传飞书附件(指令: Extract<SendToLarkDirective, { kind: "send" }>, 工作区: string) {
+    const 文件 = await this.读取附件(指令.path, 工作区);
+    if (指令.tag === "img") {
+      return { 标识: await this.上传飞书图片(文件), 文件名: 文件.fileName };
+    }
+    if (!this.options.larkFiles?.uploadFile) throw new Error("飞书文件上传不可用");
+    const 结果 = await this.options.larkFiles.uploadFile({
+      ...文件, fileType: 指令.tag === "video" ? "mp4" : 文件.fileType
+    });
+    return { 标识: 结果.fileKey, 文件名: 文件.fileName };
   }
 }
 
@@ -15844,9 +15819,7 @@ function resolveMarkdownImageTargetPath(target: string, workspace: string): Mark
     return { kind: "invalid", reason: "图片路径不是本地文件" };
   }
 
-  const workspacePath = path.resolve(workspace);
-  const filePath = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(workspacePath, trimmed);
-  return { kind: "file", filePath };
+  return { kind: "file", filePath: path.resolve(workspace, trimmed) };
 }
 
 function isRemoteMarkdownImageTarget(target: string): boolean {
@@ -20715,52 +20688,6 @@ function formatMessageTextWithDownloadedFiles(
     return rendered;
   }
   return rendered.trim() ? `${rendered}\n${unmatched.join("\n")}` : unmatched.join("\n");
-}
-
-function contentTypeForFileName(fileName: string): string | undefined {
-  switch (path.extname(fileName).toLowerCase()) {
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".png":
-      return "image/png";
-    case ".gif":
-      return "image/gif";
-    case ".webp":
-      return "image/webp";
-    case ".bmp":
-      return "image/bmp";
-    case ".mp4":
-      return "video/mp4";
-    case ".pdf":
-      return "application/pdf";
-    case ".txt":
-      return "text/plain";
-    default:
-      return undefined;
-  }
-}
-
-function larkFileTypeForFileName(fileName: string): string {
-  switch (path.extname(fileName).toLowerCase()) {
-    case ".opus":
-      return "opus";
-    case ".mp4":
-      return "mp4";
-    case ".pdf":
-      return "pdf";
-    case ".doc":
-    case ".docx":
-      return "doc";
-    case ".xls":
-    case ".xlsx":
-      return "xls";
-    case ".ppt":
-    case ".pptx":
-      return "ppt";
-    default:
-      return "stream";
-  }
 }
 
 function safePathSegment(value: string): string {

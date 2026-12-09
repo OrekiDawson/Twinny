@@ -13,7 +13,7 @@ import {
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
 import { 读取飞书附件 } from "../codex/原生桥接传输.js";
-import { ConversationManager, type CodexBridge, type ConversationQueueOptions } from "../conversation/manager.js";
+import { ConversationManager, type CodexBridge, type ConversationQueueOptions, type LarkFileDownloader as 飞书附件接口 } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
   LarkFileDownloader,
@@ -228,7 +228,7 @@ export class TwinnyRuntime {
         ),
         larkUsers,
         larkChats,
-        larkFiles,
+        larkFiles: 接入附件上传(larkFiles, openApiClient),
         读取附件: (...参数) => 读取飞书附件(原生桥接程序, ...参数),
         larkMessages,
         larkDocs,
@@ -859,6 +859,25 @@ function resolveNativeBridgeBinary(): string {
   if (!target) throw new Error(`Unsupported native bridge platform: ${process.platform}:${process.arch}`);
   const name = `twinny-app-server-bridge${process.platform === "win32" ? ".exe" : ""}`;
   return fileURLToPath(new URL(`../../dist/native/${target}/${name}`, import.meta.url));
+}
+
+export function 接入附件上传(下载器: LarkFileDownloader, 客户端: LarkOpenApiClient): 飞书附件接口 {
+  async function 上传(类型: "image" | "file", 参数: { filePath: string; fileName?: string; contentType?: string; fileType?: string; durationMs?: number }, 内容: Buffer) {
+    const 文件名 = path.basename(参数.fileName ?? 参数.filePath).replace(/[\u0000-\u001f\u007f]/g, "_").trim();
+    const 字段 = 类型 === "image" ? { image_type: "message" } : { file_type: 参数.fileType, duration: 参数.durationMs };
+    const 结果 = await 客户端.uploadMultipart(`/im/v1/${类型}s`, 字段, [{
+      fieldName: 类型, fileName: !文件名 || 文件名 === "." || 文件名 === ".." ? "lark_file" : 文件名,
+      body: 内容, contentType: 参数.contentType
+    }]);
+    const 键 = (结果 as { data?: Record<string, unknown> } | null)?.data?.[`${类型}_key`];
+    if (typeof 键 !== "string" || !键.trim()) throw new Error("飞书未返回附件标识");
+    return 键;
+  }
+  return {
+    downloadMessageResource: 下载器.downloadMessageResource.bind(下载器),
+    uploadImage: async ({ body, ...参数 }) => body === undefined ? 下载器.uploadImage(参数) : { imageKey: await 上传("image", 参数, body) },
+    uploadFile: async ({ body, ...参数 }) => body === undefined ? 下载器.uploadFile(参数) : { fileKey: await 上传("file", 参数, body) }
+  };
 }
 
 export async function createRuntime(config: TwinnyConfig, options: TwinnyRuntimeOptions = {}): Promise<TwinnyRuntime> {

@@ -132,23 +132,6 @@ describe("LarkFileDownloader", () => {
     });
   });
 
-  it("uploads the supplied snapshot without opening the original path", async () => {
-    const 客户端 = sequenceFetch([
-      { code: 0, tenant_access_token: "tenant-token", expire: 7200 },
-      { code: 0, data: { file_key: "file_uploaded" } }
-    ]);
-
-    await createDownloader(客户端).uploadFile({
-      filePath: path.join(tempDir, "missing.pdf"),
-      body: Buffer.from("authorized snapshot")
-    });
-
-    const 表单 = vi.mocked(客户端).mock.lastCall?.[1]?.body as FormData;
-    const 文件 = 表单.get("file");
-    expect(文件).toBeInstanceOf(Blob);
-    expect(await (文件 as Blob).text()).toBe("authorized snapshot");
-  });
-
   it("preserves JSON error details for failed binary downloads", async () => {
     const fetch = sequenceFetch([
       { code: 0, tenant_access_token: "tenant-token", expire: 7200 },

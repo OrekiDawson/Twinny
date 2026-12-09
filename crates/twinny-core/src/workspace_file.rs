@@ -11,6 +11,29 @@ pub enum 附件读取错误 {
     读取(#[from] io::Error),
 }
 
+pub fn 飞书附件类型(文件: &Path) -> (Option<&'static str>, &'static str) {
+    let 扩展名 = 文件
+        .extension()
+        .and_then(|值| 值.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match 扩展名.as_str() {
+        "jpg" | "jpeg" => (Some("image/jpeg"), "stream"),
+        "png" => (Some("image/png"), "stream"),
+        "gif" => (Some("image/gif"), "stream"),
+        "webp" => (Some("image/webp"), "stream"),
+        "bmp" => (Some("image/bmp"), "stream"),
+        "mp4" => (Some("video/mp4"), "mp4"),
+        "pdf" => (Some("application/pdf"), "pdf"),
+        "txt" => (Some("text/plain"), "stream"),
+        "opus" => (None, "opus"),
+        "doc" | "docx" => (None, "doc"),
+        "xls" | "xlsx" => (None, "xls"),
+        "ppt" | "pptx" => (None, "ppt"),
+        _ => (None, "stream"),
+    }
+}
+
 /// 工作区优先。工作区打开失败时，不向其他配置域查找同名文件。
 pub fn 读取附件(
     工作区: &Path,

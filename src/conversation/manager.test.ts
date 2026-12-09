@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
-import { 读取飞书附件 } from "../codex/原生桥接传输.js";
+import { 读取飞书附件, type 原生附件 } from "../codex/原生桥接传输.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -18994,7 +18994,7 @@ function createManager(options: {
   });
 }
 
-async function 读取测试附件(工作区: string, 文件: string, 配置域?: string): Promise<Buffer> {
+async function 读取测试附件(工作区: string, 文件: string, 配置域?: string): Promise<原生附件> {
   const 根 = [工作区, ...(配置域 ? [path.join(配置域, "generated_images")] : [])].find(目录 => {
     const 相对 = path.relative(目录, 文件);
     return 相对 !== ".." && !相对.startsWith(`..${path.sep}`) && !path.isAbsolute(相对);
@@ -19005,7 +19005,12 @@ async function 读取测试附件(工作区: string, 文件: string, 配置域?:
   if (相对 === ".." || 相对.startsWith(`..${path.sep}`) || path.isAbsolute(相对)) {
     throw new Error("文件不在授权目录内");
   }
-  return fs.promises.readFile(实际文件);
+  const 扩展名 = path.extname(文件).toLowerCase();
+  return {
+    body: await fs.promises.readFile(实际文件),
+    fileType: "stream",
+    contentType: 扩展名 === ".png" ? "image/png" : 扩展名 === ".txt" ? "text/plain" : undefined
+  };
 }
 
 function missingFeatureResult(

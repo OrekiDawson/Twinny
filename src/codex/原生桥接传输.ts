@@ -6,12 +6,22 @@ import { promisify } from "node:util";
 const 消息上限 = 8 * 1024 * 1024;
 const 执行桥接程序 = promisify(execFile);
 
-export async function 读取飞书附件(桥接程序: string, 工作区: string, 文件: string, 配置域?: string): Promise<Buffer> {
+export interface 原生附件 {
+  body: Buffer;
+  fileType: string;
+  contentType?: string;
+}
+
+export async function 读取飞书附件(桥接程序: string, 工作区: string, 文件: string, 配置域?: string): Promise<原生附件> {
   try {
     const { stdout } = await 执行桥接程序(桥接程序, ["--read-attachment", 工作区, 文件, ...(配置域 ? [配置域] : [])], {
-      encoding: "buffer", maxBuffer: 30 * 1024 * 1024, timeout: 30_000, windowsHide: true
+      encoding: "buffer", maxBuffer: 30 * 1024 * 1024 + 512, timeout: 30_000, windowsHide: true
     });
-    return stdout;
+    const 边界 = stdout.indexOf(10);
+    if (边界 < 1 || 边界 > 512) throw new Error();
+    const { fileType, contentType } = JSON.parse(stdout.toString("utf8", 0, 边界));
+    if (typeof fileType !== "string" || (contentType !== null && typeof contentType !== "string")) throw new Error();
+    return { body: stdout.subarray(边界 + 1), fileType, contentType: contentType ?? undefined };
   } catch (错误) {
     const 状态 = 错误 && typeof 错误 === "object" && "code" in 错误 ? 错误.code : undefined;
     throw new Error(状态 === 3 ? "文件不在授权目录内" : 状态 === 4 ? "文件不存在" : "无法读取附件");
