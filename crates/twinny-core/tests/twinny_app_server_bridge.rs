@@ -50,6 +50,24 @@ fn main() {
    writeln!(out, "{{\"method\":\"test/readonly-pending\"}}").unwrap();
   } else if line.contains("test/readonly-ping") {
    writeln!(out, "{{\"id\":{},\"result\":\"pong\"}}", request_id(&line)).unwrap();
+  } else if line.contains("config/read") {
+   let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
+   let 配置 = std::fs::read_to_string(&路径).unwrap();
+   let (字段, 版本) = if 配置.contains("request_max_retries = 0") { (r#"{"request_max_retries":0}"#, "zero") } else { ("{}", "missing") };
+   writeln!(out, "{{\"id\":{},\"result\":{{\"config\":{{\"model_provider\":\"fixture\",\"model_providers\":{{\"fixture\":{字段}}}}},\"layers\":[{{\"name\":{{\"type\":\"user\",\"file\":{:?}}},\"version\":\"{版本}\",\"config\":{{}}}}]}}}}", request_id(&line), 路径.to_str().unwrap()).unwrap();
+  } else if line.contains("thread/start") && std::path::Path::new("重试配置竞态").exists() {
+   let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
+   let 首次 = !std::fs::read_to_string(&路径).unwrap().contains("request_max_retries = 0");
+   if 首次 {
+    assert!(line.contains("\"model_providers.fixture.request_max_retries\":3"));
+    writeln!(std::fs::OpenOptions::new().append(true).open(&路径).unwrap(), "request_max_retries = 0").unwrap();
+   } else {
+    assert!(!line.contains("model_providers.fixture.request_max_retries"));
+   }
+   let 会话 = if 首次 { "provisional-thread" } else { "fresh-thread" };
+   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}", request_id(&line)).unwrap();
+  } else if line.contains("turn/start") && line.contains("provisional-thread") {
+   std::fs::write("不应派发过期轮次", "").unwrap();
   } else if line.contains("test/stderr") {
    eprintln!("fixture stderr");
    writeln!(out, "{{\"id\":{},\"result\":\"stderr-written\"}}", request_id(&line)).unwrap();
@@ -290,6 +308,50 @@ fn 关闭并等待(桥: &mut 桥接) {
 
 fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO, true)
+}
+
+#[test]
+fn 新会话拒绝过期重试覆盖并允许重新创建() {
+    let (mut 桥, 根) = 启动();
+    std::fs::write(根.join("重试配置竞态"), b"").unwrap();
+    std::fs::write(根.join("config.toml"), b"[model_providers.fixture]\n").unwrap();
+    std::fs::write(
+        根.join("twinny-retry-defaults.json"),
+        br#"{"requestMaxRetries":3}"#,
+    )
+    .unwrap();
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    桥.send(json!({"type":"send","message":{"method":"initialized"}}));
+    桥.next();
+    桥.next();
+
+    桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"thread/start","params":{}}}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["ticket"], 1);
+    assert_eq!(
+        拒绝["message"]["error"]["data"]["code"],
+        "CODEX_RETRY_SETTINGS_CHANGED"
+    );
+    assert_eq!(
+        拒绝["message"]["error"]["data"]["threadId"],
+        "provisional-thread"
+    );
+
+    桥.send(json!({"type":"send","message":{"id":3,"method":"turn/start","params":{"threadId":"provisional-thread"}}}));
+    assert_eq!(
+        桥.next()["message"]["error"]["data"]["code"],
+        "CODEX_RETRY_SETTINGS_CHANGED"
+    );
+    assert!(!根.join("不应派发过期轮次").exists());
+    桥.send(json!({"type":"send","message":{"id":4,"method":"thread/start","params":{}}}));
+    assert_eq!(
+        桥.next()["message"]["result"]["thread"]["id"],
+        "fresh-thread"
+    );
+    关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(根).unwrap();
 }
 
 #[test]

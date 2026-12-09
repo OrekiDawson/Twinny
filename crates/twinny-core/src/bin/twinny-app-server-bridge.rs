@@ -34,7 +34,7 @@ use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::tool_call_integrity::多会话配对协调器;
 use twinny_core::codex::重试状态::上游重试状态;
-use twinny_core::codex::重试配置::Codex重试配置;
+use twinny_core::codex::重试配置::{Codex重试配置, 新会话重试配置凭证};
 use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
@@ -162,8 +162,14 @@ enum 原始检查结果 {
 
 enum 请求检查结果 {
     封存(原始检查结果),
-    重试配置(Result<Value, String>),
+    重试配置(Result<(Value, Option<待核对重试配置>), String>),
     已取消,
+}
+
+struct 待核对重试配置 {
+    配置域: PathBuf,
+    工作目录: PathBuf,
+    凭证: 新会话重试配置凭证,
 }
 
 async fn 准备新会话重试配置(
@@ -172,9 +178,9 @@ async fn 准备新会话重试配置(
     桥接目录: PathBuf,
     名额: Arc<tokio::sync::Semaphore>,
     mut 请求: Value,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<待核对重试配置>), String> {
     let Some(配置域) = 配置域 else {
-        return Ok(请求);
+        return Ok((请求, None));
     };
     let 许可 = 名额
         .clone()
@@ -197,13 +203,13 @@ async fn 准备新会话重试配置(
         .map_err(|_| "读取重试默认值超时")?
         .map_err(|_| "无法读取重试默认值")??;
     let Some((配置域, 默认值)) = 读取结果 else {
-        return Ok(请求);
+        return Ok((请求, None));
     };
     if 默认值 == 配置域重试默认值::default() {
-        return Ok(请求);
+        return Ok((请求, None));
     }
     let 参数 = match 请求.get_mut("params") {
-        Some(值) if !值.is_null() && !值.is_object() => return Ok(请求),
+        Some(值) if !值.is_null() && !值.is_object() => return Ok((请求, None)),
         _ => {
             if 请求["params"].is_null() {
                 请求["params"] = json!({});
@@ -215,12 +221,19 @@ async fn 准备新会话重试配置(
         Some(目录) => 桥接目录.join(目录),
         None => 桥接目录,
     };
-    let 服务 = Codex重试配置::从规范目录创建(&连接, 配置域, &工作目录);
-    服务
+    let 服务 = Codex重试配置::从规范目录创建(&连接, 配置域.clone(), &工作目录);
+    let 凭证 = 服务
         .应用新会话默认值(参数, 默认值, 名额)
         .await
         .map_err(|错误| 错误.to_string())?;
-    Ok(请求)
+    Ok((
+        请求,
+        凭证.map(|凭证| 待核对重试配置 {
+            配置域,
+            工作目录,
+            凭证,
+        }),
+    ))
 }
 
 async fn 有界封存检查<F>(
@@ -870,6 +883,7 @@ async fn 交付已结算租约(
 struct 原始隔离 {
     待确认: Vec<(Value, Option<String>, bool)>,
     不确定: HashSet<String>,
+    重试配置失效: HashSet<String>,
     只读中: HashSet<String>,
     全局不确定: bool,
     创建预留: bool,
@@ -880,6 +894,7 @@ impl 原始隔离 {
         !self.创建预留
             && !self.全局不确定
             && !self.不确定.contains(线程)
+            && !self.重试配置失效.contains(线程)
             && !self.只读中.contains(线程)
             && !self
                 .待确认
@@ -1015,6 +1030,7 @@ async fn 运行(
     // Tickets distinguish successive uses of the same client ID.
     let mut 原始请求 = HashMap::<u64, (Value, u64)>::new();
     let mut 原始隔离 = 原始隔离::default();
+    let mut 待核对新会话 = Vec::<(Value, 待核对重试配置)>::new();
     let mut 配对协调 = codex主目录(&配置)
         .map(多会话配对协调器::新建带持久化目录)
         .unwrap_or_else(多会话配对协调器::新建);
@@ -1118,8 +1134,10 @@ async fn 运行(
             Some(()) = 协调失败接收.recv() => break Err("Goal coordination response could not be delivered; outcome unknown".into()),
             通知 = &mut *输出停滞 => break Err(输出停滞原因(通知, &mut 输出状态.已确认停滞)),
             事件 = 事件流.recv(), if !事件已结束 => match 事件 {
-                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(v), .. }) => {
+                Some(目标控制事件::上游 { 事件: AppServerEvent::Response(mut v), .. }) => {
                     if let Some(id) = v.get("id") { 原始隔离.结束(id); }
+                    let 待核对 = 待核对新会话.iter().position(|(编号, _)| v.get("id") == Some(编号))
+                        .map(|位置| 待核对新会话.swap_remove(位置));
                     let 票据 = v.get("id").and_then(|id| 原始请求.iter().find(|(_, (原编号, _))| 原编号 == id).map(|(票据, _)| *票据));
                     if let Some(票据) = &票据 { 原始请求.remove(票据); }
                     if 票据.is_some_and(|ticket| 取消待交付.remove(&ticket)) {
@@ -1128,6 +1146,17 @@ async fn 运行(
                     if 初始化请求.as_ref().is_some_and(|id| v.get("id") == Some(id)) {
                         初始化成功 = v.get("result").is_some() && v.get("error").is_none();
                         初始化请求 = None;
+                    }
+                    if let Some((编号, 待核对)) = 待核对
+                        && v.get("error").is_none()
+                    {
+                        let 服务 = Codex重试配置::从规范目录创建(&连接, 待核对.配置域, &待核对.工作目录);
+                        let 一致 = tokio::time::timeout(写入超时, 服务.核对新会话配置(待核对.凭证, 重试配置名额.clone())).await;
+                        if !matches!(一致, Ok(Ok(true))) {
+                            let 新会话 = v.pointer("/result/thread/id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
+                            if let Some(新会话) = &新会话 { 原始隔离.重试配置失效.insert(新会话.clone()); }
+                            v = json!({"id":编号,"error":{"code":-32000,"message":"新会话的重试配置已变化或无法确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED","threadId":新会话}}});
+                        }
                     }
                     let mut 帧 = json!({"type":"upstream","message":v});
                     if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
@@ -1381,12 +1410,13 @@ async fn 运行(
                         let 检查 = 已检查结果.take();
                         let mut 原始 = 消息["message"].clone();
                         let mut 重试配置错误 = None;
+                        let mut 新会话重试凭证 = None;
                         let mut 已检查封存 = None;
                         let mut 已取消 = false;
                         let 已检查 = 检查.is_some();
                         match 检查 {
                             Some(请求检查结果::封存(结果)) => 已检查封存 = Some(结果),
-                            Some(请求检查结果::重试配置(Ok(请求))) => 原始 = 请求,
+                            Some(请求检查结果::重试配置(Ok((请求, 凭证)))) => { 原始 = 请求; 新会话重试凭证 = 凭证; }
                             Some(请求检查结果::重试配置(Err(错误))) => 重试配置错误 = Some(错误),
                             Some(请求检查结果::已取消) => 已取消 = true,
                             None => {}
@@ -1442,6 +1472,13 @@ async fn 运行(
                             Some(票据)
                         } else { None };
                         if 已取消 { continue; }
+                        if 方法.is_some() && 目标线程.as_ref().is_some_and(|线程| 原始隔离.重试配置失效.contains(线程)) {
+                            let Some(编号) = 原始.get("id") else { continue; };
+                            let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":"此新会话的重试配置未确认，请重新创建会话","data":{"code":"CODEX_RETRY_SETTINGS_CHANGED"}}}});
+                            if let Some(票据) = 票据 { 帧["ticket"] = json!(票据); }
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
                         if let Some(错误) = 重试配置错误 {
                             let 编号 = &原始["id"];
                             let mut 帧 = json!({"type":"upstream","message":{"id":编号,"error":{"code":-32000,"message":错误,"data":{"code":"CODEX_RETRY_SETTINGS_UNAVAILABLE"}}}});
@@ -1532,6 +1569,9 @@ async fn 运行(
                                     if let Some(编号) = 原始.get("id") {
                                         let 只读 = 目标线程.is_none() && matches!(方法, Some("model/list" | "thread/list" | "thread/loaded/list"));
                                         原始隔离.待确认.push((编号.clone(), 目标线程.clone(), 只读));
+                                        if !写入中已取消 && let Some(凭证) = 新会话重试凭证 {
+                                            待核对新会话.push((编号.clone(), 凭证));
+                                        }
                                     }
                                     else if 方法 != Some("initialized") { 原始隔离.标记未知(目标线程); }
                                 }
@@ -1569,7 +1609,7 @@ async fn 运行(
                                         初始化成功 = false;
                                         已初始化 = false;
                                     }
-                                    if 已取消 { 原始请求.remove(&票据); }
+                                    if 已取消 { 原始请求.remove(&票据); 待核对新会话.retain(|(其它, _)| 其它 != &编号); }
                                     else { 取消待交付.insert(票据); }
                                 },
                                 Ok(Err(e)) => break Err(e.to_string()),

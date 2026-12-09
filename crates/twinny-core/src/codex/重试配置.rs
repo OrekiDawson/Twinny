@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::connection::Codex连接;
 use super::重试默认值::配置域重试默认值;
@@ -12,6 +13,25 @@ use tokio::sync::Semaphore;
 pub const 原生最大重试次数: u64 = 100;
 const 配置请求时限: Duration = Duration::from_secs(10);
 const 无界连接重试键: &str = "unbounded_connection_retries";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct 新会话重试配置凭证([u8; 32]);
+
+impl 新会话重试配置凭证 {
+    fn 从官方配置(响应: &Value) -> Result<Self, 重试配置错误> {
+        let 配置 = 响应
+            .get("config")
+            .filter(|配置| 配置.is_object())
+            .ok_or(重试配置错误::配置无效)?;
+        let 配置层 = 响应
+            .get("layers")
+            .filter(|层| 层.is_array())
+            .ok_or(重试配置错误::配置无效)?;
+        let 内容 =
+            serde_json::to_vec(&(配置, 配置层)).map_err(|_| 重试配置错误::配置无效)?;
+        Ok(Self(Sha256::digest(内容).into()))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum 重试类别 {
@@ -156,10 +176,31 @@ impl<'a> Codex重试配置<'a> {
         参数: &mut Map<String, Value>,
         默认值: 配置域重试默认值,
         文件检查额度: Arc<Semaphore>,
-    ) -> Result<(), 重试配置错误> {
+    ) -> Result<Option<新会话重试配置凭证>, 重试配置错误> {
         if 默认值 == 配置域重试默认值::default() {
-            return Ok(());
+            return Ok(None);
         }
+        let 响应 = self.读取已校验配置(文件检查额度).await?;
+        if !填充新会话默认值(参数, &响应["config"], 默认值)? {
+            return Ok(None);
+        }
+        新会话重试配置凭证::从官方配置(&响应).map(Some)
+    }
+
+    /// 仅在 Twinny 实际向新会话补充过默认值时核对启动前后的官方快照。
+    pub async fn 核对新会话配置(
+        &self,
+        启动前: 新会话重试配置凭证,
+        文件检查额度: Arc<Semaphore>,
+    ) -> Result<bool, 重试配置错误> {
+        let 响应 = self.读取已校验配置(文件检查额度).await?;
+        Ok(启动前 == 新会话重试配置凭证::从官方配置(&响应)?)
+    }
+
+    async fn 读取已校验配置(
+        &self,
+        文件检查额度: Arc<Semaphore>,
+    ) -> Result<Value, 重试配置错误> {
         let 响应 = self.读取官方配置().await?;
         let 预期 = self.用户配置文件.clone();
         let 许可 = 文件检查额度
@@ -170,11 +211,10 @@ impl<'a> Codex重试配置<'a> {
             校验用户配置域(&响应, &预期)?;
             Ok::<_, 重试配置错误>(响应)
         });
-        let 响应 = tokio::time::timeout(配置请求时限, 检查)
+        tokio::time::timeout(配置请求时限, 检查)
             .await
             .map_err(|_| 重试配置错误::读取失败)?
-            .map_err(|_| 重试配置错误::读取失败)??;
-        填充新会话默认值(参数, &响应["config"], 默认值)
+            .map_err(|_| 重试配置错误::读取失败)?
     }
 
     /// 由 App Server 按版本原子更新用户配置，不重新载入已运行的线程。
@@ -350,7 +390,7 @@ fn 填充新会话默认值(
     参数: &mut Map<String, Value>,
     官方配置: &Value,
     默认值: 配置域重试默认值,
-) -> Result<(), 重试配置错误> {
+) -> Result<bool, 重试配置错误> {
     let 会话配置 = 参数.get("config");
     if 会话配置.is_some_and(|值| !值.is_null() && !值.is_object()) {
         return Err(重试配置错误::配置无效);
@@ -367,7 +407,7 @@ fn 填充新会话默认值(
             })
         })
     }) {
-        return Ok(());
+        return Ok(false);
     }
     let 供应商 = 参数
         .get("modelProvider")
@@ -378,7 +418,7 @@ fn 填充新会话默认值(
         .to_owned();
     let 供应商 = 供应商.as_str();
     if 检查内置供应商(供应商).is_err() {
-        return Ok(());
+        return Ok(false);
     }
     let 内联供应商 = 会话配置
         .and_then(|配置| 配置.get("model_providers"))
@@ -415,7 +455,8 @@ fn 填充新会话默认值(
         Some((类别, 键, json!(次数)))
     })
     .collect();
-    if !补充.is_empty() {
+    let 有补充 = !补充.is_empty();
+    if 有补充 {
         let 配置 = 参数.entry("config").or_insert(Value::Null);
         if 配置.is_null() {
             *配置 = json!({});
@@ -434,7 +475,7 @@ fn 填充新会话默认值(
             }
         }
     }
-    Ok(())
+    Ok(有补充)
 }
 
 fn 是域连接修改(修改: 重试配置修改) -> bool {
