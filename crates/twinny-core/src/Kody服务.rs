@@ -682,6 +682,17 @@ impl Kody服务 {
                                 "pullRequest":拉取请求协议值(&定位.拉取请求),
                             }));
                         }
+                        let 写入目标 = tokio::time::timeout_at(
+                            上下文.截止时间.into(),
+                            self.读取拉取请求(&定位.仓库, 定位.拉取请求.编号, None, 上下文),
+                        )
+                        .await
+                        .map_err(|_| {
+                            Kody执行错误::请求过期("评论前 Pull Request 查询")
+                        })??;
+                        if 写入目标 != 定位.拉取请求 {
+                            return Err(Kody执行错误::拉取请求状态已变化);
+                        }
                         let 决定 = self
                             .审查协调器
                             .lock()

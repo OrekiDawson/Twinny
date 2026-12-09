@@ -2495,7 +2495,6 @@ mod tests {
         }
     }
 
-
     #[tokio::test]
     async fn 票据超限不触及上游发送边界() {
         let 目录 = std::env::temp_dir().join(format!(

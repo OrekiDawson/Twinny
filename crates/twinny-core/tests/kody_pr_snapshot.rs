@@ -263,6 +263,7 @@ case "$1 $2" in
       : > history-ready
       while [ ! -f history-continue ]; do sleep 0.01; done
     fi
+    if [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史并发推送 ] && [ "$count" -eq 5 ]; then : > changed; fi
     if [ -f external-active ]; then printf '{"runs":[{"automationExecution":{"status":"pending"}}],"truncated":false}\n'; exit 0; fi
     if { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 读取历史时头提交变化 ] && [ "$count" -eq 2 ]; } || { [ "$TWINNY_TEST_SNAPSHOT_CHANGE" = 最终历史时头提交变化 ] && [ "$count" -eq 3 ]; }; then : > changed; fi
     case "$TWINNY_TEST_SNAPSHOT_CHANGE:$count" in
@@ -350,7 +351,9 @@ esac
         std::fs::read_to_string(根.0.join("预留锁竞争结果")).unwrap(),
         if matches!(变化, "lock" | "timeout") {
             "contended\n"
-        } else if matches!(变化, "none" | "写入前历史并发变化" | "last-view-active") {
+        } else if matches!(变化, "none" | "最终历史并发推送") {
+            "contended\ncontended\ncontended\ncontended\ncontended\n"
+        } else if matches!(变化, "写入前历史并发变化" | "last-view-active") {
             "contended\ncontended\ncontended\ncontended\n"
         } else if 变化 == "最终历史时头提交变化" {
             "contended\ncontended\ncontended\n"
@@ -414,6 +417,10 @@ esac
                 ["view", "view", "view", "view"]
             );
             assert_eq!(历史调用.lines().count(), 3);
+        } else if 变化 == "最终历史并发推送" {
+            assert_eq!(调用.lines().collect::<Vec<_>>(), ["view"; 6]);
+            assert_eq!(历史调用.lines().count(), 5);
+            assert!(!根.0.join("评论时锁竞争结果").exists());
         } else if 变化 == "写入前历史并发变化" {
             assert_eq!(
                 调用.lines().collect::<Vec<_>>(),
@@ -434,7 +441,7 @@ esac
         );
         assert_eq!(
             调用.lines().collect::<Vec<_>>(),
-            ["view", "view", "view", "view", "view", "comment"]
+            ["view", "view", "view", "view", "view", "view", "comment"]
         );
         assert_eq!(历史调用.lines().count(), 5);
     }
@@ -497,6 +504,11 @@ fn 写入前历史读取期间并发推送时不发送评论() {
 }
 
 #[test]
+fn 最终历史查询时头提交变化不发送评论() {
+    隔离运行("最终历史并发推送");
+}
+
+#[test]
 fn 锁内快照不变时可以发送评论() {
     隔离运行("none");
 }
@@ -540,6 +552,7 @@ async fn 隔离子进程() {
             | "读取历史时头提交变化"
             | "最终历史时头提交变化"
             | "写入前历史并发变化"
+            | "最终历史并发推送"
             | "timeout"
             | "最终复核发现进行中审查"
             | "last-view-active"
