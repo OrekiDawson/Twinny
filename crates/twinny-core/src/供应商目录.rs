@@ -46,14 +46,18 @@ pub fn 生成供应商预览(
             };
             端口有效
                 && 主机.contains('.')
-                && 主机.trim_end_matches('.').split('.').all(|标签| {
-                    !标签.is_empty()
-                        && !标签.starts_with('-')
-                        && !标签.ends_with('-')
-                        && 标签
-                            .bytes()
-                            .all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
-                })
+                && 主机
+                    .strip_suffix('.')
+                    .unwrap_or(主机)
+                    .split('.')
+                    .all(|标签| {
+                        !标签.is_empty()
+                            && !标签.starts_with('-')
+                            && !标签.ends_with('-')
+                            && 标签
+                                .bytes()
+                                .all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
+                    })
         })
         || 地址.bytes().any(|值| {
             值.is_ascii_whitespace()
@@ -125,6 +129,7 @@ mod tests {
             "https://gateway.example:0/v2",
             "https://gateway.example:/v2",
             "https://gateway..example/v2",
+            "https://gateway.example../v2",
         ] {
             assert!(
                 生成供应商预览("kimiarena", 地址, None, None).is_err(),

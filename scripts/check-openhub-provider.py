@@ -52,11 +52,11 @@ def main():
         if current["openHubSourceCommit"] != args.commit:
             parser.exit(1, f"{args.provider} 的 openHubSourceCommit 与核对提交不符\n")
         git = ["git", "--no-replace-objects", "-C", str(args.openhub), "cat-file"]
-        env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
-        size = int(subprocess.check_output([*git, "-s", 来源对象], env=env))
+        子进程环境 = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        size = int(subprocess.check_output([*git, "-s", 来源对象], env=子进程环境))
         if size <= 0 or size > MAX_SOURCE_BYTES:
             parser.exit(1, "OpenHub 目录大小不在核验范围内\n")
-        upstream = json.loads(subprocess.check_output([*git, "blob", 来源对象], env=env))
+        upstream = json.loads(subprocess.check_output([*git, "blob", 来源对象], env=子进程环境, encoding="utf-8"))
         if upstream["schemaVersion"] != 1:
             parser.exit(1, "上游目录版本不受支持\n")
         fields = [twinny for origin, twinny in COMMON_FIELDS if upstream[origin] != current[twinny]]
