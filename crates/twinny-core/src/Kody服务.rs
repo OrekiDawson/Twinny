@@ -1570,6 +1570,18 @@ impl Kody服务 {
         Ok(())
     }
 
+    /// 仅从所打开工作树读取远端。凭据及原始 URL 不返回至界面。
+    pub async fn 工作树GitHub仓库(
+        &self, 工作树: &Path,
+    ) -> Result<Vec<(String, String)>, Kody执行错误> {
+        let 输出 = self.运行文本(
+            &self.git程序,
+            &["-C", 路径文本(工作树)?, "remote", "-v"],
+            None,
+        ).await?;
+        Ok(读取工作树远端(&输出))
+    }
+
     async fn 运行文本(
         &self,
         程序: &Path,
@@ -2220,6 +2232,22 @@ pub fn 解析远端仓库(远端: &str) -> Option<仓库身份> {
         .or_else(|| 远端.strip_prefix("ssh://git@github.com/"))
         .or_else(|| 远端.strip_prefix("git@github.com:"))?;
     仓库身份::解析(路径.trim_end_matches(".git")).ok()
+}
+
+fn 读取工作树远端(输出: &str) -> Vec<(String, String)> {
+    输出.lines().filter_map(|行| {
+        let (远端, 地址) = 行.split_once('\t')?;
+        let 地址 = 地址.strip_suffix(" (fetch)")?;
+        let 仓库 = 解析远端仓库(地址)?.全名();
+        let (所有者, 名称) = 仓库.split_once('/')?;
+        if 远端.is_empty() || 远端.chars().any(char::is_control)
+            || !所有者.bytes().all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
+            || !名称.bytes().all(|值| 值.is_ascii_alphanumeric() || matches!(值, b'-' | b'.' | b'_'))
+        {
+            return None;
+        }
+        Some((远端.to_owned(), 仓库))
+    }).collect()
 }
 
 fn 校验分页快照(

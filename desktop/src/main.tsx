@@ -33,20 +33,31 @@ function coverageLabel(coverage: ReturnType<typeof coverageForResults>): string 
   }
 }
 
-function ReviewPanel() {
-  const [workspace, setWorkspace] = useState("");
+function ReviewPanel({ workspace }: { workspace: string }) {
+  const [repositories, setRepositories] = useState<[string, string][] | null>(null);
+  const [repositoryError, setRepositoryError] = useState(false);
+  const [repository, setRepository] = useState("");
+  useEffect(() => {
+    let active = true;
+    invoke<[string, string][]>("project_repositories", { workspace }).then(items => {
+      if (!active) return;
+      setRepositories(items);
+      if (items.length === 1) setRepository(items[0][1]);
+    }, () => { if (active) setRepositoryError(true); });
+    return () => { active = false; };
+  }, [workspace]);
   const [pr, setPr] = useState("");
   const [status, setStatus] = useState<ReviewStatus | null>(null);
   const [findings, setFindings] = useState<Findings | null>(null);
   const [statusError, setStatusError] = useState(false);
   const [findingsError, setFindingsError] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [target, setTarget] = useState<{workspace: string; pr: number | null} | null>(null);
+  const [target, setTarget] = useState<{workspace: string; repository: string; pr: number} | null>(null);
   async function refresh(event: React.FormEvent) {
     event.preventDefault();
-    const number = pr ? Number(pr) : null;
-    if (number !== null && (!Number.isSafeInteger(number) || number < 1)) return;
-    const selected = { workspace: workspace.trim(), pr: number };
+    const number = Number(pr);
+    if (!repository || !Number.isSafeInteger(number) || number < 1) return;
+    const selected = { workspace, repository, pr: number };
     setTarget(selected); setStatus(null); setFindings(null); setStatusError(false); setFindingsError(false); setLoading(true);
     const [review, opinions] = await Promise.allSettled([
       invoke<ReviewStatus>("read_kody", { ...selected, kind: "status", next: null }),
@@ -66,17 +77,30 @@ function ReviewPanel() {
     } catch { setFindingsError(true); }
     finally { setLoading(false); }
   }
-  return <><h2>{t.review}</h2><form onSubmit={refresh}>
-    <label htmlFor="review-workspace">{t.reviewWorkspace}</label><input id="review-workspace" value={workspace} onChange={e => setWorkspace(e.target.value)} disabled={loading} required />
-    <label htmlFor="review-pr">{t.reviewPr}</label><input id="review-pr" type="number" min="1" step="1" value={pr} onChange={e => setPr(e.target.value)} disabled={loading} />
-    <button disabled={loading || !workspace.trim()}>{t.reviewRefresh}</button>
-  </form>
+  return <><h2>{t.review}</h2>
+    {repositoryError && <p role="alert">{t.reviewRepositoryUnavailable}</p>}
+    {repositories?.length === 0 && <p>{t.reviewRepositoryNone}</p>}
+    {repositories && repositories.length > 0 && <form onSubmit={refresh}>
+      <label>{t.reviewRepository}
+        <select value={repository} disabled={loading} onChange={event => {
+          setRepository(event.target.value);
+          setStatus(null); setFindings(null); setTarget(null); setStatusError(false); setFindingsError(false);
+        }}>
+          <option value="">{t.reviewRepositoryChoose}</option>
+          {repositories.map(([remote, name]) => <option key={remote} value={name}>{remote} · {name}</option>)}
+        </select>
+      </label>
+      <label htmlFor="review-pr">{t.reviewPr}</label>
+      <input id="review-pr" type="number" min="1" step="1" value={pr} disabled={loading} required
+        onChange={event => { setPr(event.target.value); setTarget(null); setStatus(null); setFindings(null); }} />
+      <button disabled={loading || !repository || !pr}>{t.reviewRefresh}</button>
+    </form>}
     {loading && <p role="status">{t.reviewLoading}</p>}
     {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
     {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {coverageLabel(coverageForResults(status.coverage, status, findings))}</p><p>{t.reviewCoverageNotice}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</p>{status.activeReview && <p>{t.reviewActive}: {reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</p>}{status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? ` · ${record.createdAt}` : ""}</small></li>)}</ul></>}{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
     {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
     {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><strong>{item.author || t.reviewUnknown}</strong><small>{reviewField(item.kind, locale)} · {reviewField(item.status, locale)} · {reviewField(item.severity, locale)}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
-    {!loading && !status && !findings && !statusError && !findingsError && <p>{t.reviewUnavailable}</p>}
+    {!repositories && !repositoryError && <p role="status">{t.reviewLoading}</p>}
   </>;
 }
 
@@ -290,7 +314,9 @@ function App() {
         <summary ref={settingsSummary}>{t.settings}</summary>
         <ProviderPresets labels={t.providers} /><RetrySettings labels={t.retry} />
       </details>{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{reviewField(history.status, locale)}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening || mode === "personalAssistant"} maxLength={65536} /><button type="submit" disabled={opening || mode === "personalAssistant" || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{mode === "personalAssistant" && <p>{t.sendUnavailable}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && mode === "project" && scope && <p>{t.activityUnavailable}</p>}</section>
-      {mode === "project" && <aside><ReviewPanel /><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>}
+      {mode === "project" && <aside>{scope?.mode === "project"
+        ? <ReviewPanel key={scope.directory} workspace={scope.directory} />
+        : <><h2>{t.review}</h2><p>{t.reviewOpenProject}</p></>}<h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>}
     </main>
   </div>;
 }

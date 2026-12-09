@@ -59,9 +59,7 @@
     "error": "Error",
     "activityUnavailable": "Execution activity unavailable",
     "review": "Kody review",
-    "reviewUnavailable": "Review data unavailable",
-    "reviewWorkspace": "Git worktree",
-    "reviewPr": "Pull request number (optional)",
+    "reviewPr": "Pull request number",
     "reviewRefresh": "Load review",
     "reviewLoading": "Loading review",
     "reviewStatusUnavailable": "Review status unavailable",
@@ -182,7 +180,12 @@
       "window": "Window",
       "minimize": "Minimize",
       "bringAll": "Bring all to front"
-    }
+    },
+    "reviewRepository": "PR target repository",
+    "reviewRepositoryChoose": "Select a remote repository",
+    "reviewRepositoryUnavailable": "Couldn’t read this project’s Git remotes.",
+    "reviewRepositoryNone": "This project has no GitHub remotes.",
+    "reviewOpenProject": "Open a project to view Kody reviews."
   },
   "zh-CN": {
     "retry": {
@@ -244,9 +247,7 @@
     "error": "错误",
     "activityUnavailable": "执行动态不可用",
     "review": "Kody 审查",
-    "reviewUnavailable": "审查数据不可用",
-    "reviewWorkspace": "Git 工作树",
-    "reviewPr": "拉取请求编号（可选）",
+    "reviewPr": "拉取请求编号",
     "reviewRefresh": "读取审查",
     "reviewLoading": "正在读取审查",
     "reviewStatusUnavailable": "审查状态不可用",
@@ -367,6 +368,11 @@
       "window": "窗口",
       "minimize": "最小化",
       "bringAll": "全部置于前台"
-    }
+    },
+    "reviewRepository": "拉取请求目标仓库",
+    "reviewRepositoryChoose": "选择远端仓库",
+    "reviewRepositoryUnavailable": "无法读取此项目的 Git 远端。",
+    "reviewRepositoryNone": "此项目没有 GitHub 远端。",
+    "reviewOpenProject": "打开项目后可查看 Kody 审查。"
   }
 }

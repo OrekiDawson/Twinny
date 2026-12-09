@@ -56,7 +56,7 @@
 
 ## GitHub 服务
 
-统一 Rust 服务处理 GitHub 认证、权限、网络、分页和错误。所有正式入口、Kody、个人助理备份、自动化及发行复用，按能力从既有 gh/Python 调用渐进迁移。优先核对和复用 GitHub Desktop、GitHub CLI、Octocrab 与 Rocket 的适用实现，Tauri 与 Rust 核心承载产品。认证、许可和功能范围详见 [GitHub 集成规范](../github-integration.md)。
+统一 Rust 服务处理 GitHub 认证、权限、网络、分页和错误。所有正式入口、Kody、个人助理备份、自动化及发行复用，按能力从既有 gh/Python 调用渐进迁移。项目工作台按实际工作目录、远端和绑定限定仓库范围，多远端由用户选择。Fork 当前仓库、上游和 PR 目标独立识别，切换项目时切换上下文。个人助理继续选择独立专用私有仓库。优先核对和复用 GitHub Desktop、GitHub CLI、Octocrab 与 Rocket 的适用实现，Tauri 与 Rust 核心承载产品。认证、许可和功能范围详见 [GitHub 集成规范](../github-integration.md)。
 
 ## 个人助理与 GitHub 备份
 

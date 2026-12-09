@@ -49,16 +49,33 @@ async fn kody_appearance(
 }
 
 #[tauri::command]
+async fn project_repositories(
+    workspace: String, service: tauri::State<'_, Kody服务>,
+) -> Result<Vec<(String, String)>, &'static str> {
+    let directory = personal_workspace::核验工作目录(&PathBuf::from(workspace))
+        .map_err(|_| "invalid_target")?;
+    service.工作树GitHub仓库(&directory).await.map_err(|_| "repository_unavailable")
+}
+
+#[tauri::command]
 async fn read_kody(
     workspace: String,
-    pr: Option<u64>,
+    repository: String,
+    pr: u64,
     kind: String,
     next: Option<String>,
     service: tauri::State<'_, Kody服务>,
 ) -> Result<Value, &'static str> {
-    read_kody_inner(workspace, pr, kind, next, &service).await
+    let directory = personal_workspace::核验工作目录(&PathBuf::from(&workspace))
+        .map_err(|_| "invalid_target")?;
+    let repositories = service.工作树GitHub仓库(&directory).await.map_err(|_| "repository_unavailable")?;
+    if pr == 0 || !repositories.iter().any(|(_, name)| name == &repository) {
+        return Err("invalid_target");
+    }
+    read_scoped_kody(directory, Some(&repository), Some(pr), kind, next, &service).await
 }
 
+#[cfg(test)]
 async fn read_kody_inner(
     workspace: String,
     pr: Option<u64>,
@@ -66,12 +83,27 @@ async fn read_kody_inner(
     next: Option<String>,
     service: &Kody服务,
 ) -> Result<Value, &'static str> {
-    let 根目录 = PathBuf::from(workspace);
+    read_scoped_kody(PathBuf::from(workspace), None, pr, kind, next, service).await
+}
+
+async fn read_scoped_kody(
+    根目录: PathBuf, repository: Option<&str>, pr: Option<u64>, kind: String,
+    next: Option<String>, service: &Kody服务,
+) -> Result<Value, &'static str> {
     if !根目录.is_absolute() || !根目录.is_dir() || pr == Some(0) { return Err("invalid_target"); }
+    let repo_argument = repository.map(|name| format!(" --repo {name}")).unwrap_or_default();
+    let pr_argument = pr.map(|n| format!(" --pr {n}")).unwrap_or_default();
     let 输入 = match (kind.as_str(), next) {
-        ("status", None) => format!("/kody status{}", pr.map(|n| format!(" --pr {n}")).unwrap_or_default()),
-        ("findings", None) => format!("/kody findings{}", pr.map(|n| format!(" --pr {n}")).unwrap_or_default()),
-        ("findings", Some(续页)) if matches!(解析斜杠命令(&续页), Ok(命令::Kody(Kody命令::意见 { 筛选, .. })) if 筛选.快照.is_some()) => 续页,
+        ("status", None) => format!("/kody status{repo_argument}{pr_argument}"),
+        ("findings", None) => format!("/kody findings{repo_argument}{pr_argument}"),
+        ("findings", Some(续页)) if matches!(
+            解析斜杠命令(&续页),
+            Ok(命令::Kody(Kody命令::意见 { 目标, 筛选 })) if 筛选.快照.is_some()
+                && repository.is_none_or(|name| {
+                    目标.仓库.as_ref().is_some_and(|repo| repo.全名() == name)
+                })
+                && pr.is_none_or(|number| 目标.拉取请求 == Some(number))
+        ) => 续页,
         _ => return Err("invalid_request"),
     };
     let 上下文 = Kody运行上下文 {
@@ -1060,7 +1092,7 @@ fn main() {
         })
         .manage(Kody服务::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

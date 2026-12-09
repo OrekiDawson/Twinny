@@ -110,7 +110,7 @@ Windows、Linux 保留原生窗口内菜单或平台一致的菜单。Linux 仅�
 
 #### GitHub 管理
 
-设置中心提供统一 GitHub 账号入口，默认 OAuth，同时提供 fine-grained 和 classic PAT 的安全输入。显示真实认证方式、账号、连接、权限及缺少授权的处理方法。项目工作台按场景呈现已交付的仓库、拉取请求、议题、Actions 和 Releases。GitHub 术语参考官方界面及成熟客户端，AI 开发术语参考 Codex Desktop，视觉统一使用 Twinny MD3。个人助理以备份为界。详见 [GitHub 集成规范](../github-integration.md)。
+设置中心提供统一 GitHub 账号入口，默认 OAuth，同时提供 fine-grained 和 classic PAT 的安全输入。显示真实认证方式、账号、连接、权限及缺少授权的处理方法。项目工作台只呈现当前打开仓库的已交付信息、分支、变更、拉取请求、议题、Actions、Releases、门禁和 Kody 审查。多个远端提供明确选择，Fork 当前仓库、上游与 PR 目标分开呈现。切换项目时清空前一项目的仓库及 PR 状态。账号能力与项目界面范围独立。GitHub 术语参考官方界面及成熟客户端，AI 开发术语参考 Codex Desktop，视觉统一使用 Twinny MD3。个人助理以备份为界。详见 [GitHub 集成规范](../github-integration.md)。
 
 #### 个人助理
 
