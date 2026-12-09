@@ -14,6 +14,19 @@ use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
 use twinny_core::personal_workspace;
+use twinny_core::provider_catalog;
+
+#[tauri::command]
+fn provider_presets() -> Result<Value, &'static str> {
+    serde_json::from_str(provider_catalog::内置供应商目录).map_err(|_| "catalog_unavailable")
+}
+
+#[tauri::command]
+fn preview_provider(
+    provider: String, endpoint: String, model: Option<String>, effort: Option<String>,
+) -> Result<provider_catalog::Provider配置预览, &'static str> {
+    provider_catalog::生成供应商预览(&provider, &endpoint, model.as_deref(), effort.as_deref())
+}
 use twinny_core::kody_appearance::{Kody外观快照, Kody外观操作, Kody外观存储};
 
 #[tauri::command]
@@ -1035,7 +1048,7 @@ fn main() {
             Ok(())
         })
         .manage(Kody服务::default())
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

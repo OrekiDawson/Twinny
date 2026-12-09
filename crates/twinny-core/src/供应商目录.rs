@@ -1,0 +1,110 @@
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// 共享目录供各入口消费。能力证据只说明当前核验层次。
+pub const 内置供应商目录: &str = include_str!("../../../configs/providers/catalog.json");
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider配置预览 {
+    pub name: String,
+    pub profile: String,
+}
+
+/// 预览独立 Codex profile，调用方不得自动启用或写回用户配置。
+pub fn 生成供应商预览(
+    供应商: &str,
+    地址: &str,
+    模型: Option<&str>,
+    推理强度: Option<&str>,
+) -> Result<Provider配置预览, &'static str> {
+    let 目录: Value = serde_json::from_str(内置供应商目录).map_err(|_| "catalog_unavailable")?;
+    let 条目 = 目录["providers"]
+        .as_array()
+        .and_then(|条目| 条目.iter().find(|条目| 条目["id"].as_str() == Some(供应商)))
+        .ok_or("provider_unavailable")?;
+    let 名称 = 条目["name"].as_str().ok_or("catalog_unavailable")?;
+    let 默认地址 = 条目["codexBaseUrl"].as_str().ok_or("catalog_unavailable")?;
+    let 密钥变量 = 条目["keyEnvironmentVariable"]
+        .as_str()
+        .ok_or("catalog_unavailable")?;
+    let 地址 = if 地址.is_empty() {
+        默认地址
+    } else {
+        地址
+    };
+    if 地址.len() > 2048
+        || !地址.strip_prefix("https://").is_some_and(|路径| {
+            let 主机 = 路径.split('/').next().unwrap_or_default();
+            !主机.is_empty()
+                && 主机.contains('.')
+                && 主机
+                    .bytes()
+                    .all(|值| 值.is_ascii_alphanumeric() || matches!(值, b'.' | b'-' | b':'))
+        })
+        || 地址.bytes().any(|值| {
+            值.is_ascii_whitespace()
+                || 值.is_ascii_control()
+                || matches!(值, b'@' | b'?' | b'#' | b'\\')
+        })
+    {
+        return Err("invalid_base_url");
+    }
+    if 模型.is_some_and(|名| 名.is_empty() || 名.len() > 256 || 名.chars().any(char::is_control))
+    {
+        return Err("invalid_model");
+    }
+    if 推理强度.is_some_and(|值| !matches!(值, "minimal" | "low" | "medium" | "high" | "xhigh"))
+    {
+        return Err("invalid_reasoning_effort");
+    }
+
+    let mut 内容 = format!("model_provider = {}\n", json!(供应商));
+    if let Some(模型) = 模型 {
+        内容.push_str(&format!("model = {}\n", json!(模型)));
+    }
+    if let Some(推理强度) = 推理强度 {
+        内容.push_str(&format!("model_reasoning_effort = {}\n", json!(推理强度)));
+    }
+    内容.push_str(&format!(
+        "\n[model_providers.{供应商}]\nname = {}\nbase_url = {}\nenv_key = {}\nwire_api = \"responses\"\nrequires_openai_auth = false\n",
+        json!(名称), json!(地址), json!(密钥变量),
+    ));
+    Ok(Provider配置预览 {
+        name: 名称.into(),
+        profile: 内容,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 默认使用公开端点且不会指定模型或凭据() {
+        let 候选 = 生成供应商预览("kimiarena", "", None, None).unwrap();
+        assert_eq!(候选.name, "kimi的赛车小铺");
+        assert!(
+            候选
+                .profile
+                .contains("base_url = \"https://kimiarena.com/v1\"")
+        );
+        assert!(候选.profile.contains("wire_api = \"responses\""));
+        assert!(!候选.profile.contains("model = "));
+        assert!(!候选.profile.contains("experimental_bearer_token"));
+        let 配置 = 生成供应商预览(
+            "kimiarena",
+            "https://gateway.example/v2",
+            Some("chosen-model"),
+            Some("high"),
+        )
+        .unwrap();
+        assert!(配置.profile.contains("model = \"chosen-model\""));
+        assert!(
+            配置
+                .profile
+                .contains("base_url = \"https://gateway.example/v2\"")
+        );
+        assert!(生成供应商预览("kimiarena", "https://secret@example.org/v1", None, None).is_err());
+    }
+}

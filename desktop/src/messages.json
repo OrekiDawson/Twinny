@@ -136,7 +136,30 @@
     "directoryMissing": "This working directory no longer exists.",
     "directoryDenied": "Twinny can’t access this directory. Check its permissions.",
     "directoryInvalid": "Enter the full path to an existing directory.",
-    "directoryUnavailable": "Check the working directory path and try again."
+    "directoryUnavailable": "Check the working directory path and try again.",
+    "providers": {
+      "title": "Provider presets",
+      "provider": "Model provider",
+      "select": "Select provider",
+      "endpoint": "API address",
+      "model": "Model (optional)",
+      "effort": "Reasoning effort",
+      "reset": "Restore default",
+      "efforts": {
+        "": "Inherit",
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra high"
+      },
+      "keyVariable": "API key environment variable",
+      "preview": "Preview Codex profile",
+      "profile": "Codex profile preview",
+      "unverified": "The API endpoint requires a key. This provider still needs a live inference test.",
+      "invalid": "Check the API address, model and reasoning effort.",
+      "unavailable": "Provider presets are unavailable."
+    }
   },
   "zh-CN": {
     "retry": {
@@ -275,6 +298,29 @@
     "directoryMissing": "此工作目录已不存在。",
     "directoryDenied": "无法访问此目录。请检查目录权限。",
     "directoryInvalid": "请输入现有目录的完整路径。",
-    "directoryUnavailable": "请检查工作目录路径后重试。"
+    "directoryUnavailable": "请检查工作目录路径后重试。",
+    "providers": {
+      "title": "供应商预设",
+      "provider": "模型供应商",
+      "select": "选择供应商",
+      "endpoint": "API 地址",
+      "model": "模型（可选）",
+      "effort": "推理强度",
+      "reset": "恢复默认",
+      "efforts": {
+        "": "继承",
+        "minimal": "最低",
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "xhigh": "极高"
+      },
+      "keyVariable": "API Key 环境变量",
+      "preview": "预览 Codex 配置",
+      "profile": "Codex 配置预览",
+      "unverified": "接口需要 API Key。此供应商的真实推理尚待验证。",
+      "invalid": "请检查 API 地址、模型及推理强度。",
+      "unavailable": "无法读取供应商预设。"
+    }
   }
 }
