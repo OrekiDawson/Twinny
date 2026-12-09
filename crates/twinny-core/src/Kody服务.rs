@@ -306,6 +306,22 @@ impl Default for Kody服务 {
     }
 }
 
+pub struct 已授权审查命令(Kody命令);
+
+impl 已授权审查命令 {
+    pub fn 解析(输入: &str, 调用者: Kody调用者) -> Result<Self, Kody执行错误> {
+        let 命令::Kody(命令) = 解析斜杠命令(输入)?;
+        if 调用者 != Kody调用者::宿主 && !matches!(命令, Kody命令::帮助 { .. }) {
+            return Err(Kody执行错误::权限拒绝);
+        }
+        Ok(Self(命令))
+    }
+
+    pub fn 是帮助(&self) -> bool {
+        matches!(self.0, Kody命令::帮助 { .. })
+    }
+}
+
 impl Kody服务 {
     pub fn 使用程序(kodus: PathBuf, gh: PathBuf, git: PathBuf) -> Self {
         Self {
@@ -326,7 +342,15 @@ impl Kody服务 {
         输入: &str,
         上下文: &Kody运行上下文,
     ) -> Result<Value, Kody执行错误> {
-        let 命令::Kody(命令) = 解析斜杠命令(输入)?;
+        let 命令 = 已授权审查命令::解析(输入, 上下文.调用者)?;
+        self.执行已授权(命令, 上下文).await
+    }
+
+    pub async fn 执行已授权(
+        &self,
+        已授权审查命令(命令): 已授权审查命令,
+        上下文: &Kody运行上下文,
+    ) -> Result<Value, Kody执行错误> {
         if matches!(&命令, Kody命令::帮助 { .. }) {
             let 结果 = json!({
                 "command": 命令协议值(&crate::command_router::命令::Kody(命令.clone())),

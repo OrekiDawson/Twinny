@@ -15,13 +15,15 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use twinny_core::Kody服务::{Kody执行错误, Kody服务, Kody调用者, Kody运行上下文};
+use twinny_core::Kody服务::{
+    Kody执行错误, Kody服务, Kody调用者, Kody运行上下文, 已授权审查命令
+};
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::connection::Codex连接;
 use twinny_core::codex::goal_controller::{
@@ -82,7 +84,7 @@ const 每会话_KODY请求上限: usize = 4;
 
 struct Kody待派发请求 {
     编号: String,
-    输入: String,
+    命令: 已授权审查命令,
     上下文: Kody运行上下文,
 }
 
@@ -108,7 +110,12 @@ impl Kody会话排队 {
         }
     }
 
-    fn 完成(&mut self, 会话: &str) -> Option<Kody待派发请求> {
+    fn 完成(
+        &mut self, 会话: &str, 关停已到达: &AtomicBool
+    ) -> Option<Kody待派发请求> {
+        if 关停已到达.load(Ordering::Acquire) {
+            return None;
+        }
         let 下一项 = self.0.get_mut(会话)?.pop_front();
         if 下一项.is_none() {
             self.0.remove(会话);
@@ -164,7 +171,7 @@ fn 派发_kody请求(
     let 发送 = 发送.clone();
     tokio::spawn(async move {
         let Kody待派发请求 {
-            编号, 输入, 上下文
+            编号, 命令, 上下文
         } = 请求;
         let 剩余 = 上下文.截止时间.saturating_duration_since(Instant::now());
         let 帧 = if 剩余.is_zero() {
@@ -173,7 +180,7 @@ fn 派发_kody请求(
             kody拒绝帧(&编号, "COMMAND_EXPIRED", "Kody 命令剩余时间不足，未派发")
         } else {
             let mut 帧 = json!({"type":"command/executeResponse","requestId":编号});
-            match 服务.执行(&输入, &上下文).await {
+            match 服务.执行已授权(命令, &上下文).await {
                 Ok(结果) => 帧["result"] = 结果,
                 Err(错误) => 帧["error"] = kody错误协议值(&错误),
             }
@@ -282,6 +289,7 @@ struct 配置 {
     home: Option<PathBuf>,
     hook: Option<String>,
     客户端协议: Option<客户端协议>,
+    审查关停已到达: Arc<AtomicBool>,
     #[cfg(test)]
     测试闸门: Option<Arc<测试闸门>>,
 }
@@ -389,13 +397,32 @@ fn 解析参数() -> Result<配置, String> {
         home,
         hook,
         客户端协议,
+        审查关停已到达: Arc::new(AtomicBool::new(false)),
         #[cfg(test)]
         测试闸门: None,
     })
 }
 
 // 单独的阻塞线程允许调用方关闭管道或停止读取时，异步运行时仍能回收子进程。
-fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>) {
+fn 审查关停请求(帧: &Value) -> bool {
+    let Some(对象) = 帧.as_object() else {
+        return false;
+    };
+    match 帧.get("type").and_then(Value::as_str) {
+        Some("close") => 对象.len() == 1,
+        Some("command/drain") => {
+            对象.len() == 1
+                || (对象.len() == 2
+                    && 帧
+                        .get("requestId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|编号| !编号.is_empty() && 编号.len() <= 1024))
+        }
+        _ => false,
+    }
+}
+
+fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>, 审查关停: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut 输入 = BufReader::new(io::stdin().lock());
         loop {
@@ -411,6 +438,10 @@ fn 输入线程(发送: mpsc::Sender<Result<Value, &'static str>>) {
                 Err(_) => Err("input read failed"),
             };
             let 失败 = 消息.is_err();
+            if 消息.as_ref().is_ok_and(审查关停请求) {
+                // 在进入输入队列前发布，防止完成事件先派发下一条。
+                审查关停.store(true, Ordering::Release);
+            }
             if 发送.blocking_send(消息).is_err() || 失败 {
                 break;
             }
@@ -1529,7 +1560,7 @@ async fn 运行(
                 kody预算.释放(&编号);
                 if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                 if let Some(会话) = 会话
-                    && let Some(下一项) = kody会话队列.完成(&会话)
+                    && let Some(下一项) = kody会话队列.完成(&会话, &配置.审查关停已到达)
                 {
                     派发_kody请求(&kody服务, &kody发送, Some(会话), 下一项);
                 }
@@ -1833,8 +1864,7 @@ async fn 运行(
                     Some("command/drain") => {
                         let 编号 = 消息.get("requestId").and_then(Value::as_str)
                             .filter(|值| !值.is_empty() && 值.len() <= 1024);
-                        let 字段数 = 消息.as_object().map_or(0, |值| 值.len());
-                        if 字段数 != 1 && !(字段数 == 2 && 编号.is_some()) {
+                        if !审查关停请求(&消息) {
                             break Err("invalid command drain request".into());
                         }
                         kody接受请求 = false;
@@ -1847,12 +1877,12 @@ async fn 运行(
                     },
                     Some("command/execute") => {
                         let 编号 = 消息.get("requestId").and_then(Value::as_str).unwrap_or("").to_owned();
-                        if kody已关停 {
+                        if kody已关停 || 配置.审查关停已到达.load(Ordering::Acquire) {
                             let 帧 = kody拒绝帧(&编号, "COMMAND_UNAVAILABLE", "桥接已关停，命令未执行");
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
                         }
-                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let 输入 = 消息.get("input").and_then(Value::as_str).unwrap_or("");
                         let 工作树 = 消息.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 调用者 = 消息.get("actorProfile").and_then(Value::as_str).unwrap_or("");
                         let 截止毫秒 = 消息.get("deadlineEpochMs").and_then(Value::as_u64).unwrap_or(0);
@@ -1873,16 +1903,32 @@ async fn 运行(
                             && matches!(调用者, "host" | "guest")
                             && 截止毫秒 > 当前毫秒
                             && 截止毫秒 <= 当前毫秒.saturating_add(120_000)
-                            && !kody请求编号.contains(&编号)
-                            && kody请求编号.len() < 64;
+                            && !kody请求编号.contains(&编号);
                         if !有效 {
                             let 帧 = kody拒绝帧(&编号, "COMMAND_INVALID_REQUEST", "invalid or duplicate command execution request");
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
                         }
+                        let 调用者 = if 调用者 == "host" { Kody调用者::宿主 } else { Kody调用者::访客 };
+                        let 命令 = match 已授权审查命令::解析(输入, 调用者) {
+                            Ok(命令) => 命令,
+                            Err(错误) => {
+                                let 帧 = json!({"type":"command/executeResponse","requestId":编号,"error":kody错误协议值(&错误)});
+                                if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                                continue;
+                            }
+                        };
+                        // 帮助无需外部程序，也不占用会话的受保护队列。
+                        let 会话 = if 命令.是帮助() { None } else { 会话 };
                         let 队列已满 = 会话.is_some_and(|键| kody会话队列.已满(键));
-                        if 队列已满 || !kody预算.预留(&编号, 大小) {
+                        if 队列已满 || kody请求编号.len() >= 64 || !kody预算.预留(&编号, 大小) {
                             let 帧 = kody拒绝帧(&编号, "COMMAND_BUSY", "当前 Kody 命令队列已满，请稍后重试");
+                            if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                            continue;
+                        }
+                        if 配置.审查关停已到达.load(Ordering::Acquire) {
+                            kody预算.释放(&编号);
+                            let 帧 = kody拒绝帧(&编号, "COMMAND_UNAVAILABLE", "桥接已关停，命令未执行");
                             if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
                             continue;
                         }
@@ -1890,12 +1936,12 @@ async fn 运行(
                         let 当前时刻 = Instant::now();
                         let 请求 = Kody待派发请求 {
                             编号,
-                            输入,
+                            命令,
                             上下文: Kody运行上下文 {
                                 工作树: PathBuf::from(工作树),
                                 配置指纹: "native-context-v1".into(),
                                 范围指纹: "changed-files".into(),
-                                调用者: if 调用者 == "host" { Kody调用者::宿主 } else { Kody调用者::访客 },
+                                调用者,
                                 截止时间: 当前时刻 + Duration::from_millis(截止毫秒 - 当前毫秒),
                                 审查写入启动截止时间: Some(当前时刻 + Duration::from_millis(写入启动毫秒.saturating_sub(当前毫秒))),
                             }
@@ -2466,8 +2512,10 @@ async fn main() {
         return;
     }
     let (输入发送, 输入) = mpsc::channel(队列上限);
-    输入线程(输入发送);
     let 解析结果 = 解析参数();
+    if let Ok(配置) = &解析结果 {
+        输入线程(输入发送, 配置.审查关停已到达.clone());
+    }
     let (发送, 输出接收) = mpsc::channel(输出条数上限);
     let 输出发送 = 输出通道 {
         发送,
@@ -2614,7 +2662,7 @@ mod tests {
     fn 测试审查请求(编号: &str, 截止时间: Instant) -> Kody待派发请求 {
         Kody待派发请求 {
             编号: 编号.into(),
-            输入: "/kody help".into(),
+            命令: 已授权审查命令::解析("/kody help", Kody调用者::宿主).unwrap(),
             上下文: Kody运行上下文 {
                 工作树: ".".into(),
                 配置指纹: String::new(),
@@ -2628,6 +2676,7 @@ mod tests {
 
     #[test]
     fn 会话命令先进先出且关停只移除等待项() {
+        let 关停 = AtomicBool::new(false);
         let mut 队列 = Kody会话排队::default();
         let 请求 = |编号| 测试审查请求(编号, Instant::now() + Duration::from_secs(10));
         assert_eq!(队列.提交("甲", 请求("1")).unwrap().编号, "1");
@@ -2637,14 +2686,23 @@ mod tests {
         }
         assert!(队列.已满("甲"));
         assert_eq!(队列.提交("乙", 请求("5")).unwrap().编号, "5");
-        assert_eq!(队列.完成("甲").unwrap().编号, "2");
-        assert_eq!(队列.完成("甲").unwrap().编号, "3");
+        assert_eq!(队列.完成("甲", &关停).unwrap().编号, "2");
+        assert_eq!(队列.完成("甲", &关停).unwrap().编号, "3");
+        assert!(审查关停请求(
+            &json!({"type":"command/drain","requestId":"drain"})
+        ));
+        assert!(!审查关停请求(
+            &json!({"type":"command/drain","requestId":""})
+        ));
+        关停.store(true, Ordering::Release);
+        // 正在执行的命令完成后，仍把下一项留给关停处理。
+        assert!(队列.完成("甲", &关停).is_none());
         assert_eq!(
             队列.取消等待().map(|请求| 请求.编号).collect::<Vec<_>>(),
             ["4"]
         );
-        assert!(队列.完成("乙").is_none());
-        assert!(队列.完成("甲").is_none());
+        assert!(队列.完成("乙", &关停).is_none());
+        assert!(队列.完成("甲", &关停).is_none());
     }
 
     #[tokio::test]
@@ -2723,6 +2781,7 @@ mod tests {
             home: Some(目录.clone()),
             hook: None,
             客户端协议: None,
+            审查关停已到达: Arc::new(AtomicBool::new(false)),
             测试闸门: Some(Arc::new(测试闸门 {
                 引用: Mutex::new(None),
                 原始检查目录: None,
@@ -2926,11 +2985,12 @@ mod tests {
             home: Some(目录),
             hook: None,
             客户端协议: None,
+            审查关停已到达: Arc::new(AtomicBool::new(false)),
             测试闸门: Some(闸门),
         };
         println!();
         let (输入发送, 输入) = mpsc::channel(队列上限);
-        输入线程(输入发送);
+        输入线程(输入发送, 配置.审查关停已到达.clone());
         let (发送, 输出接收) = mpsc::channel(输出条数上限);
         let 输出发送 = 输出通道 {
             发送, 客户端: None
