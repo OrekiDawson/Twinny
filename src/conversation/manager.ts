@@ -53,7 +53,6 @@ import { logger as defaultLogger } from "../observability/logs.js";
 import { redactCredentialText } from "../observability/credentials.js";
 import { DEFAULT_PROFILE_EFFORT, DEFAULT_PROFILE_MODEL } from "../config/loader.js";
 import type { CodexRuntimeConfig } from "../codex/config.js";
-import type { 原生附件授权 } from "../codex/原生桥接传输.js";
 import type { CodexGoalUpdateSource } from "../codex/原生目标协议.js";
 import {
   formatLarkFeatureCheckIssueText,
@@ -897,6 +896,11 @@ export interface RuntimeControlBridge {
   scheduleUpgrade?: (channel?: UpgradeChannel) => Promise<TwinnyUpgradeScheduleResult>;
 }
 
+export interface 飞书附件授权 {
+  发送(文件: string, 类型: "img" | "video" | "file", 生成?: boolean): Promise<{ 标识: string; 文件名: string }>;
+  关闭(): void;
+}
+
 export interface ConversationManagerOptions {
   config: TwinnyConfig;
   repository: ConversationRepository;
@@ -906,7 +910,7 @@ export interface ConversationManagerOptions {
   larkUsers?: LarkUserDirectory;
   larkChats?: LarkChatDirectory;
   larkFiles?: LarkFileDownloader;
-  附件授权?: (工作区: string, 配置域: string) => Promise<原生附件授权>;
+  附件授权?: (工作区: string, 配置域: string) => Promise<飞书附件授权>;
   larkMessages?: LarkMessageReader;
   larkDocs?: LarkDocResolver;
   larkDocComments?: LarkDocCommentClient;
@@ -1166,7 +1170,7 @@ interface ActiveTurn {
   lastCodexError?: CodexErrorNotification;
   codexErrorCount?: number;
   generatedImagePaths: string[];
-  附件授权?: 原生附件授权;
+  附件授权?: 飞书附件授权;
   finalAgentMessageText?: string;
   processMessages: string[];
   sawAgentMessagePhase?: boolean;
@@ -1480,7 +1484,7 @@ export class ConversationManager {
   private static readonly recoveryPrompt = "Twinny daemon has beed reloaded, continue with the unfinished work.";
 
   private readonly states = new Map<string, ConversationState>();
-  private readonly 正在授权的附件 = new Set<原生附件授权>();
+  private readonly 正在授权的附件 = new Set<飞书附件授权>();
   private readonly nameLookupFailureCache = new Map<string, number>();
   private readonly pendingThreadNames = new Map<string, string>();
   private readonly workspaceSelectionsByThread = new Map<string, string[]>();
@@ -7225,6 +7229,7 @@ export class ConversationManager {
 
     state.active = undefined;
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     await this.clearReactionBestEffort(active);
     const card = active.card;
     if (card?.messageId && Date.now() < (card.rateLimitedUntilMs ?? 0)) {
@@ -10699,6 +10704,7 @@ export class ConversationManager {
     const stopped = active.stopPending && active.stopTargetTurnId && active.turnId === active.stopTargetTurnId && active.completedTurnId === active.stopTargetTurnId && active.completedStatus === "interrupted";
     if (stopped) {
       active.cancelRequested = true;
+      this.关闭附件授权(active);
       if (!active.preserveQueueOnStop && !active.advanceQueueOnStop) {
         state.queueNextMessage = false;
         await this.markPendingMessagesClearedBestEffort(await this.clearPendingMessagesBestEffort(state));
@@ -10818,6 +10824,7 @@ export class ConversationManager {
     }
     if (active.stopPending && active.stopTargetTurnId && active.turnId === active.stopTargetTurnId && active.completedTurnId === active.stopTargetTurnId && active.completedStatus === "interrupted") {
       active.cancelRequested = true;
+      this.关闭附件授权(active);
       await this.markMessagesInterruptedBestEffort([...active.processingMessageIds]);
       await this.interruptAgentCardBestEffort(state, active);
     }
@@ -10973,6 +10980,7 @@ export class ConversationManager {
       state.active = undefined;
     }
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     active.cancelledByOpenId = nonEmptyString(options.cancelledByOpenId) ?? active.cancelledByOpenId;
     active.pendingSteers = [];
     active.pendingSideFollowups = [];
@@ -11040,6 +11048,7 @@ export class ConversationManager {
     }
     await this.confirmStopTerminal(active, options.cancelledByOpenId);
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     active.cancelledByOpenId = nonEmptyString(options.cancelledByOpenId) ?? active.cancelledByOpenId;
     active.pendingSteers = [];
     await this.clearReactionBestEffort(active);
@@ -11085,6 +11094,7 @@ export class ConversationManager {
       state.sideTurns.delete(active.sideId);
     }
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     active.pendingSteers = [];
     active.pendingSideFollowups = [];
     await this.clearReactionBestEffort(active);
@@ -11158,6 +11168,7 @@ export class ConversationManager {
       state.sideTurns.delete(active.sideId);
     }
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     active.pendingSteers = [];
     await this.clearReactionBestEffort(active);
     await this.markMessagesFailedBestEffort([...active.processingMessageIds]);
@@ -11212,6 +11223,7 @@ export class ConversationManager {
       state.suspendedActiveTurns.push(active);
     }
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     active.pendingSteers = [];
     await this.clearReactionBestEffort(active);
     await this.pauseAgentCardForShutdownBestEffort(state, active);
@@ -11313,6 +11325,7 @@ export class ConversationManager {
     }
     state.active = undefined;
     active.cancelRequested = true;
+    this.关闭附件授权(active);
     active.pendingSteers = [];
     await this.clearReactionBestEffort(active);
     await this.pauseAgentCardForShutdownBestEffort(state, active);
@@ -15343,7 +15356,7 @@ export class ConversationManager {
     for await (const 输出 of this.飞书附件输出(text, active, files)) {
       switch (输出.kind) {
         case "line":
-          await this.addMarkdownLineToPostBuilder(builder, 输出.text, 输出.start, imageReferences, active);
+          await this.追加飞书消息行(builder, 输出.text, 输出.start, imageReferences, active);
           break;
         case "img": builder.addImage(输出.text); break;
         case "video": builder.addVideo(输出.text); break;
@@ -15392,18 +15405,11 @@ export class ConversationManager {
 
     for await (const 输出 of this.飞书附件输出(larkMarkdown, active, files)) {
       if (输出.kind === "line") {
-        await this.appendMarkdownLineToCardOutput({
-          line: 输出.text,
-          lineStart: 输出.start,
-          imageReferences,
-          active,
-          appendText: appendPendingText,
-          addTextLine: addPendingTextLine,
-          startTextLine: startPendingTextLine,
-          endTextLine: endPendingTextLine,
-          flushText,
-          elements
-        });
+        await this.追加飞书消息行({
+          appendText: appendPendingText, addTextLine: addPendingTextLine,
+          startTextLine: startPendingTextLine, endTextLine: endPendingTextLine,
+          addImage: 标识 => { flushText(); elements.push(imageElement(标识)); }
+        }, 输出.text, 输出.start, imageReferences, active);
       } else {
         flushText();
         elements.push(输出.kind === "img" ? imageElement(输出.text) :
@@ -15414,8 +15420,7 @@ export class ConversationManager {
     if (!hasSendToLarkDirective && !hasExplicitImageReference) {
       for (const imagePath of active.generatedImagePaths) {
         try {
-          const 文件 = await this.读取附件(imagePath, active, true);
-          elements.push(imageElement(await this.上传飞书图片(文件)));
+          elements.push(imageElement((await this.发送附件(active, imagePath, "img", true)).标识));
         } catch (error) {
           elements.push(markdownElement(formatSendToLarkError(toErrorMessage(error))));
         }
@@ -15437,7 +15442,7 @@ export class ConversationManager {
       if (指令.kind === "none") { yield { ...line, kind: "line" as const }; continue; }
       if (指令.kind === "invalid") { yield { kind: "text" as const, text: formatSendToLarkError(指令.reason) }; continue; }
       try {
-        const { 标识, 文件名 } = await this.上传飞书附件(指令, active);
+        const { 标识, 文件名 } = await this.发送附件(active, 指令.path, 指令.tag);
         if (指令.tag === "file") files.push({ fileName: 文件名, fileKey: 标识 });
         yield { kind: 指令.tag, text: 指令.tag === "file" ? `📎 ${文件名}` : 标识 };
       } catch (错误) {
@@ -15446,8 +15451,8 @@ export class ConversationManager {
     }
   }
 
-  private async addMarkdownLineToPostBuilder(
-    builder: LarkPostContentBuilder,
+  private async 追加飞书消息行(
+    builder: Pick<LarkPostContentBuilder, "appendText" | "addTextLine" | "startTextLine" | "endTextLine" | "addImage">,
     line: string,
     lineStart: number,
     imageReferences: MarkdownImageReference[],
@@ -15477,43 +15482,6 @@ export class ConversationManager {
     builder.endTextLine();
   }
 
-  private async appendMarkdownLineToCardOutput(params: {
-    line: string;
-    lineStart: number;
-    imageReferences: MarkdownImageReference[];
-    active: ActiveTurn;
-    appendText: (text: string) => void;
-    addTextLine: (line: string) => void;
-    startTextLine: () => void;
-    endTextLine: () => void;
-    flushText: () => void;
-    elements: LarkCardElement[];
-  }): Promise<void> {
-    const lineImageReferences = markdownImageReferencesForLine(params.imageReferences, params.lineStart, params.line.length);
-    if (lineImageReferences.length === 0) {
-      params.addTextLine(params.line);
-      return;
-    }
-
-    params.startTextLine();
-    let cursor = 0;
-    for (const imageReference of lineImageReferences) {
-      const imageStart = imageReference.start - params.lineStart;
-      const imageEnd = imageReference.end - params.lineStart;
-      params.appendText(params.line.slice(cursor, imageStart));
-      const prepared = await this.prepareMarkdownImageForLark(imageReference, params.active);
-      if (prepared.kind === "image") {
-        params.flushText();
-        params.elements.push(imageElement(prepared.imageKey));
-      } else {
-        params.appendText(prepared.text);
-      }
-      cursor = imageEnd;
-    }
-    params.appendText(params.line.slice(cursor));
-    params.endTextLine();
-  }
-
   private async prepareMarkdownImageForLark(
     imageReference: MarkdownImageReference,
     active: ActiveTurn
@@ -15527,8 +15495,8 @@ export class ConversationManager {
     }
 
     try {
-      const 文件 = await this.读取附件(resolvedTarget.filePath, active);
-      return { kind: "image", imageKey: await this.上传飞书图片(文件) };
+      const 图片 = await this.发送附件(active, resolvedTarget.filePath, "img");
+      return { kind: "image", imageKey: 图片.标识 };
     } catch (error) {
       return { kind: "text", text: formatMarkdownImageLocalError(imageReference.target, toErrorMessage(error)) };
     }
@@ -15550,28 +15518,11 @@ export class ConversationManager {
     active.附件授权 = undefined;
   }
 
-  private async 读取附件(filePath: string, active: ActiveTurn, 允许生成目录 = false) {
+  private 发送附件(active: ActiveTurn, ...参数: Parameters<飞书附件授权["发送"]>) {
     if (!active.附件授权) throw new Error("本轮附件授权不可用");
-    const 附件 = await active.附件授权.读取(filePath, 允许生成目录);
-    return { ...附件, filePath, fileName: path.basename(filePath) };
+    return active.附件授权.发送(...参数);
   }
 
-  private async 上传飞书图片({ filePath, fileName, body, contentType }: UploadLarkImageParams & { body: Buffer }) {
-    if (!this.options.larkFiles?.uploadImage) throw new Error("飞书图片上传不可用");
-    return (await this.options.larkFiles.uploadImage({ filePath, fileName, body, contentType })).imageKey;
-  }
-
-  private async 上传飞书附件(指令: Extract<SendToLarkDirective, { kind: "send" }>, active: ActiveTurn) {
-    const 文件 = await this.读取附件(指令.path, active);
-    if (指令.tag === "img") {
-      return { 标识: await this.上传飞书图片(文件), 文件名: 文件.fileName };
-    }
-    if (!this.options.larkFiles?.uploadFile) throw new Error("飞书文件上传不可用");
-    const 结果 = await this.options.larkFiles.uploadFile({
-      ...文件, fileType: 指令.tag === "video" ? "mp4" : 文件.fileType
-    });
-    return { 标识: 结果.fileKey, 文件名: 文件.fileName };
-  }
 }
 
 type LarkPostNode =

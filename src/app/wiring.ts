@@ -12,8 +12,8 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
-import { 打开飞书附件授权 } from "../codex/原生桥接传输.js";
-import { ConversationManager, type CodexBridge, type ConversationQueueOptions, type LarkFileDownloader as 飞书附件接口 } from "../conversation/manager.js";
+import { 打开飞书附件授权, type 原生附件授权 } from "../codex/原生桥接传输.js";
+import { ConversationManager, type CodexBridge, type ConversationQueueOptions, type 飞书附件授权 } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
   LarkFileDownloader,
@@ -228,8 +228,8 @@ export class TwinnyRuntime {
         ),
         larkUsers,
         larkChats,
-        larkFiles: 接入附件上传(larkFiles, openApiClient),
-        附件授权: (...参数) => 打开飞书附件授权(原生桥接程序, ...参数),
+        larkFiles,
+        附件授权: async (...参数) => 接入附件上传(await 打开飞书附件授权(原生桥接程序, ...参数), openApiClient),
         larkMessages,
         larkDocs,
         larkDocComments: larkDocs,
@@ -861,23 +861,18 @@ function resolveNativeBridgeBinary(): string {
   return fileURLToPath(new URL(`../../dist/native/${target}/${name}`, import.meta.url));
 }
 
-export function 接入附件上传(下载器: LarkFileDownloader, 客户端: LarkOpenApiClient): 飞书附件接口 {
-  async function 上传(类型: "image" | "file", 参数: { filePath: string; fileName?: string; contentType?: string; fileType?: string; durationMs?: number }, 内容: Buffer) {
-    const 名称 = path.basename(参数.fileName ?? 参数.filePath).replace(/[\u0000-\u001f\u007f]/g, "_").trim();
-    const 文件名 = !名称 || 名称 === "." || 名称 === ".." ? "lark_file" : 名称;
-    const 字段 = 类型 === "image" ? { image_type: "message" } : { file_type: 参数.fileType, file_name: 文件名, duration: 参数.durationMs };
-    const 结果 = await 客户端.uploadMultipart(`/im/v1/${类型}s`, 字段, [{
-      fieldName: 类型, fileName: 文件名,
-      body: 内容, contentType: 参数.contentType
-    }]);
-    const 键 = (结果 as { data?: Record<string, unknown> } | null)?.data?.[`${类型}_key`];
-    if (typeof 键 !== "string" || !键.trim()) throw new Error("飞书未返回附件标识");
-    return 键;
-  }
+export function 接入附件上传(授权: 原生附件授权, 客户端: LarkOpenApiClient): 飞书附件授权 {
   return {
-    downloadMessageResource: 下载器.downloadMessageResource.bind(下载器),
-    uploadImage: async ({ body, ...参数 }) => body === undefined ? 下载器.uploadImage(参数) : { imageKey: await 上传("image", 参数, body) },
-    uploadFile: async ({ body, ...参数 }) => body === undefined ? 下载器.uploadFile(参数) : { fileKey: await 上传("file", 参数, body) }
+    关闭: 授权.关闭,
+    async 发送(文件, 类型, 生成 = false) {
+      const { fileName, fileType, body, contentType } = await 授权.读取(文件, 生成);
+      const 字段名 = 类型 === "img" ? "image" : "file";
+      const 字段 = 类型 === "img" ? { image_type: "message" } : { file_type: 类型 === "video" ? "mp4" : fileType, file_name: fileName };
+      const 结果 = await 客户端.uploadMultipart(`/im/v1/${字段名}s`, 字段, [{ fieldName: 字段名, fileName, body, contentType }]);
+      const 标识 = (结果 as { data?: Record<string, unknown> } | null)?.data?.[`${字段名}_key`];
+      if (typeof 标识 !== "string" || !标识.trim()) throw new Error("飞书未返回附件标识");
+      return { 标识, 文件名: fileName };
+    }
   };
 }
 

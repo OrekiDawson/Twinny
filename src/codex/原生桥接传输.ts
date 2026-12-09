@@ -6,6 +6,7 @@ const 消息上限 = 8 * 1024 * 1024;
 
 export interface 原生附件 {
   body: Buffer;
+  fileName: string;
   fileType: string;
   contentType?: string;
 }
@@ -22,22 +23,24 @@ export async function 打开飞书附件授权(程序: string, 工作区: string
   const 关闭 = () => { 进程.stdin.destroy(); 进程.kill(); };
   进程.on("error", error => 进程.stdout.destroy(error));
   进程.stdin.on("error", error => 进程.stdout.destroy(error));
-  async function 取块(): Promise<Buffer> {
-    const 结果 = await 块.next();
-    if (结果.done) throw new Error("附件读取服务已退出");
-    return 结果.value;
+  async function 取(长度: number) {
+    const 结果 = Buffer.alloc(长度);
+    for (let 偏移 = 0; 偏移 < 长度;) {
+      if (!剩余.length) {
+        const 下一块 = await 块.next();
+        if (下一块.done) throw new Error("附件读取服务已退出");
+        剩余 = 下一块.value;
+      }
+      const 数量 = 剩余.copy(结果, 偏移);
+      偏移 += 数量;
+      剩余 = 剩余.subarray(数量);
+    }
+    return 结果;
   }
   async function 响应头() {
-    for (;;) {
-      const 换行 = 剩余.indexOf(10);
-      if (换行 >= 0 && 换行 <= 512) {
-        const 响应 = JSON.parse(剩余.toString("utf8", 0, 换行));
-        剩余 = 剩余.subarray(换行 + 1);
-        return 响应;
-      }
-      if (剩余.length > 512) throw new Error("附件响应头过长");
-      剩余 = Buffer.concat([剩余, await 取块()]);
-    }
+    const 长度 = (await 取(4)).readUInt32LE();
+    if (长度 > 4096) throw new Error("附件响应头过长");
+    return JSON.parse((await 取(长度)).toString("utf8"));
   }
   async function 受限<T>(操作: () => Promise<T>): Promise<T> {
     const 超时 = setTimeout(关闭, 30_000);
@@ -52,17 +55,10 @@ export async function 打开飞书附件授权(程序: string, 工作区: string
   return { 关闭, 读取(文件, 允许生成目录) {
     const 执行 = 空闲.then(() => 受限(async () => {
       进程.stdin.write(JSON.stringify([文件, 允许生成目录]) + "\n");
-      const { error, size, fileType, contentType } = await 响应头();
+      const { error, size, fileType, fileName, contentType } = await 响应头();
       if (error) return { error } as const;
-      if (!Number.isSafeInteger(size) || size < 0 || size > 30 * 1024 * 1024 || typeof fileType !== "string" || (contentType !== null && typeof contentType !== "string")) throw new Error("附件响应无效");
-      const body = Buffer.alloc(size);
-      for (let 已读 = 0; 已读 < size;) {
-        if (剩余.length === 0) 剩余 = await 取块();
-        const 数量 = 剩余.copy(body, 已读);
-        已读 += 数量;
-        剩余 = 剩余.subarray(数量);
-      }
-      return { body, fileType, contentType: contentType ?? undefined };
+      if (!Number.isSafeInteger(size) || size < 0 || size > 30 * 1024 * 1024 || typeof fileType !== "string" || typeof fileName !== "string" || (contentType !== null && typeof contentType !== "string")) throw new Error("附件响应无效");
+      return { body: await 取(size), fileType, fileName, contentType: contentType ?? undefined };
     }));
     空闲 = 执行.then(() => {}, () => {});
     return 执行.then(结果 => {

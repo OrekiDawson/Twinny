@@ -151,7 +151,7 @@ pub fn 授权附件会话(
     mut 输出: impl Write,
 ) -> io::Result<()> {
     let mut 授权 = 附件授权::打开(工作区, 配置域)?;
-    输出.write_all(b"{\"ready\":true}\n")?;
+    写出附件响应(&mut 输出, serde_json::json!({"ready":true}), &[])?;
     输出.flush()?;
     loop {
         let mut 请求 = Vec::new();
@@ -169,12 +169,28 @@ pub fn 授权附件会话(
         match 授权.读取(&文件, 允许生成目录, 30 * 1024 * 1024) {
             Ok(内容) => {
                 let (媒体类型, 文件类型) = 飞书附件类型(&文件);
-                writeln!(
-                    输出,
-                    "{}",
-                    serde_json::json!({"size": 内容.len(), "contentType": 媒体类型, "fileType": 文件类型})
+                let 名称: String = 文件
+                    .file_name()
+                    .and_then(|名称| 名称.to_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .map(|字符| {
+                        if 字符.is_ascii_control() {
+                            '_'
+                        } else {
+                            字符
+                        }
+                    })
+                    .collect();
+                let 文件名 = match 名称.trim() {
+                    "" | "." | ".." => "lark_file",
+                    名称 => 名称,
+                };
+                写出附件响应(
+                    &mut 输出,
+                    serde_json::json!({"size": 内容.len(), "contentType": 媒体类型, "fileType": 文件类型, "fileName": 文件名}),
+                    &内容,
                 )?;
-                输出.write_all(&内容)?;
             }
             Err(错误) => {
                 let 错误码 = match 错误 {
@@ -184,11 +200,22 @@ pub fn 授权附件会话(
                     }
                     _ => "read_failed",
                 };
-                writeln!(输出, "{}", serde_json::json!({"error": 错误码}))?;
+                写出附件响应(&mut 输出, serde_json::json!({"error": 错误码}), &[])?;
             }
         }
         输出.flush()?;
     }
+}
+
+fn 写出附件响应(
+    输出: &mut impl Write,
+    响应头: serde_json::Value,
+    内容: &[u8],
+) -> io::Result<()> {
+    let 头 = serde_json::to_vec(&响应头)?;
+    输出.write_all(&(头.len() as u32).to_le_bytes())?;
+    输出.write_all(&头)?;
+    输出.write_all(内容)
 }
 
 #[cfg(not(windows))]

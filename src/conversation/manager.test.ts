@@ -18979,9 +18979,20 @@ function createManager(options: {
     larkUsers: options.larkUsers ?? createLarkUserDirectory(),
     larkChats: options.larkChats,
     larkFiles: options.larkFiles,
-    附件授权: process.env.TWINNY_TEST_BRIDGE
-      ? (...参数) => 打开飞书附件授权(process.env.TWINNY_TEST_BRIDGE!, ...参数)
-      : async (工作区, 配置域) => ({ 读取: (文件, 生成) => 读取测试附件(工作区, 文件, 生成 ? 配置域 : undefined), 关闭: () => {} }),
+    附件授权: async (工作区, 配置域) => {
+      const 原生 = process.env.TWINNY_TEST_BRIDGE && await 打开飞书附件授权(process.env.TWINNY_TEST_BRIDGE, 工作区, 配置域);
+      return {
+        关闭: () => { if (原生) 原生.关闭(); },
+        async 发送(filePath, 类型, 生成 = false) {
+          const { body, fileName, contentType, fileType } = 原生 ? await 原生.读取(filePath, 生成) :
+            await 读取测试附件(工作区, filePath, 生成 ? 配置域 : undefined);
+          const 参数 = { filePath, fileName, body, contentType };
+          const 标识 = 类型 === "img" ? (await options.larkFiles!.uploadImage!(参数)).imageKey :
+            (await options.larkFiles!.uploadFile!({ ...参数, fileType: 类型 === "video" ? "mp4" : fileType })).fileKey;
+          return { 标识, 文件名: fileName };
+        }
+      };
+    },
     larkMessages: options.larkMessages,
     larkDocs: options.larkDocs,
     larkDocComments: options.larkDocComments,
@@ -19009,6 +19020,7 @@ async function 读取测试附件(工作区: string, 文件: string, 配置域?:
   const 扩展名 = path.extname(文件).toLowerCase();
   return {
     body: await fs.promises.readFile(实际文件),
+    fileName: path.basename(文件),
     fileType: "stream",
     contentType: 扩展名 === ".png" ? "image/png" : 扩展名 === ".txt" ? "text/plain" : undefined
   };
