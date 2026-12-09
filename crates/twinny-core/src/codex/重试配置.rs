@@ -9,6 +9,7 @@ use super::重试默认值::配置域重试默认值;
 /// Codex 0.174 的请求次数与流重连次数使用相同的有限上界。
 pub const 原生最大重试次数: u64 = 100;
 const 配置请求时限: Duration = Duration::from_secs(10);
+const 无界连接重试键: &str = "unbounded_connection_retries";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum 重试类别 {
@@ -30,6 +31,7 @@ pub enum 重试配置修改 {
     Provider次数 { 类别: 重试类别, 次数: u64 },
     恢复Provider默认 { 类别: Option<重试类别> },
     启用有限连接重试,
+    恢复连接重试默认,
 }
 
 /// 官方引擎读取的配置。缺省字段留给引擎选择版本默认值。
@@ -39,6 +41,7 @@ pub struct Provider重试配置 {
     pub 请求: Option<u64>,
     pub 流重连: Option<u64>,
     pub 无界连接重试配置: Option<bool>,
+    pub 连接重试有用户覆盖: bool,
     pub 用户配置版本: Option<String>,
     pub 请求有用户覆盖: bool,
     pub 流重连有用户覆盖: bool,
@@ -174,7 +177,12 @@ impl<'a> Codex重试配置<'a> {
             .await
             .map_err(|_| 重试配置错误::写入未确认)?;
         let 请求值未确认 = !读取值符合修改(&配置, 修改)
-            || (被其他配置层覆盖 && !matches!(修改, 重试配置修改::恢复Provider默认 { .. }));
+            || (被其他配置层覆盖
+                && !matches!(
+                    修改,
+                    重试配置修改::恢复Provider默认 { .. }
+                        | 重试配置修改::恢复连接重试默认
+                ));
         Ok(重试配置写入结果 {
             配置, 请求值未确认
         })
@@ -259,6 +267,9 @@ fn 读取配置快照(
         Some(值) => Some(值.as_bool().ok_or(重试配置错误::配置无效)?),
     };
     let 用户配置 = 用户层["config"].as_object().ok_or(重试配置错误::配置无效)?;
+    let 连接重试有用户覆盖 = 用户配置
+        .get("features")
+        .is_some_and(|特性| 特性.get(无界连接重试键).is_some());
     let 用户供应商 = 用户配置
         .get("model_providers")
         .and_then(|供应商列表| 供应商列表.get(供应商));
@@ -272,6 +283,7 @@ fn 读取配置快照(
         请求: 次数(重试类别::请求)?,
         流重连: 次数(重试类别::流重连)?,
         无界连接重试配置,
+        连接重试有用户覆盖,
         用户配置版本,
         请求有用户覆盖: 有覆盖(重试类别::请求),
         流重连有用户覆盖: 有覆盖(重试类别::流重连),
@@ -370,9 +382,14 @@ fn 生成编辑参数(
             vec![清除(重试类别::请求), 清除(重试类别::流重连)]
         }
         重试配置修改::启用有限连接重试 => vec![编辑(
-            "features.unbounded_connection_retries".to_owned(),
+            format!("features.{无界连接重试键}"),
             "upsert",
             json!(false),
+        )],
+        重试配置修改::恢复连接重试默认 => vec![编辑(
+            format!("features.{无界连接重试键}"),
+            "replace",
+            Value::Null,
         )],
     };
     Ok(json!({
@@ -398,7 +415,10 @@ fn 读取值符合修改(配置: &Provider重试配置, 修改: 重试配置修�
         重试配置修改::恢复Provider默认 { 类别: None } => {
             配置.已继承(重试类别::请求) && 配置.已继承(重试类别::流重连)
         }
-        重试配置修改::启用有限连接重试 => 配置.无界连接重试配置 == Some(false),
+        重试配置修改::启用有限连接重试 => {
+            配置.连接重试有用户覆盖 && 配置.无界连接重试配置 == Some(false)
+        }
+        重试配置修改::恢复连接重试默认 => !配置.连接重试有用户覆盖,
     }
 }
 
@@ -658,6 +678,7 @@ mod tests {
             请求: Some(0),
             流重连: Some(0),
             无界连接重试配置: None,
+            连接重试有用户覆盖: false,
             用户配置版本: None,
             请求有用户覆盖: false,
             流重连有用户覆盖: false,
@@ -666,7 +687,36 @@ mod tests {
         配置.无界连接重试配置 = Some(true);
         assert!(!读取值符合修改(&配置, 修改));
         配置.无界连接重试配置 = Some(false);
+        assert!(!读取值符合修改(&配置, 修改));
+        配置.连接重试有用户覆盖 = true;
         assert!(读取值符合修改(&配置, 修改));
+    }
+
+    #[test]
+    fn 恢复连接重试只核对用户覆盖且保留上层生效值() {
+        let 生效配置 = json!({"config":{
+            "features": {"unbounded_connection_retries": false},
+            "model_providers": {"test": {"request_max_retries": 3}}
+        }});
+        let 有覆盖 =
+            json!({"version":"v1","config":{"features":{"unbounded_connection_retries":false}}});
+        let 无覆盖 = json!({"version":"v2","config":{"features":{"hooks":false}}});
+        let 修改 = 重试配置修改::恢复连接重试默认;
+        let 设置 = 读取配置快照(&生效配置, "test", &有覆盖).unwrap();
+        assert!(!读取值符合修改(&设置, 修改));
+        let 继承 = 读取配置快照(&生效配置, "test", &无覆盖).unwrap();
+        assert!(读取值符合修改(&继承, 修改));
+        assert_eq!(继承.无界连接重试配置, Some(false));
+        assert_eq!(继承.请求, Some(3));
+        let 参数 = 生成编辑参数("test", 修改, "v1").unwrap();
+        assert_eq!(参数["expectedVersion"], "v1");
+        assert_eq!(参数["reloadUserConfig"], false);
+        assert_eq!(
+            参数["edits"],
+            json!([
+                {"keyPath":"features.unbounded_connection_retries","mergeStrategy":"replace","value":null}
+            ])
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ use twinny_core::codex::重试配置::{
 
 use twinny_core::codex::重试默认值::{配置域重试默认值, 重试默认值存储};
 
-const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-provider <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-defaults\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
+const 命令用法: &str = "用法：twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set <Provider> <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-provider <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> bound-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-connections <Provider>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> show-default\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> set-default <request|stream> <次数|inherit>\n      twinny-retry <Codex程序> <CODEX_HOME> <工作目录> reset-defaults\n      为选定配置域启用有限连接重试，新会话按官方引擎配置载入。";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
@@ -95,6 +95,7 @@ async fn 执行() -> Result<Value, Box<dyn std::error::Error>> {
         "show" => None,
         "reset-provider" => Some(重试配置修改::恢复Provider默认 { 类别: None }),
         "bound-connections" => Some(重试配置修改::启用有限连接重试),
+        "reset-connections" => Some(重试配置修改::恢复连接重试默认),
         "set" => {
             let 类别 = 解析类别(参数.next().as_deref().and_then(|类别| 类别.to_str()))?;
             let 值 = 参数.next().ok_or(命令用法)?;
@@ -202,6 +203,7 @@ fn 展示配置(配置: Provider重试配置, 默认值: 配置域重试默认�
         "atDefault": {
             "request": 配置.已继承(重试类别::请求),
             "stream": 配置.已继承(重试类别::流重连),
+            "connections": !配置.连接重试有用户覆盖,
         },
         "domainDefaults": 默认值.展示(),
         "resolvedRequestMaxRetries": 配置.请求.or(默认值.请求),
@@ -258,6 +260,7 @@ mod tests {
                 请求: Some(101),
                 流重连: None,
                 无界连接重试配置: Some(false),
+                连接重试有用户覆盖: true,
                 用户配置版本: Some("version".into()),
                 请求有用户覆盖: true,
                 流重连有用户覆盖: false,
@@ -273,6 +276,7 @@ mod tests {
         assert_eq!(展示["effectiveRetriesStatus"], "unverified");
         assert_eq!(展示["configuredUnboundedConnectionRetries"], false);
         assert_eq!(展示["connectionRetryMode"], "explicitly-bounded");
+        assert_eq!(展示["atDefault"]["connections"], false);
         assert!(展示.get("requestMaxRetries").is_none());
     }
 }
