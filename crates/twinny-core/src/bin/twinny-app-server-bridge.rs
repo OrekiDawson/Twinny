@@ -2359,9 +2359,13 @@ async fn 运行(
         .await
         .ok()
         .and_then(Result::ok);
+    let 回执交接完成 = kody服务.等待评论回执交接(清理等待上限).await;
     原错误输出.map_err(str::to_owned)?;
+    if !回执交接完成 {
+        输出(输出队列, 字节, json!({"type":"stderr","message":"KODY_RECEIPT_PENDING: Kody 本地评论回执未确认落盘，补审预留已保留"})).map_err(str::to_owned)?;
+    }
     输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
-    Ok(关闭成功(结果.is_ok(), 报告.as_ref()))
+    Ok(关闭成功(结果.is_ok(), 报告.as_ref()) && 回执交接完成)
 }
 
 #[tokio::main(flavor = "current_thread")]

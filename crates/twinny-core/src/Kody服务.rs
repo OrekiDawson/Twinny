@@ -12,7 +12,7 @@ use thiserror::Error;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
-use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 use crate::command_router::{
     Kody命令, Kody能力, 严重度, 仓库身份, 命令, 命令协议值, 命令错误, 完成审查, 审查协调器,
@@ -182,6 +182,7 @@ pub struct Kody服务 {
     审查协调器: Arc<Mutex<审查协调器>>,
     意见快照: Arc<Mutex<Vec<意见快照>>>,
     后台评论回执: bool,
+    回执交接名额: Arc<Semaphore>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,23 +209,26 @@ struct 审查触发锁 {
 
 const 评论回执名: &str = "评论回执.json";
 static 评论回执名额: Semaphore = Semaphore::const_new(4);
+const 回执交接上限: u32 = 16;
 
 impl 审查触发锁 {
     fn 派发评论回执(
         self,
-        名额: SemaphorePermit<'static>,
+        交接: OwnedSemaphorePermit,
         主机: String,
         提交: String,
         评论编号: u64,
-    ) -> std::io::Result<oneshot::Receiver<bool>> {
-        let (发送, 接收) = oneshot::channel();
-        std::thread::Builder::new().spawn(move || {
-            let _名额 = 名额;
-            let 已保存 = self.写入评论回执(&主机, &提交, 评论编号).is_ok();
-            drop(self);
-            let _ = 发送.send(已保存);
-        })?;
-        Ok(接收)
+    ) -> tokio::task::JoinHandle<bool> {
+        tokio::spawn(async move {
+            有界文件系统操作(&评论回执名额, move || {
+                let 已保存 = self.写入评论回执(&主机, &提交, 评论编号).is_ok();
+                drop(self);
+                drop(交接);
+                Ok(已保存)
+            })
+            .await
+            .unwrap_or(false)
+        })
     }
 
     fn 写入评论回执(
@@ -373,6 +377,7 @@ impl Default for Kody服务 {
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
             意见快照: Arc::new(Mutex::new(Vec::new())),
             后台评论回执: false,
+            回执交接名额: Arc::new(Semaphore::new(回执交接上限 as usize)),
         }
     }
 }
@@ -406,12 +411,20 @@ impl Kody服务 {
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
             意见快照: Arc::new(Mutex::new(Vec::new())),
             后台评论回执: false,
+            回执交接名额: Arc::new(Semaphore::new(回执交接上限 as usize)),
         }
     }
 
     pub fn 使用后台评论回执(mut self) -> Self {
         self.后台评论回执 = true;
         self
+    }
+
+    pub async fn 等待评论回执交接(&self, 上限: Duration) -> bool {
+        matches!(
+            tokio::time::timeout(上限, self.回执交接名额.acquire_many(回执交接上限)).await,
+            Ok(Ok(_))
+        )
     }
 
     pub async fn 执行(
@@ -547,6 +560,11 @@ impl Kody服务 {
                         if Instant::now() >= 写入期限 {
                             return Err(Kody执行错误::请求过期("审查评论"));
                         }
+                        let 回执交接 = self
+                            .回执交接名额
+                            .clone()
+                            .try_acquire_owned()
+                            .map_err(|_| Kody执行错误::协调状态不可用)?;
                         let mut 触发锁 = 获取审查触发锁(&定位.仓库, 定位.拉取请求.编号)
                             .map_err(|_| Kody执行错误::协调状态不可用)?;
                         if let Some(锁) = &mut 触发锁
@@ -715,9 +733,6 @@ impl Kody服务 {
                         }
                         // GitHub 评论写入不支持以 HEAD 或 Kodus 队列为前置条件。
                         // 本地预留仅约束同一宿主；Kodus 处理评论时仍可能看到新的提交或审查。
-                        let 回执名额 = 评论回执名额
-                            .try_acquire()
-                            .map_err(|_| Kody执行错误::协调状态不可用)?;
                         let 决定 = self
                             .审查协调器
                             .lock()
@@ -744,20 +759,19 @@ impl Kody服务 {
                                 let 回执已保存 = if let Some(评论) = 评论
                                     && let Some(主机) = 拉取请求主机(&定位.拉取请求.来源链接)
                                 {
-                                    match 触发锁.派发评论回执(
-                                        回执名额,
+                                    let 接收 = 触发锁.派发评论回执(
+                                        回执交接,
                                         主机.to_owned(),
                                         签名.头提交.clone(),
                                         评论,
-                                    ) {
-                                        Ok(_) if self.后台评论回执 => None,
-                                        Ok(接收) => {
-                                            tokio::time::timeout_at(上下文.截止时间.into(), 接收)
-                                                .await
-                                                .ok()
-                                                .and_then(Result::ok)
-                                        }
-                                        Err(_) => Some(false),
+                                    );
+                                    if self.后台评论回执 {
+                                        None
+                                    } else {
+                                        tokio::time::timeout_at(上下文.截止时间.into(), 接收)
+                                            .await
+                                            .ok()
+                                            .and_then(Result::ok)
                                     }
                                 } else {
                                     Some(false)
@@ -4952,7 +4966,7 @@ fn main() {
     }
 
     #[tokio::test]
-    async fn 桥接先返回评论已提交再回收已落盘预留() {
+    async fn 后台回执模式返回已受理且正常退出可读取回执() {
         let 夹具 = 准备评论替身夹具("Kody后台评论回执");
         let 服务 =
             Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone())
@@ -4970,6 +4984,7 @@ fn main() {
         assert_eq!(已提交["status"], "accepted");
         assert_eq!(已提交["commentId"], 1);
         assert!(已提交["commentReceiptSaved"].is_null());
+        assert!(服务.等待评论回执交接(Duration::from_secs(4)).await);
         let 仓库 = 仓库身份::解析(&夹具.仓库名).unwrap();
         let 回执 = tokio::time::timeout(Duration::from_secs(4), async {
             loop {
