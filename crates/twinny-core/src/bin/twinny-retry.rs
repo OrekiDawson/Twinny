@@ -161,14 +161,21 @@ async fn 异步执行(
         服务.读取(供应商).await?
     };
     let Some(修改) = 编辑 else {
-        return Ok(展示配置(当前, 默认值));
+        return Ok(展示配置(&当前, 默认值));
     };
     let 兼容输出 = if 仅连接 && !供应商.is_empty() {
         match 服务.读取(供应商).await {
-            Ok(配置) => Some(展示配置(配置, 默认值)),
-            Err(重试配置错误::内置Provider不支持) => {
-                let mut 结果 = 展示配置(服务.读取域连接设置().await?, 默认值);
+            Ok(配置) => Some(展示配置(&配置, 默认值)),
+            Err(错误 @ (重试配置错误::内置Provider不支持 | 重试配置错误::Provider不支持)) =>
+            {
+                let mut 结果 = 展示配置(&当前, 默认值);
                 结果["provider"] = json!(供应商);
+                if matches!(错误, 重试配置错误::Provider不支持) {
+                    结果["providerAvailable"] = json!(false);
+                    结果["resolvedRequestMaxRetries"] = Value::Null;
+                    结果["resolvedStreamMaxRetries"] = Value::Null;
+                    结果["nativeDefaultsInheritedWhenUnset"] = json!(false);
+                }
                 Some(结果)
             }
             Err(错误) => return Err(错误.into()),
@@ -178,7 +185,7 @@ async fn 异步执行(
     };
     let 版本 = 当前.用户配置版本.ok_or("选定配置域没有可编辑的用户配置")?;
     let 更新 = 服务.设置(供应商, 修改, &版本).await?;
-    let mut 结果 = 展示配置(更新.配置, 默认值);
+    let mut 结果 = 展示配置(&更新.配置, 默认值);
     if let Some(mut 兼容) = 兼容输出 {
         for 字段 in [
             "configuredUnboundedConnectionRetries",
@@ -228,7 +235,7 @@ fn 目录参数(目录: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::
     Ok(目录)
 }
 
-fn 展示配置(配置: Provider重试配置, 默认值: 配置域重试默认值) -> Value {
+fn 展示配置(配置: &Provider重试配置, 默认值: 配置域重试默认值) -> Value {
     let 连接重试模式 = match 配置.无界连接重试配置 {
         Some(false) => "explicitly-bounded",
         Some(true) => "explicitly-unbounded",
@@ -296,7 +303,7 @@ mod tests {
     #[test]
     fn 展示配置值时不冒充实际生效次数() {
         let 展示 = 展示配置(
-            Provider重试配置 {
+            &Provider重试配置 {
                 供应商: "fixture".into(),
                 请求: Some(101),
                 流重连: None,
