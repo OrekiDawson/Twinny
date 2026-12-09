@@ -172,6 +172,8 @@ async fn 异步执行(
                 结果["provider"] = json!(供应商);
                 if matches!(错误, 重试配置错误::Provider不支持) {
                     结果["providerAvailable"] = json!(false);
+                    结果["atDefault"]["request"] = Value::Null;
+                    结果["atDefault"]["stream"] = Value::Null;
                     结果["resolvedRequestMaxRetries"] = Value::Null;
                     结果["resolvedStreamMaxRetries"] = Value::Null;
                     结果["nativeDefaultsInheritedWhenUnset"] = json!(false);
