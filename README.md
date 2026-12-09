@@ -82,7 +82,7 @@ codex-twinny-bridge install
 
 离线安装软件包不需要联网；配置飞书机器人和使用远程模型仍需要网络。普通用户只需 Node.js 和 npm，无需 pnpm。
 
-包含原生重试管理工具的发行包提供 `twinny-retry --help`。使用该命令时指定 Codex 程序、`CODEX_HOME` 和项目目录。`show-default` 查看配置域默认值，`set-default request 0` 关闭该域默认的请求重试，`reset-defaults` 将该域的请求重试与流重连默认值一起恢复为继承，`show <Provider>` 查看供应商覆盖。已打开的会话继续使用启动时的配置。
+包含原生重试管理工具的发行包提供 `twinny-retry --help`。使用该命令时指定 Codex 程序、`CODEX_HOME` 和项目目录。`show-default` 查看配置域默认值，`set-default request 0` 关闭该域默认的请求重试，`reset-defaults` 将该域的请求重试与流重连默认值一起恢复为继承，`show <Provider>` 查看供应商覆盖，`set <Provider> request inherit` 清除请求重试覆盖，`reset-provider <Provider>` 一次清除该供应商的两个重试覆盖。已打开的会话继续使用启动时的配置。
 
 安装向导会询问 Codex 程序路径、凭据方式与会话目录，并引导你完成飞书机器人注册、owner 授权及开发者后台配置。
 
