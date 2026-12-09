@@ -89,6 +89,7 @@ exec git "$@"
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
+        审查写入启动截止时间: None,
         截止时间: Instant::now() + Duration::from_secs(30),
     };
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
@@ -186,6 +187,7 @@ esac
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
+        审查写入启动截止时间: None,
         截止时间: Instant::now() + Duration::from_secs(30),
     };
     let 命令 = format!("/kody review --repo {仓库} --pr 108");
@@ -295,6 +297,7 @@ esac
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
+        审查写入启动截止时间: None,
         截止时间: Instant::now()
             + Duration::from_secs(if 变化 == "timeout" { 10 } else { 30 }),
     };

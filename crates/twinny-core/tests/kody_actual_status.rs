@@ -11,6 +11,7 @@ async fn actual_kody_status() {
         配置指纹: String::new(),
         范围指纹: String::new(),
         调用者: Kody调用者::宿主,
+        审查写入启动截止时间: None,
         截止时间: Instant::now() + Duration::from_secs(120),
     };
     let pr: u64 = std::env::var("TWINNY_KODY_TEST_PR")

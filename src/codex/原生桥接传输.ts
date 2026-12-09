@@ -366,18 +366,21 @@ export class 原生命令调用 {
     输入: string,
     工作树: string,
     超时: number,
-    调用者: "host" | "guest"
+    调用者: "host" | "guest",
+    写入启动预算 = 30_000
   ): Promise<Kody执行结果> {
     if (!输入 || Buffer.byteLength(输入) > 命令输入上限 || !工作树 ||
         !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 120_000 ||
-        (调用者 !== "host" && 调用者 !== "guest")) {
+        (调用者 !== "host" && 调用者 !== "guest") ||
+        !Number.isSafeInteger(写入启动预算) || 写入启动预算 < 0 || 写入启动预算 > 30_000) {
       return Promise.reject(new TwinnyError("Kody command input is unavailable", "COMMAND_INVALID_ARGUMENT"));
     }
     if (this.等待中.size >= 命令等待上限) {
       return Promise.reject(new TwinnyError("Too many pending command requests", "COMMAND_BUSY"));
     }
     const 请求编号 = randomUUID();
-    const 截止时间 = Date.now() + 超时;
+    const 当前时间 = Date.now();
+    const 截止时间 = 当前时间 + 超时;
     return new Promise((完成, 拒绝) => {
       // Rust 保留原始截止时间，额外等待桥接传回执行结果。
       const 结束 = setTimeout(() => {
@@ -391,7 +394,8 @@ export class 原生命令调用 {
         input: 输入,
         cwd: 工作树,
         actorProfile: 调用者,
-        deadlineEpochMs: 截止时间
+        deadlineEpochMs: 截止时间,
+        reviewStartDeadlineEpochMs: 当前时间 + Math.min(写入启动预算, 超时)
       }).catch((错误) => {
         const 未派发 = 错误 instanceof 桥接写入前拒绝;
         this.结束(请求编号, 未派发

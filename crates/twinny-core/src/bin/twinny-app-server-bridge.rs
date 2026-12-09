@@ -1674,8 +1674,11 @@ async fn 运行(
                         let 调用者 = 消息.get("actorProfile").and_then(Value::as_str).unwrap_or("").to_owned();
                         let 截止毫秒 = 消息.get("deadlineEpochMs").and_then(Value::as_u64).unwrap_or(0);
                         let 当前毫秒 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                        let 写入启动毫秒 = 消息.get("reviewStartDeadlineEpochMs").and_then(Value::as_u64)
+                            .unwrap_or_else(|| 当前毫秒.saturating_add(30_000));
                         let 大小 = serde_json::to_vec(&消息).map_or(usize::MAX, |值| 值.len());
-                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 6)
+                        let 有效 = 消息.as_object().is_some_and(|对象| 对象.len() == 6 || (对象.len() == 7 && 对象.get("reviewStartDeadlineEpochMs").and_then(Value::as_u64).is_some()))
+                            && 写入启动毫秒 <= 当前毫秒.saturating_add(30_000)
                             && !编号.is_empty()
                             && 编号.len() <= 1024
                             && !输入.is_empty()
@@ -1702,6 +1705,9 @@ async fn 运行(
                             continue;
                         }
                         kody请求编号.insert(编号.clone());
+                        let 当前时刻 = Instant::now();
+                        let 调用截止时间 = 当前时刻 + Duration::from_millis(截止毫秒.saturating_sub(当前毫秒));
+                        let 写入启动截止时间 = 当前时刻 + Duration::from_millis(写入启动毫秒.saturating_sub(当前毫秒));
                         let 服务 = Arc::clone(&kody服务);
                         let 发送 = kody发送.clone();
                         let 响应编号 = 编号.clone();
@@ -1715,8 +1721,8 @@ async fn 运行(
                                 } else {
                                     Kody调用者::访客
                                 },
-                                截止时间: Instant::now()
-                                    + Duration::from_millis(截止毫秒.saturating_sub(当前毫秒)),
+                                截止时间: 调用截止时间,
+                                审查写入启动截止时间: Some(写入启动截止时间),
                             };
                             let 结果 = 服务.执行(&输入, &上下文).await;
                             let 帧 = match 结果 {

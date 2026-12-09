@@ -84,6 +84,7 @@ async fn 执行(
         范围指纹: "changed-files".into(),
         调用者: Kody调用者::宿主,
         截止时间: Instant::now() + Duration::from_secs(120),
+        审查写入启动截止时间: Some(Instant::now() + Duration::from_secs(30)),
     };
     match 服务.执行(输入, &上下文).await {
         Ok(结果) => {

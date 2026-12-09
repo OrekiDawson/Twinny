@@ -1211,9 +1211,10 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       profile,
       input,
       cwd,
-      timeoutMs
+      timeoutMs,
+      reviewStartTimeoutMs
     }: Parameters<NonNullable<CodexBridge["执行原生命令"]>>[0]) =>
-      pool.get(profile).执行原生命令(input, cwd, timeoutMs),
+      pool.get(profile).执行原生命令(input, cwd, timeoutMs, reviewStartTimeoutMs),
     steerTurn: async ({
       profile,
       threadId,

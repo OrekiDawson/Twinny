@@ -108,6 +108,7 @@ pub struct Kody运行上下文 {
     pub 范围指纹: String,
     pub 调用者: Kody调用者,
     pub 截止时间: Instant,
+    pub 审查写入启动截止时间: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1662,7 +1663,11 @@ impl Kody服务 {
         定位: &定位结果,
         上下文: &Kody运行上下文,
     ) -> Result<(), Kody执行错误> {
-        if Instant::now() >= 上下文.截止时间 {
+        let 写入启动截止时间 = 上下文
+            .审查写入启动截止时间
+            .unwrap_or(上下文.截止时间)
+            .min(上下文.截止时间);
+        if Instant::now() >= 写入启动截止时间 {
             return Err(Kody执行错误::请求过期("审查评论"));
         }
         let 编号 = 定位.拉取请求.编号.to_string();
@@ -1685,7 +1690,7 @@ impl Kody服务 {
                     "body=@kody start-review",
                 ],
                 Some(&上下文.工作树),
-                上下文.截止时间,
+                写入启动截止时间,
             ),
         )
         .await
@@ -2819,6 +2824,7 @@ mod tests {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + Duration::from_secs(5),
         };
         let 错误 = 服务.执行(
@@ -3114,6 +3120,7 @@ mod tests {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::访客,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + Duration::from_secs(30),
         };
         for 命令 in [
@@ -3185,6 +3192,7 @@ fi
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + Duration::from_secs(30),
         };
         let 定位 = 定位结果 {
@@ -3493,6 +3501,7 @@ fn main() {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + std::time::Duration::from_secs(60),
         };
         let 命令 = "/kody findings --repo example/repo --pr 108 --new";
@@ -4446,6 +4455,40 @@ fn main() {
     }
 
     #[tokio::test]
+    async fn 审查写入启动期限到达后不发送评论() {
+        let 夹具 = 准备评论替身夹具("Kody评论启动期限");
+        let 服务 =
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 定位 = 定位结果 {
+            仓库: 仓库身份::解析(&夹具.仓库名).unwrap(),
+            分支: String::new(),
+            本地头提交: "head".into(),
+            拉取请求: 拉取请求快照 {
+                编号: 108,
+                头提交: "head".into(),
+                基础提交: "base".into(),
+                来源仓库: None,
+                来源链接: format!("https://github.com/{}/pull/108", 夹具.仓库名),
+                草稿: false,
+                状态: "OPEN".into(),
+            },
+        };
+        let 上下文 = Kody运行上下文 {
+            工作树: 夹具.目录.clone(),
+            配置指纹: String::new(),
+            范围指纹: String::new(),
+            调用者: Kody调用者::宿主,
+            截止时间: Instant::now() + Duration::from_secs(120),
+            审查写入启动截止时间: Some(Instant::now()),
+        };
+        assert_eq!(
+            服务.触发审查(&定位, &上下文).await,
+            Err(Kody执行错误::请求过期("审查评论"))
+        );
+        assert!(!夹具.目录.join("post.log").exists());
+    }
+
+    #[tokio::test]
     async fn 评论写入启动后调用期限到达时结果未知() {
         let 夹具 = 准备评论替身夹具("Kody评论调用期限");
         let 服务 =
@@ -4470,6 +4513,7 @@ fn main() {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + Duration::from_secs(10),
         };
         let mut 写入 = Box::pin(服务.触发审查(&定位, &上下文));
@@ -4498,6 +4542,7 @@ fn main() {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + Duration::from_secs(15),
         };
         let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
@@ -4544,6 +4589,7 @@ fn main() {
             配置指纹: String::new(),
             范围指纹: String::new(),
             调用者: Kody调用者::宿主,
+            审查写入启动截止时间: None,
             截止时间: Instant::now() + Duration::from_secs(60),
         };
         let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);
@@ -4572,6 +4618,7 @@ fn main() {
                 配置指纹: String::new(),
                 范围指纹: String::new(),
                 调用者: Kody调用者::宿主,
+                审查写入启动截止时间: None,
                 截止时间: Instant::now() + Duration::from_secs(60),
             };
             let 命令 = format!("/kody review --repo {} --pr 108", 夹具.仓库名);

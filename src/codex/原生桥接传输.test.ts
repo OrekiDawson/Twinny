@@ -146,8 +146,10 @@ describe("原生桥接传输", () => {
       input: "/kody status --pr 63",
       cwd: "C:/work",
       actorProfile: "host",
-      deadlineEpochMs: expect.any(Number)
+      deadlineEpochMs: expect.any(Number),
+      reviewStartDeadlineEpochMs: expect.any(Number)
     });
+    expect(已写入[0]!.reviewStartDeadlineEpochMs).toBeLessThanOrEqual(Number(已写入[0]!.deadlineEpochMs));
     expect(已写入[0]!.deadlineEpochMs).toBeGreaterThanOrEqual(开始 + 120_000);
     expect(调用.处理事件({
       type: "command/executeResponse",

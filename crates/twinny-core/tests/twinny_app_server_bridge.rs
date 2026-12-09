@@ -369,6 +369,20 @@ fn 桥接统一解析kody命令且无效目标返回稳定错误() {
     );
     桥.send(json!({
         "type":"command/execute",
+        "requestId":"readonly-after-write-deadline",
+        "input":"/kody help",
+        "cwd":dir,
+        "actorProfile":"host",
+        "deadlineEpochMs":截止毫秒,
+        "reviewStartDeadlineEpochMs":1,
+    }));
+    let 只读 = 桥.next();
+    assert_eq!(
+        只读["result"]["command"]["command"]["action"], "help",
+        "{只读}"
+    );
+    桥.send(json!({
+        "type":"command/execute",
         "requestId":"guest",
         "input":"/kody status",
         "cwd":dir,

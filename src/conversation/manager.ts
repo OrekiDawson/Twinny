@@ -848,6 +848,7 @@ export interface CodexBridge {
     input: string;
     cwd: string;
     timeoutMs?: number;
+    reviewStartTimeoutMs?: number;
   }): Promise<Kody执行结果>;
 }
 
@@ -6094,7 +6095,8 @@ export class ConversationManager {
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
         cwd: 工作树,
-        timeoutMs: 剩余时间
+        timeoutMs: 剩余时间,
+        reviewStartTimeoutMs: Math.max(0, 30_000 - Math.ceil(Math.max(0, performance.now() - 收到时间)))
       });
       const 显示 = typeof 结果.display === "string" && 结果.display.trim()
         ? 结果.display

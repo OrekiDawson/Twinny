@@ -6642,7 +6642,8 @@ describe("ConversationManager", () => {
       profile: "guest",
       input: "/kody status --repo OrekiDawson/Twinny --pr 63",
       cwd: expect.any(String),
-      timeoutMs: expect.any(Number)
+      timeoutMs: expect.any(Number),
+      reviewStartTimeoutMs: expect.any(Number)
     });
     const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
     expect(回复).toContain("仓库：OrekiDawson/Twinny");
@@ -6709,7 +6710,9 @@ describe("ConversationManager", () => {
     时间.mockReturnValue(5_000);
     首个结果.resolve({ display: "完成" });
     await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(codex.执行原生命令!).mock.calls[1]![0].timeoutMs).toBe(115_000);
+    expect(vi.mocked(codex.执行原生命令!).mock.calls[1]![0]).toMatchObject({
+      timeoutMs: 115_000, reviewStartTimeoutMs: 25_000
+    });
   });
 
   it("does not dispatch Kody commands that expire while queued", async () => {
