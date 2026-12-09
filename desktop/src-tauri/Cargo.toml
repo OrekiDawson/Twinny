@@ -19,6 +19,9 @@ twinny-core = { path = "../../crates/twinny-core" }
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
 
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
 [workspace]
 
 [profile.release]

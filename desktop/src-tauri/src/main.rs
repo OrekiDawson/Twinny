@@ -4,6 +4,8 @@ mod appearance;
 mod approval;
 mod native_menu;
 mod retry;
+#[cfg(windows)]
+mod windows_lifecycle;
 
 use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
 
@@ -558,10 +560,17 @@ struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
 async fn send_turn(
     id: String, text: String, registry: tauri::State<'_, TurnRegistry>,
     运行时: tauri::State<'_, 活动聊天>, 中断: tauri::State<'_, 轮次中断>, 审批: tauri::State<'_, 桌面审批>, on_event: Channel<LiveEvent>,
+    app: tauri::AppHandle,
 ) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
         return Err("invalid_input");
     }
+    #[cfg(windows)]
+    let 生命周期 = app.state::<windows_lifecycle::生命周期>();
+    #[cfg(windows)]
+    let _命令名额 = 生命周期.接收命令()?;
+    #[cfg(not(windows))]
+    let _ = app;
     let 租约 = registry.begin(&id)?;
     let mut 线程 = 运行时.0.lock().await.remove(&id).ok_or("resume_guard_unavailable")?;
     if let Some(现行权限) = 线程.助理权限 {
@@ -573,9 +582,14 @@ async fn send_turn(
         }
     }
 
-    let result = 线程.发送(&租约, &id, &text, &中断, &审批, &|事件| {
-        let _ = on_event.send(事件);
-    }).await;
+    let 发送 = |事件| { let _ = on_event.send(事件); };
+    let result = {
+        let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, &发送);
+        #[cfg(windows)]
+        { tokio::select! { 结果 = 轮次 => 结果, _ = 生命周期.等待退出() => Err("result_unknown") } }
+        #[cfg(not(windows))]
+        { 轮次.await }
+    };
 
     match result {
         Ok(mut 历史) => {
@@ -854,7 +868,13 @@ async fn assistant_permission(
 }
 
 #[tauri::command]
-async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>) -> Result<SessionHistory, &'static str> {
+async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle) -> Result<SessionHistory, &'static str> {
+    #[cfg(windows)]
+    let 生命周期 = app.state::<windows_lifecycle::生命周期>();
+    #[cfg(windows)]
+    let _命令名额 = 生命周期.接收命令()?;
+    #[cfg(not(windows))]
+    let _ = app;
     let (目录, 助理权限) = match scope {
         ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
             let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
@@ -1393,7 +1413,10 @@ fn main() {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let 应用 = tauri::Builder::default();
+    #[cfg(windows)]
+    let 应用 = 应用.manage(windows_lifecycle::生命周期::default());
+    应用
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let directory = app.path().app_local_data_dir()?;
@@ -1414,7 +1437,11 @@ fn main() {
         .manage(轮次中断::default())
         .manage(桌面审批::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
-        .on_window_event(appearance::window_event)
+        .on_window_event(|窗口, 事件| {
+            appearance::window_event(窗口, 事件);
+            #[cfg(windows)]
+            windows_lifecycle::窗口关闭(窗口, 事件);
+        })
         .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");

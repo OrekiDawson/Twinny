@@ -32,6 +32,14 @@ Use the File menu on Windows and Linux or the Twinny menu on macOS to open the
 non-modal settings window. The workbench and settings share the saved appearance
 and follow the system theme by default.
 
+On Windows, closing the workbench hides its window and keeps its live Codex
+connection running. Click the Twinny notification-area icon to restore it.
+The icon menu opens settings, starts a chat, opens Personal Assistant, shows the
+current workbench task, or quits Twinny. Quitting during an active desktop
+operation asks for confirmation before stopping it. The desktop and its chat
+connections still run in the same process. A separate background service and
+cross-version single-instance handoff are pending.
+
 On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
 C++ build tools and WebView2. From a Visual Studio x64 developer prompt:
 

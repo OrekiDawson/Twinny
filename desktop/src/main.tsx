@@ -198,6 +198,13 @@ function App() {
   const [history, setHistory] = useState<History | null>(null);
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [trayStatus, setTrayStatus] = useState(false);
+  const conversationStream = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!trayStatus) return;
+    const timeout = window.setTimeout(() => setTrayStatus(false), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [trayStatus]);
   const [prompt, setPrompt] = useState("");
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const 待核验发送 = useRef<{ 聊天: string; 内容: string } | null>(null);
@@ -520,14 +527,26 @@ function App() {
     return () => { active = false; };
   }, []);
 
-  const menuActions = useRef({ openSettings, pickProject });
-  useEffect(() => { menuActions.current = { openSettings, pickProject }; });
+  const menuActions = useRef({ openSettings, pickProject, showNewChat, showAssistant: () => {}, showRunning: () => {} });
+  useEffect(() => {
+    menuActions.current = {
+      openSettings, pickProject, showNewChat,
+      showAssistant: () => { if (!busy) openScope({ mode: "personalAssistant" }); },
+      showRunning: () => {
+        setTrayStatus(!活动轮次);
+        if (活动轮次) conversationStream.current?.focus();
+      }
+    };
+  });
   useEffect(() => {
     let active = true;
     const subscription = listen<string>("twinny:native-menu", event => {
       if (!active) return;
       if (event.payload === "settings") void menuActions.current.openSettings();
       if (event.payload === "open-project") void menuActions.current.pickProject();
+      if (event.payload === "tray-new") menuActions.current.showNewChat();
+      if (event.payload === "tray-assistant") menuActions.current.showAssistant();
+      if (event.payload === "tray-running") menuActions.current.showRunning();
     });
     void subscription.then(() => active ? invoke("configure_native_menu", { locale }) : undefined)
       .catch(() => { if (active) setMenuError("menuFailed"); });
@@ -659,6 +678,7 @@ function App() {
         </div>}
       </aside>
       <section className="conversation" aria-label={t.sessions} inert={窄窗口 && navigationVisible}>
+        {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
@@ -672,7 +692,7 @@ function App() {
           <button className="quiet-button" onClick={showNewChat}>{t.newChat}</button>
         </div>}
         {history && <div className="conversation-content">
-          <div className="conversation-stream">
+          <div className="conversation-stream" ref={conversationStream} tabIndex={-1}>
             <h1>{chatTitle || t.sessionUntitled}</h1>
             <details key={history.id} className="chat-goal" onToggle={event => {
               if (event.currentTarget.open && goalState === "idle") void refreshGoal(history.id);

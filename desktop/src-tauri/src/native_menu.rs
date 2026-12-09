@@ -26,6 +26,8 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
             .build()?;
         let menu = MenuBuilder::new(app).item(&file).build()?;
         app.get_webview_window("main").ok_or_else(|| std::io::Error::other("main window unavailable"))?.set_menu(menu)?;
+        #[cfg(windows)]
+        crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
         return Ok(());
     }
     let about = AboutMetadataBuilder::new()
@@ -71,6 +73,11 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
 }
 
 pub fn dispatch(app: &AppHandle, id: &str) {
+    #[cfg(windows)]
+    if id.starts_with("tray-") {
+        crate::windows_lifecycle::处理托盘命令(app, id);
+        return;
+    }
     if !matches!(id, SETTINGS | OPEN_PROJECT) {
         return;
     }

@@ -373,7 +373,7 @@ fn settings_title(locale: &str) -> Result<String, Box<dyn std::error::Error>> {
         .to_owned())
 }
 
-fn open_settings_window(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn open_settings_window(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::Error>> {
     let appearance = app.state::<Appearance>();
     let _creation = appearance
         .settings_creation
