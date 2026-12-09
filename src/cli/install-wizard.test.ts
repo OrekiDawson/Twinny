@@ -393,9 +393,6 @@ describe("install wizard helpers", () => {
     const telemetry = createTelemetry();
     const output = createNdjsonOutput();
     const runCommand = vi.fn(async (command: string, args: string[]) => {
-      if (command === "systemctl" && args.join(" ") === "--user show-environment") {
-        return { stdout: "", stderr: "", exitCode: 0 };
-      }
       if (command === "which" && args[0] === "codex") {
         return { stdout: "/usr/local/bin/codex\n", stderr: "", exitCode: 0 };
       }
@@ -811,9 +808,6 @@ async function runAgentInstallForSecretStorage(input: {
   const output = createNdjsonOutput();
   const telemetry = createTelemetry();
   const runCommand = vi.fn(async (command: string, args: string[]) => {
-    if (command === "systemctl" && args.join(" ") === "--user show-environment") {
-      return { stdout: "", stderr: "", exitCode: 0 };
-    }
     if ((command === "which" || command === "where") && args[0] === "codex") {
       return { stdout: "/usr/local/bin/codex\n", stderr: "", exitCode: 0 };
     }
