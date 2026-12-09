@@ -2014,6 +2014,22 @@ async fn 运行(
 async fn main() {
     let mut args = std::env::args_os().skip(1);
     let first_arg = args.next();
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--attachment-session")) {
+        let (Some(工作区), 配置域, None) = (args.next(), args.next(), args.next()) else {
+            std::process::exit(1);
+        };
+        if twinny_core::workspace_file::授权附件会话(
+            std::path::Path::new(&工作区),
+            配置域.as_deref().map(std::path::Path::new),
+            io::stdin().lock(),
+            io::stdout().lock(),
+        )
+        .is_err()
+        {
+            std::process::exit(1);
+        }
+        return;
+    }
     if first_arg.as_deref() == Some(std::ffi::OsStr::new("--read-attachment")) {
         use twinny_core::workspace_file::{读取附件, 附件读取错误, 飞书附件类型};
         let 结果 = match (args.next(), args.next(), args.next(), args.next()) {

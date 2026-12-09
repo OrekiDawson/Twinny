@@ -1,7 +1,7 @@
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
-use std::io::{self, Read};
-use std::path::{Component, Path};
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum 附件读取错误 {
@@ -34,26 +34,161 @@ pub fn 飞书附件类型(文件: &Path) -> (Option<&'static str>, &'static str)
     }
 }
 
-/// 工作区优先。工作区打开失败时，不向其他配置域查找同名文件。
+struct 已打开根 {
+    路径: PathBuf,
+    目录: Dir,
+}
+
+impl 已打开根 {
+    fn 核对路径(&self) -> Result<(), 附件读取错误> {
+        let 当前根 = same_file::Handle::from_path(&self.路径)?;
+        let 已授权根 = same_file::Handle::from_file(self.目录.try_clone()?.into_std_file())?;
+        if 当前根 != 已授权根 {
+            return Err(附件读取错误::不在授权范围);
+        }
+        Ok(())
+    }
+
+    fn 读取(&self, 文件: &Path, 上限: usize) -> Result<Option<Vec<u8>>, 附件读取错误> {
+        let Some(相对) = 授权相对路径(&self.路径, 文件) else {
+            return Ok(None);
+        };
+        self.核对路径()?;
+        Ok(Some(读取句柄相对文件(&self.目录, 相对, 上限)?))
+    }
+
+    fn 打开生成目录(&self) -> io::Result<已打开根> {
+        let 已授权根 = self.目录.try_clone()?.into_std_file();
+        let 目录 = cap_primitives::fs::open_dir_nofollow(&已授权根, Path::new("generated_images"))?;
+        Ok(已打开根 {
+            路径: self.路径.join("generated_images"),
+            目录: Dir::from_std_file(目录),
+        })
+    }
+}
+
+pub struct 附件授权 {
+    工作区: 已打开根,
+    配置域: Option<已打开根>,
+    生成目录: Option<已打开根>,
+}
+
+impl 附件授权 {
+    pub fn 打开(工作区: &Path, 配置域: Option<&Path>) -> io::Result<Self> {
+        let 工作区 = 已打开根 {
+            路径: 工作区.to_owned(),
+            目录: 打开授权根(工作区)?,
+        };
+        let 配置域 = 配置域.and_then(|路径| {
+            打开授权根(路径).ok().map(|目录| 已打开根 {
+                路径: 路径.to_owned(),
+                目录,
+            })
+        });
+        let 生成目录 = match 配置域.as_ref().map(已打开根::打开生成目录) {
+            Some(Ok(目录)) => Some(目录),
+            Some(Err(错误)) if 错误.kind() != io::ErrorKind::NotFound => return Err(错误),
+            _ => None,
+        };
+        Ok(Self {
+            工作区,
+            配置域,
+            生成目录,
+        })
+    }
+
+    pub fn 读取(
+        &mut self,
+        文件: &Path,
+        允许生成目录: bool,
+        上限: usize,
+    ) -> Result<Vec<u8>, 附件读取错误> {
+        if let Some(内容) = self.工作区.读取(文件, 上限)? {
+            return Ok(内容);
+        }
+        if 允许生成目录
+            && let Some(配置域) = &self.配置域
+            && 授权相对路径(&配置域.路径.join("generated_images"), 文件).is_some()
+        {
+            配置域.核对路径()?;
+            let 生成目录 = if let Some(目录) = &self.生成目录 {
+                目录
+            } else {
+                self.生成目录.insert(配置域.打开生成目录()?)
+            };
+            if let Some(内容) = 生成目录.读取(文件, 上限)? {
+                return Ok(内容);
+            }
+        }
+        Err(附件读取错误::不在授权范围)
+    }
+}
+
+fn 打开授权根(目录: &Path) -> io::Result<Dir> {
+    if !目录.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid attachment root",
+        ));
+    }
+    Dir::open_ambient_dir(目录, ambient_authority())
+}
+
 pub fn 读取附件(
     工作区: &Path,
     文件: &Path,
     配置域: Option<&Path>,
     上限: usize,
 ) -> Result<Vec<u8>, 附件读取错误> {
-    if !工作区.is_absolute() || !文件.is_absolute() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment path").into());
+    附件授权::打开(工作区, 配置域)?.读取(文件, 配置域.is_some(), 上限)
+}
+
+/// 将目录句柄绑定到调用进程的标准流。调用方关闭输入后即释放授权。
+pub fn 授权附件会话(
+    工作区: &Path,
+    配置域: Option<&Path>,
+    mut 输入: impl BufRead,
+    mut 输出: impl Write,
+) -> io::Result<()> {
+    let mut 授权 = 附件授权::打开(工作区, 配置域)?;
+    输出.write_all(b"{\"ready\":true}\n")?;
+    输出.flush()?;
+    loop {
+        let mut 请求 = Vec::new();
+        let 长度 = (&mut 输入).take(64 * 1024).read_until(b'\n', &mut 请求)?;
+        if 长度 == 0 {
+            return Ok(());
+        }
+        let (文件, 允许生成目录): (PathBuf, bool) = serde_json::from_slice(&请求)?;
+        if 请求.last() != Some(&b'\n') || !文件.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid attachment request",
+            ));
+        }
+        match 授权.读取(&文件, 允许生成目录, 30 * 1024 * 1024) {
+            Ok(内容) => {
+                let (媒体类型, 文件类型) = 飞书附件类型(&文件);
+                writeln!(
+                    输出,
+                    "{}",
+                    serde_json::json!({"size": 内容.len(), "contentType": 媒体类型, "fileType": 文件类型})
+                )?;
+                输出.write_all(&内容)?;
+            }
+            Err(错误) => {
+                let 错误码 = match 错误 {
+                    附件读取错误::不在授权范围 => "outside",
+                    附件读取错误::读取(原因) if 原因.kind() == io::ErrorKind::NotFound => {
+                        "missing"
+                    }
+                    _ => "read_failed",
+                };
+                writeln!(输出, "{}", serde_json::json!({"error": 错误码}))?;
+            }
+        }
+        输出.flush()?;
     }
-    if let Some(相对) = 授权相对路径(工作区, 文件) {
-        return Ok(read_workspace_file(工作区, 相对, 上限)?);
-    }
-    if let Some(配置域) = 配置域
-        && 配置域.is_absolute()
-        && let Some(相对) = 授权相对路径(&配置域.join("generated_images"), 文件)
-    {
-        return Ok(read_generated_image(配置域, 相对, 上限)?);
-    }
-    Err(附件读取错误::不在授权范围)
 }
 
 #[cfg(not(windows))]
@@ -97,18 +232,7 @@ fn read_file(
     max_bytes: usize,
     generated: bool,
 ) -> io::Result<Vec<u8>> {
-    if !root.is_absolute()
-        || relative.as_os_str().is_empty()
-        || !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid workspace path",
-        ));
-    }
-    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let dir = 打开授权根(root)?;
     let dir = if generated {
         let parent = dir.into_std_file();
         Dir::from_std_file(cap_primitives::fs::open_dir_nofollow(
@@ -118,6 +242,20 @@ fn read_file(
     } else {
         dir
     };
+    读取句柄相对文件(&dir, relative, max_bytes)
+}
+
+fn 读取句柄相对文件(dir: &Dir, relative: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid workspace path",
+        ));
+    }
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -149,6 +287,49 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn 已授权的工作区和生成目录身份不能被替换() {
+        let 根 = std::env::temp_dir().join(format!("twinny-附件根核对-{}", std::process::id()));
+        let 工作区 = 根.join("workspace");
+        let 配置域 = 根.join("profile");
+        let 图片目录 = 配置域.join("generated_images");
+        let 工作区文件 = 工作区.join("report.txt");
+        let 图片 = 图片目录.join("preview.png");
+        fs::create_dir_all(&工作区).unwrap();
+        fs::create_dir_all(&配置域).unwrap();
+        fs::write(&工作区文件, b"original workspace").unwrap();
+        let mut 授权 = 附件授权::打开(&工作区, Some(&配置域)).unwrap();
+        fs::create_dir(&图片目录).unwrap();
+        fs::write(&图片, b"original image").unwrap();
+        assert_eq!(授权.读取(&图片, true, 64).unwrap(), b"original image");
+        assert!(matches!(
+            授权.读取(&图片, false, 64),
+            Err(附件读取错误::不在授权范围)
+        ));
+        for (目录, 文件, 备份) in [
+            (&工作区, &工作区文件, "original-workspace"),
+            (&图片目录, &图片, "original-images"),
+        ] {
+            match fs::rename(目录, 根.join(备份)) {
+                Ok(()) => {
+                    fs::create_dir(目录).unwrap();
+                    fs::write(文件, b"unrelated fixture").unwrap();
+                    assert!(matches!(
+                        授权.读取(文件, true, 64),
+                        Err(附件读取错误::不在授权范围)
+                    ));
+                }
+                Err(错误) if cfg!(windows) && 错误.raw_os_error() == Some(32) => {
+                    // Windows 拒绝替换仍被授权句柄占用的目录。
+                    assert!(授权.读取(文件, true, 64).unwrap().starts_with(b"original "));
+                }
+                Err(错误) => panic!("无法模拟授权根替换：{错误}"),
+            }
+        }
+        drop(授权);
+        fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     fn 附件只能在当前工作区及当前配置域生成目录中读取() {

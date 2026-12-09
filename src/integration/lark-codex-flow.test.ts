@@ -4,7 +4,9 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { 接入附件上传 } from "../app/wiring.js";
 import { ProfileCodexAppServerPool } from "../codex/appserver.js";
+import { 读取飞书附件 } from "../codex/原生桥接传输.js";
 import type { CodexRequestUserInputResponder, CodexTurnInput } from "../codex/turn.js";
 import { createTwinnyConfig } from "../config/loader.js";
 import {
@@ -769,7 +771,7 @@ describe("Lark to Codex integration flow", () => {
     expect(turnText).toContain("\"type\":\"localImage\"");
   });
 
-  it("uploads SEND_TO_LARK image, video, and file outputs and replies with the expected Lark payloads", async () => {
+  it.skipIf(!nativeBridgeBinary)("uploads SEND_TO_LARK image, video, and file outputs and replies with the expected Lark payloads", async () => {
     const harness = await IntegrationHarness.create(jsonl(
       {
         profile: "guest",
@@ -1370,7 +1372,8 @@ class IntegrationHarness {
       lark: adaptLarkSender(larkSender, config),
       larkUsers: new LarkUserDirectory({ openApiClient }),
       larkChats: new LarkChatDirectory({ openApiClient }),
-      larkFiles: new LarkFileDownloader({ openApiClient }),
+      larkFiles: 接入附件上传(new LarkFileDownloader({ openApiClient }), openApiClient),
+      读取附件: nativeBridgeBinary ? (...参数) => 读取飞书附件(nativeBridgeBinary, ...参数) : undefined,
       larkMessages: new LarkMessageReader({ openApiClient }),
       botOpenId: "ou_bot",
       logger: silentLogger(),
