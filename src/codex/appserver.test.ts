@@ -481,6 +481,10 @@ describe("CodexAppServer", () => {
     const workspace = path.join(tempDir, "workspaces", "p2p_ou_1");
     fs.mkdirSync(workspace, { recursive: true });
     writeCodexModelConfig(codexHome);
+    const configPath = path.join(codexHome, "config.toml");
+    const explicitTrust = '\n[projects.' + JSON.stringify(workspace) + ']\ntrust_level = "untrusted"\n';
+    fs.appendFileSync(configPath, explicitTrust);
+    const originalConfig = fs.readFileSync(configPath, "utf8");
 
     const server = new CodexAppServer({
       profile: "guest",
@@ -515,7 +519,7 @@ describe("CodexAppServer", () => {
         name: "Started thread title"
       });
       const guestCodexConfig = parse(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8")) as TomlTable;
-      expect((guestCodexConfig.projects as TomlTable)[workspace]).toEqual({ trust_level: "trusted" });
+      expect((guestCodexConfig.projects as TomlTable)[workspace]).toEqual({ trust_level: "untrusted" });
       expect(guestCodexConfig.default_permissions).toBeUndefined();
       expect(guestCodexConfig.permissions).toBeUndefined();
       await expect(server.resumeThread("thread-existing", workspace)).resolves.toMatchObject({
@@ -741,6 +745,7 @@ describe("CodexAppServer", () => {
           turnId: "turn-1"
         }
       });
+      expect(fs.readFileSync(configPath, "utf8")).toBe(originalConfig);
     } finally {
       await server.stop();
     }
@@ -1112,7 +1117,7 @@ describe("ProfileCodexAppServerPool", () => {
         thread: { id: "thread-start" }
       });
       const hostConfig = parse(fs.readFileSync(path.join(tempDir, "host-codex-home", "config.toml"), "utf8")) as TomlTable;
-      expect((hostConfig.projects as TomlTable)[workspace]).toEqual({ trust_level: "trusted" });
+      expect(hostConfig.projects).toBeUndefined();
       expect(hostConfig.default_permissions).toBeUndefined();
       expect(hostConfig.permissions).toBeUndefined();
     } finally {

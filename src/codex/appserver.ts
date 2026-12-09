@@ -9,9 +9,8 @@ import path from "node:path";
 import { execa } from "execa";
 import { TwinnyError } from "../errors.js";
 import { createSafeStderrLogger } from "../observability/credentials.js";
-import { ensureGuestWorkspaceTrust, ensureProjectTrust } from "../profiles/index.js";
 import { commandForPlatform } from "../platform/commands.js";
-import { GUEST_PROFILE_NAME, HOST_PROFILE_NAME, type CodexThreadNameUpdate, type ProfileName } from "../types.js";
+import { HOST_PROFILE_NAME, type CodexThreadNameUpdate, type ProfileName } from "../types.js";
 import {
   CodexProtocolClient,
   createInitializeParams,
@@ -382,7 +381,6 @@ export class CodexAppServer extends EventEmitter {
     cwd: string,
     options: { developerInstructions?: string; model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadStartResponse> {
-    await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
     const response = await startCodexThread(this.protocol, {
@@ -403,7 +401,6 @@ export class CodexAppServer extends EventEmitter {
     options: { model?: string; effort?: string; modelProvider?: string } = {}
   ): Promise<ThreadResumeResponse> {
     this.freshThreads.delete(threadId);
-    await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
     this.appliedThreadModelSettings.delete(threadId);
@@ -459,7 +456,6 @@ export class CodexAppServer extends EventEmitter {
       modelProvider?: string;
     } = {}
   ): Promise<ThreadForkResponse> {
-    await this.prepareThreadWorkspace(cwd);
     const modelSettings = await this.currentModelSettings(cwd);
     const config = await this.threadModelConfig(cwd, modelSettings);
     const response = await forkCodexThread(this.protocol, threadId, {
@@ -512,9 +508,6 @@ export class CodexAppServer extends EventEmitter {
 
   async startTurn(options: TurnStartOptions): Promise<import("../types.js").CodexTurnResult> {
     this.freshThreads.delete(options.threadId);
-    if (options.cwd) {
-      await this.prepareThreadWorkspace(options.cwd);
-    }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     return this.requireBashContext().run(this.buildTurnStartOptions({
@@ -532,7 +525,6 @@ export class CodexAppServer extends EventEmitter {
     if (!threadCwd) {
       throw new TwinnyError("Cannot compact this Codex thread because its workspace is unavailable.", "CODEX_THREAD_CWD_MISSING");
     }
-    await this.prepareThreadWorkspace(threadCwd);
     const modelSettings = await this.currentModelSettings(threadCwd);
     const config = await this.threadModelConfig(threadCwd, modelSettings);
     return compactCodexThread(this.protocol, {
@@ -544,9 +536,6 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async steerTurn(options: { threadId: string; turnId: string; text?: string; input?: CodexTurnInput; cwd?: string }): Promise<void> {
-    if (options.cwd) {
-      await this.prepareThreadWorkspace(options.cwd);
-    }
     if (this.nativeGoal?.是否跟踪(options.threadId)) {
       return this.nativeGoal.引导轮次(options, this.options.requestTimeoutMs);
     }
@@ -596,9 +585,6 @@ export class CodexAppServer extends EventEmitter {
       throw new TwinnyError("Native Goal bridge is unavailable.", "CODEX_THREAD_GOAL_UNAVAILABLE");
     }
     this.nativeGoal.确认可运行(options.threadId);
-    if (options.cwd) {
-      await this.prepareThreadWorkspace(options.cwd);
-    }
     const modelSettings = await this.currentModelSettings(options.cwd);
     const config = await this.threadModelConfig(options.cwd, modelSettings);
     const reuseLoaded = this.freshThreads.delete(options.threadId) &&
@@ -634,7 +620,6 @@ export class CodexAppServer extends EventEmitter {
     {
       if (!this.nativeGoal) throw new TwinnyError("Native Goal recovery is unavailable.", "GOAL_RECOVERY_UNAVAILABLE");
       this.nativeGoal.确认可运行(options.threadId);
-      if (options.cwd) await this.prepareThreadWorkspace(options.cwd);
       const modelSettings = await this.currentModelSettings(options.cwd);
       const config = await this.threadModelConfig(options.cwd, modelSettings);
       this.freshThreads.delete(options.threadId);
@@ -706,14 +691,6 @@ export class CodexAppServer extends EventEmitter {
     } catch (error) {
       this.emit("stderr", `failed to terminate Codex app-server process tree after ${reason}: ${errorMessage(error)}`);
     }
-  }
-
-  private async prepareThreadWorkspace(cwd: string): Promise<void> {
-    if (this.options.profile === GUEST_PROFILE_NAME) {
-      await ensureGuestWorkspaceTrust(this.options.codexHome, cwd);
-      return;
-    }
-    await ensureProjectTrust(this.options.codexHome, cwd);
   }
 
   private async currentModelSettings(cwd?: string): Promise<{
