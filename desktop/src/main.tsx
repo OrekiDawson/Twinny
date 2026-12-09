@@ -19,6 +19,7 @@ type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; create
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
 type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
+type ProjectRepositories = [remote: string, repository: string][];
 
 function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Labels): string {
   switch (coverage) {
@@ -31,20 +32,9 @@ function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Label
   }
 }
 
-function ReviewPanel({ workspace, locale }: { workspace: string; locale: Locale }) {
+function ReviewPanel({ workspace, locale, repositories }: { workspace: string; locale: Locale; repositories: ProjectRepositories }) {
   const t = messages[locale];
-  const [repositories, setRepositories] = useState<[string, string][] | null>(null);
-  const [repositoryError, setRepositoryError] = useState(false);
-  const [repository, setRepository] = useState("");
-  useEffect(() => {
-    let active = true;
-    invoke<[string, string][]>("project_repositories", { workspace }).then(items => {
-      if (!active) return;
-      setRepositories(items);
-      if (items.length === 1) setRepository(items[0][1]);
-    }, () => { if (active) setRepositoryError(true); });
-    return () => { active = false; };
-  }, [workspace]);
+  const [repository, setRepository] = useState(repositories.length === 1 ? repositories[0][1] : "");
   const [pr, setPr] = useState("");
   const [status, setStatus] = useState<ReviewStatus | null>(null);
   const [findings, setFindings] = useState<Findings | null>(null);
@@ -77,9 +67,7 @@ function ReviewPanel({ workspace, locale }: { workspace: string; locale: Locale 
     finally { setLoading(false); }
   }
   return <><h2>{t.review}</h2>
-    {repositoryError && <p role="alert">{t.reviewRepositoryUnavailable}</p>}
-    {repositories?.length === 0 && <p>{t.reviewRepositoryNone}</p>}
-    {repositories && repositories.length > 0 && <form onSubmit={refresh}>
+    <form onSubmit={refresh}>
       <label>{t.reviewRepository}
         <select value={repository} disabled={loading} onChange={event => {
           setRepository(event.target.value);
@@ -93,13 +81,12 @@ function ReviewPanel({ workspace, locale }: { workspace: string; locale: Locale 
       <input id="review-pr" type="number" min="1" step="1" value={pr} disabled={loading} required
         onChange={event => { setPr(event.target.value); setTarget(null); setStatus(null); setFindings(null); }} />
       <button disabled={loading || !repository || !pr}>{t.reviewRefresh}</button>
-    </form>}
+    </form>
     {loading && <p role="status">{t.reviewLoading}</p>}
     {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
     {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {coverageLabel(coverageForResults(status.coverage, status, findings), t)}</p><p>{t.reviewCoverageNotice}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</p>{status.activeReview && <p>{t.reviewActive}: {reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</p>}{status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? ` · ${record.createdAt}` : ""}</small></li>)}</ul></>}{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
     {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
     {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><span className="review-author">{item.author || t.reviewUnknown}</span><small>{reviewField(item.kind, locale)} · {reviewField(item.status, locale)} · {reviewField(item.severity, locale)}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
-    {!repositories && !repositoryError && <p role="status">{t.reviewLoading}</p>}
   </>;
 }
 
@@ -142,6 +129,9 @@ function App() {
   const [archived, setArchived] = useState(false);
   const [scope, setScope] = useState<ChatScope | null>(null);
   const project = scope?.mode === "project" ? scope.directory : null;
+  const [reviewTarget, setReviewTarget] = useState<{ project: string; repositories: ProjectRepositories } | null>(null);
+  const repositories = reviewTarget && reviewTarget.project === project ? reviewTarget.repositories : null;
+  const [reviewLookupFailed, setReviewLookupFailed] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [historyError, setHistoryError] = useState(false);
@@ -340,6 +330,20 @@ function App() {
     }
   }
   useEffect(() => {
+    setReviewLookupFailed(null);
+    if (!project) { setReviewTarget(null); return; }
+    let active = true;
+    invoke<ProjectRepositories>("project_repositories", { workspace: project }).then(items => {
+      if (active) setReviewTarget({ project, repositories: items });
+    }, () => {
+      if (!active) return;
+      setReviewTarget(null);
+      setReviewLookupFailed(project);
+    });
+    return () => { active = false; };
+  }, [project, scope]);
+
+  useEffect(() => {
     let active = true;
     invoke<{ can_send: boolean }>("desktop_info").then(
       value => { if (active) setCanSend(value.can_send); },
@@ -372,11 +376,12 @@ function App() {
       <button type="button" className="quiet-button icon-label" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
         onClick={() => setNavigationVisible(!navigationVisible)}><Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />{t.sidebar}</button>
       <span className="workbench-title">{title}</span>
-      {project && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
+      {!!repositories?.length && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
     </header>
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
+    {project && reviewLookupFailed === project && <p className="workbench-alert" role="alert">{t.reviewRepositoryUnavailable}</p>}
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
@@ -489,8 +494,8 @@ function App() {
           </form> : <p className="composer-status">{t.sendUnavailable}</p>}
         </div>}
       </section>
-      {project && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
-        <ReviewPanel key={project} workspace={project} locale={locale} />
+      {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
+        <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} />
       </aside>}
     </main>
   </div>;
