@@ -6,6 +6,7 @@ import messages from "./messages.json";
 import { updateLive, type LiveEvent } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
+import { Icon } from "./Icon";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import "./style.css";
 
@@ -308,8 +309,8 @@ function App() {
   const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
   return <div className="app">
     <header className="workbench-toolbar">
-      <button type="button" className="quiet-button" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
-        onClick={() => setNavigationVisible(!navigationVisible)}><span className="sidebar-symbol" aria-hidden="true" />{t.sidebar}</button>
+      <button type="button" className="quiet-button icon-label" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
+        onClick={() => setNavigationVisible(!navigationVisible)}><Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />{t.sidebar}</button>
       <span className="workbench-title">{title}</span>
       {project && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
@@ -319,21 +320,26 @@ function App() {
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
-          <button className="navigation-item" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
-            onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+          <button className="navigation-item icon-label" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
+            onClick={() => openScope({ mode: "personalAssistant" })}>
+            <Icon name="assistant" filled={scope?.mode === "personalAssistant"} />
+            <span className="button-label">{t.personalAssistant}</span>
+          </button>
           <div className="workspace-heading">
             <h2>{t.projectMode}</h2>
-            <button className="quiet-button" disabled={busy} onClick={() => void pickProject()}>{t.addProject}</button>
+            <button className="quiet-button icon-label" disabled={busy} onClick={() => void pickProject()}><Icon name="addProject" />{t.addProject}</button>
           </div>
           <ul className="project-list">{projects.map(directory => <li key={directory}>
-            <button type="button" className="project-row" title={directory} aria-current={project === directory ? "true" : undefined}
-              disabled={busy} onClick={() => openScope({ mode: "project", directory })}>{projectName(directory)}</button>
+            <button type="button" className="project-row icon-label" title={directory} aria-current={project === directory ? "true" : undefined}
+              disabled={busy} onClick={() => openScope({ mode: "project", directory })}>
+              <Icon name="project" filled={project === directory} /><span className="button-label">{projectName(directory)}</span>
+            </button>
           </li>)}</ul>
         </nav>
         {scope && <div className="chat-navigation">
           <div className="workspace-heading">
             <h2>{t.sessions}</h2>
-            <button className="quiet-button" disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+            <button className="quiet-button icon-label" disabled={busy} onClick={() => void createChat()}><Icon name="newChat" />{t.newChat}</button>
           </div>
           <form role="search" className="chat-search" onSubmit={event => {
             event.preventDefault();
@@ -343,19 +349,19 @@ function App() {
           }}>
             <input type="search" value={search} maxLength={512} aria-label={t.searchChats}
               placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
-            <button disabled={busy}>{t.search}</button>
+            <button className="icon-label" disabled={busy}><Icon name="search" />{t.search}</button>
           </form>
-          <button className="quiet-button" aria-pressed={archived} disabled={busy} onClick={() => {
+          <button className="quiet-button icon-label" aria-pressed={archived} disabled={busy} onClick={() => {
             setArchived(!archived);
             void refreshSessions(scope, null, query, !archived);
-          }}>{t.archivedChats}</button>
+          }}><Icon name="archive" filled={archived} />{t.archivedChats}</button>
           {sessions?.length === 0 && <p>{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
           {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
               disabled={busy} onClick={() => void openSession(chat.id)}>{chat.preview || t.sessionUntitled}</button>
           </li>)}</ul>}
           {loadingSessions && <p role="status">{t.sessionLoading}</p>}
-          {sessionError && <button disabled={busy} onClick={() => void refreshSessions(scope)}>{t.refresh}</button>}
+          {sessionError && <button className="icon-label" disabled={busy} onClick={() => void refreshSessions(scope)}><Icon name="refresh" />{t.refresh}</button>}
           {nextCursor && <button disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
         </div>}
       </aside>
@@ -363,15 +369,15 @@ function App() {
         {!scope && <div className="workspace-empty">
           <h1 className="workbench-welcome">{t.welcome}</h1>
           <div className="empty-actions">
-            <button className="primary-button" disabled={busy} onClick={() => void pickProject()}>{t.openProject}</button>
-            <button className="quiet-button" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+            <button className="primary-button icon-label" disabled={busy} onClick={() => void pickProject()}><Icon name="openProject" />{t.openProject}</button>
+            <button className="quiet-button icon-label" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}><Icon name="assistant" />{t.personalAssistant}</button>
           </div>
         </div>}
         {scope && !history && !opening && !historyError && <div className="workspace-empty">
           {loadingSessions ? <p role="status">{t.sessionLoading}</p> : <>
             <h1>{scope.mode === "personalAssistant" ? t.assistantWelcome : t.startChat}</h1>
             <p>{scope.mode === "personalAssistant" ? t.assistantHome : t.selectChat}</p>
-            <button className="primary-button" disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+            <button className="primary-button icon-label" disabled={busy} onClick={() => void createChat()}><Icon name="newChat" />{t.newChat}</button>
           </>}
         </div>}
         {opening && !history && <p role="status">{t.historyLoading}</p>}

@@ -1,3 +1,5 @@
+import { Icon } from "./Icon";
+
 type ResetSettingButtonProps = {
   label: string;
   setting: string;
@@ -8,9 +10,9 @@ type ResetSettingButtonProps = {
 
 export function ResetSettingButton({ label, setting, atDefault, disabled, onReset }: ResetSettingButtonProps) {
   return (
-    <button type="button" className="settings-reset" aria-label={label + " · " + setting}
+    <button type="button" className="settings-reset icon-label" aria-label={label + " · " + setting}
       disabled={disabled || atDefault} onClick={onReset}>
-      {label}
+      <Icon name="reset" />{label}
     </button>
   );
 }

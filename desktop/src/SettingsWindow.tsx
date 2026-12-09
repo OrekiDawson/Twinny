@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
+import { Icon, type SymbolName } from "./Icon";
 import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
@@ -13,10 +14,10 @@ export function SettingsWindow() {
   const [page, setPage] = useState<SettingsPage>("appearance");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const pages: { id: SettingsPage; label: string }[] = [
-    { id: "appearance", label: labels.appearance.title },
-    { id: "providers", label: labels.providers.title },
-    { id: "retry", label: labels.retry.title },
+  const pages: { id: SettingsPage; label: string; icon: SymbolName }[] = [
+    { id: "appearance", label: labels.appearance.title, icon: "appearance" },
+    { id: "providers", label: labels.providers.title, icon: "providers" },
+    { id: "retry", label: labels.retry.title, icon: "retry" },
   ];
 
   async function updateSettings(command: string, value: Record<string, string>) {
@@ -37,9 +38,10 @@ export function SettingsWindow() {
 
   return <div className="settings-window">
     <nav className="settings-navigation" aria-label={labels.settings}>
-      {pages.map(item => <button key={item.id} className="navigation-item"
+      {pages.map(item => <button key={item.id} className="navigation-item icon-label"
         aria-current={page === item.id ? "page" : undefined} aria-controls={item.id}
-        onClick={() => setPage(item.id)}>{item.label}</button>)}
+        onClick={() => setPage(item.id)}><Icon name={item.icon} filled={page === item.id} />
+        <span className="button-label">{item.label}</span></button>)}
     </nav>
     <main className="settings-content">
       <section id="appearance" hidden={page !== "appearance"}>

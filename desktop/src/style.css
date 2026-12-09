@@ -35,8 +35,11 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .messages li { padding-block: var(--space-4); border: 0; }
 .messages .message { margin-block: var(--space-1) 0; }
 .message-author, .review-author { font-weight: var(--weight-medium); }
-.sidebar-symbol { display: inline-block; width: 15px; height: 13px; border: 1px solid currentColor; border-radius: 3px; vertical-align: -2px; margin-inline-end: var(--space-2); }
-.sidebar-symbol::before { content: ""; display: block; width: 4px; height: 100%; border-inline-end: 1px solid currentColor; }
+.material-symbol { flex: none; font: var(--weight-regular) var(--icon-control)/1 "Material Symbols Rounded"; letter-spacing: 0; font-variation-settings: "FILL" 0; }
+.material-symbol[data-filled] { font-variation-settings: "FILL" 1; }
+button.icon-label { display: inline-flex; align-items: center; gap: var(--space-2); }
+button.icon-label > .button-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.navigation-item .material-symbol, button.project-row .material-symbol { font-size: var(--icon-navigation); }
 h1, h2 { font-size: var(--text-title); font-weight: var(--weight-medium); line-height: var(--line-heading); letter-spacing: var(--tracking-heading); margin: 0 0 18px; }
 h2:not(:first-child) { margin-top: 32px; }
 p { color: var(--on-surface-variant); }

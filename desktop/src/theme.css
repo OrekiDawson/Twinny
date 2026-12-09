@@ -17,6 +17,13 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Material Symbols Rounded";
+  src: url("/fonts/material-symbols-rounded.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+}
+
 :root {
   color-scheme: dark;
   --surface: #151b19;
@@ -44,6 +51,8 @@
   --line-heading: 1.3;
   --tracking-body: .005em;
   --tracking-heading: 0em;
+  --icon-control: 1.125rem;
+  --icon-navigation: 1.25rem;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

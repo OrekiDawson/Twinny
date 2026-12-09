@@ -127,6 +127,12 @@
   },
   "allowedFiles": {
     "desktop/index.html": "Tauri 桌面前端宿主页",
+    "desktop/src/Icon.tsx": "官方通用图标的桌面展示组件",
+    "desktop/src/ProviderPresets.tsx": "内置供应商预设的桌面展示与输入",
+    "desktop/src/SettingsWindow.tsx": "独立设置窗口的桌面界面",
+    "desktop/src/keyboard.ts": "桌面快捷键的本地化展示",
+    "desktop/src/theme.ts": "桌面外观订阅与展示",
+    "desktop/tests/keyboard.test.ts": "桌面按键显示的定向测试",
     "desktop/src/ResetSettingButton.tsx": "桌面设置恢复默认的共享按钮",
     "desktop/src/RetrySettings.tsx": "原生重试设置的桌面展示与输入",
     "desktop/src/live.ts": "桌面实时事件展示",
@@ -187,7 +193,7 @@
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
-      "sha256": "51d6170e1f353b77f965627ba9dd9ee89401a1eb0bd3f2feb55acd09b37470ea"
+      "sha256": "b8f5b4d49eb0890cdefd757cf07fe46b2a33bf1cb30215bcae12b68a8ed88775"
     }
   }
 }
