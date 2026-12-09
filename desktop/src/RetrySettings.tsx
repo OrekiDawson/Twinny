@@ -28,8 +28,9 @@ type ProviderEdit =
   | { action: "setProvider"; field: Field; count: number }
   | { action: "resetProvider"; field?: Field };
 
-function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave, reset }: {
+function RetryField({ label, groupLabel, value, limit, disabled, inherit, saveLabel, onSave, reset }: {
   label: string;
+  groupLabel: string;
   value: number | null;
   limit: number;
   disabled: boolean;
@@ -40,6 +41,7 @@ function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave,
 }) {
   const [input, setInput] = useState(value === null ? "" : String(value));
   const count = input === "" ? null : Number(input);
+  const setting = [label, groupLabel].join(" · ");
   function submit(event: FormEvent) {
     event.preventDefault();
     if (disabled || (count === null && !inherit)) return;
@@ -50,12 +52,13 @@ function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave,
     <form onSubmit={submit}>
       <label>
         {label}
-        <input type="number" min={0} max={limit} step={1} value={input}
+        <input aria-label={setting} type="number" min={0} max={limit} step={1} value={input}
           placeholder={inherit} disabled={disabled} onChange={event => setInput(event.target.value)} />
       </label>
       <div className="settings-actions">
-        <button disabled={disabled || count === value || (count === null && !inherit)}>{saveLabel}</button>
-        {reset && <ResetSettingButton {...reset} setting={label} disabled={disabled} />}
+        <button aria-label={[saveLabel, setting].join(" · ")}
+          disabled={disabled || count === value || (count === null && !inherit)}>{saveLabel}</button>
+        {reset && <ResetSettingButton {...reset} setting={setting} disabled={disabled} />}
       </div>
     </form>
   );
@@ -65,6 +68,7 @@ export function RetrySettings({ labels }: { labels: Labels }) {
   const [defaults, setDefaults] = useState<Defaults | null>(null);
   const [provider, setProvider] = useState<Provider | null>(null);
   const [name, setName] = useState("");
+  const providerGroup = provider ? [labels.provider, provider.provider].join(" · ") : labels.provider;
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
 
@@ -112,12 +116,12 @@ export function RetrySettings({ labels }: { labels: Labels }) {
       {defaults && (
         <>
           <RetryField key={String(defaults.defaults.requestMaxRetries)} label={labels.request}
-            value={defaults.defaults.requestMaxRetries} limit={defaults.limit} disabled={busy} inherit={labels.inherit}
+            groupLabel={labels.defaults} value={defaults.defaults.requestMaxRetries} limit={defaults.limit} disabled={busy} inherit={labels.inherit}
             saveLabel={labels.save} onSave={count => void loadDefaults({ action: "setDefault", field: "request", count })}
             reset={{ label: labels.reset, atDefault: defaults.atDefault.request, onReset: () =>
               void loadDefaults({ action: "setDefault", field: "request", count: null }) }} />
           <RetryField key={`stream-${defaults.defaults.streamMaxRetries}`} label={labels.stream}
-            value={defaults.defaults.streamMaxRetries} limit={defaults.limit} disabled={busy} inherit={labels.inherit}
+            groupLabel={labels.defaults} value={defaults.defaults.streamMaxRetries} limit={defaults.limit} disabled={busy} inherit={labels.inherit}
             saveLabel={labels.save} onSave={count => void loadDefaults({ action: "setDefault", field: "stream", count })}
             reset={{ label: labels.reset, atDefault: defaults.atDefault.stream, onReset: () =>
               void loadDefaults({ action: "setDefault", field: "stream", count: null }) }} />
@@ -139,16 +143,16 @@ export function RetrySettings({ labels }: { labels: Labels }) {
         <>
           {!provider.version && <p>{labels.readOnly}</p>}
           <RetryField key={`provider-request-${provider.request}-${provider.atDefault.request}`} label={labels.request}
-            value={provider.request} limit={provider.limit} disabled={busy || !provider.version}
+            groupLabel={providerGroup} value={provider.request} limit={provider.limit} disabled={busy || !provider.version}
             saveLabel={labels.save} onSave={count => { if (count !== null) void loadProvider({ action: "setProvider", field: "request", count }); }}
             reset={{ label: labels.reset, atDefault: provider.atDefault.request, onReset: () =>
               void loadProvider({ action: "resetProvider", field: "request" }) }} />
           <RetryField key={`provider-stream-${provider.stream}-${provider.atDefault.stream}`} label={labels.stream}
-            value={provider.stream} limit={provider.limit} disabled={busy || !provider.version}
+            groupLabel={providerGroup} value={provider.stream} limit={provider.limit} disabled={busy || !provider.version}
             saveLabel={labels.save} onSave={count => { if (count !== null) void loadProvider({ action: "setProvider", field: "stream", count }); }}
             reset={{ label: labels.reset, atDefault: provider.atDefault.stream, onReset: () =>
               void loadProvider({ action: "resetProvider", field: "stream" }) }} />
-          <ResetSettingButton label={labels.resetGroup} setting={labels.provider} disabled={busy || !provider.version}
+          <ResetSettingButton label={labels.resetGroup} setting={providerGroup} disabled={busy || !provider.version}
             atDefault={provider.atDefault.request && provider.atDefault.stream}
             onReset={() => void loadProvider({ action: "resetProvider" })} />
         </>
