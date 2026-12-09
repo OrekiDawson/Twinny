@@ -44,20 +44,25 @@ pub fn 生成供应商预览(
                 ),
                 None => (权威部分, true),
             };
+            let 主机 = 主机.strip_suffix('.').unwrap_or(主机);
+            let 尾标签 = 主机.rsplit('.').next().unwrap_or_default();
+            // HTTPS 客户端可能把数字尾标签解释为 IPv4。只接受标准点分十进制地址。
+            let 数字主机 = 尾标签.bytes().all(|值| 值.is_ascii_digit())
+                || 尾标签
+                    .get(..2)
+                    .is_some_and(|前缀| 前缀.eq_ignore_ascii_case("0x"))
+                    && 尾标签[2..].bytes().all(|值| 值.is_ascii_hexdigit());
             端口有效
                 && 主机.contains('.')
-                && 主机
-                    .strip_suffix('.')
-                    .unwrap_or(主机)
-                    .split('.')
-                    .all(|标签| {
-                        !标签.is_empty()
-                            && !标签.starts_with('-')
-                            && !标签.ends_with('-')
-                            && 标签
-                                .bytes()
-                                .all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
-                    })
+                && (!数字主机 || 主机.parse::<std::net::Ipv4Addr>().is_ok())
+                && 主机.split('.').all(|标签| {
+                    !标签.is_empty()
+                        && !标签.starts_with('-')
+                        && !标签.ends_with('-')
+                        && 标签
+                            .bytes()
+                            .all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
+                })
         })
         || 地址.bytes().any(|值| {
             值.is_ascii_whitespace()
@@ -123,6 +128,7 @@ mod tests {
                 .contains("base_url = \"https://gateway.example/v2\"")
         );
         assert!(生成供应商预览("kimiarena", "https://secret@example.org/v1", None, None).is_err());
+        assert!(生成供应商预览("kimiarena", "https://192.168.1.25:8443/v1", None, None).is_ok());
         for 地址 in [
             "https://gateway.example:abc/v2",
             "https://gateway.example:65536/v2",
@@ -130,6 +136,11 @@ mod tests {
             "https://gateway.example:/v2",
             "https://gateway..example/v2",
             "https://gateway.example../v2",
+            "https://192.168.1.256/v2",
+            "https://192.168.1.001/v2",
+            "https://192.168.1/v2",
+            "https://example.127/v2",
+            "https://192.168.1.0xFF/v2",
         ] {
             assert!(
                 生成供应商预览("kimiarena", 地址, None, None).is_err(),

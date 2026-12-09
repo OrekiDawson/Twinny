@@ -56,13 +56,13 @@ def main():
         size = int(subprocess.check_output([*git, "-s", 来源对象], env=子进程环境))
         if size <= 0 or size > MAX_SOURCE_BYTES:
             parser.exit(1, "OpenHub 目录大小不在核验范围内\n")
-        upstream = json.loads(subprocess.check_output([*git, "blob", 来源对象], env=子进程环境, encoding="utf-8"))
-        if upstream["schemaVersion"] != 1:
+        上游条目 = json.loads(subprocess.check_output([*git, "blob", 来源对象], env=子进程环境, encoding="utf-8"))
+        if 上游条目["schemaVersion"] != 1:
             parser.exit(1, "上游目录版本不受支持\n")
-        fields = [twinny for origin, twinny in COMMON_FIELDS if upstream[origin] != current[twinny]]
-        if AUTHENTICATION[upstream["authentication"]] != current["authentication"]:
+        fields = [twinny for origin, twinny in COMMON_FIELDS if 上游条目[origin] != current[twinny]]
+        if AUTHENTICATION[上游条目["authentication"]] != current["authentication"]:
             fields.append("authentication")
-        upstream_evidence = upstream.get("evidence", {})
+        upstream_evidence = 上游条目.get("evidence", {})
         unverifiable = []
         for evidence, field, value, group, capability, expected in EVIDENCE_FIELDS:
             if upstream_evidence.get(evidence, {}).get(field) != value:
