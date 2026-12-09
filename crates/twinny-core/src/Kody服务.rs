@@ -354,6 +354,9 @@ impl Kody服务 {
                 tokio::time::timeout_at(上下文.截止时间.into(), 解析)
                     .await
                     .map_err(|_| Kody执行错误::请求过期("外部程序查找"))??;
+            if Instant::now() >= 上下文.截止时间 {
+                return Err(Kody执行错误::请求过期("外部程序查找"));
+            }
             let mut 服务 = self.clone();
             服务.kodus程序 = kodus程序;
             服务.gh程序 = gh程序;
