@@ -142,8 +142,26 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
 function App() {
   const [canSend, setCanSend] = useState(false);
   const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
-  const [navigationVisible, setNavigationVisible] = useState(() => !window.matchMedia("(max-width: 720px)").matches);
+  const [窄窗口, 设置窄窗口] = useState(() => window.matchMedia("(max-width: 720px)").matches);
+  const [navigationVisible, setNavigationVisible] = useState(!窄窗口);
   const [reviewVisible, setReviewVisible] = useState(() => window.matchMedia("(min-width: 1000px)").matches);
+  useEffect(() => {
+    const 导航断点 = window.matchMedia("(max-width: 720px)");
+    const 审查断点 = window.matchMedia("(min-width: 1000px)");
+    function 同步侧栏(event: MediaQueryListEvent) {
+      设置窄窗口(event.matches);
+      setNavigationVisible(!event.matches);
+    }
+    function 收起窄窗审查(event: MediaQueryListEvent) {
+      if (!event.matches) setReviewVisible(false);
+    }
+    导航断点.addEventListener("change", 同步侧栏);
+    审查断点.addEventListener("change", 收起窄窗审查);
+    return () => {
+      导航断点.removeEventListener("change", 同步侧栏);
+      审查断点.removeEventListener("change", 收起窄窗审查);
+    };
+  }, []);
   const { appearance, unavailable, locale, labels: t } = useAppearance();
   useShowReadyWindow(!!appearance || unavailable);
   async function openSettings() {
@@ -431,7 +449,6 @@ function App() {
   const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : null;
   const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
   const draftTarget = project ? `project:${project}` : scope?.mode === "personalAssistant" ? "assistant" : destination;
-  const focusPrompt = () => promptInput.current?.focus();
   const chooseDestination = (value: string) => {
     if (scope) {
       clearChat(true);
@@ -468,16 +485,24 @@ function App() {
     </details>}
   </>;
 
-  return <div className="app">
+  return <div className="app" onKeyDown={event => {
+    if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
+  }}>
     <header className="workbench-toolbar">
       <button type="button" className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
         aria-controls="workspace-navigation" aria-expanded={navigationVisible}
-        onClick={() => { setNavigationVisible(!navigationVisible); if (navigationVisible) focusPrompt(); }}>
+        onClick={() => {
+          if (窄窗口 && !navigationVisible) setReviewVisible(false);
+          setNavigationVisible(!navigationVisible);
+        }}>
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
       <span className="workbench-title">{title}</span>
       {!!repositories?.length && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
-        onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
+        onClick={() => {
+          if (窄窗口 && !reviewVisible) setNavigationVisible(false);
+          setReviewVisible(!reviewVisible);
+        }}>{t.review}</button>}
     </header>
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
@@ -487,7 +512,7 @@ function App() {
         <nav aria-label={t.workspace}>
           <button className="navigation-item icon-label" disabled={busy} onClick={() => {
             showNewChat();
-            if (window.matchMedia("(max-width: 720px)").matches) setNavigationVisible(false);
+            if (窄窗口) setNavigationVisible(false);
           }}><Icon name="newChat" /><span className="button-label">{t.newChat}</span></button>
           <button className="navigation-item icon-label" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
             onClick={() => openScope({ mode: "personalAssistant" })}>
@@ -529,11 +554,11 @@ function App() {
               placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
             <button className="quiet-button workbench-icon" title={t.search} aria-label={t.search} disabled={busy}><Icon name="search" /></button>
           </form>
-          {sessions?.length === 0 && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
+          {sessions?.length === 0 && (!history || archived || query) && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
           {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
               disabled={busy} onClick={() => {
-                if (window.matchMedia("(max-width: 720px)").matches) setNavigationVisible(false);
+                if (窄窗口) setNavigationVisible(false);
                 void openSession(chat.id);
               }}>{chat.preview || t.sessionUntitled}</button>
           </li>)}</ul>}
@@ -542,7 +567,7 @@ function App() {
           {nextCursor && <button className="quiet-button" disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
         </div>}
       </aside>
-      <section className="conversation" aria-label={t.sessions}>
+      <section className="conversation" aria-label={t.sessions} inert={窄窗口 && navigationVisible}>
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
