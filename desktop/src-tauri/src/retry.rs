@@ -44,6 +44,11 @@ pub enum RetryOperation {
         count: u64,
         version: String,
     },
+    ResetProvider {
+        provider: String,
+        field: Option<RetryField>,
+        version: String,
+    },
 }
 
 fn desktop_domain() -> Result<PathBuf, &'static str> {
@@ -109,6 +114,16 @@ async fn execute_retry_settings(
             };
             (provider, Some((edit, version)))
         }
+        RetryOperation::ResetProvider {
+            provider,
+            field,
+            version,
+        } => {
+            let edit = 重试配置修改::恢复Provider默认 {
+                类别: field.map(Into::into),
+            };
+            (provider, Some((edit, version)))
+        }
     };
 
     let mut process = AppServerProcess::spawn(
@@ -165,6 +180,10 @@ async fn execute_retry_settings(
             "stream": config.流重连,
             "version": config.用户配置版本,
             "limit": 原生最大重试次数,
+            "atDefault": {
+                "request": config.已继承(重试类别::请求),
+                "stream": config.已继承(重试类别::流重连),
+            },
         }))
     }
     .await;
@@ -200,6 +219,7 @@ name = "Desktop probe"
 base_url = "http://127.0.0.1:9/v1"
 wire_api = "responses"
 request_max_retries = 2
+stream_max_retries = 4
 "#;
         for 域 in [&主域, &隔离域] {
             std::fs::create_dir_all(域).unwrap();
@@ -241,6 +261,26 @@ request_max_retries = 2
         .await
         .unwrap_err();
         assert_eq!(拒绝, "provider_write_unconfirmed");
+        assert_eq!(写入["atDefault"], json!({"request":false,"stream":false}));
+        let 单项 = 执行(
+            &主域,
+            json!({"action":"resetProvider","provider":"desktop_probe","field":"request","version":写入["version"]}),
+        )
+        .await
+        .unwrap();
+        assert!(单项["request"].is_null());
+        assert_eq!(单项["stream"], 4);
+        assert_eq!(单项["atDefault"], json!({"request":true,"stream":false}));
+        let 整组 = 执行(
+            &主域,
+            json!({"action":"resetProvider","provider":"desktop_probe","version":单项["version"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(整组["atDefault"], json!({"request":true,"stream":true}));
+        let 持久化 = std::fs::read_to_string(主域.join("config.toml")).unwrap();
+        assert!(!持久化.contains("max_retries"));
+        assert!(持久化.contains("wire_api"));
         let 隔离 = 执行(
             &隔离域,
             json!({"action":"readProvider","provider":"desktop_probe"}),
@@ -248,6 +288,7 @@ request_max_retries = 2
         .await
         .unwrap();
         assert_eq!(隔离["request"], 2);
+        assert_eq!(隔离["stream"], 4);
 
         执行(
             &主域,

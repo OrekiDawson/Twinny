@@ -18,11 +18,15 @@ type Provider = {
   request: number | null;
   stream: number | null;
   version: string | null;
+  atDefault: Record<Field, boolean>;
 };
 type Labels = (typeof messages)["en-US"]["retry"];
 type DefaultOperation =
   | { action: "readDefaults" | "resetDefaults" }
   | { action: "setDefault"; field: Field; count: number | null };
+type ProviderEdit =
+  | { action: "setProvider"; field: Field; count: number }
+  | { action: "resetProvider"; field?: Field };
 
 function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave, reset }: {
   label: string;
@@ -79,14 +83,14 @@ export function RetrySettings({ labels }: { labels: Labels }) {
     }
   }
 
-  async function loadProvider(edit?: { field: Field; count: number }) {
+  async function loadProvider(edit?: ProviderEdit) {
     const providerName = name.trim();
     if (!providerName || (edit && !provider?.version)) return;
     setBusy(true);
     setFeedback(null);
     try {
       const operation = edit
-        ? { action: "setProvider", provider: providerName, version: provider?.version, ...edit }
+        ? { ...edit, provider: providerName, version: provider?.version }
         : { action: "readProvider", provider: providerName };
       setProvider(await invoke<Provider>("retry_settings", { operation }));
       if (edit) setFeedback({ text: labels.saved, error: false });
@@ -134,12 +138,19 @@ export function RetrySettings({ labels }: { labels: Labels }) {
       {provider && (
         <>
           {!provider.version && <p>{labels.readOnly}</p>}
-          <RetryField key={`provider-request-${provider.request}`} label={labels.request}
+          <RetryField key={`provider-request-${provider.request}-${provider.atDefault.request}`} label={labels.request}
             value={provider.request} limit={provider.limit} disabled={busy || !provider.version}
-            saveLabel={labels.save} onSave={count => { if (count !== null) void loadProvider({ field: "request", count }); }} />
-          <RetryField key={`provider-stream-${provider.stream}`} label={labels.stream}
+            saveLabel={labels.save} onSave={count => { if (count !== null) void loadProvider({ action: "setProvider", field: "request", count }); }}
+            reset={{ label: labels.reset, atDefault: provider.atDefault.request, onReset: () =>
+              void loadProvider({ action: "resetProvider", field: "request" }) }} />
+          <RetryField key={`provider-stream-${provider.stream}-${provider.atDefault.stream}`} label={labels.stream}
             value={provider.stream} limit={provider.limit} disabled={busy || !provider.version}
-            saveLabel={labels.save} onSave={count => { if (count !== null) void loadProvider({ field: "stream", count }); }} />
+            saveLabel={labels.save} onSave={count => { if (count !== null) void loadProvider({ action: "setProvider", field: "stream", count }); }}
+            reset={{ label: labels.reset, atDefault: provider.atDefault.stream, onReset: () =>
+              void loadProvider({ action: "resetProvider", field: "stream" }) }} />
+          <ResetSettingButton label={labels.resetGroup} setting={labels.provider} disabled={busy || !provider.version}
+            atDefault={provider.atDefault.request && provider.atDefault.stream}
+            onReset={() => void loadProvider({ action: "resetProvider" })} />
         </>
       )}
       {busy && <p role="status">{labels.loading}</p>}
