@@ -521,12 +521,6 @@ impl 客户端协议 {
         {
             对象.insert(self.响应票据键.clone(), json!(票据));
         }
-        if let Some(事件) = 帧.get_mut("derivedEvent") {
-            return Ok(json!({
-                "method":self.控制方法,
-                "params":{"type":"upstream/notification", "message":消息, "event":事件.take()},
-            }));
-        }
         Ok(消息)
     }
 }
@@ -581,41 +575,6 @@ fn 兼容客户端错误(消息: &mut Value) {
     }
     错误.insert("code".into(), json!(-32603));
     错误.insert("data".into(), 数据);
-}
-
-fn 上游通知帧(消息: Value) -> Value {
-    // 为传输层二次封装预留空间，超大消息沿用旧桥回退。
-    if 消息.get("id").is_none()
-        && 消息.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated")
-        && serde_json::to_vec(&消息).is_ok_and(|值| 值.len() <= 行上限 - 1024)
-        && 消息.get("params").is_some_and(Value::is_object)
-    {
-        let 路径 = [
-            "/params/totalTokens",
-            "/params/total_tokens",
-            "/params/usage/totalTokens",
-            "/params/usage/total_tokens",
-            "/params/usage/total/totalTokens",
-            "/params/usage/total/total_tokens",
-            "/params/total/totalTokens",
-            "/params/total/total_tokens",
-            "/params/tokenUsage/totalTokens",
-            "/params/tokenUsage/total_tokens",
-            "/params/tokenUsage/total/totalTokens",
-            "/params/tokenUsage/total/total_tokens",
-        ];
-        for 路径 in 路径 {
-            match 消息.pointer(路径) {
-                Some(Value::String(_)) => break,
-                Some(Value::Number(数字)) => {
-                    let 数字 = 数字.clone();
-                    return json!({"type":"upstream", "message":消息, "derivedEvent":{"type":"thread/tokenUsageTotal", "totalTokens":数字}});
-                }
-                _ => {}
-            }
-        }
-    }
-    json!({"type":"upstream", "message":消息})
 }
 
 fn 解析目标参数(消息: &Value) -> Result<目标启动参数, String> {
@@ -1426,7 +1385,7 @@ async fn 运行(
                         && let Some(项) = 活动.get_mut(线程) {
                         项.诊断.结束轮次(轮次, 状态);
                     }
-                    if let Err(e) = 输出(输出队列, 字节, 上游通知帧(v)) { break Err(e.into()); }
+                    if let Err(e) = 输出(输出队列, 字节, json!({"type":"upstream","message":v})) { break Err(e.into()); }
                 },
                 Some(目标控制事件::上游 { 事件: AppServerEvent::Stderr(s), .. }) => {
                     if let Err(e) = 输出(输出队列, 字节, json!({"type":"stderr","message":s})) { break Err(e.into()); }
@@ -2645,17 +2604,13 @@ mod tests {
     }
 
     #[test]
-    fn 客户端协议维持原始通知和派生数据的关联() {
+    fn 客户端协议直接转发原始用量通知() {
         let 协议 = 客户端协议::新建(&"1f".repeat(16)).unwrap();
         let 原始 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":10}});
-        let 事件 = json!({"type":"thread/tokenUsageTotal","totalTokens":10});
         let 值 = 协议
-            .封装(json!({"type":"upstream","message":原始,"derivedEvent":事件}))
+            .封装(json!({"type":"upstream","message":原始}))
             .unwrap();
-        assert_eq!(
-            值,
-            json!({"method":协议.控制方法,"params":{"type":"upstream/notification","message":原始,"event":事件}})
-        );
+        assert_eq!(值, 原始);
         assert!(客户端协议::新建("$private-method").is_err());
     }
 
@@ -2726,19 +2681,6 @@ mod tests {
             assert_eq!(帧["error"]["code"], "COMMAND_EXPIRED");
             assert_eq!(帧["error"]["message"], 原因);
         }
-    }
-    #[test]
-    fn 用量数字按旧字段优先级解析并保留字符串回退() {
-        let 消息 = json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","usage":{"total":{"total_tokens":42}},"tokenUsage":{"totalTokens":99}}});
-        let 帧 = 上游通知帧(消息.clone());
-        assert_eq!(帧["message"], 消息);
-        assert_eq!(帧["derivedEvent"]["totalTokens"], 42);
-        let 字符串 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":"0x10","usage":{"totalTokens":42}}});
-        assert!(上游通知帧(字符串).get("derivedEvent").is_none());
-        let 无效值 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":false,"usage":{"totalTokens":0}}});
-        assert_eq!(上游通知帧(无效值)["derivedEvent"]["totalTokens"], 0);
-        let 大消息 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":42},"extra":"x".repeat(行上限 - 1000)});
-        assert!(上游通知帧(大消息).get("derivedEvent").is_none());
     }
     use super::*;
 

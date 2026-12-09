@@ -35,7 +35,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60000);
-  it("回滚通过真实桥使用 Rust 用量判定并忽略其他线程", async () => {
+  it("回滚通过真实桥接收用量通知并忽略其他线程", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-rollback-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
@@ -44,13 +44,16 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: join(dir, "trace") }, requestTimeoutMs: 5000 });
     try {
       await server.start();
-      const decisions: unknown[] = [];
+      const 通知: unknown[] = [];
       server.protocol.on("notification", message => {
-        if (message.method === "thread/tokenUsage/updated") decisions.push(server.protocol.bridgeNotificationEvent(message));
+        if (message.method === "thread/tokenUsage/updated") 通知.push(message.params);
       });
       const result = await rollbackCodexThread(server.protocol, { threadId: "t", numTurns: 1 });
       expect(result.tokenUsage).toMatchObject({ threadId: "t", turnId: "turn", totalTokens: 42 });
-      expect(decisions).toEqual([{ type: "thread/tokenUsageTotal", totalTokens: 42 }, { type: "thread/tokenUsageTotal", totalTokens: 99 }]);
+      expect(通知).toEqual([
+        expect.objectContaining({ threadId: "t" }),
+        expect.objectContaining({ threadId: "other" })
+      ]);
     } finally {
       await server.stop();
       rmSync(dir, { recursive: true, force: true });
