@@ -51,6 +51,8 @@ fn main() {
    writeln!(out, "{{\"method\":\"test/readonly-pending\"}}").unwrap();
   } else if line.contains("test/readonly-ping") {
    writeln!(out, "{{\"id\":{},\"result\":\"pong\"}}", request_id(&line)).unwrap();
+  } else if line.contains("test/retry-upstream-exit") {
+   return;
   } else if line.contains("test/retry-finish-unsubscribe") {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
    if let Some(编号) = 待取消订阅.take() {
@@ -320,8 +322,7 @@ fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO, true)
 }
 
-#[test]
-fn 新会话拒绝过期重试覆盖并允许重新创建() {
+fn 启动重试配置冲突() -> (桥接, std::path::PathBuf) {
     let (mut 桥, 根) = 启动();
     std::fs::write(根.join("重试配置竞态"), b"").unwrap();
     std::fs::write(根.join("config.toml"), b"[model_providers.fixture]\n").unwrap();
@@ -341,6 +342,16 @@ fn 新会话拒绝过期重试覆盖并允许重新创建() {
         桥.next()["message"]["method"],
         "fixture/retry-unsubscribe-pending"
     );
+    (桥, 根)
+}
+
+#[test]
+fn 新会话拒绝过期重试覆盖并允许重新创建() {
+    let (mut 桥, 根) = 启动重试配置冲突();
+    桥.send(json!({"type":"goal/read","requestId":"other-goal","threadId":"missing-thread","requestTimeoutMs":10000}));
+    let 读取 = 桥.next();
+    assert_eq!(读取["requestId"], "other-goal");
+    assert!(读取.get("result").is_some(), "{读取}");
     桥.send(json!({"type":"send","message":{"id":5,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
     let 健康会话 = 桥.next();
     assert_eq!(健康会话["message"]["id"], 5);
@@ -374,6 +385,47 @@ fn 新会话拒绝过期重试覆盖并允许重新创建() {
         "fresh-thread"
     );
     关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(根).unwrap();
+}
+
+#[test]
+fn 重试冲突请求取消后可用新票据复用编号() {
+    let (mut 桥, 根) = 启动重试配置冲突();
+    桥.send(json!({"type":"cancelRequest","ticket":1}));
+    桥.send(json!({"type":"sendCancelable","ticket":2,"message":{"id":2,"method":"test/readonly-ping","params":{"threadId":"healthy-thread"}}}));
+    let 新响应 = 桥.next();
+    assert_eq!(新响应["ticket"], 2);
+    assert_eq!(新响应["message"]["id"], 2);
+    assert_eq!(新响应["message"]["result"], "pong");
+    桥.send(json!({"type":"send","message":{"id":6,"method":"test/retry-finish-unsubscribe","params":{"threadId":"healthy-thread"}}}));
+    assert_eq!(桥.next()["message"]["id"], 6);
+    桥.send(json!({"type":"send","message":{"id":7,"method":"turn/start","params":{"threadId":"provisional-thread"}}}));
+    let 失效会话 = 桥.next();
+    assert_eq!(失效会话["message"]["id"], 7);
+    assert_eq!(
+        失效会话["message"]["error"]["data"]["code"],
+        "CODEX_RETRY_SETTINGS_CHANGED"
+    );
+    assert!(!根.join("不应派发过期轮次").exists());
+    关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(根).unwrap();
+}
+
+#[test]
+fn 上游退出前交付未完成清理的重试冲突() {
+    let (mut 桥, 根) = 启动重试配置冲突();
+    桥.send(json!({"type":"send","message":{"id":5,"method":"test/retry-upstream-exit","params":{"threadId":"healthy-thread"}}}));
+    let 冲突 = 桥.next();
+    assert_eq!(冲突["ticket"], 1);
+    assert_eq!(冲突["message"]["id"], 2);
+    assert_eq!(
+        冲突["message"]["error"]["data"]["code"],
+        "CODEX_RETRY_SETTINGS_CHANGED"
+    );
+    assert_eq!(冲突["message"]["error"]["data"]["cleanupConfirmed"], false);
+    assert_eq!(桥.next()["type"], "exit");
     drop(桥);
     std::fs::remove_dir_all(根).unwrap();
 }
