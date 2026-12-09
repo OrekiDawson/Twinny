@@ -1,4 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { formatShortcut } from "./keyboard";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import messages from "./messages.json";
@@ -79,7 +81,10 @@ function ReviewPanel() {
 }
 
 function App() {
-  const [host, setHost] = useState<{ version: string } | null>(null);
+  const [host, setHost] = useState<{ version: string; platform: string } | null>(null);
+  const [menuFailed, setMenuFailed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsSummary = useRef<HTMLElement>(null);
   const [failed, setFailed] = useState(false);
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -209,15 +214,36 @@ function App() {
   }
   useEffect(() => {
     let active = true;
-    invoke<{ version: string }>("desktop_info").then(
+    invoke<{ version: string; platform: string }>("desktop_info").then(
       (value) => { if (active) setHost(value); },
       () => { if (active) setFailed(true); },
     );
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (host?.platform !== "macos") return;
+    let active = true;
+    const subscription = listen<string>("twinny:native-menu", event => {
+      if (!active) return;
+      if (event.payload === "settings") {
+        setSettingsOpen(true);
+        settingsSummary.current?.focus();
+      }
+    });
+    void subscription.then(() => active ? invoke("configure_native_menu", { locale }) : undefined)
+      .catch(() => { if (active) setMenuFailed(true); });
+    return () => {
+      active = false;
+      void subscription.then(unlisten => unlisten(), () => undefined);
+    };
+  }, [host?.platform]);
+
+  const submitShortcut = host && formatShortcut(["Enter"], host.platform);
+
   return <div className="app">
     <header><strong>Twinny</strong><span>{t.workspace}</span><small role="status">{host ? `${t.version} ${host.version}` : failed ? t.hostUnavailable : t.loading}</small></header>
+    {menuFailed && <p role="status">{t.nativeMenuUnavailable}</p>}
     <main className={mode === "personalAssistant" ? "personal-assistant" : undefined}>
       <aside>
         <nav aria-label={t.workspace}>
@@ -245,7 +271,9 @@ function App() {
           <label htmlFor="project-directory">{t.workingDirectory}</label>
           <input id="project-directory" value={projectPath} onChange={event => setProjectPath(event.target.value)}
             required disabled={opening || loadingSessions} />
-          <button disabled={opening || loadingSessions || !projectPath.trim()}>{t.openProject}</button>
+          <button disabled={opening || loadingSessions || !projectPath.trim()} title={submitShortcut?.accessible}>
+            {t.openProject}{submitShortcut && <kbd className="key-hint" aria-hidden="true">{submitShortcut.visible}</kbd>}
+          </button>
         </form> : <button disabled={opening || loadingSessions} onClick={() => void createAssistantChat()}>{t.newChat}</button>}
         <h2>{t.sessions}</h2>
         {scope && <button disabled={opening || loadingSessions} onClick={() => void refreshSessions(scope)}>{t.refresh}</button>}
@@ -258,7 +286,10 @@ function App() {
         {scope && nextCursor && <button disabled={opening || loadingSessions}
           onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
       </aside>
-      <section><h1>{t.activity}</h1><ProviderPresets labels={t.providers} /><RetrySettings labels={t.retry} />{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{reviewField(history.status, locale)}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening || mode === "personalAssistant"} maxLength={65536} /><button type="submit" disabled={opening || mode === "personalAssistant" || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{mode === "personalAssistant" && <p>{t.sendUnavailable}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && mode === "project" && scope && <p>{t.activityUnavailable}</p>}</section>
+      <section><h1>{t.activity}</h1><details open={settingsOpen} onToggle={event => setSettingsOpen(event.currentTarget.open)}>
+        <summary ref={settingsSummary}>{t.settings}</summary>
+        <ProviderPresets labels={t.providers} /><RetrySettings labels={t.retry} />
+      </details>{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{reviewField(history.status, locale)}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening || mode === "personalAssistant"} maxLength={65536} /><button type="submit" disabled={opening || mode === "personalAssistant" || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{mode === "personalAssistant" && <p>{t.sendUnavailable}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && mode === "project" && scope && <p>{t.activityUnavailable}</p>}</section>
       {mode === "project" && <aside><ReviewPanel /><h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>}
     </main>
   </div>;

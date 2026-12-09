@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod native_menu;
 mod retry;
 
 use std::time::Duration;
@@ -86,11 +87,21 @@ async fn read_kody_inner(
 #[derive(serde::Serialize)]
 struct DesktopInfo {
     version: &'static str,
+    platform: &'static str,
 }
 
 #[tauri::command]
 fn desktop_info() -> DesktopInfo {
-    DesktopInfo { version: env!("CARGO_PKG_VERSION") }
+    DesktopInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        platform: std::env::consts::OS,
+    }
+}
+
+#[tauri::command]
+fn configure_native_menu(app: tauri::AppHandle, locale: String) -> Result<(), &'static str> {
+    let locale = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
+    native_menu::install(&app, locale).map_err(|_| "native_menu_unavailable")
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1048,7 +1059,8 @@ fn main() {
             Ok(())
         })
         .manage(Kody服务::default())
-        .invoke_handler(tauri::generate_handler![desktop_info, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

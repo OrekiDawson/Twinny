@@ -1,0 +1,14 @@
+{
+  "identifier": "native-menu",
+  "description": "Allow the desktop window to subscribe to its application menu",
+  "platforms": [
+    "macOS"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

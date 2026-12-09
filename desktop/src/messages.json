@@ -160,6 +160,28 @@
       "unverified": "The API endpoint requires a key. This provider still needs a live inference test.",
       "invalid": "Check the API address, model and reasoning effort.",
       "unavailable": "Provider presets are unavailable."
+    },
+    "settings": "Settings",
+    "nativeMenuUnavailable": "The system menu is unavailable. Use the controls in the window.",
+    "nativeMenu": {
+      "settings": "Settings…",
+      "about": "About Twinny",
+      "hide": "Hide Twinny",
+      "quit": "Quit Twinny",
+      "file": "File",
+      "close": "Close window",
+      "edit": "Edit",
+      "undo": "Undo",
+      "redo": "Redo",
+      "cut": "Cut",
+      "copy": "Copy",
+      "paste": "Paste",
+      "selectAll": "Select all",
+      "view": "View",
+      "fullScreen": "Toggle full screen",
+      "window": "Window",
+      "minimize": "Minimize",
+      "bringAll": "Bring all to front"
     }
   },
   "zh-CN": {
@@ -323,6 +345,28 @@
       "unverified": "接口需要 API Key。此供应商的真实推理尚待验证。",
       "invalid": "请检查 API 地址、模型及推理强度。",
       "unavailable": "无法读取供应商预设。"
+    },
+    "settings": "设置",
+    "nativeMenuUnavailable": "系统菜单不可用，可以继续使用窗口中的控件。",
+    "nativeMenu": {
+      "settings": "设置…",
+      "about": "关于 Twinny",
+      "hide": "隐藏 Twinny",
+      "quit": "退出 Twinny",
+      "file": "文件",
+      "close": "关闭窗口",
+      "edit": "编辑",
+      "undo": "撤销",
+      "redo": "重做",
+      "cut": "剪切",
+      "copy": "复制",
+      "paste": "粘贴",
+      "selectAll": "全选",
+      "view": "视图",
+      "fullScreen": "切换全屏",
+      "window": "窗口",
+      "minimize": "最小化",
+      "bringAll": "全部置于前台"
     }
   }
 }
