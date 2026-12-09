@@ -116,10 +116,11 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 创建聊天, 输入框 }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 创建聊天, 输入框, 停止, 等待停止 }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 创建聊天?: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
+  停止?: () => void; 等待停止?: boolean;
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
   return <form className="composer" onSubmit={event => { event.preventDefault(); if (可以发送) 发送(); }}>
@@ -130,9 +131,11 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
       <div className="composer-toolbar">
         <div className="composer-context">{工具区}</div>
         {新聊天 && !支持发送 && <button type="button" className="quiet-button composer-create" disabled={操作中} onClick={创建聊天}>{t.createEmptyChat}</button>}
-        <button className="primary-button composer-send" type="submit" disabled={!可以发送} aria-label={t.send} title={t.send}>
+        {停止 ? <button className="primary-button" type="button" disabled={等待停止} onClick={停止}>
+          {等待停止 ? t.stoppingTurn : t.stopTurn}
+        </button> : <button className="primary-button composer-send" type="submit" disabled={!可以发送} aria-label={t.send} title={t.send}>
           <Icon name="send" />
-        </button>
+        </button>}
       </div>
     </div>
     {!支持发送 && <p className="composer-status" id="composer-availability">{t.sendUnavailable}</p>}
@@ -199,6 +202,10 @@ function App() {
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const 待核验发送 = useRef<{ 聊天: string; 内容: string } | null>(null);
   const [turnError, setTurnError] = useState<"sendUnavailable" | "assistantPermissionChanged" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
+  const 活动轮次引用 = useRef<string | null>(null);
+  const [活动轮次, 设置活动轮次] = useState<string | null>(null);
+  const [停止已请求, 设置停止已请求] = useState(false);
+  const [停止失败, 设置停止失败] = useState(false);
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
@@ -228,17 +235,46 @@ function App() {
     catch { setTurnError("turnUnknown"); }
     finally { setOpening(false); }
   }
+  function 设置可停止轮次(轮次: string | null) {
+    活动轮次引用.current = 轮次;
+    设置活动轮次(轮次);
+  }
+
+  async function 停止当前轮次(聊天: string, 轮次: string) {
+    if (活动轮次引用.current !== 轮次 || 停止已请求) return;
+    设置停止失败(false);
+    设置停止已请求(true);
+    try {
+      await invoke("interrupt_turn", { id: 聊天, turnId: 轮次 });
+    } catch {
+      if (活动轮次引用.current === 轮次) {
+        设置停止已请求(false);
+        设置停止失败(true);
+      }
+    }
+  }
+
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope) {
     if (!chat.can_send || !text.trim() || opening) return;
     setOpening(true);
     setTurnError(null);
     setLive({ status: "", items: {} });
+    设置停止已请求(false);
+    设置停止失败(false);
     const onEvent = new Channel<LiveEvent>();
     let activeTurn = "";
     onEvent.onmessage = (event) => {
       if (event.thread_id !== chat.id) return;
-      if (event.kind === "running") activeTurn = event.turn_id;
+      if (event.kind === "running") {
+        activeTurn = event.turn_id;
+        设置可停止轮次(activeTurn);
+      }
       if (!activeTurn || event.turn_id !== activeTurn) return;
+      if (event.kind === "terminal" || event.kind === "interrupt_rejected") {
+        设置可停止轮次(null);
+        设置停止已请求(false);
+        设置停止失败(event.kind === "interrupt_rejected");
+      }
       setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalUnhandled", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
     try {
@@ -253,7 +289,11 @@ function App() {
       setLive(previous => ({ ...previous, status: "" }));
       setTurnError(状态);
     }
-    finally { setOpening(false); }
+    finally {
+      设置可停止轮次(null);
+      设置停止已请求(false);
+      setOpening(false);
+    }
   }
   async function openSession(id: string) {
     goalRequest.current++; setGoal(null); setGoalState("idle");
@@ -264,6 +304,7 @@ function App() {
     setHistory(null);
     setHistoryError(false);
     setTurnError(null);
+    设置停止失败(false);
     setLive({ status: "", items: {} });
     setOpening(true);
     try {
@@ -284,6 +325,7 @@ function App() {
     setHistoryError(false);
     if (!保留草稿) setPrompt("");
     setTurnError(null);
+    设置停止失败(false);
     setLive({ status: "", items: {} });
     setGoal(null);
     setGoalState("idle");
@@ -601,6 +643,7 @@ function App() {
               <span className="message-author">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
               <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
             </li>)}</ol> : <p>{t.historyEmpty}</p>}
+            {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
             {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalUnhandled" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
             {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
             {turnError && <p role="alert">{t[turnError]}</p>}
@@ -608,7 +651,8 @@ function App() {
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send}
-            发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)} />
+            发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
+            停止={活动轮次 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />
         </div>}
       </section>
       {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>

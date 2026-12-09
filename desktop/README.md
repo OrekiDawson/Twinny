@@ -6,7 +6,9 @@ queries the locally installed Codex App Server using the inherited CODEX_HOME.
 Search and archived chats use App Server filters, with 50 chats per page.
 New chats use their original App Server connection for sending and streaming
 follow-up messages. The Rust host verifies the bound thread is idle before a
-turn and records uncertain outcomes before dispatch. Opening stored history
+turn and records uncertain outcomes before dispatch. The Stop action sends
+the active turn ID to the same connection and waits for Codex's terminal event.
+Opening stored history
 uses a read-only request. Chats whose native connection has closed remain
 read-only pending a coordinated resume. Interactive approvals also await that
 integration.

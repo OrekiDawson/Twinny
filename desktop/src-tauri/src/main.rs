@@ -459,6 +459,57 @@ fn is_approval(value: &Value) -> bool {
     matches!(value.get("method").and_then(Value::as_str), Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "execCommandApproval" | "applyPatchApproval"))
 }
 
+struct 待中断轮次 {
+    轮次: String,
+    发送: tokio::sync::oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct 轮次中断(Mutex<HashMap<String, 待中断轮次>>);
+
+struct 中断登记<'a> {
+    中断: &'a 轮次中断,
+    聊天: &'a str,
+}
+
+impl Drop for 中断登记<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut 活动) = self.中断.0.lock() {
+            活动.remove(self.聊天);
+        }
+    }
+}
+
+impl 轮次中断 {
+    fn 登记<'a>(
+        &'a self, 聊天: &'a str, 轮次: &str,
+    ) -> Result<(中断登记<'a>, tokio::sync::oneshot::Receiver<()>), &'static str> {
+        let mut 活动 = self.0.lock().map_err(|_| "result_unknown")?;
+        let (发送, 接收) = tokio::sync::oneshot::channel();
+        match 活动.entry(聊天.to_owned()) {
+            std::collections::hash_map::Entry::Vacant(空位) => {
+                空位.insert(待中断轮次 { 轮次: 轮次.to_owned(), 发送 });
+                Ok((中断登记 { 中断: self, 聊天 }, 接收))
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err("result_unknown"),
+        }
+    }
+
+    fn 请求(&self, 聊天: &str, 轮次: &str) -> Result<(), &'static str> {
+        let mut 活动 = self.0.lock().map_err(|_| "interrupt_unavailable")?;
+        if !活动.get(聊天).is_some_and(|登记| 登记.轮次 == 轮次) {
+            return Err("interrupt_unavailable");
+        }
+        活动.remove(聊天).ok_or("interrupt_unavailable")?.发送.send(())
+            .map_err(|_| "interrupt_unavailable")
+    }
+}
+
+#[tauri::command]
+fn interrupt_turn(id: String, turn_id: String, 中断: tauri::State<'_, 轮次中断>) -> Result<(), &'static str> {
+    中断.请求(&id, &turn_id)
+}
+
 struct 活动线程 {
     进程: AppServerProcess,
     请求编号: u64,
@@ -467,11 +518,11 @@ struct 活动线程 {
 
 impl 活动线程 {
     async fn 发送(
-        &mut self, 租约: &TurnLease<'_>, 聊天: &str, 文本: &str,
+        &mut self, 租约: &TurnLease<'_>, 聊天: &str, 文本: &str, 中断: &轮次中断,
         回调: &(impl Fn(LiveEvent) + Sync),
     ) -> Result<SessionHistory, &'static str> {
         let 编号 = self.请求编号;
-        self.请求编号 = 编号.checked_add(3).ok_or("turn_guard_unavailable")?;
+        self.请求编号 = 编号.checked_add(4).ok_or("turn_guard_unavailable")?;
         let 状态 = tokio::time::timeout(Duration::from_secs(30), self.进程.request(
             编号, "thread/read", json!({"threadId": 聊天, "includeTurns": false}),
         )).await.map_err(|_| "resume_guard_unavailable")?
@@ -486,7 +537,7 @@ impl 活动线程 {
         }
         租约.mark_unknown()?;
         tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
-            &mut self.进程, 租约, 聊天, 文本, 编号 + 1, 回调,
+            &mut self.进程, 租约, 聊天, 文本, 编号 + 1, 中断, 回调,
         )).await.unwrap_or(Err("result_unknown"))
     }
 }
@@ -497,7 +548,7 @@ struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
 #[tauri::command]
 async fn send_turn(
     id: String, text: String, registry: tauri::State<'_, TurnRegistry>,
-    运行时: tauri::State<'_, 活动聊天>, on_event: Channel<LiveEvent>,
+    运行时: tauri::State<'_, 活动聊天>, 中断: tauri::State<'_, 轮次中断>, on_event: Channel<LiveEvent>,
 ) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
         return Err("invalid_input");
@@ -513,7 +564,7 @@ async fn send_turn(
         }
     }
 
-    let result = 线程.发送(&租约, &id, &text, &|事件| {
+    let result = 线程.发送(&租约, &id, &text, &中断, &|事件| {
         let _ = on_event.send(事件);
     }).await;
 
@@ -560,7 +611,7 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
                 _ => Ok(None),
             }
         }).await.map_err(|_| "result_unknown")?;
-        运行已绑定轮次(&mut process, &lease, &id, &text, 3, emit).await
+        运行已绑定轮次(&mut process, &lease, &id, &text, 3, &轮次中断::default(), emit).await
     }).await.unwrap_or(Err("result_unknown"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     if result.is_ok() { lease.complete()?; }
@@ -569,7 +620,7 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
 
 async fn 运行已绑定轮次(
     process: &mut AppServerProcess, lease: &TurnLease<'_>, id: &str, text: &str,
-    编号: u64, emit: &(impl Fn(LiveEvent) + Sync),
+    编号: u64, 中断: &轮次中断, emit: &(impl Fn(LiveEvent) + Sync),
 ) -> Result<SessionHistory, &'static str> {
     let mut early = Vec::new();
     let mut early_bytes = 0usize;
@@ -591,28 +642,78 @@ async fn 运行已绑定轮次(
     let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
     if turn_id.is_empty() { return Err("result_unknown"); }
     lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
+    let (_登记, mut 中断请求) = 中断.登记(id, &turn_id)?;
     emit(LiveEvent { thread_id: id.to_owned(), turn_id: turn_id.clone(), kind: "running", item_id: None, text: None });
-    let mut finished = false;
-    for event in early { if let Some(event) = live_notification(&event, id, &turn_id) { finished |= event.kind == "terminal"; emit(event); } }
-    while !finished {
-        match process.next_event().await.map_err(|_| "result_unknown")? {
-            AppServerEvent::Notification(event) => {
-                if let Some(live) = live_notification(&event, id, &turn_id) {
-                    let terminal = live.kind == "terminal";
-                    emit(live);
-                    if terminal { finished = true; }
-                }
-            },
-            AppServerEvent::ServerRequest(value) if is_approval(&value) => {
-                emit(LiveEvent { thread_id: id.to_owned(), turn_id: turn_id.clone(), kind: "approval", item_id: None, text: None });
-                return Err("approval_unhandled");
-            },
-            AppServerEvent::Message(_) | AppServerEvent::Response(_) | AppServerEvent::Stderr(_) => {},
-            _ => return Err("result_unknown"),
+    let mut 已结束 = false;
+    let mut 已处理中断 = false;
+    for event in early {
+        if let Some(live) = live_notification(&event, id, &turn_id) {
+            已结束 |= live.kind == "terminal";
+            emit(live);
         }
     }
-    let response = process.request(编号 + 1, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+    while !已结束 {
+        let 事件 = tokio::select! {
+            biased;
+            事件 = process.next_event() => 事件.map_err(|_| "result_unknown")?,
+            请求 = &mut 中断请求, if !已处理中断 => {
+                已处理中断 = true;
+                if 请求.is_err() { continue; }
+                let mut 审批 = false;
+                let 响应 = process.request_with_event_handler(
+                    编号 + 1, "turn/interrupt", json!({"threadId": id, "turnId": turn_id}),
+                    |事件| {
+                        转发轮次事件(事件, id, &turn_id, emit, &mut 已结束, &mut 审批)?;
+                        Ok(None)
+                    },
+                ).await;
+                if 审批 { return Err("approval_unhandled"); }
+                match 响应 {
+                    Ok(_) => {}
+                    Err(twinny_core::codex::app_server::AppServerError::Remote { .. }) => {
+                        if !已结束 {
+                            emit(LiveEvent { thread_id: id.to_owned(), turn_id: turn_id.clone(),
+                                kind: "interrupt_rejected", item_id: None, text: None });
+                        }
+                    }
+                    Err(_) => return Err("result_unknown"),
+                }
+                continue;
+            }
+        };
+        let mut 审批 = false;
+        转发轮次事件(事件, id, &turn_id, emit, &mut 已结束, &mut 审批)
+            .map_err(|_| if 审批 { "approval_unhandled" } else { "result_unknown" })?;
+    }
+    let 历史编号 = if 已处理中断 { 编号 + 2 } else { 编号 + 1 };
+    let response = process.request(历史编号, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
     parse_history(response, id).map_err(|_| "result_unknown")
+}
+
+fn 转发轮次事件(
+    事件: AppServerEvent, 聊天: &str, 轮次: &str, 回调: &(impl Fn(LiveEvent) + Sync),
+    已结束: &mut bool, 审批: &mut bool,
+) -> Result<(), twinny_core::codex::app_server::AppServerError> {
+    use twinny_core::codex::app_server::AppServerError;
+    match 事件 {
+        AppServerEvent::Notification(通知) => {
+            if let Some(消息) = live_notification(&通知, 聊天, 轮次) {
+                *已结束 |= 消息.kind == "terminal";
+                回调(消息);
+            }
+        }
+        AppServerEvent::ServerRequest(请求) => {
+            *审批 = is_approval(&请求);
+            if *审批 {
+                回调(LiveEvent { thread_id: 聊天.into(), turn_id: 轮次.into(), kind: "approval", item_id: None, text: None });
+            }
+            return Err(AppServerError::UnansweredServerRequest);
+        }
+        AppServerEvent::Exited(状态) => return Err(AppServerError::ProcessExited(状态.code())),
+        AppServerEvent::StdoutClosed => return Err(AppServerError::StdoutClosed { termination_error: None }),
+        _ => {}
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -761,9 +862,9 @@ async fn 创建活动线程(
 
 #[cfg(test)]
 async fn new_chat_in(
-    目录: PathBuf, Codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+    目录: PathBuf, codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
 ) -> Result<SessionHistory, &'static str> {
-    let (历史, mut 线程) = 创建活动线程(目录, Codex目录, 助理权限).await?;
+    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限).await?;
     线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
     Ok(历史)
 }
@@ -1180,6 +1281,22 @@ fn main() {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn 中断仅提交给匹配的活动轮次() {
+        let 中断 = super::轮次中断::default();
+        let (登记, mut 接收) = 中断.登记("chat", "active-turn").unwrap();
+        assert!(中断.请求("other-chat", "active-turn").is_err());
+        assert!(中断.请求("chat", "other-turn").is_err());
+        assert!(接收.try_recv().is_err());
+        中断.请求("chat", "active-turn").unwrap();
+        assert_eq!(接收.try_recv(), Ok(()));
+        assert!(中断.请求("chat", "active-turn").is_err());
+        drop(登记);
+        let (登记, _) = 中断.登记("chat", "next-turn").unwrap();
+        drop(登记);
+        assert!(中断.请求("chat", "next-turn").is_err());
+    }
+
     #[tokio::test]
     #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=stream"]
     async fn fixture_streams_before_failed_completion() {
@@ -1239,9 +1356,10 @@ fn main() {
         })
         .manage(Kody服务::default())
         .manage(活动聊天::default())
+        .manage(轮次中断::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(appearance::window_event)
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
