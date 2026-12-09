@@ -33,6 +33,7 @@ use twinny_core::codex::goal_resume::{
 use twinny_core::codex::goal_resume_lock::目标租约;
 use twinny_core::codex::goal_unknown_store::{self, GuardError, RunningGuard};
 use twinny_core::codex::tool_call_integrity::多会话配对协调器;
+use twinny_core::codex::重试状态::上游重试状态;
 use twinny_core::process::{CleanupReport, TreeCleanup};
 
 const 行上限: usize = 8 * 1024 * 1024;
@@ -566,7 +567,7 @@ fn 转换目标事件(
             线程,
             操作,
             false,
-            json!({"type":"retryableError","params":参数}),
+            json!({"type":"retryableError","params":参数,"retryStatus":上游重试状态(&参数, true)}),
         ),
         目标控制事件::上游错误 {
             操作, 线程, 参数
@@ -582,7 +583,7 @@ fn 转换目标事件(
                 线程,
                 操作,
                 true,
-                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"outcomeUnknown":true,"action":"holdQueue"}),
+                json!({"type":"upstreamError","code":"CODEX_THREAD_GOAL_FAILED","message":消息,"params":参数,"retryStatus":上游重试状态(&参数, false),"outcomeUnknown":true,"action":"holdQueue"}),
             )
         }
         目标控制事件::上游 { .. }
