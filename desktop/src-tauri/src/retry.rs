@@ -30,6 +30,7 @@ impl From<RetryField> for 重试类别 {
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum RetryOperation {
     ReadDefaults,
+    ResetDefaults,
     SetDefault {
         field: RetryField,
         count: Option<u64>,
@@ -72,17 +73,25 @@ async fn execute_retry_settings(
 ) -> Result<Value, &'static str> {
     let path = domain.to_str().ok_or("domain_unavailable")?.to_owned();
     let (provider, edit) = match operation {
-        RetryOperation::ReadDefaults | RetryOperation::SetDefault { .. } => {
+        RetryOperation::ReadDefaults
+        | RetryOperation::ResetDefaults
+        | RetryOperation::SetDefault { .. } => {
             return tokio::task::spawn_blocking(move || {
                 let storage = 重试默认值存储::打开(&domain).map_err(|_| "domain_unavailable")?;
                 let defaults = match operation {
                     RetryOperation::SetDefault { field, count } => {
                         storage.设置(field.into(), count)
                     }
+                    RetryOperation::ResetDefaults => storage.恢复默认(),
                     _ => storage.读取(),
                 }
                 .map_err(|_| "defaults_unavailable")?;
-                Ok(json!({"domain": path, "defaults": defaults.展示(), "limit": 原生最大重试次数}))
+                Ok(json!({
+                    "domain": path,
+                    "defaults": defaults.展示(),
+                    "atDefault": {"request": defaults.请求.is_none(), "stream": defaults.流重连.is_none()},
+                    "limit": 原生最大重试次数
+                }))
             })
             .await
             .map_err(|_| "defaults_unavailable")?;
@@ -256,6 +265,33 @@ request_max_retries = 2
         .unwrap();
         assert!(继承["defaults"]["streamMaxRetries"].is_null());
         assert!(!隔离域.join("twinny-retry-defaults.json").exists());
+        执行(
+            &主域,
+            json!({"action":"setDefault","field":"request","count":0}),
+        )
+        .await
+        .unwrap();
+        let 组合 = 执行(
+            &主域,
+            json!({"action":"setDefault","field":"stream","count":4}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(组合["atDefault"], json!({"request":false,"stream":false}));
+        执行(
+            &隔离域,
+            json!({"action":"setDefault","field":"request","count":7}),
+        )
+        .await
+        .unwrap();
+        let 恢复 = 执行(&主域, json!({"action":"resetDefaults"}))
+            .await
+            .unwrap();
+        assert_eq!(恢复["atDefault"], json!({"request":true,"stream":true}));
+        let 保留 = 执行(&隔离域, json!({"action":"readDefaults"}))
+            .await
+            .unwrap();
+        assert_eq!(保留["defaults"]["requestMaxRetries"], 7);
 
         std::fs::remove_dir_all(根).unwrap();
     }

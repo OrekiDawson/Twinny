@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import messages from "./messages.json";
+import { ResetSettingButton } from "./ResetSettingButton";
 
 type Field = "request" | "stream";
 type Defaults = {
   domain: string;
   limit: number;
   defaults: { requestMaxRetries: number | null; streamMaxRetries: number | null };
+  atDefault: Record<Field, boolean>;
 };
 type Provider = {
   domain: string;
@@ -18,8 +20,11 @@ type Provider = {
   version: string | null;
 };
 type Labels = (typeof messages)["en-US"]["retry"];
+type DefaultOperation =
+  | { action: "readDefaults" | "resetDefaults" }
+  | { action: "setDefault"; field: Field; count: number | null };
 
-function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave }: {
+function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave, reset }: {
   label: string;
   value: number | null;
   limit: number;
@@ -27,6 +32,7 @@ function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave 
   inherit?: string;
   saveLabel: string;
   onSave: (count: number | null) => void;
+  reset?: { label: string; atDefault: boolean; onReset: () => void };
 }) {
   const [input, setInput] = useState(value === null ? "" : String(value));
   const count = input === "" ? null : Number(input);
@@ -43,7 +49,10 @@ function RetryField({ label, value, limit, disabled, inherit, saveLabel, onSave 
         <input type="number" min={0} max={limit} step={1} value={input}
           placeholder={inherit} disabled={disabled} onChange={event => setInput(event.target.value)} />
       </label>
-      <button disabled={disabled || count === value || (count === null && !inherit)}>{saveLabel}</button>
+      <div className="settings-actions">
+        <button disabled={disabled || count === value || (count === null && !inherit)}>{saveLabel}</button>
+        {reset && <ResetSettingButton {...reset} setting={label} disabled={disabled} />}
+      </div>
     </form>
   );
 }
@@ -55,11 +64,11 @@ export function RetrySettings({ labels }: { labels: Labels }) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
 
-  async function loadDefaults(edit?: { field: Field; count: number | null }) {
+  async function loadDefaults(operation: DefaultOperation = { action: "readDefaults" }) {
+    const edit = operation.action !== "readDefaults";
     setBusy(true);
     setFeedback(null);
     try {
-      const operation = edit ? { action: "setDefault", ...edit } : { action: "readDefaults" };
       setDefaults(await invoke<Defaults>("retry_settings", { operation }));
       if (edit) setFeedback({ text: labels.saved, error: false });
     } catch {
@@ -100,10 +109,17 @@ export function RetrySettings({ labels }: { labels: Labels }) {
         <>
           <RetryField key={String(defaults.defaults.requestMaxRetries)} label={labels.request}
             value={defaults.defaults.requestMaxRetries} limit={defaults.limit} disabled={busy} inherit={labels.inherit}
-            saveLabel={labels.save} onSave={count => void loadDefaults({ field: "request", count })} />
+            saveLabel={labels.save} onSave={count => void loadDefaults({ action: "setDefault", field: "request", count })}
+            reset={{ label: labels.reset, atDefault: defaults.atDefault.request, onReset: () =>
+              void loadDefaults({ action: "setDefault", field: "request", count: null }) }} />
           <RetryField key={`stream-${defaults.defaults.streamMaxRetries}`} label={labels.stream}
             value={defaults.defaults.streamMaxRetries} limit={defaults.limit} disabled={busy} inherit={labels.inherit}
-            saveLabel={labels.save} onSave={count => void loadDefaults({ field: "stream", count })} />
+            saveLabel={labels.save} onSave={count => void loadDefaults({ action: "setDefault", field: "stream", count })}
+            reset={{ label: labels.reset, atDefault: defaults.atDefault.stream, onReset: () =>
+              void loadDefaults({ action: "setDefault", field: "stream", count: null }) }} />
+          <ResetSettingButton label={labels.resetGroup} setting={labels.defaults} disabled={busy}
+            atDefault={defaults.atDefault.request && defaults.atDefault.stream}
+            onReset={() => void loadDefaults({ action: "resetDefaults" })} />
         </>
       )}
       <h2>{labels.provider}</h2>

@@ -13,6 +13,9 @@ h2:not(:first-child) { margin-top: 32px; }
 p { color: #606a62; line-height: 1.5; }
 button { font: inherit; padding: 8px 12px; border: 1px solid #9aa99f; border-radius: 4px; background: #fff; color: #245c4d; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
+.settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+button.settings-reset { min-height: 40px; border-radius: 20px; padding-inline: 16px; background: transparent; }
+button.settings-reset:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 ul { list-style: none; padding: 0; }
 li { padding: 10px 0; border-bottom: 1px solid #d6dcd4; overflow-wrap: anywhere; }
 li small { display: block; margin-top: 4px; color: #606a62; }

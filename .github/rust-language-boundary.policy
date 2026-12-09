@@ -127,6 +127,7 @@
   },
   "allowedFiles": {
     "desktop/index.html": "Tauri 桌面前端宿主页",
+    "desktop/src/ResetSettingButton.tsx": "桌面设置恢复默认的共享按钮",
     "desktop/src/RetrySettings.tsx": "原生重试设置的桌面展示与输入",
     "desktop/src/live.ts": "桌面实时事件展示",
     "desktop/src/main.tsx": "Tauri 桌面工作台前端入口",
