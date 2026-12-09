@@ -4,6 +4,10 @@ import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 
+function 控制帧(传输: 原生桥接传输, 参数: unknown): string {
+  return `${JSON.stringify({ method: 传输.控制方法, params: 参数 })}\n`;
+}
+
 describe("原生目标调用", () => {
   it("只读目标超时后隔离线程并忽略迟到响应", async () => {
     vi.useFakeTimers();
@@ -394,12 +398,12 @@ describe("原生目标调用", () => {
     协议.start();
     const 首次 = 调用.运行目标({ threadId: "thread", cwd: "." });
     await new Promise((完成) => setImmediate(完成));
-    输出.write(`${JSON.stringify({ type: "goal/rejected", operationId: 命令[0]!.operationId, threadId: "thread" })}\n`);
+    输出.write(控制帧(传输, { type: "goal/rejected", operationId: 命令[0]!.operationId, threadId: "thread" }));
     await expect(首次).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_FAILED" });
     const 再次 = 调用.运行目标({ threadId: "thread", cwd: "." });
     await new Promise((完成) => setImmediate(完成));
     const 运行 = [...命令].reverse().find((项) => 项.type === "goal/start")!;
-    输出.write(`${JSON.stringify({ type: "goal/rejected", operationId: 运行.operationId, threadId: "thread", outcomeUnknown: true })}\n`);
+    输出.write(控制帧(传输, { type: "goal/rejected", operationId: 运行.operationId, threadId: "thread", outcomeUnknown: true }));
     await expect(再次).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     协议.close();
@@ -437,7 +441,7 @@ describe("原生目标调用", () => {
     协议.start();
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." });
     await new Promise((完成) => setImmediate(完成));
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", event: { type: "failure", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", event: { type: "failure", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" } }));
     await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     协议.close();
@@ -462,7 +466,7 @@ describe("原生目标调用", () => {
     const 乙 = 调用.运行目标({ threadId: "b", cwd: ".", onTurnStarted: (id) => { 轮次.push(`b:${id}`); } });
     await new Promise((resolve) => setImmediate(resolve));
     const [操作甲, 操作乙] = 命令.map((值) => 值.operationId);
-    const 发送 = (operationId: unknown, threadId: string, event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId, event })}\n`);
+    const 发送 = (operationId: unknown, threadId: string, event: unknown) => 输出.write(控制帧(传输, { type: "goal/event", operationId, threadId, event }));
     发送(操作甲, "b", { type: "turnStarted", turnId: "wrong" });
     发送(操作甲, "b", { type: "shortTurnDiagnostic", diagnostic: {} });
     发送(操作甲, "a", { type: "shortTurnDiagnostic", diagnostic: { turns: [] } });
@@ -502,8 +506,8 @@ describe("原生目标调用", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令).toHaveLength(1);
     expect(命令[0]).toMatchObject({ type: "goal/run", threadId: "thread", action: { type: "set", objective: "goal" }, ...准备 });
-    输出.write(`${JSON.stringify({ type: "goal/started", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7" })}\n`);
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/started", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7" }));
+    输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]!.operationId, threadId: "thread", generation: "7", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } }));
     await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
     协议.close();
     输出.end();
@@ -528,8 +532,8 @@ describe("原生目标调用", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
     const operationId = 命令[0]!.operationId;
-    输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "42" })}\n`);
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", generation: "42", event: { type: "turnStarted", turnId: "early" } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/prepared", operationId, threadId: "thread", generation: "42" }));
+    输出.write(控制帧(传输, { type: "goal/event", operationId, threadId: "thread", generation: "42", event: { type: "turnStarted", turnId: "early" } }));
     await new Promise((resolve) => setImmediate(resolve));
     expect(准备).toHaveBeenCalledOnce();
     expect(轮次).toEqual(["early"]);
@@ -537,7 +541,7 @@ describe("原生目标调用", () => {
     完成准备();
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令[1]).toMatchObject({ type: "goal/dispatch", operationId, generation: "42", action: { type: "set", objective: "goal" } });
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", generation: "42", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/event", operationId, threadId: "thread", generation: "42", event: { type: "result", result: { threadId: "thread", status: "completed", text: "done" } } }));
     await expect(结果).resolves.toMatchObject({ status: "completed", text: "done" });
     协议.close();
     输出.end();
@@ -563,9 +567,9 @@ describe("原生目标调用", () => {
     const 断言 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_FAILED" });
     await new Promise((resolve) => setImmediate(resolve));
     const operationId = 命令[0]!.operationId;
-    输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "7" })}\n`);
+    输出.write(控制帧(传输, { type: "goal/prepared", operationId, threadId: "thread", generation: "7" }));
     await new Promise((resolve) => setImmediate(resolve));
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "failure", code: "CODEX_THREAD_GOAL_FAILED" } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/event", operationId, threadId: "thread", generation: "7", event: { type: "failure", code: "CODEX_THREAD_GOAL_FAILED" } }));
     await new Promise((resolve) => setImmediate(resolve));
     expect(已结束).toBe(false);
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare"]);
@@ -617,7 +621,7 @@ describe("原生目标调用", () => {
     const 断言 = expect(结果).rejects.toThrow("resume failed");
     await new Promise((resolve) => setImmediate(resolve));
     const operationId = 命令[0]!.operationId;
-    输出.write(`${JSON.stringify({ type: "goal/prepared", operationId, threadId: "thread", generation: "7" })}\n`);
+    输出.write(控制帧(传输, { type: "goal/prepared", operationId, threadId: "thread", generation: "7" }));
     await 断言;
     await new Promise((resolve) => setImmediate(resolve));
     expect(命令.map((值) => 值.type)).toEqual(["goal/prepare", "goal/stop"]);
@@ -680,7 +684,7 @@ describe("原生目标调用", () => {
     协议.start();
     协议.close();
     const 结果 = 调用.等待清理状态(1000);
-    输出.end(`${JSON.stringify({ type: "cleanup", status: "failed", code: "PROCESS_CLEANUP_FAILED" })}\n`);
+    输出.end(控制帧(传输, { type: "cleanup", status: "failed", code: "PROCESS_CLEANUP_FAILED" }));
     await expect(结果).resolves.toEqual({ status: "failed", code: "PROCESS_CLEANUP_FAILED" });
   });
 
@@ -715,12 +719,12 @@ describe("原生目标调用", () => {
     let 已结算 = false;
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: "." }).then((值) => { 已结算 = true; return 值; });
     await new Promise((完成) => setImmediate(完成));
-    输出.write(`${JSON.stringify({ type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" })}\n`);
+    输出.write(控制帧(传输, { type: "cleanup", status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" }));
     await new Promise((完成) => setImmediate(完成));
     expect(调用.读取清理状态()).toEqual({ status: "unknown", code: "PROCESS_CLEANUP_UNKNOWN" });
     expect(已结算).toBe(false);
     expect(命令).toHaveLength(1);
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", text: "完成", status: "completed" } } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "result", result: { threadId: "thread", text: "完成", status: "completed" } } }));
     expect(await 结果).toMatchObject({ status: "completed", text: "完成" });
     协议.close();
     输出.end();
@@ -745,7 +749,7 @@ describe("原生目标调用", () => {
     await new Promise((完成) => setImmediate(完成));
     const operationId = 命令[0]?.operationId;
     expect(命令[0]?.completionTimeoutMs).toBe(0);
-    const 发送 = (event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId, threadId: "thread", event })}\n`);
+    const 发送 = (event: unknown) => 输出.write(控制帧(传输, { type: "goal/event", operationId, threadId: "thread", event }));
     发送({ type: "turnStarted", turnId: "turn" });
     发送({ type: "message", itemId: "item", text: "hello", phase: "final_answer" });
     发送({ type: "result", result: { threadId: "thread", turnId: "turn", text: "hello", status: "completed" } });
@@ -772,7 +776,7 @@ describe("原生目标调用", () => {
     协议.start();
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onTurnStarted: () => { throw new Error("callback failed"); } });
     await new Promise((完成) => setImmediate(完成));
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "turnStarted", turnId: "turn" } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "turnStarted", turnId: "turn" } }));
     await expect(结果).rejects.toThrow("callback failed");
     expect(命令[1]).toMatchObject({ type: "goal/stop", threadId: "thread" });
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
@@ -796,7 +800,7 @@ describe("原生目标调用", () => {
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onCodexError: (事件) => { 错误.push(事件); } });
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_BUSY" });
     await new Promise((完成) => setImmediate(完成));
-    const 发送 = (event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event })}\n`);
+    const 发送 = (event: unknown) => 输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event }));
     发送({ type: "retryableError", params: { threadId: "thread", error: { message: "temporary" }, willRetry: true } });
     发送({ type: "result", result: { threadId: "thread", text: "完成", status: "completed" } });
     expect(await 结果).toMatchObject({ status: "completed" });
@@ -821,7 +825,7 @@ describe("原生目标调用", () => {
     const 错误: unknown[] = [];
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onCodexError: (事件) => { 错误.push(事件); } });
     await new Promise((完成) => setImmediate(完成));
-    输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "upstreamError", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" } })}\n`);
+    输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "upstreamError", code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" } }));
     await expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN", message: "Goal preparation failed; outcome is unknown" });
     await expect(调用.运行目标({ threadId: "thread", cwd: "." })).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN" });
     await new Promise((完成) => setImmediate(完成));
@@ -846,7 +850,7 @@ describe("原生目标调用", () => {
     const 等待 = new Promise<void>((完成) => { 放行 = 完成; });
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onAgentMessage: () => 等待 });
     await new Promise((完成) => setImmediate(完成));
-    const 发送 = (event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event })}\n`);
+    const 发送 = (event: unknown) => 输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event }));
     发送({ type: "message", itemId: "item", text: "hello" });
     发送({ type: "result", result: { threadId: "thread", text: "hello", status: "completed" } });
     await new Promise((完成) => setImmediate(完成));
@@ -873,8 +877,8 @@ describe("原生目标调用", () => {
     const 用量: number[] = [];
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onAgentMessage: () => 等待, onTokenUsage: (事件) => { 用量.push(事件.totalTokens); } });
     await new Promise((完成) => setImmediate(完成));
-    const 发事件 = (event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event })}\n`);
-    const 发用量 = (总量: number, 补充 = "") => 输出.write(`${JSON.stringify({ type: "upstream", message: { method: "thread/tokenUsage/updated", params: { threadId: "thread", tokenUsage: { total: { totalTokens: 总量 } }, 补充 } } })}\n`);
+    const 发事件 = (event: unknown) => 输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event }));
+    const 发用量 = (总量: number, 补充 = "") => 输出.write(`${JSON.stringify({ method: "thread/tokenUsage/updated", params: { threadId: "thread", tokenUsage: { total: { totalTokens: 总量 } }, 补充 } })}\n`);
     发事件({ type: "message", itemId: "item", text: "hello" });
     发用量(1);
     发事件({ type: "result", result: { threadId: "thread", text: "hello", status: "completed" } });
@@ -907,9 +911,9 @@ describe("原生目标调用", () => {
     const 结果 = 调用.运行目标({ threadId: "thread", cwd: ".", onAgentMessage: () => 等待, onTokenUsage: () => { 用量调用++; } });
     const 拒绝 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_FAILED" });
     await new Promise((完成) => setImmediate(完成));
-    const 发送 = (event: unknown) => 输出.write(`${JSON.stringify({ type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event })}\n`);
+    const 发送 = (event: unknown) => 输出.write(控制帧(传输, { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event }));
     发送({ type: "message", itemId: "item", text: "hello" });
-    输出.write(`${JSON.stringify({ type: "upstream", message: { method: "thread/tokenUsage/updated", params: { threadId: "thread", tokenUsage: { total: { totalTokens: 3 } } } } })}\n`);
+    输出.write(`${JSON.stringify({ method: "thread/tokenUsage/updated", params: { threadId: "thread", tokenUsage: { total: { totalTokens: 3 } } } })}\n`);
     发送({ type: "failure", code: "CODEX_THREAD_GOAL_FAILED" });
     await 拒绝;
     放行();
@@ -937,8 +941,8 @@ describe("原生目标调用", () => {
     const 拒绝 = expect(结果).rejects.toMatchObject({ code: "CODEX_THREAD_GOAL_BACKLOG" });
     await new Promise((完成) => setImmediate(完成));
     const 信封 = { type: "goal/event", operationId: 命令[0]?.operationId, threadId: "thread", event: { type: "message", itemId: "item", text: "a".repeat(4 * 1024 * 1024) } };
-    输出.write(`${JSON.stringify(信封)}\n`);
-    输出.write(`${JSON.stringify(信封)}\n`);
+    输出.write(控制帧(传输, 信封));
+    输出.write(控制帧(传输, 信封));
     await 拒绝;
     放行();
     协议.close();

@@ -8,116 +8,21 @@ import { describe, expect, it } from "vitest";
 import { CodexProtocolClient } from "./protocol.js";
 import { 原生桥接传输 } from "./原生桥接传输.js";
 
+const 测试协议标识 = "b1".repeat(16);
+const 响应行 = (message: Record<string, unknown>, ticket: unknown) =>
+  `${JSON.stringify({ ...message, [`__twinny_ticket_${测试协议标识}`]: ticket })}\n`;
+
 describe("原生桥接客户端请求取消", () => {
-  it("排队的超限输入块立即拒绝且不分发", async () => {
-    const output = new PassThrough();
-    const input = new PassThrough();
-    const transport = new 原生桥接传输(output, input);
-    transport.协议输入.on("error", () => {});
-    transport.协议输出.on("error", () => {});
-    const 内部 = transport as unknown as { 等待排空: boolean; 输入块: Buffer[]; 消费(): void };
-    内部.等待排空 = true;
-    const 超限块 = Buffer.alloc(8 * 1024 * 1024 + 1, 120);
-    const 关闭 = new Promise<void>((resolve) => transport.协议输入.once("close", resolve));
-    output.write(超限块);
-    await 关闭;
-    expect(transport.协议输入.readableLength).toBe(0);
-    expect(内部.输入块).toHaveLength(0);
-  });
-  it("背压期间上游复用输入块不会改变排队消息", async () => {
-    const output = new PassThrough();
-    const transport = new 原生桥接传输(output, new PassThrough());
-    const 内部 = transport as unknown as { 等待排空: boolean; 消费(): void };
-    内部.等待排空 = true;
-    const 块 = Buffer.from(`${JSON.stringify({ type: "upstream", message: { method: "original" } })}\n`);
-    const chunks: Buffer[] = [];
-    transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
-    output.write(块);
-    块.fill(120);
-    内部.等待排空 = false;
-    内部.消费();
-    output.end();
-    await once(transport.协议输入, "end");
-    expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ method: "original" });
-  });
-  it("同一块在首帧背压后保留剩余帧的独立副本", async () => {
-    const output = new PassThrough();
-    const transport = new 原生桥接传输(output, new PassThrough());
-    const first = { type: "upstream", message: { method: "first", params: { data: "x".repeat(32 * 1024) } } };
-    const second = { type: "upstream", message: { method: "second" } };
-    const chunk = Buffer.from(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
-    output.write(chunk);
-    chunk.fill(120);
-    const parts: Buffer[] = [];
-    transport.协议输入.on("data", (part: Buffer) => parts.push(part));
-    output.end();
-    await once(transport.协议输入, "end");
-    expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method)).toEqual(["first", "second"]);
-  });
-  it("重入时重复发出同一块并复用内存，保留每次排队的内容", async () => {
-    const output = new PassThrough();
-    const transport = new 原生桥接传输(output, new PassThrough());
-    const 内部 = transport as unknown as { 等待排空: boolean; 消费(): void };
-    const frame = (method: string) => `${JSON.stringify({ type: "upstream", message: { method } })}\n`;
-    const chunk = Buffer.from(frame("first") + frame("second"));
-    const parts: Buffer[] = [];
-    transport.协议输入.on("data", (part: Buffer) => {
-      parts.push(part);
-      if (parts.length === 1) {
-        内部.等待排空 = true;
-        output.emit("data", chunk);
-        chunk.fill(120);
-      }
-    });
-    transport.协议输入.on("error", () => {});
-    transport.协议输出.on("error", () => {});
-    output.emit("data", chunk);
-    内部.等待排空 = false;
-    内部.消费();
-    output.end();
-    await once(transport.协议输入, "end");
-    expect(Buffer.concat(parts).toString().trimEnd().split("\n").map((line) => JSON.parse(line).method))
-      .toEqual(["first", "second", "first", "second"]);
-  });
-  it("名称帧在原有 8 MiB 边界完整交付，超限时不交付", async () => {
-    const max = 8 * 1024 * 1024;
-    for (const extra of [0, 1]) {
-      const output = new PassThrough();
-      const input = new PassThrough();
-      const transport = new 原生桥接传输(output, input);
-      const chunks: Buffer[] = [];
-      transport.协议输入.on("data", (chunk: Buffer) => chunks.push(chunk));
-      const name = "n".repeat(4 * 1024 * 1024);
-      const message = { method: "thread/name/updated", params: { threadId: " t ", name: ` ${name} `, padding: "" } };
-      const encode = () => JSON.stringify({ type: "upstream", message });
-      const empty = `${encode()}\n`;
-      message.params.padding = "x".repeat(max - Buffer.byteLength(empty) + extra);
-      const frame = `${encode()}\n`;
-      expect(Buffer.byteLength(frame)).toBe(max + extra);
-      transport.协议输入.on("error", () => {});
-      transport.协议输出.on("error", () => {});
-      const finished = new Promise<void>((resolve) => transport.协议输入.once(extra ? "close" : "end", resolve));
-      output.end(frame);
-      await finished;
-      const lines = Buffer.concat(chunks).toString().trimEnd().split("\n");
-      if (extra) expect(chunks).toHaveLength(0);
-      else {
-        expect(lines).toHaveLength(1);
-        expect(JSON.parse(lines[0])).toEqual(message);
-        expect(Buffer.byteLength(lines[0])).toBeLessThan(max + 512);
-      }
-    }
-  }, 30000);
   it("上游 EOF 后仍交付已缓冲的有效票据响应", async () => {
     const output = new PassThrough();
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     const result = client.request("test");
     const id = (frames[0].message as { id: string }).id;
-    output.end(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    output.end(响应行({ id, result: "ok" }, frames[0].ticket));
     await new Promise((resolve) => setImmediate(resolve));
     client.start();
     await expect(result).resolves.toBe("ok");
@@ -128,7 +33,7 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     const result = client.request("test");
     const id = (frames[0].message as { id: string }).id;
@@ -144,7 +49,7 @@ describe("原生桥接客户端请求取消", () => {
       }
     };
     client.start();
-    output.end(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    output.end(响应行({ id, result: "ok" }, frames[0].ticket));
     await expect(result).resolves.toBe("ok");
     await client.waitForClose();
     expect(ticketAtEnd).toBe(frames[0].ticket);
@@ -158,7 +63,7 @@ describe("原生桥接客户端请求取消", () => {
       frames.push(JSON.parse(chunk.toString()));
       if (frames.length === 1) release = done; else done();
     } });
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     client.start();
     const first = client.request("block");
@@ -173,7 +78,7 @@ describe("原生桥接客户端请求取消", () => {
     expect(frames.map((frame) => (frame.message as { method?: string })?.method)).toEqual(["block", "new"]);
     for (const frame of frames) {
       const message = frame.message as { id: string; method: string };
-      output.write(`${JSON.stringify({ type: "upstream", ticket: frame.ticket, message: { id: message.id, result: message.method } })}\n`);
+      output.write(响应行({ id: message.id, result: message.method }, frame.ticket));
     }
     await expect(first).resolves.toBe("block");
     await expect(next).resolves.toBe("new");
@@ -183,7 +88,7 @@ describe("原生桥接客户端请求取消", () => {
   it("阻塞时外层队列超过字节上限即关闭连接", async () => {
     const output = new PassThrough();
     const input = new Writable({ write(_chunk, _encoding, _done) {} });
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     client.start();
     const pending = expect(client.request("block")).rejects.toBeDefined();
@@ -197,7 +102,7 @@ describe("原生桥接客户端请求取消", () => {
   it("阻塞期间重复排队取消也受外层字节上限约束", async () => {
     const output = new PassThrough();
     const input = new Writable({ write(_chunk, _encoding, _done) {} });
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     client.start();
     const blocked = expect(client.request("block")).rejects.toBeDefined();
@@ -217,12 +122,12 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     const abort = new AbortController();
     const old = expect(client.request("old", undefined, { signal: abort.signal })).rejects.toMatchObject({ code: "CODEX_REQUEST_CANCELLED" });
     const id = (frames[0].message as { id: string }).id;
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    output.write(响应行({ id, result: "old" }, frames[0].ticket));
     abort.abort();
     await old;
     (client as unknown as { nextRequestId: number }).nextRequestId = 1;
@@ -231,7 +136,7 @@ describe("原生桥接客户端请求取消", () => {
     client.start();
     await new Promise((resolve) => setImmediate(resolve));
     expect(settled).toBe(false);
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    output.write(响应行({ id, result: "new" }, frames[2].ticket));
     await expect(next).resolves.toBe("new");
     client.close();
     output.end();
@@ -245,7 +150,7 @@ describe("原生桥接客户端请求取消", () => {
       if (frames.length === 1) release = done;
       else done();
     } });
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     client.start();
     const abort = new AbortController();
@@ -256,13 +161,13 @@ describe("原生桥接客户端请求取消", () => {
     let settled = false;
     const next = client.request("new").then((value) => { settled = true; return value; });
     const id = (frames[0].message as { id: string }).id;
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    output.write(响应行({ id, result: "old" }, frames[0].ticket));
     await new Promise((resolve) => setImmediate(resolve));
     expect(settled).toBe(false);
     release();
     await new Promise((resolve) => setImmediate(resolve));
     expect(frames[1]).toEqual({ type: "cancelRequest", ticket: frames[0].ticket });
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    output.write(响应行({ id, result: "new" }, frames[2].ticket));
     await expect(next).resolves.toBe("new");
     client.close();
     output.end();
@@ -272,7 +177,7 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 0 });
     client.start();
     const abort = new AbortController();
@@ -285,10 +190,10 @@ describe("原生桥接客户端请求取消", () => {
     const next = client.request("new").then((value) => { settled = true; return value; });
     await new Promise((resolve) => setImmediate(resolve));
     const id = (frames[0].message as { id: string }).id;
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "old" } })}\n`);
+    output.write(响应行({ id, result: "old" }, frames[0].ticket));
     await new Promise((resolve) => setImmediate(resolve));
     expect(settled).toBe(false);
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[2].ticket, message: { id, result: "new" } })}\n`);
+    output.write(响应行({ id, result: "new" }, frames[2].ticket));
     await expect(next).resolves.toBe("new");
     client.close();
     output.end();
@@ -299,7 +204,7 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: unknown[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出);
     const abort = new AbortController();
     await expect(client.request("test", { toJSON() { abort.abort(); return {}; } }, { signal: abort.signal }))
@@ -314,14 +219,14 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出);
     const abort = new AbortController();
     client.on(event, () => abort.abort());
     client.start();
     const request = client.request("test", undefined, { signal: abort.signal });
     const id = (frames[0].message as { id: string }).id;
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id, result: "ok" } })}\n`);
+    output.write(响应行({ id, result: "ok" }, frames[0].ticket));
     await expect(request).resolves.toBe("ok");
     expect(frames).toHaveLength(1);
     client.close();
@@ -333,14 +238,14 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     transport.协议输入.resume();
     const writer = transport.协议输出 as typeof transport.协议输出 & { cancelRequest(id: string): void };
     writer.write(JSON.stringify({ id: "same", method: "old" }));
     writer.cancelRequest("same");
     writer.write(JSON.stringify({ id: "same", method: "new" }));
     await new Promise((resolve) => setImmediate(resolve));
-    output.write(`${JSON.stringify({ type: "upstream", ticket: frames[0].ticket, message: { id: "same", result: "old" } })}\n`);
+    output.write(响应行({ id: "same", result: "old" }, frames[0].ticket));
     writer.cancelRequest("same");
     await new Promise((resolve) => setImmediate(resolve));
     expect(frames[3]).toEqual({ type: "cancelRequest", ticket: frames[2].ticket });
@@ -352,7 +257,7 @@ describe("原生桥接客户端请求取消", () => {
     const input = new PassThrough();
     const frames: Record<string, unknown>[] = [];
     input.on("data", (chunk) => frames.push(JSON.parse(chunk.toString())));
-    const transport = new 原生桥接传输(output, input);
+    const transport = new 原生桥接传输(output, input, 测试协议标识);
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, { requestTimeoutMs: 10 });
     client.start();
     const timeout = expect(client.request("one")).rejects.toMatchObject({ code: "CODEX_REQUEST_TIMEOUT" });
@@ -382,10 +287,11 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     const dir = mkdtempSync(join(tmpdir(), "twinny-early-cancel-"));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/bridge_early_response_upstream.rs"), "-o", exe]);
-    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const 客户端协议 = "c1".repeat(16);
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir, "--client-protocol", 客户端协议], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-    const transport = new 原生桥接传输(child.stdout, child.stdin);
+    const transport = new 原生桥接传输(child.stdout, child.stdin, 客户端协议);
     const cleanup: unknown[] = [];
     const client = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
       requestTimeoutMs: 0,
@@ -424,10 +330,11 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     const dir = mkdtempSync(join(tmpdir(), "twinny-rpc-cancel-"));
     const exe = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     execFileSync("rustc", [join(process.cwd(), "crates/twinny-core/tests/fixtures/cancel_upstream.rs"), "-o", exe]);
-    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const 客户端协议 = "c1".repeat(16);
+    const child = spawn(process.env.TWINNY_TEST_BRIDGE!, ["--codex", exe, "--cwd", dir, "--codex-home", dir, "--client-protocol", 客户端协议], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-    const transport = new 原生桥接传输(child.stdout, child.stdin);
+    const transport = new 原生桥接传输(child.stdout, child.stdin, 客户端协议);
     const cleanup: unknown[] = [];
     const protocol = new CodexProtocolClient(transport.协议输入, transport.协议输出, {
       requestTimeoutMs: 30,
@@ -435,6 +342,7 @@ describe.skipIf(!process.env.TWINNY_TEST_BRIDGE)("取消通过真实 Rust 桥接
     });
     protocol.start();
     try {
+      await expect(protocol.request("test/new", {}, { timeoutMs: 5000 })).resolves.toBe("new");
       for (let i = 0; i < 40; i++) {
         const held = new Promise<void>((resolve) => {
           protocol.once("notification", (message) => {

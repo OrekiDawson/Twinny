@@ -5,6 +5,8 @@ import { TwinnyError, toErrorMessage } from "../errors.js";
 import { logger as defaultLogger } from "../observability/logs.js";
 import { TWINNY_VERSION } from "../version.js";
 
+const nativeBridgeFrameMaxBytes = 8 * 1024 * 1024;
+
 export type CodexRequestId = string | number;
 
 export interface CodexRequestMessage<TParams = unknown> {
@@ -262,16 +264,31 @@ export class CodexProtocolClient extends EventEmitter {
 
   private async readLoop(): Promise<void> {
     let buffer = "";
+    let bufferedBytes = 0;
     this.readable.setEncoding("utf8");
     for await (const chunk of this.readable) {
       buffer += chunk;
+      if (this.responseTicketKey) bufferedBytes += Buffer.byteLength(chunk);
       let newlineIndex = buffer.indexOf("\n");
       while (newlineIndex !== -1) {
         const line = buffer.slice(0, newlineIndex);
+        if (this.responseTicketKey) {
+          const frameBytes = Buffer.byteLength(line) + 1;
+          if (frameBytes > nativeBridgeFrameMaxBytes) {
+            throw new TwinnyError("Invalid native bridge frame size", "CODEX_PROTOCOL_READ_ERROR");
+          }
+          bufferedBytes -= frameBytes;
+        }
         buffer = buffer.slice(newlineIndex + 1);
         this.dispatchLine(line);
         newlineIndex = buffer.indexOf("\n");
       }
+      if (bufferedBytes >= nativeBridgeFrameMaxBytes) {
+        throw new TwinnyError("Invalid native bridge frame size", "CODEX_PROTOCOL_READ_ERROR");
+      }
+    }
+    if (buffer.length > 0 && this.responseTicketKey) {
+      throw new TwinnyError("Incomplete native bridge frame", "CODEX_PROTOCOL_READ_ERROR");
     }
     if (buffer.trim().length > 0) {
       this.dispatchLine(buffer);
@@ -288,6 +305,7 @@ export class CodexProtocolClient extends EventEmitter {
     try {
       this.handleLine(line);
     } catch (error) {
+      if (error instanceof TwinnyError && error.code === "CODEX_PROTOCOL_READ_ERROR") throw error;
       throw new TwinnyError("Codex protocol message handler failed", "CODEX_PROTOCOL_CALLBACK_ERROR", error);
     }
   }
@@ -307,6 +325,7 @@ export class CodexProtocolClient extends EventEmitter {
       parsed = JSON.parse(trimmed);
     } catch (error) {
       if (this.closed) return;
+      if (this.responseTicketKey) throw new TwinnyError("Invalid native bridge JSON", "CODEX_PROTOCOL_READ_ERROR");
       this.emit(
         "error",
         new TwinnyError(`Invalid Codex protocol JSON line: ${toErrorMessage(error)}`, "CODEX_PROTOCOL_PARSE_ERROR")

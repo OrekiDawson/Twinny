@@ -199,9 +199,9 @@ describe("CodexAppServer", () => {
     const updates: unknown[] = [];
     server.on("threadNameUpdated", (update) => updates.push(update));
     protocol.start();
-    output.end(`${JSON.stringify({ type: "upstream", message: { method: "thread/name/updated", params: {
+    output.end(`${JSON.stringify({ method: "thread/name/updated", params: {
       [threadField]: " t ", [nameField]: " 😀 "
-    } } })}\n`);
+    } })}\n`);
     await protocol.waitForDrain();
     expect(updates).toEqual([{ threadId: "t", name: "😀" }]);
   });

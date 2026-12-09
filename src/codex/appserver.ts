@@ -22,6 +22,7 @@ import {
 import { readCodexRuntimeConfig, type CodexRuntimeConfig } from "./config.js";
 import { parseCodexThreadNameUpdatedNotification } from "./thread-name.js";
 import { CodexBashContext } from "./bash-context.js";
+import { randomUUID } from "node:crypto";
 import { 原生桥接传输, 原生命令调用, type Kody执行结果 } from "./原生桥接传输.js";
 import { 原生目标调用 } from "./原生目标调用.js";
 import {
@@ -207,10 +208,12 @@ export class CodexAppServer extends EventEmitter {
     const bashContext = new CodexBashContext();
     this.bashContext = bashContext;
     const cwd = this.options.cwd ?? process.cwd();
+    const 客户端协议 = randomUUID().replaceAll("-", "");
     const invocation = this.options.nativeBridgeBinary
       ? commandForPlatform(this.options.nativeBridgeBinary, [
           "--codex", this.options.binary, "--cwd", cwd,
-          "--codex-home", path.resolve(this.options.codexHome), "--bash-hook", bashContext.command
+          "--codex-home", path.resolve(this.options.codexHome), "--bash-hook", bashContext.command,
+          "--client-protocol", 客户端协议
         ])
       : commandForPlatform(this.options.binary, ["app-server", "--listen", "stdio://", ...bashContext.startupArgs()]);
     const spawnOptions = {
@@ -229,7 +232,7 @@ export class CodexAppServer extends EventEmitter {
     child.stderr.on("data", (chunk: string) => stderr.write(chunk));
     child.stderr.on("end", () => stderr.end());
 
-    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin, true) : undefined;
+    const transport = this.options.nativeBridgeBinary ? new 原生桥接传输(child.stdout, child.stdin, 客户端协议) : undefined;
     let nativeGoal: 原生目标调用 | undefined;
     let nativeCommand: 原生命令调用 | undefined;
     const protocol = new CodexProtocolClient(transport?.协议输入 ?? child.stdout, transport?.协议输出 ?? child.stdin, {

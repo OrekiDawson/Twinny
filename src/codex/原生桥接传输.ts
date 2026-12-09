@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
-import { PassThrough, Writable, type Readable } from "node:stream";
+import { Writable, type Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { TwinnyError } from "../errors.js";
 
 const 消息上限 = 8 * 1024 * 1024;
-const 拉取上限 = 64 * 1024;
 const 命令等待上限 = 64;
 const 命令输入上限 = 64 * 1024;
 
@@ -18,24 +17,14 @@ export type Kody执行结果 = Record<string, unknown>;
 
 class 桥接写入前拒绝 extends Error {}
 
-/** 将桥接信封还原为现有协议流；生命周期状态由 Rust 控制器处理。 */
+/** 转发请求和取消票据，读取 Rust 已封装的客户端协议流。 */
 export class 原生桥接传输 {
-  readonly 协议输入 = new PassThrough();
+  readonly 协议输入: Readable;
   readonly 协议输出: Writable;
-  readonly 控制方法 = `$/twinny-bridge/${randomUUID()}`;
-  private 输入块: Array<{ 数据: Buffer; 已持有: boolean }> = [];
-  private 块位置 = 0;
-  private 帧片段: Buffer[] = [];
-  private 帧字节 = 0;
-  private 缓存页: Buffer | undefined;
-  private 缓存页已用 = 0;
+  readonly 控制方法: string;
   private 结束 = false;
-  private 上游已结束 = false;
-  private 等待排空 = false;
-  private 正在拉取 = false;
   private readonly 取消方法 = `$/twinny-cancel/${randomUUID()}`;
-  private readonly 响应票据键 = `__twinny_ticket_${randomUUID()}`;
-  private 检查分发票据 = false;
+  private readonly 响应票据键: string;
   private readonly 票据 = new Map<string | number, number>();
   private 下个票据 = 1;
   private readonly 排队请求 = new Map<string | number, Array<{ 已取消: boolean }>>();
@@ -43,8 +32,11 @@ export class 原生桥接传输 {
   constructor(
     private readonly 上游输出: Readable,
     private readonly 上游输入: Writable,
-    private readonly 独占拉取 = false
+    客户端协议 = randomUUID().replaceAll("-", "")
   ) {
+    this.协议输入 = 上游输出;
+    this.控制方法 = `$/twinny-bridge/${客户端协议}`;
+    this.响应票据键 = `__twinny_ticket_${客户端协议}`;
     this.协议输出 = new Writable({
       write: (块: Buffer, _编码, 完成) => {
         try {
@@ -116,7 +108,7 @@ export class 原生桥接传输 {
       }
       const 记录 = this.排队请求.get(id)?.find((项) => !项.已取消);
       if (记录) 记录.已取消 = true;
-    }, enableResponseTickets: () => { this.检查分发票据 = true; return this.响应票据键; },
+    }, enableResponseTickets: () => this.响应票据键,
     releaseResponseTickets: () => { this.票据.clear(); },
     acceptResponseTicket: (id: string | number, ticket: unknown) => {
       if (typeof ticket !== "number" || this.票据.get(id) !== ticket) return false;
@@ -124,48 +116,8 @@ export class 原生桥接传输 {
       return true;
     } });
     this.协议输出.once("close", () => this.排队请求.clear());
-    if (this.独占拉取) {
-      // 仅用于独占且生产者不复用缓冲区的字节流，例如子进程 stdout。
-      上游输出.on("readable", () => this.拉取());
-    } else {
-      上游输出.on("data", (块: Buffer) => {
-        if (this.结束) return;
-        this.输入块.push({ 数据: 块, 已持有: false });
-        this.消费();
-        this.固定输入块();
-      });
-    }
-    上游输出.on("end", () => {
-      this.上游已结束 = true;
-      this.消费();
-    });
     上游输出.on("error", () => this.失败());
     上游输入.on("error", () => this.失败());
-    this.协议输入.once("end", () => { if (!this.检查分发票据) { this.票据.clear(); this.排队请求.clear(); } });
-    this.协议输入.on("drain", () => {
-      this.等待排空 = false;
-      this.消费();
-      if (!this.等待排空 && !this.结束) {
-        if (this.独占拉取) this.拉取();
-        else this.上游输出.resume();
-      }
-    });
-  }
-
-  private 拉取(): void {
-    if (this.正在拉取 || this.结束 || this.等待排空) return;
-    this.正在拉取 = true;
-    try {
-      while (!this.结束 && !this.等待排空 && this.上游输出.readableLength > 0) {
-        const 块: Buffer | null = this.上游输出.read(Math.min(拉取上限, this.上游输出.readableLength));
-        if (!块) break;
-        this.输入块.push({ 数据: 块, 已持有: true });
-        this.消费();
-      }
-      if (!this.结束 && !this.等待排空) this.上游输出.read(0);
-    } finally {
-      this.正在拉取 = false;
-    }
   }
 
   发送控制(命令: Record<string, unknown>): Promise<void> {
@@ -181,112 +133,14 @@ export class 原生桥接传输 {
     this.上游输入.write(行, 完成);
   }
 
-  private 消费(): void {
-    while (!this.等待排空 && !this.结束) {
-      const 项 = this.输入块[0];
-      if (!项) {
-        if (this.上游已结束 && this.帧字节 !== 0) this.失败();
-        else if (this.上游已结束) {
-          this.结束 = true;
-          this.协议输入.end();
-        }
-        return;
-      }
-      const 块 = 项.数据;
-      const 末尾 = 块.indexOf(10, this.块位置);
-      const 片段末尾 = 末尾 < 0 ? 块.length : 末尾;
-      const 片段 = 块.subarray(this.块位置, 片段末尾);
-      const 完整帧 = 末尾 >= 0 && this.帧字节 === 0 ? 片段 : undefined;
-      this.帧字节 += 片段.length;
-      if (this.帧字节 + (末尾 < 0 ? 0 : 1) > 消息上限) return this.失败();
-      if (!完整帧) this.缓存帧片段(片段);
-      this.块位置 = 末尾 < 0 ? 块.length : 末尾 + 1;
-      if (this.块位置 === 块.length) {
-        this.输入块.shift();
-        this.块位置 = 0;
-      }
-      if (末尾 < 0) continue;
-      if (this.缓存页) this.帧片段.push(this.缓存页.subarray(0, this.缓存页已用));
-      const 行 = 完整帧 ?? Buffer.concat(this.帧片段, this.帧字节);
-      this.帧片段 = [];
-      this.帧字节 = 0;
-      this.缓存页 = undefined;
-      this.缓存页已用 = 0;
-      try {
-        const 事件: unknown = JSON.parse(行.toString("utf8"));
-        if (!是对象(事件) || typeof 事件.type !== "string") return this.失败();
-        if (事件.type === "upstream" && !是对象(事件.message)) return this.失败();
-        if (事件.type === "upstream" && 是对象(事件.message) && typeof 事件.message.method !== "string"
-            && (typeof 事件.message.id === "string" || typeof 事件.message.id === "number")
-            && typeof 事件.ticket === "number") {
-          if (this.票据.get(事件.message.id) !== 事件.ticket) continue;
-          if (this.检查分发票据) 事件.message[this.响应票据键] = 事件.ticket;
-          else this.票据.delete(事件.message.id);
-        }
-        const 消息 = 事件.type === "upstream"
-          ? 事件.message
-          : { method: this.控制方法, params: 事件 };
-        if (事件.type === "upstream" && 事件.derivedEvent !== undefined && !是对象(事件.derivedEvent)) return this.失败();
-        const 帧 = 事件.type === "upstream" && 事件.derivedEvent !== undefined
-          ? { method: this.控制方法, params: { type: "upstream/notification", message: 消息, event: 事件.derivedEvent } }
-          : 消息;
-        if (!this.固定输入块()) return;
-        if (!this.协议输入.write(`${JSON.stringify(帧)}\n`)) {
-          this.等待排空 = true;
-          this.上游输出.pause();
-        }
-      } catch {
-        return this.失败();
-      }
-    }
-  }
-
-  private 固定输入块(): boolean {
-    if (this.结束) return false;
-    const 待处理 = this.输入块.reduce((总数, 项, 位置) => 总数 + 项.数据.length - (位置 === 0 ? this.块位置 : 0), 0);
-    if (待处理 + this.帧字节 > 消息上限) {
-      this.失败();
-      return false;
-    }
-    for (const [位置, 项] of this.输入块.entries()) {
-      if (项.已持有) continue;
-      项.数据 = Buffer.from(项.数据.subarray(位置 === 0 ? this.块位置 : 0));
-      项.已持有 = true;
-      if (位置 === 0) this.块位置 = 0;
-    }
-    return true;
-  }
-
-  private 缓存帧片段(片段: Buffer): void {
-    let 位置 = 0;
-    while (位置 < 片段.length) {
-      this.缓存页 ??= Buffer.allocUnsafe(64 * 1024);
-      const 长度 = Math.min(片段.length - 位置, this.缓存页.length - this.缓存页已用);
-      片段.copy(this.缓存页, this.缓存页已用, 位置, 位置 + 长度);
-      this.缓存页已用 += 长度;
-      位置 += 长度;
-      if (this.缓存页已用 === this.缓存页.length) {
-        this.帧片段.push(this.缓存页);
-        this.缓存页 = undefined;
-        this.缓存页已用 = 0;
-      }
-    }
-  }
-
   private 失败(): void {
     if (this.结束) return;
     this.结束 = true;
-    this.输入块 = [];
-    this.帧片段 = [];
-    this.帧字节 = 0;
-    this.缓存页 = undefined;
-    this.缓存页已用 = 0;
     this.票据.clear();
     this.排队请求.clear();
     const 错误 = new Error("invalid or unavailable bridge stream");
-    this.协议输入.destroy(错误);
+    this.上游输出.destroy(错误);
     this.协议输出.destroy(错误);
-    this.上游输出.destroy();
     this.上游输入.destroy();
   }
 }

@@ -258,6 +258,7 @@ struct 配置 {
     cwd: PathBuf,
     home: Option<PathBuf>,
     hook: Option<String>,
+    客户端协议: Option<客户端协议>,
     #[cfg(test)]
     测试闸门: Option<Arc<测试闸门>>,
 }
@@ -341,7 +342,7 @@ struct 测试闸门 {
 
 fn 解析参数() -> Result<配置, String> {
     let mut 参数 = std::env::args_os().skip(1);
-    let (mut codex, mut cwd, mut home, mut hook) = (None, None, None, None);
+    let (mut codex, mut cwd, mut home, mut hook, mut 客户端协议) = (None, None, None, None, None);
     while let Some(键) = 参数.next() {
         let 值 = 参数.next().ok_or("missing option value")?;
         match 键.to_str() {
@@ -351,6 +352,11 @@ fn 解析参数() -> Result<配置, String> {
             Some("--bash-hook") if hook.is_none() => {
                 hook = Some(值.into_string().map_err(|_| "invalid hook encoding")?)
             }
+            Some("--client-protocol") if 客户端协议.is_none() => {
+                客户端协议 = Some(客户端协议::新建(
+                    值.to_str().ok_or("invalid client protocol nonce")?,
+                )?);
+            }
             _ => return Err("unknown or duplicate option".into()),
         }
     }
@@ -359,6 +365,7 @@ fn 解析参数() -> Result<配置, String> {
         cwd: cwd.ok_or("missing --cwd")?,
         home,
         hook,
+        客户端协议,
         #[cfg(test)]
         测试闸门: None,
     })
@@ -424,13 +431,68 @@ fn 输出线程(
     });
 }
 
-fn 输出(
-    发送: &mpsc::Sender<Vec<u8>>,
-    字节: &AtomicUsize,
-    消息: Value,
-) -> Result<(), &'static str> {
+#[derive(Clone)]
+struct 客户端协议 {
+    控制方法: String,
+    响应票据键: String,
+}
+
+impl 客户端协议 {
+    fn 新建(随机值: &str) -> Result<Self, &'static str> {
+        if 随机值.len() != 32 || !随机值.bytes().all(|值| 值.is_ascii_hexdigit()) {
+            return Err("invalid client protocol nonce");
+        }
+        Ok(Self {
+            控制方法: format!("$/twinny-bridge/{随机值}"),
+            响应票据键: format!("__twinny_ticket_{随机值}"),
+        })
+    }
+
+    fn 封装(&self, mut 帧: Value) -> Result<Value, &'static str> {
+        if 帧.get("type").and_then(Value::as_str) != Some("upstream") {
+            return Ok(json!({"method":self.控制方法,"params":帧}));
+        }
+        let mut 消息 = 帧["message"].take();
+        let 对象 = 消息.as_object_mut().ok_or("invalid upstream message")?;
+        if 对象.contains_key(&self.响应票据键)
+            || 对象.get("method").and_then(Value::as_str) == Some(self.控制方法.as_str())
+        {
+            return Err("upstream message contains reserved bridge metadata");
+        }
+        if let Some(票据) = 帧.get("ticket").and_then(Value::as_u64)
+            && !对象.get("method").is_some_and(Value::is_string)
+            && 对象
+                .get("id")
+                .is_some_and(|值| 值.is_string() || 值.is_number())
+        {
+            对象.insert(self.响应票据键.clone(), json!(票据));
+        }
+        if let Some(事件) = 帧.get_mut("derivedEvent") {
+            return Ok(json!({
+                "method":self.控制方法,
+                "params":{"type":"upstream/notification", "message":消息, "event":事件.take()},
+            }));
+        }
+        Ok(消息)
+    }
+}
+
+struct 输出通道 {
+    发送: mpsc::Sender<Vec<u8>>,
+    客户端: Option<客户端协议>,
+}
+
+fn 输出(通道: &输出通道, 字节: &AtomicUsize, 消息: Value) -> Result<(), &'static str> {
+    let 客户端模式 = 通道.客户端.is_some();
+    let 消息 = match &通道.客户端 {
+        Some(协议) => 协议.封装(消息)?,
+        None => 消息,
+    };
     let 行 = serde_json::to_vec(&消息).map_err(|_| "output encoding failed")?;
     let 大小 = 行.len();
+    if 客户端模式 && 大小 >= 行上限 {
+        return Err("output line too large");
+    }
     let mut 当前 = 字节.load(Ordering::Acquire);
     loop {
         let 新值 = 当前
@@ -442,7 +504,7 @@ fn 输出(
             Err(值) => 当前 = 值,
         }
     }
-    if 发送.try_send(行).is_err() {
+    if 通道.发送.try_send(行).is_err() {
         字节.fetch_sub(大小, Ordering::AcqRel);
         return Err("output unavailable or backlog full");
     }
@@ -945,7 +1007,7 @@ async fn 交付已结算租约(
     线程: &str,
     活动: &mut HashMap<String, 跟踪>,
     隔离: &mut 原始隔离,
-    发送: &mpsc::Sender<Vec<u8>>,
+    发送: &输出通道,
     字节: &AtomicUsize,
 ) -> Result<(), &'static str> {
     if let Some(项) = 租约.get_mut(线程)
@@ -1073,7 +1135,7 @@ fn 关闭成功(协议成功: bool, 报告: Option<&CleanupReport>) -> bool {
 async fn 运行(
     配置: 配置,
     mut 输入: mpsc::Receiver<Result<Value, &'static str>>,
-    输出队列: &mpsc::Sender<Vec<u8>>,
+    输出队列: &输出通道,
     字节: &AtomicUsize,
     输出结束: &mut oneshot::Receiver<Result<(), ()>>,
     输出停滞: &mut oneshot::Receiver<()>,
@@ -2355,7 +2417,15 @@ async fn main() {
     }
     let (输入发送, 输入) = mpsc::channel(队列上限);
     输入线程(输入发送);
-    let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
+    let 解析结果 = 解析参数();
+    let (发送, 输出接收) = mpsc::channel(输出条数上限);
+    let 输出发送 = 输出通道 {
+        发送,
+        客户端: 解析结果
+            .as_ref()
+            .ok()
+            .and_then(|配置| 配置.客户端协议.clone()),
+    };
     let 字节 = Arc::new(AtomicUsize::new(0));
     let (完成发送, mut 完成) = oneshot::channel();
     let 进度 = Arc::new(Mutex::new(None::<Instant>));
@@ -2375,7 +2445,7 @@ async fn main() {
         }
     });
     let mut 输出状态 = 输出状态::default();
-    let 结果 = match 解析参数() {
+    let 结果 = match 解析结果 {
         Ok(配置) => {
             运行(
                 配置,
@@ -2408,6 +2478,71 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 客户端协议直接交付响应并隔离保留元数据() {
+        let 标识 = "a1".repeat(16);
+        let 协议 = 客户端协议::新建(&标识).unwrap();
+        let 原始 = json!({"id":"r","result":{"status":"ok"}});
+        let 值 = 协议
+            .封装(json!({"type":"upstream","message":原始,"ticket":17}))
+            .unwrap();
+        assert_eq!(值["result"], 原始["result"]);
+        assert_eq!(值[&协议.响应票据键], 17);
+        for 冲突 in [
+            json!({"method":协议.控制方法,"params":{"type":"exit"}}),
+            json!({"id":"r","result":null, (协议.响应票据键.clone()):17}),
+        ] {
+            assert!(
+                协议
+                    .封装(json!({"type":"upstream","message":冲突}))
+                    .is_err()
+            );
+        }
+        let 关闭 = json!({"type":"cleanup","status":"confirmed"});
+        assert_eq!(
+            协议.封装(关闭.clone()).unwrap(),
+            json!({"method":协议.控制方法,"params":关闭})
+        );
+    }
+
+    #[test]
+    fn 客户端协议按实际输出字节限制完整帧() {
+        let (发送, mut 接收) = mpsc::channel(1);
+        let 通道 = 输出通道 {
+            发送,
+            客户端: Some(客户端协议::新建(&"ab".repeat(16)).unwrap()),
+        };
+        let 字节 = AtomicUsize::new(0);
+        let 前缀 = json!({"method":"test","params":{"text":""}});
+        let 开销 = serde_json::to_vec(&前缀).unwrap().len();
+        let 帧 = |大小| {
+            json!({
+                "type":"upstream", "message":{"method":"test","params":{"text":"x".repeat(大小 - 开销)}}
+            })
+        };
+        assert_eq!(输出(&通道, &字节, 帧(行上限)), Err("output line too large"));
+        assert_eq!(字节.load(Ordering::Acquire), 0);
+        assert!(接收.try_recv().is_err());
+        输出(&通道, &字节, 帧(行上限 - 1)).unwrap();
+        let 结果 = 接收.try_recv().unwrap();
+        assert_eq!(结果.len() + 1, 行上限);
+        assert_eq!(字节.load(Ordering::Acquire), 行上限 - 1);
+    }
+
+    #[test]
+    fn 客户端协议维持原始通知和派生数据的关联() {
+        let 协议 = 客户端协议::新建(&"1f".repeat(16)).unwrap();
+        let 原始 = json!({"method":"thread/tokenUsage/updated","params":{"totalTokens":10}});
+        let 事件 = json!({"type":"thread/tokenUsageTotal","totalTokens":10});
+        let 值 = 协议
+            .封装(json!({"type":"upstream","message":原始,"derivedEvent":事件}))
+            .unwrap();
+        assert_eq!(
+            值,
+            json!({"method":协议.控制方法,"params":{"type":"upstream/notification","message":原始,"event":事件}})
+        );
+        assert!(客户端协议::新建("$private-method").is_err());
+    }
 
     fn 测试审查请求(编号: &str, 截止时间: Instant) -> Kody待派发请求 {
         Kody待派发请求 {
@@ -2520,6 +2655,7 @@ mod tests {
             cwd: 目录.clone(),
             home: Some(目录.clone()),
             hook: None,
+            客户端协议: None,
             测试闸门: Some(Arc::new(测试闸门 {
                 引用: Mutex::new(None),
                 原始检查目录: None,
@@ -2527,7 +2663,10 @@ mod tests {
             })),
         };
         let (输入发送, 输入) = mpsc::channel(队列上限);
-        let (输出发送, mut 输出接收) = mpsc::channel(输出条数上限);
+        let (发送, mut 输出接收) = mpsc::channel(输出条数上限);
+        let 输出发送 = 输出通道 {
+            发送, 客户端: None
+        };
         let 任务 = tokio::spawn(async move {
             let 字节 = AtomicUsize::new(0);
             let (_结束发送, mut 结束) = oneshot::channel();
@@ -2719,12 +2858,16 @@ mod tests {
             cwd: 目录.clone(),
             home: Some(目录),
             hook: None,
+            客户端协议: None,
             测试闸门: Some(闸门),
         };
         println!();
         let (输入发送, 输入) = mpsc::channel(队列上限);
         输入线程(输入发送);
-        let (输出发送, 输出接收) = mpsc::channel(输出条数上限);
+        let (发送, 输出接收) = mpsc::channel(输出条数上限);
+        let 输出发送 = 输出通道 {
+            发送, 客户端: None
+        };
         let 字节 = Arc::new(AtomicUsize::new(0));
         let (完成发送, mut 完成) = oneshot::channel();
         输出线程(输出接收, 完成发送, 字节.clone(), Arc::new(Mutex::new(None)));
@@ -3289,7 +3432,11 @@ mod tests {
                     诊断: 短轮次诊断::default(),
                 },
             )]);
-            let (发送, mut 接收) = mpsc::channel(4);
+            let (通道发送, mut 接收) = mpsc::channel(4);
+            let 发送 = 输出通道 {
+                发送: 通道发送,
+                客户端: None,
+            };
             let 字节 = AtomicUsize::new(0);
             let mut 隔离 = 原始隔离::default();
             交付已结算租约(&mut 表, 线程, &mut 活动, &mut 隔离, &发送, &字节)
@@ -3361,7 +3508,11 @@ mod tests {
             std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
         )
         .unwrap();
-        let (发送, mut 接收) = mpsc::channel(4);
+        let (通道发送, mut 接收) = mpsc::channel(4);
+        let 发送 = 输出通道 {
+            发送: 通道发送,
+            客户端: None,
+        };
         let 字节 = AtomicUsize::new(0);
         let mut 隔离 = 原始隔离::default();
         交付已结算租约(&mut 表, "t", &mut 活动, &mut 隔离, &发送, &字节)
