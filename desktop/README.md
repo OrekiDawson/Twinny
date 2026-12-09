@@ -36,9 +36,17 @@ On Windows, closing the workbench hides its window and keeps its live Codex
 connection running. Click the Twinny notification-area icon to restore it.
 The icon menu opens settings, starts a chat, opens Personal Assistant, shows the
 current workbench task, or quits Twinny. Quitting during an active desktop
-operation asks for confirmation before stopping it. The desktop and its chat
-connections still run in the same process. A separate background service and
-cross-version single-instance handoff are pending.
+operation asks for confirmation before stopping it.
+
+Windows builds implementing the current launcher share one desktop instance
+per OS user, including the installed and standalone executables. Launch Twinny
+again to restore its window. A directory argument opens a project. A file
+argument opens its containing directory and adds the file path to the
+composer without sending a message. Relative arguments use the launcher's
+working directory. An installed build can also receive
+`twinny://open?path=C%3A%5CProjects%5CExample`. Launch targets wait while a turn
+is running, and an existing draft can be kept while opening a pending target.
+The desktop and its chat connections currently run in the same process.
 
 On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
 C++ build tools and WebView2. From a Visual Studio x64 developer prompt:

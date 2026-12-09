@@ -3898,12 +3898,14 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "twinny-core",
+ "url",
 ]
 
 [[package]]
 name = "twinny-win-process"
 version = "0.1.0"
 dependencies = [
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

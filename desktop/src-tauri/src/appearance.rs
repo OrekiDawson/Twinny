@@ -361,7 +361,12 @@ pub fn show_ready_window(window: WebviewWindow) -> Result<(), &'static str> {
     if !matches!(window.label(), "main" | SETTINGS_WINDOW) {
         return Err("invalid_window");
     }
-    window.show().map_err(|_| "window_unavailable")
+    window.show().map_err(|_| "window_unavailable")?;
+    #[cfg(windows)]
+    if window.label() == "main" {
+        crate::launch_intent::工作台就绪(window.app_handle());
+    }
+    Ok(())
 }
 
 fn settings_title(locale: &str) -> Result<String, Box<dyn std::error::Error>> {

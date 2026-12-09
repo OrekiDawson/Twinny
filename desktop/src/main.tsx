@@ -180,6 +180,9 @@ function App() {
   const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
   const [projects, setProjects] = useState(recentProjects);
   const [picking, setPicking] = useState(false);
+  const [等待打开启动目标, 设置等待打开启动目标] = useState(false);
+  const 启动目标正在打开 = useRef(false);
+  const 启动队列查询 = useRef(0);
   const [destination, setDestination] = useState("new");
   const [draftProjectName, setDraftProjectName] = useState("");
   const [draftProjectRoot, setDraftProjectRoot] = useState<string | null>(null);
@@ -504,6 +507,55 @@ function App() {
     }
   }
 
+  async function refreshLaunchQueue() {
+    const 序号 = ++启动队列查询.current;
+    try {
+      const 有待处理 = await invoke<boolean>("launch_pending");
+      if (序号 === 启动队列查询.current) 设置等待打开启动目标(有待处理);
+    } catch {
+      if (序号 === 启动队列查询.current) 设置等待打开启动目标(false);
+    }
+  }
+
+  async function openLaunchTarget() {
+    if (busy || 活动轮次引用.current || 启动目标正在打开.current) return;
+    启动目标正在打开.current = true;
+    setPicking(true);
+    try {
+      const target = await invoke<{ directory: string; file: string | null } | null>("open_launch_target");
+      if (!target) return;
+      rememberProject(target.directory);
+      setDestination("project:" + target.directory);
+      openScope({ mode: "project", directory: target.directory }, true);
+      if (target.file) {
+        const 文件 = target.file;
+        setPrompt(草稿 => 草稿 ? 草稿 + "\n" + 文件 : 文件);
+        promptInput.current?.focus();
+      }
+    } catch (error) {
+      setSessionError(chatError(error, "openProjectFailed"));
+    } finally {
+      await refreshLaunchQueue();
+      启动目标正在打开.current = false;
+      setPicking(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    const subscription = listen("twinny:launch-target", () => { if (active) void refreshLaunchQueue(); });
+    void subscription.then(() => { if (active) void refreshLaunchQueue(); }, () => undefined);
+    return () => {
+      active = false;
+      启动队列查询.current++;
+      void subscription.then(unlisten => unlisten(), () => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (等待打开启动目标 && !busy && !活动轮次 && !prompt) void openLaunchTarget();
+  }, [等待打开启动目标, busy, 活动轮次, prompt]);
+
   useEffect(() => {
     setReviewLookupFailed(null);
     if (!project) { setReviewTarget(null); return; }
@@ -608,6 +660,10 @@ function App() {
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
       <span className="workbench-title">{title}</span>
+      {等待打开启动目标 && <button type="button" className="quiet-button icon-label"
+        disabled={busy || !!活动轮次} onClick={() => void openLaunchTarget()}>
+        <Icon name="project" /><span>{t.openLaunchTarget}</span>
+      </button>}
       {!!repositories?.length && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => {
           if (窄窗口 && !reviewVisible) setNavigationVisible(false);

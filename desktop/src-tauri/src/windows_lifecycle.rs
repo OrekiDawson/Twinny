@@ -31,6 +31,10 @@ impl Default for 生命周期 {
 }
 
 impl 生命周期 {
+    pub(crate) fn 正在退出(&self) -> bool {
+        *self.停止.borrow()
+    }
+
     pub fn 接收命令(&self) -> Result<SemaphorePermit<'_>, &'static str> {
         if *self.停止.borrow() {
             return Err("app_exiting");
@@ -101,7 +105,7 @@ pub fn 安装托盘(
     Ok(())
 }
 
-fn 恢复工作台(app: &AppHandle) {
+pub(crate) fn 恢复工作台(app: &AppHandle) {
     if let Some(窗口) = app.get_webview_window("main") {
         let _ = 窗口.show();
         let _ = 窗口.unminimize();

@@ -2,6 +2,7 @@
 
 mod appearance;
 mod approval;
+mod launch_intent;
 mod native_menu;
 mod retry;
 #[cfg(windows)]
@@ -1413,12 +1414,21 @@ fn main() {
 }
 
 fn main() {
-    let 应用 = tauri::Builder::default();
+    #[cfg(windows)]
+    let 启动 = match launch_intent::取得启动入口() {
+        Ok(Some(启动)) => 启动,
+        Ok(None) => return,
+        Err(错误) => {
+            eprintln!("Twinny: {错误}");
+            std::process::exit(1);
+        }
+    };
+    let 应用 = tauri::Builder::default().manage(launch_intent::启动队列::default());
     #[cfg(windows)]
     let 应用 = 应用.manage(windows_lifecycle::生命周期::default());
     应用
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let directory = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&directory)?;
             let parent = directory.parent().ok_or_else(|| std::io::Error::other("data directory unavailable"))?;
@@ -1430,6 +1440,8 @@ fn main() {
             let appearance = appearance::Appearance::load(&directory)?;
             appearance.apply(app.handle())?;
             app.manage(appearance);
+            #[cfg(windows)]
+            launch_intent::接收重复启动(app.handle(), 启动);
             Ok(())
         })
         .manage(Kody服务::default())
@@ -1442,7 +1454,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
