@@ -241,7 +241,7 @@ fn 授权相对路径<'a>(根: &Path, 文件: &'a Path) -> Option<&'a Path> {
     let 请求根 = 文件.ancestors().nth(组件.clone().count())?;
     same_file::is_same_file(根, 请求根)
         .ok()?
-        .then(|| 组件.as_path())
+        .then_some(组件.as_path())
 }
 
 /// Open a regular file relative to the trusted workspace handle and read it once.
