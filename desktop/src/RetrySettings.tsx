@@ -75,7 +75,7 @@ export function RetrySettings({ labels }: { labels: Labels }) {
   const [name, setName] = useState("");
   const providerGroup = provider ? [labels.provider, provider.provider].join(" · ") : labels.provider;
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<{ text: "saved" | "writeUnconfirmed" | "defaultsUnavailable" | "providerUnavailable"; error: boolean } | null>(null);
 
   async function loadDefaults(operation: DefaultOperation = { action: "readDefaults" }) {
     const edit = operation.action !== "readDefaults";
@@ -83,10 +83,10 @@ export function RetrySettings({ labels }: { labels: Labels }) {
     setFeedback(null);
     try {
       setDefaults(await invoke<Defaults>("retry_settings", { operation }));
-      if (edit) setFeedback({ text: labels.saved, error: false });
+      if (edit) setFeedback({ text: "saved", error: false });
     } catch {
       setDefaults(null);
-      setFeedback({ text: edit ? labels.writeUnconfirmed : labels.defaultsUnavailable, error: true });
+      setFeedback({ text: edit ? "writeUnconfirmed" : "defaultsUnavailable", error: true });
     } finally {
       setBusy(false);
     }
@@ -102,10 +102,10 @@ export function RetrySettings({ labels }: { labels: Labels }) {
         ? { ...edit, provider: providerName, version: provider?.version }
         : { action: "readProvider", provider: providerName };
       setProvider(await invoke<Provider>("retry_settings", { operation }));
-      if (edit) setFeedback({ text: labels.saved, error: false });
+      if (edit) setFeedback({ text: "saved", error: false });
     } catch {
       setProvider(null);
-      setFeedback({ text: edit ? labels.writeUnconfirmed : labels.providerUnavailable, error: true });
+      setFeedback({ text: edit ? "writeUnconfirmed" : "providerUnavailable", error: true });
     } finally {
       setBusy(false);
     }
@@ -162,7 +162,7 @@ export function RetrySettings({ labels }: { labels: Labels }) {
         </>
       )}
       {busy && <p role="status">{labels.loading}</p>}
-      {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+      {feedback && <p role={feedback.error ? "alert" : "status"}>{labels[feedback.text]}</p>}
     </div>
   );
 }

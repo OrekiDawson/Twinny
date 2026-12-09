@@ -1,3 +1,22 @@
+@font-face {
+  font-family: Roboto;
+  src: url("/fonts/roboto.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("/fonts/noto-sans-sc.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --surface: #151b19;
@@ -11,10 +30,20 @@
   --primary: #a0d5bf;
   --on-primary: #163a2d;
   --error: #ffb4ab;
-  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --font-ui: Roboto, "Noto Sans SC", sans-serif;
+  --font-code: var(--font-code-override, "JetBrains Mono", monospace);
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
   --text-body: .875rem;
-  --text-heading: 1.5rem;
-  --text-display: clamp(1.6rem, 3vw, 2.35rem);
+  --text-label: .75rem;
+  --text-title: 1rem;
+  --text-heading: 1.375rem;
+  --text-display: clamp(1.5rem, 2.6vw, 2rem);
+  --line-body: 1.55;
+  --line-heading: 1.3;
+  --tracking-body: .005em;
+  --tracking-heading: 0em;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

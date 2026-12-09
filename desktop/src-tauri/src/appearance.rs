@@ -25,6 +25,34 @@ pub enum ThemePreference {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum LanguagePreference {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "en-US")]
+    English,
+}
+
+impl LanguagePreference {
+    fn locale(self, system_locale: &str) -> &'static str {
+        match self {
+            Self::Chinese => "zh-CN",
+            Self::English => "en-US",
+            Self::System => {
+                let normalized = system_locale.to_ascii_lowercase();
+                match normalized.as_str() {
+                    "zh" | "zh-cn" | "zh-sg" | "zh-my" | "zh-hans" | "zh-hans-cn"
+                    | "zh-hans-sg" | "zh-hans-my" => "zh-CN",
+                    _ => "en-US",
+                }
+            }
+        }
+    }
+}
+
 impl ThemePreference {
     fn native(self) -> Option<Theme> {
         match self {
@@ -52,6 +80,7 @@ impl Geometry {
 #[serde(default)]
 struct Preferences {
     theme: ThemePreference,
+    language: LanguagePreference,
     geometry: Option<Geometry>,
 }
 
@@ -67,6 +96,9 @@ pub struct ThemeState {
     preference: ThemePreference,
     default_preference: ThemePreference,
     effective: &'static str,
+    language: LanguagePreference,
+    default_language: LanguagePreference,
+    locale: &'static str,
 }
 
 impl Appearance {
@@ -176,12 +208,13 @@ fn system_theme(window: &WebviewWindow) -> Option<Theme> {
 pub async fn theme_state(
     window: WebviewWindow,
     state: tauri::State<'_, Appearance>,
+    system_locale: String,
 ) -> Result<ThemeState, &'static str> {
-    let preference = state
+    let preferences = *state
         .preferences
         .lock()
-        .map_err(|_| "appearance_unavailable")?
-        .theme;
+        .map_err(|_| "appearance_unavailable")?;
+    let preference = preferences.theme;
     let actual = if let Some(theme) = preference.native() {
         Some(theme)
     } else {
@@ -192,12 +225,49 @@ pub async fn theme_state(
     Ok(ThemeState {
         preference,
         default_preference: ThemePreference::default(),
+        language: preferences.language,
+        default_language: LanguagePreference::default(),
+        locale: preferences.language.locale(&system_locale),
         effective: if actual == Some(Theme::Light) {
             "light"
         } else {
             "dark"
         },
     })
+}
+
+#[tauri::command]
+pub fn set_language_preference(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: tauri::State<'_, Appearance>,
+    language: LanguagePreference,
+    system_locale: String,
+) -> Result<(), &'static str> {
+    if window.label() != SETTINGS_WINDOW {
+        return Err("invalid_window");
+    }
+    {
+        let mut preferences = state
+            .preferences
+            .lock()
+            .map_err(|_| "appearance_unavailable")?;
+        if preferences.language != language {
+            let updated = Preferences {
+                language,
+                ..*preferences
+            };
+            state.save(&updated).map_err(|_| "appearance_save_failed")?;
+            *preferences = updated;
+        }
+    }
+    let result = app
+        .emit(CHANGE_EVENT, ())
+        .map_err(|_| "appearance_update_unavailable");
+    let title =
+        settings_title(language.locale(&system_locale)).map_err(|_| "window_unavailable")?;
+    window.set_title(&title).map_err(|_| "window_unavailable")?;
+    result
 }
 
 #[tauri::command]
@@ -237,6 +307,15 @@ pub fn show_ready_window(window: WebviewWindow) -> Result<(), &'static str> {
     window.show().map_err(|_| "window_unavailable")
 }
 
+fn settings_title(locale: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let labels: serde_json::Value = serde_json::from_str(include_str!("../../src/messages.json"))?;
+    let language = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
+    Ok(labels[language]["settings"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("missing settings label"))?
+        .to_owned())
+}
+
 fn open_settings_window(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::Error>> {
     let appearance = app.state::<Appearance>();
     let _creation = appearance
@@ -251,11 +330,7 @@ fn open_settings_window(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std
         return Ok(());
     }
 
-    let labels: serde_json::Value = serde_json::from_str(include_str!("../../src/messages.json"))?;
-    let language = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
-    let title = labels[language]["settings"]
-        .as_str()
-        .ok_or_else(|| io::Error::other("missing settings label"))?;
+    let title = settings_title(locale)?;
     let preferences = *appearance
         .preferences
         .lock()
@@ -317,5 +392,22 @@ pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
             let _ = window.app_handle().emit(CHANGE_EVENT, ());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LanguagePreference, Preferences, ThemePreference};
+
+    #[test]
+    fn 旧外观配置保留主题并继承系统语言() {
+        let preferences: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(preferences.theme, ThemePreference::Light);
+        assert_eq!(preferences.language, LanguagePreference::System);
+        assert_eq!(preferences.language.locale("zh-Hans-SG"), "zh-CN");
+        assert_eq!(preferences.language.locale("zh-Hant-TW"), "en-US");
+        assert_eq!(preferences.language.locale("ja-JP"), "en-US");
+        assert_eq!(LanguagePreference::Chinese.locale("en-GB"), "zh-CN");
+        assert_eq!(LanguagePreference::English.locale("zh-CN"), "en-US");
     }
 }

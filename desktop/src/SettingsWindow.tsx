@@ -1,16 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
-import type messages from "./messages.json";
 import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
-import { useAppearance, useShowReadyWindow, type ThemePreference } from "./theme";
+import { useAppearance, useShowReadyWindow, type LanguagePreference, type ThemePreference } from "./theme";
 
-type Labels = typeof messages["en-US"];
 type SettingsPage = "appearance" | "providers" | "retry";
 
-export function SettingsWindow({ labels }: { labels: Labels }) {
-  const { appearance, unavailable } = useAppearance();
+export function SettingsWindow() {
+  const { appearance, unavailable, labels } = useAppearance();
   useShowReadyWindow(!!appearance || unavailable);
   const [page, setPage] = useState<SettingsPage>("appearance");
   const [saving, setSaving] = useState(false);
@@ -21,17 +19,21 @@ export function SettingsWindow({ labels }: { labels: Labels }) {
     { id: "retry", label: labels.retry.title },
   ];
 
-  async function setTheme(preference: ThemePreference) {
+  async function updateSettings(command: string, value: Record<string, string>) {
     setSaving(true);
     setFailed(false);
     try {
-      await invoke("set_theme_preference", { preference });
+      await invoke(command, value);
     } catch {
       setFailed(true);
     } finally {
       setSaving(false);
     }
   }
+
+  const setTheme = (preference: ThemePreference) => updateSettings("set_theme_preference", { preference });
+  const setLanguage = (language: LanguagePreference) =>
+    updateSettings("set_language_preference", { language, systemLocale: navigator.language });
 
   return <div className="settings-window">
     <nav className="settings-navigation" aria-label={labels.settings}>
@@ -44,8 +46,8 @@ export function SettingsWindow({ labels }: { labels: Labels }) {
         <h1>{labels.appearance.title}</h1>
         {appearance && <div className="setting-row">
           <label htmlFor="appearance-theme">
-            <strong>{labels.appearance.theme}</strong>
-            <span>{labels.appearance.themeScope}</span>
+            {labels.appearance.theme}
+            <small>{labels.appearance.themeScope}</small>
           </label>
           <div className="settings-actions">
             <select id="appearance-theme" disabled={saving} value={appearance.preference}
@@ -57,6 +59,20 @@ export function SettingsWindow({ labels }: { labels: Labels }) {
             <ResetSettingButton label={labels.appearance.reset} setting={labels.appearance.theme}
               atDefault={appearance.preference === appearance.defaultPreference} disabled={saving}
               onReset={() => void setTheme(appearance.defaultPreference)} />
+          </div>
+        </div>}
+        {appearance && <div className="setting-row">
+          <label htmlFor="appearance-language">{labels.appearance.language}</label>
+          <div className="settings-actions">
+            <select id="appearance-language" disabled={saving} value={appearance.language}
+              onChange={event => void setLanguage(event.target.value as LanguagePreference)}>
+              <option value="system">{labels.appearance.systemLanguage}</option>
+              <option value="zh-CN">{labels.appearance.chinese}</option>
+              <option value="en-US">{labels.appearance.english}</option>
+            </select>
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.appearance.language}
+              atDefault={appearance.language === appearance.defaultLanguage} disabled={saving}
+              onReset={() => void setLanguage(appearance.defaultLanguage)} />
           </div>
         </div>}
         {(failed || unavailable) && <p role="alert">{labels.appearance.unavailable}</p>}

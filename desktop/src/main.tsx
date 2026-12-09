@@ -6,12 +6,10 @@ import messages from "./messages.json";
 import { updateLive, type LiveEvent } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
-import { useAppearance, useShowReadyWindow } from "./theme";
+import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import "./style.css";
 
-const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" : "en-US";
-const t = messages[locale];
-document.documentElement.lang = locale;
+type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
@@ -21,7 +19,7 @@ type ReviewStatus = { repository: string; coverage: string; historyTruncated: bo
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
 type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
 
-function coverageLabel(coverage: ReturnType<typeof coverageForResults>): string {
+function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Labels): string {
   switch (coverage) {
     case "current": return t.reviewCoverageCurrent;
     case "running": return t.reviewCoverageRunning;
@@ -32,7 +30,8 @@ function coverageLabel(coverage: ReturnType<typeof coverageForResults>): string 
   }
 }
 
-function ReviewPanel({ workspace }: { workspace: string }) {
+function ReviewPanel({ workspace, locale }: { workspace: string; locale: Locale }) {
+  const t = messages[locale];
   const [repositories, setRepositories] = useState<[string, string][] | null>(null);
   const [repositoryError, setRepositoryError] = useState(false);
   const [repository, setRepository] = useState("");
@@ -96,9 +95,9 @@ function ReviewPanel({ workspace }: { workspace: string }) {
     </form>}
     {loading && <p role="status">{t.reviewLoading}</p>}
     {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
-    {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {coverageLabel(coverageForResults(status.coverage, status, findings))}</p><p>{t.reviewCoverageNotice}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</p>{status.activeReview && <p>{t.reviewActive}: {reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</p>}{status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? ` · ${record.createdAt}` : ""}</small></li>)}</ul></>}{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
+    {status && <><p>{status.repository} #{status.pullRequest.number}</p><p>{t.reviewCoverage}: {coverageLabel(coverageForResults(status.coverage, status, findings), t)}</p><p>{t.reviewCoverageNotice}</p><p>{t.reviewHead}: {status.pullRequest.headSha}</p><p>{t.reviewLocalHead}: {status.localHeadSha}</p><p>{t.reviewReviewedHead}: {status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</p>{status.activeReview && <p>{t.reviewActive}: {reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</p>}{status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? ` · ${record.createdAt}` : ""}</small></li>)}</ul></>}{status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}</>}
     {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
-    {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><strong>{item.author || t.reviewUnknown}</strong><small>{reviewField(item.kind, locale)} · {reviewField(item.status, locale)} · {reviewField(item.severity, locale)}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
+    {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><span className="review-author">{item.author || t.reviewUnknown}</span><small>{reviewField(item.kind, locale)} · {reviewField(item.status, locale)} · {reviewField(item.severity, locale)}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
     {!repositories && !repositoryError && <p role="status">{t.reviewLoading}</p>}
   </>;
 }
@@ -116,22 +115,22 @@ function recentProjects(): string[] {
 
 function App() {
   const [canSend, setCanSend] = useState(false);
-  const [menuError, setMenuError] = useState("");
+  const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
   const [navigationVisible, setNavigationVisible] = useState(true);
   const [reviewVisible, setReviewVisible] = useState(true);
-  const { appearance, unavailable } = useAppearance();
+  const { appearance, unavailable, locale, labels: t } = useAppearance();
   useShowReadyWindow(!!appearance || unavailable);
   async function openSettings() {
-    setMenuError("");
+    setMenuError(null);
     try {
       await invoke("open_settings", { locale });
     } catch {
-      setMenuError(t.nativeMenuUnavailable);
+      setMenuError("nativeMenuUnavailable");
     }
   }
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [sessionError, setSessionError] = useState("");
+  const [sessionError, setSessionError] = useState<"directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
   const [projects, setProjects] = useState(recentProjects);
   const [picking, setPicking] = useState(false);
   const [search, setSearch] = useState("");
@@ -144,7 +143,7 @@ function App() {
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
   const [prompt, setPrompt] = useState("");
-  const [turnError, setTurnError] = useState("");
+  const [turnError, setTurnError] = useState<"sendUnavailable" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
@@ -161,15 +160,15 @@ function App() {
   async function recoverTurn() {
     if (!history || opening) return;
     setOpening(true);
-    try { setHistory(await invoke<History>("recover_turn", { id: history.id })); setPrompt(""); setTurnError(""); }
-    catch { setTurnError(t.turnUnknown); }
+    try { setHistory(await invoke<History>("recover_turn", { id: history.id })); setPrompt(""); setTurnError(null); }
+    catch { setTurnError("turnUnknown"); }
     finally { setOpening(false); }
   }
   async function sendTurn() {
     if (!history || !prompt.trim() || opening) return;
     const text = prompt;
     setOpening(true);
-    setTurnError("");
+    setTurnError(null);
     setLive({ status: "", items: {} });
     const onEvent = new Channel<LiveEvent>();
     let activeTurn = "";
@@ -177,10 +176,10 @@ function App() {
       if (event.thread_id !== history.id) return;
       if (event.kind === "running") activeTurn = event.turn_id;
       if (!activeTurn || event.turn_id !== activeTurn) return;
-      setLive(previous => updateLive(previous, event, { running: t.turnRunning, approval: t.approvalUnhandled, completed: t.turnCompleted, failed: t.turnExecutionFailed, interrupted: t.turnInterrupted }));
+      setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalUnhandled", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
     try { setHistory(await invoke<History>("send_turn", { id: history.id, text, onEvent })); setPrompt(""); setLive(previous => ({ ...previous, items: {} })); }
-    catch (error) { setLive(previous => ({ ...previous, status: "" })); setTurnError(error === "resume_guard_unavailable" ? t.sendUnavailable : error === "approval_unhandled" ? t.approvalUnhandled : error === "result_unknown" || error === "cleanup_failed" ? t.turnUnknown : t.turnFailed); }
+    catch (error) { setLive(previous => ({ ...previous, status: "" })); setTurnError(error === "resume_guard_unavailable" ? "sendUnavailable" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed"); }
     finally { setOpening(false); }
   }
   async function openSession(id: string) {
@@ -188,7 +187,7 @@ function App() {
     if (history?.id !== id) setPrompt("");
     setHistory(null);
     setHistoryError(false);
-    setTurnError("");
+    setTurnError(null);
     setLive({ status: "", items: {} });
     setOpening(true);
     try {
@@ -196,7 +195,7 @@ function App() {
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
         setHistory({ id, status: null, recovered_turn_status: null, entries: [] });
-        setTurnError(state === "unknown" ? t.turnUnknown : t.turnBusy);
+        setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
     catch { setHistoryError(true); }
@@ -207,18 +206,18 @@ function App() {
     setHistory(null);
     setHistoryError(false);
     setPrompt("");
-    setTurnError("");
+    setTurnError(null);
     setLive({ status: "", items: {} });
     setGoal(null);
     setGoalState("idle");
   }
 
-  function chatError(error: unknown, fallback: string) {
+  function chatError(error: unknown, fallback: "sessionFailed" | "openProjectFailed" | "createChatFailed") {
     switch (error) {
-      case "directory_missing": return t.directoryMissing;
-      case "directory_denied": return t.directoryDenied;
-      case "directory_invalid": return t.directoryInvalid;
-      case "working_directory_unavailable": return t.directoryUnavailable;
+      case "directory_missing": return "directoryMissing";
+      case "directory_denied": return "directoryDenied";
+      case "directory_invalid": return "directoryInvalid";
+      case "working_directory_unavailable": return "directoryUnavailable";
       default: return fallback;
     }
   }
@@ -226,14 +225,14 @@ function App() {
   async function refreshSessions(target: ChatScope, cursor: string | null = null, term = query, fromArchive = archived) {
     if (loadingSessions || opening) return;
     setLoadingSessions(true);
-    setSessionError("");
+    setSessionError(null);
     if (!cursor) { setSessions(null); setNextCursor(null); }
     try {
       const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor, search: term || null, archived: fromArchive });
       setSessions(previous => cursor ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))] : page.sessions);
       setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
     } catch (error) {
-      setSessionError(chatError(error, t.sessionFailed));
+      setSessionError(chatError(error, "sessionFailed"));
     } finally {
       setLoadingSessions(false);
     }
@@ -251,7 +250,7 @@ function App() {
   async function pickProject() {
     if (busy) return;
     setPicking(true);
-    setSessionError("");
+    setSessionError(null);
     try {
       const directory = await invoke<string | null>("pick_project", { title: t.openProject });
       if (!directory) return;
@@ -260,7 +259,7 @@ function App() {
       localStorage.setItem("twinny.projects", JSON.stringify(next));
       openScope({ mode: "project", directory });
     } catch (error) {
-      setSessionError(chatError(error, t.openProjectFailed));
+      setSessionError(chatError(error, "openProjectFailed"));
     } finally {
       setPicking(false);
     }
@@ -269,12 +268,12 @@ function App() {
   async function createChat() {
     if (busy || !scope) return;
     clearChat();
-    setSessionError("");
+    setSessionError(null);
     setOpening(true);
     try {
       setHistory(await invoke<History>("new_chat", { scope }));
     } catch (error) {
-      setSessionError(chatError(error, t.createChatFailed));
+      setSessionError(chatError(error, "createChatFailed"));
     } finally {
       setOpening(false);
     }
@@ -283,7 +282,7 @@ function App() {
     let active = true;
     invoke<{ can_send: boolean }>("desktop_info").then(
       value => { if (active) setCanSend(value.can_send); },
-      () => { if (active) setMenuError(t.hostUnavailable); },
+      () => { if (active) setMenuError("hostUnavailable"); },
     );
     return () => { active = false; };
   }, []);
@@ -298,12 +297,12 @@ function App() {
       if (event.payload === "open-project") void menuActions.current.pickProject();
     });
     void subscription.then(() => active ? invoke("configure_native_menu", { locale }) : undefined)
-      .catch(() => { if (active) setMenuError(t.menuFailed); });
+      .catch(() => { if (active) setMenuError("menuFailed"); });
     return () => {
       active = false;
       void subscription.then(unlisten => unlisten(), () => undefined);
     };
-  }, []);
+  }, [locale]);
 
   const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : t.workspace;
   const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
@@ -311,12 +310,12 @@ function App() {
     <header className="workbench-toolbar">
       <button type="button" className="quiet-button" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
         onClick={() => setNavigationVisible(!navigationVisible)}><span className="sidebar-symbol" aria-hidden="true" />{t.sidebar}</button>
-      <strong>{title}</strong>
+      <span className="workbench-title">{title}</span>
       {project && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
     </header>
-    {menuError && <p className="workbench-alert" role="alert">{menuError}</p>}
-    {sessionError && <p className="workbench-alert" role="alert">{sessionError}</p>}
+    {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
+    {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
@@ -362,7 +361,7 @@ function App() {
       </aside>
       <section className="conversation" aria-label={t.sessions}>
         {!scope && <div className="workspace-empty">
-          <h1>{t.welcome}</h1>
+          <h1 className="workbench-welcome">{t.welcome}</h1>
           <div className="empty-actions">
             <button className="primary-button" disabled={busy} onClick={() => void pickProject()}>{t.openProject}</button>
             <button className="quiet-button" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
@@ -390,13 +389,13 @@ function App() {
           </details>
           {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
           {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index}>
-            <strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong>
+            <span className="message-author">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
             <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
           </li>)}</ol> : <p>{t.historyEmpty}</p>}
-          {live.status && <p role="status">{live.status}</p>}
+          {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalUnhandled" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
           {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
-          {turnError && <p role="alert">{turnError}</p>}
-          {(turnError === t.turnUnknown || turnError === t.approvalUnhandled) &&
+          {turnError && <p role="alert">{t[turnError]}</p>}
+          {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
             <button onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           {canSend ? <form className="composer" onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}>
             <label htmlFor="prompt">{t.prompt}</label>
@@ -406,12 +405,12 @@ function App() {
         </div>}
       </section>
       {project && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
-        <ReviewPanel key={project} workspace={project} />
+        <ReviewPanel key={project} workspace={project} locale={locale} />
       </aside>}
     </main>
   </div>;
 }
 
 createRoot(document.getElementById("root")!).render(
-  location.hash === "#settings" ? <SettingsWindow labels={t} /> : <App />,
+  location.hash === "#settings" ? <SettingsWindow /> : <App />,
 );

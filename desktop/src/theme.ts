@@ -1,12 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
+import messages from "./messages.json";
 
 export type ThemePreference = "system" | "light" | "dark";
+export type Locale = keyof typeof messages;
+export type LanguagePreference = "system" | Locale;
 export type ThemeState = {
   preference: ThemePreference;
   defaultPreference: ThemePreference;
   effective: "light" | "dark";
+  language: LanguagePreference;
+  defaultLanguage: LanguagePreference;
+  locale: Locale;
 };
 
 export function useAppearance() {
@@ -19,9 +25,10 @@ export function useAppearance() {
     const refresh = async () => {
       const request = ++generation;
       try {
-        const value = await invoke<ThemeState>("theme_state");
+        const value = await invoke<ThemeState>("theme_state", { systemLocale: navigator.language });
         if (!active || request !== generation) return;
         document.documentElement.dataset.theme = value.effective;
+        document.documentElement.lang = value.locale;
         setAppearance(value);
         setUnavailable(false);
       } catch {
@@ -32,12 +39,15 @@ export function useAppearance() {
 
     const subscription = listen("twinny:appearance-changed", () => void refresh());
     void subscription.then(refresh, refresh);
+    window.addEventListener("languagechange", refresh);
     return () => {
       active = false;
+      window.removeEventListener("languagechange", refresh);
       void subscription.then(unlisten => unlisten(), () => undefined);
     };
   }, []);
-  return { appearance, unavailable };
+  const locale = appearance?.locale ?? "en-US";
+  return { appearance, unavailable, locale, labels: messages[locale] };
 }
 
 export function useShowReadyWindow(ready: boolean) {

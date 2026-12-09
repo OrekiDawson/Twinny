@@ -20,7 +20,7 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [preview, setPreview] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<"unavailable" | "invalid" | null>(null);
   const [busy, setBusy] = useState(false);
   const preset = presets.find(item => item.id === selected);
 
@@ -28,10 +28,10 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
     let active = true;
     invoke<{ providers: Preset[] }>("provider_presets").then(
       catalog => { if (active) setPresets(catalog.providers); },
-      () => { if (active) setError(labels.unavailable); },
+      () => { if (active) setError("unavailable"); },
     );
     return () => { active = false; };
-  }, [labels.unavailable]);
+  }, []);
 
   function select(id: string) {
     const next = presets.find(item => item.id === id);
@@ -40,13 +40,13 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
     setModel("");
     setEffort("");
     setPreview("");
-    setError("");
+    setError(null);
   }
 
   async function loadProfile(event: FormEvent) {
     event.preventDefault();
     if (!preset || busy) return;
-    setError("");
+    setError(null);
     setPreview("");
     setBusy(true);
     try {
@@ -55,7 +55,7 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
       });
       setPreview(profile.profile);
     } catch {
-      setError(labels.invalid);
+      setError("invalid");
     } finally {
       setBusy(false);
     }
@@ -92,7 +92,7 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
         <button type="submit" disabled={busy}>{labels.preview}</button>
       </>}
     </form>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{labels[error]}</p>}
     {preview && <label>{labels.profile}<textarea readOnly value={preview} rows={8} /></label>}
   </>;
 }

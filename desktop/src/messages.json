@@ -195,8 +195,12 @@
       "light": "Light",
       "dark": "Dark",
       "reset": "Restore default",
-      "unavailable": "Couldn’t apply the theme. Check the setting and try again.",
-      "themeScope": "Applies to all Twinny windows."
+      "unavailable": "Couldn’t update appearance settings.",
+      "themeScope": "Applies to all Twinny windows.",
+      "language": "Language",
+      "systemLanguage": "System default",
+      "chinese": "简体中文",
+      "english": "English"
     },
     "sidebar": "Sidebar",
     "search": "Search",
@@ -409,8 +413,12 @@
       "light": "浅色",
       "dark": "深色",
       "reset": "恢复默认",
-      "unavailable": "无法应用主题。请检查设置后重试。",
-      "themeScope": "适用于所有 Twinny 窗口。"
+      "unavailable": "无法更新外观设置。",
+      "themeScope": "适用于所有 Twinny 窗口。",
+      "language": "语言",
+      "systemLanguage": "系统默认",
+      "chinese": "简体中文",
+      "english": "English"
     },
     "sidebar": "侧栏",
     "search": "搜索",
