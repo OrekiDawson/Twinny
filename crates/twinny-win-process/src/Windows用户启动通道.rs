@@ -5,7 +5,9 @@ use std::ptr::null_mut;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
@@ -158,6 +160,51 @@ fn 客户端已断开(错误: &io::Error) -> bool {
         .any(|&值| 错误.raw_os_error() == Some(值 as i32))
 }
 
+async fn 转发启动请求(
+    客户端: &mut NamedPipeClient,
+    载荷: &[u8],
+    截止: Instant,
+) -> io::Result<bool> {
+    let 帧头 = (载荷.len() as u32).to_le_bytes();
+    let 已写入 = match timeout_at(截止, 客户端.write(&帧头)).await? {
+        Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+        Ok(已写入) => 已写入,
+        Err(错误) if 客户端已断开(&错误) => return Ok(false),
+        Err(错误) => return Err(错误),
+    };
+    // 任意字节写入后，失败即保留实际结果未知，不回到接管循环。
+    let 响应 = timeout_at(截止, async {
+        客户端.write_all(&帧头[已写入..]).await?;
+        客户端.write_all(载荷).await?;
+        客户端.read_u8().await
+    })
+    .await??;
+    if 响应 != 交接确认 {
+        return Err(io::Error::other("Twinny launch request was not accepted"));
+    }
+    Ok(true)
+}
+
+struct 接收连接<'a>(Option<&'a mut NamedPipeServer>);
+
+impl 接收连接<'_> {
+    fn 断开(&mut self) -> io::Result<()> {
+        let Some(管道) = self.0.take() else {
+            return Ok(());
+        };
+        match 管道.disconnect() {
+            Err(错误) if 客户端已断开(&错误) => Ok(()),
+            结果 => 结果,
+        }
+    }
+}
+
+impl Drop for 接收连接<'_> {
+    fn drop(&mut self) {
+        let _ = self.断开();
+    }
+}
+
 pub enum 启动入口 {
     主实例(用户启动通道),
     已转发,
@@ -206,21 +253,19 @@ impl 用户启动通道 {
             };
             核验服务所有者(客户端.as_raw_handle(), 用户)?;
             允许服务激活窗口(客户端.as_raw_handle());
-            let 响应 = timeout_at(截止, async {
-                客户端.write_u32_le(载荷.len() as u32).await?;
-                客户端.write_all(载荷).await?;
-                客户端.read_u8().await
-            })
-            .await??;
-            if 响应 != 交接确认 {
-                return Err(io::Error::other("Twinny launch request was not accepted"));
+            if 转发启动请求(&mut 客户端, 载荷, 截止).await? {
+                return Ok(启动入口::已转发);
             }
-            return Ok(启动入口::已转发);
+            if Instant::now() >= 截止 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            sleep(Duration::from_millis(25)).await;
         }
     }
 
     pub async fn 接收(&mut self, 提交: impl FnOnce(Vec<u8>) -> bool) -> io::Result<()> {
-        let 管道 = &mut self.0;
+        let mut 连接 = 接收连接(Some(&mut self.0));
+        let 管道 = 连接.0.as_deref_mut().expect("launch connection present");
         if let Err(错误) = 管道.connect().await {
             if !客户端已断开(&错误) {
                 return Err(错误);
@@ -243,16 +288,62 @@ impl 用户启动通道 {
             })
             .await;
         }
-        match 管道.disconnect() {
-            Err(错误) if 客户端已断开(&错误) => Ok(()),
-            结果 => 结果,
-        }
+        连接.断开()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 首个字节发送前断开允许重新竞争首实例() {
+        let 用户 = 当前用户_sid().unwrap();
+        let 名称 = format!(
+            r"\\.\pipe\Twinny.Test.EarlyDisconnect.{}.{用户}",
+            std::process::id()
+        );
+        let 服务 = 建立服务(&名称, &用户).unwrap();
+        let mut 客户端 = ClientOptions::new().open(&名称).unwrap();
+        服务.connect().await.unwrap();
+        drop(服务);
+        assert!(
+            !转发启动请求(&mut 客户端, b"test", Instant::now() + 接收时限)
+                .await
+                .unwrap()
+        );
+        drop(客户端);
+        assert!(matches!(
+            用户启动通道::打开端点(&名称, &用户, b"").await.unwrap(),
+            启动入口::主实例(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn 取消接收半帧后可接收下一个客户端() {
+        let 用户 = 当前用户_sid().unwrap();
+        let 名称 = format!(
+            r"\\.\pipe\Twinny.Test.CancelRead.{}.{用户}",
+            std::process::id()
+        );
+        let mut 命名管道 = 用户启动通道(建立服务(&名称, &用户).unwrap());
+        let mut 客户端 = ClientOptions::new().open(&名称).unwrap();
+        客户端.write_all(&[1, 0]).await.unwrap();
+        assert!(
+            timeout(
+                Duration::from_millis(100),
+                命名管道.接收(|_| panic!("partial frame dispatched"))
+            )
+            .await
+            .is_err()
+        );
+        let (接收, 第二实例) = tokio::join!(
+            命名管道.接收(|内容| 内容 == b"next"),
+            用户启动通道::打开端点(&名称, &用户, b"next")
+        );
+        接收.unwrap();
+        assert!(matches!(第二实例.unwrap(), 启动入口::已转发));
+    }
 
     #[tokio::test]
     async fn 同一用户重复启动收到交接确认并在原实例释放后接管() {
