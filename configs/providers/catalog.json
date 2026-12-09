@@ -29,7 +29,8 @@
         "inference": "verified",
         "guide": "signInRequired",
         "codexVersion": "0.174.0"
-      }
+      },
+      "openHubSourceCommit": "388028b74e7c9c448e6a5de5087460d1be00ff20"
     }
   ]
 }

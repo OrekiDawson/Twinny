@@ -1,0 +1,63 @@
+"""核对 Twinny 目录与 OpenHub 的固定来源提交。"""
+
+import argparse
+import json
+import subprocess
+from pathlib import Path
+
+
+COMMON_FIELDS = (
+    ("id", "id"),
+    ("displayName", "name"),
+    ("category", "category"),
+    ("website", "website"),
+    ("guide", "guide"),
+    ("apiBaseUrl", "apiBaseUrl"),
+    ("codexBaseUrl", "codexBaseUrl"),
+)
+AUTHENTICATION = {"bearer_api_key": "apiKey"}
+EVIDENCE_FIELDS = (
+    ("openai_responses", "externalVerification", "official_codex_0.174.0", "endpoints", "openaiResponses", "verified"),
+    ("openai_chat_completions", "externalVerification", "text_response_with_twinny_test_key", "endpoints", "openaiChatCompletions", "verified"),
+    ("openai_models", "externalVerification", "authorized_twinny_test", "endpoints", "openaiModels", "verified"),
+    ("anthropic_messages", "externalVerification", "http_403_with_twinny_test_key", "endpoints", "anthropicMessages", "forbiddenWithTestKey"),
+    ("gemini_native_models", "externalVerification", "http_400_with_twinny_test_key", "endpoints", "geminiModels", "notAvailableWithTestKey"),
+    ("streaming", "status", "externally_verified", "features", "streaming", "verified"),
+    ("tool_calls", "externalVerification", "responses_function_call_only", "features", "tools", "functionCallVerified"),
+    ("reasoning_effort", "externalVerification", "responses_low_only", "features", "reasoningEffort", "lowParameterAccepted"),
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("openhub", type=Path)
+    parser.add_argument("commit", help="OpenHub 来源提交 SHA")
+    parser.add_argument("provider", help="供应商 ID，例如 kimiarena")
+    args = parser.parse_args()
+    if len(args.commit) != 40 or any(c not in "0123456789abcdef" for c in args.commit):
+        parser.error("请输入完整的 40 位 Git 提交 SHA")
+    if not args.provider or not all(c.isascii() and (c.isalnum() or c == "-") for c in args.provider):
+        parser.error("供应商 ID 只能包含 ASCII 字母、数字和连字符")
+
+    source = f"{args.commit}:docs/provider-catalog/{args.provider}.json"
+    try:
+        content = subprocess.check_output(["git", "-C", str(args.openhub), "show", source], encoding="utf-8")
+        upstream = json.loads(content)
+        catalog = Path(__file__).resolve().parents[1] / "configs/providers/catalog.json"
+        current = next(item for item in json.loads(catalog.read_text(encoding="utf-8"))["providers"]
+                       if item["id"] == args.provider)
+        fields = [twinny for origin, twinny in COMMON_FIELDS if upstream[origin] != current[twinny]]
+        if AUTHENTICATION[upstream["authentication"]] != current["authentication"]:
+            fields.append("authentication")
+        for evidence, field, value, group, capability, expected in EVIDENCE_FIELDS:
+            if upstream["evidence"].get(evidence, {}).get(field) == value and current[group].get(capability) != expected:
+                fields.append(f"{group}.{capability}")
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, StopIteration) as failure:
+        parser.exit(1, f"无法读取或核对目录：{failure}\n")
+    if fields:
+        parser.exit(1, f"{args.provider} 元数据需要同步：{', '.join(fields)}\n")
+    print(f"{args.provider} 与 OpenHub {args.commit} 的共享元数据一致")
+
+
+if __name__ == "__main__":
+    main()
