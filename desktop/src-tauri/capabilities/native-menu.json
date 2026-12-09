@@ -1,11 +1,9 @@
 {
-  "identifier": "native-menu",
-  "description": "Allow the desktop window to subscribe to its application menu",
-  "platforms": [
-    "macOS"
-  ],
+  "identifier": "desktop-events",
+  "description": "Subscribe to native menu events and shared appearance state",
   "windows": [
-    "main"
+    "main",
+    "settings"
   ],
   "permissions": [
     "core:event:allow-listen",

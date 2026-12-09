@@ -54,6 +54,25 @@
 - 保留现有用户可见指令、功能入口和兼容行为。兼容层只适配底层；未经用户明确授权，不得删除、隐藏、重命名或改变上游入口。替换实现不得使既有入口失效。维护上游指令和功能入口基线，并以 CI 回归覆盖真实用户消息进入、解析、执行和结果返回的完整链路。
 - 安装、升级、配置、后台任务、远程交互和协议转发属于 Twinny 职责；Codex 执行、认证和核心状态继续使用官方原生实现。第三方服务权限限制须与 Twinny 缺陷区分。
 
+## 前后端参考基线
+
+| 职责 | 参考 |
+| --- | --- |
+| UI、UX、信息架构、交互和术语 | 本机正式版 Codex Desktop 的实际界面及双语资源。按 [GUI 设计](../acceptance/platform-matrix.md#跨平台-gui-设计) 适配 Twinny 工作台。 |
+| Rust 后端、Tauri 适配、Daemon 及运行时管理 | [CodexMonitor 的工程结构](https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/docs/codebase-map.md) |
+| 执行引擎、会话语义及兼容性 | [OpenAI Codex](https://github.com/openai/codex) 与 [官方 App Server](https://learn.chatgpt.com/docs/app-server) |
+| 视觉与原生交互 | [Material Design 3](https://m3.material.io/) 与宿主平台交互规范 |
+
+CodexMonitor 对照提交为 `dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5`。对照 `AGENTS.md`、`README.md`、模块地图及事件文档及其 `shared`、App Server、Daemon 控制及 RPC、远程连接、存储和终端源码。共享 Rust 实现承载工作区和工作树、设置、文件、Git/GitHub 以及会话及审批操作。Tauri 和 Daemon 的入口调用同一核心。宿主长期持有 App Server 连接，负责握手、请求关联、异步事件与服务端请求分发。客户端重连后恢复订阅并核验执行状态，未知副作用保留核验条件。[CodexMonitor 许可](https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/LICENSE)
+
+Twinny 以 `crates/twinny-core` 为跨入口权威实现。GUI、CLI、TUI、Daemon、Web、Android、飞书及微信各自保留交互、通信和平台适配。系统选择器和窗口留在 Tauri，配置、会话、权限、工具和运行时规则统一由 Rust Core 处理。React/TypeScript 负责 UI、状态投影和 IPC。新增核心业务直接走 Rust。复用运行时生命周期、事件和远程接入的成熟设计，沿用 Twinny 已验证的配置域、租约、权限与恢复边界。桌面发送启用前验证共享协调器的安全恢复、事件关联、原地审批、取消和断线重连。
+
+持续跟进 CodexMonitor 的架构改进及官方 Codex 的协议更新和关键缺陷。按实际收益复用，锁定来源提交，核对许可和依赖并保留所需版权及许可。保留 Twinny 的 Kody、多供应商、个人助理、GitHub 备份、当前仓库集成、跨端及授权无人值守开发能力。
+
+## 设置容器与全局外观
+
+桌面工作台及设置分别使用 Tauri 原生窗口，同一进程管理设置窗口单实例。关闭、移动或调整设置窗口不改变工作台和执行进程。Android 使用全屏页面，Web 使用独立路由。通过共享 Rust 配置及只读状态广播同步主题和设置，容器保留平台导航。启动及主题切换采用 [设置容器与主题同步](../acceptance/platform-matrix.md#设置容器与主题同步) 的规则。
+
 ## GitHub 服务
 
 统一 Rust 服务处理 GitHub 认证、权限、网络、分页和错误。所有正式入口、Kody、个人助理备份、自动化及发行复用，按能力从既有 gh/Python 调用渐进迁移。项目工作台按实际工作目录、远端和绑定限定仓库范围，多远端由用户选择。Fork 当前仓库、上游和 PR 目标独立识别，切换项目时切换上下文。个人助理继续选择独立专用私有仓库。优先核对和复用 GitHub Desktop、GitHub CLI、Octocrab 与 Rocket 的适用实现，Tauri 与 Rust 核心承载产品。认证、许可和功能范围详见 [GitHub 集成规范](../github-integration.md)。
@@ -133,7 +152,7 @@ P0 配对专项使用独立 Issue/原子 PR，以当前官方 Codex 与可用的
 
 ## 阶段任务：七类交互入口
 
-桌面 GUI 与 Web 固定以 [CodexMonitor](https://github.com/Dimillian/CodexMonitor)（MIT）为首选复用基底；按 AGENTS.md 的前端复用边界执行。
+桌面 GUI 与 Web 的产品交互以 Codex Desktop 为首要参考，按许可选择性复用适合的现成组件。CodexMonitor 主要用于后端工程参考，按 [前后端参考基线](#前后端参考基线) 执行。
 
 先核对并锁定上游具体提交、许可证、依赖及可用组件，选择性复用会话列表、消息流、Markdown/代码/diff、输入框、附件、Steer 交互、项目/工作区与 Git 展示等成熟 UI 和纯展示帮助函数；不整体 Fork、不引入上游后端、daemon、独立 App Server 管理、业务调度或旧状态权威。
 
@@ -163,7 +182,7 @@ Web/Android 远程控制台为正式产品需求（P1，P0 稳定后分原子 PR
 
 PC 保持 Tauri 2，不迁移 Electron、不并行维护两套桌面外壳；仅在真实跨平台 WebView 关键障碍无法合理解决时重新评估 Electron。
 
-Desktop 与 Web 共用 React + TypeScript + Vite 前端，按 CodexMonitor 复用方案共享展示组件及 MD3 Desktop Compact 设计令牌；MUI 仅可作为按需选用的组件基础，不视为原生完整 MD3，须按官方 MD3 规范实际验收；按需采用 React Router、Zustand、TanStack Query、i18next、react-markdown、Shiki，避免无用依赖。
+Desktop 与 Web 共用 React + TypeScript + Vite 前端、展示组件及 MD3 Desktop Compact 设计令牌。MUI 可按需用作组件基础，须按官方 MD3 规范实际验收。按需采用 React Router、Zustand、TanStack Query、i18next、react-markdown、Shiki，避免无用依赖。
 
 共享页面、组件、国际化、状态与传输抽象，本地 Tauri IPC、远程 REST/WebSocket 接入同一 Rust 权威核心。
 

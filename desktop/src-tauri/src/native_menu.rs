@@ -2,13 +2,10 @@ use tauri::menu::{AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, SubmenuBui
 use tauri::{AppHandle, Emitter, Manager};
 
 const SETTINGS: &str = "settings";
+const OPEN_PROJECT: &str = "open-project";
 const MENU_EVENT: &str = "twinny:native-menu";
 
 pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if !cfg!(target_os = "macos") {
-        return Ok(());
-    }
-
     let messages: serde_json::Value =
         serde_json::from_str(include_str!("../../src/messages.json"))?;
     let labels = &messages[locale]["nativeMenu"];
@@ -20,6 +17,17 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
     let settings = MenuItemBuilder::with_id(SETTINGS, label("settings")?)
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
+    let open_project = MenuItemBuilder::with_id(OPEN_PROJECT, label("openProject")?)
+        .accelerator("CmdOrCtrl+O")
+        .build(app)?;
+    if !cfg!(target_os = "macos") {
+        let file = SubmenuBuilder::new(app, label("file")?)
+            .items(&[&open_project, &settings])
+            .build()?;
+        let menu = MenuBuilder::new(app).item(&file).build()?;
+        app.get_webview_window("main").ok_or_else(|| std::io::Error::other("main window unavailable"))?.set_menu(menu)?;
+        return Ok(());
+    }
     let about = AboutMetadataBuilder::new()
         .name(Some("Twinny"))
         .version(Some(app.package_info().version.to_string()))
@@ -33,6 +41,8 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
         .quit_with_text(label("quit")?)
         .build()?;
     let file = SubmenuBuilder::new(app, label("file")?)
+        .item(&open_project)
+        .separator()
         .close_window_with_text(label("close")?)
         .build()?;
     let edit = SubmenuBuilder::new(app, label("edit")?)
@@ -61,19 +71,8 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
 }
 
 pub fn dispatch(app: &AppHandle, id: &str) {
-    if !cfg!(target_os = "macos") || id != SETTINGS {
+    if !matches!(id, SETTINGS | OPEN_PROJECT) {
         return;
     }
-    let windows = app.webview_windows();
-    if let Some(window) = windows
-        .values()
-        .find(|window| window.is_focused().unwrap_or(false))
-        .or_else(|| {
-            (windows.len() == 1)
-                .then(|| windows.values().next())
-                .flatten()
-        })
-    {
-        let _ = app.emit_to(window.label(), MENU_EVENT, id);
-    }
+    let _ = app.emit_to("main", MENU_EVENT, id);
 }

@@ -1,13 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { formatShortcut } from "./keyboard";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import messages from "./messages.json";
 import { updateLive, type LiveEvent } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
-import { ProviderPresets } from "./ProviderPresets";
-import { RetrySettings } from "./RetrySettings";
+import { SettingsWindow } from "./SettingsWindow";
+import { useAppearance, useShowReadyWindow } from "./theme";
 import "./style.css";
 
 const locale = /^zh(-Hans)?(-CN|-SG|-MY)?$/i.test(navigator.language) ? "zh-CN" : "en-US";
@@ -104,18 +103,42 @@ function ReviewPanel({ workspace }: { workspace: string }) {
   </>;
 }
 
+function projectName(directory: string) {
+  return directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
+}
+
+function recentProjects(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem("twinny.projects") ?? "[]");
+    return Array.isArray(value) ? value.filter(path => typeof path === "string" && path.length > 0) : [];
+  } catch { return []; }
+}
+
 function App() {
-  const [host, setHost] = useState<{ version: string; platform: string } | null>(null);
-  const [menuFailed, setMenuFailed] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsSummary = useRef<HTMLElement>(null);
-  const [failed, setFailed] = useState(false);
+  const [canSend, setCanSend] = useState(false);
+  const [menuError, setMenuError] = useState("");
+  const [navigationVisible, setNavigationVisible] = useState(true);
+  const [reviewVisible, setReviewVisible] = useState(true);
+  const { appearance, unavailable } = useAppearance();
+  useShowReadyWindow(!!appearance || unavailable);
+  async function openSettings() {
+    setMenuError("");
+    try {
+      await invoke("open_settings", { locale });
+    } catch {
+      setMenuError(t.nativeMenuUnavailable);
+    }
+  }
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState("");
-  const [mode, setMode] = useState<ChatScope["mode"]>("project");
-  const [projectPath, setProjectPath] = useState("");
+  const [projects, setProjects] = useState(recentProjects);
+  const [picking, setPicking] = useState(false);
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [archived, setArchived] = useState(false);
   const [scope, setScope] = useState<ChatScope | null>(null);
+  const project = scope?.mode === "project" ? scope.directory : null;
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [historyError, setHistoryError] = useState(false);
@@ -126,6 +149,7 @@ function App() {
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const goalRequest = useRef(0);
+  const busy = opening || loadingSessions || picking;
   async function refreshGoal(id: string) {
     const request = ++goalRequest.current;
     setGoal(null); setGoalState("loading");
@@ -199,13 +223,13 @@ function App() {
     }
   }
 
-  async function refreshSessions(target: ChatScope, cursor: string | null = null) {
+  async function refreshSessions(target: ChatScope, cursor: string | null = null, term = query, fromArchive = archived) {
     if (loadingSessions || opening) return;
     setLoadingSessions(true);
     setSessionError("");
     if (!cursor) { setSessions(null); setNextCursor(null); }
     try {
-      const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor });
+      const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor, search: term || null, archived: fromArchive });
       setSessions(previous => cursor ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))] : page.sessions);
       setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
     } catch (error) {
@@ -216,20 +240,39 @@ function App() {
   }
 
   function openScope(target: ChatScope) {
-    if (opening || loadingSessions) return;
     clearChat();
-    setMode(target.mode);
+    setSearch("");
+    setQuery("");
+    setArchived(false);
     setScope(target);
-    void refreshSessions(target);
+    void refreshSessions(target, null, "", false);
   }
 
-  async function createAssistantChat() {
-    if (opening || loadingSessions || mode !== "personalAssistant") return;
+  async function pickProject() {
+    if (busy) return;
+    setPicking(true);
+    setSessionError("");
+    try {
+      const directory = await invoke<string | null>("pick_project", { title: t.openProject });
+      if (!directory) return;
+      const next = [directory, ...projects.filter(path => path !== directory)];
+      setProjects(next);
+      localStorage.setItem("twinny.projects", JSON.stringify(next));
+      openScope({ mode: "project", directory });
+    } catch (error) {
+      setSessionError(chatError(error, t.openProjectFailed));
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function createChat() {
+    if (busy || !scope) return;
     clearChat();
     setSessionError("");
     setOpening(true);
     try {
-      setHistory(await invoke<History>("new_assistant_chat"));
+      setHistory(await invoke<History>("new_chat", { scope }));
     } catch (error) {
       setSessionError(chatError(error, t.createChatFailed));
     } finally {
@@ -238,87 +281,125 @@ function App() {
   }
   useEffect(() => {
     let active = true;
-    invoke<{ version: string; platform: string }>("desktop_info").then(
-      (value) => { if (active) setHost(value); },
-      () => { if (active) setFailed(true); },
+    invoke<{ can_send: boolean }>("desktop_info").then(
+      value => { if (active) setCanSend(value.can_send); },
+      () => { if (active) setMenuError(t.hostUnavailable); },
     );
     return () => { active = false; };
   }, []);
 
+  const menuActions = useRef({ openSettings, pickProject });
+  useEffect(() => { menuActions.current = { openSettings, pickProject }; });
   useEffect(() => {
-    if (host?.platform !== "macos") return;
     let active = true;
     const subscription = listen<string>("twinny:native-menu", event => {
       if (!active) return;
-      if (event.payload === "settings") {
-        setSettingsOpen(true);
-        settingsSummary.current?.focus();
-      }
+      if (event.payload === "settings") void menuActions.current.openSettings();
+      if (event.payload === "open-project") void menuActions.current.pickProject();
     });
     void subscription.then(() => active ? invoke("configure_native_menu", { locale }) : undefined)
-      .catch(() => { if (active) setMenuFailed(true); });
+      .catch(() => { if (active) setMenuError(t.menuFailed); });
     return () => {
       active = false;
       void subscription.then(unlisten => unlisten(), () => undefined);
     };
-  }, [host?.platform]);
+  }, []);
 
-  const submitShortcut = host && formatShortcut(["Enter"], host.platform);
-
+  const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : t.workspace;
+  const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
   return <div className="app">
-    <header><strong>Twinny</strong><span>{t.workspace}</span><small role="status">{host ? `${t.version} ${host.version}` : failed ? t.hostUnavailable : t.loading}</small></header>
-    {menuFailed && <p role="status">{t.nativeMenuUnavailable}</p>}
-    <main className={mode === "personalAssistant" ? "personal-assistant" : undefined}>
-      <aside>
+    <header className="workbench-toolbar">
+      <button type="button" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
+        onClick={() => setNavigationVisible(!navigationVisible)}>{t.sidebar}</button>
+      <strong>{title}</strong>
+      {project && <button type="button" aria-controls="kody-panel" aria-expanded={reviewVisible}
+        onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
+    </header>
+    {menuError && <p className="workbench-alert" role="alert">{menuError}</p>}
+    {sessionError && <p className="workbench-alert" role="alert">{sessionError}</p>}
+    <main className="workbench">
+      <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
-          <button aria-pressed={mode === "project"} disabled={opening || loadingSessions} onClick={() => {
-            if (mode === "project") return;
-            if (projectPath.trim()) {
-              openScope({ mode: "project", directory: projectPath.trim() });
-            } else {
-              clearChat();
-              setMode("project");
-              setScope(null);
-              setSessions(null);
-              setSessionError("");
-              setNextCursor(null);
-            }
-          }}>{t.projectMode}</button>
-          <button aria-pressed={mode === "personalAssistant"} disabled={opening || loadingSessions}
+          <button aria-pressed={scope?.mode === "personalAssistant"} disabled={busy}
             onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+          <div className="workspace-heading">
+            <h2>{t.projectMode}</h2>
+            <button disabled={busy} onClick={() => void pickProject()}>{t.openProject}</button>
+          </div>
+          <ul className="project-list">{projects.map(directory => <li key={directory}>
+            <button type="button" className="project-row" title={directory} aria-current={project === directory ? "true" : undefined}
+              disabled={busy} onClick={() => openScope({ mode: "project", directory })}>{projectName(directory)}</button>
+          </li>)}</ul>
         </nav>
-        {mode === "project" ? <form onSubmit={event => {
-          event.preventDefault();
-          const directory = projectPath.trim();
-          if (directory) openScope({ mode: "project", directory });
-        }}>
-          <label htmlFor="project-directory">{t.workingDirectory}</label>
-          <input id="project-directory" value={projectPath} onChange={event => setProjectPath(event.target.value)}
-            required disabled={opening || loadingSessions} />
-          <button disabled={opening || loadingSessions || !projectPath.trim()} title={submitShortcut?.accessible}>
-            {t.openProject}{submitShortcut && <kbd className="key-hint" aria-hidden="true">{submitShortcut.visible}</kbd>}
-          </button>
-        </form> : <button disabled={opening || loadingSessions} onClick={() => void createAssistantChat()}>{t.newChat}</button>}
-        <h2>{t.sessions}</h2>
-        {scope && <button disabled={opening || loadingSessions} onClick={() => void refreshSessions(scope)}>{t.refresh}</button>}
-        {sessions?.length === 0 && <p>{t.sessionEmpty}</p>}
-        {sessions && sessions.length > 0 && <ul>{sessions.map(chat => <li key={chat.id}><button className="session"
-          disabled={opening || loadingSessions} onClick={() => openSession(chat.id)}><span>{chat.preview || t.sessionUntitled}</span>
-          <small>{reviewField(chat.status, locale)}</small></button></li>)}</ul>}
-        {loadingSessions && <p role="status">{t.sessionLoading}</p>}
-        {sessionError && <p role="alert">{sessionError}</p>}
-        {scope && nextCursor && <button disabled={opening || loadingSessions}
-          onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
+        {scope && <div className="chat-navigation">
+          <div className="workspace-heading">
+            <h2>{t.sessions}</h2>
+            <button disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+          </div>
+          <form role="search" className="chat-search" onSubmit={event => {
+            event.preventDefault();
+            if (busy) return;
+            setQuery(search.trim());
+            void refreshSessions(scope, null, search.trim());
+          }}>
+            <input type="search" value={search} maxLength={512} aria-label={t.searchChats}
+              placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
+            <button disabled={busy}>{t.search}</button>
+          </form>
+          <button aria-pressed={archived} disabled={busy} onClick={() => {
+            setArchived(!archived);
+            void refreshSessions(scope, null, query, !archived);
+          }}>{t.archivedChats}</button>
+          {sessions?.length === 0 && <p>{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
+          {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
+            <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
+              disabled={busy} onClick={() => void openSession(chat.id)}>{chat.preview || t.sessionUntitled}</button>
+          </li>)}</ul>}
+          {loadingSessions && <p role="status">{t.sessionLoading}</p>}
+          {sessionError && <button disabled={busy} onClick={() => void refreshSessions(scope)}>{t.refresh}</button>}
+          {nextCursor && <button disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
+        </div>}
       </aside>
-      <section><h1>{t.activity}</h1><details open={settingsOpen} onToggle={event => setSettingsOpen(event.currentTarget.open)}>
-        <summary ref={settingsSummary}>{t.settings}</summary>
-        <ProviderPresets labels={t.providers} /><RetrySettings labels={t.retry} />
-      </details>{history && <div><h2>{t.goal}</h2><button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>{goalState === "loading" ? <p role="status">{t.goalLoading}</p> : goalState === "error" ? <p role="alert">{t.goalFailed}</p> : goalState === "loaded" ? goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p> : <p>{t.goalNotLoaded}</p>}</div>}{opening && !live.status && <p role="status">{t.historyLoading}</p>}{historyError ? <p role="alert">{t.historyFailed}</p> : history ? <><p>{reviewField(history.status, locale)}</p>{history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}{history.entries.length ? <ol>{history.entries.map((entry, i) => <li key={i}><strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong><p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p></li>)}</ol> : <p>{t.historyEmpty}</p>}{live.status && <p role="status">{live.status}</p>}{Object.entries(live.items).map(([id, text]) => <p className="message" key={id}>{text}</p>)}<form onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}><label htmlFor="prompt">{t.prompt}</label><textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening || mode === "personalAssistant"} maxLength={65536} /><button type="submit" disabled={opening || mode === "personalAssistant" || !!turnError || !prompt.trim()}>{t.send}</button></form>{turnError && <p role="alert">{turnError}</p>}{mode === "personalAssistant" && <p>{t.sendUnavailable}</p>}{(turnError === t.turnUnknown || turnError === t.approvalUnhandled) && <button onClick={recoverTurn} disabled={opening}>{t.checkTurn}</button>}</> : !opening && mode === "project" && scope && <p>{t.activityUnavailable}</p>}</section>
-      {mode === "project" && <aside>{scope?.mode === "project"
-        ? <ReviewPanel key={scope.directory} workspace={scope.directory} />
-        : <><h2>{t.review}</h2><p>{t.reviewOpenProject}</p></>}<h2>{t.release}</h2><p>{t.releaseUnavailable}</p></aside>}
+      <section className="conversation" aria-label={t.sessions}>
+        {!scope && <div className="workspace-empty"><h1>{t.openProject}</h1><p>{t.workspaceEmpty}</p></div>}
+        {scope && !history && !opening && !historyError && <div className="workspace-empty"><h1>{t.sessions}</h1><p>{t.selectChat}</p></div>}
+        {opening && !history && <p role="status">{t.historyLoading}</p>}
+        {historyError && <p role="alert">{t.historyFailed}</p>}
+        {history && <div className="conversation-content">
+          <h1>{chatTitle || t.sessionUntitled}</h1>
+          <details key={history.id} className="chat-goal" onToggle={event => {
+            if (event.currentTarget.open && goalState === "idle") void refreshGoal(history.id);
+          }}>
+            <summary>{t.goal}</summary>
+            {goalState === "loading" && <p role="status">{t.goalLoading}</p>}
+            {goalState === "error" && <p role="alert">{t.goalFailed}</p>}
+            {goalState === "loaded" && (goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p>)}
+            {goalState !== "idle" && <button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
+          </details>
+          {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
+          {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index}>
+            <strong>{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</strong>
+            <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
+          </li>)}</ol> : <p>{t.historyEmpty}</p>}
+          {live.status && <p role="status">{live.status}</p>}
+          {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
+          {turnError && <p role="alert">{turnError}</p>}
+          {(turnError === t.turnUnknown || turnError === t.approvalUnhandled) &&
+            <button onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
+          {canSend ? <form className="composer" onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}>
+            <label htmlFor="prompt">{t.prompt}</label>
+            <textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} />
+            <button type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button>
+          </form> : <p className="composer-status">{t.sendUnavailable}</p>}
+        </div>}
+      </section>
+      {project && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
+        <ReviewPanel key={project} workspace={project} />
+      </aside>}
     </main>
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  location.hash === "#settings" ? <SettingsWindow labels={t} /> : <App />,
+);

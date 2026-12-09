@@ -1,12 +1,12 @@
 # Twinny desktop bootstrap
 
-This is an early desktop host, not an Alpha release. It displays the version
-returned by the native host. Refreshing sessions uses Twinny Core to query a
-locally installed Codex app-server, using its inherited CODEX_HOME. Sessions
-are loaded in pages of 50. Selecting one reads its returned
-text messages and turn errors through a cold read. Sending messages is disabled
-until the production turn coordinator and recovery barrier are integrated.
-Interactive approval requests are not supported.
+The desktop preview opens local folders from the system picker, keeps recent projects
+in the sidebar, and offers a separate Personal Assistant workspace. The Rust core
+queries the locally installed Codex App Server using the inherited CODEX_HOME.
+Search and archived chats use App Server filters, with 50 chats per page.
+Selecting a chat reads its returned messages and turn errors. Sending and
+interactive approvals await integration with the production turn coordinator
+and recovery barrier.
 Concurrent turns for the same session are rejected by the host. An uncertain
 turn remains blocked across restarts. Checking its result only unblocks a turn
 with a recorded turn ID and a matching terminal status in an idle thread.
@@ -19,7 +19,10 @@ original comments can be loaded for a local Git worktree and an optional pull
 request number. The read-only view uses the native Kody service and requires
 the Kodus and GitHub CLIs and their configured access. Status and comments
 can fail independently; unavailable data is reported rather than inferred.
-Release readiness is not connected.
+
+Use the File menu on Windows and Linux or the Twinny menu on macOS to open the
+non-modal settings window. The workbench and settings share the saved appearance
+and follow the system theme by default.
 
 On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
 C++ build tools and WebView2. From a Visual Studio x64 developer prompt:

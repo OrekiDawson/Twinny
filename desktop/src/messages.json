@@ -133,7 +133,7 @@
     "createChatFailed": "Couldn’t confirm that the chat was created. Refresh chats before trying again.",
     "directoryMissing": "This working directory no longer exists.",
     "directoryDenied": "Twinny can’t access this directory. Check its permissions.",
-    "directoryInvalid": "Enter the full path to an existing directory.",
+    "directoryInvalid": "Select an existing local folder.",
     "directoryUnavailable": "Check the working directory path and try again.",
     "providers": {
       "title": "Provider presets",
@@ -160,9 +160,9 @@
       "unavailable": "Provider presets are unavailable."
     },
     "settings": "Settings",
-    "nativeMenuUnavailable": "The system menu is unavailable. Use the controls in the window.",
+    "nativeMenuUnavailable": "Couldn’t open settings. Try again from the main window.",
     "nativeMenu": {
-      "settings": "Settings…",
+      "settings": "Settings",
       "about": "About Twinny",
       "hide": "Hide Twinny",
       "quit": "Quit Twinny",
@@ -179,13 +179,34 @@
       "fullScreen": "Toggle full screen",
       "window": "Window",
       "minimize": "Minimize",
-      "bringAll": "Bring all to front"
+      "bringAll": "Bring all to front",
+      "openProject": "Open project"
     },
     "reviewRepository": "PR target repository",
     "reviewRepositoryChoose": "Select a remote repository",
     "reviewRepositoryUnavailable": "Couldn’t read this project’s Git remotes.",
     "reviewRepositoryNone": "This project has no GitHub remotes.",
-    "reviewOpenProject": "Open a project to view Kody reviews."
+    "reviewOpenProject": "Open a project to view Kody reviews.",
+    "openSettings": "Open settings",
+    "appearance": {
+      "title": "Appearance",
+      "theme": "Theme",
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark",
+      "reset": "Restore default",
+      "unavailable": "Couldn’t apply the theme. Check the setting and try again."
+    },
+    "sidebar": "Sidebar",
+    "search": "Search",
+    "searchChats": "Search chats",
+    "archivedChats": "Archived chats",
+    "noSearchResults": "No chats match your search.",
+    "noArchivedChats": "No archived chats",
+    "selectChat": "Select an existing chat or start a new one.",
+    "workspaceEmpty": "Open a local folder or choose Personal Assistant in the sidebar.",
+    "openProjectFailed": "Couldn’t open the project. Select a local folder and try again.",
+    "menuFailed": "Couldn’t load the app menu."
   },
   "zh-CN": {
     "retry": {
@@ -321,7 +342,7 @@
     "createChatFailed": "无法确认聊天是否已创建。请刷新聊天列表后再试。",
     "directoryMissing": "此工作目录已不存在。",
     "directoryDenied": "无法访问此目录。请检查目录权限。",
-    "directoryInvalid": "请输入现有目录的完整路径。",
+    "directoryInvalid": "请选择有效的本地目录。",
     "directoryUnavailable": "请检查工作目录路径后重试。",
     "providers": {
       "title": "供应商预设",
@@ -348,9 +369,9 @@
       "unavailable": "无法读取供应商预设。"
     },
     "settings": "设置",
-    "nativeMenuUnavailable": "系统菜单不可用，可以继续使用窗口中的控件。",
+    "nativeMenuUnavailable": "无法打开设置，请在主窗口重试。",
     "nativeMenu": {
-      "settings": "设置…",
+      "settings": "设置",
       "about": "关于 Twinny",
       "hide": "隐藏 Twinny",
       "quit": "退出 Twinny",
@@ -367,12 +388,33 @@
       "fullScreen": "切换全屏",
       "window": "窗口",
       "minimize": "最小化",
-      "bringAll": "全部置于前台"
+      "bringAll": "全部置于前台",
+      "openProject": "打开项目"
     },
     "reviewRepository": "拉取请求目标仓库",
     "reviewRepositoryChoose": "选择远端仓库",
     "reviewRepositoryUnavailable": "无法读取此项目的 Git 远端。",
     "reviewRepositoryNone": "此项目没有 GitHub 远端。",
-    "reviewOpenProject": "打开项目后可查看 Kody 审查。"
+    "reviewOpenProject": "打开项目后可查看 Kody 审查。",
+    "openSettings": "打开设置",
+    "appearance": {
+      "title": "外观",
+      "theme": "主题",
+      "system": "跟随系统",
+      "light": "浅色",
+      "dark": "深色",
+      "reset": "恢复默认",
+      "unavailable": "无法应用主题。请检查设置后重试。"
+    },
+    "sidebar": "侧栏",
+    "search": "搜索",
+    "searchChats": "搜索聊天",
+    "archivedChats": "已归档聊天",
+    "noSearchResults": "没有符合搜索条件的聊天。",
+    "noArchivedChats": "没有已归档的聊天",
+    "selectChat": "选择已有聊天，或开始新聊天。",
+    "workspaceEmpty": "打开本地目录，或从侧栏进入个人助理。",
+    "openProjectFailed": "无法打开项目。请选择本地目录后重试。",
+    "menuFailed": "无法加载应用菜单。"
   }
 }

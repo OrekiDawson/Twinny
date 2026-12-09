@@ -10,6 +10,7 @@ pub mod goal_short_turn;
 pub mod goal_unknown_store;
 pub mod provider_switch;
 pub mod thread;
+pub mod thread_catalog;
 pub mod tool_call_integrity;
 pub mod turn;
 #[path = "重试状态.rs"]

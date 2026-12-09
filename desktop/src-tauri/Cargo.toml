@@ -11,9 +11,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["dbus"] }
+tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["time"] }
 twinny-core = { path = "../../crates/twinny-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
 
 [workspace]
 

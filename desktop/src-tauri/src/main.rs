@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appearance;
 mod native_menu;
 mod retry;
+
+use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
 
 use std::time::Duration;
 use std::collections::{HashMap, HashSet};
@@ -118,15 +121,13 @@ async fn read_scoped_kody(
 
 #[derive(serde::Serialize)]
 struct DesktopInfo {
-    version: &'static str,
-    platform: &'static str,
+    can_send: bool,
 }
 
 #[tauri::command]
 fn desktop_info() -> DesktopInfo {
     DesktopInfo {
-        version: env!("CARGO_PKG_VERSION"),
-        platform: std::env::consts::OS,
+        can_send: false,
     }
 }
 
@@ -164,19 +165,6 @@ async fn read_goal(id: String) -> Result<Option<DesktopGoal>, &'static str> {
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     result
-}
-
-#[derive(serde::Serialize)]
-struct Session {
-    id: String,
-    preview: String,
-    status: Option<String>,
-}
-
-#[derive(serde::Serialize)]
-struct SessionPage {
-    sessions: Vec<Session>,
-    next_cursor: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -530,24 +518,6 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
     result
 }
 
-fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {
-    let data = value.pointer("/result/data").and_then(Value::as_array).ok_or("invalid_response")?;
-    let next_cursor = match value.pointer("/result/nextCursor") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(cursor)) if !cursor.is_empty() && cursor.len() <= 16384 => Some(cursor.clone()),
-        _ => return Err("invalid_response"),
-    };
-    let sessions = data.iter().map(|item| {
-        let id = item.get("id").and_then(Value::as_str).filter(|v| !v.is_empty()).ok_or("invalid_response")?;
-        Ok(Session {
-            id: id.to_owned(),
-            preview: item.get("preview").and_then(Value::as_str).unwrap_or("").chars().take(200).collect(),
-            status: item.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
-        })
-    }).collect::<Result<Vec<_>, &'static str>>()?;
-    Ok(SessionPage { sessions, next_cursor })
-}
-
 #[derive(serde::Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 enum ChatScope {
@@ -572,18 +542,30 @@ async fn chat_scope_directory(scope: ChatScope) -> Result<PathBuf, &'static str>
 }
 
 #[tauri::command]
-async fn scoped_chats(scope: ChatScope, cursor: Option<String>) -> Result<SessionPage, &'static str> {
+async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<String>, archived: Option<bool>) -> Result<SessionPage, &'static str> {
     let directory = chat_scope_directory(scope).await?;
-    list_sessions_in(directory, cursor, true).await
+    查询聊天列表(Some(directory), cursor, search, archived.unwrap_or(false)).await
 }
 
 #[tauri::command]
-async fn new_assistant_chat() -> Result<SessionHistory, &'static str> {
-    let directory = chat_scope_directory(ChatScope::PersonalAssistant).await?;
-    new_assistant_chat_in(directory, None).await
+async fn pick_project(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+    use tauri_plugin_dialog::DialogExt;
+    if window.label() != "main" { return Err("invalid_window"); }
+    let selected = tokio::task::spawn_blocking(move || {
+        window.dialog().file().set_parent(&window).set_title(title).blocking_pick_folder()
+    }).await.map_err(|_| "directory_unavailable")?;
+    let Some(selected) = selected else { return Ok(None); };
+    let directory = selected.into_path().map_err(|_| "directory_invalid")?;
+    chat_scope_directory(ChatScope::Project { directory }).await.map(Some)
 }
 
-async fn new_assistant_chat_in(directory: PathBuf, codex_home: Option<&std::path::Path>) -> Result<SessionHistory, &'static str> {
+#[tauri::command]
+async fn new_chat(scope: ChatScope) -> Result<SessionHistory, &'static str> {
+    let directory = chat_scope_directory(scope).await?;
+    new_chat_in(directory, None).await
+}
+
+async fn new_chat_in(directory: PathBuf, codex_home: Option<&std::path::Path>) -> Result<SessionHistory, &'static str> {
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
@@ -602,30 +584,7 @@ async fn new_assistant_chat_in(directory: PathBuf, codex_home: Option<&std::path
 
 #[tauri::command]
 async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static str> {
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    list_sessions_in(cwd, cursor, false).await
-}
-
-async fn list_sessions_in(cwd: PathBuf, cursor: Option<String>, filter_directory: bool) -> Result<SessionPage, &'static str> {
-    if cursor.as_ref().is_some_and(|v| v.is_empty() || v.len() > 16384) { return Err("invalid_cursor"); }
-    let launch_directory = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, launch_directory, None)
-        .await.map_err(|_| "engine_unavailable")?;
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
-        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
-        let mut params = json!({"limit": 50, "cursor": cursor});
-        if filter_directory {
-            params["cwd"] = json!(cwd);
-            params["sourceKinds"] = json!(["cli", "vscode", "appServer"]);
-            params["modelProviders"] = json!([]);
-        }
-        let response = process.request(2, "thread/list", params).await.map_err(|_| "request_failed")?;
-        parse_sessions(response)
-    }).await.unwrap_or(Err("timeout"));
-    if process.terminate_and_wait().await.is_err() {
-        return Err("cleanup_failed");
-    }
-    result
+    查询聊天列表(None, cursor, None, false).await
 }
 
 #[cfg(test)]
@@ -645,7 +604,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let config = "[features]\nhooks = false\n";
         std::fs::write(home.join("config.toml"), config).unwrap();
-        let result = new_assistant_chat_in(directory.clone(), Some(&home)).await;
+        let result = new_chat_in(directory.clone(), Some(&home)).await;
         let git_exists = directory.join(".git").exists();
         let actual = std::fs::read_to_string(home.join("config.toml")).unwrap();
         std::fs::remove_dir_all(root).unwrap();
@@ -834,23 +793,6 @@ fn main() {
         let second = list_sessions(first.next_cursor).await.unwrap();
         assert_eq!(second.sessions[0].id, "second");
         assert!(second.next_cursor.is_none());
-    }
-
-    #[test]
-    fn parses_rpc_envelope_and_rejects_errors() {
-        let sessions = parse_sessions(json!({"result": {"data": [
-            {"id": "real-id", "preview": "hello", "status": {"type": "idle"}},
-            {"id": "other"}
-        ]}})).unwrap();
-        assert_eq!(sessions.sessions.len(), 2);
-        assert_eq!(sessions.sessions[0].id, "real-id");
-        assert_eq!(sessions.sessions[0].status.as_deref(), Some("idle"));
-        assert_eq!(sessions.sessions[1].status, None);
-        assert!(sessions.next_cursor.is_none());
-        assert_eq!(parse_sessions(json!({"result":{"data":[],"nextCursor":"opaque"}})).unwrap().next_cursor.as_deref(), Some("opaque"));
-        assert!(parse_sessions(json!({"result":{"data":[],"nextCursor":7}})).is_err());
-        assert!(parse_sessions(json!({"error": {"code": -1}})).is_err());
-        assert!(parse_sessions(json!({"result": {"data": [{"id": ""}]}})).is_err());
     }
 
     #[test]
@@ -1080,19 +1022,25 @@ fn main() {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let directory = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&directory)?;
             let parent = directory.parent().ok_or_else(|| std::io::Error::other("data directory unavailable"))?;
             let directories = [parent.join("com.twinny.desktop"), parent.join("com.twinny.desktop.candidate")];
             for directory in &directories { std::fs::create_dir_all(directory)?; }
             let registry = TurnRegistry::load_many(directories.iter().map(|path| path.join("turn-journal.jsonl")).collect())
                 .map_err(std::io::Error::other)?;
             app.manage(registry);
+            let appearance = appearance::Appearance::load(&directory)?;
+            appearance.apply(app.handle())?;
+            app.manage(appearance);
             Ok(())
         })
         .manage(Kody服务::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, list_sessions, scoped_chats, new_assistant_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .on_window_event(appearance::window_event)
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::show_ready_window, appearance::open_settings, list_sessions, scoped_chats, pick_project, new_chat, resume_session, send_turn, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
