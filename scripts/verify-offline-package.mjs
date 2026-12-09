@@ -56,7 +56,7 @@ function verifyInstalledRetry() {
   const retry = (args, shim = "cmd") => {
     if (process.platform !== "win32") return run(path.join(prefix, "bin", "twinny-retry"), args);
     return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "$arguments = @(ConvertFrom-Json $env:TWINNY_TEST_ARGS); & $env:TWINNY_TEST_BIN @arguments; exit $LASTEXITCODE"], {
+      "$arguments = [string[]](ConvertFrom-Json $env:TWINNY_TEST_ARGS); & $env:TWINNY_TEST_BIN @arguments; exit $LASTEXITCODE"], {
       ...env,
       TWINNY_TEST_BIN: path.join(prefix, `twinny-retry.${shim}`),
       TWINNY_TEST_ARGS: JSON.stringify(args)
@@ -77,14 +77,11 @@ function verifyInstalledRetry() {
   }
   configure(firstHome, "set-default", "request", "0");
   configure(secondHome, "set-default", "request", "7");
-  configure(firstHome, "reset-defaults");
+  JSON.parse(retry([process.execPath, firstHome, root, "reset-defaults"], "ps1"));
   const restored = configure(firstHome, "show-default");
   if (restored.requestMaxRetries !== null || restored.streamMaxRetries !== null ||
       configure(secondHome, "show-default").requestMaxRetries !== 7) {
     throw new Error("Installed retry command did not restore both defaults in the selected domain");
-  }
-  if (process.platform === "win32" && !retry(["--help"], "ps1").includes("reset-defaults")) {
-    throw new Error("Installed PowerShell retry help is unavailable");
   }
 }
 
