@@ -6740,6 +6740,31 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_expired"]);
   });
 
+  it("reports insufficient Kody time separately from an expired deadline", async () => {
+    const 时间 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const { repository } = createRepository();
+    const 首个结果 = deferred<{ display: string }>();
+    const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
+    const lark = createLarkResponder();
+    const 确保工作区 = vi.fn(() => "/tmp/twinny/workspace");
+    const manager = createManager({ repository, codex, lark, ensureWorkspace: 确保工作区 });
+
+    manager.submitIncoming(message("kody_first", "/kody status"));
+    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("kody_short", "/kody review"));
+    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ larkMessageId: "kody_short" })
+    ));
+    时间.mockReturnValue(119_500);
+    首个结果.resolve({ display: "完成" });
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
+      "kody_short", expect.stringContaining("剩余时间不足")
+    ));
+    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+    expect(确保工作区).toHaveBeenCalledTimes(1);
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_short"]);
+  });
+
   it("marks queued Kody commands failed during shutdown", async () => {
     const { repository } = createRepository();
     const 首个结果 = deferred<{ display: string }>();

@@ -6083,21 +6083,25 @@ export class ConversationManager {
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
     }
-    const 已过期 = async () => {
-      await 发送结果("Kody 命令已在派发前过期，未执行任何审查请求。");
+    const 未派发 = async (剩余时间: number) => {
+      await 发送结果(剩余时间 <= 0
+        ? "Kody 命令已在派发前过期，未执行任何审查请求。"
+        : "Kody 命令剩余时间不足，未派发，也未执行任何审查请求。");
       await this.markMessagesFailedBestEffort([message.messageId]);
     };
     try {
-      if (performance.now() - 收到时间 > 119_000) {
-        await 已过期();
+      const 初始剩余时间 = 120_000 - Math.max(0, performance.now() - 收到时间);
+      if (初始剩余时间 < 1_000) {
+        await 未派发(初始剩余时间);
         return;
       }
       const 工作树 = 工作树快照 ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
-      const 剩余时间 = 120_000 - Math.ceil(Math.max(0, performance.now() - 收到时间));
-      if (剩余时间 < 1_000) {
-        await 已过期();
+      const 精确剩余时间 = 120_000 - Math.max(0, performance.now() - 收到时间);
+      if (精确剩余时间 < 1_000) {
+        await 未派发(精确剩余时间);
         return;
       }
+      const 剩余时间 = Math.floor(精确剩余时间);
       const 结果 = await this.options.codex.执行原生命令({
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
