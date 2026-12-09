@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -16,6 +17,7 @@ COMMON_FIELDS = (
     ("codexBaseUrl", "codexBaseUrl"),
 )
 AUTHENTICATION = {"bearer_api_key": "apiKey"}
+MAX_SOURCE_BYTES = 1024 * 1024
 EVIDENCE_FIELDS = (
     ("openai_responses", "externalVerification", "official_codex_0.174.0", "endpoints", "openaiResponses", "verified"),
     ("openai_chat_completions", "externalVerification", "text_response_with_twinny_test_key", "endpoints", "openaiChatCompletions", "verified"),
@@ -39,26 +41,40 @@ def main():
     if not args.provider or not all(c.isascii() and (c.isalnum() or c == "-") for c in args.provider):
         parser.error("供应商 ID 只能包含 ASCII 字母、数字和连字符")
 
-    source = f"{args.commit}:docs/provider-catalog/{args.provider}.json"
+    来源对象 = f"{args.commit}:docs/provider-catalog/{args.provider}.json"
     try:
-        content = subprocess.check_output(["git", "-C", str(args.openhub), "show", source], encoding="utf-8")
-        upstream = json.loads(content)
         catalog = Path(__file__).resolve().parents[1] / "configs/providers/catalog.json"
         directory = json.loads(catalog.read_text(encoding="utf-8"))
         current = next(item for item in directory["providers"]
                        if item["id"] == args.provider)
-        if upstream["schemaVersion"] != 1 or directory["schemaVersion"] != 1:
+        if directory["schemaVersion"] != 1:
             parser.exit(1, "目录版本不受支持\n")
         if current["openHubSourceCommit"] != args.commit:
             parser.exit(1, f"{args.provider} 的 openHubSourceCommit 与核对提交不符\n")
+        git = ["git", "--no-replace-objects", "-C", str(args.openhub), "cat-file"]
+        env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        size = int(subprocess.check_output([*git, "-s", 来源对象], env=env))
+        if size <= 0 or size > MAX_SOURCE_BYTES:
+            parser.exit(1, "OpenHub 目录大小不在核验范围内\n")
+        upstream = json.loads(subprocess.check_output([*git, "blob", 来源对象], env=env))
+        if upstream["schemaVersion"] != 1:
+            parser.exit(1, "上游目录版本不受支持\n")
         fields = [twinny for origin, twinny in COMMON_FIELDS if upstream[origin] != current[twinny]]
         if AUTHENTICATION[upstream["authentication"]] != current["authentication"]:
             fields.append("authentication")
+        upstream_evidence = upstream.get("evidence", {})
+        unverifiable = []
         for evidence, field, value, group, capability, expected in EVIDENCE_FIELDS:
-            if upstream["evidence"].get(evidence, {}).get(field) == value and current[group].get(capability) != expected:
+            if upstream_evidence.get(evidence, {}).get(field) != value:
+                unverifiable.append(f"{evidence}.{field}")
+            elif current[group].get(capability) != expected:
                 fields.append(f"{group}.{capability}")
-    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration) as failure:
+    except subprocess.CalledProcessError:
+        parser.exit(1, f"无法读取本地 OpenHub Git 对象 {来源对象}。请核对仓库与本地对象。\n")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration) as failure:
         parser.exit(1, f"无法读取或核对目录：{failure}\n")
+    if unverifiable:
+        parser.exit(1, f"{args.provider} 上游协议证据无法核验：{', '.join(unverifiable)}\n")
     if fields:
         parser.exit(1, f"{args.provider} 元数据需要同步：{', '.join(fields)}\n")
     print(f"{args.provider} 与 OpenHub {args.commit} 的共享元数据一致")

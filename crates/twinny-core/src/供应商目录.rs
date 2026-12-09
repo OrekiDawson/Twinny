@@ -35,12 +35,25 @@ pub fn 生成供应商预览(
     };
     if 地址.len() > 2048
         || !地址.strip_prefix("https://").is_some_and(|路径| {
-            let 主机 = 路径.split('/').next().unwrap_or_default();
-            !主机.is_empty()
+            let 权威部分 = 路径.split('/').next().unwrap_or_default();
+            let (主机, 端口有效) = match 权威部分.split_once(':') {
+                Some((主机, 端口)) => (
+                    主机,
+                    端口.bytes().all(|值| 值.is_ascii_digit())
+                        && 端口.parse::<u16>().is_ok_and(|值| 值 != 0),
+                ),
+                None => (权威部分, true),
+            };
+            端口有效
                 && 主机.contains('.')
-                && 主机
-                    .bytes()
-                    .all(|值| 值.is_ascii_alphanumeric() || matches!(值, b'.' | b'-' | b':'))
+                && 主机.trim_end_matches('.').split('.').all(|标签| {
+                    !标签.is_empty()
+                        && !标签.starts_with('-')
+                        && !标签.ends_with('-')
+                        && 标签
+                            .bytes()
+                            .all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
+                })
         })
         || 地址.bytes().any(|值| {
             值.is_ascii_whitespace()
@@ -106,5 +119,18 @@ mod tests {
                 .contains("base_url = \"https://gateway.example/v2\"")
         );
         assert!(生成供应商预览("kimiarena", "https://secret@example.org/v1", None, None).is_err());
+        for 地址 in [
+            "https://gateway.example:abc/v2",
+            "https://gateway.example:65536/v2",
+            "https://gateway.example:0/v2",
+            "https://gateway.example:/v2",
+            "https://gateway..example/v2",
+        ] {
+            assert!(
+                生成供应商预览("kimiarena", 地址, None, None).is_err(),
+                "{地址}"
+            );
+        }
+        assert!(生成供应商预览("kimiarena", "https://gateway.example:8443/v2", None, None).is_ok());
     }
 }
