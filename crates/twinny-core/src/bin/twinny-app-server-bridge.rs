@@ -150,7 +150,7 @@ impl Kody会话排队 {
     }
 }
 
-type Kody响应 = (String, Option<String>, Value);
+type Kody响应 = (String, Option<String>, Value, bool);
 
 fn 关停审查队列(
     队列: &mut Kody会话排队,
@@ -196,6 +196,7 @@ fn 派发_kody请求(
             编号, 命令, 上下文
         } = 请求;
         let 剩余 = 上下文.截止时间.saturating_duration_since(Instant::now());
+        let mut 评论提交结果未知 = false;
         let 帧 = if 剩余.is_zero() {
             kody拒绝帧(&编号, "COMMAND_EXPIRED", "Kody 命令已在派发前过期")
         } else if 会话.is_some() && 剩余 < Duration::from_millis(1_000) {
@@ -204,11 +205,14 @@ fn 派发_kody请求(
             let mut 帧 = json!({"type":"command/executeResponse","requestId":编号});
             match 服务.执行已授权(命令, &上下文).await {
                 Ok(结果) => 帧["result"] = 结果,
-                Err(错误) => 帧["error"] = kody错误协议值(&错误),
+                Err(错误) => {
+                    评论提交结果未知 = matches!(错误, Kody执行错误::命令结果未知(_));
+                    帧["error"] = kody错误协议值(&错误);
+                }
             }
             帧
         };
-        let _ = 发送.send((编号, 会话, 帧)).await;
+        let _ = 发送.send((编号, 会话, 帧, 评论提交结果未知)).await;
     });
 }
 
@@ -1439,10 +1443,11 @@ async fn 运行(
             Some((编号, 值)) = 恢复接收.recv() => {
                 待输出恢复响应.push_back((编号, 值));
             },
-            Some((编号, 会话, 帧)) = kody接收.recv() => {
+            Some((编号, 会话, 帧, 评论提交结果未知)) = kody接收.recv() => {
                 kody请求编号.remove(&编号);
                 kody预算.释放(&编号);
                 if let Err(e) = 输出(输出队列, 字节, 帧) { break Err(e.into()); }
+                if 评论提交结果未知 { kody服务.确认未知评论已交付(); }
                 if let Some(会话) = 会话
                     && let Some(下一项) = kody会话队列.完成(&会话, &配置.审查关停已到达)
                 {
@@ -2376,11 +2381,11 @@ async fn 运行(
             "KODY_COMMENT_OUTCOME_UNKNOWN: GitHub 评论提交结果未知，补审预留已保留",
         ),
     ];
-    for (_, 诊断) in 回执诊断.iter().filter(|(失败, _)| *失败) {
+    for (_, 诊断) in 回执诊断.iter().filter(|(需报告, _)| *需报告) {
         输出(输出队列, 字节, json!({"type":"stderr","message":诊断})).map_err(str::to_owned)?;
     }
     输出(输出队列, 字节, 清理帧(报告.as_ref())).map_err(str::to_owned)?;
-    Ok(关闭成功(结果.is_ok(), 报告.as_ref()) && !回执诊断.iter().any(|(失败, _)| *失败))
+    Ok(关闭成功(结果.is_ok(), 报告.as_ref()) && !回执诊断.iter().any(|(需报告, _)| *需报告))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2505,10 +2510,12 @@ mod tests {
             ),
         ] {
             派发_kody请求(&服务, &发送, Some("甲".into()), 测试审查请求(编号, 截止));
-            let (_, _, 帧) = tokio::time::timeout(Duration::from_secs(2), 接收.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            let (_, _, 帧, 评论提交结果未知) =
+                tokio::time::timeout(Duration::from_secs(2), 接收.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(!评论提交结果未知);
             assert_eq!(帧["error"]["code"], "COMMAND_EXPIRED");
             assert_eq!(帧["error"]["message"], 原因);
         }

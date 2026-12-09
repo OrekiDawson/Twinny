@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -192,7 +192,7 @@ struct 评论写入关停 {
     停止接收: AtomicBool,
     在途写入: Arc<RwLock<()>>,
     落盘失败: AtomicBool,
-    提交结果未知: AtomicBool,
+    未交付的未知提交: AtomicUsize,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -458,8 +458,17 @@ impl Kody服务 {
         评论关停结果 {
             等待超时: 屏障.is_err(),
             落盘失败: 关停.落盘失败.load(Ordering::Acquire),
-            提交结果未知: 关停.提交结果未知.load(Ordering::Acquire),
+            提交结果未知: 关停.未交付的未知提交.load(Ordering::Acquire) != 0,
         }
+    }
+
+    /// 桥接已将一次评论提交结果未知的响应交付给输出队列。
+    pub fn 确认未知评论已交付(&self) {
+        let _ = self.评论写入关停.未交付的未知提交.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |数量| 数量.checked_sub(1),
+        );
     }
 
     fn 登记评论写入(&self) -> Result<OwnedRwLockReadGuard<()>, Kody执行错误> {
@@ -795,9 +804,13 @@ impl Kody服务 {
                                     Ok(评论) => 评论,
                                     Err(错误) => {
                                         if 错误.写入结果未知() {
-                                            self.评论写入关停
-                                                .提交结果未知
-                                                .store(true, Ordering::Release);
+                                            if matches!(错误, Kody执行错误::命令结果未知(_))
+                                                && self.后台评论回执
+                                            {
+                                                self.评论写入关停
+                                                    .未交付的未知提交
+                                                    .fetch_add(1, Ordering::AcqRel);
+                                            }
                                         } else {
                                             触发锁.保留 = false;
                                             self.审查协调器
@@ -4872,7 +4885,8 @@ fn main() {
     async fn 评论写入超过调用期限时保留未知结果() {
         let 夹具 = 准备评论替身夹具("Kody评论截止时间");
         let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone())
+                .使用后台评论回执();
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
@@ -4907,6 +4921,11 @@ fn main() {
                 提交结果未知: true,
                 ..评论关停结果::default()
             }
+        );
+        服务.确认未知评论已交付();
+        assert_eq!(
+            服务.等待评论回执交接(Duration::ZERO).await,
+            评论关停结果::default()
         );
         let 重试服务 =
             Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
