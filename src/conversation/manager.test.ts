@@ -6694,7 +6694,7 @@ describe("ConversationManager", () => {
   });
 
   it("deducts Kody queue time from the execution timeout", async () => {
-    const 时间 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
     const { repository } = createRepository();
     const 首个结果 = deferred<{ display: string }>();
     const codex = createCodex({
@@ -6707,7 +6707,7 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
       expect.objectContaining({ larkMessageId: "kody_second" })
     ));
-    时间.mockReturnValue(5_000);
+    单调时钟桩.mockReturnValue(5_000);
     首个结果.resolve({ display: "完成" });
     await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(2));
     expect(vi.mocked(codex.执行原生命令!).mock.calls[1]![0]).toMatchObject({
@@ -6716,7 +6716,7 @@ describe("ConversationManager", () => {
   });
 
   it("does not dispatch Kody commands that expire while queued", async () => {
-    const 时间 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
     const { repository } = createRepository();
     const 首个结果 = deferred<{ display: string }>();
     const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
@@ -6730,7 +6730,7 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
       expect.objectContaining({ larkMessageId: "kody_expired" })
     ));
-    时间.mockReturnValue(121_000);
+    单调时钟桩.mockReturnValue(121_000);
     首个结果.resolve({ display: "完成" });
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
       "kody_expired", expect.stringContaining("派发前过期")
@@ -6741,7 +6741,7 @@ describe("ConversationManager", () => {
   });
 
   it("reports insufficient Kody time separately from an expired deadline", async () => {
-    const 时间 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
     const { repository } = createRepository();
     const 首个结果 = deferred<{ display: string }>();
     const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
@@ -6755,7 +6755,7 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
       expect.objectContaining({ larkMessageId: "kody_short" })
     ));
-    时间.mockReturnValue(119_500);
+    单调时钟桩.mockReturnValue(119_500);
     首个结果.resolve({ display: "完成" });
     await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
       "kody_short", expect.stringContaining("剩余时间不足")
@@ -6763,6 +6763,26 @@ describe("ConversationManager", () => {
     expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
     expect(确保工作区).toHaveBeenCalledTimes(1);
     expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_short"]);
+  });
+
+  it("does not dispatch a Kody command when workspace preparation exhausts its deadline", async () => {
+    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
+    const { repository } = createRepository();
+    const codex = createCodex({ 执行原生命令: vi.fn() });
+    const lark = createLarkResponder();
+    const 确保工作区 = vi.fn(() => {
+      单调时钟桩.mockReturnValue(121_000);
+      return "/tmp/twinny/workspace";
+    });
+    const manager = createManager({ repository, codex, lark, ensureWorkspace: 确保工作区 });
+
+    manager.submitIncoming(message("kody_workspace_expired", "/kody review"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
+      "kody_workspace_expired", expect.stringContaining("派发前过期")
+    ));
+    expect(确保工作区).toHaveBeenCalledTimes(1);
+    expect(codex.执行原生命令).not.toHaveBeenCalled();
+    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_workspace_expired"]);
   });
 
   it("marks queued Kody commands failed during shutdown", async () => {
