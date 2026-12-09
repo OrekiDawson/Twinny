@@ -587,6 +587,8 @@ dependencies = [
 name = "twinny-win-process"
 version = "0.1.0"
 dependencies = [
+ "dirs",
+ "getrandom",
  "tokio",
  "windows-sys",
 ]

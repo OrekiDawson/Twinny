@@ -1,6 +1,10 @@
 use std::ffi::c_void;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::null_mut;
 use std::time::Duration;
 
@@ -11,7 +15,8 @@ use tokio::net::windows::named_pipe::{
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_NOT_CONNECTED, HANDLE, LocalFree,
+    ERROR_PIPE_NOT_CONNECTED, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -21,7 +26,10 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
     TOKEN_USER, TokenUser,
 };
-use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    OPEN_ALWAYS, SECURITY_IDENTIFICATION,
+};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
@@ -30,6 +38,7 @@ const 最大载荷: usize = 128 * 1024;
 const 启动时限: Duration = Duration::from_secs(8);
 const 接收时限: Duration = Duration::from_secs(2);
 const 交接确认: u8 = 1;
+const 随机名长度: usize = 32;
 
 struct 本地内存(*mut c_void);
 
@@ -79,7 +88,7 @@ fn 当前用户_sid() -> io::Result<String> {
     sid字符串(unsafe { (*缓冲.as_ptr().cast::<TOKEN_USER>()).User.Sid })
 }
 
-fn 建立服务(名称: &str, 用户: &str) -> io::Result<NamedPipeServer> {
+fn 用户安全描述符(用户: &str) -> io::Result<本地内存> {
     let 描述: Vec<_> = format!("O:{用户}D:P(A;;GA;;;{用户})\0")
         .encode_utf16()
         .collect();
@@ -96,12 +105,20 @@ fn 建立服务(名称: &str, 用户: &str) -> io::Result<NamedPipeServer> {
     {
         return Err(io::Error::last_os_error());
     }
-    let _内存 = 本地内存(安全描述符);
-    let mut 属性 = SECURITY_ATTRIBUTES {
+    Ok(本地内存(安全描述符))
+}
+
+fn 安全属性(描述符: &本地内存) -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: 安全描述符,
+        lpSecurityDescriptor: 描述符.0,
         bInheritHandle: 0,
-    };
+    }
+}
+
+fn 建立服务(名称: &str, 用户: &str) -> io::Result<NamedPipeServer> {
+    let 描述符 = 用户安全描述符(用户)?;
+    let mut 属性 = 安全属性(&描述符);
     // SAFETY: 属性与安全描述符均保持有效，调用返回前系统复制描述符。
     unsafe {
         ServerOptions::new()
@@ -115,13 +132,13 @@ fn 建立服务(名称: &str, 用户: &str) -> io::Result<NamedPipeServer> {
     }
 }
 
-fn 核验服务所有者(管道: HANDLE, 用户: &str) -> io::Result<()> {
+fn 核验对象所有者(句柄: HANDLE, 用户: &str) -> io::Result<()> {
     let mut 所有者 = null_mut();
     let mut 描述符 = null_mut();
-    // SAFETY: 管道由调用方持有，返回的所有者 SID 指向系统分配的描述符。
+    // SAFETY: 句柄由调用方持有，返回的所有者 SID 指向系统分配的描述符。
     let 状态 = unsafe {
         GetSecurityInfo(
-            管道,
+            句柄,
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
             &mut 所有者,
@@ -142,6 +159,51 @@ fn 核验服务所有者(管道: HANDLE, 用户: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn 读取或初始化端点随机名(
+    路径: &Path, 用户: &str
+) -> io::Result<[u8; 随机名长度]> {
+    let 路径: Vec<_> = 路径.as_os_str().encode_wide().chain([0]).collect();
+    let 描述符 = 用户安全描述符(用户)?;
+    let 属性 = 安全属性(&描述符);
+    // SAFETY: 路径及安全属性有效。独占句柄使并发启动串行读取或初始化固定路径下的随机值。
+    let 句柄 = unsafe {
+        CreateFileW(
+            路径.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &属性,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if 句柄 == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let mut 文件 = unsafe { File::from_raw_handle(句柄) };
+    核验对象所有者(句柄, 用户)?;
+    let 属性 = 文件.metadata()?;
+    if !属性.is_file() || 属性.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Twinny launch discovery file",
+        ));
+    }
+    let mut 随机名 = [0; 随机名长度];
+    if 属性.len() == 随机名长度 as u64 {
+        文件.read_exact(&mut 随机名)?;
+    } else {
+        // 只有完成同步后才使用随机值。进程中断留下的未完成文件仍可重建。
+        getrandom::fill(&mut 随机名)
+            .map_err(|_| io::Error::other("Windows launch randomness unavailable"))?;
+        文件.rewind()?;
+        文件.write_all(&随机名)?;
+        文件.set_len(随机名长度 as u64)?;
+        文件.sync_all()?;
+    }
+    Ok(随机名)
 }
 
 fn 允许服务激活窗口(管道: HANDLE) {
@@ -215,7 +277,24 @@ pub struct 用户启动通道(NamedPipeServer);
 impl 用户启动通道 {
     pub async fn 打开(载荷: &[u8]) -> io::Result<启动入口> {
         let 用户 = 当前用户_sid()?;
-        let 名称 = format!(r"\\.\pipe\Twinny.Launch.v1.{用户}");
+        let 路径 = dirs::data_local_dir()
+            .ok_or_else(|| io::Error::other("Local AppData unavailable"))?
+            .join("Twinny.Launch.v1");
+        let 截止 = Instant::now() + 启动时限;
+        let 随机名 = loop {
+            match 读取或初始化端点随机名(&路径, &用户) {
+                Ok(随机名) => break 随机名,
+                Err(错误)
+                    if 错误.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                        && Instant::now() < 截止 =>
+                {
+                    sleep(Duration::from_millis(25)).await
+                }
+                Err(错误) => return Err(错误),
+            }
+        };
+        let 后缀: String = 随机名.iter().map(|值| format!("{值:02x}")).collect();
+        let 名称 = format!(r"\\.\pipe\Twinny.Launch.v1.{用户}.{后缀}");
         Self::打开端点(&名称, &用户, 载荷).await
     }
 
@@ -251,7 +330,7 @@ impl 用户启动通道 {
                 }
                 Err(错误) => return Err(错误),
             };
-            核验服务所有者(客户端.as_raw_handle(), 用户)?;
+            核验对象所有者(客户端.as_raw_handle(), 用户)?;
             允许服务激活窗口(客户端.as_raw_handle());
             if 转发启动请求(&mut 客户端, 载荷, 截止).await? {
                 return Ok(启动入口::已转发);
@@ -293,8 +372,22 @@ impl 用户启动通道 {
 }
 
 #[cfg(test)]
-mod tests {
+mod 测试 {
     use super::*;
+
+    #[test]
+    fn 发现文件恢复不完整内容并保持端点名称稳定() {
+        let 用户 = 当前用户_sid().unwrap();
+        let 路径 =
+            std::env::temp_dir().join(format!("Twinny.Test.Endpoint.{}", std::process::id()));
+        File::create_new(&路径)
+            .unwrap()
+            .write_all(b"partial")
+            .unwrap();
+        let 名称 = 读取或初始化端点随机名(&路径, &用户).unwrap();
+        assert_eq!(读取或初始化端点随机名(&路径, &用户).unwrap(), 名称);
+        std::fs::remove_file(路径).unwrap();
+    }
 
     #[tokio::test]
     async fn 首个字节发送前断开允许重新竞争首实例() {
@@ -379,7 +472,7 @@ mod tests {
             panic!("first launch must own the endpoint");
         };
         let mut 客户端 = ClientOptions::new().open(&名称).unwrap();
-        let 错误 = 核验服务所有者(客户端.as_raw_handle(), &format!("{用户}-1")).unwrap_err();
+        let 错误 = 核验对象所有者(客户端.as_raw_handle(), &format!("{用户}-1")).unwrap_err();
         assert_eq!(错误.kind(), io::ErrorKind::PermissionDenied);
         客户端.write_u32_le(最大载荷 as u32 + 1).await.unwrap();
         drop(客户端);
