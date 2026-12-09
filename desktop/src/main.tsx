@@ -6,6 +6,7 @@ import messages from "./messages.json";
 import { updateLive, type LiveEvent } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
+import { Icon } from "./Icon";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import "./style.css";
 
@@ -91,7 +92,7 @@ function ReviewPanel({ workspace, locale }: { workspace: string; locale: Locale 
       <label htmlFor="review-pr">{t.reviewPr}</label>
       <input id="review-pr" type="number" min="1" step="1" value={pr} disabled={loading} required
         onChange={event => { setPr(event.target.value); setTarget(null); setStatus(null); setFindings(null); }} />
-      <button disabled={loading || !repository || !pr}>{t.reviewRefresh}</button>
+      <button disabled={loading || !repository || !pr}><Icon name="refresh" />{t.reviewRefresh}</button>
     </form>}
     {loading && <p role="status">{t.reviewLoading}</p>}
     {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
@@ -309,7 +310,7 @@ function App() {
   return <div className="app">
     <header className="workbench-toolbar">
       <button type="button" className="quiet-button" aria-controls="workspace-navigation" aria-expanded={navigationVisible}
-        onClick={() => setNavigationVisible(!navigationVisible)}><span className="sidebar-symbol" aria-hidden="true" />{t.sidebar}</button>
+        onClick={() => setNavigationVisible(!navigationVisible)}><Icon name="sidebar" />{t.sidebar}</button>
       <span className="workbench-title">{title}</span>
       {project && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
         onClick={() => setReviewVisible(!reviewVisible)}>{t.review}</button>}
@@ -320,10 +321,10 @@ function App() {
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
           <button className="navigation-item" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
-            onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+            onClick={() => openScope({ mode: "personalAssistant" })}><Icon name="assistant" />{t.personalAssistant}</button>
           <div className="workspace-heading">
             <h2>{t.projectMode}</h2>
-            <button className="quiet-button" disabled={busy} onClick={() => void pickProject()}>{t.addProject}</button>
+            <button className="quiet-button" disabled={busy} onClick={() => void pickProject()}><Icon name="newProject" />{t.addProject}</button>
           </div>
           <ul className="project-list">{projects.map(directory => <li key={directory}>
             <button type="button" className="project-row" title={directory} aria-current={project === directory ? "true" : undefined}
@@ -333,7 +334,7 @@ function App() {
         {scope && <div className="chat-navigation">
           <div className="workspace-heading">
             <h2>{t.sessions}</h2>
-            <button className="quiet-button" disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+            <button className="quiet-button" disabled={busy} onClick={() => void createChat()}><Icon name="newChat" />{t.newChat}</button>
           </div>
           <form role="search" className="chat-search" onSubmit={event => {
             event.preventDefault();
@@ -343,12 +344,12 @@ function App() {
           }}>
             <input type="search" value={search} maxLength={512} aria-label={t.searchChats}
               placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
-            <button disabled={busy}>{t.search}</button>
+            <button disabled={busy}><Icon name="search" />{t.search}</button>
           </form>
           <button className="quiet-button" aria-pressed={archived} disabled={busy} onClick={() => {
             setArchived(!archived);
             void refreshSessions(scope, null, query, !archived);
-          }}>{t.archivedChats}</button>
+          }}><Icon name="archive" />{t.archivedChats}</button>
           {sessions?.length === 0 && <p>{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
           {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
@@ -363,15 +364,15 @@ function App() {
         {!scope && <div className="workspace-empty">
           <h1 className="workbench-welcome">{t.welcome}</h1>
           <div className="empty-actions">
-            <button className="primary-button" disabled={busy} onClick={() => void pickProject()}>{t.openProject}</button>
-            <button className="quiet-button" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}>{t.personalAssistant}</button>
+            <button className="primary-button" disabled={busy} onClick={() => void pickProject()}><Icon name="openProject" />{t.openProject}</button>
+            <button className="quiet-button" disabled={busy} onClick={() => openScope({ mode: "personalAssistant" })}><Icon name="assistant" />{t.personalAssistant}</button>
           </div>
         </div>}
         {scope && !history && !opening && !historyError && <div className="workspace-empty">
           {loadingSessions ? <p role="status">{t.sessionLoading}</p> : <>
             <h1>{scope.mode === "personalAssistant" ? t.assistantWelcome : t.startChat}</h1>
             <p>{scope.mode === "personalAssistant" ? t.assistantHome : t.selectChat}</p>
-            <button className="primary-button" disabled={busy} onClick={() => void createChat()}>{t.newChat}</button>
+            <button className="primary-button" disabled={busy} onClick={() => void createChat()}><Icon name="newChat" />{t.newChat}</button>
           </>}
         </div>}
         {opening && !history && <p role="status">{t.historyLoading}</p>}
@@ -400,7 +401,7 @@ function App() {
           {canSend ? <form className="composer" onSubmit={event => { event.preventDefault(); if (!turnError) void sendTurn(); }}>
             <label htmlFor="prompt">{t.prompt}</label>
             <textarea id="prompt" value={prompt} onChange={event => setPrompt(event.target.value)} disabled={opening} maxLength={65536} />
-            <button className="primary-button" type="submit" disabled={opening || !!turnError || !prompt.trim()}>{t.send}</button>
+            <button className="primary-button" type="submit" disabled={opening || !!turnError || !prompt.trim()}><Icon name="send" />{t.send}</button>
           </form> : <p className="composer-status">{t.sendUnavailable}</p>}
         </div>}
       </section>

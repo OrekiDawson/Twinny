@@ -1,4 +1,11 @@
 @font-face {
+  font-family: "Material Symbols Rounded";
+  src: url("/fonts/material-symbols-rounded.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+}
+
+@font-face {
   font-family: Roboto;
   src: url("/fonts/roboto.woff2") format("woff2");
   font-weight: 400 700;

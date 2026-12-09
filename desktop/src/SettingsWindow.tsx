@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
+import { Icon } from "./Icon";
 import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
@@ -39,7 +40,7 @@ export function SettingsWindow() {
     <nav className="settings-navigation" aria-label={labels.settings}>
       {pages.map(item => <button key={item.id} className="navigation-item"
         aria-current={page === item.id ? "page" : undefined} aria-controls={item.id}
-        onClick={() => setPage(item.id)}>{item.label}</button>)}
+        onClick={() => setPage(item.id)}><Icon name={item.id} />{item.label}</button>)}
     </nav>
     <main className="settings-content">
       <section id="appearance" hidden={page !== "appearance"}>

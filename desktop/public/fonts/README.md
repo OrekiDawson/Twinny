@@ -1,5 +1,7 @@
 # Twinny 内置字体
 
+[Material Symbols Rounded](https://developers.google.com/fonts/docs/material_symbols) 使用 Google Fonts v390 的官方 WOFF2 子集，包含共享图标组件使用的字形，保留 20 光学尺寸、400 字重和填充轴。应用离线分发该资源及 [Apache 2.0 许可证](LICENSE-MaterialSymbols.txt)。
+
 | 文件 | 上游 Google Fonts 路径 | 许可证 |
 | --- | --- | --- |
 | `roboto.woff2` | `ofl/roboto/Roboto[wdth,wght].ttf` | `roboto-OFL.txt` |
