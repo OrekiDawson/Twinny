@@ -1,3 +1,5 @@
+@import "./theme-colors.css";
+
 @font-face {
   font-family: Roboto;
   src: url("/fonts/roboto.woff2") format("woff2");
@@ -25,18 +27,6 @@
 }
 
 :root {
-  color-scheme: dark;
-  --surface: #151b19;
-  --surface-raised: #202825;
-  --surface-selected: #2b443b;
-  --surface-input: #232d29;
-  --on-surface: #e1e9e4;
-  --on-surface-variant: #b5c5bd;
-  --outline: #798b82;
-  --outline-variant: #45564e;
-  --primary: #a0d5bf;
-  --on-primary: #163a2d;
-  --error: #ffb4ab;
   --font-ui: Roboto, "Noto Sans SC", sans-serif;
   --font-code: var(--font-code-override, "JetBrains Mono", monospace);
   --weight-regular: 400;
@@ -63,18 +53,4 @@
   --shape-menu: 12px;
   --shape-action: 999px;
   --duration-short: 140ms;
-}
-:root[data-theme="light"] {
-  color-scheme: light;
-  --surface: #eef2ee;
-  --surface-raised: #e3ebe5;
-  --surface-selected: #d2e7db;
-  --surface-input: #e3ebe5;
-  --on-surface: #202923;
-  --on-surface-variant: #48564f;
-  --outline: #60736a;
-  --outline-variant: #afbeb5;
-  --primary: #245c4d;
-  --on-primary: #f2fcf6;
-  --error: #9e2b22;
 }

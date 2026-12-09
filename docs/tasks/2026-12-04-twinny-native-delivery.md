@@ -46,6 +46,8 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 ### 跨平台 GUI 设计验收
 
+交付 [品牌及发行图标](../acceptance/platform-matrix.md#品牌及发行图标)。以 `#0078D4` 生成 HCT 色调及主题色，与已确认母版配套验收。同步双语 README，对实际生成、安装及运行的产品资源验收。优先验证 Windows 安装、升级、原生图标、深浅对比与显示缩放；macOS、Linux、Android、Web 随对应入口逐步交付。合法门禁及 PR 队列继续生效。
+
 按 [默认项目目录解析](../architecture/twinny.md#默认项目目录解析) 实测用户覆盖优先、系统路径缺失后明确选择、Unicode、空格、链接、重定向与语言独立。Windows 核对 Known Folder，Linux 按 XDG，macOS 按实际 Foundation API。保持系统配置、项目已有文件及个人助理目录。
 
 按 [会话与项目关联](../architecture/twinny.md#会话与项目关联) 验收首页输入、侧栏新建会话、自动独立目录、已存在项目、自定义名称及位置。Windows 核对重定向的 Documents，Linux 核对 XDG，macOS 核对原生目录。实测设置覆盖及恢复、并发防覆盖、无强制 Git、个人助理工作区和备份隔离、项目专属功能按状态显示。按实际官方协议验证活动任务不中断与权限范围一致。

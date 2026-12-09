@@ -31,7 +31,7 @@ code, pre, samp { font-family: var(--font-code); }
 .project-list, .chat-list { margin-block: 8px; }
 .project-list li, .chat-list li { padding: 0; border: 0; }
 button.project-row, button.session, button.navigation-item { display: block; width: 100%; text-align: start; font-weight: var(--weight-regular); padding: var(--space-2) var(--space-3); border-color: transparent; border-radius: var(--shape-menu); color: var(--on-surface); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-button[aria-pressed="true"], button[aria-current] { background: var(--surface-selected); }
+button[aria-pressed="true"], button[aria-current] { background: var(--surface-selected); color: var(--on-surface-selected); }
 button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight: var(--weight-medium); }
 .composer, .composer-status { margin-top: auto; }
 .messages li { padding-block: var(--space-4); border: 0; }

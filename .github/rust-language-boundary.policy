@@ -126,6 +126,7 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
+    "desktop/generate-theme.mjs": "生成桌面与各端共用的视觉色彩令牌",
     "desktop/index.html": "Tauri 桌面前端宿主页",
     "desktop/src/Icon.tsx": "官方通用图标的桌面展示组件",
     "desktop/src/ProviderPresets.tsx": "内置供应商预设的桌面展示与输入",
