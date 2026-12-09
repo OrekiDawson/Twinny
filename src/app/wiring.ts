@@ -1212,9 +1212,13 @@ function adaptCodexPool(pool: ProfileCodexAppServerPool) {
       input,
       cwd,
       timeoutMs,
-      reviewStartTimeoutMs
+      reviewStartTimeoutMs,
+      conversationKey
     }: Parameters<NonNullable<CodexBridge["执行原生命令"]>>[0]) =>
-      pool.get(profile).执行原生命令(input, cwd, timeoutMs, reviewStartTimeoutMs),
+      pool.get("host").执行原生命令(input, cwd, timeoutMs, reviewStartTimeoutMs, conversationKey, profile),
+    关停原生命令队列: async () => {
+      await Promise.allSettled(pool.listProfiles().map(profile => pool.get(profile).关停原生命令队列()));
+    },
     steerTurn: async ({
       profile,
       threadId,

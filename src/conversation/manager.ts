@@ -849,7 +849,9 @@ export interface CodexBridge {
     cwd: string;
     timeoutMs?: number;
     reviewStartTimeoutMs?: number;
+    conversationKey?: string;
   }): Promise<Kody执行结果>;
+  关停原生命令队列?(): Promise<void>;
 }
 
 export interface LarkResponder {
@@ -1344,8 +1346,8 @@ type WorkspaceCommandTarget =
 
 interface ConversationState {
   controlQueue: SerialQueue;
-  Kody命令队列: SerialQueue;
-  待执行Kody消息: Set<string>;
+  Kody工作树准备?: Promise<string>;
+  待投递Kody消息: Set<string>;
   submittedMessages: Map<string, IncomingLarkMessage>;
   processingMessage?: IncomingLarkMessage;
   active?: ActiveTurn;
@@ -1929,6 +1931,7 @@ export class ConversationManager {
       return;
     }
     this.shuttingDown = true;
+    const 原生队列关停 = this.options.codex.关停原生命令队列?.();
     for (const [key, job] of this.terminalCardRecoveryJobs) {
       if (!job.started) {
         this.terminalCardRecoveryJobs.delete(key);
@@ -1965,9 +1968,9 @@ export class ConversationManager {
       }
       state.submittedMessages.clear();
       state.processingMessage = undefined;
-      const 待执行Kody消息 = [...state.待执行Kody消息];
-      state.待执行Kody消息.clear();
-      await this.markMessagesFailedBestEffort(待执行Kody消息);
+      const 待投递 = [...state.待投递Kody消息];
+      state.待投递Kody消息.clear();
+      await this.markMessagesFailedBestEffort(待投递);
       state.queueNextMessage = false;
       await this.clearPendingMessagesBestEffort(state);
       await this.interruptSideTurnsForShutdown(state);
@@ -1976,6 +1979,7 @@ export class ConversationManager {
     }
 
     await Promise.all(cancelPromises);
+    await 原生队列关停;
     if (this.terminalCardRecovery) {
       await this.terminalCardRecovery.catch((error) => this.log.warn({ error }, "failed to finish terminal agent card recovery during shutdown"));
     }
@@ -2906,17 +2910,13 @@ export class ConversationManager {
         await this.markMessagesFailedBestEffort([message.messageId]);
         return;
       }
-      if (state.Kody命令队列.depth >= 4) {
+      if (state.待投递Kody消息.size >= 4) {
         await this.markMessagesFailedBestEffort([message.messageId]);
-        await this.handleSubmittedMessageFailure(message, new Error("当前会话的 Kody 命令队列已满，请稍后重试。"));
-        this.captureMessageReceived(state, context, message, route, state.pendingBatch.length);
+        await this.replyControlBestEffort(message.messageId, "工作区准备请求过多，请稍后重试。");
         return;
       }
-      state.待执行Kody消息.add(message.messageId);
-      void state.Kody命令队列.enqueue(async () => {
-        if (this.shuttingDown || !state.待执行Kody消息.has(message.messageId)) return;
-        await this.handleKodyCommand(state, 工作树, context, message, 原生命令输入, 收到时间);
-      }).catch(async (error) => {
+      state.待投递Kody消息.add(message.messageId);
+      void this.handleKodyCommand(state, 工作树, context, message, 原生命令输入, 收到时间).catch(async (error) => {
         await this.markMessagesFailedBestEffort([message.messageId]);
         await this.handleSubmittedMessageFailure(message, error);
       });
@@ -6076,13 +6076,13 @@ export class ConversationManager {
       }
     };
     if (!this.options.codex.执行原生命令) {
-      state.待执行Kody消息.delete(message.messageId);
+      state.待投递Kody消息.delete(message.messageId);
       await 发送结果("Kody 原生命令路由不可用，未执行任何审查请求。");
       await this.markMessagesCompletedBestEffort([message.messageId]);
       return;
     }
     const 未派发 = async (剩余时间: number) => {
-      state.待执行Kody消息.delete(message.messageId);
+      state.待投递Kody消息.delete(message.messageId);
       await 发送结果(剩余时间 <= 0
         ? "Kody 命令已在派发前过期，未执行任何审查请求。"
         : "Kody 命令剩余时间不足，未派发，也未执行任何审查请求。");
@@ -6095,21 +6095,28 @@ export class ConversationManager {
         await 未派发(初始剩余时间);
         return;
       }
-      const 工作树 = 工作树快照 ?? await this.options.workspaces.ensureWorkspace(context.conversationKey);
-      if (this.shuttingDown || !state.待执行Kody消息.has(message.messageId)) return;
+      if (!工作树快照 && !state.Kody工作树准备) {
+        state.Kody工作树准备 = Promise.resolve(this.options.workspaces.ensureWorkspace(context.conversationKey))
+          .finally(() => { state.Kody工作树准备 = undefined; });
+      }
+      const 已准备工作树 = await state.Kody工作树准备;
+      const 工作树 = 工作树快照 ?? 已准备工作树;
+      if (!工作树) throw new Error("Kody 工作树不可用");
+      if (this.shuttingDown || !state.待投递Kody消息.has(message.messageId)) return;
       const 精确剩余时间 = 120_000 - Math.max(0, performance.now() - 收到时间);
       if (精确剩余时间 < 1_000) {
         await 未派发(精确剩余时间);
         return;
       }
       const 剩余时间 = Math.floor(精确剩余时间);
-      state.待执行Kody消息.delete(message.messageId);
+      state.待投递Kody消息.delete(message.messageId);
       已交给原生桥 = true;
       const 结果 = await this.options.codex.执行原生命令({
         profile: profileForSender(this.options.config, message.senderOpenId),
         input: text,
         cwd: 工作树,
         timeoutMs: 剩余时间,
+        conversationKey: context.stateKey,
         reviewStartTimeoutMs: Math.max(0, 30_000 - Math.ceil(Math.max(0, performance.now() - 收到时间)))
       });
       const 显示 = typeof 结果.display === "string" && 结果.display.trim()
@@ -6117,8 +6124,12 @@ export class ConversationManager {
         : "Kody 命令已完成，但当前原生桥接未返回兼容展示；请更新 Twinny。";
       await 发送结果(显示);
     } catch (错误) {
-      if (!已交给原生桥 && (this.shuttingDown || !state.待执行Kody消息.delete(message.messageId))) return;
+      if (!已交给原生桥 && (this.shuttingDown || !state.待投递Kody消息.delete(message.messageId))) return;
       await 发送结果(`Kody 命令执行失败：${toErrorMessage(错误)}`);
+      if (错误 instanceof TwinnyError && ["COMMAND_BUSY", "COMMAND_EXPIRED", "COMMAND_UNAVAILABLE"].includes(错误.code)) {
+        await this.markMessagesFailedBestEffort([message.messageId]);
+        return;
+      }
     }
     await this.markMessagesCompletedBestEffort([message.messageId]);
   }
@@ -12545,8 +12556,7 @@ export class ConversationManager {
     }
     const state: ConversationState = {
       controlQueue: new SerialQueue(),
-      Kody命令队列: new SerialQueue(),
-      待执行Kody消息: new Set(),
+      待投递Kody消息: new Set(),
       submittedMessages: new Map(),
       suspendedActiveTurns: [],
       sideTurns: new Map(),

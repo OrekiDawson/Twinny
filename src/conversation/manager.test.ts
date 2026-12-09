@@ -6643,6 +6643,7 @@ describe("ConversationManager", () => {
       input: "/kody status --repo OrekiDawson/Twinny --pr 63",
       cwd: expect.any(String),
       timeoutMs: expect.any(Number),
+      conversationKey: expect.any(String),
       reviewStartTimeoutMs: expect.any(Number)
     });
     const 回复 = vi.mocked(lark.replyText).mock.calls[0]![1];
@@ -6674,96 +6675,31 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(lark.removeReaction).toHaveBeenCalledWith({ messageId: "m1", reactionId: "r_m1" }));
   });
 
-  it("serializes Kody commands and rejects requests beyond the queue limit", async () => {
-    const { repository } = createRepository();
+  it("hands subsequent requests to the native queue without waiting for the first result", async () => {
     const 首个结果 = deferred<{ display: string }>();
-    const codex = createCodex({
-      执行原生命令: vi.fn().mockImplementationOnce(() => 首个结果.promise).mockResolvedValue({ display: "完成" })
-    });
-    const lark = createLarkResponder();
-    const manager = createManager({ repository, codex, lark });
+    const 执行 = vi.fn().mockImplementationOnce(() => 首个结果.promise).mockResolvedValue({ display: "完成" });
+    const codex = createCodex({ 执行原生命令: 执行 });
+    const manager = createManager({ codex });
 
-    for (let 序号 = 1; 序号 <= 5; 序号++) {
-      manager.submitIncoming(message(`kody_${序号}`, "/kody status"));
+    manager.submitIncoming(message("kody_first", "/kody status"));
+    manager.submitIncoming(message("kody_second", "/kody help"));
+    await waitForExpect(() => expect(执行).toHaveBeenCalledTimes(2));
+    const [第一项, 第二项] = 执行.mock.calls.map(([参数]) => 参数);
+    expect(第一项).toMatchObject({ input: "/kody status", conversationKey: expect.any(String) });
+    expect(第二项).toMatchObject({ input: "/kody help", conversationKey: 第一项.conversationKey });
+    首个结果.resolve({ display: "完成" });
+  });
+
+  it.each(["COMMAND_BUSY", "COMMAND_EXPIRED", "COMMAND_UNAVAILABLE"])(
+    "marks a command rejected by the native queue as failed (%s)", async (code) => {
+      const { repository } = createRepository();
+      const codex = createCodex({ 执行原生命令: vi.fn().mockRejectedValue(new TwinnyError("未派发", code)) });
+      const manager = createManager({ repository, codex });
+      manager.submitIncoming(message("kody_rejected", "/kody status"));
+      await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_rejected"]));
+      expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
     }
-    await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_5"]));
-    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
-    首个结果.resolve({ display: "完成" });
-    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["kody_4"]));
-    expect(codex.执行原生命令).toHaveBeenCalledTimes(4);
-  });
-
-  it("deducts Kody queue time from the execution timeout", async () => {
-    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
-    const { repository } = createRepository();
-    const 首个结果 = deferred<{ display: string }>();
-    const codex = createCodex({
-      执行原生命令: vi.fn().mockImplementationOnce(() => 首个结果.promise).mockResolvedValue({ display: "完成" })
-    });
-    const manager = createManager({ repository, codex });
-    manager.submitIncoming(message("kody_first", "/kody status"));
-    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
-    manager.submitIncoming(message("kody_second", "/kody status"));
-    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ larkMessageId: "kody_second" })
-    ));
-    单调时钟桩.mockReturnValue(5_000);
-    首个结果.resolve({ display: "完成" });
-    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(codex.执行原生命令!).mock.calls[1]![0]).toMatchObject({
-      timeoutMs: 115_000, reviewStartTimeoutMs: 25_000
-    });
-  });
-
-  it("does not dispatch Kody commands that expire while queued", async () => {
-    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
-    const { repository } = createRepository();
-    const 首个结果 = deferred<{ display: string }>();
-    const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
-    const lark = createLarkResponder();
-    const 确保工作区 = vi.fn(() => "/tmp/twinny/workspace");
-    const manager = createManager({ repository, codex, lark, ensureWorkspace: 确保工作区 });
-
-    manager.submitIncoming(message("kody_first", "/kody status"));
-    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
-    manager.submitIncoming(message("kody_expired", "/kody review"));
-    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ larkMessageId: "kody_expired" })
-    ));
-    单调时钟桩.mockReturnValue(121_000);
-    首个结果.resolve({ display: "完成" });
-    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
-      "kody_expired", expect.stringContaining("派发前过期")
-    ));
-    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
-    expect(确保工作区).toHaveBeenCalledTimes(1);
-    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_expired"]);
-  });
-
-  it("reports insufficient Kody time separately from an expired deadline", async () => {
-    const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
-    const { repository } = createRepository();
-    const 首个结果 = deferred<{ display: string }>();
-    const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
-    const lark = createLarkResponder();
-    const 确保工作区 = vi.fn(() => "/tmp/twinny/workspace");
-    const manager = createManager({ repository, codex, lark, ensureWorkspace: 确保工作区 });
-
-    manager.submitIncoming(message("kody_first", "/kody status"));
-    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
-    manager.submitIncoming(message("kody_short", "/kody review"));
-    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ larkMessageId: "kody_short" })
-    ));
-    单调时钟桩.mockReturnValue(119_500);
-    首个结果.resolve({ display: "完成" });
-    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
-      "kody_short", expect.stringContaining("剩余时间不足")
-    ));
-    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
-    expect(确保工作区).toHaveBeenCalledTimes(1);
-    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_short"]);
-  });
+  );
 
   it("does not dispatch a Kody command when workspace preparation exhausts its deadline", async () => {
     const 单调时钟桩 = vi.spyOn(performance, "now").mockReturnValue(0);
@@ -6834,23 +6770,12 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalled();
   });
 
-  it("marks queued Kody commands failed during shutdown", async () => {
-    const { repository } = createRepository();
-    const 首个结果 = deferred<{ display: string }>();
-    const codex = createCodex({ 执行原生命令: vi.fn(() => 首个结果.promise) });
-    const manager = createManager({ repository, codex });
-
-    manager.submitIncoming(message("kody_1", "/kody status"));
-    await waitForExpect(() => expect(codex.执行原生命令).toHaveBeenCalledTimes(1));
-    manager.submitIncoming(message("kody_2", "/kody status"));
-    await waitForExpect(() => expect(repository.insertLarkMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ larkMessageId: "kody_2" })
-    ));
-    await manager.shutdown();
-    expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["kody_2"]);
-    首个结果.resolve({ display: "完成" });
-    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["kody_1"]));
-    expect(codex.执行原生命令).toHaveBeenCalledTimes(1);
+  it("drains the native Kody queue at the start of shutdown", async () => {
+    const 原生关停 = vi.fn(async () => {});
+    const manager = createManager({ codex: createCodex({ 关停原生命令队列: 原生关停 }) });
+    const 关停 = manager.shutdown();
+    expect(原生关停).toHaveBeenCalledOnce();
+    await 关停;
   });
 
   it("sends Kody group results only to the requesting user", async () => {

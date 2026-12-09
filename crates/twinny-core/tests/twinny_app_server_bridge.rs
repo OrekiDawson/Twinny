@@ -315,6 +315,30 @@ fn 旧目标入口拒绝请求且不写入上游() {
 }
 
 #[test]
+fn 关停_kody队列继续处理其他桥接请求() {
+    let (mut 桥, 目录) = 启动();
+    桥.send(json!({"type":"command/drain"}));
+    let 截止 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 10_000;
+    桥.send(json!({
+        "type":"command/execute","requestId":"held","input":"/kody help",
+        "cwd":目录,"actorProfile":"host","deadlineEpochMs":截止,"conversationKey":"p2p"
+    }));
+    let 结果 = 桥.next();
+    assert_eq!(结果["requestId"], "held");
+    assert_eq!(结果["error"]["code"], "COMMAND_UNAVAILABLE");
+    assert_eq!(结果["error"]["outcomeUnknown"], false);
+    桥.send(json!({"type":"send","message":{"id":1,"method":"initialize","params":{}}}));
+    assert_eq!(桥.next()["message"]["id"], 1);
+    关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(目录).unwrap();
+}
+
+#[test]
 fn 桥接统一解析kody命令且无效目标返回稳定错误() {
     let (mut 桥, dir) = 启动();
     let 不存在的工作树 = dir.join("不存在的工作树");

@@ -372,7 +372,8 @@ export class 原生命令调用 {
     工作树: string,
     超时: number,
     调用者: "host" | "guest",
-    写入启动预算 = 30_000
+    写入启动预算 = 30_000,
+    会话键?: string
   ): Promise<Kody执行结果> {
     if (!输入 || Buffer.byteLength(输入) > 命令输入上限 || !工作树 ||
         !Number.isSafeInteger(超时) || 超时 < 1_000 || 超时 > 120_000 ||
@@ -399,6 +400,7 @@ export class 原生命令调用 {
         input: 输入,
         cwd: 工作树,
         actorProfile: 调用者,
+        conversationKey: 会话键,
         deadlineEpochMs: 截止时间,
         reviewStartDeadlineEpochMs: 当前时间 + Math.min(写入启动预算, 超时)
       }).catch((错误) => {
@@ -408,6 +410,10 @@ export class 原生命令调用 {
           : new TwinnyError("Kody command outcome is unknown", "COMMAND_OUTCOME_UNKNOWN", 错误));
       });
     });
+  }
+
+  关停排队(): Promise<void> {
+    return this.传输.发送控制({ type: "command/drain" });
   }
 
   处理事件(事件: unknown): boolean {
