@@ -19,6 +19,8 @@ import "./style.css";
 
 type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
+type ResumeTarget = { provider: string; model: string; receiver: string; binding: string };
+type ReconnectResult = { status: "confirm"; target: ResumeTarget } | { status: "connected"; history: History };
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
@@ -125,7 +127,7 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, reconnect }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
@@ -136,6 +138,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     pick: () => void; remove: (id: number) => void;
     surface: React.RefObject<HTMLDivElement | null>;
   };
+  reconnect?: { run: () => void; message: string; cancel?: () => void };
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim() && (!goalMode || [...草稿.trim()].length <= 4000);
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : goalMode ? t.goalControl.saveGoal : t.send;
@@ -176,7 +179,13 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
         </button>
       </div>
     </div>
-    {!支持发送 && <p className="composer-status" id="composer-availability">{t.sendUnavailable}</p>}
+    {!支持发送 && <div className="composer-status" id="composer-availability">
+      <span role="status">{reconnect?.message ?? t.sendUnavailable}</span>
+      {reconnect && <div className="composer-resume-actions">
+        {reconnect.cancel && <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.cancel}>{t.cancelResumeChat}</button>}
+        <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.cancel ? t.confirmResumeChat : t.reconnectChat}</button>
+      </div>}
+    </div>}
   </form>;
 }
 
@@ -246,6 +255,8 @@ function App() {
   const modelSelection = modelOverride?.context === modelContext ? modelOverride.choice : null;
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [resumeProblem, setResumeProblem] = useState<"resumeProviderChanged" | "resumeEndpointUnverified" | "resumeGoalActive" | "resumeFailed" | null>(null);
+  const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
   const [trayStatus, setTrayStatus] = useState(false);
   const conversationStream = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -522,6 +533,8 @@ function App() {
     }
   }
   async function openSession(id: string) {
+    setResumeProblem(null);
+    setResumeTarget(null);
     setGoalMode(false);
     setGoalProblem(null);
     setModelProblem(null);
@@ -550,7 +563,35 @@ function App() {
     catch { setHistoryError(true); }
     finally { setOpening(false); }
   }
+  async function reconnectChat() {
+    if (!history || !scope || busy || history.can_send) return;
+    const id = history.id;
+    const confirmed = resumeTarget;
+    setResumeProblem(null);
+    setResumeTarget(null);
+    setOpening(true);
+    try {
+      const reconnected = await invoke<ReconnectResult>("reconnect_session", { id, scope, confirmed });
+      if (reconnected.status === "confirm") {
+        setResumeTarget(reconnected.target);
+        return;
+      }
+      setHistory(current => current?.id === id ? reconnected.history : current);
+      setTurnError(null);
+      requestAnimationFrame(() => promptInput.current?.focus());
+    } catch (error) {
+      if (error === "result_unknown" || error === "cleanup_failed") setTurnError("turnUnknown");
+      else if (error === "resume_provider_changed") setResumeProblem("resumeProviderChanged");
+      else if (error === "resume_endpoint_unverified") setResumeProblem("resumeEndpointUnverified");
+      else if (error === "resume_goal_active") setResumeProblem("resumeGoalActive");
+      else setResumeProblem("resumeFailed");
+    } finally {
+      setOpening(false);
+    }
+  }
   function clearChat(保留草稿 = false) {
+    setResumeProblem(null);
+    setResumeTarget(null);
     if (!保留草稿) setGoalMode(false);
     setGoalProblem(null);
     setModelProblem(null);
@@ -984,6 +1025,12 @@ function App() {
             <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
           </div>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
+            reconnect={scope && !archived && !history.can_send && !turnError ? {
+              run: () => void reconnectChat(),
+              cancel: resumeTarget ? () => setResumeTarget(null) : undefined,
+              message: resumeTarget ? t.resumeContext.replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
+                : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : t.historyReadOnly,
+            } : undefined}
             goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
             发送受限={!!turnError || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
             发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}

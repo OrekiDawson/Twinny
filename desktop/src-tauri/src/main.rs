@@ -6,6 +6,7 @@ mod attachments;
 mod launch_intent;
 mod native_menu;
 mod retry;
+mod session_resume;
 mod window_chrome;
 #[cfg(windows)]
 mod windows_lifecycle;
@@ -1072,18 +1073,22 @@ async fn new_chat(
     let _命令名额 = 生命周期.接收命令()?;
     #[cfg(not(windows))]
     let _ = app;
-    let (目录, 助理权限) = match scope {
-        ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
-            let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
-            let 权限 = 路径.读取权限().map_err(|_| "assistant_permission_unavailable")?;
-            Ok::<_, &'static str>((路径.准备工作目录().map_err(directory_error)?, Some(权限)))
-        }).await.map_err(|_| "working_directory_unavailable")??,
-        项目 => (chat_scope_directory(项目).await?, None),
-    };
+    let (目录, 助理权限) = 准备聊天范围(scope).await?;
     let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, model.as_ref()).await?;
     历史.can_send = true;
     运行时.0.lock().await.insert(历史.id.clone(), 线程);
     Ok(历史)
+}
+
+async fn 准备聊天范围(scope: ChatScope) -> Result<(PathBuf, Option<个人助理权限>), &'static str> {
+    match scope {
+        ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
+            let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
+            let 权限 = 路径.读取权限().map_err(|_| "assistant_permission_unavailable")?;
+            Ok::<_, &'static str>((路径.准备工作目录().map_err(directory_error)?, Some(权限)))
+        }).await.map_err(|_| "working_directory_unavailable")?,
+        项目 => Ok((chat_scope_directory(项目).await?, None)),
+    }
 }
 
 async fn 创建活动线程(
@@ -1698,7 +1703,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

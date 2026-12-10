@@ -11,17 +11,18 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tauri = { version = "2", features = ["dbus"] }
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["time"] }
 twinny-core = { path = "../../crates/twinny-core" }
+url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-url = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace]
