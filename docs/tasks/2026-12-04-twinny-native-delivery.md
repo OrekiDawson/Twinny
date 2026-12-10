@@ -8,6 +8,8 @@
 
 官方 Codex CLI/App Server 是唯一执行引擎。
 
+Windows 首版验证新建会话能自动分配独立的系统 Documents/Codex 项目目录，且支持已有项目、用户选择根目录及恢复系统默认。独立个人助理目录、完整访问默认值及主动降权按 [会话工作目录](../architecture/twinny.md#会话工作目录) 验收，实际权限由官方 Codex 运行时响应核对。
+
 Twinny 的正式宿主系统为 Windows、Linux、macOS，交付 CLI、TUI、GUI、Web、飞书、微信、Android 接口七类入口；长期架构与权限边界以 AGENTS.md 的产品语义与架构规则为准。
 
 P0 优先交付作者能够日常使用的 Windows 原生开发工作台，恢复真实 AD MOD 双端持续开发能力：Rust 核心生产链路、官方 Codex 会话与 Goal/Steer、Shell、并发与异常恢复（含可配置重试次数）、非默认配置域隔离、飞书远程交互、最小可用桌面 GUI、普通用户无黑框及可安装更新的真实发行产物；不依赖 Hermes 或额外通用 Agent 才能完成开发调度。
@@ -33,6 +35,22 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 使用真实配置验收默认值来源、单项及整组恢复、固定默认值相等时置灰、继承型设置按有无显式覆盖置灰、设置与配置域隔离、重启后持久化及既有生效机制。包含组合项的交付需验证复选框可同时启用、互斥选项只保留一个值，以及整组恢复范围。用显式值恰好等于继承值的设置验证单项和整组恢复均能清除对应覆盖，随后调整上游默认值，确认该设置随之生效。变更前后核对认证、Provider、MCP、Skills、会话及个人数据保留情况。
 
 ### 跨平台 GUI 设计验收
+
+将自主产品、UI 与 UX 设计纳入 Windows P0。重要界面先运行、实际操作和截图检查，主动修正视觉比例、信息层级、布局密度、控件冗余及操作成本，再按 [自主设计与运行验收](../acceptance/platform-matrix.md#自主设计与运行验收) 接受 GitHub Kody 专项设计复审。使用既定 MD3、MiSans、Material Symbols Rounded 和 `#0078D4` 视觉规范，保持原子交付。
+
+按 [字体资源规范](../policies/gui-fonts.md) 接入原始 MiSans、L3 和地区字形，核对固定哈希、私有加载、随包许可、关于页署名及离线构建。按 [紧凑标题栏与菜单](../acceptance/platform-matrix.md#紧凑标题栏与菜单) 整合 Windows、Linux 菜单，Windows 实机验证原有操作、标题栏命中、系统窗口菜单、最大化、Snap Layout、键盘与 DPI。其他平台分别按实际运行验收。
+
+按 [项目选择与输入区](../acceptance/platform-matrix.md#项目选择与输入区) 落实单一项目入口、加号菜单及稳定底栏。Windows 实机验证默认分配、新建与已有项目、自定义路径、中文路径、附件和首次实际发送。按 [结构化交互界面](../acceptance/platform-matrix.md#结构化交互界面) 交付 Plan、Clarify、Approval 与 Goal，覆盖真实创建、回复、编辑、暂停、继续、清除、会话切换和重启恢复。只报告实际运行验证通过的操作。
+
+按 [协议交互能力与交付状态](../policies/runtime-interactions.md) 主动核对官方新能力并持续补齐交互。Windows P0 完成核心会话控制、终端、工具、Diff、Git 与当前项目 GitHub、CI/CD、Kody 及异常恢复。使用真实 Git 仓库、GitHub PR 和独立审查记录对照多个工具途径，验证状态、失败、取消及重连。
+
+按 [原生文件选择](../acceptance/platform-matrix.md#原生文件选择) 验收原生附件及项目目录选择、多选、过滤、保存、取消、Unicode 与父窗口。Linux 实测 GTK 和 Qt 桌面，包括 KDE Plasma Wayland/X11 与 GNOME Wayland，独立于 Windows 首版交付。
+
+按 [会话工作台](../acceptance/platform-matrix.md#会话工作台) 完成整体布局、主题与状态，覆盖 [输入法与文本编辑](../acceptance/platform-matrix.md#输入法与文本编辑) 的真实候选操作。适用 GUI 验收与编译、协议回归分别记录证据。
+
+Windows 首版执行 [真实模型与异常 Provider 验收](../policies/供应商认证与安全规则.md#真实模型与异常-provider-验收)。正常和异常配置域独立，先验隔离，再运行最小付费测试与可控故障矩阵。以真实 GUI 完成低风险任务，并在基础稳定后用 Twinny 承担可独立验收的小型仓库任务，沿用 Git、PR、CI 和 Kody 门禁。
+
+Windows P0 先交付供应商故障与恢复的业务状态，包括 503、限流、断流、未知结果及已核实恢复。按 [业务状态与恢复](../policies/runtime-interactions.md#业务状态与恢复) 和 [会话工作台](../acceptance/platform-matrix.md#会话工作台) 审查各结构化交互，再按独立目标补齐各类组件。每个恢复入口核验真实请求、保留历史及是否发生重复副作用。
 
 按 [跨平台 GUI 设计](../acceptance/platform-matrix.md#跨平台-gui-设计) 验收已支持平台及功能的文案、布局与交互。Windows Alpha 验收首版工作台、设置、Kody、菜单、安装更新及对话框，进一步输入、选择或打开对话框的菜单项可用省略号。Linux、macOS 随对应桌面交付验证完整操作名称。Android 随既有阶段验收简洁文案、MD3 移动布局、触控可达性、返回、键盘、安全区域及横竖屏。Web 随其交付验证实际桌面和移动布局的文案及输入交互。
 
@@ -64,7 +82,7 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
   每组接管后同 PR 删除旧实现；合格即合并、自动发布可下载 Alpha 并核验 SHA-256，不等到全部 P1/P2 完成。
   首版验收目标是作者无需 Hermes 即可日常监督和控制 Codex 开发；仅在实际通过验收后宣称可用，不因赶进度降低门禁或提前发布稳定版。
 2. P1：P0 可用后按 [专题任务与验收依据](#3-专题任务与验收依据) 滚动完成其余原生迁移、完整 MD3 GUI、轻量管理 CLI、官方 Codex TUI 直启、统一控制 API、共享 Web、Android 接口及基于 Maid Native 的 MD3 Expressive 原生客户端、文字/图片/文件完整交互、微信、工具管理、三大宿主系统原生安装与 Nix；P2 推进语音、其他高级多模态和体验优化。复用已完成基础设施，不重复开发；P0 不削减正式产品路线，后续继续执行原 Goal。
-3. 全程按 [开发与协作规则](../policies/development.md) 和 [CI 与发行规则](../policies/ci-release.md) 执行 PR 收口、最小充分验证、强制门禁及 CD；保留 Windows、Linux、macOS 适用的 CI 门禁。P0 产品验收限定于 Windows 首版范围，其他平台的原生安装和桌面界面以及 Windows 完整桌面界面随 P1 对应功能交付验收，完整任务书验收仍覆盖全部平台。核实实际发行资产、下载及 SHA-256。冻结非必要新增范围，不反复规划架构。报告真实功能、生产切换、测试、合并及发行证据，历史状态保存在 Issue/PR，不写入任务书。
+3. 全程按 [开发与协作规则](../policies/development.md) 和 [CI 与发行规则](../policies/ci-release.md) 执行 PR 收口、最小充分验证、强制门禁及 CD。首个正式稳定版本交付前，Twinny 同时开放的 PR（含草稿）最多 8 个，动态安排相互独立的 Rust、GUI、功能集成、发行及工程增量，按依赖顺序合并。达到上限优先清理现有 PR。使用 GitHub PR 的 Kody 自动审查与复审，以 main 为基线并使用 Balanced 与现行 UI/UX 专项规则。稳定版交付后由用户重新评估额度；保留 Windows、Linux、macOS 适用的 CI 门禁。P0 产品验收限定于 Windows 首版范围，其他平台的原生安装和桌面界面以及 Windows 完整桌面界面随 P1 对应功能交付验收，完整任务书验收仍覆盖全部平台。核实实际发行资产、下载及 SHA-256。冻结非必要新增范围，不反复规划架构。报告真实功能、生产切换、测试、合并及发行证据，历史状态保存在 Issue/PR，不写入任务书。
 
 ## 3. 专题任务与验收依据
 
@@ -127,3 +145,7 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 ## 5. 入口兼容性
 
 原路径 `AGENTS.md` 和本任务书不更名、不删除；历史提及“第 2–8 节”的任务在上述专题文件中逐项查阅。更细的验证和持续开发流程见专题文档，已有 Issue/PR 中的完成和阻塞记录以远端实际状态为准。
+
+## 当前 P0：PR 队列专项收口
+
+以已合入 main 的 [Kody 原生路由与审查同步](https://github.com/OrekiDawson/Twinny/pull/108) 为基础，完成 Windows 桌面、飞书入口与发行验收。继续按既有 Issue 推进通用桥接及飞书附件，保留已经拆分的成果与审查记录。优先处理迁移守卫、Windows 回归及审查竞态等实际阻断。按 [PR 范围锁定与超期强制收口](../policies/development.md#长期规范pr-范围锁定与超期强制收口) 执行全队列 2/4 小时规则和首版 8 个专项额度。继承 Windows 七天高可用交付目标、现有 Goal、Thread、累计计时及成果，保持原交付时限和门禁。
