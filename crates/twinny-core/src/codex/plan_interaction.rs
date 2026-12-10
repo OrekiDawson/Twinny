@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub enum PlanStepStatus {
+enum 计划步骤状态 {
     Pending,
     InProgress,
     Completed,
@@ -12,13 +12,20 @@ pub enum PlanStepStatus {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlanStep {
     step: String,
-    status: PlanStepStatus,
+    status: 计划步骤状态,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlanProgress {
     explanation: Option<String>,
     plan: Vec<PlanStep>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct 计划执行目标 {
+    pub turn_id: String,
+    pub item_id: String,
 }
 
 pub fn 匹配计划进度(event: &Value, thread: &str, turn: &str) -> Option<PlanProgress> {
@@ -29,35 +36,67 @@ pub fn 匹配计划进度(event: &Value, thread: &str, turn: &str) -> Option<Pla
     {
         return None;
     }
-    let report: PlanProgress = serde_json::from_value(params.clone()).ok()?;
-    if report.plan.len() > 100
-        || report
-            .plan
-            .iter()
-            .any(|step| step.step.is_empty() || step.step.len() > 4096)
-        || report
-            .explanation
-            .as_ref()
-            .is_some_and(|text| text.len() > 8192)
-    {
+    let steps = params["plan"].as_array()?;
+    if steps.len() > 100 {
         return None;
     }
-    Some(report)
+    let explanation = match params.get("explanation") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_str().filter(|text| text.len() <= 8192)?.to_owned()),
+    };
+    let plan = steps
+        .iter()
+        .map(|step| {
+            let text = step["step"]
+                .as_str()
+                .filter(|text| !text.is_empty() && text.len() <= 4096)?;
+            let status = match step["status"].as_str()? {
+                "pending" => 计划步骤状态::Pending,
+                "inProgress" => 计划步骤状态::InProgress,
+                "completed" => 计划步骤状态::Completed,
+                _ => return None,
+            };
+            Some(PlanStep {
+                step: text.to_owned(),
+                status,
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some(PlanProgress { explanation, plan })
 }
 
-pub fn 最新可执行计划(turns: &[Value]) -> Option<&str> {
-    let turn = turns.last()?;
+pub fn 最新可执行计划(thread: &Value, expected_thread: &str) -> Option<计划执行目标> {
+    if expected_thread.is_empty() || thread["id"].as_str() != Some(expected_thread) {
+        return None;
+    }
+    let turn = thread["turns"].as_array()?.last()?;
     if turn["status"] != "completed" || !turn["completedAt"].as_i64().is_some_and(|time| time > 0) {
         return None;
     }
-    turn["items"].as_array()?.iter().rev().find(|item| {
-        item["type"] == "plan"
-            && item["text"]
-                .as_str()
-                .is_some_and(|text| !text.trim().is_empty())
-    })?["id"]
+    let item = turn["items"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|item| item["type"] == "plan")?;
+    item["text"]
         .as_str()
-        .filter(|id| !id.is_empty())
+        .filter(|text| !text.trim().is_empty())?;
+    Some(计划执行目标 {
+        turn_id: turn["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256)?
+            .to_owned(),
+        item_id: item["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256)?
+            .to_owned(),
+    })
+}
+
+pub fn 计划确认仍有效(
+    thread: &Value, expected_thread: &str, target: &计划执行目标
+) -> bool {
+    最新可执行计划(thread, expected_thread).as_ref() == Some(target)
 }
 
 pub fn 官方协作模式(plan: bool, model: &str, effort: Option<&str>) -> Value {
@@ -82,16 +121,30 @@ mod tests {
         let event = json!({"method":"turn/plan/updated","params":{"threadId":"t","turnId":"r","explanation":null,"plan":[{"step":"检查输入","status":"pending"}]}});
         assert!(匹配计划进度(&event, "t", "r").is_some());
         assert!(匹配计划进度(&event, "t", "another").is_none());
-        let mut turn = json!({"status":"completed","items":[{"type":"plan","id":"proposal","text":"检查输入"}]});
-        assert_eq!(最新可执行计划(std::slice::from_ref(&turn)), None);
-        turn["completedAt"] = json!(41);
+        let mut thread = json!({"id":"t","turns":[{"id":"r","status":"completed","items":[{"type":"plan","id":"proposal","text":"检查输入"}]}]});
+        assert_eq!(最新可执行计划(&thread, "t"), None);
+        thread["turns"][0]["completedAt"] = json!(41);
+        let target = 最新可执行计划(&thread, "t").unwrap();
         assert_eq!(
-            最新可执行计划(std::slice::from_ref(&turn)),
-            Some("proposal")
+            target,
+            计划执行目标 {
+                turn_id: "r".into(),
+                item_id: "proposal".into()
+            }
         );
-        assert_eq!(
-            最新可执行计划(&[turn, json!({"status":"failed","completedAt":42,"items":[]})]),
-            None
-        );
+        assert!(计划确认仍有效(&thread, "t", &target));
+        assert!(!计划确认仍有效(&thread, "other-thread", &target));
+        thread["turns"][0]["id"] = json!("another-turn");
+        assert!(!计划确认仍有效(&thread, "t", &target));
+        thread["turns"][0]["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"plan","id":"new","text":" "}));
+        assert_eq!(最新可执行计划(&thread, "t"), None);
+        thread["turns"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"failed","status":"failed","completedAt":42,"items":[]}));
+        assert_eq!(最新可执行计划(&thread, "t"), None);
     }
 }
