@@ -15,7 +15,6 @@ pub struct 生命周期 {
     停止: watch::Sender<bool>,
     命令名额: Semaphore,
     确认中: AtomicBool,
-    中文: AtomicBool,
 }
 
 impl Default for 生命周期 {
@@ -24,7 +23,6 @@ impl Default for 生命周期 {
             停止: watch::channel(false).0,
             命令名额: Semaphore::new(并发上限 as usize),
             确认中: AtomicBool::new(false),
-            中文: AtomicBool::new(false),
         }
     }
 }
@@ -53,7 +51,6 @@ impl 生命周期 {
 pub fn 安装托盘(
     app: &AppHandle,
     文案: &serde_json::Value,
-    语言: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let 菜单文案 = &文案["nativeMenu"];
     let 菜单项 = |编号: &str, 名称: &serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
@@ -73,9 +70,6 @@ pub fn 安装托盘(
         .separator()
         .item(&退出)
         .build()?;
-    app.state::<生命周期>()
-        .中文
-        .store(语言 == "zh-CN", Ordering::Release);
     if let Some(已有) = app.tray_by_id(托盘) {
         已有.set_menu(Some(菜单))?;
         return Ok(());
@@ -124,18 +118,10 @@ pub fn 窗口关闭(窗口: &Window, 事件: &WindowEvent) {
 }
 
 pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
-    let 语言 = if app.state::<生命周期>().中文.load(Ordering::Acquire) {
-        "zh-CN"
-    } else {
-        "en-US"
-    };
     match 编号 {
         "tray-quit" => 请求退出(app),
-        "tray-settings" => {
-            crate::appearance::open_settings_window(app, 语言);
-        }
         "tray-show" => 恢复工作台(app),
-        "tray-new" | "tray-assistant" | "tray-running" => {
+        "tray-new" | "tray-assistant" | "tray-running" | "tray-settings" => {
             恢复工作台(app);
             let _ = app.emit_to("main", "twinny:native-menu", 编号);
         }

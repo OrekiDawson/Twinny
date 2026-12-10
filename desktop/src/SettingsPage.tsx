@@ -1,28 +1,40 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, type SymbolName } from "./Icon";
 import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
 import { settingsTiming, settingsPaint } from "./settingsTiming";
-import { useAppearance, type LanguagePreference, type ThemePreference } from "./theme";
+import type { LanguagePreference, ThemePreference, ThemeState } from "./theme";
+import type messages from "./messages.json";
+import { AboutSettings } from "./AboutSettings";
 
-type SettingsPage = "appearance" | "models" | "assistant" | "advanced";
+type Labels = typeof messages["en-US"];
+export const settingsPages = ["appearance", "models", "assistant", "advanced", "about"] as const;
+export type SettingsPage = typeof settingsPages[number];
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
 
-export function SettingsWindow() {
-  const { appearance, unavailable, labels } = useAppearance();
-  useEffect(() => {
-    settingsTiming("settings-renderer");
-    const paint = listen("twinny:settings-shown", () => settingsPaint("settings-paint"));
-    void paint.then(() => invoke("show_ready_window")).catch(() => undefined);
-    return () => { void paint.then(stop => stop(), () => undefined); };
+export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels }: {
+  page: SettingsPage; selectPage: (page: SettingsPage) => void; close: () => void;
+  appearance: ThemeState | null; unavailable: boolean; labels: Labels;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    settingsPaint("settings-paint");
   }, []);
-  const [page, setPage] = useState<SettingsPage>("appearance");
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [page]);
+
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (appearance && page === "appearance" && !saving) settingsPaint("settings-editable");
+  }, [appearance, page, saving]);
+
   const [个人助理权限, 设置助理权限] = useState<权限快照>();
   const [权限错误, 设置权限错误] = useState(false);
   useEffect(() => {
@@ -51,6 +63,7 @@ export function SettingsWindow() {
     { id: "models", label: labels.settingsPages.models, icon: "providers" },
     { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
+    { id: "about", label: labels.nativeMenu.about, icon: "info" },
   ];
 
   async function updateSettings(command: string, value: Record<string, string | null>) {
@@ -67,18 +80,22 @@ export function SettingsWindow() {
 
   const setTheme = (preference: ThemePreference) => updateSettings("set_theme_preference", { preference });
   const setLanguage = (language: LanguagePreference) =>
-    updateSettings("set_language_preference", { language, systemLocale: navigator.language });
+    updateSettings("set_language_preference", { language });
   const setProjectRoot = (choose: boolean) =>
     updateSettings("set_project_root", { title: choose ? labels.projectStorage.choose : null });
 
-  return <div className="settings-window">
+  return <div className="settings-route">
     <nav className="settings-navigation" aria-label={labels.settings}>
+      <button type="button" className="navigation-item icon-label settings-back" onClick={close}>
+        <Icon name="back" /><span className="button-label">{labels.returnToWorkbench}</span>
+      </button>
       {pages.map(item => <button key={item.id} className="navigation-item icon-label"
         aria-current={page === item.id ? "page" : undefined} aria-controls={item.id}
-        onClick={() => { settingsTiming("category-click"); setPage(item.id); settingsPaint("category-paint"); }}><Icon name={item.icon} filled={page === item.id} />
+        onClick={() => { if (page !== item.id) { settingsTiming("category-click"); selectPage(item.id); settingsPaint("category-paint"); } }}><Icon name={item.icon} filled={page === item.id} />
         <span className="button-label">{item.label}</span></button>)}
     </nav>
-    <main className="settings-content">
+    <main className="settings-content" ref={content}>
+      <h1 ref={heading} tabIndex={-1} className="settings-title">{pages.find(item => item.id === page)?.label}</h1>
       <section id="appearance" aria-label={labels.appearance.title} hidden={page !== "appearance"}>
         {!appearance && !unavailable && <p role="status">{labels.loadingLocalSettings}</p>}
         {appearance && <div className="setting-row">
@@ -152,6 +169,9 @@ export function SettingsWindow() {
         {failed && <p role="alert">{labels.appearance.unavailable}</p>}
         <h2>{labels.retry.title}</h2>
         {page === "advanced" && <RetrySettings labels={labels.retry} />}
+      </section>
+      <section id="about" aria-label={labels.nativeMenu.about} hidden={page !== "about"}>
+        {page === "about" && <AboutSettings labels={labels.about} />}
       </section>
     </main>
   </div>;

@@ -20,7 +20,7 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
             .ok_or_else(|| std::io::Error::other("missing native menu label"))
     };
     #[cfg(windows)]
-    crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
+    crate::windows_lifecycle::安装托盘(app, &messages[locale])?;
     if uses_workbench_menu(&app.state::<crate::window_chrome::WindowChrome>()) {
         return Ok(());
     }

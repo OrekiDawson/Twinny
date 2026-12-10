@@ -74,7 +74,7 @@ async fn project_repositories(
 }
 
 #[tauri::command]
-fn open_review_link(window: tauri::WebviewWindow, address: String) -> Result<(), &'static str> {
+fn open_external_link(window: tauri::WebviewWindow, address: String) -> Result<(), &'static str> {
     use tauri_plugin_opener::OpenerExt;
 
     attachments::check_window(&window)?;
@@ -1131,7 +1131,7 @@ async fn allocate_project(
 async fn assistant_permission(
     window: tauri::WebviewWindow, permission: Option<个人助理权限>,
 ) -> Result<Value, &'static str> {
-    if window.label() != appearance::SETTINGS_WINDOW { return Err("invalid_window"); }
+    attachments::check_window(&window)?;
     tokio::task::spawn_blocking(move || -> std::io::Result<_> {
         let 路径 = personal_workspace::个人助理目录::从环境解析()?;
         if let Some(权限) = permission {
@@ -1786,7 +1786,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, appearance::prepare_settings, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_review_link, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

@@ -6,8 +6,7 @@ import { containsComposingInput, isCompositionKey, observeInputComposition } fro
 import messages from "./messages.json";
 import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { reviewField } from "./review";
-import { SettingsWindow } from "./SettingsWindow";
-import { AboutDialog } from "./AboutDialog";
+import { SettingsPage, settingsPages, type SettingsPage as SettingsCategory } from "./SettingsPage";
 import { settingsPaint, settingsTiming } from "./settingsTiming";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
@@ -40,6 +39,13 @@ type History = { id: string; status: string | null; recovered_turn_status: strin
   can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
   planning: boolean; executable_plan: string | null;
   entries: { kind: string; text: string; plan_id?: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
+function readSettingsRoute(): SettingsCategory | null {
+  const path = location.hash;
+  if (path === "#/settings") return "appearance";
+  const page = path.slice("#/settings/".length);
+  return path.startsWith("#/settings/") ? settingsPages.find(item => item === page) ?? null : null;
+}
+
 function recentProjects(): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem("twinny.projects") ?? "[]");
@@ -153,7 +159,8 @@ function App() {
   const [canSend, setCanSend] = useState(false);
   const [platform, setPlatform] = useState<DesktopPlatform>("other");
   const [quitConfirmation, setQuitConfirmation] = useState(false);
-  const [aboutOpen, setAboutOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<SettingsCategory | null>(readSettingsRoute);
+  const settingsReturn = useRef<HTMLElement | null>(null);
   const [hostReady, setHostReady] = useState(false);
   const [integratedTitleBar, setIntegratedTitleBar] = useState(false);
   const [workbenchMenu, setWorkbenchMenu] = useState(false);
@@ -181,16 +188,35 @@ function App() {
   }, []);
   const { appearance, unavailable, locale, labels: t } = useAppearance();
   useShowReadyWindow(hostReady && (!!appearance || unavailable));
-  async function openSettings() {
-    settingsTiming("settings-click");
-    settingsPaint("settings-feedback");
-    setMenuError(null);
-    try {
-      await invoke("open_settings", { locale });
-    } catch {
-      setMenuError("nativeMenuUnavailable");
-    }
+  function routeToSettings(page: SettingsCategory | null) {
+    window.history.replaceState(null, "", page ? "#/settings/" + page : location.pathname + location.search);
+    setSettingsPage(page);
   }
+
+  function openSettings(page: SettingsCategory = "appearance") {
+    if (document.querySelector("dialog:modal")) return;
+    if (!settingsPage) {
+      settingsReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      settingsTiming("settings-click");
+      settingsPaint("settings-feedback");
+    }
+    routeToSettings(page);
+  }
+
+  function returnToWorkbench() {
+    routeToSettings(null);
+    requestAnimationFrame(() => {
+      const previous = settingsReturn.current;
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      else promptInput.current?.focus({ preventScroll: true });
+    });
+  }
+
+  useEffect(() => {
+    const update = () => setSettingsPage(readSettingsRoute());
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
@@ -837,9 +863,8 @@ function App() {
     let active = true;
     const subscription = listen<string>("twinny:native-menu", event => {
       if (!active) return;
-      if (event.payload === "about") setAboutOpen(true);
-      if (event.payload === "settings-unavailable") setMenuError("nativeMenuUnavailable");
-      if (event.payload === "settings") void menuActions.current.openSettings();
+      if (event.payload === "about") menuActions.current.openSettings("about");
+      if (event.payload === "settings" || event.payload === "tray-settings") menuActions.current.openSettings();
       if (event.payload === "tray-quit-confirm") setQuitConfirmation(true);
       if (event.payload === "open-project") void menuActions.current.pickProject();
       if (event.payload === "tray-new") menuActions.current.showNewChat();
@@ -906,11 +931,11 @@ function App() {
   </Composer>;
 
   return <PlatformUX.Provider value={platform}><div className="app" onKeyDown={event => {
-    if (!isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
+    if (!settingsPage && !isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
   }}>
     <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
       <button type="button" ref={navigationTrigger} className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
-        aria-controls="workspace-navigation" aria-expanded={navigationVisible}
+        aria-controls="workspace-navigation" aria-expanded={navigationVisible} disabled={settingsPage !== null}
         onClick={() => {
           if (窄窗口 && !navigationVisible) setReviewVisible(false);
           setNavigationVisible(!navigationVisible);
@@ -918,12 +943,14 @@ function App() {
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
       {workbenchMenu && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
-        openSettings={() => void openSettings()} about={() => setAboutOpen(true)} />}
+        openSettings={openSettings} about={() => openSettings("about")} />}
       {integratedTitleBar && <span className="workbench-drag-region" ref={titleBar.drag} aria-hidden="true" />}
       {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
         maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
     </header>
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
+    <div className="desktop-route-body">
+      <div className="workbench-route" inert={settingsPage !== null} data-inactive={settingsPage !== null || undefined}>
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
     {modelProblem && <p className="workbench-alert" role="status">{t.composerModel[modelProblem]}</p>}
     {goalProblem && <p className="workbench-alert" role="status">{t.goalControl[goalProblem]}</p>}
@@ -1096,12 +1123,13 @@ function App() {
         </div>
       </aside>}
     </main>
-    {aboutOpen && <AboutDialog labels={t.about} close={() => setAboutOpen(false)} />}
+      </div>
+      {settingsPage && <SettingsPage page={settingsPage} selectPage={routeToSettings} close={returnToWorkbench}
+        appearance={appearance} unavailable={unavailable} labels={t} />}
+    </div>
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
   </div></PlatformUX.Provider>;
 }
 
 observeInputComposition();
-createRoot(document.getElementById("root")!).render(
-  location.hash === "#settings" ? <SettingsWindow /> : <App />,
-);
+createRoot(document.getElementById("root")!).render(<App />);

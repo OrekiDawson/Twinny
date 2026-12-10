@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useId, useRef, useState } from "react";
-import { DialogActions, showConfirmation } from "./DialogActions";
+import { useEffect, useRef, useState } from "react";
 import type messages from "./messages.json";
 import logo from "../src-tauri/icons/128x128.png";
 
@@ -13,9 +12,7 @@ type Update = { status: "available"; version: string; url: string; prerelease: b
 const repository = "https://github.com/OrekiDawson/Twinny";
 const miSansLicense = "https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%E4%BA%A7%E6%9D%83%E8%AE%B8%E5%8F%AF%E5%8D%8F%E8%AE%AE.pdf";
 
-export function AboutDialog({ labels: t, close }: { labels: Labels; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const title = useId();
+export function AboutSettings({ labels: t }: { labels: Labels }) {
   const [build, setBuild] = useState<Build | null>(null);
   const [buildFailed, setBuildFailed] = useState(false);
   const [update, setUpdate] = useState<Update | "checking" | "failed" | null>(null);
@@ -24,7 +21,6 @@ export function AboutDialog({ labels: t, close }: { labels: Labels; close: () =>
 
   useEffect(() => {
     mounted.current = true;
-    showConfirmation(dialog.current);
     void invoke<Build>("about_info").then(value => { if (mounted.current) setBuild(value); },
       () => { if (mounted.current) setBuildFailed(true); });
     return () => { mounted.current = false; };
@@ -32,7 +28,7 @@ export function AboutDialog({ labels: t, close }: { labels: Labels; close: () =>
 
   function open(url: string) {
     setFeedback("");
-    void invoke("open_review_link", { address: url }).catch(() => { if (mounted.current) setFeedback(t.linkFailed); });
+    void invoke("open_external_link", { address: url }).catch(() => { if (mounted.current) setFeedback(t.linkFailed); });
   }
 
   async function check() {
@@ -56,10 +52,10 @@ export function AboutDialog({ labels: t, close }: { labels: Labels; close: () =>
   const revision = build?.commit ?? "main";
   const result = typeof update === "object" ? update : null;
 
-  return <dialog className="project-picker-dialog about-dialog" ref={dialog} aria-labelledby={title} onClose={close}>
+  return <div className="about-settings">
     <header className="about-heading">
       <img src={logo} width={58} height={58} alt="" />
-      <div><h2 id={title}>Twinny</h2>{build && <p>{build.version}</p>}</div>
+      <div><h2>Twinny</h2>{build && <p>{build.version}</p>}</div>
     </header>
     <p>{t.description}</p>
     <p className="about-credit">{t.developer} · OrekiDawson</p>
@@ -98,6 +94,5 @@ export function AboutDialog({ labels: t, close }: { labels: Labels; close: () =>
           }}>{t.copy}</button></>}
     </details>
     {feedback && <p role="status">{feedback}</p>}
-    <DialogActions dismiss={{ label: t.close, run: () => dialog.current?.close() }} />
-  </dialog>;
+  </div>;
 }

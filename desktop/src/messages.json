@@ -1,6 +1,7 @@
 {
   "en-US": {
     "loadingLocalSettings": "Loading local settings…",
+    "returnToWorkbench": "Back to workbench",
     "about": {
       "description": "An AI development workbench and personal assistant for local and distributed work.",
       "developer": "Maintainer",
@@ -452,6 +453,7 @@
   },
   "zh-CN": {
     "loadingLocalSettings": "正在读取本地设置…",
+    "returnToWorkbench": "返回工作台",
     "about": {
       "description": "面向本地与多设备协作的 AI 开发工作台和个人助理。",
       "developer": "维护者",

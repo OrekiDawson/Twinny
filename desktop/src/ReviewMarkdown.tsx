@@ -53,7 +53,7 @@ export function ReviewLink({ href, children, failed }: { href: string; children:
   return <><a href={address} title={address} onClick={event => {
     event.preventDefault();
     setError(false);
-    void invoke("open_review_link", { address }).catch(() => setError(true));
+    void invoke("open_external_link", { address }).catch(() => setError(true));
   }} onAuxClick={event => event.preventDefault()}>{children}</a>
     {error && <span role="alert"> {failed}</span>}
   </>;

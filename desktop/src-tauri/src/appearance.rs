@@ -1,23 +1,12 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{
-    AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WindowEvent};
 
-pub const SETTINGS_WINDOW: &str = "settings";
 const CHANGE_EVENT: &str = "twinny:appearance-changed";
-const WIDTH: f64 = 900.0;
-const HEIGHT: f64 = 680.0;
-const MIN_WIDTH: f64 = 400.0;
-const MIN_HEIGHT: f64 = 360.0;
 
 fn 记录设置耗时(阶段: &str, 时间戳: f64) {
     let Some(日志) = std::env::var_os("TWINNY_SETTINGS_TIMING") else {
@@ -28,28 +17,16 @@ fn 记录设置耗时(阶段: &str, 时间戳: f64) {
     }
 }
 
-fn 设置耗时(阶段: &str) {
-    let 时间戳 = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
-        * 1000.0;
-    记录设置耗时(阶段, 时间戳);
-}
-
 #[tauri::command]
 pub fn record_settings_timing(window: WebviewWindow, stage: String, timestamp: f64) {
-    if matches!(window.label(), "main" | SETTINGS_WINDOW)
+    if window.label() == "main"
         && timestamp.is_finite()
         && matches!(
             stage.as_str(),
             "settings-click"
                 | "settings-feedback"
-                | "settings-renderer"
-                | "appearance-request"
-                | "appearance-ready"
-                | "settings-font-ready"
                 | "settings-paint"
+                | "settings-editable"
                 | "category-click"
                 | "category-paint"
         )
@@ -105,24 +82,11 @@ impl ThemePreference {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-struct Geometry {
-    width: f64,
-    height: f64,
-}
-
-impl Geometry {
-    fn valid_size(self) -> bool {
-        (MIN_WIDTH..=1800.0).contains(&self.width) && (MIN_HEIGHT..=1400.0).contains(&self.height)
-    }
-}
-
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
     theme: ThemePreference,
     language: LanguagePreference,
-    geometry: Option<Geometry>,
     project_root: Option<PathBuf>,
 }
 
@@ -130,9 +94,6 @@ pub struct Appearance {
     path: PathBuf,
     preferences: Mutex<Preferences>,
     写入: Mutex<()>,
-    settings_creation: Mutex<()>,
-    settings_ready: AtomicBool,
-    settings_requested: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -160,9 +121,6 @@ impl Appearance {
             path,
             preferences: Mutex::new(preferences),
             写入: Mutex::new(()),
-            settings_creation: Mutex::new(()),
-            settings_ready: AtomicBool::new(false),
-            settings_requested: AtomicBool::new(false),
         })
     }
 
@@ -213,28 +171,6 @@ impl Appearance {
             .preferences
             .lock()
             .map_err(|_| "appearance_unavailable")? = 更新;
-        Ok(())
-    }
-
-    fn 记住窗口尺寸(window: &WebviewWindow) -> tauri::Result<()> {
-        if window.is_minimized()? || window.is_maximized()? || window.is_fullscreen()? {
-            return Ok(());
-        }
-        let size = window
-            .inner_size()?
-            .to_logical::<f64>(window.scale_factor()?);
-        let 尺寸 = Geometry {
-            width: size.width,
-            height: size.height,
-        };
-        if 尺寸.valid_size() {
-            let app = window.app_handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = app
-                    .state::<Appearance>()
-                    .更新偏好(|偏好| 偏好.geometry = Some(尺寸));
-            });
-        }
         Ok(())
     }
 }
@@ -310,9 +246,7 @@ pub async fn set_project_root(
     window: WebviewWindow,
     title: Option<String>,
 ) -> Result<(), &'static str> {
-    if window.label() != SETTINGS_WINDOW {
-        return Err("invalid_window");
-    }
+    super::attachments::check_window(&window)?;
     let directory = match title {
         Some(title) => {
             let Some(directory) = super::select_directory(window, title).await? else {
@@ -346,11 +280,8 @@ pub async fn set_language_preference(
     app: AppHandle,
     window: WebviewWindow,
     language: LanguagePreference,
-    system_locale: String,
 ) -> Result<(), &'static str> {
-    if window.label() != SETTINGS_WINDOW {
-        return Err("invalid_window");
-    }
+    super::attachments::check_window(&window)?;
     let 写入应用 = app.clone();
     tokio::task::spawn_blocking(move || {
         写入应用
@@ -359,13 +290,8 @@ pub async fn set_language_preference(
     })
     .await
     .map_err(|_| "appearance_unavailable")??;
-    let result = app
-        .emit(CHANGE_EVENT, ())
-        .map_err(|_| "appearance_update_unavailable");
-    let title =
-        settings_title(language.locale(&system_locale)).map_err(|_| "window_unavailable")?;
-    window.set_title(&title).map_err(|_| "window_unavailable")?;
-    result
+    app.emit(CHANGE_EVENT, ())
+        .map_err(|_| "appearance_update_unavailable")
 }
 
 #[tauri::command]
@@ -375,9 +301,7 @@ pub async fn set_theme_preference(
     state: tauri::State<'_, Appearance>,
     preference: ThemePreference,
 ) -> Result<(), &'static str> {
-    if window.label() != SETTINGS_WINDOW {
-        return Err("invalid_window");
-    }
+    super::attachments::check_window(&window)?;
     let 写入应用 = app.clone();
     tokio::task::spawn_blocking(move || {
         写入应用
@@ -393,157 +317,16 @@ pub async fn set_theme_preference(
 
 #[tauri::command]
 pub fn show_ready_window(window: WebviewWindow) -> Result<(), &'static str> {
-    let app = window.app_handle();
-    match window.label() {
-        SETTINGS_WINDOW => {
-            let state = app.state::<Appearance>();
-            state.settings_ready.store(true, Ordering::Release);
-            显示设置(&window)
-        }
-        "main" => {
-            crate::window_layout::居中显示(&window, None).map_err(|_| "window_unavailable")?;
-            #[cfg(windows)]
-            crate::launch_intent::工作台就绪(app);
-            Ok(())
-        }
-        _ => Err("invalid_window"),
-    }
-}
-
-fn 显示设置(window: &WebviewWindow) -> Result<(), &'static str> {
-    let app = window.app_handle();
-    let state = app.state::<Appearance>();
-    if !state.settings_ready.load(Ordering::Acquire)
-        || !state.settings_requested.swap(false, Ordering::AcqRel)
-    {
-        return Ok(());
-    }
-    let parent = app.get_webview_window("main");
-    crate::window_layout::居中显示(window, parent.as_ref()).map_err(|_| "window_unavailable")?;
-    window.unminimize().map_err(|_| "window_unavailable")?;
-    window.set_focus().map_err(|_| "window_unavailable")?;
-    设置耗时("settings-shown");
-    let _ = window.emit("twinny:settings-shown", ());
-    Ok(())
-}
-
-fn settings_title(locale: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let labels: serde_json::Value = serde_json::from_str(include_str!("../../src/messages.json"))?;
-    let language = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
-    Ok(labels[language]["settings"]
-        .as_str()
-        .ok_or_else(|| io::Error::other("missing settings label"))?
-        .to_owned())
-}
-
-fn 准备设置(
-    app: &AppHandle,
-    locale: &str,
-    显示: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if 显示 {
-        设置耗时("settings-host-request");
-    }
-    let appearance = app.state::<Appearance>();
-    let _creation = appearance
-        .settings_creation
-        .lock()
-        .map_err(|_| io::Error::other("settings window unavailable"))?;
-    if 显示 {
-        appearance.settings_requested.store(true, Ordering::Release);
-    }
-    if let Some(window) = app.get_webview_window(SETTINGS_WINDOW) {
-        return 显示设置(&window).map_err(|错误| io::Error::other(错误).into());
-    }
-    设置耗时("settings-create-start");
-    let title = settings_title(locale)?;
-    let preferences = appearance.偏好快照().map_err(io::Error::other)?;
-    let geometry = preferences
-        .geometry
-        .filter(|geometry| geometry.valid_size());
-    let parent = app.get_webview_window("main");
-    let initial_theme = preferences
-        .theme
-        .native()
-        .or_else(|| parent.as_ref().and_then(|window| window.theme().ok()));
-    let 主题名 = if initial_theme == Some(Theme::Light) {
-        "light"
-    } else {
-        "dark"
-    };
-    appearance.settings_ready.store(false, Ordering::Release);
-    let builder = WebviewWindowBuilder::new(app, SETTINGS_WINDOW, WebviewUrl::App("index.html#settings".into()))
-        .title(title)
-        .inner_size(geometry.map_or(WIDTH, |geometry| geometry.width), geometry.map_or(HEIGHT, |geometry| geometry.height))
-        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
-        .prevent_overflow()
-        .focused(false)
-        .visible(false)
-        .initialization_script(format!(
-            "document.addEventListener('DOMContentLoaded', () => {{ document.documentElement.dataset.theme = '{主题名}'; document.documentElement.lang = '{locale}'; }}, {{ once: true }});"
-        ))
-        .theme(preferences.theme.native());
-    crate::window_layout::和父窗口关联(builder, parent.as_ref())?.build()?;
-    设置耗时("settings-create-finished");
-    Ok(())
-}
-
-pub(crate) fn open_settings_window(app: &AppHandle, locale: &str) {
-    let app = app.clone();
-    let locale = 安全语言(locale);
-    tauri::async_runtime::spawn_blocking(move || {
-        if 准备设置(&app, locale, true).is_err() {
-            let _ = app.emit_to("main", "twinny:native-menu", "settings-unavailable");
-        }
-    });
-}
-
-fn 安全语言(locale: &str) -> &'static str {
-    if locale == "zh-CN" { "zh-CN" } else { "en-US" }
-}
-
-#[tauri::command]
-pub async fn prepare_settings(
-    app: AppHandle,
-    window: WebviewWindow,
-    locale: String,
-) -> Result<(), &'static str> {
     super::attachments::check_window(&window)?;
-    tokio::task::spawn_blocking(move || {
-        准备设置(&app, 安全语言(&locale), false).map_err(|_| "settings_window_unavailable")
-    })
-    .await
-    .map_err(|_| "settings_window_unavailable")?
-}
-
-#[tauri::command]
-pub async fn open_settings(
-    app: AppHandle,
-    window: WebviewWindow,
-    locale: String,
-) -> Result<(), &'static str> {
-    super::attachments::check_window(&window)?;
-    tokio::task::spawn_blocking(move || {
-        准备设置(&app, 安全语言(&locale), true).map_err(|_| "settings_window_unavailable")
-    })
-    .await
-    .map_err(|_| "settings_window_unavailable")?
+    crate::window_layout::居中显示(&window, None).map_err(|_| "window_unavailable")?;
+    #[cfg(windows)]
+    crate::launch_intent::工作台就绪(window.app_handle());
+    Ok(())
 }
 
 pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
-    match event {
-        WindowEvent::CloseRequested { api, .. } if window.label() == SETTINGS_WINDOW => {
-            if let Some(settings) = window.app_handle().get_webview_window(SETTINGS_WINDOW) {
-                let _ = Appearance::记住窗口尺寸(&settings);
-                if settings.hide().is_ok() {
-                    api.prevent_close();
-                }
-            }
-        }
-        WindowEvent::ThemeChanged(_) if window.label() == "main" => {
-            let _ = window.app_handle().emit(CHANGE_EVENT, ());
-        }
-        _ => {}
+    if matches!(event, WindowEvent::ThemeChanged(_)) && window.label() == "main" {
+        let _ = window.app_handle().emit(CHANGE_EVENT, ());
     }
 }
 

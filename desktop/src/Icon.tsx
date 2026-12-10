@@ -9,6 +9,8 @@ const symbols = {
   search: 0xef7a,
   send: 0xe5d8,
   expand: 0xe5cf,
+  back: 0xe5c4,
+  info: 0xe88e,
   archive: 0xe149,
   refresh: 0xe5d5,
   appearance: 0xe40a,

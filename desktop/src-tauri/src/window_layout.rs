@@ -1,14 +1,4 @@
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow, WebviewWindowBuilder};
-
-pub fn 和父窗口关联<'a>(
-    builder: WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>,
-    parent: Option<&WebviewWindow>,
-) -> tauri::Result<WebviewWindowBuilder<'a, tauri::Wry, tauri::AppHandle>> {
-    match parent {
-        Some(parent) => builder.parent(parent),
-        None => Ok(builder),
-    }
-}
+use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 
 pub fn 居中显示(window: &WebviewWindow, parent: Option<&WebviewWindow>) -> tauri::Result<()> {
     if !系统管理定位()

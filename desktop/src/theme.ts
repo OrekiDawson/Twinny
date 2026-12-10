@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import messages from "./messages.json";
-import { settingsTiming } from "./settingsTiming";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type Locale = keyof typeof messages;
@@ -28,9 +27,7 @@ export function useAppearance() {
     const refresh = async () => {
       const request = ++generation;
       try {
-        if (location.hash === "#settings") settingsTiming("appearance-request");
         const value = await invoke<ThemeState>("theme_state", { systemLocale: navigator.language });
-        if (location.hash === "#settings") settingsTiming("appearance-ready");
         if (!active || request !== generation) return;
         document.documentElement.dataset.theme = value.effective;
         document.documentElement.lang = value.locale;
@@ -65,12 +62,7 @@ export function useShowReadyWindow(ready: boolean) {
     const font = document.fonts.load(`400 1rem ${face}`).catch(() => undefined);
     let timer = 0;
     void Promise.race([font, new Promise<void>(resolve => { timer = window.setTimeout(resolve, 1500); })])
-      .then(() => {
-        if (!active) return;
-        void invoke("show_ready_window").then(() => {
-          if (location.hash !== "#settings") return invoke("prepare_settings", { locale: document.documentElement.lang });
-        }).catch(() => undefined);
-      })
+      .then(() => { if (active) void invoke("show_ready_window").catch(() => undefined); })
       .finally(() => window.clearTimeout(timer));
     return () => { active = false; window.clearTimeout(timer); };
   }, [ready]);
