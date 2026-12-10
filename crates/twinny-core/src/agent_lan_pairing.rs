@@ -429,7 +429,8 @@ impl LanPairingChannel {
         };
         let 暂存结果 = tokio::time::timeout(有效期, async {
             let storage = trust.clone();
-            let 版本 = tokio::task::spawn_blocking(move || storage.配对版本())
+            let 对端 = *self.peer_key().as_bytes();
+            let 版本 = tokio::task::spawn_blocking(move || storage.配对版本(&对端))
                 .await
                 .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
                 .map_err(LanPairingError::DeviceStorage)?;
