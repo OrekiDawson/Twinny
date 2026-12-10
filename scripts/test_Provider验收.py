@@ -52,10 +52,20 @@ class Provider验收测试(unittest.TestCase):
                 patch("发行渠道.GitHub接口") as 接口, \
                 patch("Provider验收.获取并校验候选验收", return_value="passed") as 校验, \
                 contextlib.redirect_stdout(输出):
-            main(["12", self.sha])
+            self.assertEqual(main(["12", self.sha]), 0)
         接口.assert_called_once_with("test-token")
         校验.assert_called_once_with(接口.return_value, "test-token", 12, self.sha, 1475715305)
         self.assertEqual(输出.getvalue(), "Provider 验收状态：passed\n")
+
+    def test_命令行报告阻塞或未运行且退出失败(self):
+        for 状态 in ("blocked", "not_run"):
+            输出 = io.StringIO()
+            with self.subTest(status=状态), patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                    patch("发行渠道.GitHub接口"), \
+                    patch("Provider验收.获取并校验候选验收", return_value=状态), \
+                    contextlib.redirect_stdout(输出):
+                self.assertEqual(main(["12", self.sha]), 1)
+            self.assertEqual(输出.getvalue(), f"Provider 验收状态：{状态}\n")
 
     def test_命令行缺少令牌时拒绝(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, "缺少 GitHub 令牌"):
@@ -218,6 +228,18 @@ class Provider验收测试(unittest.TestCase):
             下载.side_effect = None
             下载.reset_mock()
 
+            class 复核期间重跑接口(接口):
+                def 请求(self, 路径, 超时=30):
+                    响应 = super().请求(路径, 超时=超时)
+                    if 路径 == "/actions/artifacts/78":
+                        运行.update(run_attempt=2, status="queued", conclusion=None)
+                    return 响应
+
+            with self.assertRaisesRegex(ValueError, "运行已变化"):
+                获取并校验候选验收(复核期间重跑接口(), "test-token", 12, self.sha, 56)
+            运行.update(run_attempt=1, status="completed", conclusion="success")
+            下载.reset_mock()
+
             class 已删除接口(接口):
                 def 请求(self, 路径, 超时=30):
                     if 路径 == "/actions/artifacts/78":
@@ -277,7 +299,7 @@ class Provider验收测试(unittest.TestCase):
         响应 = {
             "/actions/workflows/provider-acceptance.yml": {"id": 34, "path": ".github/workflows/provider-acceptance.yml", "state": "active"},
             "/actions/runs/12": 运行,
-            "/actions/runs/12/artifacts?per_page=100": {"total_count": 1, "artifacts": [产物]},
+            "/actions/runs/12/artifacts?name=provider-acceptance&per_page=100": {"total_count": 1, "artifacts": [产物]},
             "/actions/artifacts/78": 产物,
         }
         请求 = []
@@ -305,7 +327,7 @@ class Provider验收测试(unittest.TestCase):
             接口._基址 = f"http://127.0.0.1:{服务器.server_port}"
             with patch("Provider验收.下载验收产物", return_value=数据):
                 self.assertEqual(获取并校验候选验收(接口, "isolated-test", 12, self.sha, 56), "passed")
-            self.assertEqual([路径 for 路径, _ in 请求], list(响应)[:3] + ["/actions/workflows/provider-acceptance.yml", "/actions/runs/12", "/actions/artifacts/78"])
+            self.assertEqual([路径 for 路径, _ in 请求], list(响应)[:3] + ["/actions/workflows/provider-acceptance.yml", "/actions/artifacts/78", "/actions/runs/12"])
             self.assertTrue(all(令牌 == "Bearer isolated-test" for _, 令牌 in 请求))
         finally:
             服务器.shutdown()
@@ -398,7 +420,7 @@ class Provider验收测试(unittest.TestCase):
 
         客户端 = 接口({"total_count": 1, "artifacts": [产物]})
         self.assertEqual(查询验收元数据(客户端, 12, self.sha, 56, 34), (运行, 产物))
-        self.assertEqual(客户端.路径, ["/actions/runs/12", "/actions/runs/12/artifacts?per_page=100"])
+        self.assertEqual(客户端.路径, ["/actions/runs/12", "/actions/runs/12/artifacts?name=provider-acceptance&per_page=100"])
         for 列表 in ({"total_count": 0, "artifacts": []},
                    {"total_count": 2, "artifacts": [产物, 产物]},
                    {"total_count": 101, "artifacts": [产物]}):
