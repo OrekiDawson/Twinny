@@ -2,9 +2,10 @@ import { useId, useEffect, useRef, useState } from "react";
 import { isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
 
-export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment, goalLabel, pickGoal }: {
+export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment, goalLabel, pickGoal, planLabel, pickPlan }: {
   label: string; attachmentLabel: string; disabled: boolean; pickAttachment: () => void;
   goalLabel: string; pickGoal?: () => void;
+  planLabel: string; pickPlan?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -52,6 +53,8 @@ export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment, 
         onClick={() => { close(); pickAttachment(); }}>
         <Icon name="attachFile" />{attachmentLabel}
       </button>
+      {pickPlan && <button type="button" data-composer-add-item className="quiet-button icon-label" disabled={disabled}
+        onClick={() => { close(); pickPlan(); }}><Icon name="plan" />{planLabel}</button>}
       {pickGoal && <button type="button" data-composer-add-item className="quiet-button icon-label" disabled={disabled}
         onClick={() => { close(); pickGoal(); }}>
         <Icon name="goal" />{goalLabel}

@@ -12,6 +12,7 @@ import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
 import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
+import { SessionPlan, type PlanProgress } from "./SessionPlan";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
@@ -24,11 +25,12 @@ type ReconnectResult = { status: "confirm"; target: ResumeTarget } | { status: "
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
-type TurnDraft = { text: string; attachmentIds: number[]; model: ModelChoice | null };
+type TurnDraft = { text: string; attachmentIds: number[]; model: ModelChoice | null; plan: boolean; executePlan: string | null };
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
   can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
-  entries: { kind: string; text: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
+  planning: boolean; executable_plan: string | null;
+  entries: { kind: string; text: string; plan_id?: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
@@ -127,12 +129,13 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, reconnect }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, planMode, selectPlan, cancelPlan, reconnect }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
   停止?: () => void; 等待停止?: boolean;
   goalMode: boolean; selectGoal?: () => void; cancelGoal: () => void;
+  planMode: boolean; selectPlan?: () => void; cancelPlan: () => void;
   attachments: {
     files: DraftAttachment[]; error: AttachmentError | null;
     pick: () => void; remove: (id: number) => void;
@@ -149,13 +152,13 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     <div className="composer-surface" ref={attachments.surface}>
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
-        placeholder={goalMode ? t.goalControl.prompt : 新聊天 ? t.firstPrompt : t.followupPrompt}
+        placeholder={goalMode ? t.goalControl.prompt : planMode ? t.planControl.prompt : 新聊天 ? t.firstPrompt : t.followupPrompt}
         maxLength={65536} rows={新聊天 ? 3 : 2} />
-      {goalMode && <div className="composer-goal-mode">
-        <Icon name="goal" />
-        <span>{t.goalControl.mode}</span>
-        <button type="button" className="quiet-button attachment-remove" aria-label={t.goalControl.leave}
-          title={t.goalControl.leave} disabled={操作中} onClick={cancelGoal}><Icon name="close" /></button>
+      {(goalMode || planMode) && <div className="composer-goal-mode">
+        <Icon name={goalMode ? "goal" : "plan"} />
+        <span>{goalMode ? t.goalControl.mode : t.planControl.mode}</span>
+        <button type="button" className="quiet-button attachment-remove" aria-label={goalMode ? t.goalControl.leave : t.planControl.leave}
+          title={goalMode ? t.goalControl.leave : t.planControl.leave} disabled={操作中} onClick={goalMode ? cancelGoal : cancelPlan}><Icon name="close" /></button>
       </div>}
       {attachments.files.length > 0 && <ul className="composer-attachments" aria-label={t.attachments}>
         {attachments.files.map(file => <li className="attachment-chip" key={file.id}>
@@ -170,7 +173,8 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
       <div className="composer-toolbar">
         <div className="composer-context">
           {支持发送 && <ComposerAdd label={t.composerAdd} attachmentLabel={t.attachFiles}
-            disabled={操作中} pickAttachment={attachments.pick} goalLabel={t.goal} pickGoal={goalMode ? undefined : selectGoal} />}
+            disabled={操作中} pickAttachment={attachments.pick} goalLabel={t.goal} pickGoal={goalMode ? undefined : selectGoal}
+            planLabel={t.planControl.mode} pickPlan={planMode ? undefined : selectPlan} />}
           {工具区}
         </div>
         <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
@@ -292,6 +296,9 @@ function App() {
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [goalMode, setGoalMode] = useState(false);
+  const [planMode, setPlanMode] = useState(false);
+  const [planProgress, setPlanProgress] = useState<PlanProgress | null>(null);
+  const [planProblem, setPlanProblem] = useState<"unavailable" | "changed" | null>(null);
   const [goalSaving, setGoalSaving] = useState(false);
   const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | "readTimedOut" | "writerUnavailable" | null>(null);
   const goalSavingRef = useRef(false);
@@ -393,8 +400,15 @@ function App() {
     }
   }
   function chooseGoalMode() {
+    setPlanMode(false);
     setGoalMode(true);
     setGoalProblem(null);
+    promptInput.current?.focus();
+  }
+  function choosePlanMode() {
+    setGoalMode(false);
+    setPlanMode(true);
+    setPlanProblem(null);
     promptInput.current?.focus();
   }
   function cancelGoalMode() {
@@ -456,9 +470,12 @@ function App() {
     }
   }
 
-  async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope) {
+  async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: string | null = null) {
     if (!chat.can_send || !text.trim() || opening || pendingAttachment.current) return;
-    const draft: TurnDraft = { text, attachmentIds: draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection };
+    const draft: TurnDraft = { text, attachmentIds: executePlan ? [] : draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection,
+      plan: !executePlan && planMode, executePlan };
+    setPlanProgress(null);
+    setPlanProblem(null);
     setOpening(true);
     setModelProblem(null);
     setTurnError(null);
@@ -476,8 +493,10 @@ function App() {
       if (event.kind === "running") {
         activeTurn = event.turn_id;
         设置可停止轮次(activeTurn);
+        if (executePlan) setPlanMode(false);
       }
       if (!activeTurn || event.turn_id !== activeTurn) return;
+      if (event.kind === "plan_progress" && event.plan) setPlanProgress(event.plan);
       if (event.kind === "approval" && event.approval) {
         设置待审批(event.approval);
         设置审批失败(false);
@@ -501,10 +520,12 @@ function App() {
     try {
       const updated = await invoke<History>("send_turn", { id: chat.id, draft, onEvent });
       setHistory(updated);
+      setPlanMode(updated.planning);
+      if (updated.executable_plan) setPlanProgress(null);
       if (updated.model_selection_applied === false) setModelProblem("unconfirmed");
       if (draft.model && updated.model_settings) setModelOverride(null);
       void refreshGoal(chat.id);
-      if (!updated.preserve_draft) {
+      if (!updated.preserve_draft && !executePlan) {
         setPrompt(current => current === text ? "" : current);
         discardDraftAttachments(draft.attachmentIds);
       }
@@ -514,6 +535,10 @@ function App() {
       if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
       else if (scope && !archived) void refreshSessions(scope);
     } catch (error) {
+      if (error === "plan_unavailable" || error === "plan_changed") {
+        setPlanProblem(error === "plan_changed" ? "changed" : "unavailable");
+        return;
+      }
       if (error === "modelListUnavailable" || error === "modelSelectionChanged") {
         setModelProblem(error === "modelListUnavailable" ? "unavailable" : "changed");
         return;
@@ -536,6 +561,7 @@ function App() {
     }
   }
   async function openSession(id: string) {
+    setPlanMode(false); setPlanProgress(null); setPlanProblem(null);
     setResumeProblem(null);
     setResumeTarget(null);
     setGoalMode(false);
@@ -559,7 +585,7 @@ function App() {
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
         setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false,
-          preserve_draft: false, model_settings: null, model_selection_applied: null, entries: [] });
+          preserve_draft: false, model_settings: null, model_selection_applied: null, planning: false, executable_plan: null, entries: [] });
         setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
@@ -580,6 +606,7 @@ function App() {
         return;
       }
       setHistory(current => current?.id === id ? reconnected.history : current);
+      setPlanMode(reconnected.history.planning);
       if (reconnected.branch_title) {
         const branch = reconnected.history;
         const preview = reconnected.branch_title;
@@ -606,6 +633,8 @@ function App() {
     }
   }
   function clearChat(保留草稿 = false) {
+    if (!保留草稿) setPlanMode(false);
+    setPlanProgress(null); setPlanProblem(null);
     setResumeProblem(null);
     setResumeTarget(null);
     if (!保留草稿) setGoalMode(false);
@@ -992,6 +1021,7 @@ function App() {
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
             attachments={attachmentControls} goalMode={goalMode} selectGoal={chooseGoalMode} cancelGoal={cancelGoalMode}
+            planMode={planMode} selectPlan={choosePlanMode} cancelPlan={() => setPlanMode(false)}
             发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat()}>
             {destinationControl}
             {modelControl}
@@ -1008,8 +1038,12 @@ function App() {
             {forkedChat === history.id && <p className="conversation-live" role="status">{t.resumedBranchStatus}</p>}
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
-              {!entry.problem && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
-              {entry.text && <p className="message">{entry.text}</p>}
+              {!entry.problem && entry.kind !== "plan" && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
+              {entry.kind !== "plan" && entry.text && <p className="message">{entry.text}</p>}
+              {entry.kind === "plan" && <SessionPlan labels={t.planControl} text={entry.text}
+                revise={entry.plan_id === history.executable_plan && history.can_send && !busy && !turnError ? choosePlanMode : undefined}
+                execute={entry.plan_id === history.executable_plan && history.can_send && !busy && !turnError && !goalMode && goal?.status !== "active"
+                  ? () => void sendTurn(history, t.planControl.executionPrompt, undefined, entry.plan_id) : undefined} />}
               {entry.problem && <ProviderFailure problem={entry.problem} labels={t.providerFailure} disabled={busy}
                 settings={index === history.entries.length - 1 ? () => void openSettings() : undefined}
                 retry={index === history.entries.length - 1 && entry.problem.canRetryDraft && history.can_send && history.preserve_draft && !turnError && history.entries[index - 1]?.text === prompt
@@ -1039,6 +1073,8 @@ function App() {
               </div>
             </section>}
             {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
+            {planProgress && <SessionPlan labels={t.planControl} progress={planProgress} running={!!活动轮次} />}
+            {planProblem && <p role="alert">{t.planControl[planProblem]}</p>}
             {turnError && <p role="alert">{t[turnError]}</p>}
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
@@ -1060,6 +1096,7 @@ function App() {
                 : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : t.historyReadOnly,
             } : undefined}
             goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
+            planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
             发送受限={!!turnError || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
             发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>

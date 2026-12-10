@@ -83,6 +83,16 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .provider-failure details[open] summary .material-symbol { transform: none; }
 .messages .provider-diagnostics { margin: var(--space-1) 0; padding: 0; list-style: none; }
 .messages .provider-diagnostics li { padding: 0; }
+.session-plan { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--surface-raised); border-radius: var(--shape-menu); }
+.plan-heading { display: flex; align-items: center; gap: var(--space-2); }
+.plan-heading .material-symbol { color: var(--primary); }
+.session-plan .plan-heading h2 { margin: 0; font-size: var(--text-title); font-weight: var(--weight-medium); }
+.plan-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-steps { display: grid; gap: var(--space-2); padding: 0; margin: 0; list-style: none; }
+.plan-steps > li, .messages .plan-steps > li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2); padding: 0; }
+.plan-step-status { color: var(--on-surface-variant); font-size: var(--text-label); }
+.plan-step-status[data-status="inProgress"] { color: var(--primary); }
+.plan-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
 .messages { display: grid; gap: var(--space-4); padding: 0; }
 .messages li { padding: var(--space-2) 0; border: 0; min-width: 0; max-width: min(100%, 76ch); }
 .messages li[data-kind="userMessage"] { justify-self: end; max-width: min(87%, 64ch); padding: var(--space-3) var(--space-4); border-radius: var(--shape-composer); background: var(--surface-message); }

@@ -25,6 +25,7 @@ use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::goal_management::{self, GoalChange, GoalError, GoalSnapshot};
 use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelChoice};
+use twinny_core::codex::plan_interaction::{self, PlanProgress};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
 use twinny_core::personal_workspace::{self, 个人助理权限};
@@ -174,6 +175,7 @@ fn goal_error(error: GoalError) -> &'static str {
         GoalError::InvalidObjective => "goal_invalid",
         GoalError::ReadTimedOut => "goal_read_timed_out",
         GoalError::WriterUnavailable => "goal_writer_unavailable",
+        GoalError::WriteDisconnected => "goal_connection_lost",
         GoalError::InvalidResponse | GoalError::Unconfirmed | GoalError::Request(_) => "goal_unconfirmed",
     }
 }
@@ -197,7 +199,7 @@ async fn manage_goal(
     线程.请求编号 = 编号.checked_add(4).ok_or("goal_connection_lost")?;
     let 结果 = goal_management::change(&mut 线程.进程, 编号, &id, &change).await;
     let 连接无效 = match &结果 {
-        Err(GoalError::ReadTimedOut | GoalError::Unconfirmed | GoalError::WriterUnavailable) => true,
+        Err(GoalError::ReadTimedOut | GoalError::WriteDisconnected | GoalError::WriterUnavailable) => true,
         Err(GoalError::Request(error)) => !matches!(error, twinny_core::codex::app_server::AppServerError::Remote { .. }),
         _ => false,
     };
@@ -225,6 +227,8 @@ struct SessionHistory {
     preserve_draft: bool,
     model_settings: Option<ModelChoice>,
     model_selection_applied: Option<bool>,
+    executable_plan: Option<String>,
+    planning: bool,
     entries: Vec<HistoryEntry>,
 }
 
@@ -236,6 +240,8 @@ struct HistoryEntry {
     problem: Option<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<attachments::AttachedText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -387,7 +393,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                 let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
                 let text = match kind {
                     "userMessage" => 用户消息文本(item),
-                    "agentMessage" => item.get("text").and_then(Value::as_str).map(str::to_owned),
+                    "agentMessage" | "plan" => item.get("text").and_then(Value::as_str).map(str::to_owned),
                     _ => None,
                 };
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
@@ -396,19 +402,21 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                     } else {
                         (text.as_str(), Vec::new())
                     };
-                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments });
+                    let plan_id = if kind == "plan" { item["id"].as_str().map(str::to_owned) } else { None };
+                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments, plan_id });
                 }
             }
         }
         if turn.get("error").is_some_and(Value::is_object) {
             let problem = twinny_core::codex::重试状态::会话供应商故障(turn, 最近成功.is_some_and(|之后| 之后 > 位置));
-            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new() });
+            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new(), plan_id: None });
         }
     }
     Ok(SessionHistory {
         id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
         recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false,
-        can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None, entries,
+        can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None,
+        executable_plan: plan_interaction::最新可执行计划(turns).map(str::to_owned), planning: false, entries,
     })
 }
 
@@ -494,6 +502,9 @@ struct TurnDraft {
     text: String,
     attachment_ids: Vec<u32>,
     model: Option<ModelChoice>,
+    #[serde(default)]
+    plan: bool,
+    execute_plan: Option<String>,
 }
 
 #[tauri::command]
@@ -541,11 +552,16 @@ struct LiveEvent {
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<审批展示>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<PlanProgress>,
 }
 
 fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<LiveEvent> {
     if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id) { return None; }
     let method = event.get("method").and_then(Value::as_str)?;
+    if let Some(plan) = plan_interaction::匹配计划进度(event, thread_id, turn_id) {
+        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind: "plan_progress", item_id: None, text: None, approval: None, plan: Some(plan) });
+    }
     let (kind, item_id, text) = match method {
         "item/agentMessage/delta" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id) =>
             ("delta", Some(event.pointer("/params/itemId")?.as_str()?.to_owned()), Some(event.pointer("/params/delta")?.as_str()?.to_owned())),
@@ -558,7 +574,7 @@ fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<Li
         },
         _ => return None,
     };
-    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None })
+    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None, plan: None })
 }
 
 fn is_approval(value: &Value) -> bool {
@@ -623,17 +639,18 @@ struct 活动线程 {
     工作目录: PathBuf,
     配置域: Option<PathBuf>,
     模型: Option<ModelChoice>,
+    计划模式: bool,
 }
 
 impl 活动线程 {
     async fn 发送(
         &mut self, 租约: &TurnLease<'_>, 聊天: &str, 文本: &str, 中断: &轮次中断, 审批: &桌面审批,
-        选定: Option<&ModelChoice>, 回调: &(impl Fn(LiveEvent) + Sync),
+        草稿: &TurnDraft, 回调: &(impl Fn(LiveEvent) + Sync),
     ) -> Result<SessionHistory, &'static str> {
         let 编号 = self.请求编号;
-        self.请求编号 = 编号.checked_add(4).ok_or("turn_guard_unavailable")?;
+        self.请求编号 = 编号.checked_add(5).ok_or("turn_guard_unavailable")?;
         let 状态 = tokio::time::timeout(Duration::from_secs(30), self.进程.request(
-            编号, "thread/read", json!({"threadId": 聊天, "includeTurns": false}),
+            编号, "thread/read", json!({"threadId": 聊天, "includeTurns": 草稿.execute_plan.is_some()}),
         )).await.map_err(|_| "resume_guard_unavailable")?
             .map_err(|_| "resume_guard_unavailable")?;
         if 状态.pointer("/result/thread/id").and_then(Value::as_str) != Some(聊天) {
@@ -645,6 +662,7 @@ impl 活动线程 {
             _ => return Err("resume_guard_unavailable"),
         }
         let mut 参数 = turn_start_params(聊天, 文本);
+        let 选定 = 草稿.model.as_ref();
         if let Some(选定) = 选定 {
             let 当前 = 状态.pointer("/result/thread").and_then(model_settings)
                 .or_else(|| self.模型.clone()).ok_or("modelSelectionChanged")?;
@@ -656,10 +674,30 @@ impl 活动线程 {
             if !目录模型.supports(选定) { return Err("modelSelectionChanged"); }
             选定.apply_to_turn(&mut 参数);
         }
+        if let Some(预期) = 草稿.execute_plan.as_deref()
+            && 状态.pointer("/result/thread/turns").and_then(Value::as_array)
+                .and_then(|轮次| plan_interaction::最新可执行计划(轮次)) != Some(预期)
+        { return Err("plan_changed"); }
+        if 草稿.plan || self.计划模式 || 草稿.execute_plan.is_some() {
+            let 当前 = 状态.pointer("/result/thread").and_then(model_settings).or_else(|| self.模型.clone());
+            let 模型 = 选定.or(当前.as_ref()).ok_or("plan_unavailable")?;
+            if 草稿.plan {
+                let 能力 = tokio::time::timeout(Duration::from_secs(10), self.进程.request(编号 + 1, "collaborationMode/list", json!({})))
+                    .await.map_err(|_| "resume_guard_unavailable")?;
+                match 能力 {
+                    Ok(能力) if plan_interaction::支持计划(&能力) => {}
+                    Ok(_) | Err(twinny_core::codex::app_server::AppServerError::Remote { .. }) => return Err("plan_unavailable"),
+                    Err(_) => return Err("resume_guard_unavailable"),
+                }
+            }
+            参数["collaborationMode"] = plan_interaction::官方协作模式(草稿.plan, &模型.model, 模型.effort.as_deref());
+        }
         租约.mark_unknown()?;
         let mut 历史 = tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
-            &mut self.进程, 租约, 聊天, 参数, 编号 + 1, 中断, Some(审批), 回调,
+            &mut self.进程, 租约, 聊天, 参数, 编号 + 2, 中断, Some(审批), 回调,
         )).await.unwrap_or(Err("result_unknown"))?;
+        self.计划模式 = 草稿.plan;
+        历史.planning = self.计划模式;
         历史.model_selection_applied = 选定.map(|选定| 历史.model_settings.as_ref().is_some_and(|实际| {
             选定.provider == 实际.provider && 选定.matches(Some(&实际.model), 实际.effort.as_deref())
         }));
@@ -734,6 +772,9 @@ async fn send_turn(
     if id.trim().is_empty() || id.len() > 256 || draft.text.trim().is_empty() || draft.text.len() > 65536 {
         return Err("invalid_input");
     }
+    if draft.execute_plan.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256 || draft.plan || !draft.attachment_ids.is_empty()) {
+        return Err("invalid_input");
+    }
     let text = attachments.prepare(&draft.text, &draft.attachment_ids)?;
     #[cfg(windows)]
     let 生命周期 = app.state::<windows_lifecycle::生命周期>();
@@ -754,7 +795,7 @@ async fn send_turn(
 
     let 发送 = |事件| { let _ = on_event.send(事件); };
     let result = {
-        let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, draft.model.as_ref(), &发送);
+        let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, &draft, &发送);
         #[cfg(windows)]
         { tokio::select! { 结果 = 轮次 => 结果, _ = 生命周期.等待退出() => Err("result_unknown") } }
         #[cfg(not(windows))]
@@ -768,7 +809,7 @@ async fn send_turn(
             运行时.0.lock().await.insert(id, 线程);
             Ok(历史)
         }
-        Err(错误 @ ("turn_busy" | "modelSelectionChanged" | "modelListUnavailable")) => {
+        Err(错误 @ ("turn_busy" | "modelSelectionChanged" | "modelListUnavailable" | "plan_changed" | "plan_unavailable")) => {
             运行时.0.lock().await.insert(id, 线程);
             Err(错误)
         }
@@ -841,7 +882,7 @@ async fn 运行已绑定轮次(
     lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
     let (_登记, mut 中断请求) = 中断.登记(id, &turn_id)?;
     let 通知 = |kind, approval| emit(LiveEvent {
-        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval
+        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval, plan: None
     });
     通知("running", None);
     let mut 已结束 = false;
@@ -1098,7 +1139,7 @@ async fn 创建活动线程(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
-        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
             .await.map_err(|_| "connection_failed")?;
         #[cfg(windows)]
         if let Some(权限) = 助理权限 {
@@ -1126,7 +1167,7 @@ async fn 创建活动线程(
     match result {
         Ok(历史) => {
             let 模型 = 历史.model_settings.clone();
-            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型 }))
+            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型, 计划模式: false }))
         }
         Err(错误) => {
             process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;

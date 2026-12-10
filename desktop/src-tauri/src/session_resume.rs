@@ -100,6 +100,7 @@ pub(crate) async fn reconnect_session(
         工作目录: cwd,
         配置域: None,
         模型: history.model_settings.clone(),
+        计划模式: history.planning,
     };
     history.can_send = true;
     running.0.lock().await.insert(history.id.clone(), thread);
@@ -256,6 +257,7 @@ async fn reconnect(
         let mut history = parse_history(history, resumed_id).map_err(|_| "result_unknown")?;
         if history.status.as_deref() != Some("idle") { return Err("result_unknown"); }
         history.model_settings = model_settings(result);
+        history.planning = result.pointer("/collaborationMode/mode").and_then(Value::as_str) == Some("plan");
         lease.complete()?;
         Ok(ReconnectResult::Connected { history, branch_title })
     }).await;
