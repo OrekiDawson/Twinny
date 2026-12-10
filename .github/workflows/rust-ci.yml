@@ -95,6 +95,9 @@ jobs:
       - name: 核验启用局域网功能的 Agent Link
         if: needs.changes.outputs.agent_lan == 'true'
         run: cargo test --locked -p twinny-core --features agent-link-lan --lib agent_
+      - name: 核验局域网会话命令
+        if: needs.changes.outputs.agent_lan == 'true'
+        run: cargo test --locked -p twinny-core --features agent-link-lan --bin twinny-agent-link
       - name: 检查局域网配对与会话命令
         if: needs.changes.outputs.agent_lan == 'true'
         run: cargo clippy --locked -p twinny-core --features agent-link-lan --bin twinny-agent-pair --bin twinny-agent-link -- -D warnings
