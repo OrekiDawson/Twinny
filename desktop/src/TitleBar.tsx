@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { Icon } from "./Icon";
-import { 输入法处理按键 } from "./keyboard";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"];
@@ -41,9 +40,8 @@ export function useTitleBarLayout(enabled: boolean) {
   return { drag, maximize };
 }
 
-export function TitleBarMenu({ labels, openProject, openSettings, about, 正在组字 }: {
+export function TitleBarMenu({ labels, openProject, openSettings, about }: {
   labels: Labels["nativeMenu"]; openProject: () => void; openSettings: () => void; about: () => void;
-  正在组字: RefObject<boolean>;
 }) {
   const [open, setOpen] = useState<Menu | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -59,7 +57,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about, 正在�
       if (event.target instanceof Node && !host.current?.contains(event.target)) setOpen(null);
     }
     function shortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat || 正在组字.current || 输入法处理按键(event)) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
       const key = event.key.toLowerCase();
       if (event.altKey && !event.ctrlKey && !event.metaKey && (key === "f" || key === "h")) {
         event.preventDefault();
@@ -77,7 +75,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about, 正在�
       document.removeEventListener("pointerdown", dismiss);
       window.removeEventListener("keydown", shortcut);
     };
-  }, [正在组字]);
+  }, []);
 
   useEffect(() => {
     if (open) panel.current?.querySelector("button")?.focus();
@@ -92,7 +90,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about, 正在�
   return <div className="title-bar-menu" ref={host}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(null); }}
     onKeyDown={event => {
-      if (!open || 正在组字.current || 输入法处理按键(event.nativeEvent)) return;
+      if (!open) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         close();
@@ -109,7 +107,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about, 正在�
       <button type="button" ref={triggers[menu]} className="quiet-button"
         aria-expanded={open === menu} aria-controls={open === menu ? panelId : undefined}
         onClick={() => setOpen(open === menu ? null : menu)}
-        onKeyDown={event => { if (!open && !正在组字.current && !输入法处理按键(event.nativeEvent) && event.key === "ArrowDown") { event.preventDefault(); setOpen(menu); } }}>
+        onKeyDown={event => { if (!open && event.key === "ArrowDown") { event.preventDefault(); setOpen(menu); } }}>
         {labels[menu]}
       </button>
       {open === menu && <div id={panelId} className="title-bar-menu-panel" ref={panel}>

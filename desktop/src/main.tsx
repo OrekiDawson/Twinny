@@ -6,7 +6,6 @@ import messages from "./messages.json";
 import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
-import { 输入法处理按键 } from "./keyboard";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
@@ -121,11 +120,11 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 展开的项目选项, 发送, 创建聊天, 输入框, 停止, 等待停止, 正在组字, attachments }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 展开的项目选项, 发送, 创建聊天, 输入框, 停止, 等待停止, attachments }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 创建聊天?: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
-  停止?: () => void; 等待停止?: boolean; 正在组字: React.RefObject<boolean>;
+  停止?: () => void; 等待停止?: boolean;
   展开的项目选项?: ReactNode;
   attachments: {
     files: DraftAttachment[]; error: AttachmentError | null;
@@ -135,7 +134,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : t.send;
-  return <form className="composer" onSubmit={event => { event.preventDefault(); if (!正在组字.current && !停止 && 可以发送) 发送(); }}>
+  return <form className="composer" onSubmit={event => { event.preventDefault(); if (!停止 && 可以发送) 发送(); }}>
     <div className="composer-surface" ref={attachments.surface}>
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
@@ -195,7 +194,6 @@ function App() {
       审查断点.removeEventListener("change", 收起窄窗审查);
     };
   }, []);
-  const 正在组字 = useRef(false);
   const { appearance, unavailable, locale, labels: t } = useAppearance();
   useShowReadyWindow(hostReady && (!!appearance || unavailable));
   async function openSettings() {
@@ -754,14 +752,9 @@ function App() {
       </div>
   );
 
-  return <div className="app"
-    onCompositionStartCapture={() => { 正在组字.current = true; }}
-    onCompositionEndCapture={() => { 正在组字.current = false; }}
-    onBlurCapture={() => { 正在组字.current = false; }}
-    onKeyDown={event => {
-      if (event.defaultPrevented || 正在组字.current || 输入法处理按键(event.nativeEvent)) return;
-      if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
-    }}>
+  return <div className="app" onKeyDown={event => {
+    if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
+  }}>
     <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
       <button type="button" className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
         aria-controls="workspace-navigation" aria-expanded={navigationVisible}
@@ -771,7 +764,7 @@ function App() {
         }}>
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
-      {integratedTitleBar && <TitleBarMenu labels={t.nativeMenu} 正在组字={正在组字} openProject={() => void pickProject()}
+      {integratedTitleBar && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
         openSettings={() => void openSettings()} about={() => {
           void invoke("show_about", { locale }).catch(() => setMenuError("menuFailed"));
         }} />}
@@ -832,7 +825,7 @@ function App() {
           </div>
           <form id="chat-search" role="search" className="chat-search" hidden={!searchVisible} onSubmit={event => {
             event.preventDefault();
-            if (busy || 正在组字.current) return;
+            if (busy) return;
             setQuery(search.trim());
             void refreshSessions(scope, null, search.trim());
           }}>
@@ -857,7 +850,7 @@ function App() {
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
-          <Composer 文案={t} 正在组字={正在组字} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
             展开的项目选项={展开的项目选项} attachments={attachmentControls}
             发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat(true)} 创建聊天={() => void startNewChat(false)}>
             {destinationControl}
@@ -907,7 +900,7 @@ function App() {
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
-          <Composer 文案={t} 正在组字={正在组字} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
             发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />
         </div>}
