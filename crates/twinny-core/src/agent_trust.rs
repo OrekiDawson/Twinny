@@ -17,6 +17,7 @@ const 文件容量: u64 = 256 * 1024;
 const 设备容量: usize = 128;
 const 锁等待上限: Duration = Duration::from_secs(2);
 pub(crate) const 信任文件: &str = "agent-device-trust.json";
+#[cfg(any(test, all(any(unix, windows), feature = "agent-link-lan")))]
 pub(crate) const 旧暂存文件: &str = "agent-device-pending-pairings.json";
 pub(crate) const 暂存文件: &str = "agent-device-pending-pairings-v2.json";
 pub(crate) const 配对代次目录: &str = "agent-device-pairing-generations";
