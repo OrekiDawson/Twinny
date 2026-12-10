@@ -5,9 +5,13 @@ edition = "2024"
 publish = false
 license = "MIT"
 
+[features]
+agent-link-lan = ["dep:iroh"]
+
 [dependencies]
 dirs = "6"
 getrandom = "0.3"
+iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 renamest = "0.1.3"
