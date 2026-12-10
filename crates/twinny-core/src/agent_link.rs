@@ -7,6 +7,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::{
     codex::app_server::{AppServerError, AppServerProcess},
@@ -160,9 +161,7 @@ impl 项目范围 {
                 Ok(json!({"sessions":会话,"nextCursor":游标}))
             }
             本机查询::Session { id } | 本机查询::Goal { id } => {
-                if !合法标识(id) {
-                    return Err(联络错误::SessionUnavailable);
-                }
+                let id = 规范会话标识(id)?;
                 let 响应 = 请求(
                     引擎,
                     2,
@@ -171,7 +170,7 @@ impl 项目范围 {
                 )
                 .await?;
                 let 元数据 = &响应["thread"];
-                if 元数据["id"].as_str() != Some(id)
+                if 元数据["id"].as_str() != Some(id.as_str())
                     || !匹配会话项目(&元数据["cwd"], &self.工作目录)
                 {
                     return Err(联络错误::SessionUnavailable);
@@ -187,7 +186,7 @@ impl 项目范围 {
                 if 目标.is_null() {
                     return Ok(json!({"sessionId":id,"goal":null}));
                 }
-                if 目标["threadId"].as_str() != Some(id) {
+                if 目标["threadId"].as_str() != Some(id.as_str()) {
                     return Err(联络错误::RuntimeUnavailable);
                 }
                 let 状态 = 目标["status"].as_str().filter(|状态| {
@@ -215,7 +214,7 @@ async fn 请求(
     方法: &str,
     参数: Value,
 ) -> Result<Value, 联络错误> {
-    let 目标签名 = if 方法 == "thread/read" {
+    let 待读取的会话 = if 方法 == "thread/read" {
         参数["threadId"].as_str().map(str::to_owned)
     } else {
         None
@@ -223,7 +222,7 @@ async fn 请求(
     let 响应 = 引擎
         .request(编号, 方法, 参数)
         .await
-        .map_err(|错误| 运行时请求错误(错误, 目标签名.as_deref()))?;
+        .map_err(|错误| 运行时请求错误(错误, 待读取的会话.as_deref()))?;
     响应
         .get("result")
         .filter(|结果| 结果.is_object())
@@ -338,9 +337,28 @@ fn 解析会话(元数据: &Value) -> Option<会话摘要> {
     })
 }
 
+fn 规范会话标识(内容: &str) -> Result<String, 联络错误> {
+    Uuid::parse_str(内容)
+        .map(|标识| 标识.to_string())
+        .map_err(|_| 联络错误::SessionUnavailable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 无效线程标识被拒绝且合法格式使用同一规范标识() {
+        for 标识 in ["t", "00000000-0000-0000-0000-00000000000z"] {
+            assert!(matches!(
+                规范会话标识(标识),
+                Err(联络错误::SessionUnavailable)
+            ));
+        }
+        let 标识 = "019c0000-0000-7000-8000-000000000012";
+        assert_eq!(规范会话标识(标识).unwrap(), 标识);
+        assert_eq!(规范会话标识(&标识.replace('-', "")).unwrap(), 标识);
+    }
 
     #[test]
     fn 方法不支持保持独立状态且不透出错误正文() {
