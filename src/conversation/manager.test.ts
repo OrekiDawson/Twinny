@@ -17915,7 +17915,7 @@ describe("ConversationManager", () => {
     });
   });
 
-  it.each([false, true])("恢复已持久化的 Goal 时校验授权等待期间的取消（%s）", async (停止) => {
+  it.each([null, "/stop", "/stop all"])("恢复已持久化的 Goal 时校验授权等待期间的取消（%s）", async (停止命令) => {
     const row = conversationRecord({ codexThreadId: "thread_recovered" });
     const record = larkMessageRecord({
       larkMessageId: "m_goal",
@@ -17942,8 +17942,12 @@ describe("ConversationManager", () => {
     const 待授权 = deferred<typeof 句柄>();
     const 授权 = vi.fn(() => 待授权.promise);
     const codex = createCodex({
-      resumeGoal: vi.fn(async () => {
+      resumeGoal: vi.fn(async ({ threadId, onTurnStarted }) => {
         expect(授权).toHaveBeenCalledOnce();
+        if (停止命令 === "/stop all") {
+          await onTurnStarted?.("goal_after_attachment_authorization");
+          return completed(threadId, "goal_after_attachment_authorization");
+        }
         throw new Error("Goal missed after relaunching");
       })
     });
@@ -17962,8 +17966,12 @@ describe("ConversationManager", () => {
       goalUpdatedAt: 1
     });
     await waitForExpect(() => expect(授权).toHaveBeenCalledTimes(1));
-    if (停止) {
-      manager.submitIncoming(message("stop_during_attachment_authorization", "/stop"));
+    if (停止命令) {
+      if (停止命令 === "/stop all") {
+        manager.submitIncoming(message("queued_during_attachment_authorization", "/queue next task"));
+        await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+      }
+      manager.submitIncoming(message("stop_during_attachment_authorization", 停止命令));
       await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
         "stop_during_attachment_authorization", expect.stringContaining("尚未提交停止请求")
       ));
@@ -17981,11 +17989,17 @@ describe("ConversationManager", () => {
         cwd: "/tmp/twinny/workspaces/p2p_ou_guest"
       })
     );
+    if (停止命令 === "/stop all") {
+      await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_goal"]));
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
+      expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
+      return;
+    }
     expect(codex.startTurn).not.toHaveBeenCalled();
     await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m_goal"]));
     await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("Goal missed after relaunching"));
     expect(lark.replyText).not.toHaveBeenCalledWith("m_goal", "处理失败：Goal missed after relaunching");
-    if (停止) {
+    if (停止命令) {
       manager.submitIncoming(message("after_attachment_authorization", "next task"));
       await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
     }
@@ -18983,7 +18997,7 @@ describe("ConversationManager", () => {
 
 type LarkFileDownloader = 生产附件端口 & {
   uploadImage?(params: import("../lark/files.js").UploadLarkImageParams & { body?: Buffer }): Promise<{ imageKey: string; raw?: unknown }>;
-  uploadFile?(params: import("../lark/files.js").UploadLarkFileParams & { body?: Buffer }): Promise<{ fileKey: string; raw?: unknown }>;
+  uploadFile?(params: import("../lark/files.js").UploadLarkImageParams & { body?: Buffer; fileType?: string }): Promise<{ fileKey: string; raw?: unknown }>;
 };
 
 function createManager(options: {

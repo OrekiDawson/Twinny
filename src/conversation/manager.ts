@@ -6552,7 +6552,7 @@ export class ConversationManager {
       const outcomes: string[] = [];
       const errors: string[] = [];
       const main = state.active;
-      if (main) main.preserveQueueOnStop = true;
+      if (main && main.附件授权 !== null) main.preserveQueueOnStop = true;
       try {
         result = await this.stopConversationState(state, { cancelledByOpenId: message.senderOpenId, preserveQueue: true });
         if (result.interrupted) outcomes.push("主任务已确认停止");
