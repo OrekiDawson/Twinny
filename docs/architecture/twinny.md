@@ -159,7 +159,7 @@ P0 优先完成选定的最小真实交互链路，P1 补齐完整工作台及�
 
 #### CLI 程序化接口
 
-轻量 Rust CLI 提供配置、工具链、安装、后台和诊断，也承担[外部 Agent 联络](agent-link.md#外部-agent-联络与回执)。查询节点和会话、创建会话、发送或排队、Steer、状态、订阅及结果等待通过共享 Rust 宿主完成。Codex、Claude Code、OpenClaw、Hermes 等调用方可在无 GUI、无 TTY 的环境使用。官方 Codex TUI 作为备用入口独立透传。
+轻量 Rust CLI 提供配置、工具链、安装、后台和诊断，也承担[外部 Agent 联络](agent-link.md#外部-agent-联络与回执)。查询节点和会话、创建会话、发送或排队、实时插话、状态、订阅及结果等待通过共享 Rust 宿主完成。获准调用方可恢复托管任务、查询待审批请求并提交实际审批决定，绑定请求 ID、会话及轮次。官方 `codex exec` 透传独立执行，其权限与托管任务分开核验。Codex、Claude Code、OpenClaw、Hermes 等调用方可在无 GUI、无 TTY 的环境使用。官方 Codex TUI 作为备用入口独立透传。
 
 单次调用以 stdout 输出版本化 JSON，事件流使用 JSONL 和不透明游标；日志及人类诊断写 stderr。回执关联操作 ID、节点、会话及适用 Turn，区分已受理、已排队、已派发、确切终态和结果未知。缺能力、越权、冲突、超时和未知结果使用稳定的错误标识和非零退出语义。凭据由宿主凭据系统和设备授权提供。命令及格式的实际可用范围由版本能力查询声明。
 
@@ -289,7 +289,7 @@ README 双语及产品界面随真实交付体现定位，不为品牌调整中�
 
 飞书和微信是个人助理 P0 渠道。Rust Core 的 Channel Gateway 注册 Channel Adapter，复用已有飞书事件、权限、卡片和媒体实现的有效语义。飞书优先 WebSocket，按 API 能力支持 Webhook 等部署形态。微信采用腾讯确认的扫码、登录状态轮询、期限及重新绑定。按服务端要求处理 PIN 和实名确认，按实际 iLink 支持处理消息和媒体。GUI 与后台分离，Windows、Linux、macOS 及无头部署共用持久化状态。Telegram、QQ、钉钉与企业微信按同一接口后续接入。
 
-绑定以已核验平台账号、机器人和私聊为作用域。指定私聊和 GUI 默认路由到同一助理的持久主会话。独立校验普通身份、通知范围、用户授权及设备能力；陌生用户及群聊保持隔离。来信保存来源和实际事件标识，原渠道投递回复并同步 GUI。以平台账号及消息 ID 去重，持久化入站游标、派发记录及已确认出站。重试前核对外部副作用，拒绝跨渠道回环。转发、会话定位与通知采用确定性处理。凭据仅在所属宿主受保护存储，解绑后撤销授权并停止相关派发。
+绑定以已核验平台账号、机器人和私聊为作用域。指定私聊和 GUI 默认路由到同一助理的持久主会话。独立校验普通身份、通知范围、用户授权及设备能力；陌生用户及群聊保持隔离。来信保存来源和实际事件标识，向原渠道投递获准的回复并同步 GUI。每次投递和重试前按目标渠道、接收者、内容来源与数据范围独立核验外发授权。以平台账号及消息 ID 去重，先将游标覆盖的入站消息写入可恢复的持久队列，再落盘并确认游标。重复投递复用已入队记录。同步保留派发记录和已确认出站，重试前核对副作用并拒绝跨渠道回环。转发、会话定位与通知采用确定性处理。凭据仅在所属宿主受保护存储，解绑后撤销授权并停止相关派发。
 
 上游核验以具体提交和源码为准。[OpenClaw](https://github.com/openclaw/openclaw/tree/172dab9032bb417f01bc848efa69e9e5851eaaa7) 的 `extensions/feishu/src` 参考长连接、配置、私聊与群聊策略，`src/gateway/server-channels.ts` 与 `src/routing/resolve-route.ts` 参考生命周期和路由。[Hermes](https://github.com/NousResearch/hermes-agent/tree/b071c23b08aaf0a03b78b010df03ebee072cc793) 的 `gateway/session.py`、适配器、持久投递和 `cron/scheduler_delivery.py` 参考会话来源及定时投递。[腾讯微信插件](https://github.com/Tencent/openclaw-weixin/tree/ffc7ae1686e84da944579af37f4fbef522183688) 的 `src/auth`、`src/api`、`src/monitor`、`src/cdn` 与入站授权用于核对登录、长轮询、媒体和权限。三者源码许可为 MIT，复用保持版权与许可，服务使用另按平台授权。微信插件在未配置 owner 时的宽松行为不适用于私人助理。
 
