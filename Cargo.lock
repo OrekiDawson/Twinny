@@ -3164,6 +3164,7 @@ dependencies = [
  "tokio",
  "twinny-i18n",
  "twinny-win-process",
+ "url",
  "windows-sys 0.61.2",
  "zeroize",
 ]

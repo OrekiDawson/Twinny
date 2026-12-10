@@ -126,6 +126,7 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
+    "scripts/check-openhub-provider.py": "离线核对供应商目录的开发工具",
     "src/app/wiring.test.ts": "Rust 桥接与运行时装配边界测试",
     "src/app/wiring.ts": "Rust 原生桥接与运行时装配",
     "src/codex/appserver.native.e2e.test.ts": "真实原生桥接与官方 App Server 边界验收",
