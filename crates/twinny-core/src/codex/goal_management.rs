@@ -420,7 +420,7 @@ mod tests {
             }
             if 模式 == "valid" {
                 assert!(
-                    matches!(服务.next_event().await.unwrap(), super::super::app_server::AppServerEvent::Notification(值) if 值["method"] == "fixture/observed")
+                    matches!(tokio::time::timeout(Duration::from_secs(5), 服务.next_event()).await.expect("夹具没有返回待消费的通知").unwrap(), super::super::app_server::AppServerEvent::Notification(值) if 值["method"] == "fixture/observed")
                 );
                 assert!(read(&mut 服务, 9, "t").await.unwrap().is_some());
             }
