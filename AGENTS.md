@@ -6,6 +6,7 @@
 
 - Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化的长期目标同为 Rust，按[任务书](docs/tasks/2026-12-04-twinny-native-delivery.md#2-开发范围与优先级)确定迁移时机。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
+- 供应商目录按固定来源提交核对共享元数据，区分公开资料、认证与实测能力。目录预览不写回用户配置。维护及验证见[供应商目录规范](docs/policies/供应商认证与安全规则.md#供应商目录维护)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
 - 采用[真实项目驱动开发](docs/policies/development.md#双项目总控与真实项目驱动开发)。既有总控聊天负责 Twinny 和 WowType，项目规则、工作树、会话和发行独立。WowType 正式开发以 [Twinny 局域网最小闭环](docs/architecture/agent-link.md#首个真实双机验收) 为接入条件。
 
