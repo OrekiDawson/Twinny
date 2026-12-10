@@ -11,14 +11,16 @@ export type ModelCatalog = { provider: string | null; configuredModel: string | 
     supportedReasoningEfforts: { reasoningEffort: string }[] }[] };
 type CatalogState = { status: "loading" } | { status: "error" } | { status: "ready"; catalog: ModelCatalog };
 
-export function ComposerModel({ labels, disabled, active, selection, effective, load, select }: {
+export function ComposerModel({ labels, disabled, active, selection, effective, load, select, triggerRef }: {
   labels: Labels; disabled: boolean; active: boolean; selection: ModelChoice | null; effective: ModelChoice | null;
   load: () => Promise<ModelCatalog>; select: (selection: ModelChoice | null) => void;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<CatalogState | null>(null);
   const target = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const internalTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = triggerRef ?? internalTrigger;
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef(0);
   const panelId = useId();

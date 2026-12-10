@@ -380,7 +380,8 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
     if id != expected_id { return Err("invalid_response"); }
     let turns = thread.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
     let mut entries = Vec::new();
-    for turn in turns {
+    let 最近成功 = turns.iter().rposition(twinny_core::codex::重试状态::已完成模型响应);
+    for (位置, turn) in turns.iter().enumerate() {
         if let Some(items) = turn.get("items").and_then(Value::as_array) {
             for item in items {
                 let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
@@ -400,7 +401,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
             }
         }
         if turn.get("error").is_some_and(Value::is_object) {
-            let problem = twinny_core::codex::重试状态::上游重试状态(turn, false);
+            let problem = twinny_core::codex::重试状态::会话供应商故障(turn, 最近成功.is_some_and(|之后| 之后 > 位置));
             entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new() });
         }
     }
@@ -417,9 +418,7 @@ fn retain_unexecuted_draft(thread: Option<&Value>, turn_id: &str) -> bool {
     if turn["id"].as_str() != Some(turn_id) || turn["status"] != "failed" {
         return false;
     }
-    let problem = twinny_core::codex::重试状态::上游重试状态(turn, false);
-    (matches!(problem["httpStatusCode"].as_u64(), Some(401..=404)) || problem["reason"] == "modelUnavailable")
-        && turn["items"].as_array().is_some_and(|items| items.len() == 1 && items[0]["type"] == "userMessage")
+    twinny_core::codex::重试状态::会话供应商故障(turn, false)["preserveDraft"].as_bool() == Some(true)
 }
 
 fn model_settings(value: &Value) -> Option<ModelChoice> {
@@ -550,6 +549,8 @@ fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<Li
     let (kind, item_id, text) = match method {
         "item/agentMessage/delta" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id) =>
             ("delta", Some(event.pointer("/params/itemId")?.as_str()?.to_owned()), Some(event.pointer("/params/delta")?.as_str()?.to_owned())),
+        "error" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id)
+            && event.pointer("/params/willRetry").and_then(Value::as_bool) == Some(true) => ("retry_wait", None, None),
         "turn/completed" if completed_turn(event, thread_id, turn_id) => {
             let status = event.pointer("/params/turn/status")?.as_str()?;
             if !matches!(status, "completed" | "failed" | "interrupted") { return None; }
@@ -1155,7 +1156,7 @@ mod tests {
         use super::*;
         let mut response = json!({"result":{"thread":{
             "id":"聊天","status":{"type":"idle"},"turns":[{
-                "id":"轮次","status":"failed","items":[{"type":"userMessage","content":[{"type":"text","text":"用户输入"}]}],
+                "id":"轮次","status":"failed","completedAt":123,"items":[{"type":"userMessage","content":[{"type":"text","text":"用户输入"}]}],
                 "error":{"message":"private test response","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}
             }]
         }}});

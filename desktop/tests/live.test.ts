@@ -14,3 +14,14 @@ test("renders incremental output and preserves failed and approval states", () =
   assert.equal(updateLive(state, { ...event, kind: "approval" }, labels).status, "approval not handled");
   assert.equal(updateLive(state, { ...event, kind: "terminal", text: "unexpected" }, labels).status, "running");
 });
+
+test("repeated reconnect events update one status and preserve pending approval", () => {
+  const labels = { running: "running", approval: "approval", completed: "", failed: "failed", interrupted: "interrupted" };
+  const event: LiveEvent = { thread_id: "s", turn_id: "t", kind: "retry_wait", item_id: null, text: null };
+  const waiting = updateLive({ status: labels.running, items: { answer: "partial" } }, event, labels);
+  assert.equal(waiting.status, "providerRetryWaiting");
+  assert.deepEqual(updateLive(waiting, event, labels), waiting);
+  const approval = { ...waiting, status: labels.approval };
+  assert.equal(updateLive(approval, event, labels), approval);
+  assert.equal(updateLive(waiting, { ...event, kind: "terminal", text: "interrupted" }, labels).status, labels.interrupted);
+});

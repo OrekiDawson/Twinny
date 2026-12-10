@@ -267,6 +267,7 @@ function App() {
   }, [trayStatus]);
   const [prompt, setPrompt] = useState("");
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const modelTrigger = useRef<HTMLButtonElement>(null);
   const 待核验发送 = useRef<{ 聊天: string; draft: TurnDraft } | null>(null);
   const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<AttachmentError | null>(null);
@@ -880,7 +881,7 @@ function App() {
   const modelScope = scope ?? (destination.startsWith("project:") ?
     { mode: "project" as const, directory: destination.slice("project:".length) } : null);
   const modelControl = (history ? history.can_send : canSend) && <ComposerModel key={modelContext}
-    labels={t.composerModel} disabled={busy} active={!!history} selection={modelSelection}
+    labels={t.composerModel} disabled={busy} active={!!history} selection={modelSelection} triggerRef={modelTrigger}
     effective={history?.model_settings ?? null}
     load={() => invoke<ModelCatalog>("composer_models", { id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot })}
     select={choice => {
@@ -1007,17 +1008,25 @@ function App() {
             {forkedChat === history.id && <p className="conversation-live" role="status">{t.resumedBranchStatus}</p>}
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
-              <span className="sr-only">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
+              {!entry.problem && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
               {entry.text && <p className="message">{entry.text}</p>}
-              {entry.problem && <ProviderFailure problem={entry.problem} labels={t.providerFailure}
-                settings={index === history.entries.length - 1 ? () => void openSettings() : undefined} />}
+              {entry.problem && <ProviderFailure problem={entry.problem} labels={t.providerFailure} disabled={busy}
+                settings={index === history.entries.length - 1 ? () => void openSettings() : undefined}
+                retry={index === history.entries.length - 1 && entry.problem.canRetryDraft && history.can_send && history.preserve_draft && !turnError && history.entries[index - 1]?.text === prompt
+                  ? () => void sendTurn(history, prompt) : undefined}
+                chooseModel={index === history.entries.length - 1 && history.can_send && !turnError ? () => {
+                  modelTrigger.current?.focus();
+                  if (modelTrigger.current?.getAttribute("aria-expanded") === "false") modelTrigger.current.click();
+                } : undefined}
+                reconnect={index === history.entries.length - 1 && !history.can_send && scope && !archived && !turnError && !resumeTarget && !resumeProblem
+                  ? () => void reconnectChat() : undefined} />}
               {entry.attachments?.map((file, index) => <details className="message-attachment" key={index}>
                 <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
                 <pre dir="auto">{file.text}</pre>
               </details>)}
             </li>)}</ol> : !goal && <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
-            {live.status && <p className="conversation-live" role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
+            {live.status && <p className="conversation-live" role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnExecutionFailed" | "turnInterrupted" | "providerRetryWaiting"]}</p>}
             {待审批 && <section className="approval-card" aria-labelledby="approval-title" ref={审批区}>
               <h2 id="approval-title">{待审批.kind === "command" ? t.approvalCommand : t.approvalFiles}</h2>
               {待审批.cwd && <p dir="auto" className="approval-path">{待审批.cwd}</p>}
@@ -1043,7 +1052,7 @@ function App() {
             <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
           </div>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
-            reconnect={scope && !archived && !history.can_send && !turnError ? {
+            reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
               run: () => void reconnectChat(),
               action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
               cancel: resumeTarget ? () => setResumeTarget(null) : undefined,
