@@ -80,6 +80,9 @@ impl ModelChoice {
     }
 
     pub fn apply_to_thread(&self, params: &mut Value) -> Result<(), ModelCatalogError> {
+        if params.is_null() {
+            *params = json!({});
+        }
         let params = params.as_object_mut().ok_or(ModelCatalogError::Invalid)?;
         if let Some(effort) = &self.effort {
             let config = params.entry("config").or_insert(Value::Null);
@@ -119,8 +122,9 @@ pub async fn read(
     codex_home: Option<&Path>,
     bound: Option<&ModelChoice>,
 ) -> Result<ModelCatalog, ModelCatalogError> {
+    let directory = std::path::absolute(directory).map_err(|_| ModelCatalogError::Invalid)?;
     let cwd = directory.to_str().ok_or(ModelCatalogError::Invalid)?;
-    let mut process = AppServerProcess::spawn(program, directory, codex_home).await?;
+    let mut process = AppServerProcess::spawn(program, &directory, codex_home).await?;
     let result = tokio::time::timeout(Duration::from_secs(12), async {
         process.initialize(1, json!({
             "clientInfo": {"name":"twinny-model-catalog","version":env!("CARGO_PKG_VERSION")},
@@ -297,5 +301,8 @@ mod tests {
             Err(ModelCatalogError::Invalid)
         ));
         assert_eq!(invalid, json!({"config":"invalid"}));
+        let mut default = Value::default();
+        choice.apply_to_thread(&mut default).unwrap();
+        assert_eq!(default["config"]["model_reasoning_effort"], "max");
     }
 }
