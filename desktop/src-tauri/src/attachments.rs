@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use twinny_core::file_dialog::{FileDialog, PickMode};
 use twinny_core::workspace_file::read_workspace_file;
 
 const MAX_FILES: usize = 8;
@@ -182,20 +182,12 @@ pub async fn pick_attachments(
     title: String,
 ) -> Result<Vec<Attachment>, &'static str> {
     check_window(&window)?;
+    let Some(paths) = super::file_dialog::choose(window.clone(), FileDialog::new(&title, PickMode::OpenFiles))
+        .await.map_err(|_| "attachmentUnavailable")?
+    else {
+        return Ok(Vec::new());
+    };
     tokio::task::spawn_blocking(move || {
-        let Some(selected) = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title(title)
-            .blocking_pick_files()
-        else {
-            return Ok(Vec::new());
-        };
-        let paths = selected
-            .into_iter()
-            .map(|path| path.into_path().map_err(|_| "attachmentUnavailable"))
-            .collect::<Result<Vec<_>, _>>()?;
         window.state::<DraftAttachments>().attach(paths)
     })
     .await

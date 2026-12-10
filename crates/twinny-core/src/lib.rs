@@ -5,6 +5,7 @@
 pub mod Kody服务;
 pub mod codex;
 pub mod command_router;
+pub mod file_dialog;
 pub mod process;
 pub mod workspace_file;
 

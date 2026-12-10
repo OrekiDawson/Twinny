@@ -17,7 +17,10 @@ tokio = { version = "1", features = ["time"] }
 twinny-core = { path = "../../crates/twinny-core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", features = ["file_chooser", "raw_handle", "wayland"] }
 dbus = "0.9"
+raw-window-handle = "0.6"
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }

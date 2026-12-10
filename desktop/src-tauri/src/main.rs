@@ -3,6 +3,7 @@
 mod appearance;
 mod approval;
 mod attachments;
+mod file_dialog;
 mod launch_intent;
 mod native_menu;
 mod retry;
@@ -839,22 +840,14 @@ async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<S
 #[tauri::command]
 async fn pick_project(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
     if window.label() != "main" { return Err("invalid_window"); }
-    let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
+    let Some(directory) = file_dialog::directory(window, &title).await? else { return Ok(None); };
     chat_scope_directory(ChatScope::Project { directory }).await.map(Some)
-}
-
-async fn select_directory(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
-    use tauri_plugin_dialog::DialogExt;
-    let selected = tokio::task::spawn_blocking(move || {
-        window.dialog().file().set_parent(&window).set_title(title).blocking_pick_folder()
-    }).await.map_err(|_| "directory_unavailable")?;
-    selected.map(|path| path.into_path().map_err(|_| "directory_invalid")).transpose()
 }
 
 #[tauri::command]
 async fn pick_project_parent(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
     if window.label() != "main" { return Err("invalid_window"); }
-    let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
+    let Some(directory) = file_dialog::directory(window, &title).await? else { return Ok(None); };
     tokio::task::spawn_blocking(move || twinny_core::project_directory::核验项目根目录(&directory))
         .await.map_err(|_| "working_directory_unavailable")?.map(Some).map_err(directory_error)
 }

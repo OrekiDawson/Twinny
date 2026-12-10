@@ -263,7 +263,7 @@ pub async fn set_project_root(
     }
     let directory = match title {
         Some(title) => {
-            let Some(directory) = super::select_directory(window, title).await? else {
+            let Some(directory) = super::file_dialog::directory(window, &title).await? else {
                 return Ok(());
             };
             tokio::task::spawn_blocking(move || {
