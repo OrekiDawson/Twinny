@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::time::Duration;
 
@@ -15,7 +15,8 @@ use tokio::net::windows::named_pipe::{
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_PIPE_NOT_CONNECTED, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -27,9 +28,10 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING, SECURITY_IDENTIFICATION,
+    CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileDispositionInfo, MoveFileExW, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
@@ -198,16 +200,32 @@ fn 核验对象权限(句柄: HANDLE, 用户: &str, 校验独占访问: bool) ->
     Ok(())
 }
 
-fn 打开发现文件(路径: &Path, 创建描述符: Option<&本地内存>) -> io::Result<File> {
-    let 路径: Vec<_> = 路径.as_os_str().encode_wide().chain([0]).collect();
+fn 原生路径(路径: &Path) -> Vec<u16> {
+    路径.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn 打开发现文件(
+    路径: &Path, 创建描述符: Option<&本地内存>, 修复: bool
+) -> io::Result<File> {
+    let 路径 = 原生路径(路径);
     let 属性 = 创建描述符.map(安全属性);
     let 创建 = 属性.is_some();
     // SAFETY: 路径和可选的安全属性在本次调用期间均有效。
     let 句柄 = unsafe {
         CreateFileW(
             路径.as_ptr(),
-            if 创建 { GENERIC_WRITE } else { GENERIC_READ },
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            if 创建 {
+                GENERIC_WRITE
+            } else if 修复 {
+                GENERIC_READ | DELETE
+            } else {
+                GENERIC_READ
+            },
+            if 修复 {
+                0
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            },
             属性.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
             if 创建 { CREATE_NEW } else { OPEN_EXISTING },
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -220,31 +238,61 @@ fn 打开发现文件(路径: &Path, 创建描述符: Option<&本地内存>) -> 
     Ok(unsafe { File::from_raw_handle(句柄) })
 }
 
-fn 读取发现文件(路径: &Path, 用户: &str) -> io::Result<[u8; 随机名长度]> {
-    let mut 文件 = 打开发现文件(路径, None)?;
+fn 发现文件长度(文件: &File, 用户: &str) -> io::Result<u64> {
     核验对象权限(文件.as_raw_handle(), 用户, true)?;
     let 属性 = 文件.metadata()?;
-    if !属性.is_file()
-        || 属性.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || 属性.len() != 随机名长度 as u64
-    {
+    if !属性.is_file() || 属性.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid Twinny launch discovery file",
         ));
     }
+    Ok(属性.len())
+}
+
+fn 读取发现文件(路径: &Path, 用户: &str) -> io::Result<Option<[u8; 随机名长度]>> {
+    let mut 文件 = 打开发现文件(路径, None, false)?;
+    if 发现文件长度(&文件, 用户)? != 随机名长度 as u64 {
+        return Ok(None);
+    }
     let mut 随机名 = [0; 随机名长度];
     文件.read_exact(&mut 随机名)?;
-    Ok(随机名)
+    Ok(Some(随机名))
+}
+
+fn 清除旧残缺文件(路径: &Path, 用户: &str) -> io::Result<()> {
+    let 文件 = match 打开发现文件(路径, None, true) {
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(()),
+        结果 => 结果?,
+    };
+    if 发现文件长度(&文件, 用户)? == 随机名长度 as u64 {
+        return Ok(());
+    }
+    let 处置 = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: 使用已复核权限和长度的独占句柄。关闭句柄后系统删除该文件。
+    if unsafe {
+        SetFileInformationByHandle(
+            文件.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::from_ref(&处置).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn 读取或初始化端点随机名(
     路径: &Path, 用户: &str
 ) -> io::Result<[u8; 随机名长度]> {
-    match 读取发现文件(路径, 用户) {
-        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
-        已存在 => return 已存在,
-    }
+    let 修复 = match 读取发现文件(路径, 用户) {
+        Ok(Some(随机名)) => return Ok(随机名),
+        Ok(None) => true,
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => false,
+        Err(错误) => return Err(错误),
+    };
     let mut 随机名 = [0; 随机名长度];
     getrandom::fill(&mut 随机名)
         .map_err(|_| io::Error::other("Windows launch randomness unavailable"))?;
@@ -254,19 +302,56 @@ fn 读取或初始化端点随机名(
     let 后缀: String = 暂存标识.iter().map(|值| format!("{值:02x}")).collect();
     let 暂存 = 路径.with_extension(format!("v1.{后缀}.tmp"));
     let 描述符 = 用户安全描述符(用户)?;
-    let mut 文件 = 打开发现文件(&暂存, Some(&描述符))?;
+    let mut 文件 = 打开发现文件(&暂存, Some(&描述符), false)?;
     let 写入 = 文件.write_all(&随机名).and_then(|()| 文件.sync_all());
     drop(文件);
-    // 只发布完整文件。硬链接在同一目录中原子竞争，不覆盖赢家或阻塞现有读者。
-    let 发布 = 写入.and_then(|()| std::fs::hard_link(&暂存, 路径));
+    let 发布 = 写入.and_then(|()| {
+        if 修复 {
+            清除旧残缺文件(路径, 用户)?;
+        }
+        let 源 = 原生路径(&暂存);
+        let 目标 = 原生路径(路径);
+        // SAFETY: 两条路径有效且位于同一目录。零标志不替换现有文件。
+        if unsafe { MoveFileExW(源.as_ptr(), 目标.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    });
     let _ = std::fs::remove_file(暂存);
     match 发布 {
         Ok(()) => Ok(随机名),
         Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => {
-            读取发现文件(路径, 用户)
+            读取发现文件(路径, 用户)?
+                .ok_or_else(|| io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32))
         }
         Err(错误) => Err(错误),
     }
+}
+
+async fn 发现端点(
+    路径: PathBuf,
+    用户: String,
+    截止: Instant,
+) -> io::Result<[u8; 随机名长度]> {
+    let (发送, 接收) = tokio::sync::oneshot::channel();
+    // 文件同步在私有暂存文件中进行，独立线程不阻塞 Tokio 关闭。
+    std::thread::Builder::new().spawn(move || {
+        loop {
+            let 结果 = 读取或初始化端点随机名(&路径, &用户);
+            if 结果
+                .as_ref()
+                .is_err_and(|错误| 错误.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+                && !发送.is_closed()
+                && Instant::now() < 截止
+            {
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            let _ = 发送.send(结果);
+            break;
+        }
+    })?;
+    timeout_at(截止, 接收).await?.map_err(io::Error::other)?
 }
 
 fn 允许服务激活窗口(管道: HANDLE) {
@@ -344,14 +429,7 @@ impl 用户启动通道 {
             .ok_or_else(|| io::Error::other("Local AppData unavailable"))?
             .join("Twinny.Launch.v1");
         let 截止 = Instant::now() + 启动时限;
-        let 预期用户 = 用户.clone();
-        let (发送, 接收) = tokio::sync::oneshot::channel();
-        // 文件系统没有可靠的用户态强制截止。独立线程不阻塞 Tokio 关闭，
-        // 发布前只持有私有暂存文件，发现路径始终可由其他进程竞争。
-        std::thread::Builder::new().spawn(move || {
-            let _ = 发送.send(读取或初始化端点随机名(&路径, &预期用户));
-        })?;
-        let 随机名 = timeout_at(截止, 接收).await?.map_err(io::Error::other)??;
+        let 随机名 = 发现端点(路径, 用户.clone(), 截止).await?;
         let 后缀: String = 随机名.iter().map(|值| format!("{值:02x}")).collect();
         let 名称 = format!(r"\\.\pipe\Twinny.Launch.v1.{用户}.{后缀}");
         Self::按截止时间打开端点(&名称, &用户, 载荷, 截止).await
@@ -451,6 +529,29 @@ impl 用户启动通道 {
 mod 测试 {
     use super::*;
 
+    #[tokio::test]
+    async fn 旧版释放独占文件后修复残缺内容() {
+        let 用户 = 当前用户_sid().unwrap();
+        let 路径 = std::env::temp_dir().join(format!(
+            "Twinny.Test.旧版残缺发现文件.{}",
+            std::process::id()
+        ));
+        let 描述符 = 用户安全描述符(&用户).unwrap();
+        打开发现文件(&路径, Some(&描述符), false)
+            .unwrap()
+            .write_all(b"partial")
+            .unwrap();
+        let 旧实例句柄 = 打开发现文件(&路径, None, true).unwrap();
+        let 截止 = Instant::now() + 接收时限;
+        let (随机名, ()) = tokio::join!(发现端点(路径.clone(), 用户.clone(), 截止), async move {
+            sleep(Duration::from_millis(100)).await;
+            drop(旧实例句柄);
+        });
+        let 随机名 = 随机名.unwrap();
+        assert_eq!(读取发现文件(&路径, &用户).unwrap(), Some(随机名));
+        std::fs::remove_file(路径).unwrap();
+    }
+
     #[test]
     fn 并发发布只使用一个完整端点名称() {
         let 用户 = 当前用户_sid().unwrap();
@@ -472,7 +573,7 @@ mod 测试 {
         let 路径 =
             std::env::temp_dir().join(format!("Twinny.Test.额外访问条目.{}", std::process::id()));
         let 描述符 = 构造安全描述符(&format!("O:{用户}D:P(A;;GA;;;{用户})(A;;GR;;;WD)")).unwrap();
-        打开发现文件(&路径, Some(&描述符))
+        打开发现文件(&路径, Some(&描述符), false)
             .unwrap()
             .write_all(&[42; 随机名长度])
             .unwrap();
