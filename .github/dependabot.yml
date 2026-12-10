@@ -1,0 +1,53 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    allow:
+      - dependency-type: direct
+        update-types: [version-update:semver-patch, version-update:semver-minor]
+    groups:
+      cargo-routine-patch:
+        patterns: ["*"]
+        update-types: [patch]
+      cargo-routine-minor:
+        patterns: ["*"]
+        update-types: [minor]
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    allow:
+      - dependency-type: direct
+        update-types: [version-update:semver-patch, version-update:semver-minor]
+    groups:
+      npm-routine-patch:
+        patterns: ["*"]
+        update-types: [patch]
+      npm-routine-minor:
+        patterns: ["*"]
+        update-types: [minor]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    allow:
+      - dependency-type: direct
+        update-types: [version-update:semver-patch, version-update:semver-minor]
+    groups:
+      actions-routine-patch:
+        patterns: ["*"]
+        update-types: [patch]
+      actions-routine-minor:
+        patterns: ["*"]
+        update-types: [minor]

@@ -1,0 +1,133 @@
+name: Dependabot 维护
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  admission:
+    name: 核验依赖更新与队列
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.user.type == 'Bot' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: dependabot-admission
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      low-risk: ${{ steps.scope.outputs.low-risk }}
+    steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: metadata
+      - name: 应用常规更新额度并筛选自动合并范围
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GROUP: ${{ steps.metadata.outputs.dependency-group }}
+          BUMP: ${{ steps.metadata.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          case "$GROUP" in
+            cargo-routine-patch|cargo-routine-minor|npm-routine-patch|npm-routine-minor|actions-routine-patch|actions-routine-minor) ;;
+            *) echo '独立、安全或未识别更新由正常门禁处理。' >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+          esac
+          current=$(gh api "repos/$GH_REPO/pulls/$PR")
+          jq -e --arg repository "$GH_REPO" --arg sha "$HEAD_SHA" \
+            '.state == "open" and .base.ref == "main" and .head.repo.full_name == $repository
+             and .user.login == "dependabot[bot]" and .user.type == "Bot" and .head.sha == $sha' \
+            <<< "$current" >/dev/null || exit 0
+          queue=$(gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&sort=created&direction=asc&per_page=100")
+          if ! jq -e --argjson pr "$PR" --arg repository "$GH_REPO" '
+            add | sort_by(.created_at, .number) as $all
+            | ($all | map(.number) | index($pr)) as $position
+            | if $position == null then false else
+            $all[:$position] as $others
+            | [$others[] | select(
+                .user.login == "dependabot[bot]" and .user.type == "Bot" and .base.ref == "main"
+                and .head.repo.full_name == $repository
+                and (.head.ref | test("(^|/)(cargo|npm|actions)-routine-(patch|minor)(-|$)"))
+              )] as $routine
+            | ($others | length) < 5 and ($routine | length) < 2 end' <<< "$queue" >/dev/null; then
+            result=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha')
+            [[ "$result" == "$HEAD_SHA" ]] || exit 0
+            gh api --method PATCH "repos/$GH_REPO/pulls/$PR" -f state=closed --jq '.state'
+            echo '仓库或机器人常规更新额度已满，关闭本次经验证的常规更新。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$GROUP" == cargo-routine-patch || "$GROUP" == npm-routine-patch ]] || exit 0
+          [[ "$BUMP" == version-update:semver-patch ]] || exit 0
+          jq -e '.draft == false' <<< "$current" >/dev/null || exit 0
+          files=$(gh api --paginate --slurp "repos/$GH_REPO/pulls/$PR/files?per_page=100")
+          jq -e 'add | length == 1 and .[0].status == "modified"
+            and (.[0].filename == "Cargo.lock" or .[0].filename == "pnpm-lock.yaml")' <<< "$files" >/dev/null || exit 0
+          echo 'low-risk=true' >> "$GITHUB_OUTPUT"
+
+  merge:
+    name: 验证低风险补丁及合并门禁
+    needs: admission
+    if: needs.admission.outputs.low-risk == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: 检查依赖漏洞与许可证
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha }}
+          head-ref: ${{ github.event.pull_request.head.sha }}
+          fail-on-severity: low
+          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, 0BSD, CC0-1.0, Zlib
+      - name: 等待并核验所有必需门禁
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! timeout 660 gh pr checks "$PR" --required --watch --interval 20; then
+            echo 'GitHub 必需门禁未确认，保留供人工核验。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          current=$(gh api "repos/$GH_REPO/pulls/$PR")
+          jq -e --arg repository "$GH_REPO" --arg sha "$HEAD_SHA" \
+            '.state == "open" and .draft == false and .base.ref == "main"
+             and .head.repo.full_name == $repository and .user.login == "dependabot[bot]"
+             and .user.type == "Bot" and .head.sha == $sha' \
+            <<< "$current" >/dev/null || exit 0
+          required=$(gh api "repos/$GH_REPO/rules/branches/main" --jq \
+            '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]]')
+          runs=$(gh api --paginate --slurp "repos/$GH_REPO/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100")
+          result=$(jq -c --argjson required "$required" '
+            [.[].check_runs[]] as $runs
+            | if ($required | length) == 0 then {eligible:false, licenseSkipped:false}
+              else [$required[] as $gate | [
+                $runs[] | select(.name == $gate.context and .app.id == $gate.integration_id)
+                | if .conclusion == "success" then "passed"
+                  elif .app.id == 413034 and .name == "Kody Code Review" and .conclusion == "skipped"
+                       and ([.output.title, .output.summary] | map(. // "") | join(" ")
+                         | test("license required|no active license|has no license"; "i"))
+                  then "licenseSkipped" else "unverified" end
+              ]] as $all
+              | {eligible: ($all | all(length == 1 and .[0] != "unverified")),
+                 licenseSkipped: ($all | any(.[0] == "licenseSkipped"))} end
+          ' <<< "$runs")
+          jq -e '.eligible' <<< "$result" >/dev/null || exit 0
+          if jq -e '.licenseSkipped' <<< "$result" >/dev/null; then
+            echo 'Kody 未审查：受信任的仅锁文件补丁因作者缺少许可证而不适用。' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          gh pr merge "$PR" --squash --match-head-commit "$HEAD_SHA"
