@@ -1,0 +1,77 @@
+[
+  {
+    "file": "MiSans-Variable.ttf",
+    "bytes": 20093424,
+    "sha256": "0ddef90648998900175cfdca9a6f087a2544c182f130b0ad4f7e94a03a115e79",
+    "archive": "MiSans.zip",
+    "archiveBytes": 227880072,
+    "archiveSha256": "b6aa1fc827035922612df8edf36e5609bca1c5441e25cd57572204569b7b81d9",
+    "url": "https://hyperos.mi.com/font-download/MiSans.zip",
+    "member": "MiSansVF.ttf"
+  },
+  {
+    "file": "MiSansTC-Variable.ttf",
+    "bytes": 9921712,
+    "sha256": "4236ee573cdc4fd7ef631e9b884fc112c8c2125824e3a4f3b47dc6c496e7467f",
+    "archive": "MiSans_TC.zip",
+    "archiveBytes": 114017249,
+    "archiveSha256": "417831f033601f1738fefb2ce9158586d0143385a9dd0c4cfa985bcc16c7443b",
+    "url": "https://hyperos.mi.com/font-download/MiSans_TC.zip",
+    "member": "MisansTC VF.ttf"
+  },
+  {
+    "file": "MiSansLatin-Variable.ttf",
+    "bytes": 481220,
+    "sha256": "0e9cd4d867fa61cecd7b6a315bc67a54bee91bd1c693d865cbbcc9e030b051db",
+    "archive": "MiSans_Latin.zip",
+    "archiveBytes": 3480193,
+    "archiveSha256": "d24091ccd409a4152ffcc12cd659c16df9cdcdb4c702d8ae355b321e711f0004",
+    "url": "https://hyperos.mi.com/font-download/MiSans_Latin.zip",
+    "member": "MiSansLatinVF.ttf"
+  },
+  {
+    "file": "MiSansL3-Regular.otf",
+    "bytes": 14730752,
+    "sha256": "4c4d71526d260d13525f141f2333025c6c77368f598841e110e25c2cae02b29a",
+    "archive": "MiSans_L3.zip",
+    "archiveBytes": 25282366,
+    "archiveSha256": "467fe0171ec9ea21d925aba9c032b1a775a3e756c458f075e7a2ee57568b0c79",
+    "url": "https://hyperos.mi.com/font-download/MiSans_L3.zip",
+    "member": "MiSans L3.otf"
+  },
+  {
+    "file": "MiSans-license.pdf",
+    "bytes": 79535,
+    "sha256": "4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86",
+    "archive": "MiSans-license.pdf",
+    "url": "https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%E4%BA%A7%E6%9D%83%E8%AE%B8%E5%8F%AF%E5%8D%8F%E8%AE%AE.pdf"
+  },
+  {
+    "file": "NotoSansJP-Variable.ttf",
+    "bytes": 9589900,
+    "sha256": "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f",
+    "archive": "NotoSansJP-Variable.ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf"
+  },
+  {
+    "file": "NotoSansKR-Variable.ttf",
+    "bytes": 10414588,
+    "sha256": "194018e6b2b293a7964f037b25c0249ce1418bc9ab3c971060a03aa57861e252",
+    "archive": "NotoSansKR-Variable.ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosanskr/NotoSansKR%5Bwght%5D.ttf"
+  },
+  {
+    "file": "NotoSansTC-Variable.ttf",
+    "bytes": 11941968,
+    "sha256": "864727d210d54f2537bbe23b3a839436c3992af72de9322af5270897246bd44f",
+    "archive": "NotoSansTC-Variable.ttf",
+    "url": "https://raw.githubusercontent.com/google/fonts/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf"
+  },
+  {
+    "file": "NotoSansJP-OFL.txt",
+    "bytes": 4388,
+    "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+    "archive": "NotoSansJP-OFL.txt",
+    "url": "https://raw.githubusercontent.com/google/fonts/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosansjp/OFL.txt"
+  }
+]
