@@ -2,7 +2,7 @@
 
 以 [官方 App Server 文档](https://developers.openai.com/codex/app-server) 和实际安装版本生成的类型为依据。当前核对本机 Codex CLI 0.174.0 的 `codex app-server generate-ts`。升级运行时后重新生成并核对变更，连接时依据同一运行时能力及权限选择控件。下表的桌面状态指现有开发代码和运行证据，发行验收单独记录。
 
-| 能力 | 官方原生或 Twinny 扩展 | Windows 桌面当前状态 |
+| 能力 | 官方原生或 Twinny 扩展 | 已有桌面证据及后续验收 |
 | --- | --- | --- |
 | 轮次、流式消息、停止 | 官方 `turn/start`、`turn/interrupt` 及匹配轮次通知 | 已接线；继续验证真实模型、并行和恢复 |
 | Plan、步骤与计划文本 | 官方 `collaborationMode/list`、`turn/start.collaborationMode`、`turn/plan/updated`、计划条目 | 待接入；状态取自上游事件，继续执行须经用户触发 |
@@ -13,7 +13,7 @@
 | 会话管理 | 官方 Thread 读取、恢复、命名、归档、恢复归档、删除、分支、压缩及历史分页；编辑重发须确定回退或分支语义 | 桌面已有搜索、列表和历史查看；真正恢复发送、变更操作和安全分支待验收 |
 | 工具、终端、Diff 与 Subagent | 官方条目、终端/工具事件、文件差异与子任务关联。编辑器跳转及用户授权的应用/撤销由 Twinny 适配 | 已有部分实时条目文字；结构化结果、可折叠输出、退出码、文件/代码预览、真实子任务及控制待接入 |
 | 用量与恢复 | 官方用量、配额、重试、异常和可公开推理摘要；第三方余额须由已授权的可靠接口提供 | 已有部分错误、未知终态核验与设置；无数据时显示不可用 |
-| 消息与助理 | 引用、内置翻译、导出、展示组件、长期记忆、调度、备份和通知含 Twinny 自有业务 | 依 Windows 阶段与产品验收推进；原文和历史不得被翻译覆盖 |
+| 消息与助理 | 引用、内置翻译、导出、展示组件、长期记忆、调度、备份和通知含 Twinny 自有业务 | 按双平台任务书与验收矩阵推进；原文和历史不得被翻译覆盖 |
 | Git、GitHub、CI/CD 与 Kody | Git 和 GitHub 原生数据及操作，Twinny 统一跨工具语义；Kody 独立审查证据 | 当前项目 Git 远端和 Kody 读取已接线；结构化业务记录与实时聚合待接入 |
 | 智能伙伴（Pets） | 官方 Codex 0.174.0／0.175.0 的 TUI 提供 `/pets`（含 `/pet`），渲染、资源与选择由 TUI 管理。[官方 Pets 文档](https://learn.chatgpt.com/docs/pets) · [TUI 实现](https://github.com/openai/codex/tree/rust-v0.175.0/codex-rs/tui/src/pets) | 本机 0.174.0 含实验项的生成协议和 0.175.0 源码均未提供专用 App Server 命令或事件。TUI 随官方版本继承；Twinny GUI 等待可复用的接口与实机证据。 |
 
@@ -29,7 +29,7 @@
 - Git、GitHub、CI/CD、Kody、终端及其他工具保留原始调用及输出。具备仓库、对象、提交、操作与运行标识时才分类聚合。复合命令、脚本、CLI、API 和 MCP 同一业务用统一记录，证据不足则仍作为工具操作。GitHub 上下文限当前项目，并明确区分当前仓库、上游及 PR 目标。
 - Kody 优先于普通 GitHub 和 CLI 类别。使用真实 bot 或 App、评论作者、审查线程、PR 及目标对象判定，回复、解决线程、审查和复审均同步至右侧面板。CI 和合并状态由对应 GitHub 检查、运行、PR 或 Kody 证据确认，进程退出码只说明工具运行结果。强推、删除和丢弃遵循既有授权与保护。
 - Git 结构化工作台覆盖状态、文件 Diff、暂存、提交、分支、远端同步、Merge/Rebase/Cherry-pick、Stash、Worktree、冲突、标签和历史。GitHub 覆盖 Issue、PR、审查线程、Actions、日志、产物、Release、Ruleset 与合并门禁，提供目标页面链接。以真实仓库及现有有效 PR 验收不同工具调用的统一语义。
-- Windows P0 优先 Plan、Goal、Clarify、Approval、Steer、Queue、停止与恢复、工具与终端、Diff、审查和异常恢复。登录、目标与状态恢复须实机验收，截图记录视觉，运行日志核对协议。P1 完善高级会话、内容与助理，P2 扩展平台和低频交互。遵守已有 PR 上限及 2/4 小时规则。
+- Windows 与 Linux P0 优先 Plan、Goal、Clarify、Approval、Steer、Queue、停止与恢复、工具与终端、Diff、审查和异常恢复。登录、目标与状态恢复须实机验收，截图记录视觉，运行日志核对协议。P1 完善高级会话、内容与助理，P2 扩展平台和低频交互。遵守已有 PR 上限及 2/4 小时规则。
 
 ## 业务状态与恢复
 

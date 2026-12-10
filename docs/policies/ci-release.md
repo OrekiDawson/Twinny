@@ -76,7 +76,7 @@
 
 现在启用 CD，不等待 Rust 或 GUI 完成；main 合并立即触发 CD（push 或等效机制），纯文档/任务书可快速判定无需发行。
 
-影响发行产物的合格合并自动发布 Alpha，RC 与 Stable 按验收推进，预发行不替换 Latest；版本唯一且不可覆盖。
+影响发行产物的合格合并自动发布 Alpha，RC 与 Stable 按验收推进，预发行不替换 Latest；版本唯一且不可覆盖。Windows 与 Linux 发行从同一合格提交生成同一 SemVer 和发布记录，两端都完成适用的构建、校验与实际运行后发布该版本。平台专属变更只需在目标平台进行行为回归，共享变更验收两端，互不阻塞独立开发。
 
 CD 复用现有可靠工具，语言不限，随迁移增量更新。
 
@@ -114,7 +114,7 @@ Python 不成为产品生产运行时依赖；其他复杂 CI/CD JavaScript 脚�
 
 CI 必须校验 CD 并作为合并门禁：共享构建打包逻辑，实际构建当前支持的产物，验证版本、校验值、元数据、并发及重复发布保护；PR 使用隔离 dry run，不发布正式产物或暴露凭据。
 
-每个影响产物的合格原生接管增量自动发布 Alpha 并实际下载核验资产与 SHA-256；已有旧 Node 包或 PR 候选包成功不等于 Windows 首个可用版本，P0 发布产物必须实际包含并启动已接管的 Rust 生产组件，具备普通用户可安装、更新及失败回滚的闭环，以原生安装后的真实使用验收为准。
+每个影响产物的合格原生接管增量自动发布 Alpha 并实际下载核验资产与 SHA-256；公开旧 Node 桥接包与 PR 候选包分别记载，两个 P0 平台的原生发布产物都须实际包含并启动已接管的 Rust 生产组件，具备普通用户可安装、更新及失败回滚的闭环，以原生安装后的真实使用验收为准。
 
 npm 发布不再是门禁，已有 npm 404 不再投入修复。
 
@@ -122,11 +122,11 @@ npm 发布不再是门禁，已有 npm 404 不再投入修复。
 
 用户已授权必要真实线上测试，使用受信任工作流中的已配置测试 Secrets，最小权限/用量，不向不可信 PR 暴露，不输出凭据，不作生产 fallback。
 
-实际验证 Windows 普通用户安装/启动/更新/卸载、无黑框、Git Bash/PowerShell、App Server、真实模型/飞书、双会话 Steer/长跑/断线恢复、配置迁移、各平台原生安装与 GUI；旧任务书压力测试可加速模拟，真实集成最小必要。
+Windows 与 Linux 实机分别验收普通用户安装、启动、升级、卸载、GUI、CLI、官方 TUI、Daemon、官方 App Server、模型管理、个人助理、Kody 及局域网会话协作。使用真实模型、飞书、同轮 Steer、长跑、失败恢复与配置迁移；Windows 额外核对无黑框、Git Bash 和 PowerShell，Linux 核对 KDE、Wayland、X11 与适用原生包。
 
 未运行不得标 PASS。
 
-Windows 原生与 WSL2 为本地快速迭代首选，Windows 验证 PowerShell、CMD、Git Bash，Linux/macOS 共用语义一致的 Unix/POSIX 实现，Windows 特有进程、Shell、路径、权限、文件锁等行为集中于 Rust 平台适配层。
+Windows 与 Linux 原生实机并行开发，WSL2 辅助快速回归，Windows 验证 PowerShell、CMD、Git Bash，Linux/macOS 共用语义一致的 Unix/POSIX 实现，Windows 特有进程、Shell、路径、权限、文件锁等行为集中于 Rust 平台适配层。
 
 Unix 自动选择当前账户默认 Shell，优先支持 Bash、Zsh、sh（无固定顺序），遵循显式入口配置及脚本声明的解释器，不强制选择或修改默认 Shell；不兼容或不可用时按 AGENTS.md 处理，通用引导使用 POSIX sh。
 
@@ -154,4 +154,4 @@ CI 在现有锁定的 CPython 3.14/uv 环境运行此无第三方依赖的检查
 
 Node.js 继续服务 React/Vite 前端和仍必要的构建流程，Python 工具链不成为 Twinny 产品生产运行时依赖。
 
-此项不阻断 Windows P0 首版的其他可执行任务。
+此项不阻断 Windows 与 Linux P0 的独立可执行任务。
