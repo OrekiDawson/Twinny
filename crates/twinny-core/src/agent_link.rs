@@ -169,22 +169,7 @@ impl 项目范围 {
                     "modelProviders":[],"sourceKinds":官方会话来源}),
                 )
                 .await?;
-                let 列表 = 响应
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .filter(|项| 项.len() <= 页大小)
-                    .ok_or(联络错误::RuntimeUnavailable)?;
-                let mut 会话 = Vec::with_capacity(列表.len());
-                for 元数据 in 列表 {
-                    if 匹配会话项目(&元数据["cwd"], &self.工作目录) {
-                        会话.push(解析会话(元数据).ok_or(联络错误::RuntimeUnavailable)?);
-                    }
-                }
-                let 游标 = match 响应.get("nextCursor") {
-                    None | Some(Value::Null) => None,
-                    Some(值) => Some(文本(值, 4096).ok_or(联络错误::RuntimeUnavailable)?),
-                };
-                Ok(json!({"sessions":会话,"nextCursor":游标}))
+                解析会话页(&响应, &self.工作目录)
             }
             本机查询::Session { id } | 本机查询::Goal { id } => {
                 let 会话标识 = 规范会话标识(id)?;
@@ -358,6 +343,24 @@ fn 规范会话标识(内容: &str) -> Result<String, 联络错误> {
         .map_err(|_| 联络错误::SessionUnavailable)
 }
 
+fn 解析会话页(响应: &Value, 工作目录: &Path) -> Result<Value, 联络错误> {
+    let 列表 = 响应
+        .get("data")
+        .and_then(Value::as_array)
+        .filter(|项| 项.len() <= 页大小)
+        .ok_or(联络错误::RuntimeUnavailable)?;
+    let 会话: Vec<_> = 列表
+        .iter()
+        .filter(|元数据| 匹配会话项目(&元数据["cwd"], 工作目录))
+        .filter_map(解析会话)
+        .collect();
+    let 游标 = match 响应.get("nextCursor") {
+        None | Some(Value::Null) => None,
+        Some(值) => Some(文本(值, 4096).ok_or(联络错误::RuntimeUnavailable)?),
+    };
+    Ok(json!({"sessions":会话,"nextCursor":游标}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +495,32 @@ mod tests {
         assert_eq!(规范会话标识(结果["id"].as_str().unwrap()).unwrap(), 标识);
         元数据["id"] = json!("../other-profile/session");
         assert!(解析会话(&元数据).is_none());
+    }
+
+    #[test]
+    fn 会话页跳过不可查询记录但保留本项目结果及游标() {
+        let 项目 = std::env::temp_dir().join("项目");
+        let 另一个项目 = std::env::temp_dir().join("其他项目");
+        let 可查询标识 = "019c0000-0000-7000-8000-000000000012";
+        let mut 结果 = json!({
+            "data": [
+                {"id":"old-id","cwd":项目},
+                {"id":可查询标识,"cwd":项目,"status":{"type":"idle"}},
+                {"id":"019c0000-0000-7000-8000-000000000013","cwd":另一个项目}
+            ],
+            "nextCursor":"opaque-page"
+        });
+        let 页 = 解析会话页(&结果, &项目).unwrap();
+        assert_eq!(页["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(页["sessions"][0]["id"], 可查询标识);
+        assert_eq!(页["nextCursor"], "opaque-page");
+        结果["data"][1]["id"] = json!("old-id-2");
+        let 空页 = 解析会话页(&结果, &项目).unwrap();
+        assert_eq!(空页, json!({"sessions":[],"nextCursor":"opaque-page"}));
+        结果["nextCursor"] = json!({"private":"invalid cursor"});
+        assert!(matches!(
+            解析会话页(&结果, &项目),
+            Err(联络错误::RuntimeUnavailable)
+        ));
     }
 }
