@@ -169,11 +169,7 @@ impl 项目范围 {
                     "thread/read",
                     json!({"threadId":id,"includeTurns":false}),
                 )
-                .await
-                .map_err(|错误| match 错误 {
-                    联络错误::运行时不支持此查询 => 错误,
-                    _ => 联络错误::SessionUnavailable,
-                })?;
+                .await?;
                 let 元数据 = &响应["thread"];
                 if 元数据["id"].as_str() != Some(id)
                     || !匹配会话项目(&元数据["cwd"], &self.工作目录)
@@ -219,10 +215,15 @@ async fn 请求(
     方法: &str,
     参数: Value,
 ) -> Result<Value, 联络错误> {
+    let 目标签名 = if 方法 == "thread/read" {
+        参数["threadId"].as_str().map(str::to_owned)
+    } else {
+        None
+    };
     let 响应 = 引擎
         .request(编号, 方法, 参数)
         .await
-        .map_err(运行时请求错误)?;
+        .map_err(|错误| 运行时请求错误(错误, 目标签名.as_deref()))?;
     响应
         .get("result")
         .filter(|结果| 结果.is_object())
@@ -230,10 +231,22 @@ async fn 请求(
         .ok_or(联络错误::RuntimeUnavailable)
 }
 
-fn 运行时请求错误(错误: AppServerError) -> 联络错误 {
+fn 运行时请求错误(错误: AppServerError, 读取目标: Option<&str>) -> 联络错误 {
     match 错误 {
         AppServerError::Remote { 错误 } if 错误["code"].as_i64() == Some(-32601) => {
             联络错误::运行时不支持此查询
+        }
+        // Codex 0.174 does not provide a separate structured code for missing threads.
+        AppServerError::Remote { 错误 }
+            if 错误["code"].as_i64() == Some(-32600)
+                && 读取目标.is_some_and(|目标| {
+                    错误["message"]
+                        .as_str()
+                        .and_then(|消息| 消息.strip_prefix("thread not loaded: "))
+                        == Some(目标)
+                }) =>
+        {
+            联络错误::SessionUnavailable
         }
         _ => 联络错误::RuntimeUnavailable,
     }
@@ -331,15 +344,28 @@ mod tests {
 
     #[test]
     fn 方法不支持保持独立状态且不透出错误正文() {
-        let 错误 = |code| AppServerError::Remote {
-            错误: json!({"code":code,"message":"private"}),
+        let 错误 = |错误码, 内容| AppServerError::Remote {
+            错误: json!({"code":错误码,"message":内容}),
         };
         assert!(matches!(
-            运行时请求错误(错误(-32601)),
+            运行时请求错误(错误(-32601, "private"), None),
             联络错误::运行时不支持此查询
         ));
         assert!(matches!(
-            运行时请求错误(错误(-32602)),
+            运行时请求错误(错误(-32602, "private"), Some("t")),
+            联络错误::RuntimeUnavailable
+        ));
+        let 未加载 = || 错误(-32600, "thread not loaded: t");
+        assert!(matches!(
+            运行时请求错误(未加载(), Some("t")),
+            联络错误::SessionUnavailable
+        ));
+        assert!(matches!(
+            运行时请求错误(未加载(), Some("other")),
+            联络错误::RuntimeUnavailable
+        ));
+        assert!(matches!(
+            运行时请求错误(AppServerError::ProcessExited(Some(1)), Some("t")),
             联络错误::RuntimeUnavailable
         ));
     }
