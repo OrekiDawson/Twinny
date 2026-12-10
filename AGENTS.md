@@ -19,7 +19,7 @@
 
 ## 测试与真实验收
 
-- 功能核验用真实运行时、目标平台和适用授权 Provider。界面截图用于视觉，运行证据用于功能。测试数据、上游推断和没运行的项目按实际标注。Windows 真实 Provider 与故障注入分域。详见 [平台验收](docs/acceptance/platform-matrix.md)、[Windows 证据口径](docs/windows-compatibility-acceptance.md) 和 [故障排查](docs/runbooks/CI故障排查.md)。
+- 功能核验用真实运行时、目标平台和适用授权 Provider。界面截图用于视觉，运行证据用于功能。测试数据、上游推断和没运行的项目按实际标注。Windows 真实 Provider 与故障注入分域。WowType 开发验收沿用[指定运行组合与证据口径](docs/policies/供应商认证与安全规则.md#wowtype-真实开发验收)，保持正式任务的暂停状态。详见 [平台验收](docs/acceptance/platform-matrix.md)、[Windows 证据口径](docs/windows-compatibility-acceptance.md) 和 [故障排查](docs/runbooks/CI故障排查.md)。
 
 ## Git、CI、Kody 与持续交付
 
