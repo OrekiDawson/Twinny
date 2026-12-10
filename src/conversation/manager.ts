@@ -1160,6 +1160,7 @@ interface ActiveTurn {
   stopPending?: boolean;
   stopTargetTurnId?: string;
   preserveQueueOnStop?: boolean;
+  中断确认后继续队列?: boolean;
   advanceQueueOnStop?: boolean;
   recoveryGoalHoldReason?: string;
   goalPausedBeforeTurnCompleted?: boolean;
@@ -6552,7 +6553,8 @@ export class ConversationManager {
       const outcomes: string[] = [];
       const errors: string[] = [];
       const main = state.active;
-      if (main && main.附件授权 !== null) main.preserveQueueOnStop = true;
+      const 主任务等待附件 = main?.附件授权 === null;
+      if (main && !主任务等待附件) main.preserveQueueOnStop = true;
       try {
         result = await this.stopConversationState(state, { cancelledByOpenId: message.senderOpenId, preserveQueue: true });
         if (result.interrupted) outcomes.push("主任务已确认停止");
@@ -6568,7 +6570,7 @@ export class ConversationManager {
           }
         } catch (error) {
           errors.push(`临时会话 [${side.sideId}]：${toErrorMessage(error)}`);
-          if (main && side.stopPending) main.preserveQueueOnStop = true;
+          if (主任务等待附件 && side.stopPending) side.中断确认后继续队列 = true;
         }
       }
       if (errors.length > 0) throw new Error([...outcomes, ...errors, "队列已保留"].join("；"));
@@ -7726,6 +7728,7 @@ export class ConversationManager {
 
   private async startPendingBatch(state: ConversationState, context: MessageContext): Promise<void> {
     while (!state.active && state.suspendedActiveTurns.length === 0 && state.pendingBatch.length > 0) {
+      if ([...state.sideTurns.values()].some(临时会话 => 临时会话.中断确认后继续队列)) return;
       const first = state.pendingBatch[0]!;
       if (first.control || first.program) {
         state.pendingBatch.shift();
@@ -10870,6 +10873,9 @@ export class ConversationManager {
     this.关闭附件授权(active);
     this.stopAgentCardTimer(active);
     await this.unsubscribeSideThreadBestEffort(active);
+    if (active.中断确认后继续队列 && active.completedStatus === "interrupted") {
+      await this.startPendingBatch(state, active.context);
+    }
   }
 
   private captureTurnEnd(state: ConversationState, active: ActiveTurn): void {

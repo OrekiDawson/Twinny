@@ -18011,6 +18011,9 @@ describe("ConversationManager", () => {
         expect(codex.startTurn).toHaveBeenCalledOnce();
         expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
         临时轮次.resolve(completed("thread_recovered_fork", "side_or_next_turn", "interrupted"));
+        await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["side_during_attachment_authorization"]));
+        await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
+        expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
         return;
       }
       await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
