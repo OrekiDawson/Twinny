@@ -1,7 +1,12 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::{Instant, timeout_at};
 
 use super::app_server::{AppServerError, AppServerProcess};
+
+const 目标操作时限: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalSnapshot {
@@ -46,16 +51,24 @@ impl GoalSnapshot {
             && self.status == expected.status
     }
 
-    fn keeps_usage(&self, previous: &Self) -> bool {
-        self.created_at == previous.created_at
+    fn 身份不变且用量未减少(&self, 旧快照: &Self) -> bool {
+        self.created_at == 旧快照.created_at
             && self
                 .time_used_seconds
-                .zip(previous.time_used_seconds)
+                .zip(旧快照.time_used_seconds)
                 .is_some_and(|(new, old)| new >= old)
             && self
                 .tokens_used
-                .zip(previous.tokens_used)
+                .zip(旧快照.tokens_used)
                 .is_some_and(|(new, old)| new >= old)
+    }
+
+    fn 核验计量基线(&self) -> Result<(), GoalError> {
+        if self.time_used_seconds.is_some() && self.tokens_used.is_some() {
+            Ok(())
+        } else {
+            Err(GoalError::InvalidResponse)
+        }
     }
 }
 
@@ -92,6 +105,10 @@ pub enum GoalError {
     InvalidObjective,
     #[error("the runtime returned invalid goal data")]
     InvalidResponse,
+    #[error("the goal read timed out before any mutation was attempted")]
+    ReadTimedOut,
+    #[error("goal changes require an idle persistent thread owned by this App Server")]
+    WriterUnavailable,
     #[error("the goal operation could not be confirmed")]
     Unconfirmed,
     #[error("the runtime did not complete the goal request")]
@@ -123,9 +140,11 @@ impl GoalChange {
             .ok_or(GoalError::Stale)?;
         match self {
             Self::Edit { objective, .. } if current.status == "paused" => {
+                current.核验计量基线()?;
                 params["objective"] = json!(checked_objective(objective)?);
             }
             Self::Pause { .. } if current.status == "active" => {
+                current.核验计量基线()?;
                 params["status"] = json!("paused");
             }
             Self::Clear { .. } if current.status != "active" => {
@@ -150,35 +169,95 @@ pub async fn read(
     request_id: u64,
     thread: &str,
 ) -> Result<Option<GoalSnapshot>, GoalError> {
-    let response = process
-        .request(request_id, "thread/goal/get", json!({"threadId": thread}))
-        .await?;
+    读取截止前(process, request_id, thread, Instant::now() + 目标操作时限).await
+}
+
+async fn 读取截止前(
+    process: &mut AppServerProcess,
+    request_id: u64,
+    thread: &str,
+    截止: Instant,
+) -> Result<Option<GoalSnapshot>, GoalError> {
+    let response = timeout_at(
+        截止,
+        process.request(request_id, "thread/goal/get", json!({"threadId": thread})),
+    )
+    .await
+    .map_err(|_| GoalError::ReadTimedOut)??;
     GoalSnapshot::from_response(&response, thread)
 }
 
-/// Validates the last displayed goal before writing and checks the returned
-/// state. Readback after an uncertain response is a separate, read-only action.
+/// Requires the dedicated App Server that owns the loaded thread. Official
+/// user-origin writers on other processes must acquire the thread writer lock.
+/// The caller must keep the process exclusive and prevent local Turn dispatch
+/// for the entire operation. Unproven writers can only read the goal.
+///
+/// Uses at most four consecutive request IDs. After an uncertain response,
+/// inspect the current goal with a separate read; never replay the write.
 pub async fn change(
     process: &mut AppServerProcess,
     request_id: u64,
     thread: &str,
     change: &GoalChange,
 ) -> Result<Option<GoalSnapshot>, GoalError> {
+    限时修改(
+        process,
+        request_id,
+        thread,
+        change,
+        Instant::now() + 目标操作时限,
+    )
+    .await
+}
+
+async fn 限时修改(
+    process: &mut AppServerProcess,
+    request_id: u64,
+    thread: &str,
+    change: &GoalChange,
+    截止: Instant,
+) -> Result<Option<GoalSnapshot>, GoalError> {
     let readback = request_id
-        .checked_add(2)
+        .checked_add(3)
         .ok_or(GoalError::InvalidResponse)?;
-    let current = read(process, request_id, thread).await?;
+    let 线程 = timeout_at(
+        截止,
+        process.request(
+            request_id,
+            "thread/read",
+            json!({"threadId":thread,"includeTurns":false}),
+        ),
+    )
+    .await
+    .map_err(|_| GoalError::ReadTimedOut)??;
+    if !线程.pointer("/result/thread").is_some_and(|状态| {
+        状态["id"].as_str() == Some(thread)
+            && 状态["ephemeral"].as_bool() == Some(false)
+            && 状态.pointer("/status/type").and_then(Value::as_str) == Some("idle")
+    }) {
+        return Err(GoalError::WriterUnavailable);
+    }
+    let current = 读取截止前(process, request_id + 1, thread, 截止).await?;
     let (method, params) = change.build(thread, current.as_ref())?;
-    let result = process.request(request_id + 1, method, params).await?;
+    if Instant::now() >= 截止 {
+        return Err(GoalError::ReadTimedOut);
+    }
+    let result = match timeout_at(截止, process.request(request_id + 2, method, params)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error @ AppServerError::Remote { .. })) => return Err(GoalError::Request(error)),
+        Ok(Err(_)) | Err(_) => return Err(GoalError::Unconfirmed),
+    };
     if matches!(change, GoalChange::Clear { .. }) {
         if result.pointer("/result/cleared").and_then(Value::as_bool) != Some(true)
-            || read(process, readback, thread).await?.is_some()
+            || !matches!(读取截止前(process, readback, thread, 截止).await, Ok(None))
         {
             return Err(GoalError::Unconfirmed);
         }
         return Ok(None);
     }
-    let updated = GoalSnapshot::from_response(&result, thread)?.ok_or(GoalError::Unconfirmed)?;
+    let updated = GoalSnapshot::from_response(&result, thread)
+        .map_err(|_| GoalError::Unconfirmed)?
+        .ok_or(GoalError::Unconfirmed)?;
     let valid = match change {
         GoalChange::Create { objective } => {
             updated.objective == objective.trim() && updated.status == "paused"
@@ -186,12 +265,12 @@ pub async fn change(
         GoalChange::Edit { objective, .. } => current.as_ref().is_some_and(|old| {
             updated.objective == objective.trim()
                 && updated.status == old.status
-                && updated.keeps_usage(old)
+                && updated.身份不变且用量未减少(old)
         }),
         GoalChange::Pause { .. } => current.as_ref().is_some_and(|old| {
             updated.objective == old.objective
                 && updated.status == "paused"
-                && updated.keeps_usage(old)
+                && updated.身份不变且用量未减少(old)
         }),
         GoalChange::Clear { .. } => unreachable!(),
     };
@@ -231,9 +310,15 @@ mod tests {
         );
         let mut updated = snapshot.clone();
         updated.objective = "新表述".to_owned();
-        assert!(updated.keeps_usage(&snapshot));
+        assert!(updated.身份不变且用量未减少(&snapshot));
         updated.time_used_seconds = Some(0);
-        assert!(!updated.keeps_usage(&snapshot));
+        assert!(!updated.身份不变且用量未减少(&snapshot));
+        let mut 缺计量 = snapshot.clone();
+        缺计量.tokens_used = None;
+        assert!(matches!(
+            edit.build("聊天", Some(&缺计量)),
+            Err(GoalError::InvalidResponse)
+        ));
         updated.status = "active".into();
         assert!(matches!(
             edit.build("聊天", Some(&updated)),
@@ -246,5 +331,78 @@ mod tests {
             create.build("聊天", Some(&snapshot)),
             Err(GoalError::Stale)
         ));
+    }
+
+    #[tokio::test]
+    async fn 冷线程只读并区分写入前后超时() {
+        let 唯一时间 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-goal-deadline-{}-{唯一时间}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 夹具 = 目录.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        let 源码 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/goal_mutation_deadline.rs");
+        assert!(
+            std::process::Command::new("rustc")
+                .arg(源码)
+                .arg("-o")
+                .arg(&夹具)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let 清除 = GoalChange::Clear {
+            expected: GoalVersion {
+                objective: "old".into(),
+                status: "paused".into(),
+                created_at: Some(4),
+            },
+        };
+        for 模式 in ["cold", "read", "write"] {
+            let 工作目录 = 目录.join(模式);
+            std::fs::create_dir(&工作目录).unwrap();
+            let mut 服务 = AppServerProcess::spawn(&夹具, &工作目录, Some(&工作目录))
+                .await
+                .unwrap();
+            服务
+                .initialize(
+                    1,
+                    json!({"clientInfo":{"name":"twinny-qa","version":"1.0.0"}}),
+                )
+                .await
+                .unwrap();
+            let 结果 = 限时修改(
+                &mut 服务,
+                2,
+                "t",
+                &清除,
+                Instant::now() + Duration::from_millis(750),
+            )
+            .await;
+            服务.terminate_and_wait().await.unwrap();
+            let 写入记录 = 工作目录.join("mutation");
+            match 模式 {
+                "cold" => assert!(matches!(结果, Err(GoalError::WriterUnavailable))),
+                "read" => assert!(matches!(结果, Err(GoalError::ReadTimedOut))),
+                "write" => assert!(matches!(结果, Err(GoalError::Unconfirmed))),
+                _ => unreachable!(),
+            }
+            assert_eq!(写入记录.exists(), 模式 == "write");
+            if 模式 == "write" {
+                std::fs::remove_file(写入记录).unwrap();
+            }
+            std::fs::remove_dir(工作目录).unwrap();
+        }
+        std::fs::remove_file(夹具).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::fs::remove_file(目录.join("fixture.pdb")) {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
+        std::fs::remove_dir(目录).unwrap();
     }
 }
