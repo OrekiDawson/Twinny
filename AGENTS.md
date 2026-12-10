@@ -27,6 +27,8 @@
 - **自主产品与视觉设计**：开发侧同时承担产品、UI 与 UX 设计。按 MD3、MiSans、Material Symbols Rounded、`#0078D4` 和原生习惯自主调整普通布局、信息层级及交互。重要 GUI 改动先实机运行、检查截图及真实操作并修正明显缺陷，再提交 GitHub 上的 Kody 独立设计复审。字体原始资源按 [字体资源规范](docs/policies/gui-fonts.md) 随包私有加载。
 - **桌面标题栏**：Windows、Linux 按 [紧凑标题栏与菜单](docs/acceptance/platform-matrix.md#紧凑标题栏与菜单) 集成菜单并保留原生窗口能力。macOS 使用系统全局菜单。窗口与菜单功能须通过对应平台运行验收。
 - **原生文件与目录选择**：桌面复用共享 Rust 选择接口与平台原生对话框，Linux 优先使用 XDG Desktop Portal 并按实际 GTK 或 Qt 桌面能力兜底。保持父窗口、取消及文件授权边界。见 [原生文件选择](docs/acceptance/platform-matrix.md#原生文件选择)。
+- **跨平台输入法**：规范所有可编辑控件与组合事件，组字和候选确认由平台输入系统优先消费。按 [输入法与文本编辑](docs/acceptance/platform-matrix.md#输入法与文本编辑) 验证真实候选窗和焦点。平台适配不替换用户的输入法或会话配置。
+- **真实 Provider 与故障验收**：Windows 以授权真实模型验证端到端执行，再使用独立配置域和回环故障服务验证错误、恢复及隔离。按 [真实模型与异常 Provider 验收](docs/policies/供应商认证与安全规则.md#真实模型与异常-provider-验收) 执行，遇到未知副作用先核验。使用 DeepSeek 前确认人民币余额不低于 10 元。
 - **会话输入与结构化交互**：按 [项目选择与输入区](docs/acceptance/platform-matrix.md#项目选择与输入区) 组织单一项目选择器及加号菜单；按 [结构化运行时交互](docs/architecture/twinny.md#结构化运行时交互) 实现 Plan、Clarify、Approval 和 Goal。Rust 以官方协议管理请求关联和状态，界面只呈现实有能力。已有 Goal 保留会话、真实计时和成果。
 - **主动核对协议与工程交互**：维护 [协议交互能力清单](docs/policies/runtime-interactions.md)，升级运行时核对官方类型和实际行为。工程事件依据真实对象、来源和证据关联 Git、GitHub、CI/CD 与 Kody。Kody 审查与回复优先归入独立审查类别，保留原始执行证据。
 

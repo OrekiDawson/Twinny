@@ -65,6 +65,20 @@ Linux 首选 [XDG Desktop Portal FileChooser](https://flatpak.github.io/xdg-desk
 
 实测 Windows 11 和 macOS，Linux 分别验收 KDE Plasma Wayland、KDE Plasma X11 及 GNOME Wayland，按兼容阶段补充 Cinnamon、Xfce、MATE、Deepin、UKUI、LXQt。Windows 首版按自身门禁推进。WSLg 仅作为开发回归环境。
 
+#### 输入法与文本编辑
+
+共享文本、快捷键和表单遵循原生 IME Composition。组字、候选确认、方向键、数字、空格和 Esc 不触发发送、Steer、Queue、焦点跳转或表单提交。覆盖聊天、项目、搜索、设置、Goal、Plan、Clarify、Git/GitHub 文本及个人助理编辑器，保持预编辑、光标、选区和焦点。
+
+Linux 按实际 WebKitGTK 与窗口协议接入 Fcitx5、IBus 及适用 Fcitx4，优先原生 Wayland，按需验证 X11/XIM 和 XWayland。验收覆盖 GTK 与 Qt 桌面生态，尤其 KDE Plasma、GNOME、Xfce、Cinnamon、LXQt、Deepin、UKUI。Windows 验证 TSF/IMM32、微软拼音、第三方输入法及 WowType；macOS 验证原生和第三方输入法及输入源切换；Android 验证系统键盘、Insets 和输入滚动；Web 验证浏览器组合事件。禁止修改用户系统会话、输入法或全局环境。
+
+在 Windows 11、macOS、KDE Plasma Wayland/X11 和 GNOME Wayland 检查拼音选词、简繁、日文、韩文、生僻汉字、Emoji、多行、候选窗位置及高 DPI、分数缩放和显示器切换。WSLg、注入文本及合成事件只用于开发或回归。
+
+#### 会话工作台
+
+侧栏、标题、正文、输入和 Kody 共用响应式布局基准。宽窗利用可用空间并限制正文阅读行宽，窄窗保留核心操作。使用 MD3 语义表面区分框架、导航、消息、菜单和审查。Agent 回答以正文呈现，用户消息适度区分；工具输出按业务语义折叠，正常完成时省略重复状态。目标、等待、暂停、故障和需要用户响应的交互靠近任务上下文或输入区，无目标时不保留管理栏占位。
+
+Windows 深浅主题分别覆盖宽窗、窄窗、最大化与高 DPI，并验证普通会话、实际目标、Plan、Clarify、工具和 Kody。先完成功能核验及自主截图检查，再进入独立 Kody 设计复审。
+
 #### 结构化交互界面
 
 Plan 使用结构化计划和步骤状态，支持修改、确认执行与取消。Clarify 使用紧凑会话面板，渲染真实问题、选项、自由输入及协议提供的其他约束。Approval 单独显示授权范围、命令或路径及实际决策。Goal 存在时在输入框上方展开紧凑管理栏，显示真实目标、状态和累计时间，支持展开、编辑、暂停、继续及确认清除；无 Goal 时隐藏。通过真实 Windows 运行时验证创建、回复、状态转换、恢复和错误路径。
