@@ -12,10 +12,12 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 |---|---|
 | P0 Windows 与 Linux 日常开发 | 官方会话、流式执行、Plan、Clarify、Approval、Goal、Steer、Queue、停止、进程及重启恢复。接通工具、终端、Diff、Git、GitHub、CI、Kody 与真实故障恢复。随上游检查官方新能力；智能伙伴沿用原生 TUI，GUI 以可复用协议及本机／局域网实测为交付条件。见 [运行时能力](../policies/runtime-interactions.md) 和 [架构](../architecture/twinny.md)。 |
 | P0 配置与连续性 | 交付 [模型与供应商管理](../policies/供应商认证与安全规则.md)、[新会话默认及既有会话独立权限](../policies/runtime-interactions.md#会话权限)及 [共享输入区](../acceptance/platform-matrix.md#项目选择与输入区)。按用户目的组织设置，验收后台加载、保存恢复和作用范围。保留显式配置域、授权认证、切换与压缩、代理、重试、故障隔离、内置翻译及受支持 Shell。 |
-| P0 生产链路收口 | 按 [Rust 迁移边界](../architecture/twinny.md#阶段任务rust-迁移与可靠性)按实际调用链退役已接管的 TS/Node 业务，收紧守卫并验收原生发行包的运行时依赖。未接管模块按原子业务迁移。通过适用平台的 Twinny 真实任务完成独立增量回归，WowType 接入后继续验收跨机开发。 |
+| P0 生产链路收口 | 核对主干、活动 PR 和实际安装包入口，先补登已退役的模块，再按[迁移边界](../architecture/twinny.md#阶段任务rust-迁移与可靠性)原子接管其余 TS/Node 业务。优先完成 Windows／Linux 安装、更新、后台服务、配置及会话管理。使用同一版本的原生发行包，在缺少 Node.js、npm、pnpm 和 Node Sidecar 的目标环境实测，随后用 WowType 局域网真实开发回归。 |
 | P0 能力继承 | [MCP 与 Skills 管理](../architecture/twinny.md#mcp-与-skills-管理)统一发现、迁移、验证并使用现有 Desktop/CLI 及项目能力。优先交付文件、浏览器、文档、PDF、表格、演示、图像、开发及个人助理所需能力，远程节点按授权使用。 |
 | P0 个人助理与分布式 Agent | 交付[个人助理工作台](../architecture/twinny.md#个人助理与-github-备份)及独立身份和生命周期，覆盖任务、授权、历史、记忆、提醒及能力管理，保留独立工作区和主动降权。[飞书与微信](../architecture/twinny.md#个人助理通信渠道)从 GUI 真实绑定并共用助理主会话及后台任务。通过 [Agent Link](../architecture/agent-link.md) 交付本机和远程会话管理、双向子 Agent 派生、后台执行、历史与结果、项目认领、设备权限和协调。先本机闭环，再以 Windows 与 Debian 打通局域网最小闭环。达到 [双机接入条件](../architecture/agent-link.md#首个真实双机验收) 后立即用 WowType 正式需求验收，再用于 Twinny。独立排期推进双平台增量。单个平台非阻塞问题不暂停另一平台开发。 |
 | P1 与 P2 | P1 高级会话与内容管理、个人助理扩展、macOS 原生安装、共享 Web、Maid Native 路线的 Android、容器与集群发行、Nix 可复现构建和跨平台交互。P2 语音、高级多模态及低频体验。按专题滚动推进，保留长期全平台范围。 |
+
+工程工具迁移在旧 TS/Node 生产后端退役、Windows／Linux 原生交付及 WowType 局域网真实开发闭环完成后开始。按[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)逐项接管自有 Python 工具，最后清理失去调用方的工具链及 CI 配置。
 
 ## 3. 核心功能与交付
 

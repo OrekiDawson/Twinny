@@ -94,19 +94,11 @@ CD 复用现有可靠工具，语言不限，随迁移增量更新。
 
 允许明确适用范围的轻量检查，但必须真实验证并满足现有保护规则。
 
-发行流程属于 CI/CD 基础设施，复杂发行管理和自动化优先使用 Python 3 标准库，GitHub Actions YAML 负责流程编排，简单 GitHub 操作优先使用 gh CLI；Bash/PowerShell 保留必要的平台引导，TypeScript/JavaScript 保留前端及必要构建生态。
-
-Python 环境及依赖统一由 uv 管理，使用标准 CPython 3.14 正式稳定版，以 .python-version 锁定具体补丁版本，pyproject.toml 声明 >=3.14,<3.15 和实际依赖，并提交 uv.lock；uv 精确版本在 pyproject.toml 统一声明；CI、正式 CD 及隔离演练的各作业使用官方 setup-uv 读取该配置并锁定同一版本，CI 启用缓存和 uv sync --locked，本地、CI、CD 与测试通过 uv run --locked 执行，依赖变化时更新锁文件。
-
-不依赖系统预装 Python、全局 pip 或手动维护虚拟环境；验证 Windows、Linux、macOS 及网络不稳定时的缓存复用。
-
-不为低于最低支持版本的 Python 保留兼容分支。
-
-Python 不成为产品生产运行时依赖；其他复杂 CI/CD JavaScript 脚本仅随相关业务变更评估迁移，不开展无关全仓重写。
+GitHub Actions YAML 负责流程编排。简单 GitHub 操作优先使用 gh CLI，保留必要的平台引导与前端构建工具。自有发行管理按[工程工具规范](#工程工具的-rust-迁移)逐步切换到 Rust。
 
 保留 SemVer、渠道排序、Tag/提交身份校验、防降级、草稿归属、分页及资源预算、超时、SHA-256、资产上传、幂等恢复、不可覆盖发行及预发行非 Latest 语义。
 
-发行管理使用 Python，保持安全修复、有效测试及全部调用方和 CI/CD 的一致性；涉及发行管理替换或变更的 PR 须在无真实仓库写权限和写入凭据的隔离环境，通过 release.yml 的实际打标签及发布入口验证脚本路径、参数和输入解析，仅在隔离的 GitHub 接口边界使用有状态的读写替身，不替换工作流入口或脚本逻辑；两个入口共享同一替身状态，从目标标签和发行均不存在的状态依次执行；发布前读回打标签入口写入的标签及提交 SHA，并验证草稿、资产和公开状态均可读回。
+发行管理须保留安全修复、有效测试和实际调用方的兼容性。涉及替换或变更的 PR 在无真实仓库写权限和写入凭据的隔离环境，通过 `release.yml` 的实际打标签及发布入口验证路径、参数与输入解析。仅在隔离的 GitHub 接口边界使用有状态的读写替身。两个入口共享同一状态，从目标标签和发行均不存在开始，发布前读回标签及提交 SHA，并验证草稿、资产和公开状态均可读回。
 
 替换验收后及时删除被替代的旧脚本及无效测试，保留有效回归，不保留双实现或已退役的 Node 发行 fallback，不擅自发布正式版本或修改历史 Tag。
 
@@ -138,20 +130,12 @@ Ubuntu LTS WSL 2 经用户初始化及 Dot 实际验收后，在用户授权范�
 
 WSL 不替代原生平台正式验收或 GitHub Actions。
 
-## 阶段任务：旧 Node 后端迁移守卫 Python 化
+## 工程工具的 Rust 迁移
 
-跟踪 [#114](https://github.com/OrekiDawson/Twinny/issues/114) 及其实现 PR [#115](https://github.com/OrekiDawson/Twinny/pull/115)，其前置 [#110](https://github.com/OrekiDawson/Twinny/pull/110) 已合并。
+在[任务书规定的产品交付顺序](../tasks/2026-12-04-twinny-native-delivery.md#2-开发范围与优先级)满足后，优先用 Cargo Workspace 的 `xtask` 统一自有构建、源码与架构检查、测试验收、仓库维护、打包、签名、产物校验和发行命令。保留必要的第三方工具和平台引导。每组以现有工具输出、失败状态和实际工作流调用做等价验证，切换后同一原子 PR 删除对应 Python 实现及失效测试、依赖。最后一个调用方退役后，清理 Python、uv、`.python-version`、`pyproject.toml`、`uv.lock` 及相关 CI 配置。
 
-#110 引入了 `scripts/check-rust-migration-guard.mjs` / `.test.mjs` 的 Node.js 检查器属于 CI 工具，不等同于未迁移的生产后端；#110 已合并，**不得重复开发或为了语言迁移延误现有 PR 收口**。
+过渡期间，现有 Python 工具继续用 uv 锁定 CPython 3.14 补丁版本。保留 `.python-version`、`pyproject.toml` 的版本及依赖声明和 `uv.lock`。CI、CD 及隔离演练通过 `setup-uv` 读取同一精确版本，使用缓存及 `uv sync --locked`。本地与工作流通过 `uv run --locked` 执行，依赖变更时同步更新锁文件。不要求系统预装 Python、全局 pip 或手工虚拟环境。在 Windows、Linux、macOS 核验缓存及网络异常行为。
 
-继续跟踪并验收 #115，将其单向替换成 Python 3.14 标准库实现及 Python 回归测试，并更新 workflow 中的对应调用和文档；替换验收后删除旧 mjs 检查器、测试及废弃引用，不保留双实现或 fallback。
-
-实现必须原样保持 #110 的可验证业务语义：使用原始 Git blob 字节识别 `src/` 旧 Node 生产后端，保留 JS/TS/JSX/TSX 与测试排除、冻结/退役清单、授权例外绑定精确前后 blob、PR 合并快照与 main 第一父链的逐边界核验、缓存父提交校验、路径原始字节/非法 UTF-8 处理及出错时拒绝通过。
-
-CI 在现有锁定的 CPython 3.14/uv 环境运行此无第三方依赖的检查器，尽可能早于前端依赖同步；Python 环境无法初始化时明确失败而不是跳过或假报守卫通过。
-
-以 Windows/Linux/macOS 和真实 Git 仓库夹具迁移全部有效测试，包含合法净减量、非法增长、不同文件类型、特殊路径、非线性合并、损坏/缺失对象及边界错误；核对真实 PR 触发路径、退出码及门禁状态，不降低 CI、Kody 或 Socket。
-
-Node.js 继续服务 React/Vite 前端和仍必要的构建流程，Python 工具链不成为 Twinny 产品生产运行时依赖。
+迁移守卫尽可能在前端依赖安装前运行，环境初始化失败须明确失败。保持原始 Git blob 字节、JS／TS／JSX／TSX 及测试排除规则、冻结和退役清单、精确前后 blob 授权例外、PR 合并快照、main 第一父链逐边界核验、缓存父提交校验及异常时拒绝通过。用真实 Git 夹具覆盖有效前端、跨语言测试、合法净减量、非法增长、路径原始字节和非法 UTF-8、非线性合并、损坏和缺失对象。核对三平台真实工作流触发、退出状态与门禁。保留 CI、Kody、Socket 和安全检查的现行覆盖及判定规则。
 
 此项不阻断 Windows 与 Linux P0 的独立可执行任务。
