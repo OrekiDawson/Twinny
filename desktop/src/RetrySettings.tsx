@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import type { FormEvent } from "react";
 import messages from "./messages.json";
 import { ResetSettingButton } from "./ResetSettingButton";
+import { containsComposingInput } from "./composition";
 
 type Field = "request" | "stream";
 type Defaults = {
@@ -45,9 +46,9 @@ function RetryField({ label, groupLabel, value, limit, disabled, inherit, range,
   const setting = [label, groupLabel].join(" · ");
   const inputId = useId();
   const rangeId = useId();
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || (count === null && !inherit)) return;
+    if (disabled || (count === null && !inherit) || containsComposingInput(event.currentTarget)) return;
     if (count !== null && (!Number.isSafeInteger(count) || count < 0 || count > limit)) return;
     onSave(count);
   }
@@ -136,7 +137,10 @@ export function RetrySettings({ labels }: { labels: Labels }) {
         </>
       )}
       <h2>{labels.provider}</h2>
-      <form onSubmit={event => { event.preventDefault(); void loadProvider(); }}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!containsComposingInput(event.currentTarget)) void loadProvider();
+      }}>
         <label>
           {labels.providerId}
           <input value={name} required disabled={busy} maxLength={256}

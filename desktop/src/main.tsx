@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
 import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
@@ -57,8 +58,9 @@ function ReviewPanel({ workspace, locale, repositories }: { workspace: string; l
   const [findingsError, setFindingsError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [target, setTarget] = useState<{workspace: string; repository: string; pr: number} | null>(null);
-  async function refresh(event: React.FormEvent) {
+  async function refresh(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (containsComposingInput(event.currentTarget)) return;
     const number = Number(pr);
     if (!repository || !Number.isSafeInteger(number) || number < 1) return;
     const selected = { workspace, repository, pr: number };
@@ -140,7 +142,10 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : t.send;
-  return <form className="composer" onSubmit={event => { event.preventDefault(); if (!停止 && 可以发送) 发送(); }}>
+  return <form className="composer" onSubmit={event => {
+    event.preventDefault();
+    if (!containsComposingInput(event.currentTarget) && !停止 && 可以发送) 发送();
+  }}>
     <div className="composer-surface" ref={attachments.surface}>
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
@@ -732,7 +737,7 @@ function App() {
     }} />;
 
   return <div className="app" onKeyDown={event => {
-    if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
+    if (!isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
   }}>
     <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
       <button type="button" className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
@@ -804,7 +809,7 @@ function App() {
           </div>
           <form id="chat-search" role="search" className="chat-search" hidden={!searchVisible} onSubmit={event => {
             event.preventDefault();
-            if (busy) return;
+            if (busy || containsComposingInput(event.currentTarget)) return;
             setQuery(search.trim());
             void refreshSessions(scope, null, search.trim());
           }}>
@@ -900,6 +905,7 @@ function App() {
   </div>;
 }
 
+observeInputComposition();
 createRoot(document.getElementById("root")!).render(
   location.hash === "#settings" ? <SettingsWindow /> : <App />,
 );

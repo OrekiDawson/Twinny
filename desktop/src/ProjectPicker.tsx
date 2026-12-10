@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { containsComposingInput, isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
 import type messages from "./messages.json";
 
@@ -74,6 +75,7 @@ export function ProjectPicker({
       if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
     }}
     onKeyDown={event => {
+      if (isCompositionKey(event.nativeEvent)) return;
       if (event.key === "Escape" && open) {
         event.stopPropagation();
         close();
@@ -115,11 +117,11 @@ export function ProjectPicker({
       </div>}
     </div>}
     {custom && createPortal(<dialog ref={dialog} className="project-picker-dialog" aria-labelledby={dialogTitleId}
-      onCancel={event => { if (choosing) event.preventDefault(); }}
+      onCancel={event => { if (choosing || containsComposingInput(event.currentTarget)) event.preventDefault(); }}
       onClose={() => { setCustom(null); button.current?.focus(); }}>
       <form onSubmit={event => {
         event.preventDefault();
-        if (choosing || !dialog.current) return;
+        if (choosing || !dialog.current || containsComposingInput(event.currentTarget)) return;
         save(custom.name, custom.root);
         dialog.current.close();
       }}>

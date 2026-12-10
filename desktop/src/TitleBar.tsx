@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
 import type messages from "./messages.json";
 
@@ -57,7 +58,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about }: {
       if (event.target instanceof Node && !host.current?.contains(event.target)) setOpen(null);
     }
     function shortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || isCompositionKey(event) || event.repeat) return;
       const key = event.key.toLowerCase();
       if (event.altKey && !event.ctrlKey && !event.metaKey && (key === "f" || key === "h")) {
         event.preventDefault();
@@ -90,7 +91,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about }: {
   return <div className="title-bar-menu" ref={host}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(null); }}
     onKeyDown={event => {
-      if (!open) return;
+      if (!open || isCompositionKey(event.nativeEvent)) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         close();

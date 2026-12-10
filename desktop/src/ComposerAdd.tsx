@@ -1,4 +1,5 @@
 import { useId, useEffect, useRef, useState } from "react";
+import { isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
 
 export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment }: {
@@ -25,7 +26,7 @@ export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment }
   return <div className="composer-add" ref={host}
     onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
     onKeyDown={event => {
-      if (!open) return;
+      if (!open || isCompositionKey(event.nativeEvent)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import messages from "./messages.json";
 import { ResetSettingButton } from "./ResetSettingButton";
+import { containsComposingInput } from "./composition";
 
 type Labels = (typeof messages)["en-US"]["providers"];
 type Preset = {
@@ -43,9 +44,9 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
     setError(null);
   }
 
-  async function loadProfile(event: FormEvent) {
+  async function loadProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!preset || busy) return;
+    if (!preset || busy || containsComposingInput(event.currentTarget)) return;
     setError(null);
     setPreview("");
     setBusy(true);
