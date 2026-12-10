@@ -72,6 +72,37 @@ async fn project_repositories(
 }
 
 #[tauri::command]
+fn open_review_link(window: tauri::WebviewWindow, address: String) -> Result<(), &'static str> {
+    use tauri_plugin_opener::OpenerExt;
+
+    attachments::check_window(&window)?;
+    let address = url::Url::parse(&address).map_err(|_| "invalid_review_link")?;
+    if !matches!(address.scheme(), "https" | "http") || address.host().is_none()
+        || !address.username().is_empty() || address.password().is_some()
+    {
+        return Err("invalid_review_link");
+    }
+    window.opener().open_url(address.as_str(), None::<&str>).map_err(|_| "review_link_unavailable")
+}
+
+#[tauri::command]
+async fn kody_workbench_context(
+    workspace: String,
+    service: tauri::State<'_, Kody服务>,
+) -> Result<Value, &'static str> {
+    let 工作树 = personal_workspace::核验工作目录(&PathBuf::from(workspace))
+        .map_err(|_| "invalid_target")?;
+    let 上下文 = Kody运行上下文 {
+        工作树,
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: std::time::Instant::now() + Duration::from_secs(120),
+    };
+    service.工作台定位(&上下文).await.map_err(|_| "review_unavailable")
+}
+
+#[tauri::command]
 async fn read_kody(
     workspace: String,
     repository: String,
@@ -127,7 +158,11 @@ async fn read_scoped_kody(
         调用者: Kody调用者::宿主,
         截止时间: std::time::Instant::now() + Duration::from_secs(120),
     };
-    service.执行(&输入, &上下文).await.map_err(|_| "review_unavailable")
+    let mut 结果 = service.执行(&输入, &上下文).await.map_err(|_| "review_unavailable")?;
+    if kind == "findings" {
+        twinny_core::Kody服务::投影工作台意见(&mut 结果);
+    }
+    Ok(结果)
 }
 
 #[derive(serde::Serialize)]
@@ -1718,6 +1753,7 @@ fn main() {
     let 应用 = 应用.manage(windows_lifecycle::生命周期::default());
     应用
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .setup(move |app| {
             window_chrome::install(app.handle());
             let directory = app.path().app_local_data_dir()?;
@@ -1748,7 +1784,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_review_link, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

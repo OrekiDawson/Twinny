@@ -14,6 +14,7 @@ serde_json = "1"
 sha2 = "0.10"
 tauri = { version = "2", features = ["dbus"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["time"] }
 twinny-core = { path = "../../crates/twinny-core" }
 url = "2"

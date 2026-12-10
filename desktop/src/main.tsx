@@ -1,11 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
 import { updateLive, type LiveEvent, type LiveApproval } from "./live";
-import { coverageForResults, reviewField, sameSnapshot } from "./review";
+import { reviewField } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
@@ -17,10 +17,13 @@ import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { ProjectActions } from "./ProjectActions";
 import { AssistantWorkspace } from "./AssistantWorkspace";
+import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
 import { desktopPlatform, type DesktopPlatform } from "./platformUx";
 import "./style.css";
+
+const ReviewPanel = lazy(() => import("./ReviewPanel"));
 
 type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
@@ -35,101 +38,6 @@ type History = { id: string; status: string | null; recovered_turn_status: strin
   can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
   planning: boolean; executable_plan: string | null;
   entries: { kind: string; text: string; plan_id?: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
-type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
-type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
-type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
-type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
-type ProjectRepositories = [remote: string, repository: string][];
-
-function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Labels): string {
-  switch (coverage) {
-    case "current": return t.reviewCoverageCurrent;
-    case "running": return t.reviewCoverageRunning;
-    case "failed": return t.reviewCoverageFailed;
-    case "stale": return t.reviewCoverageStale;
-    case "inconsistent": return t.reviewCoverageInconsistent;
-    default: return t.reviewCoverageUnknown;
-  }
-}
-
-function ReviewPanel({ workspace, locale, repositories, close }: { workspace: string; locale: Locale; repositories: ProjectRepositories; close: () => void }) {
-  const t = messages[locale];
-  const [repository, setRepository] = useState(repositories.length === 1 ? repositories[0][1] : "");
-  const [pr, setPr] = useState("");
-  const [status, setStatus] = useState<ReviewStatus | null>(null);
-  const [findings, setFindings] = useState<Findings | null>(null);
-  const [statusError, setStatusError] = useState(false);
-  const [findingsError, setFindingsError] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [target, setTarget] = useState<{workspace: string; repository: string; pr: number} | null>(null);
-  async function refresh(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (containsComposingInput(event.currentTarget)) return;
-    const number = Number(pr);
-    if (!repository || !Number.isSafeInteger(number) || number < 1) return;
-    const selected = { workspace, repository, pr: number };
-    setTarget(selected); setStatus(null); setFindings(null); setStatusError(false); setFindingsError(false); setLoading(true);
-    const [review, opinions] = await Promise.allSettled([
-      invoke<ReviewStatus>("read_kody", { ...selected, kind: "status", next: null }),
-      invoke<Findings>("read_kody", { ...selected, kind: "findings", next: null })
-    ]);
-    if (review.status === "fulfilled") setStatus(review.value); else setStatusError(true);
-    if (opinions.status === "fulfilled") setFindings(opinions.value); else setFindingsError(true);
-    setLoading(false);
-  }
-  async function more() {
-    if (!target || !findings?.nextPage) return;
-    setLoading(true); setFindingsError(false);
-    try {
-      const page = await invoke<Findings>("read_kody", { ...target, kind: "findings", next: findings.nextPage });
-      if (!sameSnapshot(page, findings)) throw new Error("snapshot changed");
-      setFindings({ ...page, findings: [...findings.findings, ...page.findings] });
-    } catch { setFindingsError(true); }
-    finally { setLoading(false); }
-  }
-  return <><div className="review-heading"><h2>{t.review}</h2>
-    <button type="button" className="quiet-button workbench-icon" aria-label={t.closeReview} title={t.closeReview} onClick={close}>
-      <Icon name="close" />
-    </button>
-  </div>
-    <form onSubmit={refresh}>
-      <label>{t.reviewRepository}
-        <select value={repository} disabled={loading} onChange={event => {
-          setRepository(event.target.value);
-          setStatus(null); setFindings(null); setTarget(null); setStatusError(false); setFindingsError(false);
-        }}>
-          <option value="">{t.reviewRepositoryChoose}</option>
-          {repositories.map(([remote, name]) => <option key={remote} value={name}>{remote} · {name}</option>)}
-        </select>
-      </label>
-      <label htmlFor="review-pr">{t.reviewPr}</label>
-      <input id="review-pr" type="number" min="1" step="1" value={pr} disabled={loading} required
-        onChange={event => { setPr(event.target.value); setTarget(null); setStatus(null); setFindings(null); }} />
-      <button disabled={loading || !repository || !pr}>{t.reviewRefresh}</button>
-    </form>
-    {loading && <p role="status">{t.reviewLoading}</p>}
-    {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
-    {status && <section className="review-summary">
-      <h3>{status.repository} #{status.pullRequest.number}</h3>
-      <p>{coverageLabel(coverageForResults(status.coverage, status, findings), t)}</p>
-      <details>
-        <summary>{t.reviewEvidence}</summary>
-        <p>{t.reviewCoverageNotice}</p>
-        <dl>
-          <dt>{t.reviewHead}</dt><dd><code>{status.pullRequest.headSha}</code></dd>
-          <dt>{t.reviewLocalHead}</dt><dd><code>{status.localHeadSha}</code></dd>
-          <dt>{t.reviewReviewedHead}</dt><dd><code>{status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</code></dd>
-          {status.activeReview && <><dt>{t.reviewActive}</dt><dd>{reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</dd></>}
-        </dl>
-        {status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p><ul>{status.recentReviews.map((record, index) => <li key={index}><small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? " · " + record.createdAt : ""}</small></li>)}</ul></>}
-        {status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}
-      </details>
-    </section>}
-    {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
-    {findings && <><p>{t.reviewFindings}: {findings.findings.length} / {findings.count}</p><p>{findings.repository} #{findings.pullRequest.number}</p><p>{t.reviewHead}: {findings.headSha}</p>{status && (status.repository !== findings.repository || status.pullRequest.number !== findings.pullRequest.number || status.pullRequest.headSha !== findings.headSha) && <p role="alert">{t.reviewHeadChanged}</p>}<ul>{findings.findings.map(item => <li key={item.id}><span className="review-author">{item.author || t.reviewUnknown}</span><small>{reviewField(item.kind, locale)} · {reviewField(item.status, locale)} · {reviewField(item.severity, locale)}{item.path ? ` · ${item.path}${item.line != null ? `:${item.line}` : item.originalLine != null ? `:${item.originalLine}` : ""}` : ""}</small><p className="message">{t.reviewFindingId}: {item.id}</p>{item.threadId && <p className="message">{t.reviewThreadId}: {item.threadId}</p>}<p className="message">{t.reviewFindingCommit}: {item.commitSha || t.reviewUnknown}</p><p className="message">{item.bodyOmitted ? t.reviewBodyOmitted : item.body}</p>{item.url && <p className="message">{item.url}</p>}</li>)}</ul>{findings.nextPage && <button disabled={loading} onClick={more}>{t.reviewMore}</button>}</>}
-  </>;
-}
-
 function recentProjects(): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem("twinny.projects") ?? "[]");
@@ -1006,7 +914,7 @@ function App() {
         openSettings={() => void openSettings()} about={() => {
           void invoke("show_about", { locale }).catch(() => setMenuError("menuFailed"));
         }} />}
-      {integratedTitleBar && <span className="workbench-title" ref={titleBar.drag}>Twinny</span>}
+      {integratedTitleBar && <span className="workbench-drag-region" ref={titleBar.drag} aria-hidden="true" />}
       {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
         maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
     </header>
@@ -1173,10 +1081,12 @@ function App() {
       </section>
       {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" ref={reviewPanel}
         aria-label={t.review} tabIndex={-1} hidden={!reviewVisible}>
-        <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} close={() => {
-          setReviewVisible(false);
-          navigationTrigger.current?.focus();
-        }} />
+        <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
+          <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} visible={reviewVisible} close={() => {
+            setReviewVisible(false);
+            navigationTrigger.current?.focus();
+          }} />
+        </Suspense>
       </aside>}
     </main>
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}

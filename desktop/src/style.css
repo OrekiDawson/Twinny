@@ -10,9 +10,8 @@ code, pre, samp { font-family: var(--font-code); }
 [hidden] { display: none !important; }
 .app { display: flex; flex-direction: column; height: 100dvh; }
 .workbench-toolbar { display: flex; align-items: center; gap: var(--space-2); min-height: 46px; padding: var(--space-1) var(--space-3); background: var(--surface-window); }
-.workbench-title { flex: 1; font-weight: var(--weight-medium); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workbench-drag-region { flex: 1; min-width: var(--space-6); height: 100%; }
 .integrated-title-bar { flex: none; height: 38px; min-height: 38px; padding: 0 0 0 var(--space-1); gap: var(--space-1); user-select: none; }
-.integrated-title-bar .workbench-title { display: flex; align-items: center; min-width: var(--space-6); height: 100%; }
 .title-bar-menu { display: flex; align-items: center; gap: var(--space-1); flex: none; }
 .title-bar-menu-group { position: relative; }
 .title-bar-menu-group > button { min-height: 30px; padding: 0 var(--space-2); font-weight: var(--weight-regular); color: var(--on-surface); }
@@ -176,7 +175,26 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .project-picker-location > .settings-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-picker-location-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .kody-panel { width: clamp(248px, 26vw, 356px); padding: var(--space-4); border-inline-start: 1px solid var(--outline-variant); }
-.kody-panel > h2 { margin-bottom: var(--space-4); }
+.kody-panel .review-heading h2 { margin: 0; font-size: var(--text-heading); font-weight: var(--weight-medium); }
+.review-target { margin-block: var(--space-4) var(--space-2); }
+.review-target h3, .review-target p { margin: 0; }
+.review-target p { color: var(--on-surface-variant); }
+.review-manual { margin-block-start: var(--space-6); }
+.review-manual > summary { cursor: pointer; }
+.review-manual form { margin-block-start: var(--space-2); }
+.review-findings ul { list-style: none; margin: 0; padding: 0; }
+.review-findings > details > ul > li { border-block-start: 1px solid var(--outline-variant); }
+.review-item-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: center; }
+.review-chip { display: inline-flex; padding: 1px var(--space-2); border-radius: var(--shape-menu); background: var(--surface-selected); color: var(--on-surface-selected); font-size: var(--text-label); }
+.review-chip:is([data-severity="critical"], [data-severity="high"]) { background: var(--error-container); color: var(--on-error-container); }
+.review-location { color: var(--on-surface-variant); }
+.review-markdown a, .review-target a, .review-findings a { color: var(--primary); }
+.review-markdown pre { overflow: auto; background: var(--surface); border-radius: var(--shape-menu); padding: var(--space-2); }
+.review-markdown pre code { white-space: pre; }
+.review-markdown table { display: block; overflow-x: auto; max-width: 100%; }
+.review-markdown th, .review-markdown td { border: 1px solid var(--outline-variant); padding: var(--space-1); }
+.review-markdown :where(h1,h2,h3,h4,h5,h6) { font-size: var(--text-title); font-weight: var(--weight-medium); }
+@media (min-width: 1000px) { .kody-panel { direction: rtl; resize: horizontal; min-width: 248px; max-width: 42vw; } .kody-panel > * { direction: ltr; } }
 .kody-panel form { gap: var(--space-2); }
 .kody-panel form :is(input, select) { min-height: 36px; padding: var(--space-2); width: 100%; }
 .kody-panel label select { margin-block-start: var(--space-1); }
