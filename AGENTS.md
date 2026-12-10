@@ -11,6 +11,7 @@
 - **GUI 原型与真实可用性分界**：桌面三栏可视原型、版本号、测试会话或演示数据不等于已打通 Codex、Kody 或发布链路；必须分别标注“界面可见/真实接口已接通/测试已通过/Windows 普通用户已验收”。会话与 Turn 终态未知时先查询并核验结果，查询仍无法确认时阻止受影响会话手动或自动发送新的执行请求，保留只读核验和安全中断；确认原轮次终态后按实际状态恢复发送；状态未知、Kody 数据不可用、发布未评估均应明确呈现，且不得变成“通过”或“可发布”。先接通真实会话/工具/审批、Kody 审查/HEAD、CI/发布证据并处理断线恢复，再完善 MD3 Compact 的深浅主题、可调三栏与非程序员中文解释，不以截图或测试数据冒充生产能力；保留真实可追溯证据。
 - **统一设置中心**：现有及新增设置页面遵循统一 MD3 交互，所有可修改项提供独立恢复默认入口，组合设置另提供整组入口，继承型设置可清除当前作用域的显式覆盖。Windows 首版验收已交付的可修改项。GUI、CLI、TUI、Web 等入口共享 Rust 配置核心；分组、恢复、数据保护与三平台要求见 [统一设置中心](docs/acceptance/platform-matrix.md#统一设置中心)。
 - **跨平台 GUI 设计**：所有自有 GUI 必须按实际平台及输入方式设计操作文案、布局和交互。Windows 桌面菜单可用「…」标明后续操作，Linux、macOS 使用完整语义名称，Android 采用简洁明确、触控优先的 MD3 移动端设计，Web 按实际布局适配。共享核心、配置、设计令牌及本地化资源，分平台验收已支持功能。完整要求见 [跨平台 GUI 设计](docs/acceptance/platform-matrix.md#跨平台-gui-设计)。
+- **输入法与原生选择器**：所有自有文本输入和系统文件操作遵循 [输入法与原生文件选择器](docs/acceptance/platform-matrix.md#输入法与原生文件选择器)。保持组字、候选按键、输入节点、焦点与选区，沿用系统原生选择器及宿主策略。Linux 同时验收 GTK 和 Qt 桌面生态。按真实桌面和输入法分平台记证，WSLg 仅作开发验证。
 - **执行与安全**：Tool Call/Output 必须保持 call_id、Thread/Turn 和终态关联；Goal/Steer/取消、审批、Provider 与凭据保持官方语义及隔离。不得伪造工具结果、进度、审查或测试；未知副作用不能盲目重试。未经授权不得改变仓库所有权、可见性、重大安全策略或新增付费渠道。
 - **可配置重试（P0）**：最大自动重试次数须由用户在 GUI/CLI 修改，支持按配置域全局默认与 Provider 覆盖、可取消的有界退避、真实生效状态和安全恢复；复用官方重试机制，避免叠加重试及未知副作用重放。首版必须通过适用真实验收；详见 [Provider 与安全](docs/policies/供应商认证与安全规则.md#长期规范可配置重试与故障恢复)。
 - **会话工作目录（P0）**：默认开发项目根由共享 Rust 核心从系统 Documents 目录追加固定的 Codex，用户指定位置优先。个人助理使用独立工作目录和权限配置。全部入口复用同一目录、隔离与权限规则。详见 [会话工作目录](docs/architecture/twinny.md#会话工作目录)。
@@ -26,6 +27,7 @@
 - **GUI 独立审查**：关键 GUI 交付按 [GUI 独立审查](docs/acceptance/platform-matrix.md#gui-独立审查) 使用 GitHub PR 的 Kody 自动审查和复审、main 基线及 Balanced。审查记录在 PR 可见，视觉结论须由实际运行及截图支持。
 - **自主产品与视觉设计**：开发侧同时承担产品、UI 与 UX 设计。按 MD3、MiSans、Material Symbols Rounded、`#0078D4` 和原生习惯自主调整普通布局、信息层级及交互。重要 GUI 改动先实机运行、检查截图及真实操作并修正明显缺陷，再提交 GitHub 上的 Kody 独立设计复审。字体原始资源按 [字体资源规范](docs/policies/gui-fonts.md) 随包私有加载。
 - **桌面标题栏**：Windows、Linux 按 [紧凑标题栏与菜单](docs/acceptance/platform-matrix.md#紧凑标题栏与菜单) 集成菜单并保留原生窗口能力。macOS 使用系统全局菜单。窗口与菜单功能须通过对应平台运行验收。
+- **原生文件与目录选择**：桌面复用共享 Rust 选择接口与平台原生对话框，Linux 优先使用 XDG Desktop Portal 并按实际 GTK 或 Qt 桌面能力兜底。保持父窗口、取消及文件授权边界。见 [原生文件选择](docs/acceptance/platform-matrix.md#原生文件选择)。
 - **会话输入与结构化交互**：按 [项目选择与输入区](docs/acceptance/platform-matrix.md#项目选择与输入区) 组织单一项目选择器及加号菜单；按 [结构化运行时交互](docs/architecture/twinny.md#结构化运行时交互) 实现 Plan、Clarify、Approval 和 Goal。Rust 以官方协议管理请求关联和状态，界面只呈现实有能力。已有 Goal 保留会话、真实计时和成果。
 - **主动核对协议与工程交互**：维护 [协议交互能力清单](docs/policies/runtime-interactions.md)，升级运行时核对官方类型和实际行为。工程事件依据真实对象、来源和证据关联 Git、GitHub、CI/CD 与 Kody。Kody 审查与回复优先归入独立审查类别，保留原始执行证据。
 

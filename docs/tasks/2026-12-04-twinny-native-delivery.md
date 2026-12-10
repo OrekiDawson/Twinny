@@ -44,9 +44,17 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 按 [协议交互能力与交付状态](../policies/runtime-interactions.md) 主动核对官方新能力并持续补齐交互。Windows P0 完成核心会话控制、终端、工具、Diff、Git 与当前项目 GitHub、CI/CD、Kody 及异常恢复。使用真实 Git 仓库、GitHub PR 和独立审查记录对照多个工具途径，验证状态、失败、取消及重连。
 
+按 [原生文件选择](../acceptance/platform-matrix.md#原生文件选择) 验收原生附件及项目目录选择、多选、过滤、保存、取消、Unicode 与父窗口。Linux 实测 GTK 和 Qt 桌面，包括 KDE Plasma Wayland/X11 与 GNOME Wayland，独立于 Windows 首版交付。
+
 按 [跨平台 GUI 设计](../acceptance/platform-matrix.md#跨平台-gui-设计) 验收已支持平台及功能的文案、布局与交互。Windows Alpha 验收首版工作台、设置、Kody、菜单、安装更新及对话框，进一步输入、选择或打开对话框的菜单项可用省略号。Linux、macOS 随对应桌面交付验证完整操作名称。Android 随既有阶段验收简洁文案、MD3 移动布局、触控可达性、返回、键盘、安全区域及横竖屏。Web 随其交付验证实际桌面和移动布局的文案及输入交互。
 
 对新增与修改界面核对共享业务及配置、操作对象、各语言的可见与可访问名称、实际行为及加载与截断语义。验证可见标签包含在可访问名称中，并确认同一界面中标签或图标相同、操作对象不同的控件，其可访问名称能区分各自的对象。按现有开发节奏逐步覆盖。保持既有平台的范围与优先级，暂停或尚未支持的平台按原计划推进。
+
+### 输入法与原生文件选择器验收
+
+Windows 一周交付按 [输入法与原生文件选择器](../acceptance/platform-matrix.md#输入法与原生文件选择器) 验收已交付入口。用微软拼音、适用的第三方中文输入法和 WowType 实测 Windows 11 上消息编辑、工作区、搜索、已接通的结构化表单及系统选择器，记录候选确认、快捷键和焦点。普通用户环境验收安装及运行，保留现有 Goal、计时与安全门禁。
+
+后续采用相同规范验收 macOS 系统与第三方输入法，以及 KDE Plasma Wayland、KDE Plasma X11、GNOME Wayland 的 Fcitx5、IBus 和其他受支持组合。分别验证原生 Wayland、XWayland、X11/XIM 与实际文件选择后端。Android 和 Web 随相应产品阶段验证。保留尚不可用的组合及真实阻塞证据，按依赖和原子边界交付。
 
 ### P0：会话备份与代理管理
 

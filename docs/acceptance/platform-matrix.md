@@ -57,6 +57,25 @@ Windows、Linux 将菜单整合到紧凑标题栏，去掉传统菜单单独占�
 
 加号使用 Material Symbols Rounded，向上展开附件、计划与目标入口。附件是内容输入，计划与目标是独立执行模式，选中后提供可取消标识。项目选择器独立于加号。已存在 Goal 时以目标管理栏处理，对应会话不新增重复创建入口。模型、推理强度、权限和状态控件根据真实运行时支持呈现。工具栏按频率与可用宽度收纳，统一垂直对齐，保持主操作的固定点击区。菜单支持键盘、Esc、外部点击和焦点返回。
 
+#### 原生文件选择
+
+附件、项目或工作目录选择、个人助理空间、导入导出、保存、备份恢复等交互统一通过 Rust 约定选择模式、父窗口、过滤、取消与授权结果。桌面用实际系统对话框。Windows 使用原生文件对话框，macOS 使用 NSOpenPanel / NSSavePanel，Android 使用 Storage Access Framework，Web 使用浏览器选择及授权能力。
+
+Linux 首选 [XDG Desktop Portal FileChooser](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html)，让宿主决定后端。区分取消与明确的后端失败，失败后根据会话环境及安装组件使用相应 GTK 或 Qt 兜底；保持当前父窗口权限及焦点，Wayland 与 X11 / XWayland 按实际能力适配。保留中文、Unicode、空格、链接、挂载点及移动存储，支持单文件、多文件、目录、保存与过滤。禁止改写用户全局配置或要求安装另一桌面环境。
+
+实测 Windows 11 和 macOS，Linux 分别验收 KDE Plasma Wayland、KDE Plasma X11 及 GNOME Wayland，按兼容阶段补充 Cinnamon、Xfce、MATE、Deepin、UKUI、LXQt。Windows 首版按自身门禁推进。WSLg 仅作为开发回归环境。
+
+#### 输入法与原生文件选择器
+
+Twinny 桌面遵循宿主会话、WebView 后端和系统输入法设置。Linux 兼容 GTK 与 Qt 桌面生态中的 Fcitx5、IBus 和仍受支持的 Fcitx4。按实际环境支持原生 Wayland、X11/XIM 和 XWayland。优先使用原生 Wayland。仅在实际发现兼容问题且原生路径无法满足时提供当前应用的 XWayland 兼容方案，保留用户的系统输入法、全局环境变量和会话配置。KDE Plasma、GNOME、Xfce、Cinnamon、LXQt、Deepin DDE 和 UKUI 按真实支持范围验收。GTK 和 Qt 指实际桌面生态，Tauri Linux 渲染继续使用 WebKitGTK。
+
+- 所有可编辑文本共享组字保护。覆盖消息、项目名称和路径、会话与设置搜索、Goal 和 Plan、Clarify 自定义回答、Git 提交、PR、Issue 和审查回复、个人助理记忆、自动化任务及其他可编辑控件。原生输入框遵循平台文本事件。Web 和 WebView 处理 Composition 事件，优先依据组字状态与 `isComposing`，并兼容 WebKit 等后端的输入法确认键边界。应用快捷键与表单提交遵从组合输入语义，候选确认的 Enter 不触发提交、发送、Steer、Queue 或执行。组字期间方向键、数字、空格和 Esc 交给输入法。
+- 保持输入节点和会话草稿稳定。重绘、流式状态更新、弹层、取消及刷新不得清空预编辑、改写选区或丢失焦点。验证拼音预编辑、候选选择与定位、中英文及 macOS 输入源切换、简繁中文、日语和韩语、生僻字、Unicode、Emoji、多行、光标移动及文本选择。检查高 DPI、分数缩放和多显示器跨屏的候选窗位置。
+- 项目目录、存储位置、附件及其他文件操作复用宿主原生选择入口。Linux 优先使用宿主可用的 XDG Desktop Portal FileChooser 及其实际 GTK/Qt 选择器，按已支持的环境保留有明确条件的本机兼容路径。Windows 和 macOS 使用各自原生对话框，Android 使用系统文件与目录选择能力，Web 使用浏览器提供的真实入口及权限。保持父窗关联、键盘操作、多选和单选语义、取消后原值、焦点恢复及路径权限。验证 Unicode、空格及长路径，准确区分取消、入口不可用、文件访问失败。沿用 Rust 业务验证和平台权限边界。参见 [XDG FileChooser](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html) 和 [MDN 组合事件](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/isComposing)。
+- Windows 11 验证 TSF／IMM32 适用路径，使用微软拼音、至少一种第三方中文输入法与 WowType 做端到端验收。macOS 验证系统与第三方输入法、原生输入源切换及本机对话框。Android 通过系统 IME 验证软键盘、Insets、输入区滚动与焦点。Web 验证实际浏览器及原生选择器的组合事件、键盘与权限行为。
+
+Linux 正式验收最低组合包括 KDE Plasma 原生 Wayland、KDE Plasma X11 和 GNOME Wayland，分别覆盖 Fcitx5 与 IBus，并以目标平台验证适用的 XWayland、XIM、Fcitx4 和其它桌面。记录系统、架构、桌面和协议、WebView 及选择器后端、输入法和版本、DPI 与显示器、应用版本及实际操作结果。WSLg 用于快速开发和辅助回归。事件单测、自动注入文本、模拟按键及静态截图只用于对应的局部验证。正式验收由操作者在真实桌面使用真实输入法完成。Windows 一周版保留 P0，其他平台按交付阶段进行验收。
+
 #### 结构化交互界面
 
 Plan 使用结构化计划和步骤状态，支持修改、确认执行与取消。Clarify 使用紧凑会话面板，渲染真实问题、选项、自由输入及协议提供的其他约束。Approval 单独显示授权范围、命令或路径及实际决策。Goal 存在时在输入框上方展开紧凑管理栏，显示真实目标、状态和累计时间，支持展开、编辑、暂停、继续及确认清除；无 Goal 时隐藏。通过真实 Windows 运行时验证创建、回复、状态转换、恢复和错误路径。
