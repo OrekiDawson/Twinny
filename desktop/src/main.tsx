@@ -19,8 +19,8 @@ import "./style.css";
 
 type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
-type ResumeTarget = { provider: string; model: string; receiver: string; binding: string };
-type ReconnectResult = { status: "confirm"; target: ResumeTarget } | { status: "connected"; history: History };
+type ResumeTarget = { provider: string; model: string; receiver: string; binding: string; fork: boolean };
+type ReconnectResult = { status: "confirm"; target: ResumeTarget } | { status: "connected"; history: History; branch_title: string | null };
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
@@ -138,7 +138,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     pick: () => void; remove: (id: number) => void;
     surface: React.RefObject<HTMLDivElement | null>;
   };
-  reconnect?: { run: () => void; message: string; cancel?: () => void };
+  reconnect?: { run: () => void; message: string; action: string; cancel?: () => void };
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim() && (!goalMode || [...草稿.trim()].length <= 4000);
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : goalMode ? t.goalControl.saveGoal : t.send;
@@ -183,7 +183,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
       <span role="status">{reconnect?.message ?? t.sendUnavailable}</span>
       {reconnect && <div className="composer-resume-actions">
         {reconnect.cancel && <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.cancel}>{t.cancelResumeChat}</button>}
-        <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.cancel ? t.confirmResumeChat : t.reconnectChat}</button>
+        <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.action}</button>
       </div>}
     </div>}
   </form>;
@@ -255,8 +255,9 @@ function App() {
   const modelSelection = modelOverride?.context === modelContext ? modelOverride.choice : null;
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [resumeProblem, setResumeProblem] = useState<"resumeProviderChanged" | "resumeEndpointUnverified" | "resumeGoalActive" | "resumeFailed" | null>(null);
+  const [resumeProblem, setResumeProblem] = useState<"resumeProviderChanged" | "resumeProviderModelRequired" | "resumeForkPending" | "resumeForkQueue" | "resumeForkAttachments" | "resumeForkUnsupported" | "resumeUnverifiedFork" | "resumeEndpointUnverified" | "resumeGoalActive" | "resumeFailed" | null>(null);
   const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
+  const [forkedChat, setForkedChat] = useState<string | null>(null);
   const [trayStatus, setTrayStatus] = useState(false);
   const conversationStream = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -572,17 +573,30 @@ function App() {
     setResumeTarget(null);
     setOpening(true);
     try {
-      const reconnected = await invoke<ReconnectResult>("reconnect_session", { id, scope, confirmed });
+      const reconnected = await invoke<ReconnectResult>("reconnect_session", { id, scope, confirmed, locale });
       if (reconnected.status === "confirm") {
         setResumeTarget(reconnected.target);
         return;
       }
       setHistory(current => current?.id === id ? reconnected.history : current);
+      if (reconnected.branch_title) {
+        const branch = reconnected.history;
+        const preview = reconnected.branch_title;
+        setSessions(current => [{ id: branch.id, preview, status: branch.status },
+          ...(current ?? []).filter(chat => chat.id !== branch.id)]);
+        setForkedChat(branch.id);
+      }
       setTurnError(null);
       requestAnimationFrame(() => promptInput.current?.focus());
     } catch (error) {
       if (error === "result_unknown" || error === "cleanup_failed") setTurnError("turnUnknown");
       else if (error === "resume_provider_changed") setResumeProblem("resumeProviderChanged");
+      else if (error === "resume_provider_model_required") setResumeProblem("resumeProviderModelRequired");
+      else if (error === "resume_fork_pending" || error === "resume_fork_empty") setResumeProblem("resumeForkPending");
+      else if (error === "resume_fork_queue") setResumeProblem("resumeForkQueue");
+      else if (error === "resume_fork_attachments") setResumeProblem("resumeForkAttachments");
+      else if (error === "resume_fork_unsupported") setResumeProblem("resumeForkUnsupported");
+      else if (error === "resume_unverified_fork") setResumeProblem("resumeUnverifiedFork");
       else if (error === "resume_endpoint_unverified") setResumeProblem("resumeEndpointUnverified");
       else if (error === "resume_goal_active") setResumeProblem("resumeGoalActive");
       else setResumeProblem("resumeFailed");
@@ -844,7 +858,8 @@ function App() {
   }, [locale]);
 
   const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : null;
-  const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
+  const session = history && sessions?.find(chat => chat.id === history.id);
+  const chatTitle = session?.preview || t.sessionUntitled;
   const draftTarget = project ? `project:${project}` : destination;
   const chooseDestination = (value: string) => {
     if (scope) {
@@ -959,6 +974,7 @@ function App() {
           {sessions?.length === 0 && (!history || archived || query) && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
           {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
+              title={chat.preview || t.sessionUntitled}
               disabled={busy} onClick={() => {
                 if (窄窗口) setNavigationVisible(false);
                 void openSession(chat.id);
@@ -987,7 +1003,8 @@ function App() {
         </div>}
         {history && <div className="conversation-content">
           <div className="conversation-stream" ref={conversationStream} tabIndex={-1}>
-            <h1 className="conversation-title" title={chatTitle || undefined}>{chatTitle || t.sessionUntitled}</h1>
+            <h1 className="conversation-title" title={chatTitle}>{chatTitle}</h1>
+            {forkedChat === history.id && <p className="conversation-live" role="status">{t.resumedBranchStatus}</p>}
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
               <span className="sr-only">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
@@ -1028,8 +1045,9 @@ function App() {
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
             reconnect={scope && !archived && !history.can_send && !turnError ? {
               run: () => void reconnectChat(),
+              action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
               cancel: resumeTarget ? () => setResumeTarget(null) : undefined,
-              message: resumeTarget ? t.resumeContext.replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
+              message: resumeTarget ? (resumeTarget.fork ? t.resumeForkContext : t.resumeContext).replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
                 : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : t.historyReadOnly,
             } : undefined}
             goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}

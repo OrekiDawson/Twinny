@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 #[cfg(windows)]
 use tauri::Manager;
 use twinny_core::codex::app_server::{AppServerError, AppServerEvent, AppServerProcess};
+use twinny_core::codex::model_catalog::ModelChoice;
 
 use crate::{
     ChatScope, SessionHistory, TurnLease, TurnRegistry, attachments, directory_error,
@@ -19,19 +20,26 @@ pub(crate) struct ResumeTarget {
     model: String,
     receiver: String,
     binding: String,
+    fork: bool,
 }
 
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub(crate) enum ReconnectResult {
-    Confirm { target: ResumeTarget },
-    Connected { history: SessionHistory },
+    Confirm {
+        target: ResumeTarget,
+    },
+    Connected {
+        history: SessionHistory,
+        branch_title: Option<String>,
+    },
 }
 
 #[tauri::command]
 pub(crate) async fn reconnect_session(
     id: String,
     scope: ChatScope,
+    locale: String,
     confirmed: Option<ResumeTarget>,
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
@@ -57,9 +65,26 @@ pub(crate) async fn reconnect_session(
     let mut process = AppServerProcess::spawn(crate::模型目录程序(), &cwd, None)
         .await
         .map_err(|_| "engine_unavailable")?;
-    let result = reconnect(&mut process, &id, &cwd, permission, confirmed, &lease).await;
-    let mut history = match result {
-        Ok(ReconnectResult::Connected { history }) => history,
+    let 分支名称后缀 = if locale == "zh-CN" {
+        "（分支）"
+    } else {
+        " (branch)"
+    };
+    let result = reconnect(
+        &mut process,
+        &id,
+        &cwd,
+        permission,
+        confirmed,
+        &lease,
+        分支名称后缀,
+    )
+    .await;
+    let (mut history, branch_title) = match result {
+        Ok(ReconnectResult::Connected {
+            history,
+            branch_title,
+        }) => (history, branch_title),
         result => {
             process
                 .terminate_and_wait()
@@ -70,15 +95,18 @@ pub(crate) async fn reconnect_session(
     };
     let thread = 活动线程 {
         进程: process,
-        请求编号: 9,
+        请求编号: 20,
         助理权限: permission,
         工作目录: cwd,
         配置域: None,
         模型: history.model_settings.clone(),
     };
     history.can_send = true;
-    running.0.lock().await.insert(id, thread);
-    Ok(ReconnectResult::Connected { history })
+    running.0.lock().await.insert(history.id.clone(), thread);
+    Ok(ReconnectResult::Connected {
+        history,
+        branch_title,
+    })
 }
 
 async fn reconnect(
@@ -88,13 +116,14 @@ async fn reconnect(
     permission: Option<个人助理权限>,
     confirmed: Option<ResumeTarget>,
     lease: &TurnLease<'_>,
+    分支名称后缀: &str,
 ) -> Result<ReconnectResult, &'static str> {
     let directory = cwd.to_str().ok_or("directory_invalid")?;
     let mut dispatched = false;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
             .await.map_err(|_| "connection_failed")?;
-        let summary = process.request(2, "thread/read", json!({"threadId":id,"includeTurns":false}))
+        let summary = process.request(2, "thread/read", json!({"threadId":id,"includeTurns":true}))
             .await.map_err(|_| "read_failed")?;
         let stored = summary.pointer("/result/thread").ok_or("invalid_response")?;
         if stored["id"].as_str() != Some(id) || stored["ephemeral"].as_bool() != Some(false)
@@ -103,7 +132,12 @@ async fn reconnect(
         {
             return Err("resume_unavailable");
         }
-        let selection = model_settings(stored).ok_or("resume_unavailable")?;
+        if let Some(source) = stored["forkedFromId"].as_str()
+            && lease.registry.read_unknown()?.contains_key(source)
+        {
+            return Err("resume_unverified_fork");
+        }
+        let mut selection = model_settings(stored).ok_or("resume_unavailable")?;
         let config = process.request(3, "config/read", json!({"cwd":directory}))
             .await.map_err(|_| "resume_unavailable")?;
         let config = config.pointer("/result/config").and_then(Value::as_object).ok_or("invalid_response")?;
@@ -111,7 +145,15 @@ async fn reconnect(
             None | Some(Value::Null) => "openai",
             Some(value) => value.as_str().ok_or("invalid_response")?,
         };
-        if selection.provider.as_deref() != Some(configured) { return Err("resume_provider_changed"); }
+        let fork = selection.provider.as_deref() != Some(configured);
+        if fork {
+            selection = ModelChoice {
+                provider: Some(configured.to_owned()),
+                model: config.get("model").and_then(Value::as_str).filter(|value| !value.is_empty())
+                    .ok_or("resume_provider_model_required")?.to_owned(),
+                effort: config.get("model_reasoning_effort").and_then(Value::as_str).map(str::to_owned),
+            };
+        }
         let goal = goal_management::read(process, 4, id).await.map_err(|_| "resume_unavailable")?;
         if goal.as_ref().is_some_and(|goal| !matches!(goal.status.as_str(), "paused" | "complete" | "blocked" | "budgetLimited" | "usageLimited")) {
             return Err("resume_goal_active");
@@ -120,7 +162,15 @@ async fn reconnect(
         // Confirm the current receiver explicitly, even if the ID is unchanged.
         let provider = config.get("model_providers").and_then(|providers| providers.get(configured));
         let provider = provider.filter(|entry| entry.is_object()).ok_or("resume_endpoint_unverified")?;
-        let target = resume_target(id, configured, &selection.model, provider).ok_or("resume_endpoint_unverified")?;
+        let turns = stored.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
+        let mut target = resume_target(id, configured, &selection.model, provider).ok_or("resume_endpoint_unverified")?;
+        if fork {
+            可分支历史末轮(turns)?;
+            核验无待转移资料(process, id, 6, |_| Ok(None)).await?;
+            let history_binding = serde_json::to_vec(&(&target.binding, &goal, turns)).map_err(|_| "invalid_response")?;
+            target.binding = format!("{:x}", Sha256::digest(history_binding));
+            target.fork = true;
+        }
         if confirmed.as_ref() != Some(&target) {
             return Ok(ReconnectResult::Confirm { target });
         }
@@ -134,21 +184,31 @@ async fn reconnect(
         params["excludeTurns"] = json!(true);
         params["config"] = json!({"model_providers":{(configured):{"base_url":provider["base_url"]}}});
         selection.apply_to_thread(&mut params).map_err(|_| "invalid_response")?;
+        if fork {
+            params["lastTurnId"] = json!(可分支历史末轮(turns)?);
+            params["deferGoalContinuation"] = json!(true);
+        }
 
         // Resume can release persisted work before replying. Journal that boundary
         // and keep it until the same runtime confirms the original thread is idle.
         lease.mark_unknown()?;
         dispatched = true;
-        let guard = |event| observe_resume_event(event, id, lease);
-        let resumed = process.request_with_event_handler(6, "thread/resume", params, guard).await;
-        if matches!(&resumed, Err(AppServerError::Remote { 错误 }) if 错误.pointer("/data/type").and_then(Value::as_str) == Some("modelProviderMismatch")) {
+        let guard = |event| observe_resume_event(event, id, lease, fork);
+        let method = if fork { "thread/fork" } else { "thread/resume" };
+        let resumed = process.request_with_event_handler(8, method, params, guard).await;
+        if !fork && matches!(&resumed, Err(AppServerError::Remote { 错误 }) if 错误.pointer("/data/type").and_then(Value::as_str) == Some("modelProviderMismatch")) {
             lease.complete()?;
             dispatched = false;
             return Err("resume_provider_changed");
         }
         let response = resumed.map_err(|_| "result_unknown")?;
         let result = response.get("result").ok_or("result_unknown")?;
-        if result.pointer("/thread/id").and_then(Value::as_str) != Some(id)
+        let resumed_id = result.pointer("/thread/id").and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 256).ok_or("result_unknown")?;
+        let identity_valid = if fork {
+            resumed_id != id && result.pointer("/thread/forkedFromId").and_then(Value::as_str) == Some(id)
+        } else { resumed_id == id };
+        if !identity_valid
             || result.pointer("/thread/status/type").and_then(Value::as_str) != Some("idle")
             || !same_directory(result.get("cwd"), cwd).await
             || !same_directory(result.pointer("/thread/cwd"), cwd).await
@@ -160,18 +220,44 @@ async fn reconnect(
             return Err("result_unknown");
         }
 
-        let restored_goal = process.request_with_event_handler(7, "thread/goal/get", json!({"threadId":id}), guard)
+        let restored_goal = process.request_with_event_handler(9, "thread/goal/get", json!({"threadId":resumed_id}), guard)
             .await.map_err(|_| "result_unknown")?;
-        if crate::GoalSnapshot::from_response(&restored_goal, id).map_err(|_| "result_unknown")? != goal {
+        if crate::GoalSnapshot::from_response(&restored_goal, resumed_id).map_err(|_| "result_unknown")? != goal {
             return Err("result_unknown");
         }
-        let history = process.request_with_event_handler(8, "thread/read", json!({"threadId":id,"includeTurns":true}), guard)
+        let history = process.request_with_event_handler(10, "thread/read", json!({"threadId":resumed_id,"includeTurns":true}), guard)
             .await.map_err(|_| "result_unknown")?;
-        let mut history = parse_history(history, id).map_err(|_| "result_unknown")?;
+        let branch_title = if fork {
+            if history.pointer("/result/thread/turns").and_then(Value::as_array) != Some(turns) {
+                return Err("result_unknown");
+            }
+            let original = process.request_with_event_handler(11, "thread/goal/get", json!({"threadId":id}), guard)
+                .await.map_err(|_| "result_unknown")?;
+            if crate::GoalSnapshot::from_response(&original, id).map_err(|_| "result_unknown")? != goal {
+                return Err("result_unknown");
+            }
+            核验无待转移资料(process, id, 12, guard).await.map_err(|_| "result_unknown")?;
+            let source_title = stored["name"].as_str().filter(|name| !name.trim().is_empty())
+                .or_else(|| stored["preview"].as_str()).unwrap_or_default();
+            let source_title: String = attachments::prompt_preview(source_title).lines().next().unwrap_or_default().trim().chars().take(72).collect();
+            let branch_title = format!("{source_title}{分支名称后缀}");
+            process.request_with_event_handler(14, "thread/name/set", json!({"threadId":resumed_id,"name":branch_title}), guard).await
+                .map_err(|_| "result_unknown")?;
+            let saved = process.request_with_event_handler(15, "thread/read", json!({"threadId":resumed_id,"includeTurns":false}), guard).await
+                .map_err(|_| "result_unknown")?;
+            if saved.pointer("/result/thread/id").and_then(Value::as_str) != Some(resumed_id)
+                || saved.pointer("/result/thread/name").and_then(Value::as_str) != Some(branch_title.as_str())
+                || saved.pointer("/result/thread/status/type").and_then(Value::as_str) != Some("idle")
+            {
+                return Err("result_unknown");
+            }
+            Some(branch_title)
+        } else { None };
+        let mut history = parse_history(history, resumed_id).map_err(|_| "result_unknown")?;
         if history.status.as_deref() != Some("idle") { return Err("result_unknown"); }
         history.model_settings = model_settings(result);
         lease.complete()?;
-        Ok(ReconnectResult::Connected { history })
+        Ok(ReconnectResult::Connected { history, branch_title })
     }).await;
     result.unwrap_or_else(|_| {
         Err(if dispatched {
@@ -180,6 +266,52 @@ async fn reconnect(
             "timeout"
         })
     })
+}
+
+fn 可分支历史末轮(turns: &[Value]) -> Result<&str, &'static str> {
+    let last = turns.last().ok_or("resume_fork_empty")?;
+    if !turns.iter().all(|turn| {
+        matches!(
+            turn["status"].as_str(),
+            Some("completed" | "failed" | "interrupted")
+        ) && turn["completedAt"].as_i64().is_some_and(|time| time > 0)
+    }) {
+        return Err("resume_fork_pending");
+    }
+    last["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("invalid_response")
+}
+
+async fn 核验无待转移资料(
+    process: &mut AppServerProcess,
+    id: &str,
+    编号: u64,
+    guard: impl FnMut(AppServerEvent) -> Result<Option<Value>, AppServerError> + Copy,
+) -> Result<(), &'static str> {
+    for (编号, 方法, 错误) in [
+        (编号, "thread/queue/list", "resume_fork_queue"),
+        (
+            编号 + 1,
+            "thread/attachment/list",
+            "resume_fork_attachments",
+        ),
+    ] {
+        let reply = process
+            .request_with_event_handler(编号, 方法, json!({"threadId":id,"limit":1}), guard)
+            .await
+            .map_err(|_| "resume_fork_unsupported")?;
+        if !reply
+            .pointer("/result/data")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+            || reply.pointer("/result/nextCursor") != Some(&Value::Null)
+        {
+            return Err(错误);
+        }
+    }
+    Ok(())
 }
 
 fn resume_target(id: &str, provider: &str, model: &str, config: &Value) -> Option<ResumeTarget> {
@@ -211,6 +343,7 @@ fn resume_target(id: &str, provider: &str, model: &str, config: &Value) -> Optio
         model: model.to_owned(),
         receiver: url.to_string(),
         binding: format!("{:x}", Sha256::digest(identity)),
+        fork: false,
     })
 }
 
@@ -227,23 +360,25 @@ fn observe_resume_event(
     event: AppServerEvent,
     id: &str,
     lease: &TurnLease<'_>,
+    fork: bool,
 ) -> Result<Option<Value>, AppServerError> {
     let unexpected = AppServerError::UnansweredServerRequest;
     match event {
         AppServerEvent::ServerRequest(_) => Err(unexpected),
         AppServerEvent::Notification(value)
-            if value.pointer("/params/threadId").and_then(Value::as_str) == Some(id) =>
+            if fork || value.pointer("/params/threadId").and_then(Value::as_str) == Some(id) =>
         {
             let method = value
                 .get("method")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if matches!(method, "turn/started" | "turn/completed") || method.starts_with("item/") {
-                if let Some(turn) = value
-                    .pointer("/params/turn/id")
-                    .or_else(|| value.pointer("/params/turnId"))
-                    .and_then(Value::as_str)
-                    .filter(|turn| !turn.is_empty())
+                if !fork
+                    && let Some(turn) = value
+                        .pointer("/params/turn/id")
+                        .or_else(|| value.pointer("/params/turnId"))
+                        .and_then(Value::as_str)
+                        .filter(|turn| !turn.is_empty())
                 {
                     lease
                         .record_turn(turn)
@@ -260,6 +395,21 @@ fn observe_resume_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 跨供应商分支需要已确认的末轮终态() {
+        let completed = json!({"id":"a","status":"failed","completedAt":40});
+        assert_eq!(可分支历史末轮(std::slice::from_ref(&completed)), Ok("a"));
+        for other in [
+            json!({"id":"b","status":"interrupted"}),
+            json!({"id":"b","status":"inProgress","completedAt":40}),
+        ] {
+            assert_eq!(
+                可分支历史末轮(&[completed.clone(), other]),
+                Err("resume_fork_pending")
+            );
+        }
+    }
 
     #[test]
     fn reconnect_binds_the_confirmation_to_thread_and_endpoint() {
@@ -294,12 +444,13 @@ mod tests {
                 "method":"turn/started", "params":{"threadId":thread,"turn":{"id":"early"}}
             }))
         };
-        assert!(observe_resume_event(started("other"), "restoring", &lease).is_ok());
+        assert!(observe_resume_event(started("other"), "restoring", &lease, false).is_ok());
+        assert!(observe_resume_event(started("new-fork"), "restoring", &lease, true).is_err());
         assert_eq!(
             registry.read_unknown().unwrap().get("restoring"),
             Some(&None)
         );
-        assert!(observe_resume_event(started("restoring"), "restoring", &lease).is_err());
+        assert!(observe_resume_event(started("restoring"), "restoring", &lease, false).is_err());
         drop(lease);
         let reloaded = TurnRegistry::load(journal).unwrap();
         assert_eq!(

@@ -83,9 +83,10 @@ fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {
                 .ok_or("invalid_response")?;
             Ok(Session {
                 id: id.to_owned(),
-                preview: item
-                    .get("preview")
-                    .and_then(Value::as_str)
+                preview: item["name"]
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| item["preview"].as_str())
                     .unwrap_or("")
                     .chars()
                     .take(200)
@@ -111,13 +112,14 @@ mod tests {
     fn parses_rpc_envelope_and_rejects_errors() {
         let sessions = parse_sessions(json!({"result": {"data": [
             {"id": "real-id", "preview": "hello", "status": {"type": "idle"}},
-            {"id": "other"}
+            {"id": "other", "name":"branch", "preview":"original"}
         ]}}))
         .unwrap();
         assert_eq!(sessions.sessions.len(), 2);
         assert_eq!(sessions.sessions[0].id, "real-id");
         assert_eq!(sessions.sessions[0].status.as_deref(), Some("idle"));
         assert_eq!(sessions.sessions[1].status, None);
+        assert_eq!(sessions.sessions[1].preview, "branch");
         assert!(sessions.next_cursor.is_none());
         assert_eq!(
             parse_sessions(json!({"result":{"data":[],"nextCursor":"opaque"}}))
