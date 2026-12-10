@@ -29,6 +29,10 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
     if (content.current) content.current.scrollTop = 0;
   }, [page]);
 
+  const [访问过, 记录访问] = useState(() => new Set<SettingsPage>([page]));
+  useEffect(() => {
+    记录访问(旧值 => 旧值.has(page) ? 旧值 : new Set([...旧值, page]));
+  }, [page]);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -168,7 +172,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         </div>}
         {failed && <p role="alert">{labels.appearance.unavailable}</p>}
         <h2>{labels.retry.title}</h2>
-        {page === "advanced" && <RetrySettings labels={labels.retry} />}
+        {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
       </section>
       <section id="about" aria-label={labels.nativeMenu.about} hidden={page !== "about"}>
         {page === "about" && <AboutSettings labels={labels.about} />}

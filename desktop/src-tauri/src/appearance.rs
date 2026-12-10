@@ -18,7 +18,7 @@ fn 记录设置耗时(阶段: &str, 时间戳: f64) {
 }
 
 #[tauri::command]
-pub fn record_settings_timing(window: WebviewWindow, stage: String, timestamp: f64) {
+pub async fn record_settings_timing(window: WebviewWindow, stage: String, timestamp: f64) {
     if window.label() == "main"
         && timestamp.is_finite()
         && matches!(
@@ -31,7 +31,7 @@ pub fn record_settings_timing(window: WebviewWindow, stage: String, timestamp: f
                 | "category-paint"
         )
     {
-        记录设置耗时(&stage, timestamp);
+        let _ = tokio::task::spawn_blocking(move || 记录设置耗时(&stage, timestamp)).await;
     }
 }
 

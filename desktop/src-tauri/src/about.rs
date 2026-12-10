@@ -150,21 +150,42 @@ pub async fn check_desktop_update(window: WebviewWindow) -> Result<更新检查,
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "update_check_unavailable")?;
-    let mut 响应 = 客户端
-        .get("https://api.github.com/repos/OrekiDawson/Twinny/releases?per_page=30")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| "update_check_unavailable")?;
-    let mut 正文 = Vec::new();
-    while let Some(数据) = 响应.chunk().await.map_err(|_| "update_check_unavailable")? {
-        if 正文.len() + 数据.len() > 2 * 1024 * 1024 {
-            return Err("update_check_unavailable");
+    let 发布 = tokio::time::timeout(Duration::from_secs(12), async {
+        let mut 全部 = Vec::new();
+        for 页码 in 1..=5 {
+            let 地址 = format!(
+                "https://api.github.com/repos/OrekiDawson/Twinny/releases?per_page=30&page={页码}"
+            );
+            let mut 响应 = 客户端
+                .get(地址)
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|_| "update_check_unavailable")?;
+            let 有后页 = 响应
+                .headers()
+                .get(reqwest::header::LINK)
+                .and_then(|值| 值.to_str().ok())
+                .is_some_and(|值| 值.contains("rel=\"next\""));
+            let mut 正文 = Vec::new();
+            while let Some(数据) = 响应.chunk().await.map_err(|_| "update_check_unavailable")? {
+                if 正文.len() + 数据.len() > 2 * 1024 * 1024 {
+                    return Err("update_check_unavailable");
+                }
+                正文.extend_from_slice(&数据);
+            }
+            let 页: Vec<发布项> =
+                serde_json::from_slice(&正文).map_err(|_| "update_check_unavailable")?;
+            全部.extend(页);
+            if !有后页 {
+                break;
+            }
         }
-        正文.extend_from_slice(&数据);
-    }
-    let 发布 = serde_json::from_slice(&正文).map_err(|_| "update_check_unavailable")?;
+        Ok(全部)
+    })
+    .await
+    .map_err(|_| "update_check_unavailable")??;
     Ok(发布结果(
         发布,
         &当前,
