@@ -151,6 +151,7 @@ button.composer-model-trigger { max-inline-size: 100%; min-height: 34px; padding
 .model-effort-current { color: var(--on-surface-variant); font-size: var(--text-label); white-space: nowrap; }
 .project-picker-menu.composer-model-menu { inset-inline: auto var(--space-3); inset-block-end: calc(var(--space-8) + 2 * var(--space-3)); inline-size: min(19rem, calc(100% - 2 * var(--space-3))); }
 .composer-model-menu p { margin: var(--space-1) var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }
+.composer-model-settings { border-block-start: 1px solid var(--outline-variant); padding-block-start: var(--space-1); }
 .composer-model-options { display: grid; align-content: start; min-width: 0; gap: var(--space-1); }
 .composer-model-options > button { inline-size: 100%; min-height: 34px; min-width: 0; border-radius: var(--shape-field); }
 .composer-effort { padding: var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }

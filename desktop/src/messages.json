@@ -108,6 +108,7 @@
     "composerAdd": "Add to message",
     "composerModel": {
       "label": "Model",
+      "settings": "Model settings",
       "reasoning": "Reasoning effort",
       "loading": "Loading models…",
       "unavailable": "Couldn’t load models.",
@@ -560,6 +561,7 @@
     "composerAdd": "添加到消息",
     "composerModel": {
       "label": "模型",
+      "settings": "模型设置",
       "reasoning": "推理强度",
       "loading": "正在加载模型…",
       "unavailable": "无法加载模型。",

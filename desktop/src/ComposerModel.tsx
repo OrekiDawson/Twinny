@@ -11,9 +11,10 @@ export type ModelCatalog = { provider: string | null; configuredModel: string | 
     supportedReasoningEfforts: { reasoningEffort: string }[] }[] };
 type CatalogState = { status: "loading" } | { status: "error" } | { status: "ready"; catalog: ModelCatalog };
 
-export function ComposerModel({ labels, disabled, active, selection, effective, load, select, triggerRef }: {
+export function ComposerModel({ labels, disabled, active, selection, effective, load, select, openSettings, triggerRef }: {
   labels: Labels; disabled: boolean; active: boolean; selection: ModelChoice | null; effective: ModelChoice | null;
   load: () => Promise<ModelCatalog>; select: (selection: ModelChoice | null) => void;
+  openSettings: () => void;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
   const [open, setOpen] = useState(false);
@@ -79,7 +80,7 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
     <button type="button" className="quiet-button icon-label composer-model-trigger" ref={trigger}
       aria-label={name === labels.label ? name : [labels.label, name, effort].filter(Boolean).join(" · ")}
       aria-expanded={open} aria-controls={open ? panelId : undefined} title={[name, effort].filter(Boolean).join(" · ")}
-      disabled={disabled} onClick={toggle}
+      onClick={toggle}
       onKeyDown={event => {
         if (event.key === "ArrowDown" && !open && !isCompositionKey(event.nativeEvent)) {
           event.preventDefault();
@@ -125,6 +126,16 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
           </div>
         </div>}
       </>}
+      <div className="composer-model-settings">
+        <button type="button" className="quiet-button icon-label" onClick={() => {
+          trigger.current?.focus({ preventScroll: true });
+          setOpen(false);
+          openSettings();
+        }}>
+          <Icon name="providers" />
+          <span className="button-label">{labels.settings}</span>
+        </button>
+      </div>
     </div>}
   </div>;
 }

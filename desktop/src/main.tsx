@@ -912,8 +912,9 @@ function App() {
     }} />;
   const modelScope = scope ?? (destination.startsWith("project:") ?
     { mode: "project" as const, directory: destination.slice("project:".length) } : null);
-  const modelControl = (history ? history.can_send : canSend) && <ComposerModel key={modelContext}
-    labels={t.composerModel} disabled={busy} active={!!history} selection={modelSelection} triggerRef={modelTrigger}
+  const modelControl = <ComposerModel key={modelContext}
+    labels={t.composerModel} disabled={busy || !(history?.can_send ?? canSend)} active={!!history}
+    selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}
     effective={history?.model_settings ?? null}
     load={() => invoke<ModelCatalog>("composer_models", { id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot })}
     select={choice => {
