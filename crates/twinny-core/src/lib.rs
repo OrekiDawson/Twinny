@@ -12,3 +12,6 @@ pub mod personal_workspace;
 
 #[path = "项目目录.rs"]
 pub mod project_directory;
+
+#[cfg(windows)]
+pub use twinny_win_process::{启动入口, 用户启动通道};
