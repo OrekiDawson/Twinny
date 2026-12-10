@@ -266,7 +266,7 @@ fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
         } else {
             return false;
         };
-        return 历史路径 == Path::new(普通路径.as_ref());
+        历史路径 == Path::new(普通路径.as_ref())
     }
     #[cfg(not(windows))]
     false
