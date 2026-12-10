@@ -28,6 +28,8 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 并行于 Windows 首个高可用版本推进 [Agent Link](../architecture/agent-link.md)。先通过个人助理工具实现本机会话查询、创建、联络、执行控制及结果接收，再完成 Windows 台式机与 Debian 13 KDE 笔记本的局域网配对、无头会话和结果回传。以 WowType 的两个独立工作树验收协作、共享 PR 额度、认领、断线恢复及平台实测证据，再用于 Twinny 自身。按协议、工具、传输、协调和 GUI 分批提交，沿用现有范围及门禁。
 
+四类本机与远程操作复用 Agent Network。优先验证 Windows 发起 Debian 子 Agent 和 Debian 发起 Windows 子 Agent，保留父子树、后台执行、结果回传、幂等与访问拒绝。按 [上游选型](../architecture/agent-link.md#上游选型) 复用 Iroh 等成熟能力，互联网及 NAT 在局域网闭环后实测。
+
 ### P0：可配置重试与故障恢复
 
 首版 P0 须完成 [可配置重试与故障恢复](../policies/供应商认证与安全规则.md#长期规范可配置重试与故障恢复)，按该专题的实现和真实验收条件交付。
