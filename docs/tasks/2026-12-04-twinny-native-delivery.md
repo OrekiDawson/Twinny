@@ -13,13 +13,13 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 | P0 Windows 日常开发 | 官方会话、流式执行、Plan、Clarify、Approval、Goal、Steer、Queue、停止、进程及重启恢复。接通工具、终端、Diff、Git、GitHub、CI、Kody 与真实故障恢复。见 [运行时能力](../policies/runtime-interactions.md) 和 [架构](../architecture/twinny.md)。 |
 | P0 配置与连续性 | 显式配置域、模型与档位、授权认证、模型及 Provider 切换与压缩、代理、可配置重试、部分故障隔离。飞书适用控制、内置翻译及受支持 Shell 继续交付。见 [Provider 和安全](../policies/供应商认证与安全规则.md) 与 [架构](../architecture/twinny.md)。 |
 | P0 能力继承 | [MCP 与 Skills 管理](../architecture/twinny.md#mcp-与-skills-管理)统一发现、迁移、验证并使用现有 Desktop/CLI 及项目能力。优先交付文件、浏览器、文档、PDF、表格、演示、图像、开发及个人助理所需能力，远程节点按授权使用。 |
-| P0 分布式 Agent | 个人助理完整访问、可主动降权、独立工作区、长期记忆与任务。通过 [Agent Link](../architecture/agent-link.md) 交付本机和远程会话管理、双向子 Agent 派生、后台执行、历史与结果、项目认领、设备权限和协调。先本机闭环，再 Windows 与 Debian 实机，以 WowType 独立测试任务首验，再用于 Twinny。独立排期推进，不延迟已具备适用门禁的 Windows 增量。 |
+| P0 个人助理与分布式 Agent | 交付[个人助理工作台](../architecture/twinny.md#个人助理与-github-备份)及独立身份和生命周期，覆盖任务、授权、历史、记忆、提醒及能力管理，保留独立工作区和主动降权。通过 [Agent Link](../architecture/agent-link.md) 交付本机和远程会话管理、双向子 Agent 派生、后台执行、历史与结果、项目认领、设备权限和协调。先本机闭环，再 Windows 与 Debian 实机，以 WowType 独立测试任务首验，再用于 Twinny。独立排期推进，不延迟已具备适用门禁的 Windows 增量。 |
 | P1 与 P2 | P1 高级会话与内容管理、个人助理扩展、Linux/macOS 原生安装、共享 Web、Maid Native 路线的 Android、微信、Nix 和跨平台交互。P2 语音、高级多模态及低频体验。按专题滚动推进，保留长期全平台范围。 |
 
 ## 3. 核心功能与交付
 
 - **工作台**。产品级首页、侧栏、会话、三栏工作台、个人助理、设置中心与 Kody。项目延迟创建在系统 Documents/Codex，支持自定义和已有目录。交付统一 MD3 工作台及[平台 UX 适配](../acceptance/platform-matrix.md#平台设计策略)，在 Windows、Linux、macOS 保留原生系统交互。运行状态须有真实来源，错误说明影响与可做的操作，历史、草稿及附件不随恢复丢失。
-- **独立工程审查**。界面按实际项目、PR 与 HEAD 展示 GitHub、CI、Kody 和发布门禁。用真实代码任务验证发现、授权修复、提交、复审、过期与发布判断。用户可从 GitHub 查看自动审查，开发侧负责真实视觉检查。见 [独立审查](../acceptance/platform-matrix.md#gui-独立审查) 和 [CI 与发行](../policies/ci-release.md)。
+- **独立工程审查（GUI P0）**。右侧 [Kody 工作台](../architecture/twinny.md#kody-命令交付与验收)从当前项目定位分支及 PR，呈现检查、证据和可授权的处理动作。用真实代码任务验证问题定位、单项及批量修复、委派、复审、过期、机器人无许可证及发布判断。用户可从 GitHub 查看自动审查，开发侧负责真实视觉检查。见 [独立审查](../acceptance/platform-matrix.md#gui-独立审查) 和 [CI 与发行](../policies/ci-release.md)。
 - **运行与数据**。Windows 单实例、托盘及无黑框运行。分别验收关窗、退出 GUI 与停止 Agent 服务；助理任务在前端退出后继续，重启恢复实际进度。Windows 首版实际验收配置、代理和 [备份与恢复](../policies/供应商认证与安全规则.md#会话与助理备份)。未来入口复用同一存储和权限语义。
 
 ## 4. 平台与发布
@@ -30,6 +30,7 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 
 - Windows 实机完成安装、升级、恢复、交互及稳定性检查，使用实际任务和可追溯产物。正常付费模型与异常 Provider 分域验收，DeepSeek 遵循 [预算和资格条件](../policies/供应商认证与安全规则.md#真实模型与异常-provider-验收)。双 Provider 已获授权时验证真实双向恢复。目标 Provider 未授权时按实际完成度记录，不静默回退。
 - Windows GUI 验收真实执行、附件和中文路径、审批允许与拒绝、Steer、并发、网络异常和恢复。深浅主题、宽窄屏、DPI、键盘、输入法及原生平台行为按 [界面与平台验收](../acceptance/platform-matrix.md) 执行。截图和协议运行证据分别保留。验证项目、会话和个人助理切换时应用菜单结构稳定、会话标题正确且项目操作可达。Windows、Linux、macOS 在目标桌面验收已交付的平台交互，逐项记录结果；Linux 检查 KDE Wayland/X11 及 GNOME 兼容。
+- 通过个人助理真实创建、恢复和协调任务，验证历史、状态、审批与异常入口，关窗及重启后核对实际持久性。
 - 在隔离配置域通过真实运行时验收 MCP 与 Skills 发现、迁移、依赖处理、启停及调用，逐项记录迁移、等效、重新授权或不可用状态。验证原配置、权限、历史及跨设备秘密隔离。
 - 两台实机按 [双机闭环](../architecture/agent-link.md#首个真实双机验收) 验证自动发现、双端指纹、信任与撤销、双向派生、结果、关窗、重启和重连。互联网、NAT、中继与其他平台分别记录实际状态。
 - 完成以真实功能、门禁、资产与平台证据为准。先交付独立合格增量，待验收、失败及阻塞按事实报告。在 [PR 收口规则](../policies/development.md#长期规范pr-范围锁定与超期强制收口) 内维护当前队列，历史过程留在 Git 和 Issue/PR。
