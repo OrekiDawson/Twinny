@@ -6568,6 +6568,7 @@ export class ConversationManager {
           }
         } catch (error) {
           errors.push(`临时会话 [${side.sideId}]：${toErrorMessage(error)}`);
+          if (main && side.stopPending) main.preserveQueueOnStop = true;
         }
       }
       if (errors.length > 0) throw new Error([...outcomes, ...errors, "队列已保留"].join("；"));
