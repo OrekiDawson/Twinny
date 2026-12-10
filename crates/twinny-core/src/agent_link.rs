@@ -1,0 +1,459 @@
+//! Local discovery through an explicitly selected Codex configuration domain.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::{
+    codex::app_server::{AppServerError, AppServerProcess},
+    personal_workspace::核验工作目录,
+};
+
+const 查询时限: Duration = Duration::from_secs(12);
+const 页大小: usize = 20;
+
+#[derive(Debug, thiserror::Error)]
+pub enum 联络错误 {
+    #[error("the local project or Codex profile is unavailable")]
+    ScopeUnavailable,
+    #[error("the official runtime has not confirmed the requested profile")]
+    DomainMismatch,
+    #[error("the local session is unavailable in the authorized project")]
+    SessionUnavailable,
+    #[error("the official runtime does not support this query")]
+    运行时不支持此查询,
+    #[error("the official runtime did not return usable metadata")]
+    RuntimeUnavailable,
+    #[error("the local runtime query timed out")]
+    TimedOut,
+    #[error("the local runtime could not be shut down safely")]
+    CleanupUnconfirmed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct 会话摘要 {
+    id: String,
+    provider: Option<String>,
+    model: Option<String>,
+    #[serde(rename = "observation")]
+    观测状态: 会话观测,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum 会话观测 {
+    Stored,
+    Idle,
+    Active,
+    Faulted,
+    Unknown,
+}
+
+pub enum 本机查询<'a> {
+    Device,
+    Sessions {
+        cursor: Option<&'a str>,
+        archived: bool,
+    },
+    Session {
+        id: &'a str,
+    },
+    Goal {
+        id: &'a str,
+    },
+}
+
+pub struct 项目范围 {
+    工作目录: PathBuf,
+    配置域: PathBuf,
+}
+
+impl 项目范围 {
+    pub fn 打开(项目: &Path, 配置域: &Path) -> Result<Self, 联络错误> {
+        if 项目.to_str().is_none() || 配置域.to_str().is_none() {
+            return Err(联络错误::ScopeUnavailable);
+        }
+        let 工作目录 = 核验工作目录(项目).map_err(|_| 联络错误::ScopeUnavailable)?;
+        let 配置域 = 核验工作目录(配置域).map_err(|_| 联络错误::ScopeUnavailable)?;
+        if 工作目录.to_str().is_none() || 配置域.to_str().is_none() {
+            return Err(联络错误::ScopeUnavailable);
+        }
+        Ok(Self {
+            工作目录, 配置域
+        })
+    }
+
+    pub async fn 查询(
+        &self, 程序: &Path, 查询: 本机查询<'_>
+    ) -> Result<Value, 联络错误> {
+        let mut 引擎 = AppServerProcess::spawn(程序, &self.工作目录, Some(&self.配置域))
+            .await
+            .map_err(|_| 联络错误::RuntimeUnavailable)?;
+        let 结果 = tokio::time::timeout(查询时限, self.从引擎查询(&mut 引擎, 查询)).await;
+        引擎
+            .terminate_and_wait()
+            .await
+            .map_err(|_| 联络错误::CleanupUnconfirmed)?;
+        结果.map_err(|_| 联络错误::TimedOut)?
+    }
+
+    async fn 从引擎查询(
+        &self,
+        引擎: &mut AppServerProcess,
+        查询: 本机查询<'_>,
+    ) -> Result<Value, 联络错误> {
+        let 初始化 = 引擎.initialize(1, json!({"clientInfo":{"name":"twinny-agent-link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
+            .await.map_err(|_| 联络错误::RuntimeUnavailable)?;
+        let 域 = 初始化
+            .pointer("/result/codexHome")
+            .ok_or(联络错误::DomainMismatch)?;
+        if !匹配目录(域, &self.配置域).await {
+            return Err(联络错误::DomainMismatch);
+        }
+
+        match 查询 {
+            本机查询::Device => Ok(json!({
+                "transport": "local",
+                "os": std::env::consts::OS,
+                "architecture": std::env::consts::ARCH,
+                "runtime": "codex",
+                "profileVerified": true,
+                "protocolVersion": 1,
+                "authority": "isolatedRead",
+                "capabilities": {
+                    "cliQueries": ["device", "sessions", "session", "goal"],
+                    "runtimeGoalRead": "unverified",
+                    "sessionCreate": false,
+                    "queue": false,
+                    "steer": false,
+                    "subscribe": false,
+                    "wait": false
+                }
+            })),
+            本机查询::Sessions { cursor, archived } => {
+                if cursor.is_some_and(|游标| 游标.is_empty() || 游标.len() > 4096) {
+                    return Err(联络错误::RuntimeUnavailable);
+                }
+                let 工作目录 = self.工作目录.to_str().ok_or(联络错误::ScopeUnavailable)?;
+                let 响应 = 请求(引擎, 2, "thread/list", json!({"cwd":工作目录,"limit":页大小,"cursor":cursor,"archived":archived,
+                    "modelProviders":[],"sourceKinds":["cli","vscode","exec","appServer","subAgent","unknown"]})).await?;
+                let 列表 = 响应
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .filter(|项| 项.len() <= 页大小)
+                    .ok_or(联络错误::RuntimeUnavailable)?;
+                let mut 会话 = Vec::with_capacity(列表.len());
+                for 元数据 in 列表 {
+                    if 匹配会话项目(&元数据["cwd"], &self.工作目录) {
+                        会话.push(解析会话(元数据).ok_or(联络错误::RuntimeUnavailable)?);
+                    }
+                }
+                let 游标 = match 响应.get("nextCursor") {
+                    None | Some(Value::Null) => None,
+                    Some(值) => Some(文本(值, 4096).ok_or(联络错误::RuntimeUnavailable)?),
+                };
+                Ok(json!({"sessions":会话,"nextCursor":游标}))
+            }
+            本机查询::Session { id } | 本机查询::Goal { id } => {
+                if !合法标识(id) {
+                    return Err(联络错误::SessionUnavailable);
+                }
+                let 响应 = 请求(
+                    引擎,
+                    2,
+                    "thread/read",
+                    json!({"threadId":id,"includeTurns":false}),
+                )
+                .await?;
+                let 元数据 = &响应["thread"];
+                if 元数据["id"].as_str() != Some(id)
+                    || !匹配会话项目(&元数据["cwd"], &self.工作目录)
+                {
+                    return Err(联络错误::SessionUnavailable);
+                }
+                if matches!(查询, 本机查询::Session { .. }) {
+                    return serde_json::to_value(
+                        解析会话(元数据).ok_or(联络错误::RuntimeUnavailable)?,
+                    )
+                    .map_err(|_| 联络错误::RuntimeUnavailable);
+                }
+                let 响应 = 请求(引擎, 3, "thread/goal/get", json!({"threadId":id})).await?;
+                let 目标 = 响应.get("goal").ok_or(联络错误::RuntimeUnavailable)?;
+                if 目标.is_null() {
+                    return Ok(json!({"sessionId":id,"goal":null}));
+                }
+                if 目标["threadId"].as_str() != Some(id) {
+                    return Err(联络错误::RuntimeUnavailable);
+                }
+                let 状态 = 目标["status"].as_str().filter(|状态| {
+                    matches!(
+                        *状态,
+                        "active"
+                            | "paused"
+                            | "blocked"
+                            | "complete"
+                            | "usageLimited"
+                            | "budgetLimited"
+                    )
+                });
+                Ok(
+                    json!({"sessionId":id,"goal":{"status":状态,"timeUsedSeconds":目标["timeUsedSeconds"].as_u64(),"tokensUsed":目标["tokensUsed"].as_u64()}}),
+                )
+            }
+        }
+    }
+}
+
+async fn 请求(
+    引擎: &mut AppServerProcess,
+    编号: u64,
+    方法: &str,
+    参数: Value,
+) -> Result<Value, 联络错误> {
+    let 目标签名 = if 方法 == "thread/read" {
+        参数["threadId"].as_str().map(str::to_owned)
+    } else {
+        None
+    };
+    let 响应 = 引擎
+        .request(编号, 方法, 参数)
+        .await
+        .map_err(|错误| 运行时请求错误(错误, 目标签名.as_deref()))?;
+    响应
+        .get("result")
+        .filter(|结果| 结果.is_object())
+        .cloned()
+        .ok_or(联络错误::RuntimeUnavailable)
+}
+
+fn 运行时请求错误(错误: AppServerError, 读取目标: Option<&str>) -> 联络错误 {
+    match 错误 {
+        AppServerError::Remote { 错误 } if 错误["code"].as_i64() == Some(-32601) => {
+            联络错误::运行时不支持此查询
+        }
+        // Codex 0.174 does not provide a separate structured code for missing threads.
+        AppServerError::Remote { 错误 }
+            if 错误["code"].as_i64() == Some(-32600)
+                && 读取目标.is_some_and(|目标| {
+                    错误["message"]
+                        .as_str()
+                        .and_then(|消息| 消息.strip_prefix("thread not loaded: "))
+                        == Some(目标)
+                }) =>
+        {
+            联络错误::SessionUnavailable
+        }
+        _ => 联络错误::RuntimeUnavailable,
+    }
+}
+
+async fn 匹配目录(值: &Value, 预期: &Path) -> bool {
+    let Some(路径) = 值.as_str().map(PathBuf::from) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || 核验工作目录(&路径))
+        .await
+        .is_ok_and(|结果| 结果.is_ok_and(|路径| 路径 == 预期))
+}
+
+// 已保存的工作目录只能与用户授权的规范项目目录作词法匹配。
+// 解析历史路径上的链接会把旧会话重新归属到链接的当前目标。
+fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
+    let Some(历史路径) = 值
+        .as_str()
+        .filter(|路径| !路径.is_empty() && 路径.len() <= 32_768 && !路径.contains('\0'))
+        .map(Path::new)
+    else {
+        return false;
+    };
+    if 历史路径 == 预期 {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // App Server 可能省略绝对路径的 Win32 扩展前缀。
+        // 仅允许前缀表达差异，禁止将短路径或组件大小写推断为同一授权。
+        use std::{borrow::Cow, path::Component};
+        if 预期.components().any(|组件| {
+            matches!(组件, Component::Normal(名称) if
+                名称.to_string_lossy().ends_with(['.', ' ']))
+        }) {
+            return false;
+        }
+        let Some(预期文本) = 预期.to_str() else {
+            return false;
+        };
+        let 普通路径 = if let Some(服务器及共享) = 预期文本.strip_prefix(r"\\?\UNC\") {
+            Cow::Owned(format!(r"\\{服务器及共享}"))
+        } else if let Some(驱动器路径) = 预期文本.strip_prefix(r"\\?\")
+            && matches!(Path::new(驱动器路径).components().next(),
+                Some(Component::Prefix(前缀)) if matches!(前缀.kind(), std::path::Prefix::Disk(_)))
+        {
+            Cow::Borrowed(驱动器路径)
+        } else {
+            return false;
+        };
+        历史路径 == Path::new(普通路径.as_ref())
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn 文本(值: &Value, 上限: usize) -> Option<&str> {
+    值.as_str().filter(|内容| {
+        !内容.is_empty() && 内容.len() <= 上限 && !内容.chars().any(char::is_control)
+    })
+}
+
+fn 合法标识(内容: &str) -> bool {
+    !内容.is_empty()
+        && 内容.len() <= 128
+        && 内容
+            .bytes()
+            .all(|字符| 字符.is_ascii_alphanumeric() || b"-_".contains(&字符))
+}
+
+fn 解析会话(元数据: &Value) -> Option<会话摘要> {
+    let id = 元数据["id"]
+        .as_str()
+        .filter(|内容| 合法标识(内容))?
+        .to_owned();
+    let 观测状态 = match 元数据.pointer("/status/type").and_then(Value::as_str) {
+        Some("notLoaded") => 会话观测::Stored,
+        Some("idle") => 会话观测::Idle,
+        Some("active") => 会话观测::Active,
+        Some("systemError") => 会话观测::Faulted,
+        _ => 会话观测::Unknown,
+    };
+    Some(会话摘要 {
+        id,
+        provider: 文本(&元数据["modelProvider"], 256).map(str::to_owned),
+        model: 文本(&元数据["model"], 256).map(str::to_owned),
+        观测状态,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 方法不支持保持独立状态且不透出错误正文() {
+        let 错误 = |错误码, 内容| AppServerError::Remote {
+            错误: json!({"code":错误码,"message":内容}),
+        };
+        assert!(matches!(
+            运行时请求错误(错误(-32601, "private"), None),
+            联络错误::运行时不支持此查询
+        ));
+        assert!(matches!(
+            运行时请求错误(错误(-32602, "private"), Some("t")),
+            联络错误::RuntimeUnavailable
+        ));
+        let 未加载 = || 错误(-32600, "thread not loaded: t");
+        assert!(matches!(
+            运行时请求错误(未加载(), Some("t")),
+            联络错误::SessionUnavailable
+        ));
+        assert!(matches!(
+            运行时请求错误(未加载(), Some("other")),
+            联络错误::RuntimeUnavailable
+        ));
+        assert!(matches!(
+            运行时请求错误(AppServerError::ProcessExited(Some(1)), Some("t")),
+            联络错误::RuntimeUnavailable
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 工作目录词法比较保留合法空白字符() {
+        let 路径 = "/project/中文\n\t代码";
+        assert!(匹配会话项目(&json!(路径), Path::new(路径)));
+        assert!(!匹配会话项目(
+            &json!("/project/中文代码"),
+            Path::new(路径)
+        ));
+        assert!(!匹配会话项目(
+            &json!("/project/\u{0000}"),
+            Path::new("/project/\u{0000}")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 历史链接不能重新授予会话归属() {
+        use std::{fs, time::SystemTime};
+
+        let 根 = std::env::temp_dir().join(format!(
+            "twinny-link-project-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&根).unwrap();
+        let 工作目录 = 根.join("项目");
+        let 配置域 = 根.join("配置域");
+        let 历史位置 = 根.join("旧项目");
+        for 目录 in [&工作目录, &配置域] {
+            fs::create_dir(目录).unwrap();
+        }
+        std::os::unix::fs::symlink(&工作目录, &历史位置).unwrap();
+
+        let 范围 = 项目范围::打开(&工作目录, &配置域).unwrap();
+        assert!(匹配会话项目(&json!(范围.工作目录), &范围.工作目录));
+        assert!(!匹配会话项目(&json!(历史位置), &范围.工作目录));
+        fs::remove_dir_all(根).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 非文本路径在文件系统访问前被拒绝() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        // macOS 文件系统可能拒绝创建这类目录，直接验证协议边界。
+        let 目录 = std::env::temp_dir();
+        let 非文本路径 = 目录.join(OsString::from_vec(vec![0xff]));
+        for (项目, 配置域) in [(&非文本路径, &目录), (&目录, &非文本路径)] {
+            assert!(matches!(
+                项目范围::打开(项目, 配置域),
+                Err(联络错误::ScopeUnavailable)
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 历史项目只接受同一词法路径的窗口前缀表达() {
+        let 项目 = Path::new(r"\\?\C:\Twinny\项目");
+        assert!(匹配会话项目(&json!(r"C:\Twinny\项目"), 项目));
+        assert!(!匹配会话项目(&json!(r"C:\Twinny\旧链接"), 项目));
+        assert!(!匹配会话项目(&json!(r"C:\Twinny\X\..\项目"), 项目));
+        assert!(!匹配会话项目(
+            &json!(r"C:\Twinny\项目."),
+            Path::new(r"\\?\C:\Twinny\项目.")
+        ));
+        assert!(匹配会话项目(
+            &json!(r"\\server\share\项目"),
+            Path::new(r"\\?\UNC\server\share\项目")
+        ));
+    }
+
+    #[test]
+    fn 会话查询不公开原始路径历史和凭据() {
+        let 元数据 = json!({"id":"thread-1","model":"m","modelProvider":"p","status":{"type":"notLoaded"},"cwd":"/private","preview":"secret","auth":"key"});
+        let 结果 = serde_json::to_value(解析会话(&元数据).unwrap()).unwrap();
+        assert_eq!(
+            结果,
+            json!({"id":"thread-1","provider":"p","model":"m","observation":"stored"})
+        );
+        assert!(!合法标识("../other-profile/session"));
+    }
+}
