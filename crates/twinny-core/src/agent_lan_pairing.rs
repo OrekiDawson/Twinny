@@ -17,11 +17,11 @@ use crate::{
     agent_trust::{DeviceCapability, DeviceTrustStore},
 };
 
-const PROTOCOL: &[u8] = b"twinny-agent-link/pairing/2";
+const PROTOCOL: &[u8] = b"twinny-agent-link/pairing/3";
 const TRUSTED_PROTOCOL: &[u8] = b"twinny-agent-link/trusted/1";
 const HELLO: [u8; 1] = [0];
 const VERIFIED: [u8; 1] = [3];
-const STORED: [u8; 1] = [4];
+const PREPARED: [u8; 1] = [4];
 
 #[derive(Debug, thiserror::Error)]
 pub enum LanPairingError {
@@ -423,7 +423,7 @@ impl LanPairingChannel {
             coordinator,
             binding: self.binding.clone(),
         };
-        let result = tokio::time::timeout(有效期, async {
+        let proof = tokio::time::timeout(有效期, async {
             let connection = self.connection.clone();
             let decision = tokio::select! {
                 decision = confirm(fingerprint) => decision,
@@ -442,14 +442,17 @@ impl LanPairingChannel {
                 .coordinator
                 .receive_peer(&attempt.binding, remote)?
                 .ok_or(LanPairingError::Declined)?;
-            let peer = proof.peer();
-            tokio::task::spawn_blocking(move || trust.record(proof, &name))
-                .await
-                .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
-                .map_err(LanPairingError::DeviceStorage)?;
+            let storage = trust.clone();
+            let proof = tokio::task::spawn_blocking(move || {
+                storage.stage_pairing(&proof, &name)?;
+                Ok::<_, std::io::Error>(proof)
+            })
+            .await
+            .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
+            .map_err(LanPairingError::DeviceStorage)?;
 
             self.send
-                .write_all(&STORED)
+                .write_all(&PREPARED)
                 .await
                 .map_err(LanPairingError::transport)?;
             tokio::try_join!(finish_delivered(&mut self.send), async {
@@ -458,16 +461,24 @@ impl LanPairingChannel {
                     .read_to_end(1)
                     .await
                     .map_err(LanPairingError::transport)?
-                    != STORED
+                    != PREPARED
                 {
                     return Err(LanPairingError::PairingUnconfirmed);
                 }
                 Ok(())
             })?;
-            Ok(peer)
+            Ok(proof)
         })
-        .await;
-        result.map_err(|_| LanPairingError::PairingUnconfirmed)?
+        .await
+        .map_err(|_| LanPairingError::PairingUnconfirmed)??;
+
+        // 协议超时范围内只有待完成记录的写入。双方已确认暂存后，等待本地提交的实际结果。
+        let peer = proof.peer();
+        tokio::task::spawn_blocking(move || trust.activate_pairing(proof))
+            .await
+            .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
+            .map_err(LanPairingError::DeviceStorage)?;
+        Ok(peer)
     }
 
     async fn send_decision(&mut self, decision: Decision) -> Result<(), LanPairingError> {
@@ -561,6 +572,33 @@ mod tests {
                     .await,
                 Err(LanPairingError::PeerNotPaired)
             ));
+
+            let 无法写入的信任库 = linux_dir.join("agent-device-trust.json");
+            fs::create_dir(&无法写入的信任库).unwrap();
+            let (发起, 接收) =
+                tokio::join!(first.connect(second_id, second_address), second.accept());
+            let mut 发起状态 = PairingCoordinator::default();
+            let mut 接收状态 = PairingCoordinator::default();
+            let (发起结果, 接收结果) = tokio::join!(
+                发起.unwrap().complete(
+                    &mut 发起状态,
+                    first_trust.clone(),
+                    "笔记本".into(),
+                    |_| async { Decision::Accept }
+                ),
+                接收.unwrap().complete(
+                    &mut 接收状态,
+                    second_trust.clone(),
+                    "台式机".into(),
+                    |_| async { Decision::Accept }
+                )
+            );
+            assert!(发起结果.is_err());
+            assert!(matches!(接收结果, Err(LanPairingError::DeviceStorage(_))));
+            let 重开信任库 = DeviceTrustStore::open(&windows_dir, *first_id.as_bytes()).unwrap();
+            assert!(!重开信任库.is_paired(second_id.as_bytes()).unwrap());
+            fs::remove_dir(无法写入的信任库).unwrap();
+
             let (outbound, inbound) =
                 tokio::join!(first.connect(second_id, second_address), second.accept());
             let mut first_state = PairingCoordinator::default();

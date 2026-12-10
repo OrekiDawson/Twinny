@@ -95,6 +95,7 @@ struct PendingPairing {
 pub struct ConfirmedPairing {
     pub(crate) local: DeviceId,
     pub(crate) peer: DeviceId,
+    pub(crate) request: [u8; 32],
 }
 
 impl ConfirmedPairing {
@@ -188,6 +189,7 @@ impl PairingCoordinator {
             return Some(ConfirmedPairing {
                 local: pending.connection.local,
                 peer: pending.connection.remote,
+                request: pending.connection.request,
             });
         }
         None
