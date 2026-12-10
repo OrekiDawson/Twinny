@@ -167,6 +167,17 @@ impl 个人助理目录 {
         #[cfg(unix)]
         let 最早已存在目录 = self.数据目录.ancestors().find(|目录| 目录.is_dir());
         fs::create_dir_all(&self.数据目录)?;
+        #[cfg(unix)]
+        let 父目录句柄 = {
+            let mut 句柄 = Vec::new();
+            for 目录 in self.数据目录.ancestors() {
+                句柄.push(fs::File::open(目录)?);
+                if Some(目录) == 最早已存在目录 {
+                    break;
+                }
+            }
+            句柄
+        };
         let 编码 = serde_json::to_vec(&权限)?;
         let 时间 = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -193,11 +204,12 @@ impl 个人助理目录 {
         }
         结果?;
         #[cfg(unix)]
-        for 目录 in self.数据目录.ancestors() {
-            fs::File::open(目录)?.sync_all()?;
-            if Some(目录) == 最早已存在目录 {
-                break;
-            }
+        for 目录 in 父目录句柄 {
+            目录.sync_all().map_err(|错误| {
+                io::Error::other(format!(
+                    "权限配置已替换，但无法确认父目录写入持久存储：{错误}"
+                ))
+            })?;
         }
         Ok(())
     }
@@ -234,6 +246,23 @@ mod tests {
         assert!(个人助理权限::完整访问.核对线程权限(&结果));
         assert!(!个人助理权限::只读.核对线程权限(&结果));
         assert!(!个人助理权限::完整访问.核对线程权限(&json!({"result":结果})));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn 深层工作区中的权限可保存并替换() {
+        let 根 =
+            std::env::temp_dir().join(format!("twinny-permission-long-{}", std::process::id()));
+        let 数据目录 = 根.join("测试 目录".repeat(25)).join("a".repeat(180));
+        assert!(数据目录.to_str().unwrap().len() > 260);
+        let 路径 = 个人助理目录 {
+            工作目录: 数据目录.join("workspace"),
+            数据目录,
+        };
+        路径.保存权限(个人助理权限::只读).unwrap();
+        路径.保存权限(个人助理权限::工作区写入).unwrap();
+        assert_eq!(路径.读取权限().unwrap(), 个人助理权限::工作区写入);
+        fs::remove_dir_all(根).unwrap();
     }
 
     #[test]

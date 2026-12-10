@@ -62,14 +62,27 @@ fn 位于(路径: &Path, 根: &Path) -> bool {
     if 路径.starts_with(根) {
         return true;
     }
+    if 路径.components().count() < 根.components().count() {
+        return false;
+    }
     // 尚未创建的保留路径没有文件标识。Windows 与 macOS 预留其
     // 大小写等价拼写，以免先创建项目后发生目录重用。
     #[cfg(any(windows, target_os = "macos"))]
     {
         let mut 分段 = 路径.components();
+        let mut 子路径 = PathBuf::new();
+        let mut 父路径 = PathBuf::new();
         根.components().all(|父| {
             分段.next().is_some_and(|子| {
                 let (子, 父) = (子.as_os_str(), 父.as_os_str());
+                子路径.push(子);
+                父路径.push(父);
+                if 子 == 父 {
+                    return true;
+                }
+                if let Ok(相同) = same_file::is_same_file(&子路径, &父路径) {
+                    return 相同;
+                }
                 match (子.to_str(), 父.to_str()) {
                     (Some(子), Some(父)) => 名称比较形式(子) == 名称比较形式(父),
                     _ => 子.eq_ignore_ascii_case(父),
@@ -232,6 +245,23 @@ fn 在根目录分配(根: &Path, 项目名: Option<&str>, 助理: &Path) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn 已存在的目录以实际身份区分大小写变体() {
+        let 根 = std::env::temp_dir().join(format!("twinny-project-case-{}", std::process::id()));
+        let 助理 = 根.join("Assistant");
+        let 项目 = 根.join("assistant");
+        fs::create_dir_all(&助理).unwrap();
+        match fs::create_dir(&项目) {
+            Ok(()) => assert!(!项目与助理重叠(&项目, &助理)),
+            Err(错误) if 错误.kind() == ErrorKind::AlreadyExists => {
+                assert!(项目与助理重叠(&项目, &助理));
+            }
+            Err(错误) => panic!("无法测试项目目录：{错误}"),
+        }
+        fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     #[ignore = "需提供系统独立解析的 Documents 路径"]

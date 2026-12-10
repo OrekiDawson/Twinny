@@ -34,8 +34,14 @@ pub fn 持久替换文件(源: &std::path::Path, 目标: &std::path::Path) -> st
         }
         Ok(缓冲.into_iter().chain([0]).collect::<Vec<_>>())
     };
-    let 源 = 原生路径(源)?;
-    let 目标 = 原生路径(目标)?;
+    let 父目录 = 源
+        .parent()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    let 源名 = 源.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let 目标名 = 目标.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let 源 = 原生路径(&父目录.join(源名))?;
+    let 目标 = 原生路径(&父目录.join(目标名))?;
     // SAFETY: 参数在调用期间有效，均为无嵌入空字符的 UTF-16 路径。
     if unsafe {
         MoveFileExW(
