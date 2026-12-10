@@ -4,7 +4,9 @@ use std::sync::{
 };
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+#[cfg(windows)]
+use tauri::Manager;
+use tauri::{AppHandle, State, WebviewWindow};
 
 #[derive(Default)]
 pub struct WindowChrome {

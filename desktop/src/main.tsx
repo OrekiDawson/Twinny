@@ -1081,12 +1081,14 @@ function App() {
       </section>
       {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" ref={reviewPanel}
         aria-label={t.review} tabIndex={-1} hidden={!reviewVisible}>
-        <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
-          <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} visible={reviewVisible} close={() => {
-            setReviewVisible(false);
-            navigationTrigger.current?.focus();
-          }} />
-        </Suspense>
+        <div className="kody-panel-content">
+          <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
+            <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} visible={reviewVisible} close={() => {
+              setReviewVisible(false);
+              navigationTrigger.current?.focus();
+            }} />
+          </Suspense>
+        </div>
       </aside>}
     </main>
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}

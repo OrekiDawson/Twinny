@@ -2052,7 +2052,8 @@ pub fn 投影工作台意见(结果: &mut Value) {
             continue;
         };
         let 标题行 = if 首行.starts_with("![kody code-review](") {
-            行.next().unwrap_or_default()
+            首行.find("**").map(|位置| &首行[位置..])
+                .or_else(|| 行.next()).unwrap_or_default()
         } else {
             首行
         };

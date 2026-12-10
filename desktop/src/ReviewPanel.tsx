@@ -116,6 +116,8 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
   const resolved = context?.selection === "resolved" ? context : null;
   const heads = [resolved?.pullRequest.headSha, status?.pullRequest.headSha, findings?.headSha].filter(Boolean);
   const changed = new Set(heads).size > 1;
+  const localHead = resolved?.localHeadSha ?? status?.localHeadSha;
+  const prHead = resolved?.pullRequest.headSha ?? status?.pullRequest.headSha;
   const identified = resolved?.pullRequest ?? status?.pullRequest ?? findings?.pullRequest;
   const repo = resolved?.repository ?? target?.repository;
   const severityGroups = new Map<string, Finding[]>();
@@ -145,6 +147,7 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
     {context?.selection === "none" && <p>{t.reviewNoBranchPr}</p>}
     {context?.selection === "ambiguous" && <p>{t.reviewMultiplePrs}</p>}
     {changed && <p role="alert">{t.reviewHeadChanged}</p>}
+    {localHead && prHead && localHead !== prHead && <p role="status">{t.reviewLocalHeadDiffers}</p>}
     <div className="review-actions">
       <button type="button" className="quiet-button icon-label" disabled={loading} onClick={() => void locate()}>
         <Icon name="refresh" />{t.reviewCurrentBranch}
