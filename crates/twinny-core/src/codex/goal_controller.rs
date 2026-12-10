@@ -4453,7 +4453,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        连接.发送原始(json!({"method":"fixture/release"})).await.unwrap();
+        连接
+            .发送原始(json!({"method":"fixture/release"}))
+            .await
+            .unwrap();
         assert!(请求.await.unwrap().is_ok());
         let 消费屏障 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         确认.await.unwrap();
