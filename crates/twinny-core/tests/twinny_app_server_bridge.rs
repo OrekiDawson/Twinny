@@ -76,7 +76,7 @@ fn main() {
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
    if std::path::Path::new("同时完成重试启动").exists() {
     assert!(line.contains("\"model_providers.fixture.request_max_retries\":3"));
-    let (_, 模型参数) = line.split_once("\"model\":\"retry-fixture-").unwrap();
+    let (_, 模型参数) = line.split_once("\"model\":\"重试夹具-").unwrap();
     let (标记, _) = 模型参数.split_once('"').unwrap();
     同批新会话.push((request_id(&line).to_owned(), 标记.to_owned()));
     if 同批新会话.len() == 32 {
@@ -93,7 +93,7 @@ fn main() {
    if line.contains("\"model_providers.fixture.request_max_retries\":0") {
     writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"显式零值会话\"}}}}}}", request_id(&line)).unwrap();
     if std::path::Path::new("暂存重试启动").exists() {
-     writeln!(out, "{{\"id\":\"健康会话审批\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"healthy-thread\",\"turnId\":\"healthy-turn\"}}}}").unwrap();
+     writeln!(out, "{{\"id\":\"健康会话审批\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"健康会话\",\"turnId\":\"健康轮次\"}}}}").unwrap();
     }
     out.flush().unwrap();
     continue;
@@ -523,7 +523,7 @@ fn 实际重试退订占满容量时允许读取健康会话目标() {
     let (mut 桥, 根) = 启动重试夹具();
     std::fs::write(根.join("同时完成重试启动"), b"").unwrap();
     for 编号 in 2..=33 {
-        桥.send(json!({"type":"send","message":{"id":编号,"method":"thread/start","params":{"model":format!("retry-fixture-{编号}")}}}));
+        桥.send(json!({"type":"send","message":{"id":编号,"method":"thread/start","params":{"model":format!("重试夹具-{编号}")}}}));
     }
     // 等到所有启动响应都已结算，并且每个失效会话都已进入真实退订。
     for _ in 0..32 {
