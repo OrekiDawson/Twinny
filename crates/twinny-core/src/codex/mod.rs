@@ -14,3 +14,4 @@ pub mod provider_switch;
 pub mod thread;
 pub mod tool_call_integrity;
 pub mod turn;
+pub mod integration_inventory;
