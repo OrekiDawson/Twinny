@@ -388,7 +388,7 @@ impl LanPairingChannel {
             coordinator,
             binding: self.binding.clone(),
         };
-        let proof = tokio::time::timeout(有效期, async {
+        let 暂存结果 = tokio::time::timeout(有效期, async {
             let connection = self.connection.clone();
             let decision = tokio::select! {
                 decision = confirm(fingerprint) => decision,
@@ -409,7 +409,7 @@ impl LanPairingChannel {
                 .ok_or(LanPairingError::Declined)?;
             let storage = trust.clone();
             let proof = tokio::task::spawn_blocking(move || {
-                storage.stage_pairing(&proof, &name)?;
+                storage.暂存配对(&proof, &name)?;
                 Ok::<_, std::io::Error>(proof)
             })
             .await
@@ -435,11 +435,19 @@ impl LanPairingChannel {
             Ok(proof)
         })
         .await
-        .map_err(|_| LanPairingError::PairingUnconfirmed)??;
+        .map_err(|_| LanPairingError::PairingUnconfirmed)
+        .and_then(|结果| 结果);
+        let proof = match 暂存结果 {
+            Ok(凭证) => 凭证,
+            Err(错误) => {
+                self.connection.close(0u32.into(), b"pairing ended");
+                return Err(错误);
+            }
+        };
 
         // 协议超时范围内只有待完成记录的写入。双方已确认暂存后，等待本地提交的实际结果。
         let peer = proof.peer();
-        tokio::task::spawn_blocking(move || trust.activate_pairing(proof))
+        tokio::task::spawn_blocking(move || trust.启用配对(proof))
             .await
             .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
             .map_err(LanPairingError::DeviceStorage)?;
@@ -532,7 +540,7 @@ mod tests {
                 Err(LanPairingError::PeerNotPaired)
             ));
 
-            let 无法写入的信任库 = linux_dir.join("agent-device-trust.json");
+            let 无法写入的信任库 = linux_dir.join(crate::agent_trust::暂存文件);
             fs::create_dir(&无法写入的信任库).unwrap();
             let (发起, 接收) =
                 tokio::join!(first.connect(second_id, second_address), second.accept());

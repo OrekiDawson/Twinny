@@ -9,8 +9,9 @@ use std::{
 use iroh::SecretKey;
 use zeroize::Zeroizing;
 
+use crate::agent_trust::{信任文件, 暂存文件};
+
 const KEY_FILE: &str = "agent-device-identity.key";
-const TRUST_FILE: &str = "agent-device-trust.json";
 const MAX_BYTES: u64 = 8 * 1024;
 
 /// 目录由宿主为当前用户创建。已有信任记录的设备丢失密钥时须显式恢复。
@@ -28,15 +29,17 @@ pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    match fs::symlink_metadata(directory.join(TRUST_FILE)) {
-        Ok(_) => {
-            return Err(io::Error::new(
-                ErrorKind::NotFound,
-                "device key lost; pair the device again",
-            ));
+    for 文件名 in [信任文件, 暂存文件] {
+        match fs::symlink_metadata(directory.join(文件名)) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    "device key lost; pair the device again",
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
     }
 
     let secret = SecretKey::generate();
@@ -186,11 +189,14 @@ mod tests {
         assert!(load_or_create(&root).is_err());
         assert_eq!(fs::read(root.join(KEY_FILE)).unwrap(), b"corrupted");
         fs::remove_file(root.join(KEY_FILE)).unwrap();
-        fs::write(root.join(TRUST_FILE), b"previous trust").unwrap();
-        assert_eq!(
-            load_or_create(&root).unwrap_err().kind(),
-            ErrorKind::NotFound
-        );
+        for 文件名 in [信任文件, 暂存文件] {
+            fs::write(root.join(文件名), b"previous trust").unwrap();
+            assert_eq!(
+                load_or_create(&root).unwrap_err().kind(),
+                ErrorKind::NotFound
+            );
+            fs::remove_file(root.join(文件名)).unwrap();
+        }
         assert!(!root.join(KEY_FILE).exists());
         fs::remove_dir_all(root).unwrap();
     }
