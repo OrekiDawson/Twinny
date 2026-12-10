@@ -956,7 +956,7 @@ function App() {
                 <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
                 <pre dir="auto">{file.text}</pre>
               </details>)}
-            </li>)}</ol> : <p>{t.historyEmpty}</p>}
+            </li>)}</ol> : !goal && <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
             {live.status && <p className="conversation-live" role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
             {待审批 && <section className="approval-card" aria-labelledby="approval-title" ref={审批区}>
