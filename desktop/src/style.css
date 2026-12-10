@@ -80,7 +80,7 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .approval-card pre { max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .approval-path { overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .approval-card .settings-actions { justify-content: flex-end; }
-.composer-surface { background: var(--surface-raised); border: 1px solid var(--outline-variant); border-radius: var(--shape-composer); padding: var(--space-3); }
+.composer-surface { position: relative; background: var(--surface-raised); border: 1px solid var(--outline-variant); border-radius: var(--shape-composer); padding: var(--space-3); }
 .composer-surface:focus-within { border-color: var(--primary); }
 .composer textarea { display: block; resize: none; min-height: 0; max-height: min(28vh, 240px); field-sizing: content; width: 100%; overflow: auto; padding: var(--space-2) 0; border: 0; background: transparent; }
 .composer textarea { min-block-size: 68px; }
@@ -107,6 +107,18 @@ button.attachment-remove { display: grid; place-items: center; inline-size: var(
 .composer-add { position: relative; flex: none; }
 .composer-add-trigger[aria-expanded="true"] { background: var(--surface-selected); }
 .composer-add-menu { inset-inline-start: 0; inline-size: min(13rem, calc(100vw - 4rem)); }
+.composer-model { margin-inline-start: auto; min-inline-size: 0; max-inline-size: min(100%, 16rem); }
+button.composer-model-trigger { max-inline-size: 100%; min-height: 34px; padding-inline: var(--space-2); font-weight: var(--weight-regular); }
+.composer-model-trigger .material-symbol { font-size: var(--text-body); }
+.composer-model-trigger[aria-expanded="true"] { background: var(--surface-selected); }
+.model-effort-current { color: var(--on-surface-variant); font-size: var(--text-label); white-space: nowrap; }
+.project-picker-menu.composer-model-menu { inset-inline: auto var(--space-3); inset-block-end: calc(var(--space-8) + 2 * var(--space-3)); inline-size: min(19rem, calc(100% - 2 * var(--space-3))); }
+.composer-model-menu p { margin: var(--space-1) var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }
+.composer-model-options { display: grid; align-content: start; min-width: 0; gap: var(--space-1); }
+.composer-model-options > button { inline-size: 100%; min-height: 34px; min-width: 0; border-radius: var(--shape-field); }
+.composer-effort { padding: var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }
+.composer-effort-options { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-start: var(--space-1); }
+.composer-effort-options > button { min-height: 30px; text-align: center; padding-block: 0; }
 button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding-inline: var(--space-2); color: var(--on-surface); font-weight: var(--weight-regular); }
 .project-picker-trigger[aria-expanded="true"] { background: var(--surface-selected); }
 .project-picker-menu { position: absolute; inset-block-end: calc(100% + var(--space-2)); inset-inline-start: calc(-1 * var(--space-2)); z-index: 15; display: grid; gap: var(--space-1); inline-size: min(15rem, calc(100vw - 6rem)); max-block-size: min(17rem, 44vh); padding: var(--space-1); overflow: auto; border-radius: var(--shape-menu); background: var(--surface-raised); box-shadow: 0 8px 30px #0005, 0 0 0 1px var(--outline-variant); }

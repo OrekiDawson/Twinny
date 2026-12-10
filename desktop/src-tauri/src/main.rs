@@ -22,6 +22,7 @@ use tauri::Manager;
 use approval::{审批展示, 桌面审批};
 use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
+use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelCatalogError, ModelChoice};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
 use twinny_core::personal_workspace::{self, 个人助理权限};
@@ -188,6 +189,8 @@ struct SessionHistory {
     recovered_draft_matches: bool,
     can_send: bool,
     preserve_draft: bool,
+    model_settings: Option<ModelChoice>,
+    model_selection_applied: Option<bool>,
     entries: Vec<HistoryEntry>,
 }
 
@@ -367,7 +370,11 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
             entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new() });
         }
     }
-    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false, can_send: false, preserve_draft: false, entries })
+    Ok(SessionHistory {
+        id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
+        recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false,
+        can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None, entries,
+    })
 }
 
 fn retain_unexecuted_draft(thread: Option<&Value>, turn_id: &str) -> bool {
@@ -379,6 +386,13 @@ fn retain_unexecuted_draft(thread: Option<&Value>, turn_id: &str) -> bool {
     let problem = twinny_core::codex::重试状态::上游重试状态(turn, false);
     (matches!(problem["httpStatusCode"].as_u64(), Some(401..=404)) || problem["reason"] == "modelUnavailable")
         && turn["items"].as_array().is_some_and(|items| items.len() == 1 && items[0]["type"] == "userMessage")
+}
+
+fn model_settings(value: &Value) -> Option<ModelChoice> {
+    let provider = value["modelProvider"].as_str().filter(|name| !name.is_empty())?;
+    let model = value["model"].as_str().filter(|name| !name.is_empty())?;
+    Some(ModelChoice { provider: Some(provider.to_owned()), model: model.to_owned(),
+        effort: value["reasoningEffort"].as_str().map(str::to_owned) })
 }
 
 #[tauri::command]
@@ -446,6 +460,7 @@ fn recovery_history(value: Value, thread_id: &str, turn_id: &str) -> Result<Sess
 struct TurnDraft {
     text: String,
     attachment_ids: Vec<u32>,
+    model: Option<ModelChoice>,
 }
 
 #[tauri::command]
@@ -570,12 +585,14 @@ struct 活动线程 {
     进程: AppServerProcess,
     请求编号: u64,
     助理权限: Option<个人助理权限>,
+    工作目录: PathBuf,
+    模型: Option<ModelChoice>,
 }
 
 impl 活动线程 {
     async fn 发送(
         &mut self, 租约: &TurnLease<'_>, 聊天: &str, 文本: &str, 中断: &轮次中断, 审批: &桌面审批,
-        回调: &(impl Fn(LiveEvent) + Sync),
+        选定: Option<&ModelChoice>, 回调: &(impl Fn(LiveEvent) + Sync),
     ) -> Result<SessionHistory, &'static str> {
         let 编号 = self.请求编号;
         self.请求编号 = 编号.checked_add(4).ok_or("turn_guard_unavailable")?;
@@ -591,15 +608,93 @@ impl 活动线程 {
             Some("active") => return Err("turn_busy"),
             _ => return Err("resume_guard_unavailable"),
         }
+        let mut 参数 = turn_start_params(聊天, 文本);
+        if let Some(选定) = 选定 {
+            let 当前 = 状态.pointer("/result/thread").and_then(model_settings)
+                .or_else(|| self.模型.clone()).ok_or("modelSelectionChanged")?;
+            if 选定.provider != 当前.provider {
+                return Err("modelSelectionChanged");
+            }
+            let 目录 = self.工作目录.to_str().ok_or("directory_invalid")?;
+            let 目录模型 = model_catalog::read(&mut self.进程, &mut self.请求编号, Some(&当前), 目录)
+                .await.map_err(|error| match error {
+                    ModelCatalogError::Invalid | ModelCatalogError::Request(twinny_core::codex::app_server::AppServerError::Remote { .. }) => "modelListUnavailable",
+                    _ => "resume_guard_unavailable",
+                })?;
+            if !目录模型.supports(选定) { return Err("modelSelectionChanged"); }
+            选定.apply_to_turn(&mut 参数);
+        }
         租约.mark_unknown()?;
-        tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
-            &mut self.进程, 租约, 聊天, 文本, 编号 + 1, 中断, Some(审批), 回调,
-        )).await.unwrap_or(Err("result_unknown"))
+        let mut 历史 = tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
+            &mut self.进程, 租约, 聊天, 参数, 编号 + 1, 中断, Some(审批), 回调,
+        )).await.unwrap_or(Err("result_unknown"))?;
+        历史.model_selection_applied = 选定.map(|选定| 历史.model_settings.as_ref().is_some_and(|实际| {
+            选定.provider == 实际.provider && 选定.matches(Some(&实际.model), 实际.effort.as_deref())
+        }));
+        if 历史.model_settings.is_some() {
+            self.模型.clone_from(&历史.model_settings);
+        } else if 选定.is_none() {
+            历史.model_settings.clone_from(&self.模型);
+        }
+        Ok(历史)
     }
 }
 
 #[derive(Default)]
 struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
+
+#[derive(Default)]
+struct 模型目录查询(tokio::sync::Mutex<()>);
+
+#[tauri::command]
+async fn composer_models(
+    id: Option<String>, scope: Option<ChatScope>, parent: Option<PathBuf>, window: tauri::WebviewWindow,
+    运行时: tauri::State<'_, 活动聊天>, appearance: tauri::State<'_, appearance::Appearance>,
+    gate: tauri::State<'_, 模型目录查询>,
+) -> Result<ModelCatalog, &'static str> {
+    attachments::check_window(&window)?;
+    let _request = gate.0.try_lock().map_err(|_| "modelListUnavailable")?;
+    let (path, model) = if let Some(id) = id {
+        let active = 运行时.0.lock().await;
+        let thread = active.get(&id).ok_or("modelListUnavailable")?;
+        let model = thread.模型.clone().ok_or("modelListUnavailable")?;
+        (thread.工作目录.clone(), Some(model))
+    } else {
+        let path = match scope {
+            Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }).await?,
+            Some(ChatScope::PersonalAssistant) => {
+                personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?.工作目录
+            }
+            None => parent.or(appearance.project_root()?)
+                .or_else(|| twinny_core::project_directory::默认项目根目录().ok())
+                .ok_or("modelListUnavailable")?,
+        };
+        let path = tokio::task::spawn_blocking(move || {
+            if !path.is_absolute() { return Err("directory_invalid"); }
+            for candidate in path.ancestors() {
+                match candidate.metadata() {
+                    Ok(info) if info.is_dir() => return Ok(candidate.to_path_buf()),
+                    Ok(_) => return Err("directory_invalid"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(directory_error(error)),
+                }
+            }
+            Err("modelListUnavailable")
+        }).await.map_err(|_| "modelListUnavailable")??;
+        (path, None)
+    };
+    let cwd = path.to_str().ok_or("directory_invalid")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, &path, None)
+        .await.map_err(|_| "modelListUnavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
+            .await.map_err(|_| "modelListUnavailable")?;
+        model_catalog::read(&mut process, &mut 2, model.as_ref(), cwd)
+            .await.map_err(|_| "modelListUnavailable")
+    }).await.unwrap_or(Err("modelListUnavailable"));
+    if process.terminate_and_wait().await.is_err() { return Err("modelListUnavailable"); }
+    result
+}
 
 #[tauri::command]
 async fn send_turn(
@@ -632,7 +727,7 @@ async fn send_turn(
 
     let 发送 = |事件| { let _ = on_event.send(事件); };
     let result = {
-        let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, &发送);
+        let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, draft.model.as_ref(), &发送);
         #[cfg(windows)]
         { tokio::select! { 结果 = 轮次 => 结果, _ = 生命周期.等待退出() => Err("result_unknown") } }
         #[cfg(not(windows))]
@@ -646,9 +741,9 @@ async fn send_turn(
             运行时.0.lock().await.insert(id, 线程);
             Ok(历史)
         }
-        Err("turn_busy") => {
+        Err(错误 @ ("turn_busy" | "modelSelectionChanged" | "modelListUnavailable")) => {
             运行时.0.lock().await.insert(id, 线程);
-            Err("turn_busy")
+            Err(错误)
         }
         Err(错误) => {
             线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
@@ -682,21 +777,25 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
                 _ => Ok(None),
             }
         }).await.map_err(|_| "result_unknown")?;
-        运行已绑定轮次(&mut process, &lease, &id, &text, 3, &轮次中断::default(), None, emit).await
+        运行已绑定轮次(&mut process, &lease, &id, turn_start_params(&id, &text), 3, &轮次中断::default(), None, emit).await
     }).await.unwrap_or(Err("result_unknown"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     if result.is_ok() { lease.complete()?; }
     result
 }
 
+fn turn_start_params(id: &str, text: &str) -> Value {
+    json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]})
+}
+
 async fn 运行已绑定轮次(
-    process: &mut AppServerProcess, lease: &TurnLease<'_>, id: &str, text: &str,
+    process: &mut AppServerProcess, lease: &TurnLease<'_>, id: &str, params: Value,
     编号: u64, 中断: &轮次中断, 审批: Option<&桌面审批>, emit: &(impl Fn(LiveEvent) + Sync),
 ) -> Result<SessionHistory, &'static str> {
     let mut early = Vec::new();
     let mut early_bytes = 0usize;
     let mut approval = false;
-    let response = process.request_with_event_handler(编号, "turn/start", json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]}), |event| {
+    let response = process.request_with_event_handler(编号, "turn/start", params, |event| {
         match event {
             AppServerEvent::ServerRequest(value) => {
                 approval = is_approval(&value);
@@ -924,7 +1023,11 @@ async fn assistant_permission(
 }
 
 #[tauri::command]
-async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle) -> Result<SessionHistory, &'static str> {
+async fn new_chat(
+    scope: ChatScope, model: Option<ModelChoice>, window: tauri::WebviewWindow,
+    运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle,
+) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&window)?;
     #[cfg(windows)]
     let 生命周期 = app.state::<windows_lifecycle::生命周期>();
     #[cfg(windows)]
@@ -939,7 +1042,7 @@ async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>, a
         }).await.map_err(|_| "working_directory_unavailable")??,
         项目 => (chat_scope_directory(项目).await?, None),
     };
-    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限).await?;
+    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, model.as_ref()).await?;
     历史.can_send = true;
     运行时.0.lock().await.insert(历史.id.clone(), 线程);
     Ok(历史)
@@ -947,8 +1050,9 @@ async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>, a
 
 async fn 创建活动线程(
     directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+    selection: Option<&ModelChoice>,
 ) -> Result<(SessionHistory, 活动线程), &'static str> {
-    let 参数 = if let Some(权限) = 助理权限 {
+    let mut 参数 = if let Some(权限) = 助理权限 {
         权限.codex新线程参数(&directory).map_err(directory_error)?
     } else {
         json!({"cwd": directory.to_str().ok_or("directory_invalid")?})
@@ -956,6 +1060,7 @@ async fn 创建活动线程(
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
+    let mut next_id = 3_u64;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
             .await.map_err(|_| "connection_failed")?;
@@ -963,17 +1068,38 @@ async fn 创建活动线程(
         if let Some(权限) = 助理权限 {
             权限.核验受限沙箱(&mut process, 2).await?;
         }
-        let response = process.request(3, "thread/start", 参数)
+        if let Some(selection) = selection {
+            let cwd = directory.to_str().ok_or("directory_invalid")?;
+            let catalog = model_catalog::read(&mut process, &mut next_id, None, cwd)
+                .await.map_err(|_| "modelListUnavailable")?;
+            if !catalog.supports(selection) { return Err("modelSelectionChanged"); }
+            selection.apply_to_thread(&mut 参数);
+        }
+        let response = process.request(next_id, "thread/start", 参数)
             .await.map_err(|_| "request_failed")?;
+        next_id += 1;
         if 助理权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
             return Err("assistant_permission_unavailable");
         }
         let id = response.pointer("/result/thread/id").and_then(Value::as_str)
             .filter(|id| !id.is_empty()).ok_or("request_failed")?.to_owned();
-        parse_history(response, &id)
+        let confirmed = response.get("result").and_then(model_settings);
+        if let Some(selection) = selection
+            && !confirmed.as_ref().is_some_and(|actual| {
+                selection.provider == actual.provider && selection.matches(Some(&actual.model), actual.effort.as_deref())
+            })
+        {
+            return Err("modelSelectionChanged");
+        }
+        let mut history = parse_history(response, &id)?;
+        if confirmed.is_some() { history.model_settings = confirmed; }
+        Ok(history)
     }).await.unwrap_or(Err("timeout"));
     match result {
-        Ok(历史) => Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限 })),
+        Ok(历史) => {
+            let 模型 = 历史.model_settings.clone();
+            Ok((历史, 活动线程 { 进程: process, 请求编号: next_id, 助理权限, 工作目录: directory, 模型 }))
+        }
         Err(错误) => {
             process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
             Err(错误)
@@ -985,7 +1111,7 @@ async fn 创建活动线程(
 async fn new_chat_in(
     目录: PathBuf, codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
 ) -> Result<SessionHistory, &'static str> {
-    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限).await?;
+    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限, None).await?;
     线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
     Ok(历史)
 }
@@ -1526,6 +1652,7 @@ fn main() {
         })
         .manage(Kody服务::default())
         .manage(活动聊天::default())
+        .manage(模型目录查询::default())
         .manage(attachments::DraftAttachments::default())
         .manage(轮次中断::default())
         .manage(桌面审批::default())
@@ -1536,7 +1663,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

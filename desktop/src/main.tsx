@@ -10,6 +10,7 @@ import { SettingsWindow } from "./SettingsWindow";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
+import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
@@ -20,9 +21,11 @@ type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: s
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
-type TurnDraft = { text: string; attachmentIds: number[] };
+type TurnDraft = { text: string; attachmentIds: number[]; model: ModelChoice | null };
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
-type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean; can_send: boolean; preserve_draft: boolean; entries: { kind: string; text: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
+type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
+  can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
+  entries: { kind: string; text: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
@@ -237,6 +240,10 @@ function App() {
   const [reviewLookupFailed, setReviewLookupFailed] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
+  const [modelOverride, setModelOverride] = useState<{ context: string; choice: ModelChoice } | null>(null);
+  const [modelProblem, setModelProblem] = useState<"changed" | "unavailable" | "unconfirmed" | null>(null);
+  const modelContext = JSON.stringify([history?.id, scope, destination, draftProjectRoot, appearance?.projectRoot]);
+  const modelSelection = modelOverride?.context === modelContext ? modelOverride.choice : null;
   const [historyError, setHistoryError] = useState(false);
   const [opening, setOpening] = useState(false);
   const [trayStatus, setTrayStatus] = useState(false);
@@ -389,8 +396,9 @@ function App() {
 
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope) {
     if (!chat.can_send || !text.trim() || opening || pendingAttachment.current) return;
-    const draft: TurnDraft = { text, attachmentIds: draftAttachments.map(file => file.id) };
+    const draft: TurnDraft = { text, attachmentIds: draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection };
     setOpening(true);
+    setModelProblem(null);
     setTurnError(null);
     setLive({ status: "", items: {} });
     设置停止已请求(false);
@@ -431,6 +439,8 @@ function App() {
     try {
       const updated = await invoke<History>("send_turn", { id: chat.id, draft, onEvent });
       setHistory(updated);
+      if (updated.model_selection_applied === false) setModelProblem("unconfirmed");
+      if (draft.model && updated.model_settings) setModelOverride(null);
       void refreshGoal(chat.id);
       if (!updated.preserve_draft) {
         setPrompt(current => current === text ? "" : current);
@@ -442,6 +452,10 @@ function App() {
       if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
       else if (scope && !archived) void refreshSessions(scope);
     } catch (error) {
+      if (error === "modelListUnavailable" || error === "modelSelectionChanged") {
+        setModelProblem(error === "modelListUnavailable" ? "unavailable" : "changed");
+        return;
+      }
       if (error === "attachmentLimit" || error === "attachmentUnavailable") {
         reportAttachmentError(error);
         return;
@@ -460,6 +474,7 @@ function App() {
     }
   }
   async function openSession(id: string) {
+    setModelProblem(null);
     goalRequest.current++; setGoal(null); setGoalState("idle");
     if (history?.id !== id) {
       setPrompt("");
@@ -477,7 +492,8 @@ function App() {
       const state = await invoke<string>("turn_state", { id });
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
-        setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false, preserve_draft: false, entries: [] });
+        setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false,
+          preserve_draft: false, model_settings: null, model_selection_applied: null, entries: [] });
         setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
@@ -485,6 +501,7 @@ function App() {
     finally { setOpening(false); }
   }
   function clearChat(保留草稿 = false) {
+    setModelProblem(null);
     ++goalRequest.current;
     待核验发送.current = null;
     setHistory(null);
@@ -572,6 +589,7 @@ function App() {
   async function startNewChat() {
     if (busy || !canSend || !prompt.trim() || pendingAttachment.current) return;
     setOpening(true);
+    setModelProblem(null);
     setSessionError(null);
     try {
       let target = scope;
@@ -584,12 +602,14 @@ function App() {
         setDestination(`project:${directory}`);
         target = { mode: "project", directory };
       }
-      const chat = await invoke<History>("new_chat", { scope: target });
+      const chat = await invoke<History>("new_chat", { scope: target, model: modelSelection });
       openScope(target, true, false);
       setHistory(chat);
       await sendTurn(chat, prompt, target);
     } catch (error) {
-      setSessionError(chatError(error, "createChatFailed"));
+      if (error === "modelListUnavailable" || error === "modelSelectionChanged") {
+        setModelProblem(error === "modelListUnavailable" ? "unavailable" : "changed");
+      } else setSessionError(chatError(error, "createChatFailed"));
     } finally {
       setOpening(false);
     }
@@ -741,6 +761,16 @@ function App() {
       setDraftProjectRoot(root);
       chooseDestination("new");
     }} />;
+  const modelScope = scope ?? (destination.startsWith("project:") ?
+    { mode: "project" as const, directory: destination.slice("project:".length) } : null);
+  const modelControl = (history ? history.can_send : canSend) && <ComposerModel key={modelContext}
+    labels={t.composerModel} disabled={busy} active={!!history} selection={modelSelection}
+    effective={history?.model_settings ?? null}
+    load={() => invoke<ModelCatalog>("composer_models", { id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot })}
+    select={choice => {
+      setModelOverride(choice ? { context: modelContext, choice } : null);
+      setModelProblem(null);
+    }} />;
 
   return <div className="app" onKeyDown={event => {
     if (!isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
@@ -775,6 +805,7 @@ function App() {
     </header>
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
+    {modelProblem && <p className="workbench-alert" role="status">{t.composerModel[modelProblem]}</p>}
     {project && reviewLookupFailed === project && <p className="workbench-alert" role="alert">{t.reviewRepositoryUnavailable}</p>}
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
@@ -844,6 +875,7 @@ function App() {
             attachments={attachmentControls}
             发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat()}>
             {destinationControl}
+            {modelControl}
           </Composer>
           {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
         </div>}
@@ -903,7 +935,9 @@ function App() {
           </div>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
             发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
-            停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />
+            停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
+            {modelControl}
+          </Composer>
         </div>}
       </section>
       {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
