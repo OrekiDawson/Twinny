@@ -89,6 +89,43 @@ pub struct 项目范围 {
     pub(crate) 配置域: PathBuf,
 }
 
+/// 由接收设备配置。远端发起设备不能选择、替换或传递供应商凭据。
+#[cfg(feature = "agent-link-lan")]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Codex运行组合 {
+    provider: String,
+    model: String,
+    reasoning_effort: String,
+}
+
+#[cfg(feature = "agent-link-lan")]
+impl Codex运行组合 {
+    pub fn 新建(供应商: &str, 模型: &str, 推理强度: &str) -> Result<Self, 联络错误> {
+        let 合法标识 = |值: &str| {
+            !值.is_empty()
+                && 值.len() <= 128
+                && 值
+                    .bytes()
+                    .all(|字符| 字符.is_ascii_alphanumeric() || b"-_./:".contains(&字符))
+        };
+        if !合法标识(供应商) || !合法标识(模型) || !合法标识(推理强度) {
+            return Err(联络错误::RuntimeUnavailable);
+        }
+        Ok(Self {
+            provider: 供应商.to_owned(),
+            model: 模型.to_owned(),
+            reasoning_effort: 推理强度.to_owned(),
+        })
+    }
+
+    fn 设置启动参数(&self, 参数: &mut Value) {
+        参数["modelProvider"] = json!(self.provider);
+        参数["model"] = json!(self.model);
+        参数["config"] = json!({"model_reasoning_effort":self.reasoning_effort});
+    }
+}
+
 impl 项目范围 {
     pub fn 打开(项目: &Path, 配置域: &Path) -> Result<Self, 联络错误> {
         Self::打开并核验(项目, 配置域, 核验工作目录)
@@ -241,19 +278,19 @@ impl 项目范围 {
         &self,
         程序: &Path,
         名称: &str,
+        运行组合: Option<&Codex运行组合>,
     ) -> Result<String, 联络错误> {
         let mut 引擎 = AppServerProcess::spawn(程序, &self.工作目录, Some(&self.配置域))
             .await
             .map_err(|_| 联络错误::RuntimeUnavailable)?;
         let 创建 = tokio::time::timeout(查询时限, async {
             self.初始化并核对域(&mut 引擎).await?;
-            let 响应 = 请求(
-                &mut 引擎,
-                2,
-                "thread/start",
-                json!({"cwd":self.工作目录,"ephemeral":false,"allowProviderModelFallback":false}),
-            )
-            .await?;
+            let mut 参数 =
+                json!({"cwd":self.工作目录,"ephemeral":false,"allowProviderModelFallback":false});
+            if let Some(运行组合) = 运行组合 {
+                运行组合.设置启动参数(&mut 参数);
+            }
+            let 响应 = 请求(&mut 引擎, 2, "thread/start", 参数.clone()).await?;
             let 线程 = &响应["thread"];
             if 线程["ephemeral"] != false || !匹配会话项目(&线程["cwd"], &self.工作目录)
             {
@@ -262,6 +299,12 @@ impl 项目范围 {
             let 标识 =
                 规范会话标识(线程["id"].as_str().ok_or(联络错误::CreationUnconfirmed)?)
                     .map_err(|_| 联络错误::CreationUnconfirmed)?;
+            crate::codex::thread::核对新会话模型设置(
+                参数.as_object().ok_or(联络错误::CreationUnconfirmed)?,
+                &标识,
+                &响应,
+            )
+            .map_err(|_| 联络错误::CreationUnconfirmed)?;
             请求(
                 &mut 引擎,
                 3,
@@ -430,6 +473,39 @@ fn 解析会话页(响应: &Value, 工作目录: &Path) -> Result<Value, 联络�
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "agent-link-lan")]
+    #[test]
+    fn 局域网新会话必须确认接收端指定运行组合() {
+        let 组合 = Codex运行组合::新建("fixture", "fixture-model", "xhigh").unwrap();
+        let mut 参数 = json!({"allowProviderModelFallback":false});
+        组合.设置启动参数(&mut 参数);
+        assert_eq!(
+            参数,
+            json!({"modelProvider":"fixture","model":"fixture-model","config":{"model_reasoning_effort":"xhigh"},"allowProviderModelFallback":false})
+        );
+        let 响应 =
+            json!({"modelProvider":"fixture","model":"fixture-model","reasoningEffort":"xhigh"});
+        let 核对 = |响应: &Value| {
+            crate::codex::thread::核对新会话模型设置(
+                参数.as_object().unwrap(),
+                "会话",
+                响应,
+            )
+        };
+        assert!(核对(&响应).is_ok());
+        for (字段, 值) in [
+            ("modelProvider", "other"),
+            ("model", "other"),
+            ("reasoningEffort", "high"),
+        ] {
+            let mut 替换 = 响应.clone();
+            替换[字段] = json!(值);
+            assert!(核对(&替换).is_err());
+            替换.as_object_mut().unwrap().remove(字段);
+            assert!(核对(&替换).is_err());
+        }
+    }
 
     #[test]
     fn 无效线程标识被拒绝且合法格式使用同一规范标识() {

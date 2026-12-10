@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::{
     agent_creation_receipts::{创建回执库, 创建预留},
     agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
-    agent_link::{本机查询, 联络错误, 规范会话标识, 项目范围},
+    agent_link::{Codex运行组合, 本机查询, 联络错误, 规范会话标识, 项目范围},
     agent_trust::{DeviceCapability, DeviceTrustStore},
 };
 
@@ -172,6 +172,7 @@ pub struct RemoteProject {
     program: PathBuf,
     sessions: BTreeSet<String>,
     创建回执: Option<Arc<创建回执库>>,
+    运行组合: Option<Codex运行组合>,
 }
 
 impl RemoteProject {
@@ -209,10 +210,16 @@ impl RemoteProject {
             program,
             sessions,
             创建回执: None,
+            运行组合: None,
         })
     }
 
-    pub fn enable_creation(&mut self, device_directory: &Path, local: &[u8; 32]) -> io::Result<()> {
+    pub fn enable_creation(
+        &mut self,
+        device_directory: &Path,
+        local: &[u8; 32],
+        运行组合: Option<Codex运行组合>,
+    ) -> io::Result<()> {
         let 范围 = serde_json::to_vec(&(
             local,
             &self.project,
@@ -221,6 +228,7 @@ impl RemoteProject {
             &self.program,
         ))?;
         self.创建回执 = Some(Arc::new(创建回执库::打开(device_directory, &范围)?));
+        self.运行组合 = 运行组合;
         Ok(())
     }
 
@@ -298,7 +306,11 @@ impl RemoteProject {
         let 对端 = peer.device_id();
         let 预留 = {
             let (回执库, 请求, 名称) = (回执库.clone(), 请求.clone(), 名称.to_owned());
-            tokio::task::spawn_blocking(move || 回执库.预留(对端, &请求, &名称)).await
+            let 运行组合 = self.运行组合.clone();
+            tokio::task::spawn_blocking(move || {
+                回执库.预留(对端, &请求, &名称, 运行组合.as_ref())
+            })
+            .await
         };
         let 会话 = match 预留 {
             Ok(Ok(创建预留::已完成(会话))) => 会话,
@@ -308,7 +320,11 @@ impl RemoteProject {
                 if !self.获准(peer, DeviceCapability::AgentsSpawn).await {
                     return QueryReply::AccessDenied;
                 }
-                let Ok(会话) = self.scope.创建持久会话(&self.program, 名称).await else {
+                let Ok(会话) = self
+                    .scope
+                    .创建持久会话(&self.program, 名称, self.运行组合.as_ref())
+                    .await
+                else {
                     return QueryReply::OutcomeUnknown;
                 };
                 if !self.directories_still_bound().await {
@@ -328,7 +344,11 @@ impl RemoteProject {
         if !self.获准(peer, DeviceCapability::AgentsSpawn).await {
             return QueryReply::AccessDenied;
         }
-        QueryReply::Completed(serde_json::json!({"requestId":请求,"sessionId":会话}))
+        let mut 回执 = serde_json::json!({"requestId":请求,"sessionId":会话});
+        if let Some(运行组合) = &self.运行组合 {
+            回执["runtimeSelection"] = serde_json::json!(运行组合);
+        }
+        QueryReply::Completed(回执)
     }
 
     pub async fn serve_once(&self, peer: &VerifiedPeer) -> Result<(), RemoteQueryError> {

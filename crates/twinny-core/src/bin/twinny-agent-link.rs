@@ -83,6 +83,7 @@ mod 局域网查询 {
         agent_lan_discovery::{LanDiscovery, connect_paired},
         agent_lan_pairing::{IncomingDevice, LanPairingEndpoint, open_device_trust},
         agent_lan_query::{RemoteProject, RemoteQuery, query, serve_until},
+        agent_link::Codex运行组合,
         agent_trust::DeviceCapability,
     };
 
@@ -91,7 +92,7 @@ mod 局域网查询 {
     pub const 用法: &str = concat!(
         "twinny-agent-link lan <read-access|create-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
         "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan serve [--allow-create] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
+        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort>]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
         "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>",
     );
@@ -130,6 +131,19 @@ mod 局域网查询 {
                     }
                     _ => (false, 监听参数),
                 };
+                let (运行组合, 监听参数) = match 监听参数 {
+                    [开关, 供应商, 模型, 强度, 其余 @ ..]
+                        if 启用创建 && 开关 == "--require-runtime" =>
+                    {
+                        let 组合 = Codex运行组合::新建(
+                            解析_utf8(供应商)?,
+                            解析_utf8(模型)?,
+                            解析_utf8(强度)?,
+                        )?;
+                        (Some(组合), 其余)
+                    }
+                    _ => (None, 监听参数),
+                };
                 let (设备名, 监听参数) = match 监听参数 {
                     [开关, 名称, 其余 @ ..] if 命令 == "serve" && 开关 == "--advertise" => {
                         (Some(解析_utf8(名称)?), 其余)
@@ -159,7 +173,7 @@ mod 局域网查询 {
                     LanPairingEndpoint::bind_persistent(Path::new(设备目录), 绑定).await?;
                 if 启用创建
                     && let Err(错误) =
-                        项目.enable_creation(Path::new(设备目录), 端点.id().as_bytes())
+                        项目.enable_creation(Path::new(设备目录), 端点.id().as_bytes(), 运行组合)
                 {
                     端点.close().await;
                     return Err(错误.into());

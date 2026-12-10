@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::agent_pairing::DeviceId;
+use crate::{agent_link::Codex运行组合, agent_pairing::DeviceId};
 
 const 回执上限: usize = 256;
 const 存储字节上限: u64 = 256 * 1024;
@@ -25,6 +25,8 @@ struct 回执 {
     对端: DeviceId,
     请求: String,
     名称: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    运行组合: Option<Codex运行组合>,
     会话: Option<String>,
 }
 
@@ -55,12 +57,13 @@ impl 创建回执库 {
         对端: DeviceId,
         请求: &str,
         名称: &str,
+        运行组合: Option<&Codex运行组合>,
     ) -> io::Result<创建预留> {
         let _锁 = self.取得锁()?;
         let mut 记录 = self.读取()?;
         if let Some(已有) = 记录.iter().find(|项| 项.对端 == 对端 && 项.请求 == 请求)
         {
-            return Ok(if 已有.名称 != 名称 {
+            return Ok(if 已有.名称 != 名称 || 已有.运行组合.as_ref() != 运行组合 {
                 创建预留::冲突
             } else if let Some(会话) = &已有.会话 {
                 创建预留::已完成(会话.clone())
@@ -75,6 +78,7 @@ impl 创建回执库 {
             对端,
             请求: 请求.into(),
             名称: 名称.into(),
+            运行组合: 运行组合.cloned(),
             会话: None,
         });
         self.保存(&记录)?;
@@ -175,8 +179,8 @@ mod tests {
         let 对端 = [11; 32];
         let 结果 = std::thread::scope(|scope| {
             let 并行库 = 创建回执库::打开(&根, b"test scoped receiver").unwrap();
-            let 并行 = scope.spawn(move || 并行库.预留(对端, 请求, "测试会话").unwrap());
-            let 本次 = 记录.预留(对端, 请求, "测试会话").unwrap();
+            let 并行 = scope.spawn(move || 并行库.预留(对端, 请求, "测试会话", None).unwrap());
+            let 本次 = 记录.预留(对端, 请求, "测试会话", None).unwrap();
             [本次, 并行.join().unwrap()]
         });
         assert_eq!(
@@ -195,17 +199,22 @@ mod tests {
         );
         let 重启 = 创建回执库::打开(&根, b"test scoped receiver").unwrap();
         assert!(matches!(
-            重启.预留(对端, 请求, "测试会话").unwrap(),
+            重启.预留(对端, 请求, "测试会话", None).unwrap(),
             创建预留::未知
         ));
         assert!(matches!(
-            重启.预留(对端, 请求, "不同名称").unwrap(),
+            重启.预留(对端, 请求, "不同名称", None).unwrap(),
             创建预留::冲突
         ));
         重启.完成(对端, 请求, 会话).unwrap();
         assert!(
-            matches!(记录.预留(对端, 请求, "测试会话").unwrap(), 创建预留::已完成(id) if id == 会话)
+            matches!(记录.预留(对端, 请求, "测试会话", None).unwrap(), 创建预留::已完成(id) if id == 会话)
         );
+        let 约束 = Codex运行组合::新建("fixture", "qa-model", "xhigh").unwrap();
+        assert!(matches!(
+            重启.预留(对端, 请求, "测试会话", Some(&约束)).unwrap(),
+            创建预留::冲突
+        ));
         assert!(记录.包含会话(对端, 会话).unwrap());
         assert!(!记录.包含会话([12; 32], 会话).unwrap());
         fs::remove_dir_all(根).unwrap();
