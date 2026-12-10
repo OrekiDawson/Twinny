@@ -51,7 +51,7 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .conversation-content { --lane-width: min(calc(100cqi - clamp(32px, 7cqi, 88px)), 960px); display: flex; flex-direction: column; height: 100%; }
 .conversation-stream { flex: 1; min-height: 0; overflow: auto; padding-block: var(--space-6); scrollbar-gutter: stable both-edges; }
 .conversation-stream > *, .conversation-content > .composer, .chat-goal, .goal-load-error { width: var(--lane-width); max-width: 100%; margin-inline: auto; }
-.conversation-stream h1 { margin-block: 0 var(--space-6); font-size: var(--text-heading); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.conversation-stream h1 { margin-block: 0 var(--space-6); font-size: var(--text-heading); font-weight: var(--weight-medium); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-goal { margin-block: var(--space-1) 0; border-radius: var(--shape-menu); background: var(--surface-raised); }
 .chat-goal summary { display: flex; min-height: 32px; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); cursor: pointer; font-size: var(--text-label); }
 .chat-goal summary::-webkit-details-marker { display: none; }

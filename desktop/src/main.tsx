@@ -853,7 +853,7 @@ function App() {
         </div>}
         {history && <div className="conversation-content">
           <div className="conversation-stream" ref={conversationStream} tabIndex={-1}>
-            <h1 className="conversation-title">{chatTitle || t.sessionUntitled}</h1>
+            <h1 className="conversation-title" title={chatTitle || undefined}>{chatTitle || t.sessionUntitled}</h1>
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
               <span className="sr-only">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
