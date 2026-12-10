@@ -30,7 +30,7 @@
   React/TypeScript 前端、构建工具、测试基础设施及 CI/CD 脚本不受此限制，但不得借此扩张旧生产后端。
   以真实生产调用链接管、可运行功能及可下载产物衡量迁移进度，不以 Rust LOC、提交数或审查次数代替交付；全部生产业务迁移完成后，彻底退役 Node.js 后端及其运行时依赖。
   每组从当前主干、活动 PR 和实际发行入口定位仍运行的 TS/JS。已接管的旧入口、fallback、状态机、依赖及测试与本组迁移同 PR 清除，在 `.github/rust-migration-guard.json` 的 `retiredModules` 登记实际退役路径、导入、依赖和包入口。已有接管未登记时按实际边界补登。有效源码引用仍在的依赖随所属业务接管后清理。原生发行包在缺少 Node.js、npm、pnpm 和 Node Sidecar 的隔离环境中运行验证。历史桥接资产单独记录其依赖。
-  桌面与 Web 前端保留 TypeScript，Android 原生界面使用 Kotlin。自有工程自动化长期通过 Cargo Workspace 的 Rust `xtask` 统一入口。GitHub Actions 编排、第三方工具及最小平台引导沿用合适的技术。过渡期间保留现行 Python 工具和门禁，见[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)。
+  桌面与 Web 前端保留 React／TypeScript，Android 原生界面使用 Kotlin。自有工程自动化长期通过 Cargo Workspace 的 Rust `xtask` 统一入口。最终原生发行的自有生产链路不依赖 Python 或 Node.js。GitHub Actions 编排、第三方工具及最小平台引导沿用合适的技术。现有 Python 工具链作为构建与验收的过渡依赖，见[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)。
   紧急发行回退使用历史已验证产物，不将已淘汰的旧业务代码重新引入当前开发分支。
 - 项目级未用 Rust 违规检查复用现有迁移防回归 CI 门禁，扫描 Git 追踪的源码与无扩展名脚本。
   存量非 Rust 后端及其测试使用精确路径和内容摘要冻结，删除时同步移除冻结项；完成接管的模块继续登记退役路径、引用与依赖。

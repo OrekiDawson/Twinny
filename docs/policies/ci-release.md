@@ -132,10 +132,8 @@ WSL 不替代原生平台正式验收或 GitHub Actions。
 
 ## 工程工具的 Rust 迁移
 
-在[任务书规定的产品交付顺序](../tasks/2026-12-04-twinny-native-delivery.md#2-开发范围与优先级)满足后，优先用 Cargo Workspace 的 `xtask` 统一自有构建、源码与架构检查、测试验收、仓库维护、打包、签名、产物校验和发行命令。保留必要的第三方工具和平台引导。每组以现有工具输出、失败状态和实际工作流调用做等价验证，切换后同一原子 PR 删除对应 Python 实现及失效测试、依赖。最后一个调用方退役后，清理 Python、uv、`.python-version`、`pyproject.toml`、`uv.lock` 及相关 CI 配置。
+按[任务书的交付顺序](../tasks/2026-12-04-twinny-native-delivery.md#2-开发范围与优先级)，优先用 Cargo Workspace 的 `xtask` 统一自有构建、迁移守卫及回归、源码与架构检查、测试验收、仓库维护、打包、签名、产物校验和发行命令。沿用必要的第三方工具和平台引导。每组对照现行实现验证成功产物、结构化输出、失败退出状态与适用门禁，再切换实际本地及 CI/CD 调用方。同一原子 PR 删除对应 Python 实现及其失效测试、依赖；保留仍有价值的回归覆盖。最后一个调用方迁移后，清理自有工具的 Python、uv、`.python-version`、`pyproject.toml`、`uv.lock` 与相关 CI 配置。
 
 过渡期间，现有 Python 工具继续用 uv 锁定 CPython 3.14 补丁版本。保留 `.python-version`、`pyproject.toml` 的版本及依赖声明和 `uv.lock`。CI、CD 及隔离演练通过 `setup-uv` 读取同一精确版本，使用缓存及 `uv sync --locked`。本地与工作流通过 `uv run --locked` 执行，依赖变更时同步更新锁文件。不要求系统预装 Python、全局 pip 或手工虚拟环境。在 Windows、Linux、macOS 核验缓存及网络异常行为。
 
 迁移守卫尽可能在前端依赖安装前运行，环境初始化失败须明确失败。保持原始 Git blob 字节、JS／TS／JSX／TSX 及测试排除规则、冻结和退役清单、精确前后 blob 授权例外、PR 合并快照、main 第一父链逐边界核验、缓存父提交校验及异常时拒绝通过。用真实 Git 夹具覆盖有效前端、跨语言测试、合法净减量、非法增长、路径原始字节和非法 UTF-8、非线性合并、损坏和缺失对象。核对三平台真实工作流触发、退出状态与门禁。保留 CI、Kody、Socket 和安全检查的现行覆盖及判定规则。
-
-此项不阻断 Windows 与 Linux P0 的独立可执行任务。
