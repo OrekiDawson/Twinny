@@ -15,6 +15,7 @@ import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
+import { ProjectActions } from "./ProjectActions";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
 import { desktopPlatform, type DesktopPlatform } from "./platformUx";
@@ -50,7 +51,7 @@ function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Label
   }
 }
 
-function ReviewPanel({ workspace, locale, repositories }: { workspace: string; locale: Locale; repositories: ProjectRepositories }) {
+function ReviewPanel({ workspace, locale, repositories, close }: { workspace: string; locale: Locale; repositories: ProjectRepositories; close: () => void }) {
   const t = messages[locale];
   const [repository, setRepository] = useState(repositories.length === 1 ? repositories[0][1] : "");
   const [pr, setPr] = useState("");
@@ -85,7 +86,11 @@ function ReviewPanel({ workspace, locale, repositories }: { workspace: string; l
     } catch { setFindingsError(true); }
     finally { setLoading(false); }
   }
-  return <><h2>{t.review}</h2>
+  return <><div className="review-heading"><h2>{t.review}</h2>
+    <button type="button" className="quiet-button workbench-icon" aria-label={t.closeReview} title={t.closeReview} onClick={close}>
+      <Icon name="close" />
+    </button>
+  </div>
     <form onSubmit={refresh}>
       <label>{t.reviewRepository}
         <select value={repository} disabled={loading} onChange={event => {
@@ -188,8 +193,10 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     {!支持发送 && <div className="composer-status" id="composer-availability">
       <span role="status">{reconnect?.message ?? t.sendUnavailable}</span>
       {reconnect && <div className="composer-resume-actions">
-        {reconnect.cancel && <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.cancel}>{t.cancelResumeChat}</button>}
-        <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.action}</button>
+        {reconnect.cancel ? <DialogActions dangerous focusDismiss
+          confirm={{ label: reconnect.action, disabled: 操作中, run: reconnect.run }}
+          dismiss={{ label: t.cancelResumeChat, disabled: 操作中, run: reconnect.cancel }} />
+          : <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.action}</button>}
       </div>}
     </div>}
   </form>;
@@ -931,7 +938,17 @@ function App() {
     };
   }, [locale]);
 
-  const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : null;
+  const navigationTrigger = useRef<HTMLButtonElement>(null);
+  const reviewPanel = useRef<HTMLElement>(null);
+  function toggleProjectReview() {
+    if (reviewVisible) {
+      setReviewVisible(false);
+      return;
+    }
+    if (窄窗口) setNavigationVisible(false);
+    setReviewVisible(true);
+    requestAnimationFrame(() => reviewPanel.current?.focus());
+  }
   const session = history && sessions?.find(chat => chat.id === history.id);
   const chatTitle = session?.preview || t.sessionUntitled;
   const draftTarget = project ? `project:${project}` : destination;
@@ -966,7 +983,7 @@ function App() {
     if (!isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
   }}>
     <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
-      <button type="button" className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
+      <button type="button" ref={navigationTrigger} className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
         aria-controls="workspace-navigation" aria-expanded={navigationVisible}
         onClick={() => {
           if (窄窗口 && !navigationVisible) setReviewVisible(false);
@@ -978,18 +995,7 @@ function App() {
         openSettings={() => void openSettings()} about={() => {
           void invoke("show_about", { locale }).catch(() => setMenuError("menuFailed"));
         }} />}
-      <span className="workbench-title" ref={titleBar.drag} title={title ?? undefined}>
-        <span>{title ?? (integratedTitleBar ? "Twinny" : "")}</span>
-      </span>
-      {等待打开启动目标 && <button type="button" className="quiet-button icon-label"
-        disabled={busy || !!活动轮次} onClick={() => void openLaunchTarget()}>
-        <Icon name="project" /><span>{t.openLaunchTarget}</span>
-      </button>}
-      {!!repositories?.length && <button type="button" className="quiet-button" aria-controls="kody-panel" aria-expanded={reviewVisible}
-        onClick={() => {
-          if (窄窗口 && !reviewVisible) setNavigationVisible(false);
-          setReviewVisible(!reviewVisible);
-        }}>{t.review}</button>}
+      {integratedTitleBar && <span className="workbench-title" ref={titleBar.drag}>Twinny</span>}
       {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
         maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
     </header>
@@ -1015,11 +1021,18 @@ function App() {
             <button className="quiet-button workbench-icon" aria-label={t.addProject} title={t.addProject}
               disabled={busy} onClick={() => void pickProject()}><Icon name="addProject" /></button>
           </div>
+          {等待打开启动目标 && <button type="button" className="navigation-item icon-label"
+            disabled={busy || !!活动轮次} onClick={() => void openLaunchTarget()}>
+            <Icon name="openProject" /><span className="button-label">{t.openLaunchTarget}</span>
+          </button>}
           {projects.length > 0 && <ul className="project-list">{projects.map(directory => <li key={directory}>
             <button type="button" className="project-row icon-label" title={directory} aria-current={project === directory ? "true" : undefined}
               disabled={busy} onClick={() => openScope({ mode: "project", directory })}>
               <Icon name="project" filled={project === directory} /><span className="button-label">{projectName(directory)}</span>
             </button>
+            {project === directory && !!repositories?.length &&
+              <ProjectActions label={t.projectActions.replace("{project}", projectName(directory))}
+                reviewLabel={t.review} reviewVisible={reviewVisible} onReview={toggleProjectReview} />}
           </li>)}</ul>}
         </nav>
         {scope && <div className="chat-navigation">
@@ -1136,7 +1149,7 @@ function App() {
             reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
               run: () => void reconnectChat(),
               action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
-              cancel: resumeTarget ? () => setResumeTarget(null) : undefined,
+              cancel: resumeTarget ? () => { setResumeTarget(null); promptInput.current?.focus(); } : undefined,
               message: resumeTarget ? (resumeTarget.fork ? t.resumeForkContext : t.resumeContext).replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
                 : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : t.historyReadOnly,
             } : undefined}
@@ -1149,8 +1162,12 @@ function App() {
           </Composer>
         </div>}
       </section>
-      {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" hidden={!reviewVisible}>
-        <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} />
+      {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" ref={reviewPanel}
+        aria-label={t.review} tabIndex={-1} hidden={!reviewVisible}>
+        <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} close={() => {
+          setReviewVisible(false);
+          navigationTrigger.current?.focus();
+        }} />
       </aside>}
     </main>
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}

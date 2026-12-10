@@ -11,6 +11,7 @@ const symbols = {
   expand: 0xe5cf,
   archive: 0xe149,
   refresh: 0xe5d5,
+  more: 0xe5d3,
   appearance: 0xe40a,
   providers: 0xe875,
   retry: 0xe429,

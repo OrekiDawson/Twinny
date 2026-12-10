@@ -110,7 +110,7 @@ export function TitleBarMenu({ labels, openProject, openSettings, about }: {
         onKeyDown={event => { if (!open && event.key === "ArrowDown") { event.preventDefault(); setOpen(menu); } }}>
         {labels[menu]}
       </button>
-      {open === menu && <div id={panelId} className="title-bar-menu-panel" ref={panel}>
+      {open === menu && <div id={panelId} className="workbench-menu-panel" ref={panel}>
         {menuItems[menu].map(item => <button type="button" className="quiet-button"
           key={item.label} onClick={() => { close(); item.run(); }}>{item.label}</button>)}
       </div>}
