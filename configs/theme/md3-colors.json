@@ -625,6 +625,8 @@
     "dark": {
       "surface": "#111318",
       "surface-raised": "#191c20",
+      "surface-window": "#1d2024",
+      "surface-message": "#1d2024",
       "surface-input": "#272a2f",
       "surface-selected": "#3c4758",
       "on-surface-selected": "#d8e3f8",
@@ -654,6 +656,8 @@
     "light": {
       "surface": "#f8f9ff",
       "surface-raised": "#f2f3fa",
+      "surface-window": "#ededf4",
+      "surface-message": "#ededf4",
       "surface-input": "#e7e8ee",
       "surface-selected": "#d8e3f8",
       "on-surface-selected": "#3c4758",

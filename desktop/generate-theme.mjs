@@ -11,6 +11,8 @@ const roles = Object.fromEntries(Object.entries(schemes).map(([mode, scheme]) =>
   const values = {
     surface: dynamic.surface,
     "surface-raised": dynamic.surfaceContainerLow,
+    "surface-window": dynamic.surfaceContainer,
+    "surface-message": dynamic.surfaceContainer,
     "surface-input": dynamic.surfaceContainerHigh,
     "surface-selected": dynamic.secondaryContainer,
     "on-surface-selected": dynamic.onSecondaryContainer,

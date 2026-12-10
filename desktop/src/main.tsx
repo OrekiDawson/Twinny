@@ -26,6 +26,15 @@ type ReviewStatus = { repository: string; coverage: string; historyTruncated: bo
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
 type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
 type ProjectRepositories = [remote: string, repository: string][];
+type SessionGoal = { objective: string; status: string; time_used_seconds: number | null };
+
+function goalDuration(seconds: number, locale: Locale) {
+  const units = [["hour", Math.floor(seconds / 3600)], ["minute", Math.floor(seconds / 60) % 60],
+    ["second", seconds % 60]] as const;
+  return units.filter(([unit, value]) => value > 0 || (unit === "second" && seconds === 0))
+    .map(([unit, value]) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(value))
+    .join(" ");
+}
 
 function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Labels): string {
   switch (coverage) {
@@ -254,7 +263,7 @@ function App() {
     if (待审批) 审批区.current?.scrollIntoView({ block: "nearest" });
   }, [待审批]);
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
-  const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
+  const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const goalRequest = useRef(0);
   const busy = opening || loadingSessions || picking || attaching;
@@ -307,12 +316,17 @@ function App() {
   }, []);
   async function refreshGoal(id: string) {
     const request = ++goalRequest.current;
-    setGoal(null); setGoalState("loading");
+    setGoalState("loading");
     try {
-      const value = await invoke<{objective: string; status: string} | null>("read_goal", { id });
+      const value = await invoke<SessionGoal | null>("read_goal", { id });
       if (request === goalRequest.current) { setGoal(value); setGoalState("loaded"); }
     } catch { if (request === goalRequest.current) setGoalState("error"); }
   }
+  const goalChat = history?.id;
+  useEffect(() => {
+    if (goalChat) void refreshGoal(goalChat);
+    return () => { goalRequest.current++; };
+  }, [goalChat]);
   async function recoverTurn() {
     if (!history || opening) return;
     setOpening(true);
@@ -406,10 +420,11 @@ function App() {
         设置停止已请求(false);
         设置停止失败(true);
       }
-      setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalPending", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
+      setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalPending", completed: "", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
     try {
       setHistory(await invoke<History>("send_turn", { id: chat.id, draft, onEvent }));
+      void refreshGoal(chat.id);
       setPrompt(current => current === text ? "" : current);
       discardDraftAttachments(draft.attachmentIds);
       setLive(previous => ({ ...previous, items: {} }));
@@ -827,19 +842,10 @@ function App() {
         </div>}
         {history && <div className="conversation-content">
           <div className="conversation-stream" ref={conversationStream} tabIndex={-1}>
-            <h1>{chatTitle || t.sessionUntitled}</h1>
-            <details key={history.id} className="chat-goal" onToggle={event => {
-              if (event.currentTarget.open && goalState === "idle") void refreshGoal(history.id);
-            }}>
-              <summary>{t.goal}</summary>
-              {goalState === "loading" && <p role="status">{t.goalLoading}</p>}
-              {goalState === "error" && <p role="alert">{t.goalFailed}</p>}
-              {goalState === "loaded" && (goal ? <><p>{reviewField(goal.status, locale)}</p><p className="message">{goal.objective}</p></> : <p>{t.goalEmpty}</p>)}
-              {goalState !== "idle" && <button disabled={goalState === "loading"} onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
-            </details>
+            <h1 className="conversation-title">{chatTitle || t.sessionUntitled}</h1>
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
-              <span className="message-author">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
+              <span className="sr-only">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
               {entry.text && <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>}
               {entry.attachments?.map((file, index) => <details className="message-attachment" key={index}>
                 <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
@@ -847,7 +853,7 @@ function App() {
               </details>)}
             </li>)}</ol> : <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
-            {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
+            {live.status && <p className="conversation-live" role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
             {待审批 && <section className="approval-card" aria-labelledby="approval-title" ref={审批区}>
               <h2 id="approval-title">{待审批.kind === "command" ? t.approvalCommand : t.approvalFiles}</h2>
               {待审批.cwd && <p dir="auto" className="approval-path">{待审批.cwd}</p>}
@@ -864,6 +870,24 @@ function App() {
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
+          {goal && <details key={history.id} className="chat-goal">
+            <summary>
+              <Icon name="expand" />
+              <span className="goal-heading">{t.goal}</span>
+              <span className="goal-preview" dir="auto">{goal.objective}</span>
+              <span className="goal-status">{goalState === "error" ? t.goalFailed : reviewField(goal.status, locale)}</span>
+              {goal.time_used_seconds != null && <time className="goal-time">{goalDuration(goal.time_used_seconds, locale)}</time>}
+            </summary>
+            <div className="goal-details">
+              <p className="message" dir="auto">{goal.objective}</p>
+              <button type="button" className="quiet-button" disabled={goalState === "loading"}
+                onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
+            </div>
+          </details>}
+          {!goal && goalState === "error" && <div className="goal-load-error">
+            <span role="status">{t.goalFailed}</span>
+            <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
+          </div>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
             发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />

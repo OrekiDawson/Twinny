@@ -150,6 +150,7 @@ fn configure_native_menu(app: tauri::AppHandle, locale: String) -> Result<(), &'
 struct DesktopGoal {
     objective: String,
     status: String,
+    time_used_seconds: Option<u64>,
 }
 
 fn parse_goal(value: Value, id: &str) -> Result<Option<DesktopGoal>, &'static str> {
@@ -158,7 +159,8 @@ fn parse_goal(value: Value, id: &str) -> Result<Option<DesktopGoal>, &'static st
     if goal.get("threadId").and_then(Value::as_str) != Some(id) { return Err("invalid_response"); }
     let objective = goal.get("objective").and_then(Value::as_str).ok_or("invalid_response")?;
     let status = goal.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("invalid_response")?;
-    Ok(Some(DesktopGoal { objective: objective.to_owned(), status: status.to_owned() }))
+    Ok(Some(DesktopGoal { objective: objective.to_owned(), status: status.to_owned(),
+        time_used_seconds: goal["timeUsedSeconds"].as_u64() }))
 }
 
 #[tauri::command]
@@ -1162,6 +1164,7 @@ fn main() {
         let goal = read_goal(id).await.unwrap().unwrap();
         assert_eq!(goal.objective, "Isolated desktop goal test");
         assert_eq!(goal.status, "active");
+        assert_eq!(goal.time_used_seconds, Some(0));
     }
     #[test]
     fn goal_response_requires_matching_thread_and_distinguishes_missing() {
