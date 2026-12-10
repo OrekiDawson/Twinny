@@ -156,6 +156,7 @@
     "scripts/检查Rust迁移守卫.py": "构建、发行及 CI 工具",
     "scripts/test_Rust迁移守卫.py": "测试基础设施",
     "scripts/pack-release.mjs": "构建、发行及 CI 工具",
+    "scripts/prepare_gui_fonts.py": "构建阶段准备及校验官方 GUI 字体资源",
     "scripts/test_上一稳定版发行基线.py": "测试基础设施",
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
