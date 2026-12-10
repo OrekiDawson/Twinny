@@ -164,7 +164,9 @@ pub async fn change(
     thread: &str,
     change: &GoalChange,
 ) -> Result<Option<GoalSnapshot>, GoalError> {
-    let readback = request_id.checked_add(2).ok_or(GoalError::InvalidResponse)?;
+    let readback = request_id
+        .checked_add(2)
+        .ok_or(GoalError::InvalidResponse)?;
     let current = read(process, request_id, thread).await?;
     let (method, params) = change.build(thread, current.as_ref())?;
     let result = process.request(request_id + 1, method, params).await?;
