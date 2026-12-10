@@ -24,6 +24,10 @@
 - **双向同步**：修改长期规则或任务书任一项，必须同步核对并更新另一项，区分长期约束与阶段任务；每次交付完整、最新、可直接复制的 Goal Prompt，不重置既有 Goal/Thread/计时。不宣称未实际完成的 Space 或本地同步。
 
 - **GUI 独立审查**：关键 GUI 交付按 [GUI 独立审查](docs/acceptance/platform-matrix.md#gui-独立审查) 使用 GitHub PR 的 Kody 自动审查和复审、main 基线及 Balanced。审查记录在 PR 可见，视觉结论须由实际运行及截图支持。
+- **自主产品与视觉设计**：开发侧同时承担产品、UI 与 UX 设计。按 MD3、MiSans、Material Symbols Rounded、`#0078D4` 和原生习惯自主调整普通布局、信息层级及交互。重要 GUI 改动先实机运行、检查截图及真实操作并修正明显缺陷，再提交 GitHub 上的 Kody 独立设计复审。字体原始资源按 [字体资源规范](docs/policies/gui-fonts.md) 随包私有加载。
+- **桌面标题栏**：Windows、Linux 按 [紧凑标题栏与菜单](docs/acceptance/platform-matrix.md#紧凑标题栏与菜单) 集成菜单并保留原生窗口能力。macOS 使用系统全局菜单。窗口与菜单功能须通过对应平台运行验收。
+- **会话输入与结构化交互**：按 [项目选择与输入区](docs/acceptance/platform-matrix.md#项目选择与输入区) 组织单一项目选择器及加号菜单；按 [结构化运行时交互](docs/architecture/twinny.md#结构化运行时交互) 实现 Plan、Clarify、Approval 和 Goal。Rust 以官方协议管理请求关联和状态，界面只呈现实有能力。已有 Goal 保留会话、真实计时和成果。
+- **主动核对协议与工程交互**：维护 [协议交互能力清单](docs/policies/runtime-interactions.md)，升级运行时核对官方类型和实际行为。工程事件依据真实对象、来源和证据关联 Git、GitHub、CI/CD 与 Kody。Kody 审查与回复优先归入独立审查类别，保留原始执行证据。
 
 ## 按任务加载专题规则
 

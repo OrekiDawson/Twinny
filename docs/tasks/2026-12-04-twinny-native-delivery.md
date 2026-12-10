@@ -36,6 +36,14 @@ P1 在 P0 可用后滚动完成其余 Rust 迁移、完整 GUI、其他平台安
 
 ### 跨平台 GUI 设计验收
 
+将自主产品、UI 与 UX 设计纳入 Windows P0。重要界面先运行、实际操作和截图检查，主动修正视觉比例、信息层级、布局密度、控件冗余及操作成本，再按 [自主设计与运行验收](../acceptance/platform-matrix.md#自主设计与运行验收) 接受 GitHub Kody 专项设计复审。使用既定 MD3、MiSans、Material Symbols Rounded 和 `#0078D4` 视觉规范，保持原子交付。
+
+按 [字体资源规范](../policies/gui-fonts.md) 接入原始 MiSans、L3 和地区字形，核对固定哈希、私有加载、随包许可、关于页署名及离线构建。按 [紧凑标题栏与菜单](../acceptance/platform-matrix.md#紧凑标题栏与菜单) 整合 Windows、Linux 菜单，Windows 实机验证原有操作、标题栏命中、系统窗口菜单、最大化、Snap Layout、键盘与 DPI。其他平台分别按实际运行验收。
+
+按 [项目选择与输入区](../acceptance/platform-matrix.md#项目选择与输入区) 落实单一项目入口、加号菜单及稳定底栏。Windows 实机验证默认分配、新建与已有项目、自定义路径、中文路径、附件和首次实际发送。按 [结构化交互界面](../acceptance/platform-matrix.md#结构化交互界面) 交付 Plan、Clarify、Approval 与 Goal，覆盖真实创建、回复、编辑、暂停、继续、清除、会话切换和重启恢复。只报告实际运行验证通过的操作。
+
+按 [协议交互能力与交付状态](../policies/runtime-interactions.md) 主动核对官方新能力并持续补齐交互。Windows P0 完成核心会话控制、终端、工具、Diff、Git 与当前项目 GitHub、CI/CD、Kody 及异常恢复。使用真实 Git 仓库、GitHub PR 和独立审查记录对照多个工具途径，验证状态、失败、取消及重连。
+
 按 [跨平台 GUI 设计](../acceptance/platform-matrix.md#跨平台-gui-设计) 验收已支持平台及功能的文案、布局与交互。Windows Alpha 验收首版工作台、设置、Kody、菜单、安装更新及对话框，进一步输入、选择或打开对话框的菜单项可用省略号。Linux、macOS 随对应桌面交付验证完整操作名称。Android 随既有阶段验收简洁文案、MD3 移动布局、触控可达性、返回、键盘、安全区域及横竖屏。Web 随其交付验证实际桌面和移动布局的文案及输入交互。
 
 对新增与修改界面核对共享业务及配置、操作对象、各语言的可见与可访问名称、实际行为及加载与截断语义。验证可见标签包含在可访问名称中，并确认同一界面中标签或图标相同、操作对象不同的控件，其可访问名称能区分各自的对象。按现有开发节奏逐步覆盖。保持既有平台的范围与优先级，暂停或尚未支持的平台按原计划推进。
