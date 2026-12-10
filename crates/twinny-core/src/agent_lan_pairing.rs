@@ -428,6 +428,11 @@ impl LanPairingChannel {
             binding: self.binding.clone(),
         };
         let 暂存结果 = tokio::time::timeout(有效期, async {
+            let storage = trust.clone();
+            let 版本 = tokio::task::spawn_blocking(move || storage.配对版本())
+                .await
+                .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
+                .map_err(LanPairingError::DeviceStorage)?;
             let connection = self.connection.clone();
             let decision = tokio::select! {
                 decision = confirm(fingerprint) => decision,
@@ -448,7 +453,7 @@ impl LanPairingChannel {
                 .ok_or(LanPairingError::Declined)?;
             let storage = trust.clone();
             let proof = tokio::task::spawn_blocking(move || {
-                storage.暂存配对(&proof, &name)?;
+                storage.暂存配对(&proof, &name, 版本)?;
                 Ok::<_, std::io::Error>(proof)
             })
             .await
@@ -471,12 +476,12 @@ impl LanPairingChannel {
                 }
                 Ok(())
             })?;
-            Ok(proof)
+            Ok((proof, 版本))
         })
         .await
         .map_err(|_| LanPairingError::PairingUnconfirmed)
         .and_then(|结果| 结果);
-        let proof = match 暂存结果 {
+        let (proof, 版本) = match 暂存结果 {
             Ok(凭证) => 凭证,
             Err(错误) => {
                 self.connection.close(0u32.into(), b"pairing ended");
@@ -486,7 +491,7 @@ impl LanPairingChannel {
 
         // 协议超时范围内只有待完成记录的写入。双方已确认暂存后，等待本地提交的实际结果。
         let peer = proof.peer();
-        tokio::task::spawn_blocking(move || trust.启用配对(proof))
+        tokio::task::spawn_blocking(move || trust.启用配对(proof, 版本))
             .await
             .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
             .map_err(LanPairingError::DeviceStorage)?;
