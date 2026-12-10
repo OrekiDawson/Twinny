@@ -4,11 +4,13 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{State, WebviewWindow};
+use tauri::Manager;
+use crate::attachments::{Attachment, DraftAttachments};
 
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 #[derive(Default)]
 pub struct 启动队列 {
@@ -20,7 +22,8 @@ pub struct 启动队列 {
 #[derive(Serialize)]
 pub struct 已打开目标 {
     directory: String,
-    file: Option<String>,
+    attachments: Vec<Attachment>,
+    attachment_error: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -60,16 +63,24 @@ pub async fn open_launch_target(
             let 目录 = 目标.parent().ok_or("directory_invalid")?;
             (
                 目录,
-                Some(目标.to_str().ok_or("directory_invalid")?.to_owned()),
+                Some(目标.clone()),
             )
         } else {
             (目标.as_path(), None)
         };
         let 目录 = twinny_core::project_directory::核验现有项目目录(目录)
             .map_err(crate::directory_error)?;
+        let (attachments, attachment_error) = match 文件 {
+            Some(文件) => match window.state::<DraftAttachments>().attach(vec![文件]) {
+                Ok(attachments) => (attachments, None),
+                Err(error) => (Vec::new(), Some(error)),
+            },
+            None => (Vec::new(), None),
+        };
         Ok(Some(已打开目标 {
             directory: 目录.to_str().ok_or("directory_invalid")?.to_owned(),
-            file: 文件,
+            attachments,
+            attachment_error,
         }))
     })
     .await

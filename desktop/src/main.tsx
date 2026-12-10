@@ -14,7 +14,10 @@ type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
-type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_user_text: string | null; can_send: boolean; entries: { kind: string; text: string }[] };
+type DraftAttachment = { id: number; name: string; path: string };
+type TurnDraft = { text: string; attachmentIds: number[] };
+type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
+type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean; can_send: boolean; entries: { kind: string; text: string; attachments?: { name: string; text: string }[] }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
@@ -116,23 +119,41 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 展开的项目选项, 发送, 创建聊天, 输入框, 停止, 等待停止 }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 展开的项目选项, 发送, 创建聊天, 输入框, 停止, 等待停止, attachments }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 创建聊天?: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
   停止?: () => void; 等待停止?: boolean;
   展开的项目选项?: ReactNode;
+  attachments: {
+    files: DraftAttachment[]; error: AttachmentError | null;
+    pick: () => void; remove: (id: number) => void;
+    surface: React.RefObject<HTMLDivElement | null>;
+  };
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : t.send;
   return <form className="composer" onSubmit={event => { event.preventDefault(); if (!停止 && 可以发送) 发送(); }}>
-    <div className="composer-surface">
+    <div className="composer-surface" ref={attachments.surface}>
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
         placeholder={新聊天 ? t.firstPrompt : t.followupPrompt} maxLength={65536} rows={新聊天 ? 3 : 2} />
+      {attachments.files.length > 0 && <ul className="composer-attachments" aria-label={t.attachments}>
+        {attachments.files.map(file => <li className="attachment-chip" key={file.id}>
+          <Icon name="attachFile" />
+          <span title={file.path}>{file.name}</span>
+          <button className="quiet-button attachment-remove" type="button" disabled={操作中}
+            aria-label={t.removeAttachment.replace("{name}", file.name)} title={t.removeAttachment.replace("{name}", file.name)}
+            onClick={() => attachments.remove(file.id)}><Icon name="close" /></button>
+        </li>)}
+      </ul>}
+      {attachments.error && <p className="attachment-error" role="alert">{t[attachments.error]}</p>}
       {展开的项目选项}
       <div className="composer-toolbar">
         <div className="composer-context">
+          {支持发送 && <button type="button" className="quiet-button workbench-icon"
+            aria-label={t.attachFiles} title={t.attachFiles} onClick={attachments.pick}
+            disabled={操作中}><Icon name="attachFile" /></button>}
           {工具区}
           {新聊天 && !支持发送 && <button type="button" className="quiet-button composer-create" disabled={操作中} onClick={创建聊天}>{t.createEmptyChat}</button>}
         </div>
@@ -215,7 +236,12 @@ function App() {
   }, [trayStatus]);
   const [prompt, setPrompt] = useState("");
   const promptInput = useRef<HTMLTextAreaElement>(null);
-  const 待核验发送 = useRef<{ 聊天: string; 内容: string } | null>(null);
+  const 待核验发送 = useRef<{ 聊天: string; draft: TurnDraft } | null>(null);
+  const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<AttachmentError | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const pendingAttachment = useRef(false);
+  const composerSurface = useRef<HTMLDivElement>(null);
   const [turnError, setTurnError] = useState<"sendUnavailable" | "assistantPermissionChanged" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
   const 活动轮次引用 = useRef<string | null>(null);
   const [活动轮次, 设置活动轮次] = useState<string | null>(null);
@@ -234,7 +260,54 @@ function App() {
   const [goal, setGoal] = useState<{objective: string; status: string} | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const goalRequest = useRef(0);
-  const busy = opening || loadingSessions || picking;
+  const busy = opening || loadingSessions || picking || attaching;
+  function reportAttachmentError(error: unknown) {
+    setAttachmentError(error === "attachmentLimit" || error === "attachmentTooLarge" ||
+      error === "attachmentUnsupported" ? error : "attachmentUnavailable");
+  }
+  function addDraftAttachments(files: DraftAttachment[]) {
+    setDraftAttachments(current => [...current, ...files.filter(file => !current.some(existing => existing.id === file.id))]);
+  }
+  async function editAttachments(action: () => Promise<void>) {
+    if (busy || pendingAttachment.current) return;
+    pendingAttachment.current = true;
+    setAttaching(true);
+    setAttachmentError(null);
+    try { await action(); }
+    catch (error) { reportAttachmentError(error); }
+    finally {
+      pendingAttachment.current = false;
+      setAttaching(false);
+    }
+  }
+  function discardDraftAttachments(ids: number[]) {
+    if (!ids.length) return;
+    setDraftAttachments(current => current.filter(file => !ids.includes(file.id)));
+    void invoke("remove_attachments", { ids }).catch(reportAttachmentError);
+  }
+  const attachmentControls = {
+    files: draftAttachments, error: attachmentError, surface: composerSurface,
+    pick: () => void editAttachments(async () => {
+      addDraftAttachments(await invoke<DraftAttachment[]>("pick_attachments", { title: t.attachFiles }));
+    }),
+    remove: (id: number) => void editAttachments(async () => {
+      await invoke("remove_attachments", { ids: [id] });
+      setDraftAttachments(current => current.filter(file => file.id !== id));
+      promptInput.current?.focus();
+    }),
+  };
+  const acceptDrop = useRef<(drop: { id: number; x: number; y: number }) => void>(() => {});
+  acceptDrop.current = ({ id, x, y }) => {
+    if (!(history ? history.can_send : canSend) || (窄窗口 && navigationVisible) ||
+        !composerSurface.current?.contains(document.elementFromPoint(x, y))) return;
+    void editAttachments(async () => {
+      addDraftAttachments(await invoke<DraftAttachment[]>("attach_drop", { id }));
+    });
+  };
+  useEffect(() => {
+    const subscription = listen<{ id: number; x: number; y: number }>("twinny:attachment-drop", event => acceptDrop.current(event.payload));
+    return () => { void subscription.then(unlisten => unlisten(), () => undefined); };
+  }, []);
   async function refreshGoal(id: string) {
     const request = ++goalRequest.current;
     setGoal(null); setGoalState("loading");
@@ -247,10 +320,12 @@ function App() {
     if (!history || opening) return;
     setOpening(true);
     try {
-      const 已核验 = await invoke<History>("recover_turn", { id: history.id });
       const 发送 = 待核验发送.current;
-      if (发送 && 发送.聊天 === 已核验.id && 发送.内容 === 已核验.recovered_user_text) {
-        setPrompt(草稿 => 草稿 === 发送.内容 ? "" : 草稿);
+      const draft = 发送?.聊天 === history.id ? 发送.draft : null;
+      const 已核验 = await invoke<History>("recover_turn", { id: history.id, draft });
+      if (draft && 已核验.recovered_draft_matches) {
+        setPrompt(草稿 => 草稿 === draft.text ? "" : 草稿);
+        discardDraftAttachments(draft.attachmentIds);
       }
       待核验发送.current = null;
       setHistory(已核验);
@@ -296,7 +371,8 @@ function App() {
   }
 
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope) {
-    if (!chat.can_send || !text.trim() || opening) return;
+    if (!chat.can_send || !text.trim() || opening || pendingAttachment.current) return;
+    const draft: TurnDraft = { text, attachmentIds: draftAttachments.map(file => file.id) };
     setOpening(true);
     setTurnError(null);
     setLive({ status: "", items: {} });
@@ -336,14 +412,19 @@ function App() {
       setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalPending", completed: "turnCompleted", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
     try {
-      setHistory(await invoke<History>("send_turn", { id: chat.id, text, onEvent }));
-      setPrompt("");
+      setHistory(await invoke<History>("send_turn", { id: chat.id, draft, onEvent }));
+      setPrompt(current => current === text ? "" : current);
+      discardDraftAttachments(draft.attachmentIds);
       setLive(previous => ({ ...previous, items: {} }));
       if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
       else if (scope && !archived) void refreshSessions(scope);
     } catch (error) {
+      if (error === "attachmentLimit" || error === "attachmentUnavailable") {
+        reportAttachmentError(error);
+        return;
+      }
       const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
-      if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current = { 聊天: chat.id, 内容: text };
+      if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current = { 聊天: chat.id, draft };
       setLive(previous => ({ ...previous, status: "" }));
       setTurnError(状态);
     }
@@ -359,6 +440,8 @@ function App() {
     goalRequest.current++; setGoal(null); setGoalState("idle");
     if (history?.id !== id) {
       setPrompt("");
+      discardDraftAttachments(draftAttachments.map(file => file.id));
+      setAttachmentError(null);
       待核验发送.current = null;
     }
     setHistory(null);
@@ -371,7 +454,7 @@ function App() {
       const state = await invoke<string>("turn_state", { id });
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
-        setHistory({ id, status: null, recovered_turn_status: null, recovered_user_text: null, can_send: false, entries: [] });
+        setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false, entries: [] });
         setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
@@ -383,7 +466,11 @@ function App() {
     待核验发送.current = null;
     setHistory(null);
     setHistoryError(false);
-    if (!保留草稿) setPrompt("");
+    if (!保留草稿) {
+      setPrompt("");
+      discardDraftAttachments(draftAttachments.map(file => file.id));
+      setAttachmentError(null);
+    }
     setTurnError(null);
     设置停止失败(false);
     setLive({ status: "", items: {} });
@@ -528,16 +615,16 @@ function App() {
     启动目标正在打开.current = true;
     setPicking(true);
     try {
-      const target = await invoke<{ directory: string; file: string | null } | null>("open_launch_target");
+      const target = await invoke<{ directory: string; attachments: DraftAttachment[]; attachment_error: AttachmentError | null } | null>("open_launch_target");
       if (!target) return;
       rememberProject(target.directory);
       setDestination("project:" + target.directory);
       openScope({ mode: "project", directory: target.directory }, true);
-      if (target.file) {
-        const 文件 = target.file;
-        setPrompt(草稿 => 草稿 ? 草稿 + "\n" + 文件 : 文件);
+      if (target.attachments.length) {
+        addDraftAttachments(target.attachments);
         promptInput.current?.focus();
       }
+      if (target.attachment_error) reportAttachmentError(target.attachment_error);
     } catch (error) {
       setSessionError(chatError(error, "openProjectFailed"));
     } finally {
@@ -559,8 +646,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (等待打开启动目标 && !busy && !活动轮次 && !prompt) void openLaunchTarget();
-  }, [等待打开启动目标, busy, 活动轮次, prompt]);
+    if (等待打开启动目标 && !busy && !活动轮次 && !prompt && !draftAttachments.length) void openLaunchTarget();
+  }, [等待打开启动目标, busy, 活动轮次, prompt, draftAttachments.length]);
 
   useEffect(() => {
     setReviewLookupFailed(null);
@@ -748,7 +835,7 @@ function App() {
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
-            展开的项目选项={展开的项目选项}
+            展开的项目选项={展开的项目选项} attachments={attachmentControls}
             发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat(true)} 创建聊天={() => void startNewChat(false)}>
             {destinationControl}
           </Composer>
@@ -773,7 +860,11 @@ function App() {
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
               <span className="message-author">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
-              <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>
+              {entry.text && <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>}
+              {entry.attachments?.map((file, index) => <details className="message-attachment" key={index}>
+                <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
+                <pre dir="auto">{file.text}</pre>
+              </details>)}
             </li>)}</ol> : <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
             {live.status && <p role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnCompleted" | "turnExecutionFailed" | "turnInterrupted"]}</p>}
@@ -793,7 +884,7 @@ function App() {
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
-          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
             发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求} />
         </div>}

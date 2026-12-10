@@ -2,6 +2,7 @@
 
 mod appearance;
 mod approval;
+mod attachments;
 mod launch_intent;
 mod native_menu;
 mod retry;
@@ -177,7 +178,9 @@ struct SessionHistory {
     id: String,
     status: Option<String>,
     recovered_turn_status: Option<String>,
+    #[serde(skip)]
     recovered_user_text: Option<String>,
+    recovered_draft_matches: bool,
     can_send: bool,
     entries: Vec<HistoryEntry>,
 }
@@ -186,6 +189,8 @@ struct SessionHistory {
 struct HistoryEntry {
     kind: String,
     text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<attachments::AttachedText>,
 }
 
 #[derive(Default)]
@@ -340,15 +345,20 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                     _ => None,
                 };
                 if let Some(text) = text.filter(|text| !text.is_empty()) {
-                    entries.push(HistoryEntry { kind: kind.into(), text });
+                    let (prompt, attachments) = if kind == "userMessage" {
+                        attachments::split_attached_text(&text)
+                    } else {
+                        (text.as_str(), Vec::new())
+                    };
+                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), attachments });
                 }
             }
         }
         if let Some(text) = turn.pointer("/error/message").and_then(Value::as_str) {
-            entries.push(HistoryEntry { kind: "error".into(), text: text.into() });
+            entries.push(HistoryEntry { kind: "error".into(), text: text.into(), attachments: Vec::new() });
         }
     }
-    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, can_send: false, entries })
+    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false, can_send: false, entries })
 }
 
 #[tauri::command]
@@ -411,9 +421,23 @@ fn recovery_history(value: Value, thread_id: &str, turn_id: &str) -> Result<Sess
     Ok(history)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnDraft {
+    text: String,
+    attachment_ids: Vec<u32>,
+}
+
 #[tauri::command]
-async fn recover_turn(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<SessionHistory, &'static str> {
-    recover_turn_inner(id, &registry).await
+async fn recover_turn(
+    id: String, draft: Option<TurnDraft>, registry: tauri::State<'_, TurnRegistry>,
+    attachments: tauri::State<'_, attachments::DraftAttachments>, window: tauri::WebviewWindow,
+) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&window)?;
+    let expected = draft.and_then(|draft| attachments.prepare(&draft.text, &draft.attachment_ids).ok());
+    let mut history = recover_turn_inner(id, &registry).await?;
+    history.recovered_draft_matches = expected.is_some() && history.recovered_user_text == expected;
+    Ok(history)
 }
 
 async fn recover_turn_inner(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
@@ -559,13 +583,16 @@ struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
 
 #[tauri::command]
 async fn send_turn(
-    id: String, text: String, registry: tauri::State<'_, TurnRegistry>,
+    id: String, draft: TurnDraft, registry: tauri::State<'_, TurnRegistry>,
+    attachments: tauri::State<'_, attachments::DraftAttachments>,
     运行时: tauri::State<'_, 活动聊天>, 中断: tauri::State<'_, 轮次中断>, 审批: tauri::State<'_, 桌面审批>, on_event: Channel<LiveEvent>,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle, window: tauri::WebviewWindow,
 ) -> Result<SessionHistory, &'static str> {
-    if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
+    attachments::check_window(&window)?;
+    if id.trim().is_empty() || id.len() > 256 || draft.text.trim().is_empty() || draft.text.len() > 65536 {
         return Err("invalid_input");
     }
+    let text = attachments.prepare(&draft.text, &draft.attachment_ids)?;
     #[cfg(windows)]
     let 生命周期 = app.state::<windows_lifecycle::生命周期>();
     #[cfg(windows)]
@@ -1446,15 +1473,17 @@ fn main() {
         })
         .manage(Kody服务::default())
         .manage(活动聊天::default())
+        .manage(attachments::DraftAttachments::default())
         .manage(轮次中断::default())
         .manage(桌面审批::default())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(|窗口, 事件| {
             appearance::window_event(窗口, 事件);
+            attachments::window_event(窗口, 事件);
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
