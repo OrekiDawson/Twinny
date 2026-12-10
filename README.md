@@ -82,6 +82,8 @@ codex-twinny-bridge install
 
 离线安装软件包不需要联网；配置飞书机器人和使用远程模型仍需要网络。普通用户只需 Node.js 和 npm，无需 pnpm。
 
+包含原生重试管理工具的发行包提供 `twinny-retry --help`。使用该命令时指定 Codex 程序、`CODEX_HOME` 和项目目录。`show-default` 查看配置域默认值，`set-default request 0` 关闭该域默认的请求重试，`reset-defaults` 将该域的请求重试与流重连默认值一起恢复为继承，`show <Provider>` 查看供应商覆盖，`set <Provider> request inherit` 清除请求重试覆盖，`reset-provider <Provider>` 一次清除该供应商的两个重试覆盖。使用 `reset-connections` 清除当前配置域的连接重试覆盖。已打开的会话继续使用启动时的配置。
+
 安装向导会询问 Codex 程序路径、凭据方式与会话目录，并引导你完成飞书机器人注册、owner 授权及开发者后台配置。
 
 默认使用 CC Switch 管理的 `~/.codex-3rdparty`；也可以通过 `CODEX_HOME` 或 profile 配置指定其他目录。`~/.codex` 留给 ChatGPT Desktop，项目工作目录通过 `-C` 单独指定。若使用免官方登录模式，所选目录的 `config.toml` 需要配置有效的 `model_provider`、供应商 `base_url` 和 `requires_openai_auth = false`。API 密钥按供应商要求配置并保存在本机，不要提交到仓库或 Issue。
