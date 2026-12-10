@@ -8,6 +8,8 @@ use iroh::{
 };
 
 use crate::agent_pairing::{Decision, PAIRING_EXPORTER_LABEL, PairingConnection, PairingError};
+#[cfg(any(unix, windows))]
+use crate::{agent_device_identity, agent_trust::DeviceTrustStore};
 
 const PROTOCOL: &[u8] = b"twinny-agent-link/pairing/1";
 const HELLO: [u8; 1] = [0];
@@ -24,6 +26,8 @@ pub enum LanPairingError {
     StreamTimeout,
     #[error("the TLS handshake did not yield channel binding material")]
     ChannelBinding,
+    #[error("the local device identity or trust store is unavailable")]
+    DeviceStorage(#[source] std::io::Error),
     #[error("secure pairing transport failed")]
     Transport(#[source] Box<dyn Error + Send + Sync>),
     #[error(transparent)]
@@ -39,6 +43,24 @@ impl LanPairingError {
 pub struct LanPairingEndpoint(Endpoint);
 
 impl LanPairingEndpoint {
+    #[cfg(any(unix, windows))]
+    pub async fn bind_persistent(
+        directory: &std::path::Path,
+        address: SocketAddr,
+    ) -> Result<(Self, DeviceTrustStore), LanPairingError> {
+        require_private_address(address)?;
+        let directory = directory.to_path_buf();
+        let (key, trust) = tokio::task::spawn_blocking(move || {
+            let key = agent_device_identity::load_or_create(&directory)?;
+            let trust = DeviceTrustStore::open(&directory, *key.public().as_bytes())?;
+            Ok::<_, std::io::Error>((key, trust))
+        })
+        .await
+        .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
+        .map_err(LanPairingError::DeviceStorage)?;
+        Ok((Self::bind(key, address).await?, trust))
+    }
+
     pub async fn bind(key: SecretKey, address: SocketAddr) -> Result<Self, LanPairingError> {
         require_private_address(address)?;
         let endpoint = Endpoint::builder(presets::Minimal)

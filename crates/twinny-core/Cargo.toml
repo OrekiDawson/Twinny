@@ -6,7 +6,7 @@ publish = false
 license = "MIT"
 
 [features]
-agent-link-lan = ["dep:iroh", "dep:mdns-sd"]
+agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "twinny-win-process/device-identity"]
 
 [dependencies]
 dirs = "6"
@@ -20,12 +20,13 @@ same-file = "1"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+zeroize = { version = "1.9", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", default-features = false, features = ["process", "signal"] }
+nix = { version = "0.30", default-features = false, features = ["process", "signal", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSPathUtilities", "NSString"] }

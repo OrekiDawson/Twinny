@@ -1,5 +1,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(all(windows, feature = "device-identity"))]
+pub mod device_identity;
+
 #[cfg(windows)]
 #[path = "Windows进程.rs"]
 #[allow(non_snake_case)]

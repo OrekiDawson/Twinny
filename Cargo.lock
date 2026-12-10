@@ -3164,6 +3164,7 @@ dependencies = [
  "tokio",
  "twinny-win-process",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -3183,6 +3184,7 @@ dependencies = [
  "getrandom 0.3.4",
  "tokio",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
