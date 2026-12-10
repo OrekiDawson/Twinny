@@ -343,13 +343,18 @@ impl 用户启动通道 {
     }
 
     pub async fn 接收(&mut self, 提交: impl FnOnce(Vec<u8>) -> bool) -> io::Result<()> {
-        let mut 连接 = 接收连接(Some(&mut self.0));
-        let 管道 = 连接.0.as_deref_mut().expect("launch connection present");
-        if let Err(错误) = 管道.connect().await {
+        let 已连接 = if let Err(错误) = self.0.connect().await {
             if !客户端已断开(&错误) {
                 return Err(错误);
             }
+            false
         } else {
+            true
+        };
+        // 等待连接时取消不能丢弃 Windows 已接收但尚未交付的连接。
+        let mut 连接 = 接收连接(Some(&mut self.0));
+        if 已连接 {
+            let 管道 = 连接.0.as_deref_mut().expect("launch connection present");
             let _ = timeout(接收时限, async {
                 let 长度 = 管道.read_u32_le().await? as usize;
                 if 长度 > 最大载荷 {
@@ -410,6 +415,34 @@ mod 测试 {
             用户启动通道::打开端点(&名称, &用户, b"").await.unwrap(),
             启动入口::主实例(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn 取消等待连接后保留已经到达的完整请求() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let 用户 = 当前用户_sid().unwrap();
+        let 名称 = format!(
+            r"\\.\pipe\Twinny.Test.CancelConnect.{}.{用户}",
+            std::process::id()
+        );
+        let mut 通道 = 用户启动通道(建立服务(&名称, &用户).unwrap());
+        let mut 首次 = Box::pin(通道.接收(|_| panic!("waiting connection must not dispatch")));
+        poll_fn(|上下文| {
+            assert!(首次.as_mut().poll(上下文).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let mut 客户端 = ClientOptions::new().open(&名称).unwrap();
+        客户端.write_u32_le(3).await.unwrap();
+        客户端.write_all(b"abc").await.unwrap();
+        drop(首次);
+        let (接收, 确认) = tokio::join!(通道.接收(|载荷| 载荷 == b"abc"), async move {
+            timeout(接收时限, 客户端.read_u8()).await.unwrap()
+        });
+        接收.unwrap();
+        assert_eq!(确认.unwrap(), 交接确认);
     }
 
     #[tokio::test]
