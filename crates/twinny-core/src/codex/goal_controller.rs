@@ -3896,7 +3896,7 @@ mod tests {
         // 快照与 turn/started 相邻时，控制器可能先消费通知并补发一次只读回读。
         // 夹具必须接受该合法顺序，同时保持后续响应编号与真实请求一致。
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"test/seen","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine((@{id=$c.id;result=@{goal=@{threadId='u';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -eq 'thread/goal/get') { [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json }; if($b.method -ne 'turn/interrupt'){exit 2}; [Console]::Out.WriteLine('{"method":"test/seen","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$b.id;result=@{}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine((@{id=$c.id;result=@{goal=@{threadId='u';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
             r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *thread/goal/get*) printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r b; shift_dummy=1;; esac; case "$b" in *turn/interrupt*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"test/seen","params":{"threadId":"t"}}'; IFS= read -r c; printf '%s\n' "{\"id\":$((2+${shift_dummy:-0})),\"result\":{}}" "{\"id\":$((3+${shift_dummy:-0})),\"result\":{\"goal\":{\"threadId\":\"u\",\"status\":\"active\"}}}"; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
@@ -3985,7 +3985,7 @@ mod tests {
     #[tokio::test]
     async fn 绑定轮次请求在审批和通知之间按序交付() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'turn/steer'){exit 2}; [Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.id -ne 'approval'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{turnId='turn'}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$a.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -eq 'thread/goal/get') { [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='t';status='active'}}}|ConvertTo-Json -Compress -Depth 10)); $b=[Console]::In.ReadLine()|ConvertFrom-Json }; if($b.method -ne 'turn/steer'){exit 2}; [Console]::Out.WriteLine('{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'); $c=[Console]::In.ReadLine()|ConvertFrom-Json; if($c.id -ne 'approval'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{turnId='turn'}}|ConvertTo-Json -Compress)); [Console]::Out.WriteLine('{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}'); Start-Sleep -Seconds 60"#,
             r#"IFS= read -r a; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active"}}}' '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'; IFS= read -r b; case "$b" in *thread/goal/get*) printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active"}}}'; IFS= read -r b; shift_dummy=1;; esac; case "$b" in *turn/steer*) ;; *) exit 2 ;; esac; printf '%s\n' '{"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"t"}}'; IFS= read -r c; case "$c" in *approval*) ;; *) exit 3 ;; esac; printf '%s\n' "{\"id\":$((2+${shift_dummy:-0})),\"result\":{\"turnId\":\"turn\"}}" '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"turn","status":"completed"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动带空位(进程);
@@ -4387,8 +4387,8 @@ mod tests {
     #[tokio::test]
     async fn 准备投影后按代次派发目标() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'); Start-Sleep -Seconds 1; [Console]::Out.WriteLine((@{id=$a.id;result=@{}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/get'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'; sleep 1; printf '%s\n' '{"id":1,"result":{}}'; IFS= read -r b; case "$b" in *thread/goal/get*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/release'){exit 4}; [Console]::Out.WriteLine((@{id=$a.id;result=@{}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/get'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'; IFS= read -r ready; case "$ready" in *fixture/release*) ;; *) exit 4 ;; esac; printf '%s\n' '{"id":1,"result":{}}'; IFS= read -r b; case "$b" in *thread/goal/get*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
@@ -4453,6 +4453,10 @@ mod tests {
                 .await
                 .is_err()
         );
+        连接
+            .发送原始(json!({"method":"fixture/release"}))
+            .await
+            .unwrap();
         assert!(请求.await.unwrap().is_ok());
         let 消费屏障 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         确认.await.unwrap();
