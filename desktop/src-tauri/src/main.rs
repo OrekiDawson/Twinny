@@ -457,6 +457,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                     };
                     let plan_target = if kind == "plan" {
                         turn["id"].as_str().zip(item["id"].as_str()).map(|(turn_id, item_id)| 计划执行目标 {
+                            thread_id: id.to_owned(),
                             turn_id: turn_id.to_owned(),
                             item_id: item_id.to_owned(),
                         })
@@ -830,7 +831,7 @@ async fn send_turn(
         return Err("invalid_input");
     }
     if draft.execute_plan.as_ref().is_some_and(|target| {
-        target.turn_id.is_empty() || target.turn_id.len() > 256
+        target.thread_id != id || target.turn_id.is_empty() || target.turn_id.len() > 256
             || target.item_id.is_empty() || target.item_id.len() > 256
             || draft.plan || !draft.attachment_ids.is_empty()
     }) {

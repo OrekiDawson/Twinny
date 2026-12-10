@@ -2,11 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
 enum 计划步骤状态 {
-    Pending,
-    InProgress,
-    Completed,
+    #[serde(rename = "pending")]
+    待处理,
+    #[serde(rename = "inProgress")]
+    进行中,
+    #[serde(rename = "completed")]
+    已完成,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -24,6 +26,7 @@ pub struct PlanProgress {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct 计划执行目标 {
+    pub thread_id: String,
     pub turn_id: String,
     pub item_id: String,
 }
@@ -51,9 +54,9 @@ pub fn 匹配计划进度(event: &Value, thread: &str, turn: &str) -> Option<Pla
                 .as_str()
                 .filter(|text| !text.is_empty() && text.len() <= 4096)?;
             let status = match step["status"].as_str()? {
-                "pending" => 计划步骤状态::Pending,
-                "inProgress" => 计划步骤状态::InProgress,
-                "completed" => 计划步骤状态::Completed,
+                "pending" => 计划步骤状态::待处理,
+                "inProgress" => 计划步骤状态::进行中,
+                "completed" => 计划步骤状态::已完成,
                 _ => return None,
             };
             Some(PlanStep {
@@ -82,6 +85,7 @@ pub fn 最新可执行计划(thread: &Value, expected_thread: &str) -> Option<�
         .as_str()
         .filter(|text| !text.trim().is_empty())?;
     Some(计划执行目标 {
+        thread_id: expected_thread.to_owned(),
         turn_id: turn["id"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 256)?
@@ -128,12 +132,16 @@ mod tests {
         assert_eq!(
             target,
             计划执行目标 {
+                thread_id: "t".into(),
                 turn_id: "r".into(),
                 item_id: "proposal".into()
             }
         );
         assert!(计划确认仍有效(&thread, "t", &target));
         assert!(!计划确认仍有效(&thread, "other-thread", &target));
+        thread["id"] = json!("other-thread");
+        assert!(!计划确认仍有效(&thread, "other-thread", &target));
+        thread["id"] = json!("t");
         thread["turns"][0]["id"] = json!("another-turn");
         assert!(!计划确认仍有效(&thread, "t", &target));
         thread["turns"][0]["items"]
