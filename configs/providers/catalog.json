@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "providers": [
+    {
+      "id": "kimiarena",
+      "name": "kimi的赛车小铺",
+      "website": "https://kimiarena.com/",
+      "guide": "https://kimiarena.com/custom/codex-guide",
+      "category": "aggregator",
+      "authentication": "apiKey",
+      "apiBaseUrl": "https://kimiarena.com",
+      "codexBaseUrl": "https://kimiarena.com/v1",
+      "keyEnvironmentVariable": "TWINNY_KIMIARENA_API_KEY",
+      "endpoints": {
+        "openaiResponses": "verified",
+        "openaiChatCompletions": "verified",
+        "anthropicMessages": "forbiddenWithTestKey",
+        "geminiModels": "notAvailableWithTestKey",
+        "openaiModels": "verified"
+      },
+      "features": {
+        "streaming": "verified",
+        "tools": "functionCallVerified",
+        "reasoningEffort": "lowParameterAccepted",
+        "quota": "unverified"
+      },
+      "verification": {
+        "checkedOn": "2026-12-09",
+        "inference": "verified",
+        "guide": "signInRequired",
+        "codexVersion": "0.174.0"
+      },
+      "openHubSourceCommit": "ca68b69a16ceb8d8b017c8d9f117bbdacf78102f"
+    }
+  ]
+}
