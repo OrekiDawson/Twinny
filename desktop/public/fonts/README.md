@@ -16,3 +16,5 @@ Noto Sans SC 缺字回退及 JetBrains Mono 代码字体使用固定的 [Google 
 附件入口和移除按钮使用同一提交的 [Attach File](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/attach_file/materialsymbolsrounded/attach_file_24px.svg) 与 [Close](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/close/materialsymbolsrounded/close_24px.svg)，沿用同一许可证。
 
 输入区加号及项目自定义操作使用同一提交的 [Add](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/add/materialsymbolsrounded/add_24px.svg) 与 [Edit](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/edit/materialsymbolsrounded/edit_24px.svg)。
+
+目标模式使用同一提交的 [Flag](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/flag/materialsymbolsrounded/flag_24px.svg)。

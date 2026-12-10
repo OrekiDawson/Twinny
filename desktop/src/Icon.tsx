@@ -18,6 +18,7 @@ const symbols = {
 } as const;
 
 const roundedPaths = {
+  goal: "M280-400v240q0 17-11.5 28.5T240-120q-17 0-28.5-11.5T200-160v-600q0-17 11.5-28.5T240-800h287q14 0 25 9t14 23l10 48h184q17 0 28.5 11.5T800-680v320q0 17-11.5 28.5T760-320H553q-14 0-25-9t-14-23l-10-48H280Zm306 0h134v-240H543q-14 0-25-9t-14-23l-10-48H280v240h257q14 0 25 9t14 23l10 48Zm-86-160Z",
   edit: "M200-200h57l391-391-57-57-391 391v57Zm-40 80q-17 0-28.5-11.5T120-160v-97q0-16 6-30.5t17-25.5l505-504q12-11 26.5-17t30.5-6q16 0 31 6t26 18l55 56q12 11 17.5 26t5.5 30q0 16-5.5 30.5T817-647L313-143q-11 11-25.5 17t-30.5 6h-97Zm600-584-56-56 56 56Zm-141 85-28-29 57 57-29-28Z",
   add: "M440-440H240q-17 0-28.5-11.5T200-480q0-17 11.5-28.5T240-520h200v-200q0-17 11.5-28.5T480-760q17 0 28.5 11.5T520-720v200h200q17 0 28.5 11.5T760-480q0 17-11.5 28.5T720-440H520v200q0 17-11.5 28.5T480-200q-17 0-28.5-11.5T440-240v-200Z",
   stop: "M240-320v-320q0-33 23.5-56.5T320-720h320q33 0 56.5 23.5T720-640v320q0 33-23.5 56.5T640-240H320q-33 0-56.5-23.5T240-320Zm80 0h320v-320H320v320Zm160-160Z",
@@ -31,7 +32,7 @@ const roundedPaths = {
 export type SymbolName = keyof typeof symbols | keyof typeof roundedPaths;
 
 export function Icon({ name, filled = false }: { name: SymbolName; filled?: boolean }) {
-  if (name === "stop" || name === "attachFile" || name === "close" || name === "add" || name === "edit" ||
+  if (name === "stop" || name === "attachFile" || name === "close" || name === "add" || name === "edit" || name === "goal" ||
       name === "minimize" || name === "maximize" || name === "restoreWindow") {
     return <svg className="material-symbol" width="1em" height="1em" viewBox="0 -960 960 960"
       fill="currentColor" aria-hidden="true" focusable="false">

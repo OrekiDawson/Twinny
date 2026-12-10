@@ -22,6 +22,7 @@ use tauri::Manager;
 use approval::{审批展示, 桌面审批};
 use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
+use twinny_core::codex::goal_management::{self, GoalChange, GoalError, GoalSnapshot};
 use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelCatalogError, ModelChoice};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
@@ -147,35 +148,80 @@ fn configure_native_menu(app: tauri::AppHandle, locale: String) -> Result<(), &'
     native_menu::install(&app, locale).map_err(|_| "native_menu_unavailable")
 }
 
-#[derive(Debug, serde::Serialize)]
-struct DesktopGoal {
-    objective: String,
-    status: String,
-    time_used_seconds: Option<u64>,
-}
-
-fn parse_goal(value: Value, id: &str) -> Result<Option<DesktopGoal>, &'static str> {
-    let goal = value.pointer("/result/goal").ok_or("invalid_response")?;
-    if goal.is_null() { return Ok(None); }
-    if goal.get("threadId").and_then(Value::as_str) != Some(id) { return Err("invalid_response"); }
-    let objective = goal.get("objective").and_then(Value::as_str).ok_or("invalid_response")?;
-    let status = goal.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("invalid_response")?;
-    Ok(Some(DesktopGoal { objective: objective.to_owned(), status: status.to_owned(),
-        time_used_seconds: goal["timeUsedSeconds"].as_u64() }))
+#[cfg(test)]
+fn parse_goal(value: Value, id: &str) -> Result<Option<GoalSnapshot>, &'static str> {
+    GoalSnapshot::from_response(&value, id).map_err(|_| "invalid_response")
 }
 
 #[tauri::command]
-async fn read_goal(id: String) -> Result<Option<DesktopGoal>, &'static str> {
+async fn read_goal(id: String) -> Result<Option<GoalSnapshot>, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
     let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
     let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await.map_err(|_| "connection_failed")?;
-        let response = process.request(2, "thread/goal/get", json!({"threadId": id})).await.map_err(|_| "goal_unavailable")?;
-        parse_goal(response, &id)
+        goal_management::read(&mut process, 2, &id).await.map_err(|_| "goal_unavailable")
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    result
+}
+
+fn goal_error(error: GoalError) -> &'static str {
+    match error {
+        GoalError::Stale => "goal_changed",
+        GoalError::InvalidObjective => "goal_invalid",
+        GoalError::InvalidResponse | GoalError::Unconfirmed | GoalError::Request(_) => "goal_unconfirmed",
+    }
+}
+
+#[tauri::command]
+async fn manage_goal(
+    id: String, change: GoalChange, window: tauri::WebviewWindow, app: tauri::AppHandle,
+    registry: tauri::State<'_, TurnRegistry>, running: tauri::State<'_, 活动聊天>,
+) -> Result<Option<GoalSnapshot>, &'static str> {
+    attachments::check_window(&window)?;
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    #[cfg(windows)]
+    let lifecycle = app.state::<windows_lifecycle::生命周期>();
+    #[cfg(windows)]
+    let _command = lifecycle.接收命令()?;
+    #[cfg(not(windows))]
+    let _ = app;
+    let _lease = registry.begin(&id)?;
+    let mut active = running.0.lock().await.remove(&id);
+    if let Some(thread) = active.as_mut() {
+        let number = thread.请求编号;
+        let next = number.checked_add(3).ok_or("goal_connection_lost")?;
+        thread.请求编号 = next;
+        let result = tokio::time::timeout(Duration::from_secs(20),
+            goal_management::change(&mut thread.进程, number, &id, &change)).await;
+        match result {
+            Ok(Err(GoalError::Request(error))) if !matches!(error, twinny_core::codex::app_server::AppServerError::Remote { .. }) => {
+                let _ = thread.进程.terminate_and_wait().await;
+                return Err("goal_connection_lost");
+            }
+            Err(_) => {
+                let _ = thread.进程.terminate_and_wait().await;
+                return Err("goal_connection_lost");
+            }
+            Ok(result) => {
+                running.0.lock().await.insert(id, active.expect("active thread exists"));
+                return result.map_err(goal_error);
+            }
+        }
+    }
+    // A cold thread is edited through the official persisted-goal RPCs.
+    // It does not have to be resumed or dispatch a model turn.
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
+            .await.map_err(|_| "connection_failed")?;
+        goal_management::change(&mut process, 2, &id, &change).await.map_err(goal_error)
+    }).await.unwrap_or(Err("goal_unconfirmed"));
+    if process.terminate_and_wait().await.is_err() { return Err("goal_unconfirmed"); }
     result
 }
 
@@ -1663,7 +1709,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

@@ -11,6 +11,7 @@ import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
 import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
+import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
@@ -31,15 +32,6 @@ type ReviewStatus = { repository: string; coverage: string; historyTruncated: bo
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
 type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
 type ProjectRepositories = [remote: string, repository: string][];
-type SessionGoal = { objective: string; status: string; time_used_seconds: number | null };
-
-function goalDuration(seconds: number, locale: Locale) {
-  const units = [["hour", Math.floor(seconds / 3600)], ["minute", Math.floor(seconds / 60) % 60],
-    ["second", seconds % 60]] as const;
-  return units.filter(([unit, value]) => value > 0 || (unit === "second" && seconds === 0))
-    .map(([unit, value]) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "short" }).format(value))
-    .join(" ");
-}
 
 function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Labels): string {
   switch (coverage) {
@@ -133,19 +125,20 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
   停止?: () => void; 等待停止?: boolean;
+  goalMode: boolean; selectGoal?: () => void; cancelGoal: () => void;
   attachments: {
     files: DraftAttachment[]; error: AttachmentError | null;
     pick: () => void; remove: (id: number) => void;
     surface: React.RefObject<HTMLDivElement | null>;
   };
 }) {
-  const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
-  const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : t.send;
+  const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim() && (!goalMode || [...草稿.trim()].length <= 4000);
+  const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : goalMode ? t.goalControl.saveGoal : t.send;
   return <form className="composer" onSubmit={event => {
     event.preventDefault();
     if (!containsComposingInput(event.currentTarget) && !停止 && 可以发送) 发送();
@@ -153,7 +146,14 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     <div className="composer-surface" ref={attachments.surface}>
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
-        placeholder={新聊天 ? t.firstPrompt : t.followupPrompt} maxLength={65536} rows={新聊天 ? 3 : 2} />
+        placeholder={goalMode ? t.goalControl.prompt : 新聊天 ? t.firstPrompt : t.followupPrompt}
+        maxLength={65536} rows={新聊天 ? 3 : 2} />
+      {goalMode && <div className="composer-goal-mode">
+        <Icon name="goal" />
+        <span>{t.goalControl.mode}</span>
+        <button type="button" className="quiet-button attachment-remove" aria-label={t.goalControl.leave}
+          title={t.goalControl.leave} disabled={操作中} onClick={cancelGoal}><Icon name="close" /></button>
+      </div>}
       {attachments.files.length > 0 && <ul className="composer-attachments" aria-label={t.attachments}>
         {attachments.files.map(file => <li className="attachment-chip" key={file.id}>
           <Icon name="attachFile" />
@@ -167,12 +167,12 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
       <div className="composer-toolbar">
         <div className="composer-context">
           {支持发送 && <ComposerAdd label={t.composerAdd} attachmentLabel={t.attachFiles}
-            disabled={操作中} pickAttachment={attachments.pick} />}
+            disabled={操作中} pickAttachment={attachments.pick} goalLabel={t.goal} pickGoal={goalMode ? undefined : selectGoal} />}
           {工具区}
         </div>
         <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
           disabled={停止 ? 等待停止 : !可以发送} aria-label={主操作名称} title={主操作名称} onClick={停止}>
-          <Icon name={停止 ? "stop" : "send"} />
+          <Icon name={停止 ? "stop" : goalMode ? "goal" : "send"} />
         </button>
       </div>
     </div>
@@ -278,8 +278,12 @@ function App() {
   const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
+  const [goalMode, setGoalMode] = useState(false);
+  const [goalSaving, setGoalSaving] = useState(false);
+  const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | null>(null);
+  const goalSavingRef = useRef(false);
   const goalRequest = useRef(0);
-  const busy = opening || loadingSessions || picking || attaching;
+  const busy = opening || loadingSessions || picking || attaching || goalSaving;
   function reportAttachmentError(error: unknown) {
     setAttachmentError(error === "attachmentLimit" || error === "attachmentTooLarge" ||
       error === "attachmentUnsupported" ? error : "attachmentUnavailable");
@@ -337,9 +341,53 @@ function App() {
   }
   const goalChat = history?.id;
   useEffect(() => {
-    if (goalChat) void refreshGoal(goalChat);
+    if (goalChat && !goalSavingRef.current) void refreshGoal(goalChat);
     return () => { goalRequest.current++; };
   }, [goalChat]);
+  async function changeGoal(id: string, change: GoalChange) {
+    if (goalSavingRef.current) return false;
+    goalSavingRef.current = true;
+    setGoalSaving(true);
+    setGoalProblem(null);
+    ++goalRequest.current;
+    try {
+      const result = await invoke<SessionGoal | null>("manage_goal", { id, change });
+      setGoal(result);
+      setGoalState("loaded");
+      return true;
+    } catch (error) {
+      setGoalProblem(error === "goal_changed" ? "changed" : "unconfirmed");
+      if (error === "goal_connection_lost") {
+        setHistory(current => current?.id === id ? { ...current, can_send: false } : current);
+      }
+      await refreshGoal(id);
+      return false;
+    } finally {
+      goalSavingRef.current = false;
+      setGoalSaving(false);
+    }
+  }
+  async function saveDraftGoal(id: string, objective: string) {
+    if (draftAttachments.length) {
+      setGoalProblem("attachments");
+      return;
+    }
+    if (await changeGoal(id, { kind: "create", objective })) {
+      setPrompt(current => current === objective ? "" : current);
+      setGoalMode(false);
+      promptInput.current?.focus();
+    }
+  }
+  function chooseGoalMode() {
+    setGoalMode(true);
+    setGoalProblem(null);
+    promptInput.current?.focus();
+  }
+  function cancelGoalMode() {
+    setGoalMode(false);
+    setGoalProblem(null);
+    promptInput.current?.focus();
+  }
   async function recoverTurn() {
     if (!history || opening) return;
     setOpening(true);
@@ -474,6 +522,8 @@ function App() {
     }
   }
   async function openSession(id: string) {
+    setGoalMode(false);
+    setGoalProblem(null);
     setModelProblem(null);
     goalRequest.current++; setGoal(null); setGoalState("idle");
     if (history?.id !== id) {
@@ -501,6 +551,8 @@ function App() {
     finally { setOpening(false); }
   }
   function clearChat(保留草稿 = false) {
+    if (!保留草稿) setGoalMode(false);
+    setGoalProblem(null);
     setModelProblem(null);
     ++goalRequest.current;
     待核验发送.current = null;
@@ -588,6 +640,10 @@ function App() {
 
   async function startNewChat() {
     if (busy || !canSend || !prompt.trim() || pendingAttachment.current) return;
+    if (goalMode && draftAttachments.length) {
+      setGoalProblem("attachments");
+      return;
+    }
     setOpening(true);
     setModelProblem(null);
     setSessionError(null);
@@ -605,7 +661,10 @@ function App() {
       const chat = await invoke<History>("new_chat", { scope: target, model: modelSelection });
       openScope(target, true, false);
       setHistory(chat);
-      await sendTurn(chat, prompt, target);
+      if (goalMode) {
+        await saveDraftGoal(chat.id, prompt);
+        void refreshSessions(target, null, "", false);
+      } else await sendTurn(chat, prompt, target);
     } catch (error) {
       if (error === "modelListUnavailable" || error === "modelSelectionChanged") {
         setModelProblem(error === "modelListUnavailable" ? "unavailable" : "changed");
@@ -806,6 +865,7 @@ function App() {
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
     {modelProblem && <p className="workbench-alert" role="status">{t.composerModel[modelProblem]}</p>}
+    {goalProblem && <p className="workbench-alert" role="status">{t.goalControl[goalProblem]}</p>}
     {project && reviewLookupFailed === project && <p className="workbench-alert" role="alert">{t.reviewRepositoryUnavailable}</p>}
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
@@ -872,7 +932,7 @@ function App() {
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
-            attachments={attachmentControls}
+            attachments={attachmentControls} goalMode={goalMode} selectGoal={chooseGoalMode} cancelGoal={cancelGoalMode}
             发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat()}>
             {destinationControl}
             {modelControl}
@@ -915,26 +975,18 @@ function App() {
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
-          {goal && <details key={history.id} className="chat-goal">
-            <summary>
-              <Icon name="expand" />
-              <span className="goal-heading">{t.goal}</span>
-              <span className="goal-preview" dir="auto">{goal.objective}</span>
-              <span className="goal-status">{goalState === "error" ? t.goalFailed : reviewField(goal.status, locale)}</span>
-              {goal.time_used_seconds != null && <time className="goal-time">{goalDuration(goal.time_used_seconds, locale)}</time>}
-            </summary>
-            <div className="goal-details">
-              <p className="message" dir="auto">{goal.objective}</p>
-              <button type="button" className="quiet-button" disabled={goalState === "loading"}
-                onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
-            </div>
-          </details>}
+          {goal && <SessionGoalBar key={history.id} goal={goal} labels={t} locale={locale}
+            disabled={busy || !!turnError} stale={goalState === "error"}
+            refresh={() => void refreshGoal(history.id)}
+            change={change => void changeGoal(history.id, change)} />}
           {!goal && goalState === "error" && <div className="goal-load-error">
             <span role="status">{t.goalFailed}</span>
             <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
           </div>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
-            发送受限={!!turnError} 新聊天={false} 输入框={promptInput} 发送={() => void sendTurn(history, prompt)}
+            goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
+            发送受限={!!turnError || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
+            发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
             {modelControl}
           </Composer>

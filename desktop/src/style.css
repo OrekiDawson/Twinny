@@ -62,6 +62,9 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .goal-time, .goal-status { color: var(--on-surface-variant); white-space: nowrap; }
 .goal-details { padding: 0 var(--space-3) var(--space-2); }
 .goal-details .message { overflow: auto; max-height: min(22dvh, 12rem); }
+.goal-details .settings-actions { margin-block: var(--space-1); }
+.composer-goal-mode { display: flex; align-items: center; gap: var(--space-1); width: fit-content; margin-block: var(--space-1); padding-inline: var(--space-2) var(--space-1); background: var(--surface-selected); color: var(--on-surface-selected); border-radius: var(--shape-menu); font-size: var(--text-label); }
+.composer-goal-mode > .material-symbol { font-size: var(--text-body); }
 .goal-load-error { display: flex; align-items: center; justify-content: space-between; color: var(--on-surface-variant); font-size: var(--text-label); }
 .conversation-live { color: var(--on-surface-variant); font-size: var(--text-label); }
 .provider-failure { padding: var(--space-2) var(--space-3); border-inline-start: 2px solid var(--error); background: var(--surface-raised); border-radius: var(--shape-field); }

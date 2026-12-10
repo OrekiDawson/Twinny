@@ -2,8 +2,9 @@ import { useId, useEffect, useRef, useState } from "react";
 import { isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
 
-export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment }: {
+export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment, goalLabel, pickGoal }: {
   label: string; attachmentLabel: string; disabled: boolean; pickAttachment: () => void;
+  goalLabel: string; pickGoal?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -33,7 +34,11 @@ export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment }
         close();
       } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault();
-        item.current?.focus();
+        const items = Array.from(host.current?.querySelectorAll<HTMLButtonElement>("[data-composer-add-item]") ?? []);
+        if (!items.length) return;
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const direction = event.key === "ArrowDown" ? 1 : -1;
+        items[(index + direction + items.length) % items.length]?.focus();
       }
     }}>
     <button type="button" className="quiet-button workbench-icon composer-add-trigger" ref={trigger}
@@ -43,10 +48,14 @@ export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment }
       <Icon name="add" />
     </button>
     {open && <div className="project-picker-menu composer-add-menu" id={panelId}>
-      <button type="button" className="quiet-button icon-label" ref={item} disabled={disabled}
+      <button type="button" data-composer-add-item className="quiet-button icon-label" ref={item} disabled={disabled}
         onClick={() => { close(); pickAttachment(); }}>
         <Icon name="attachFile" />{attachmentLabel}
       </button>
+      {pickGoal && <button type="button" data-composer-add-item className="quiet-button icon-label" disabled={disabled}
+        onClick={() => { close(); pickGoal(); }}>
+        <Icon name="goal" />{goalLabel}
+      </button>}
     </div>}
   </div>;
 }
