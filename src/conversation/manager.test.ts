@@ -9916,12 +9916,13 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("renders a continued side session as finished from final_answer while the follow-up turn stays open", async () => {
-    const workspace = "/tmp/twinny/workspaces/p2p_ou_guest";
+  it("renders a continued side session as finished from final_answer while the follow-up turn stays open", async ({ onTestFinished }) => {
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-side-report-"));
+    const workspace = path.join(workspaceRoot, "p2p_ou_guest");
     fs.mkdirSync(workspace, { recursive: true });
     const filePath = path.join(workspace, "side-report.txt");
     fs.writeFileSync(filePath, "side report");
-    const { repository } = createRepository(conversationRecord());
+    const { repository } = createRepository(conversationRecord({ workspace }));
     const { codex, turns } = createDeferredCodex();
     vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
     const lark = createLarkResponder();
@@ -9929,7 +9930,17 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadFile: vi.fn(async () => ({ fileKey: "file_side_report" }))
     };
-    const manager = createManager({ repository, codex, lark, larkFiles, config: cardModeConfig() });
+    const 配置 = cardModeConfig();
+    const 配置域 = path.join(workspaceRoot, "guest-home");
+    fs.mkdirSync(配置域);
+    配置.profiles = { ...配置.profiles, guest: { ...配置.profiles.guest, codexHome: 配置域 } };
+    const manager = createManager({ repository, codex, lark, larkFiles, workspaceRoot, config: 配置 });
+    onTestFinished(async () => {
+      turns[0]?.resolve(completed("thread_1_side", "turn_1"));
+      turns[1]?.resolve(completed("thread_1_side", "turn_2"));
+      await manager.shutdown();
+      fs.rmSync(workspaceRoot, { recursive: true, force: true });
+    });
 
     manager.submitIncoming(message("m_side", "/side inspect"));
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
@@ -9956,11 +9967,11 @@ describe("ConversationManager", () => {
         inputValue: "second question",
         raw: { event_id: "event_side_question" }
       });
-      for (let index = 0; index < 10 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) {
-        await Promise.resolve();
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      // 原生附件授权完成后才派发追问；其进程通信不由虚拟时钟推进。
+      await vi.waitFor(() => expect(codex.startTurn).toHaveBeenCalledTimes(2), {
+        timeout: 5_000,
+        interval: 10
+      });
 
       const sidePatchJson = () => vi.mocked(lark.patchCard).mock.calls
         .filter(([messageId]) => messageId === "card_m_side_1")
@@ -10009,6 +10020,7 @@ describe("ConversationManager", () => {
       expect(patchesAfterFinalAnswer.at(-1)).toContain("follow-up working output");
       expect(patchesAfterFinalAnswer.at(-1)).toContain("[收到追问] second question");
       expect(patchesAfterFinalAnswer.at(-1)).not.toContain("fallback final");
+      expect(patchesAfterFinalAnswer.at(-1)).not.toContain("发送图片/视频/附件失败");
       expect(larkFiles.uploadFile).toHaveBeenCalledWith({
         filePath,
         body: expect.any(Buffer),
@@ -10047,12 +10059,14 @@ describe("ConversationManager", () => {
           tokenUsageJson: JSON.stringify(rawUsage)
         })
       );
-      await waitForExpect(() => {
+      // 用量卡更新是独立派发的；等它可见后再检查计时器是否多发卡片。
+      await vi.waitFor(() => {
         const latestPatch = sidePatchJson().at(-1) ?? "";
         expect(latestPatch).toContain("已完成");
         expect(latestPatch).toContain("second final answer");
+        expect(latestPatch).toContain("↑ 28 (14% Cached) ↓ 7");
         expect(latestPatch).not.toContain("工作中...");
-      });
+      }, { timeout: 5_000, interval: 10 });
 
       const patchCountBeforePostFinalTimer = sidePatchJson().length;
       await vi.advanceTimersByTimeAsync(10_000);
