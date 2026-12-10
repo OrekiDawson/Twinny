@@ -316,6 +316,8 @@ README 双语及产品界面随真实交付体现定位，不为品牌调整中�
 P0、P1、P2 为本命令组内顺序，按独立增量交付，保持 #63 的生产迁移范围。
 ## 结构化运行时交互
 
+个人助理协调与多设备会话使用 [Agent Link 与 Agent Network](agent-link.md)。Windows 应用包、身份和可写数据位置按 [Windows 安装与发行](../windows-installation.md) 设计。
+
 以 [协议交互能力与交付状态](../policies/runtime-interactions.md) 维护官方能力、Twinny 扩展及当前缺口，持续用已安装版本生成的协议及真实行为校验。
 
 Codex App Server 官方协议及运行时支持的版本共同决定 Plan、Clarify、Approval、Goal 等结构化能力。Rust Core 校验会话、轮次、请求与条目标识，处理多个待处理请求、去重、取消、过期、断开和重启恢复。GUI、CLI、TUI、Web、Android、飞书、微信按平台提供等价交互或明确降级。未知事件保留安全状态。
