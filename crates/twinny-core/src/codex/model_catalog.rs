@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -78,14 +79,21 @@ impl ModelChoice {
                 .is_none_or(|expected| effort == Some(expected))
     }
 
-    pub fn apply_to_thread(&self, params: &mut Value) {
-        params["model"] = json!(self.model);
-        if let Some(provider) = &self.provider {
-            params["modelProvider"] = json!(provider);
-        }
+    pub fn apply_to_thread(&self, params: &mut Value) -> Result<(), ModelCatalogError> {
+        let params = params.as_object_mut().ok_or(ModelCatalogError::Invalid)?;
         if let Some(effort) = &self.effort {
-            params["config"]["model_reasoning_effort"] = json!(effort);
+            let config = params.entry("config").or_insert(Value::Null);
+            if config.is_null() {
+                *config = json!({});
+            }
+            let config = config.as_object_mut().ok_or(ModelCatalogError::Invalid)?;
+            config.insert("model_reasoning_effort".to_owned(), json!(effort));
         }
+        params.insert("model".to_owned(), json!(self.model));
+        if let Some(provider) = &self.provider {
+            params.insert("modelProvider".to_owned(), json!(provider));
+        }
+        Ok(())
     }
 
     pub fn apply_to_turn(&self, params: &mut Value) {
@@ -103,118 +111,138 @@ struct ModelPage {
     next_cursor: Option<String>,
 }
 
-/// Queries the same configured App Server that will create the thread. A bound
-/// provider is supplied for an existing thread so the query cannot list models
-/// under a different provider's current default.
+/// A model query owns its App Server. Cancelling a timed-out RPC cannot
+/// terminate or consume notifications from an existing conversation.
 pub async fn read(
+    program: &Path,
+    directory: &Path,
+    codex_home: Option<&Path>,
+    bound: Option<&ModelChoice>,
+) -> Result<ModelCatalog, ModelCatalogError> {
+    let cwd = directory.to_str().ok_or(ModelCatalogError::Invalid)?;
+    let mut process = AppServerProcess::spawn(program, directory, codex_home).await?;
+    let result = tokio::time::timeout(Duration::from_secs(12), async {
+        process.initialize(1, json!({
+            "clientInfo": {"name":"twinny-model-catalog","version":env!("CARGO_PKG_VERSION")},
+            "capabilities": null
+        })).await?;
+        query(&mut process, bound, cwd).await
+    })
+    .await
+    .unwrap_or(Err(ModelCatalogError::Unavailable));
+    process
+        .terminate_and_wait()
+        .await
+        .map_err(|_| ModelCatalogError::Unavailable)?;
+    result
+}
+
+async fn query(
     process: &mut AppServerProcess,
-    next_id: &mut u64,
     bound: Option<&ModelChoice>,
     cwd: &str,
 ) -> Result<ModelCatalog, ModelCatalogError> {
-    tokio::time::timeout(Duration::from_secs(12), async {
-        let response = process
-            .request(take_id(next_id)?, "config/read", json!({"cwd": cwd}))
-            .await?;
-        let config = response
-            .pointer("/result/config")
-            .and_then(Value::as_object)
-            .ok_or(ModelCatalogError::Invalid)?;
-        let read_string = |key| {
-            config
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned)
-        };
-        let configured_provider =
-            read_string("model_provider").unwrap_or_else(|| "openai".to_owned());
-        let (provider, configured_model, configured_effort) = if let Some(bound) = bound {
-            (
-                bound.provider.clone(),
-                Some(bound.model.clone()),
-                bound.effort.clone(),
-            )
-        } else {
-            (
-                Some(configured_provider.clone()),
-                read_string("model"),
-                read_string("model_reasoning_effort"),
-            )
-        };
-        let mut catalog = ModelCatalog {
-            provider,
-            configured_model,
-            configured_effort,
-            models: Vec::new(),
-            catalog_unconfirmed: false,
-        };
-        // Some compatible providers receive Codex's stock catalog. Require
-        // the active custom provider's configured catalog before offering
-        // overrides, while retaining its existing model for inherited sends.
-        let stock_provider = catalog.provider.as_deref() == Some("openai");
-        if !stock_provider
-            && (catalog.provider.as_deref() != Some(configured_provider.as_str())
-                || read_string("model_catalog_json").is_none()
-                || catalog.configured_model.is_none())
-        {
-            catalog.catalog_unconfirmed = true;
-            return Ok(catalog);
-        }
-        let mut cursor = None::<String>;
-        let mut seen_cursors = HashSet::new();
-        let mut seen_models = HashSet::new();
+    let next_id = &mut 2_u64;
+    let response = process
+        .request(take_id(next_id)?, "config/read", json!({"cwd": cwd}))
+        .await?;
+    let config = response
+        .pointer("/result/config")
+        .and_then(Value::as_object)
+        .ok_or(ModelCatalogError::Invalid)?;
+    let 读取非空配置字符串 = |配置键| {
+        config
+            .get(配置键)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let configured_provider =
+        读取非空配置字符串("model_provider").unwrap_or_else(|| "openai".to_owned());
+    let (provider, configured_model, configured_effort) = if let Some(bound) = bound {
+        (
+            bound.provider.clone(),
+            Some(bound.model.clone()),
+            bound.effort.clone(),
+        )
+    } else {
+        (
+            Some(configured_provider.clone()),
+            读取非空配置字符串("model"),
+            读取非空配置字符串("model_reasoning_effort"),
+        )
+    };
+    let mut catalog = ModelCatalog {
+        provider,
+        configured_model,
+        configured_effort,
+        models: Vec::new(),
+        catalog_unconfirmed: false,
+    };
+    // Some compatible providers receive Codex's stock catalog. Require
+    // the active custom provider's configured catalog before offering
+    // overrides, while retaining its existing model for inherited sends.
+    let stock_provider = catalog.provider.as_deref() == Some("openai");
+    if catalog.provider.as_deref() != Some(configured_provider.as_str())
+        || (!stock_provider
+            && (读取非空配置字符串("model_catalog_json").is_none()
+                || catalog.configured_model.is_none()))
+    {
+        catalog.catalog_unconfirmed = true;
+        return Ok(catalog);
+    }
+    let mut cursor = None::<String>;
+    let mut seen_cursors = HashSet::new();
+    let mut seen_models = HashSet::new();
 
-        for _ in 0..MAX_PAGES {
-            let mut params = json!({"includeHidden": false, "limit": PAGE_SIZE, "cursor": cursor});
-            if let Some(provider) = &catalog.provider {
-                params["modelProvider"] = json!(provider);
-            }
-            let response = process
-                .request(take_id(next_id)?, "model/list", params)
-                .await?;
-            let page: ModelPage = serde_json::from_value(response["result"].clone())
-                .map_err(|_| ModelCatalogError::Invalid)?;
-            if page.data.len() > PAGE_SIZE {
-                return Err(ModelCatalogError::Invalid);
-            }
-            for mut model in page.data {
-                if model.hidden
-                    || model.model.trim().is_empty()
-                    || !seen_models.insert(model.model.clone())
-                {
-                    continue;
-                }
-                if model.display_name.trim().is_empty() {
-                    model.display_name.clone_from(&model.model);
-                }
-                let mut efforts = HashSet::new();
-                model.supported_reasoning_efforts.retain(|option| {
-                    !option.reasoning_effort.trim().is_empty()
-                        && efforts.insert(option.reasoning_effort.clone())
-                });
-                catalog.models.push(model);
-            }
-            let Some(next) = page.next_cursor else {
-                if !stock_provider
-                    && !catalog.models.iter().any(|model| {
-                        Some(model.model.as_str()) == catalog.configured_model.as_deref()
-                    })
-                {
-                    catalog.models.clear();
-                    catalog.catalog_unconfirmed = true;
-                }
-                return Ok(catalog);
-            };
-            if next.is_empty() || !seen_cursors.insert(next.clone()) {
-                return Err(ModelCatalogError::Invalid);
-            }
-            cursor = Some(next);
+    for _ in 0..MAX_PAGES {
+        let mut params = json!({"includeHidden": false, "limit": PAGE_SIZE, "cursor": cursor});
+        if let Some(provider) = &catalog.provider {
+            params["modelProvider"] = json!(provider);
         }
-        Err(ModelCatalogError::Invalid)
-    })
-    .await
-    .map_err(|_| ModelCatalogError::Unavailable)?
+        let response = process
+            .request(take_id(next_id)?, "model/list", params)
+            .await?;
+        let page: ModelPage = serde_json::from_value(response["result"].clone())
+            .map_err(|_| ModelCatalogError::Invalid)?;
+        if page.data.len() > PAGE_SIZE {
+            return Err(ModelCatalogError::Invalid);
+        }
+        for mut model in page.data {
+            if model.hidden
+                || model.model.trim().is_empty()
+                || !seen_models.insert(model.model.clone())
+            {
+                continue;
+            }
+            if model.display_name.trim().is_empty() {
+                model.display_name.clone_from(&model.model);
+            }
+            let mut efforts = HashSet::new();
+            model.supported_reasoning_efforts.retain(|option| {
+                !option.reasoning_effort.trim().is_empty()
+                    && efforts.insert(option.reasoning_effort.clone())
+            });
+            catalog.models.push(model);
+        }
+        let Some(next) = page.next_cursor else {
+            if !stock_provider
+                && !catalog
+                    .models
+                    .iter()
+                    .any(|model| Some(model.model.as_str()) == catalog.configured_model.as_deref())
+            {
+                catalog.models.clear();
+                catalog.catalog_unconfirmed = true;
+            }
+            return Ok(catalog);
+        };
+        if next.is_empty() || !seen_cursors.insert(next.clone()) {
+            return Err(ModelCatalogError::Invalid);
+        }
+        cursor = Some(next);
+    }
+    Err(ModelCatalogError::Invalid)
 }
 
 fn take_id(next_id: &mut u64) -> Result<u64, ModelCatalogError> {
@@ -249,7 +277,7 @@ mod tests {
         choice.provider = catalog.provider.clone();
         assert!(catalog.supports(&choice));
         let mut thread = json!({"approvalPolicy":"never"});
-        choice.apply_to_thread(&mut thread);
+        choice.apply_to_thread(&mut thread).unwrap();
         assert_eq!(
             thread,
             json!({"approvalPolicy":"never", "model":"alpha", "modelProvider":"test", "config":{"model_reasoning_effort":"medium"}})
@@ -263,5 +291,11 @@ mod tests {
         choice.effort = Some("max".into());
         assert!(!catalog.supports(&choice));
         assert!(!choice.matches(Some("alpha"), Some("medium")));
+        let mut invalid = json!({"config":"invalid"});
+        assert!(matches!(
+            choice.apply_to_thread(&mut invalid),
+            Err(ModelCatalogError::Invalid)
+        ));
+        assert_eq!(invalid, json!({"config":"invalid"}));
     }
 }
