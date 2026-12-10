@@ -1,6 +1,12 @@
 //! 接收端持有官方 App Server 与任务回执，网络连接只递交和观察操作。
 
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,7 +26,8 @@ use crate::{
         app_server::{AppServerEvent, AppServerProcess},
         goal_unknown_store::acquire_bounded,
         thread::{
-            构造轮次启动, 构造轮次引导, 核对新会话模型设置, 轮次启动选项, 轮次输入
+            构造轮次启动, 构造轮次引导, 构造轮次请求, 核对新会话模型设置, 轮次动作, 轮次启动选项,
+            轮次输入,
         },
         turn::轮次聚合,
     },
@@ -28,6 +35,8 @@ use crate::{
 
 const 操作时限: Duration = Duration::from_secs(10);
 const 正文上限: usize = 1536;
+const 分页字节: usize = 512;
+const 结果存储预算: u64 = 128 * 1024 * 1024;
 const 回执数量: usize = 256;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +54,8 @@ enum 状态 {
     Running(String),
     Completed(Value),
     Steered(String),
+    InterruptRequested(String),
+    Interrupted(String),
     RuntimeUnsupported,
     Rejected,
     OutcomeUnknown,
@@ -55,25 +66,39 @@ enum 状态 {
 struct 回执 {
     身份: 操作身份,
     指纹: [u8; 32],
-    插话: bool,
+    #[serde(rename = "插话")]
+    控制: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    所属任务: Option<String>,
     状态: 状态,
 }
 
-struct 插话请求 {
-    身份: 操作身份,
-    轮次: String,
-    文本: String,
+enum 控制动作 {
+    插话(String),
+    中断,
 }
 
-struct 待确认插话 {
+struct 控制请求 {
+    身份: 操作身份,
+    轮次: String,
+    动作: 控制动作,
+}
+
+struct 待确认控制 {
     身份: 操作身份,
     编号: u64,
     截止: Instant,
+    中断: bool,
+}
+
+struct 等待中断终态 {
+    身份: 操作身份,
+    截止: Option<Instant>,
 }
 
 struct 活动任务 {
     身份: 操作身份,
-    插话: mpsc::Sender<插话请求>,
+    控制: mpsc::Sender<控制请求>,
     结束: watch::Receiver<bool>,
 }
 
@@ -123,7 +148,7 @@ impl 运行宿主 {
         let 指纹 = 内容指纹(None, &文本);
         let mut 活动 = self.活动.lock().await;
         let 是否有空闲 = 活动.is_none() && !*self.停止.borrow();
-        match self.预留(&身份, 指纹, false, 是否有空闲).await {
+        match self.预留(&身份, 指纹, false, 是否有空闲, None).await {
             Ok(None) => {}
             Ok(Some(回执)) => {
                 return Self::回送(回执, 活动.as_ref());
@@ -134,7 +159,7 @@ impl 运行宿主 {
         let (完成, 结束) = watch::channel(false);
         *活动 = Some(活动任务 {
             身份: 身份.clone(),
-            插话: 发送,
+            控制: 发送,
             结束,
         });
 
@@ -153,22 +178,36 @@ impl 运行宿主 {
     pub(crate) async fn 插话(
         &self, 身份: 操作身份, 轮次: String, 文本: String
     ) -> QueryReply {
-        let 指纹 = 内容指纹(Some(&轮次), &文本);
+        self.控制(身份, 轮次, 控制动作::插话(文本)).await
+    }
+
+    pub(crate) async fn 取消(&self, 身份: 操作身份, 轮次: String) -> QueryReply {
+        self.控制(身份, 轮次, 控制动作::中断).await
+    }
+
+    async fn 控制(
+        &self, 身份: 操作身份, 轮次: String, 动作: 控制动作
+    ) -> QueryReply {
+        let 指纹 = match &动作 {
+            控制动作::插话(文本) => 内容指纹(Some(&轮次), 文本),
+            控制动作::中断 => 内容指纹(Some(&轮次), ""),
+        };
         let 活动 = self.活动.lock().await;
-        let 发送 = 活动
+        let 任务 = 活动
             .as_ref()
-            .filter(|任务| 任务.身份.对端 == 身份.对端 && 任务.身份.会话 == 身份.会话)
-            .and_then(|任务| 任务.插话.try_reserve().ok());
-        match self.预留(&身份, 指纹, true, 发送.is_some()).await {
+            .filter(|任务| 任务.身份.对端 == 身份.对端 && 任务.身份.会话 == 身份.会话);
+        let 发送 = 任务.and_then(|任务| 任务.控制.try_reserve().ok());
+        let 所属任务 = 任务.map(|任务| 任务.身份.请求.clone());
+        match self.预留(&身份, 指纹, true, 发送.is_some(), 所属任务).await {
             Ok(None) => {}
             Ok(Some(回执)) => return Self::回送(回执, 活动.as_ref()),
             Err(错误) => return 错误,
         }
         if let Some(发送) = 发送 {
-            发送.send(插话请求 {
+            发送.send(控制请求 {
                 身份: 身份.clone(),
                 轮次,
-                文本,
+                动作,
             });
         }
         状态回执(&身份, 状态::Accepted)
@@ -189,14 +228,62 @@ impl 运行宿主 {
         }
     }
 
+    pub(crate) async fn 结果(&self, 身份: 操作身份, 偏移: u64) -> QueryReply {
+        let 文件 = self.文件.clone();
+        let 结果 = tokio::task::spawn_blocking(move || -> Result<_, QueryReply> {
+            let (_锁, 记录) = 文件
+                .加锁读取::<回执>()
+                .map_err(|_| QueryReply::RuntimeUnavailable)?;
+            let Some(回执) = 记录.into_iter().find(|项| 项.身份 == 身份 && !项.控制)
+            else {
+                return Err(QueryReply::AccessDenied);
+            };
+            let 状态::Completed(终态) = 回执.状态 else {
+                return Err(QueryReply::ResultUnavailable);
+            };
+            let Some(长度) = 终态["outputBytes"].as_u64() else {
+                return Err(QueryReply::ResultUnavailable);
+            };
+            if 终态["outputAvailable"] != true {
+                return Err(QueryReply::ResultUnavailable);
+            }
+            let 文件名 = serde_json::to_vec(&身份).map_err(|_| QueryReply::RuntimeUnavailable)?;
+            let 文件 =
+                File::open(文件.关联文件(&文件名)).map_err(|_| QueryReply::ResultUnavailable)?;
+            let 分页 = 读取结果页(文件, 长度, 偏移).map_err(|错误| {
+                if 错误.kind() == io::ErrorKind::InvalidInput {
+                    QueryReply::InvalidResultOffset
+                } else {
+                    QueryReply::ResultUnavailable
+                }
+            })?;
+            Ok(QueryReply::Completed(json!({
+                "requestId":身份.请求, "sessionId":身份.会话, "turnId":终态["turnId"],
+                "output":分页
+            })))
+        })
+        .await;
+        match 结果 {
+            Ok(Ok(回执)) => 回执,
+            Ok(Err(错误)) => 错误,
+            Err(_) => QueryReply::RuntimeUnavailable,
+        }
+    }
+
     fn 回送(回执: 回执, 活动: Option<&活动任务>) -> QueryReply {
         let 是否活动 = 活动.is_some_and(|任务| {
             任务.身份.会话 == 回执.身份.会话
                 && 任务.身份.对端 == 回执.身份.对端
-                && (回执.插话 || 任务.身份 == 回执.身份)
+                && if 回执.控制 {
+                    回执.所属任务.as_deref() == Some(任务.身份.请求.as_str())
+                } else {
+                    任务.身份 == 回执.身份
+                }
         });
         let 状态 = match 回执.状态 {
-            状态::Accepted | 状态::Running(_) if !是否活动 => 状态::OutcomeUnknown,
+            状态::Accepted | 状态::Running(_) | 状态::InterruptRequested(_) if !是否活动 => {
+                状态::OutcomeUnknown
+            }
             其余 => 其余,
         };
         状态回执(&回执.身份, 状态)
@@ -206,8 +293,9 @@ impl 运行宿主 {
         &self,
         身份: &操作身份,
         指纹: [u8; 32],
-        插话: bool,
+        控制: bool,
         允许新请求: bool,
+        所属任务: Option<String>,
     ) -> Result<Option<回执>, QueryReply> {
         let 身份 = 身份.clone();
         let 文件 = self.文件.clone();
@@ -220,7 +308,7 @@ impl 运行宿主 {
                 .position(|项| 项.身份.对端 == 身份.对端 && 项.身份.请求 == 身份.请求)
             {
                 let 已有 = 记录.swap_remove(已有);
-                return if 已有.身份 == 身份 && 已有.插话 == 插话 && 已有.指纹 == 指纹
+                return if 已有.身份 == 身份 && 已有.控制 == 控制 && 已有.指纹 == 指纹
                 {
                     Ok(Some(已有))
                 } else {
@@ -233,7 +321,8 @@ impl 运行宿主 {
             记录.push(回执 {
                 身份,
                 指纹,
-                插话,
+                控制,
+                所属任务,
                 状态: 状态::Accepted,
             });
             文件
@@ -250,11 +339,36 @@ impl 运行宿主 {
         let 文件 = self.文件.clone();
         tokio::task::spawn_blocking(move || {
             let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
-            let 项 = 记录
-                .iter_mut()
-                .find(|项| 项.身份 == 身份)
+            let 索引 = 记录
+                .iter()
+                .position(|项| 项.身份 == 身份)
                 .ok_or(io::ErrorKind::NotFound)?;
-            项.状态 = 状态;
+            let 状态 = match 状态 {
+                状态::Completed(终态) => {
+                    let 全文 = 终态["text"].as_str().unwrap_or_default();
+                    let 正文长度 = 全文.len() as u64;
+                    let 已用 = 记录
+                        .iter()
+                        .filter_map(|项| match &项.状态 {
+                            状态::Completed(值) if 值["outputAvailable"] == true => {
+                                值["outputBytes"].as_u64()
+                            }
+                            _ => None,
+                        })
+                        .fold(0u64, u64::saturating_add);
+                    let 文件名 = serde_json::to_vec(&身份)?;
+                    let 可读取 = 已用.saturating_add(正文长度) <= 结果存储预算
+                        && 文件
+                            .原子写入(&文件.关联文件(&文件名), 全文.as_bytes())
+                            .is_ok();
+                    let mut 摘要 = 压缩结果(终态);
+                    摘要["outputBytes"] = json!(正文长度);
+                    摘要["outputAvailable"] = json!(可读取);
+                    状态::Completed(摘要)
+                }
+                其余 => 其余,
+            };
+            记录[索引].状态 = 状态;
             文件.保存(&记录)
         })
         .await
@@ -267,7 +381,7 @@ impl 运行宿主 {
         信任: Arc<DeviceTrustStore>,
         身份: &操作身份,
         文本: String,
-        插话: mpsc::Receiver<插话请求>,
+        控制: mpsc::Receiver<控制请求>,
         停止: watch::Receiver<bool>,
     ) -> 状态 {
         let Ok(守卫) = acquire_bounded(
@@ -294,7 +408,7 @@ impl 运行宿主 {
         let mut 失权 = 守卫.subscribe_loss();
         let 状态 = tokio::select! {
             结果 = self.运行轮次(
-                &项目, &信任, 身份, 文本, &mut 引擎, 插话, 停止,
+                &项目, &信任, 身份, 文本, &mut 引擎, 控制, 停止,
             ) => 结果,
             _ = 失权.wait_for(|已失权| *已失权) => 状态::OutcomeUnknown,
         };
@@ -319,7 +433,7 @@ impl 运行宿主 {
         身份: &操作身份,
         文本: String,
         引擎: &mut AppServerProcess,
-        mut 插话: mpsc::Receiver<插话请求>,
+        mut 控制: mpsc::Receiver<控制请求>,
         mut 停止: watch::Receiver<bool>,
     ) -> 状态 {
         if *停止.borrow() || !项目.任务仍获准(信任, 身份.对端).await {
@@ -358,17 +472,31 @@ impl 运行宿主 {
             return 状态::OutcomeUnknown;
         }
         let mut 编号 = 5;
-        let mut 待确认: Option<待确认插话> = None;
+        let mut 待确认: Option<待确认控制> = None;
+        let mut 待中断: Option<等待中断终态> = None;
         loop {
             if 待确认.is_none()
                 && let Some(结果) = 聚合.结果()
             {
-                return 状态::Completed(压缩结果(结果));
+                if let Some(项) = 待中断.take() {
+                    let 状态 = if 结果["status"] == "interrupted" {
+                        状态::Interrupted(轮次.into())
+                    } else {
+                        状态::Rejected
+                    };
+                    let _ = self.更新(&项.身份, 状态).await;
+                }
+                控制.close();
+                while let Ok(项) = 控制.try_recv() {
+                    let _ = self.更新(&项.身份, 状态::Rejected).await;
+                }
+                return 状态::Completed(结果);
             }
             if 聚合.错误().is_some() || 聚合.工具配对已隔离() {
                 return 状态::OutcomeUnknown;
             }
             let 截止 = 待确认.as_ref().map(|项| 项.截止);
+            let 中断截止 = 待中断.as_ref().and_then(|项| 项.截止);
             tokio::select! {
                 biased;
                 _ = async { let _ = 停止.wait_for(|已停止| *已停止).await; } => return 状态::OutcomeUnknown,
@@ -377,20 +505,35 @@ impl 运行宿主 {
                         let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
                     }
                 }
-                请求项 = 插话.recv(), if 待确认.is_none() => {
+                _ = 等待截止(中断截止) => {
+                    if let Some(项) = &mut 待中断 {
+                        项.截止 = None;
+                        let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
+                    }
+                }
+                请求项 = 控制.recv(), if 待确认.is_none() => {
                     let Some(请求项) = 请求项 else { return 状态::OutcomeUnknown };
-                    if 请求项.轮次 != 轮次 || !项目.任务仍获准(信任, 身份.对端).await {
+                    if 请求项.轮次 != 轮次 || 待中断.is_some() || !项目.任务仍获准(信任, 身份.对端).await {
                         let _ = self.更新(&请求项.身份, 状态::Rejected).await;
                         continue;
                     }
-                    let Ok(引导) = 构造轮次引导(&身份.会话, 轮次, 轮次输入::文本(请求项.文本)) else {
+                    let 中断 = matches!(请求项.动作, 控制动作::中断);
+                    let 请求 = match 请求项.动作 {
+                        控制动作::插话(文本) => 构造轮次引导(&身份.会话, 轮次, 轮次输入::文本(文本)),
+                        控制动作::中断 => 构造轮次请求(
+                            &身份.会话,
+                            轮次动作::取消 { 轮次: 轮次.into() },
+                            serde_json::Map::new(),
+                        ),
+                    };
+                    let Ok(请求) = 请求 else {
                         let _ = self.更新(&请求项.身份, 状态::Rejected).await;
                         continue;
                     };
-                    let 帧 = json!({"id":编号, "method":引导.方法, "params":引导.参数});
+                    let 帧 = json!({"id":编号, "method":请求.方法, "params":请求.参数});
                     if matches!(timeout(操作时限, 引擎.send(&帧)).await, Ok(Ok(()))) {
-                        待确认 = Some(待确认插话 {
-                            身份: 请求项.身份, 编号, 截止: Instant::now() + 操作时限,
+                        待确认 = Some(待确认控制 {
+                            身份: 请求项.身份, 编号, 截止: Instant::now() + 操作时限, 中断,
                         });
                         编号 += 1;
                     } else {
@@ -404,9 +547,15 @@ impl 运行宿主 {
                     }
                     Ok(AppServerEvent::Response(响应)) => {
                         if let Some(项) = 待确认.take_if(|项| 响应["id"].as_u64() == Some(项.编号)) {
-                            let 状态 = 插话回执(&响应, 轮次);
+                            let 状态 = 控制回执(&响应, 轮次, 项.中断);
                             if matches!(状态, 状态::Steered(_)) {
                                 聚合.引导成功(轮次);
+                            }
+                            if matches!(状态, 状态::InterruptRequested(_)) {
+                                待中断 = Some(等待中断终态 {
+                                    身份: 项.身份.clone(),
+                                    截止: Some(Instant::now() + 操作时限),
+                                });
                             }
                             let _ = self.更新(&项.身份, 状态).await;
                         }
@@ -505,6 +654,33 @@ fn 压缩结果(结果: Value) -> Value {
     json!({"turnId":结果["turnId"],"status":结果["status"],"text":&全文[..最大长度],"truncated":最大长度 < 原文.len()})
 }
 
+fn 读取结果页(mut 文件: File, 长度: u64, 偏移: u64) -> io::Result<Value> {
+    if 文件.metadata()?.len() != 长度 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if 偏移 > 长度 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    文件.seek(SeekFrom::Start(偏移))?;
+    let mut 字节 = vec![0; (长度 - 偏移).min(分页字节 as u64) as usize];
+    文件.read_exact(&mut 字节)?;
+    let 文本 = match std::str::from_utf8(&字节) {
+        Ok(文本) => 文本,
+        Err(错误)
+            if 错误.error_len().is_none()
+                && 错误.valid_up_to() > 0
+                && 偏移 + (字节.len() as u64) < 长度 =>
+        {
+            std::str::from_utf8(&字节[..错误.valid_up_to()]).map_err(io::Error::other)?
+        }
+        Err(_) => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    let 下页 = 偏移 + 文本.len() as u64;
+    Ok(
+        json!({"offset":偏移,"nextOffset":(下页 < 长度).then_some(下页),"totalBytes":长度,"text":文本}),
+    )
+}
+
 async fn 等待截止(截止: Option<Instant>) {
     match 截止 {
         Some(截止) => sleep_until(截止).await,
@@ -512,9 +688,14 @@ async fn 等待截止(截止: Option<Instant>) {
     }
 }
 
-fn 插话回执(响应: &Value, 轮次: &str) -> 状态 {
+fn 控制回执(响应: &Value, 轮次: &str, 中断: bool) -> 状态 {
     match (响应.get("result"), 响应.get("error")) {
-        (Some(值), None) if 值["turnId"].as_str() == Some(轮次) => 状态::Steered(轮次.into()),
+        (Some(值), None) if 中断 && 值.as_object().is_some_and(|对象| 对象.is_empty()) => {
+            状态::InterruptRequested(轮次.into())
+        }
+        (Some(值), None) if !中断 && 值["turnId"].as_str() == Some(轮次) => {
+            状态::Steered(轮次.into())
+        }
         (None, Some(错误)) if 错误["code"] == -32601 => 状态::RuntimeUnsupported,
         (None, Some(错误)) if 错误["code"].is_number() => 状态::Rejected,
         _ => 状态::OutcomeUnknown,
@@ -528,17 +709,67 @@ mod tests {
     #[test]
     fn 拒绝跨轮次插话且保留协议不支持状态() {
         assert!(matches!(
-            插话回执(&json!({"id":5,"result":{"turnId":"other"}}), "expected"),
+            控制回执(
+                &json!({"id":5,"result":{"turnId":"other"}}),
+                "expected",
+                false
+            ),
             状态::OutcomeUnknown
         ));
         assert!(matches!(
-            插话回执(&json!({"id":5,"error":{"code":-32601}}), "expected"),
+            控制回执(&json!({"id":5,"error":{"code":-32601}}), "expected", false),
             状态::RuntimeUnsupported
         ));
         assert!(matches!(
-            插话回执(&json!({"id":5,"result":{"turnId":"expected"}}), "expected"),
+            控制回执(&json!({"id":5,"result":{"turnId":"expected"}}), "expected", false),
             状态::Steered(轮次) if 轮次 == "expected"
         ));
+    }
+
+    #[test]
+    fn 中断响应只确认请求已提交() {
+        assert!(matches!(
+            控制回执(&json!({"id":5,"result":{}}), "expected", true),
+            状态::InterruptRequested(轮次) if 轮次 == "expected"
+        ));
+        assert!(matches!(
+            控制回执(
+                &json!({"id":5,"result":{"turnId":"expected"}}),
+                "expected",
+                true
+            ),
+            状态::OutcomeUnknown
+        ));
+    }
+
+    #[test]
+    fn 同一会话的新任务不能使未结算的旧控制回执重新活动() {
+        let (控制, _) = mpsc::channel(1);
+        let (_, 结束) = watch::channel(false);
+        let 身份 = 操作身份 {
+            对端: [1; 32],
+            会话: "会话".into(),
+            请求: "操作".into(),
+        };
+        let 活动 = 活动任务 {
+            身份: 操作身份 {
+                请求: "新任务".into(),
+                ..身份.clone()
+            },
+            控制,
+            结束,
+        };
+        let 回执 = 回执 {
+            身份,
+            指纹: [0; 32],
+            控制: true,
+            所属任务: Some("旧任务".into()),
+            状态: 状态::InterruptRequested("旧轮次".into()),
+        };
+        let QueryReply::Completed(结果) = 运行宿主::回送(回执, Some(&活动)) else {
+            panic!("缺少控制回执");
+        };
+        assert_eq!(结果["task"]["state"], "outcomeUnknown");
     }
 
     #[test]
@@ -548,5 +779,33 @@ mod tests {
         );
         assert_eq!(结果["truncated"], true);
         assert!(serde_json::to_vec(&结果).unwrap().len() < 4096);
+    }
+
+    #[test]
+    fn 正文分页完整覆盖多字节内容并拒绝无效偏移() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 路径 = std::env::temp_dir().join(format!(
+            "twinny-lan-output-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        let 原文 = format!("{}{}", "a".repeat(511), "界🙂\"\n".repeat(700));
+        std::fs::write(&路径, &原文).unwrap();
+        let 读取 = |偏移| 读取结果页(File::open(&路径).unwrap(), 原文.len() as u64, 偏移);
+        assert_eq!(读取(512).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let mut 拼接 = String::new();
+        let mut 偏移 = 0;
+        loop {
+            let 页 = 读取(偏移).unwrap();
+            assert!(serde_json::to_vec(&页).unwrap().len() < 4096);
+            拼接.push_str(页["text"].as_str().unwrap());
+            match 页["nextOffset"].as_u64() {
+                Some(下页) => 偏移 = 下页,
+                None => break,
+            }
+        }
+        assert_eq!(拼接, 原文);
+        assert_eq!(读取(原文.len() as u64).unwrap()["text"], "");
+        std::fs::remove_file(路径).unwrap();
     }
 }

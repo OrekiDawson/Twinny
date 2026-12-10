@@ -61,12 +61,24 @@ pub enum RemoteQuery {
         session_id: String,
         request_id: String,
     },
+    Result {
+        project: String,
+        session_id: String,
+        request_id: String,
+        offset: u64,
+    },
     Steer {
         project: String,
         session_id: String,
         request_id: String,
         turn_id: String,
         text: String,
+    },
+    Cancel {
+        project: String,
+        session_id: String,
+        request_id: String,
+        turn_id: String,
     },
 }
 
@@ -96,7 +108,17 @@ impl RemoteQuery {
                 request_id,
                 ..
             }
+            | Self::Result {
+                project,
+                request_id,
+                ..
+            }
             | Self::Steer {
+                project,
+                request_id,
+                ..
+            }
+            | Self::Cancel {
                 project,
                 request_id,
                 ..
@@ -108,7 +130,9 @@ impl RemoteQuery {
         match self {
             Self::Run { session_id, .. }
             | Self::Task { session_id, .. }
-            | Self::Steer { session_id, .. } => Some(session_id),
+            | Self::Result { session_id, .. }
+            | Self::Steer { session_id, .. }
+            | Self::Cancel { session_id, .. } => Some(session_id),
             _ => None,
         }
     }
@@ -118,6 +142,7 @@ impl RemoteQuery {
             Self::Create { name, .. } => 合法会话名(name),
             Self::Run { text, .. } => 合法任务文本(text),
             Self::Steer { turn_id, text, .. } => 合法轮次(turn_id) && 合法任务文本(text),
+            Self::Cancel { turn_id, .. } => 合法轮次(turn_id),
             _ => true,
         }
     }
@@ -134,6 +159,8 @@ pub enum QueryReply {
     OutcomeUnknown,
     RequestConflict,
     CapacityExceeded,
+    ResultUnavailable,
+    InvalidResultOffset,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -333,8 +360,10 @@ impl RemoteProject {
                 return QueryReply::AccessDenied;
             };
             if !self.获准(peer, DeviceCapability::TasksRun).await
-                || (!matches!(request, RemoteQuery::Task { .. })
-                    && !self.由该设备按指定组合创建(peer, &会话).await)
+                || (!matches!(
+                    request,
+                    RemoteQuery::Task { .. } | RemoteQuery::Result { .. }
+                ) && !self.由该设备按指定组合创建(peer, &会话).await)
             {
                 return QueryReply::AccessDenied;
             }
@@ -348,7 +377,9 @@ impl RemoteProject {
                     宿主.开始(self.clone(), peer.信任库(), 身份, text).await
                 }
                 RemoteQuery::Task { .. } => 宿主.查询(身份).await,
+                RemoteQuery::Result { offset, .. } => 宿主.结果(身份, offset).await,
                 RemoteQuery::Steer { turn_id, text, .. } => 宿主.插话(身份, turn_id, text).await,
+                RemoteQuery::Cancel { turn_id, .. } => 宿主.取消(身份, turn_id).await,
                 _ => unreachable!(),
             };
             return if self.获准(peer, DeviceCapability::TasksRun).await {
@@ -570,6 +601,11 @@ pub async fn query(
             {
                 return Err(RemoteQueryError::InvalidRequest);
             }
+            if let RemoteQuery::Result { offset, .. } = request
+                && !核对结果页(&result["output"], *offset)
+            {
+                return Err(RemoteQueryError::InvalidRequest);
+            }
         }
         Ok(reply)
     })
@@ -583,6 +619,22 @@ fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, RemoteQueryEr
         return Err(RemoteQueryError::InvalidRequest);
     }
     Ok(bytes)
+}
+
+fn 核对结果页(页: &Value, 偏移: u64) -> bool {
+    let (Some(正文), Some(总长)) = (页["text"].as_str(), 页["totalBytes"].as_u64()) else {
+        return false;
+    };
+    let Some(结束) = 偏移.checked_add(正文.len() as u64) else {
+        return false;
+    };
+    页["offset"].as_u64() == Some(偏移)
+        && 结束 <= 总长
+        && if 结束 == 总长 {
+            页.get("nextOffset").is_some_and(Value::is_null)
+        } else {
+            结束 > 偏移 && 页["nextOffset"].as_u64() == Some(结束)
+        }
 }
 
 fn 合法项目标识(内容: &str) -> bool {
@@ -604,6 +656,20 @@ fn 合法任务文本(文本: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 客户端拒绝错位或无法前进的结果页() {
+        let 页 = serde_json::json!({"offset":0,"nextOffset":3,"totalBytes":5,"text":"界"});
+        assert!(核对结果页(&页, 0));
+        assert!(!核对结果页(&页, 1));
+        let mut 假页 = 页;
+        假页["nextOffset"] = 1.into();
+        assert!(!核对结果页(&假页, 0));
+        assert!(核对结果页(
+            &serde_json::json!({"offset":3,"nextOffset":null,"totalBytes":5,"text":"ok"}),
+            3
+        ));
+    }
 
     #[test]
     fn 请求拒绝远端路径和超限输入() {

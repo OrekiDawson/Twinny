@@ -95,7 +95,8 @@ mod 局域网查询 {
         "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
         "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>\n",
-        "twinny-agent-link lan <run|task|steer> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]",
+        "twinny-agent-link lan <run|task|steer|cancel> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]\n",
+        "twinny-agent-link lan result <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <byte-offset>",
     );
 
     pub async fn 运行(参数: &[OsString]) -> Result<(), Box<dyn Error>> {
@@ -268,12 +269,24 @@ mod 局域网查询 {
                         session_id: 标识,
                         request_id: 解析_utf8(请求)?.to_owned(),
                     },
+                    (Some("result"), [请求, 偏移]) => RemoteQuery::Result {
+                        project,
+                        session_id: 标识,
+                        request_id: 解析_utf8(请求)?.to_owned(),
+                        offset: 解析_utf8(偏移)?.parse()?,
+                    },
                     (Some("steer"), [请求, 轮次, 文本]) => RemoteQuery::Steer {
                         project,
                         session_id: 标识,
                         request_id: 解析_utf8(请求)?.to_owned(),
                         turn_id: 解析_utf8(轮次)?.to_owned(),
                         text: 解析_utf8(文本)?.to_owned(),
+                    },
+                    (Some("cancel"), [请求, 轮次]) => RemoteQuery::Cancel {
+                        project,
+                        session_id: 标识,
+                        request_id: 解析_utf8(请求)?.to_owned(),
+                        turn_id: 解析_utf8(轮次)?.to_owned(),
                     },
                     _ => return Err(用法.into()),
                 };

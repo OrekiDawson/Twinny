@@ -170,6 +170,15 @@ impl 回执文件 {
         if 内容.len() as u64 > self.字节上限 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        self.原子写入(&self.文件, &内容)
+    }
+
+    pub(crate) fn 关联文件(&self, 标识: &[u8]) -> PathBuf {
+        self.文件
+            .with_extension(format!("{:x}.txt", Sha256::digest(标识)))
+    }
+
+    pub(crate) fn 原子写入(&self, 路径: &Path, 内容: &[u8]) -> io::Result<()> {
         let mut 随机 = [0; 16];
         getrandom::fill(&mut 随机).map_err(|_| io::Error::other("receipt staging unavailable"))?;
         let 临时 = self
@@ -183,9 +192,9 @@ impl 回执文件 {
             选项.mode(0o600);
         }
         let mut 文件 = 选项.open(&临时)?;
-        let 写入 = 文件.write_all(&内容).and_then(|()| 文件.sync_all());
+        let 写入 = 文件.write_all(内容).and_then(|()| 文件.sync_all());
         drop(文件);
-        let 结果 = 写入.and_then(|()| fs::rename(&临时, &self.文件));
+        let 结果 = 写入.and_then(|()| fs::rename(&临时, 路径));
         if 结果.is_err() {
             let _ = fs::remove_file(&临时);
         }
