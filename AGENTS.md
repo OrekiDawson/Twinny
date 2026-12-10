@@ -32,6 +32,7 @@
 - **会话输入与结构化交互**：按 [项目选择与输入区](docs/acceptance/platform-matrix.md#项目选择与输入区) 组织单一项目选择器及加号菜单；按 [结构化运行时交互](docs/architecture/twinny.md#结构化运行时交互) 实现 Plan、Clarify、Approval 和 Goal。Rust 以官方协议管理请求关联和状态，界面只呈现实有能力。已有 Goal 保留会话、真实计时和成果。
 - **业务状态与故障恢复**：Rust Core 按 [业务状态与恢复](docs/policies/runtime-interactions.md#业务状态与恢复) 归并同一操作的事件并核对结果。GUI 区分消息、业务动作和运行状态，将失败影响与可执行恢复入口放在首层，技术诊断脱敏后按需展开。只有运行时证据才可标记恢复。
 - **主动核对协议与工程交互**：维护 [协议交互能力清单](docs/policies/runtime-interactions.md)，升级运行时核对官方类型和实际行为。工程事件依据真实对象、来源和证据关联 Git、GitHub、CI/CD 与 Kody。Kody 审查与回复优先归入独立审查类别，保留原始执行证据。
+- **个人助理与 Agent Link（P0）**：个人助理通过真实工具管理获准会话和委派跨设备任务。按 [Agent Link 架构](docs/architecture/agent-link.md) 复用官方 App Server，先交付本机再完成 Windows 与 Debian 双机闭环。项目身份、任务归属、设备配对、执行权限及全局 PR 额度统一管理。首个协作验收使用 WowType，随后用于 Twinny。
 
 ## 按任务加载专题规则
 
@@ -41,6 +42,7 @@
 | Rust Core、官方 Codex、兼容性、七类入口与斜杠命令 | [架构与接口](docs/architecture/twinny.md) |
 | CI、Kody、Socket、迁移守卫、合并、CD、发行 | [CI 与发行规则](docs/policies/ci-release.md) |
 | Provider、认证、凭据、代理、审批与配置迁移 | [Provider 与安全](docs/policies/供应商认证与安全规则.md) |
+| 个人助理协调、Agent 联络、跨设备协作与验收 | [Agent Link 架构](docs/architecture/agent-link.md) |
 | Tauri/MD3、安装、OS/CPU/ABI、真实平台验收 | [平台与验收矩阵](docs/acceptance/platform-matrix.md) |
 | Runner 排队、取消、超时与疑似死锁 | [CI 故障排查](docs/runbooks/CI故障排查.md) |
 
