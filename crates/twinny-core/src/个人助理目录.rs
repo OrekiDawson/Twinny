@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const 权限配置文件: &str = "assistant-permission.json";
+const 权限配置上限: usize = 1024;
 static 权限写入序号: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -31,9 +32,15 @@ impl 个人助理权限 {
         }
     }
 
-    pub fn codex新线程参数(self, 工作目录: &Path) -> Value {
+    pub fn codex新线程参数(self, 工作目录: &Path) -> io::Result<Value> {
+        let 工作目录 = 工作目录.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Codex 工作目录须为有效的 Unicode",
+            )
+        })?;
         let (沙箱, 审批, _) = self.codex策略();
-        json!({ "cwd": 工作目录, "sandbox": 沙箱, "approvalPolicy": 审批 })
+        Ok(json!({ "cwd": 工作目录, "sandbox": 沙箱, "approvalPolicy": 审批 }))
     }
 
     #[cfg(windows)]
@@ -55,14 +62,11 @@ impl 个人助理权限 {
         Ok(())
     }
 
-    /// 启动成功还须核对实际生效的权限，保留宿主及组织限制。
-    pub fn 核对线程权限(self, 响应: &Value) -> bool {
+    /// 核对官方 thread/start 响应的 result，保留宿主及组织限制。
+    pub fn 核对线程权限(self, 结果: &Value) -> bool {
         let (_, 审批, 沙箱类型) = self.codex策略();
-        响应
-            .pointer("/result/approvalPolicy")
-            .and_then(Value::as_str)
-            == Some(审批)
-            && 响应.pointer("/result/sandbox/type").and_then(Value::as_str) == Some(沙箱类型)
+        结果.get("approvalPolicy").and_then(Value::as_str) == Some(审批)
+            && 结果.pointer("/sandbox/type").and_then(Value::as_str) == Some(沙箱类型)
     }
 }
 
@@ -120,7 +124,33 @@ impl 个人助理目录 {
         let 路径 = self.数据目录.join(权限配置文件);
         match fs::symlink_metadata(&路径) {
             Ok(属性) if 属性.is_file() => {
-                let 内容 = fs::read(&路径)?;
+                let mut 选项 = OpenOptions::new();
+                选项.read(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    选项.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+                    选项.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+                }
+                let 文件 = 选项.open(&路径)?;
+                if !文件.metadata()?.is_file() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let mut 内容 = Vec::new();
+                文件
+                    .take((权限配置上限 + 1) as u64)
+                    .read_to_end(&mut 内容)?;
+                if 内容.len() > 权限配置上限 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "个人助理权限配置过大",
+                    ));
+                }
                 serde_json::from_slice(&内容)
                     .map_err(|错误| io::Error::new(io::ErrorKind::InvalidData, 错误))
             }
@@ -134,6 +164,8 @@ impl 个人助理目录 {
     }
 
     pub fn 保存权限(&self, 权限: 个人助理权限) -> io::Result<()> {
+        #[cfg(unix)]
+        let 最早已存在目录 = self.数据目录.ancestors().find(|目录| 目录.is_dir());
         fs::create_dir_all(&self.数据目录)?;
         let 编码 = serde_json::to_vec(&权限)?;
         let 时间 = SystemTime::now()
@@ -151,17 +183,30 @@ impl 个人助理目录 {
             .open(&临时)?;
         let 写入 = 文件.write_all(&编码).and_then(|()| 文件.sync_all());
         drop(文件);
-        let 结果 = 写入.and_then(|()| fs::rename(&临时, self.数据目录.join(权限配置文件)));
+        let 目标 = self.数据目录.join(权限配置文件);
+        #[cfg(windows)]
+        let 结果 = 写入.and_then(|()| twinny_win_process::持久替换文件(&临时, &目标));
+        #[cfg(not(windows))]
+        let 结果 = 写入.and_then(|()| fs::rename(&临时, &目标));
         if 结果.is_err() {
             let _ = fs::remove_file(&临时);
         }
-        结果
+        结果?;
+        #[cfg(unix)]
+        for 目录 in self.数据目录.ancestors() {
+            fs::File::open(目录)?.sync_all()?;
+            if Some(目录) == 最早已存在目录 {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// 创建持久目录，沿用已有文件和目录内容。
     pub fn 准备工作目录(&self) -> io::Result<PathBuf> {
-        fs::create_dir_all(&self.工作目录)?;
-        核验工作目录(&self.工作目录)
+        let 工作目录 = crate::project_directory::待建绝对路径(&self.工作目录)?;
+        fs::create_dir_all(&工作目录)?;
+        核验工作目录(&工作目录)
     }
 }
 
@@ -184,6 +229,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 核对已解包官方线程权限() {
+        let 结果 = json!({"thread":{"id":"assistant-thread"}, "approvalPolicy":"never", "sandbox":{"type":"dangerFullAccess"}});
+        assert!(个人助理权限::完整访问.核对线程权限(&结果));
+        assert!(!个人助理权限::只读.核对线程权限(&结果));
+        assert!(!个人助理权限::完整访问.核对线程权限(&json!({"result":结果})));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn 无法编码的工作目录返回可处理错误() {
+        use std::os::unix::ffi::OsStringExt;
+        let 目录 = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
+        assert_eq!(
+            个人助理权限::完整访问
+                .codex新线程参数(&目录)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
     fn 解析默认位置和两种覆盖并保留已有文件() {
         let 主目录 = std::env::temp_dir().join(format!(
             "twinny-personal-{}-{}",
@@ -202,6 +269,15 @@ mod tests {
         默认.保存权限(个人助理权限::工作区写入).unwrap();
         assert_eq!(默认.读取权限().unwrap(), 个人助理权限::工作区写入);
         fs::write(默认.数据目录.join(权限配置文件), "invalid").unwrap();
+        assert_eq!(
+            默认.读取权限().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        fs::write(
+            默认.数据目录.join(权限配置文件),
+            vec![b' '; 权限配置上限 + 1],
+        )
+        .unwrap();
         assert_eq!(
             默认.读取权限().unwrap_err().kind(),
             io::ErrorKind::InvalidData

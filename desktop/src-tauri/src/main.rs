@@ -920,6 +920,11 @@ async fn new_chat(scope: ChatScope, 运行时: tauri::State<'_, 活动聊天>, a
 async fn 创建活动线程(
     directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
 ) -> Result<(SessionHistory, 活动线程), &'static str> {
+    let 参数 = if let Some(权限) = 助理权限 {
+        权限.codex新线程参数(&directory).map_err(directory_error)?
+    } else {
+        json!({"cwd": directory.to_str().ok_or("directory_invalid")?})
+    };
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
@@ -930,13 +935,9 @@ async fn 创建活动线程(
         if let Some(权限) = 助理权限 {
             权限.核验受限沙箱(&mut process, 2).await?;
         }
-        let 参数 = 助理权限.map_or_else(
-            || json!({"cwd": directory}),
-            |权限| 权限.codex新线程参数(&directory),
-        );
         let response = process.request(3, "thread/start", 参数)
             .await.map_err(|_| "request_failed")?;
-        if 助理权限.is_some_and(|权限| !权限.核对线程权限(&response)) {
+        if 助理权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
             return Err("assistant_permission_unavailable");
         }
         let id = response.pointer("/result/thread/id").and_then(Value::as_str)

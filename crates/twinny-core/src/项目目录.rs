@@ -30,8 +30,8 @@ fn 系统文档目录() -> Option<PathBuf> {
     Some(PathBuf::from(路径.to_string()))
 }
 
-fn 待建绝对路径(路径: &Path) -> io::Result<PathBuf> {
-    if !路径.is_absolute() || 路径.components().any(|部分| 部分 == Component::ParentDir) {
+pub(crate) fn 待建绝对路径(路径: &Path) -> io::Result<PathBuf> {
+    if !路径.is_absolute() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "目录须为绝对路径"));
     }
     let mut 祖先 = 路径;
@@ -45,7 +45,12 @@ fn 待建绝对路径(路径: &Path) -> io::Result<PathBuf> {
                 return Ok(已解析);
             }
             Err(错误) if 错误.kind() == ErrorKind::NotFound => {
-                缺失.push(祖先.file_name().ok_or(错误)?);
+                // 已存在的祖先由文件系统解析，包括符号链接及 ..。只有普通
+                // 名称可作为尚未创建的尾部片段。
+                match 祖先.components().next_back() {
+                    Some(Component::Normal(名称)) => 缺失.push(名称),
+                    _ => return Err(错误),
+                }
                 祖先 = 祖先.parent().expect("绝对路径的子项有父目录");
             }
             Err(错误) => return Err(错误),
@@ -54,19 +59,41 @@ fn 待建绝对路径(路径: &Path) -> io::Result<PathBuf> {
 }
 
 fn 位于(路径: &Path, 根: &Path) -> bool {
-    #[cfg(windows)]
+    if 路径.starts_with(根) {
+        return true;
+    }
+    // 尚未创建的保留路径没有文件标识。Windows 与 macOS 预留其
+    // 大小写等价拼写，以免先创建项目后发生目录重用。
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let mut 分段 = 路径.components();
         根.components().all(|父| {
-            分段
-                .next()
-                .is_some_and(|子| 子.as_os_str().eq_ignore_ascii_case(父.as_os_str()))
+            分段.next().is_some_and(|子| {
+                let (子, 父) = (子.as_os_str(), 父.as_os_str());
+                match (子.to_str(), 父.to_str()) {
+                    (Some(子), Some(父)) => 名称比较形式(子) == 名称比较形式(父),
+                    _ => 子.eq_ignore_ascii_case(父),
+                }
+            })
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
-        路径.starts_with(根)
+        false
     }
+}
+
+#[cfg(windows)]
+fn 名称比较形式(名称: &str) -> String {
+    名称.to_uppercase()
+}
+
+#[cfg(target_os = "macos")]
+fn 名称比较形式(名称: &str) -> String {
+    objc2_foundation::NSString::from_str(名称)
+        .precomposedStringWithCanonicalMapping()
+        .to_string()
+        .to_lowercase()
 }
 
 fn 排除个人助理目录(路径: &Path, 助理: &Path) -> io::Result<()> {
@@ -158,13 +185,13 @@ fn 在根目录分配(根: &Path, 项目名: Option<&str>, 助理: &Path) -> io:
     let 助理 = 待建绝对路径(助理)?;
     let 根 = 待建绝对路径(根)?;
     排除个人助理目录(&根, &助理)?;
-    if let Some(名称) = 项目名 {
-        if 项目与助理重叠(&根.join(名称), &助理) {
-            return Err(io::Error::new(
-                ErrorKind::PermissionDenied,
-                "项目与个人助理目录重叠",
-            ));
-        }
+    if let Some(名称) = 项目名
+        && 项目与助理重叠(&根.join(名称), &助理)
+    {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "项目与个人助理目录重叠",
+        ));
     }
     fs::create_dir_all(&根)?;
     let 根 = 核验工作目录(&根)?;
@@ -207,6 +234,17 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "需提供系统独立解析的 Documents 路径"]
+    fn 默认项目根与系统文档目录一致() {
+        let 系统路径 =
+            std::env::var_os("TWINNY_TEST_SYSTEM_DOCUMENTS").expect("需提供 Documents 验收路径");
+        assert_eq!(
+            默认项目根目录().unwrap(),
+            PathBuf::from(系统路径).join("Codex")
+        );
+    }
+
+    #[test]
     fn 并发分配不共享目录或覆盖原有文件() {
         let 根 = std::env::temp_dir().join(format!(
             "twinny-projects-{}-{}",
@@ -241,6 +279,16 @@ mod tests {
                 .kind(),
             ErrorKind::PermissionDenied
         );
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(
+            在根目录分配(&根, Some("assistant"), &助理)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+        let 带上级 = 现有.join("..").join("Assistant");
+        assert_eq!(待建绝对路径(&带上级).unwrap(), 待建绝对路径(&助理).unwrap());
+        assert!(在根目录分配(&根, Some("Elsewhere"), &带上级).is_ok());
         assert_eq!(
             在根目录分配(&助理, None, &助理).unwrap_err().kind(),
             ErrorKind::PermissionDenied
