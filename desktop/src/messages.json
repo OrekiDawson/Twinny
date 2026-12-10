@@ -200,6 +200,12 @@
       "advanced": "Advanced"
     },
     "nativeMenuUnavailable": "Couldn’t open settings. Try again from the main window.",
+    "titleBar": {
+      "minimize": "Minimize window",
+      "maximize": "Maximize window",
+      "restore": "Restore window",
+      "close": "Close window"
+    },
     "nativeMenu": {
       "settings": "Settings",
       "about": "About Twinny",
@@ -475,6 +481,12 @@
       "advanced": "高级"
     },
     "nativeMenuUnavailable": "无法打开设置，请在主窗口重试。",
+    "titleBar": {
+      "minimize": "最小化窗口",
+      "maximize": "最大化窗口",
+      "restore": "还原窗口",
+      "close": "关闭窗口"
+    },
     "nativeMenu": {
       "settings": "设置",
       "about": "关于 Twinny",

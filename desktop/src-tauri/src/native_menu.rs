@@ -1,5 +1,6 @@
 use tauri::menu::{AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 
 const SETTINGS: &str = "settings";
 const OPEN_PROJECT: &str = "open-project";
@@ -14,6 +15,11 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
             .as_str()
             .ok_or_else(|| std::io::Error::other("missing native menu label"))
     };
+    #[cfg(windows)]
+    if app.state::<crate::window_chrome::WindowChrome>().enabled() {
+        crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
+        return Ok(());
+    }
     let settings = MenuItemBuilder::with_id(SETTINGS, label("settings")?)
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
@@ -74,6 +80,23 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
     app.set_menu(menu)?;
     #[cfg(target_os = "macos")]
     window.set_as_windows_menu_for_nsapp()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn show_about(window: tauri::WebviewWindow, locale: String) -> Result<(), &'static str> {
+    if window.label() != "main" { return Err("invalid_window"); }
+    let locale = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
+    let messages: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/messages.json")).map_err(|_| "menu_unavailable")?;
+    let labels = &messages[locale]["nativeMenu"];
+    let title = labels["about"].as_str().ok_or("menu_unavailable")?;
+    let credit = labels["fontCredit"].as_str().ok_or("menu_unavailable")?;
+    let version = window.app_handle().package_info().version.clone();
+    window.dialog().message(format!("Twinny {version}\n\n{credit}"))
+        .title(title)
+        .parent(&window)
+        .show(|_| {});
     Ok(())
 }
 

@@ -7,6 +7,7 @@ import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
 import { Icon } from "./Icon";
+import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import "./style.css";
 
@@ -169,6 +170,9 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
 
 function App() {
   const [canSend, setCanSend] = useState(false);
+  const [hostReady, setHostReady] = useState(false);
+  const [integratedTitleBar, setIntegratedTitleBar] = useState(false);
+  const titleBar = useTitleBarLayout(integratedTitleBar);
   const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
   const [窄窗口, 设置窄窗口] = useState(() => window.matchMedia("(max-width: 720px)").matches);
   const [navigationVisible, setNavigationVisible] = useState(!窄窗口);
@@ -191,7 +195,7 @@ function App() {
     };
   }, []);
   const { appearance, unavailable, locale, labels: t } = useAppearance();
-  useShowReadyWindow(!!appearance || unavailable);
+  useShowReadyWindow(hostReady && (!!appearance || unavailable));
   async function openSettings() {
     setMenuError(null);
     try {
@@ -665,10 +669,14 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    invoke<{ can_send: boolean }>("desktop_info").then(
-      value => { if (active) setCanSend(value.can_send); },
+    void invoke<{ can_send: boolean; integrated_title_bar: boolean }>("desktop_info").then(
+      value => {
+        if (!active) return;
+        setCanSend(value.can_send);
+        setIntegratedTitleBar(value.integrated_title_bar);
+      },
       () => { if (active) setMenuError("hostUnavailable"); },
-    );
+    ).finally(() => { if (active) setHostReady(true); });
     return () => { active = false; };
   }, []);
 
@@ -747,7 +755,7 @@ function App() {
   return <div className="app" onKeyDown={event => {
     if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
   }}>
-    <header className="workbench-toolbar">
+    <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
       <button type="button" className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
         aria-controls="workspace-navigation" aria-expanded={navigationVisible}
         onClick={() => {
@@ -756,7 +764,13 @@ function App() {
         }}>
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
-      <span className="workbench-title">{title}</span>
+      {integratedTitleBar && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
+        openSettings={() => void openSettings()} about={() => {
+          void invoke("show_about", { locale }).catch(() => setMenuError("menuFailed"));
+        }} />}
+      <span className="workbench-title" ref={titleBar.drag} title={title ?? undefined}>
+        <span>{title ?? (integratedTitleBar ? "Twinny" : "")}</span>
+      </span>
       {等待打开启动目标 && <button type="button" className="quiet-button icon-label"
         disabled={busy || !!活动轮次} onClick={() => void openLaunchTarget()}>
         <Icon name="project" /><span>{t.openLaunchTarget}</span>
@@ -766,6 +780,8 @@ function App() {
           if (窄窗口 && !reviewVisible) setNavigationVisible(false);
           setReviewVisible(!reviewVisible);
         }}>{t.review}</button>}
+      {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
+        maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
     </header>
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
