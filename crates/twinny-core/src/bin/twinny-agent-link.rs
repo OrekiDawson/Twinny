@@ -157,13 +157,12 @@ mod 局域网查询 {
                 let 绑定: SocketAddr = 解析_utf8(绑定)?.parse()?;
                 let (端点, 信任) =
                     LanPairingEndpoint::bind_persistent(Path::new(设备目录), 绑定).await?;
-                if 启用创建 {
-                    if let Err(错误) =
+                if 启用创建
+                    && let Err(错误) =
                         项目.enable_creation(Path::new(设备目录), 端点.id().as_bytes())
-                    {
-                        端点.close().await;
-                        return Err(错误.into());
-                    }
+                {
+                    端点.close().await;
+                    return Err(错误.into());
                 }
                 let 发现服务 = match 设备名
                     .map(|名称| LanDiscovery::advertise(&端点, 名称, &[绑定.ip()]))
