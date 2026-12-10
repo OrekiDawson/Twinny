@@ -5,7 +5,7 @@
 ## 长期规范：产品语义与架构
 
 - 优先交付可安装、可运行、可真实日常使用的端到端产品增量，而不是等待全部长期功能完备。按依赖和用户实际使用闭环划分首版与后续迭代，先完成核心生产调用链、配置隔离、会话连续性、必要交互与可靠发行；后续功能、视觉完善和非必要抽象不得阻塞已满足门禁的可用增量。每组实际接管后原子清除对应旧实现，使用真实集成及安装/更新验收判断可用性；不以首版可用替代全量目标、不降低质量门禁、不伪造验收或提前宣称正式稳定版。
-- Twinny 是面向官方 Codex 的跨平台适配与远程交互桥接工具，不是 Codex 核心功能的二次实现。官方 Codex CLI、App Server、协议及原生行为是唯一语义基准；不重做或绕过 Goal、Steer、会话恢复、上下文压缩、审批及任务完成机制。
+- Twinny 是 Rust 原生、桌面优先的跨平台 Agent Harness 与 AI 开发工作台，由官方 Codex 执行。官方 Codex CLI、App Server、协议及原生行为是唯一语义基准；不重做或绕过 Goal、Steer、会话恢复、上下文压缩、审批及任务完成机制。
 - **执行权分层**：模型和官方 Codex/Harness 在活动 Turn 内负责持续分析、执行工具与判断下一步；Twinny Rust Core 负责受控配置、事件转发、权限、会话归属及可恢复状态；原生 Goal 保持持久目标与未完成事项，仅在实际 Turn 结束后的合法边界提供必要接续。优先减少新 Turn 的重复派发，不以 Goal 反复续跑模拟一个长 Turn；活动 Turn 的 Steer 用于真实用户纠偏，不能用定时、重复指令延长模型输出。官方完成事件必须真实呈现，不绕过上游完成、暂停、取消及审批边界。直接运行官方 CLI/TUI 的执行权仍归官方，不可宣称 Twinny 可控制外部宿主的 Turn 生命周期。
 - 正式产品范围为三大宿主系统 Windows、Linux、macOS，以及七类交互入口（CLI、TUI、GUI、Web、飞书、微信、Android 接口）。
   三大系统运行同一 Rust Core。桌面 GUI 是主要人机入口，面向用户的新功能先在 GUI 交付。CLI 为自动化、脚本、第三方集成和无头运行提供完整稳定的程序化接口。TUI 作为 GUI 不可用时的备用入口，复用官方 Codex 原生终端并保持最小差异。Web 尽量复用 GUI 前端，飞书和微信面向助理通信与远程管理，Android 作为原生远程控制台。
@@ -29,7 +29,7 @@
   涉及旧 TS 生产业务的 PR 须说明为何不能直接通过 Rust 迁移解决，优先收口历史业务 PR，保留有效测试和必要修复，后续完善转入 Rust，不盲目关闭或降低门禁。
   React/TypeScript 前端、构建工具、测试基础设施及 CI/CD 脚本不受此限制，但不得借此扩张旧生产后端。
   以真实生产调用链接管、可运行功能及可下载产物衡量迁移进度，不以 Rust LOC、提交数或审查次数代替交付；全部生产业务迁移完成后，彻底退役 Node.js 后端及其运行时依赖。
-  最终生产运行不得依赖 Node.js、npm、pnpm 或 Node.js Sidecar。
+  每组从当前主干、活动 PR 和实际发行入口定位仍运行的 TS/JS。已接管的旧入口、fallback、状态机、依赖及测试与本组迁移同 PR 清除，并按实际退役范围收紧守卫。原生发行包在缺少 Node.js/npm/pnpm 的隔离环境中运行验证；仍发布的历史桥接资产单独记录其依赖。最终生产运行不依赖 Node.js、npm、pnpm 或 Node.js Sidecar。
   Desktop/Web 前端保留 TypeScript，Android 原生界面使用 Kotlin。
   复杂 CI/CD、发行管理及自动化优先使用 Python 3 标准库，GitHub Actions YAML 负责流程编排，按需使用 gh CLI；Bash/PowerShell 用于必要的平台引导，TypeScript/JavaScript 用于前端及必要构建生态。
   Python 环境及依赖统一由 uv 管理，使用标准 CPython 3.14 正式稳定版，以 .python-version 锁定具体补丁版本，pyproject.toml 声明 >=3.14,<3.15 和实际依赖，并提交 uv.lock；uv 精确版本在 pyproject.toml 统一声明；CI、正式 CD 及隔离演练的各作业使用官方 setup-uv 读取该配置并锁定同一版本，CI 启用缓存和 uv sync --locked，本地、CI、CD 与测试通过 uv run --locked 执行，依赖变化时更新锁文件。
