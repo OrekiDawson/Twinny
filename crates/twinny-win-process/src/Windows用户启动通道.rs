@@ -23,14 +23,16 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, GetAce,
+    GetSecurityDescriptorControl, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID,
+    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
     OPEN_ALWAYS, SECURITY_IDENTIFICATION,
 };
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
@@ -132,18 +134,24 @@ fn 建立服务(名称: &str, 用户: &str) -> io::Result<NamedPipeServer> {
     }
 }
 
-fn 核验对象所有者(句柄: HANDLE, 用户: &str) -> io::Result<()> {
+fn 核验对象权限(句柄: HANDLE, 用户: &str, 校验独占访问: bool) -> io::Result<()> {
     let mut 所有者 = null_mut();
     let mut 描述符 = null_mut();
+    let mut 访问列表 = null_mut();
+    let 信息 = if 校验独占访问 {
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    } else {
+        OWNER_SECURITY_INFORMATION
+    };
     // SAFETY: 句柄由调用方持有，返回的所有者 SID 指向系统分配的描述符。
     let 状态 = unsafe {
         GetSecurityInfo(
             句柄,
             SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
+            信息,
             &mut 所有者,
             null_mut(),
-            null_mut(),
+            &mut 访问列表,
             null_mut(),
             &mut 描述符,
         )
@@ -157,6 +165,33 @@ fn 核验对象所有者(句柄: HANDLE, 用户: &str) -> io::Result<()> {
             io::ErrorKind::PermissionDenied,
             "Windows launch endpoint owner mismatch",
         ));
+    }
+    if 校验独占访问 {
+        let 访问被拒绝 = || {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Twinny launch file must be private",
+            )
+        };
+        let (mut 控制, mut 版本, mut 条目) = (0, 0, null_mut());
+        // SAFETY: ACL、ACE 与控制字段均来自同一有效的 Windows 安全描述符。
+        unsafe {
+            if 访问列表.is_null()
+                || GetSecurityDescriptorControl(描述符, &mut 控制, &mut 版本) == 0
+                || 控制 & SE_DACL_PROTECTED == 0
+                || (*访问列表).AceCount != 1
+                || GetAce(访问列表, 0, &mut 条目) == 0
+                || 条目.is_null()
+                || u32::from((*条目.cast::<ACE_HEADER>()).AceType) != ACCESS_ALLOWED_ACE_TYPE
+            {
+                return Err(访问被拒绝());
+            }
+            let 条目用户 =
+                std::ptr::addr_of_mut!((*条目.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+            if sid字符串(条目用户)? != 用户 {
+                return Err(访问被拒绝());
+            }
+        }
     }
     Ok(())
 }
@@ -183,7 +218,7 @@ fn 读取或初始化端点随机名(
         return Err(io::Error::last_os_error());
     }
     let mut 文件 = unsafe { File::from_raw_handle(句柄) };
-    核验对象所有者(句柄, 用户)?;
+    核验对象权限(句柄, 用户, true)?;
     let 属性 = 文件.metadata()?;
     if !属性.is_file() || 属性.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(
@@ -282,7 +317,12 @@ impl 用户启动通道 {
             .join("Twinny.Launch.v1");
         let 截止 = Instant::now() + 启动时限;
         let 随机名 = loop {
-            match 读取或初始化端点随机名(&路径, &用户) {
+            let 发现文件 = 路径.clone();
+            let 预期用户 = 用户.clone();
+            let 任务 = tokio::task::spawn_blocking(move || {
+                读取或初始化端点随机名(&发现文件, &预期用户)
+            });
+            match timeout_at(截止, 任务).await?.map_err(io::Error::other)? {
                 Ok(随机名) => break 随机名,
                 Err(错误)
                     if 错误.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
@@ -295,18 +335,30 @@ impl 用户启动通道 {
         };
         let 后缀: String = 随机名.iter().map(|值| format!("{值:02x}")).collect();
         let 名称 = format!(r"\\.\pipe\Twinny.Launch.v1.{用户}.{后缀}");
-        Self::打开端点(&名称, &用户, 载荷).await
+        Self::按截止时间打开端点(&名称, &用户, 载荷, 截止).await
     }
 
+    #[cfg(test)]
     async fn 打开端点(名称: &str, 用户: &str, 载荷: &[u8]) -> io::Result<启动入口> {
+        Self::按截止时间打开端点(名称, 用户, 载荷, Instant::now() + 启动时限).await
+    }
+
+    async fn 按截止时间打开端点(
+        名称: &str,
+        用户: &str,
+        载荷: &[u8],
+        截止: Instant,
+    ) -> io::Result<启动入口> {
         if 载荷.len() > 最大载荷 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Windows launch payload too large",
             ));
         }
-        let 截止 = Instant::now() + 启动时限;
         loop {
+            if Instant::now() >= 截止 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             match 建立服务(名称, 用户) {
                 Ok(管道) => return Ok(启动入口::主实例(Self(管道))),
                 Err(错误)
@@ -330,7 +382,7 @@ impl 用户启动通道 {
                 }
                 Err(错误) => return Err(错误),
             };
-            核验对象所有者(客户端.as_raw_handle(), 用户)?;
+            核验对象权限(客户端.as_raw_handle(), 用户, false)?;
             允许服务激活窗口(客户端.as_raw_handle());
             if 转发启动请求(&mut 客户端, 载荷, 截止).await? {
                 return Ok(启动入口::已转发);
@@ -385,12 +437,25 @@ mod 测试 {
         let 用户 = 当前用户_sid().unwrap();
         let 路径 =
             std::env::temp_dir().join(format!("Twinny.Test.Endpoint.{}", std::process::id()));
-        File::create_new(&路径)
-            .unwrap()
-            .write_all(b"partial")
-            .unwrap();
+        读取或初始化端点随机名(&路径, &用户).unwrap();
+        File::create(&路径).unwrap().write_all(b"partial").unwrap();
         let 名称 = 读取或初始化端点随机名(&路径, &用户).unwrap();
         assert_eq!(读取或初始化端点随机名(&路径, &用户).unwrap(), 名称);
+        std::fs::remove_file(路径).unwrap();
+    }
+
+    #[test]
+    fn 拒绝所有者相同但未保护访问列表的发现文件() {
+        let 用户 = 当前用户_sid().unwrap();
+        let 路径 =
+            std::env::temp_dir().join(format!("Twinny.Test.PublicEndpoint.{}", std::process::id()));
+        File::create_new(&路径)
+            .unwrap()
+            .write_all(&[42; 随机名长度])
+            .unwrap();
+        let 错误 = 读取或初始化端点随机名(&路径, &用户).unwrap_err();
+        assert_eq!(错误.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&路径).unwrap(), [42; 随机名长度]);
         std::fs::remove_file(路径).unwrap();
     }
 
@@ -424,7 +489,7 @@ mod 测试 {
 
         let 用户 = 当前用户_sid().unwrap();
         let 名称 = format!(
-            r"\\.\pipe\Twinny.Test.CancelConnect.{}.{用户}",
+            r"\\.\pipe\Twinny.Test.取消等待连接.{}.{用户}",
             std::process::id()
         );
         let mut 通道 = 用户启动通道(建立服务(&名称, &用户).unwrap());
@@ -505,7 +570,7 @@ mod 测试 {
             panic!("first launch must own the endpoint");
         };
         let mut 客户端 = ClientOptions::new().open(&名称).unwrap();
-        let 错误 = 核验对象所有者(客户端.as_raw_handle(), &format!("{用户}-1")).unwrap_err();
+        let 错误 = 核验对象权限(客户端.as_raw_handle(), &format!("{用户}-1"), false).unwrap_err();
         assert_eq!(错误.kind(), io::ErrorKind::PermissionDenied);
         客户端.write_u32_le(最大载荷 as u32 + 1).await.unwrap();
         drop(客户端);
