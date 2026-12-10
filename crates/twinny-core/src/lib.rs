@@ -9,6 +9,8 @@ pub mod agent_device_identity;
 pub mod agent_lan_discovery;
 #[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_pairing;
+#[cfg(feature = "agent-link-lan")]
+pub mod agent_lan_query;
 pub mod agent_link;
 pub mod agent_pairing;
 pub mod agent_trust;

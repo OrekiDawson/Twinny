@@ -57,6 +57,12 @@ impl LanPairingError {
 
 pub struct LanPairingEndpoint(Endpoint);
 
+#[cfg(any(unix, windows))]
+pub fn open_device_trust(directory: &std::path::Path) -> std::io::Result<DeviceTrustStore> {
+    let key = agent_device_identity::load_or_create(directory)?;
+    DeviceTrustStore::open(directory, *key.public().as_bytes())
+}
+
 impl LanPairingEndpoint {
     #[cfg(any(unix, windows))]
     pub async fn bind_persistent(
@@ -287,7 +293,7 @@ pub enum IncomingDevice {
 pub struct VerifiedPeer {
     peer: DeviceId,
     trust: Arc<DeviceTrustStore>,
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 impl VerifiedPeer {

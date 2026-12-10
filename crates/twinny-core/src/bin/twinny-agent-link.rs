@@ -16,7 +16,13 @@ async fn 运行() -> Result<(), Box<dyn std::error::Error>> {
     let 参数: Vec<_> = std::env::args_os().skip(1).collect();
     if 参数 == ["--help"] {
         println!("{用法}");
+        #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
+        println!("{}", 局域网查询::用法);
         return Ok(());
+    }
+    #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
+    if 参数.first().is_some_and(|命令| 命令 == "lan") {
+        return 局域网查询::运行(&参数[1..]).await;
     }
     let [域开关, 域, 项目开关, 项目, 命令, 尾项 @ ..] = 参数.as_slice() else {
         return Err(用法.into());
@@ -65,4 +71,106 @@ async fn 运行() -> Result<(), Box<dyn std::error::Error>> {
 
 fn 解析_utf8(值: &OsStr) -> Result<&str, &'static str> {
     值.to_str().ok_or(用法)
+}
+
+#[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
+mod 局域网查询 {
+    use std::{collections::BTreeSet, error::Error, ffi::OsString, path::Path, sync::Arc};
+
+    use twinny_core::{
+        agent_lan_pairing::{IncomingDevice, LanPairingEndpoint, open_device_trust},
+        agent_lan_query::{RemoteProject, RemoteQuery, query},
+    };
+
+    use super::解析_utf8;
+
+    pub const 用法: &str = concat!(
+        "twinny-agent-link lan read-access <device-dir> <peer-key> <project-id> <allow|revoke>\n",
+        "twinny-agent-link lan serve-once <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
+        "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address> <project-id> <session-id>",
+    );
+
+    pub async fn 运行(参数: &[OsString]) -> Result<(), Box<dyn Error>> {
+        match 参数 {
+            [命令, 设备目录, 对端, 项目, 动作] if 命令 == "read-access" => {
+                let 对端 = 解析_utf8(对端)?.parse::<iroh::PublicKey>()?;
+                let 项目 = 解析_utf8(项目)?;
+                let 允许 = match 动作.to_str() {
+                    Some("allow") => true,
+                    Some("revoke") => false,
+                    _ => return Err(用法.into()),
+                };
+                let 信任 = open_device_trust(Path::new(设备目录))?;
+                信任.set_session_read(对端.as_bytes(), 项目, 允许)?;
+                println!("{}", serde_json::json!({"sessionRead":允许}));
+                Ok(())
+            }
+            [命令, 绑定, 设备目录, 项目, 工作树, 配置, 程序, 会话 @ ..] if 命令 == "serve-once" =>
+            {
+                let 会话 = 会话
+                    .iter()
+                    .map(|值| 解析_utf8(值).map(str::to_owned))
+                    .collect::<Result<BTreeSet<_>, _>>()?;
+                let 项目 = RemoteProject::open(
+                    解析_utf8(项目)?.to_owned(),
+                    Path::new(工作树),
+                    Path::new(配置),
+                    Path::new(程序),
+                    会话,
+                )?;
+                let (端点, 信任) = LanPairingEndpoint::bind_persistent(
+                    Path::new(设备目录),
+                    解析_utf8(绑定)?.parse()?,
+                )
+                .await?;
+                println!(
+                    "{}",
+                    serde_json::json!({"device":端点.id().to_string(),"addresses":端点.bound_addresses()})
+                );
+                let 结果 = match 端点.accept_device(Arc::new(信任)).await {
+                    Ok(IncomingDevice::Verified(节点)) => {
+                        项目.serve_once(&节点).await.map_err(Box::<dyn Error>::from)
+                    }
+                    Ok(IncomingDevice::Pairing(_)) => {
+                        Err("pair the device on the local host before querying".into())
+                    }
+                    Err(错误) => Err(错误.into()),
+                };
+                端点.close().await;
+                结果
+            }
+            [命令, 绑定, 设备目录, 对端, 地址, 项目, 会话] => {
+                let project = 解析_utf8(项目)?.to_owned();
+                let session_id = 解析_utf8(会话)?.to_owned();
+                let 请求 = match 命令.to_str() {
+                    Some("session") => RemoteQuery::Session {
+                        project,
+                        session_id,
+                    },
+                    Some("goal") => RemoteQuery::Goal {
+                        project,
+                        session_id,
+                    },
+                    _ => return Err(用法.into()),
+                };
+                let 对端 = 解析_utf8(对端)?.parse()?;
+                let 地址 = 解析_utf8(地址)?.parse()?;
+                let (端点, 信任) = LanPairingEndpoint::bind_persistent(
+                    Path::new(设备目录),
+                    解析_utf8(绑定)?.parse()?,
+                )
+                .await?;
+                let 结果 = async {
+                    let 节点 = 端点.connect_trusted(Arc::new(信任), 对端, 地址).await?;
+                    let 回执 = query(&节点, &请求).await?;
+                    println!("{}", serde_json::to_string(&回执)?);
+                    Ok::<_, Box<dyn Error>>(())
+                }
+                .await;
+                端点.close().await;
+                结果
+            }
+            _ => Err(用法.into()),
+        }
+    }
 }

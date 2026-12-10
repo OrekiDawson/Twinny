@@ -69,8 +69,8 @@ pub enum 本机查询<'a> {
 }
 
 pub struct 项目范围 {
-    工作目录: PathBuf,
-    配置域: PathBuf,
+    pub(crate) 工作目录: PathBuf,
+    pub(crate) 配置域: PathBuf,
 }
 
 impl 项目范围 {
@@ -310,7 +310,7 @@ fn 文本(值: &Value, 上限: usize) -> Option<&str> {
     })
 }
 
-fn 合法标识(内容: &str) -> bool {
+pub(crate) fn 合法标识(内容: &str) -> bool {
     !内容.is_empty()
         && 内容.len() <= 128
         && 内容
