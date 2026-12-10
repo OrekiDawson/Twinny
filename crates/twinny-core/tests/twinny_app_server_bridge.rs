@@ -22,6 +22,8 @@ fn main() {
  let mut pending_pause_prepare: Option<String> = None;
  let mut pending_delayed_goal: Option<String> = None;
  let mut 待取消订阅: Option<String> = None;
+ let mut 同批新会话 = Vec::new();
+ let mut 同批待退订 = Vec::new();
  let mut 暂存启动数量 = 0;
  let mut delayed_goal_released = false;
  let mut pause_prepare_status = "active";
@@ -59,6 +61,9 @@ fn main() {
    if let Some(编号) = 待取消订阅.take() {
     writeln!(out, "{{\"id\":{编号},\"result\":{{\"status\":\"unsubscribed\"}}}}").unwrap();
    }
+   for 编号 in 同批待退订.drain(..) {
+    writeln!(out, "{{\"id\":{编号},\"result\":{{\"status\":\"unsubscribed\"}}}}").unwrap();
+   }
   } else if line.contains("config/read") {
    if std::path::Path::new("暂停重试配置读取").exists() { continue; }
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
@@ -67,6 +72,18 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"config\":{{\"model_provider\":\"fixture\",\"model_providers\":{{\"fixture\":{字段}}}}},\"layers\":[{{\"name\":{{\"type\":\"user\",\"file\":{:?}}},\"version\":\"{版本}\",\"config\":{{}}}}]}}}}", request_id(&line), 路径.to_str().unwrap()).unwrap();
   } else if line.contains("thread/start") && std::path::Path::new("重试配置竞态").exists() {
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
+   if std::path::Path::new("同时完成重试启动").exists() {
+    assert!(line.contains("\"model_providers.fixture.request_max_retries\":3"));
+    同批新会话.push(request_id(&line).to_owned());
+    if 同批新会话.len() == 32 {
+     writeln!(std::fs::OpenOptions::new().append(true).open(&路径).unwrap(), "request_max_retries = 0").unwrap();
+     for 编号 in 同批新会话.drain(..) {
+      writeln!(out, "{{\"id\":{编号},\"result\":{{\"thread\":{{\"id\":\"provisional-thread-{编号}\"}}}}}}").unwrap();
+     }
+    }
+    out.flush().unwrap();
+    continue;
+   }
    if line.contains("\"model_providers.fixture.request_max_retries\":0") {
     writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"显式零值会话\"}}}}}}", request_id(&line)).unwrap();
     if std::path::Path::new("暂存重试启动").exists() {
@@ -93,7 +110,11 @@ fn main() {
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}", request_id(&line)).unwrap();
    if 首次 { writeln!(out, "{{\"method\":\"thread/started\",\"params\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}").unwrap(); }
   } else if line.contains("thread/unsubscribe") && line.contains("provisional-thread") {
-   待取消订阅 = Some(request_id(&line).to_owned());
+   if std::path::Path::new("同时完成重试启动").exists() {
+    同批待退订.push(request_id(&line).to_owned());
+   } else {
+    待取消订阅 = Some(request_id(&line).to_owned());
+   }
    writeln!(out, "{{\"method\":\"fixture/retry-unsubscribe-pending\"}}").unwrap();
   } else if line.contains("turn/start") && line.contains("provisional-thread") {
    std::fs::write("不应派发过期轮次", "").unwrap();
@@ -248,6 +269,8 @@ fn main() {
    } else if line.contains("lease-thread") {
     pending_recovery = Some(id.to_owned());
     writeln!(out, "{{\"method\":\"test/recovery-pending\"}}").unwrap();
+   } else if line.contains("健康目标会话") {
+    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"健康目标会话\",\"status\":\"paused\"}}}}}}").unwrap();
    } else if line.contains("missing-thread") {
     writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
    } else if line.contains("rejected-thread") {
@@ -481,6 +504,58 @@ fn 重试清理满额时允许健康会话答复审批() {
         桥.next()["message"]["method"],
         "fixture/healthy-approval-received"
     );
+    关闭并等待(&mut 桥);
+    drop(桥);
+    std::fs::remove_dir_all(根).unwrap();
+}
+
+#[test]
+fn 实际重试退订占满容量时允许读取健康会话目标() {
+    let (mut 桥, 根) = 启动重试夹具();
+    std::fs::write(根.join("同时完成重试启动"), b"").unwrap();
+    for 编号 in 2..=33 {
+        桥.send(json!({"type":"send","message":{"id":编号,"method":"thread/start","params":{}}}));
+    }
+    // 等到所有启动响应都已结算，并且每个失效会话都已进入真实退订。
+    for _ in 0..32 {
+        let 帧 = 桥.next();
+        assert_eq!(
+            帧["message"]["method"], "fixture/retry-unsubscribe-pending",
+            "{帧}"
+        );
+    }
+    桥.send(json!({"type":"send","message":{"id":34,"method":"thread/start","params":{}}}));
+    let 拒绝 = 桥.next();
+    assert_eq!(拒绝["message"]["id"], 34);
+    assert_eq!(
+        拒绝["message"]["error"]["data"]["code"],
+        "CODEX_RETRY_SETTINGS_UNAVAILABLE"
+    );
+
+    桥.send(json!({"type":"goal/read","requestId":"读健康目标","threadId":"健康目标会话","requestTimeoutMs":5000}));
+    let 读取 = 桥.next();
+    assert_eq!(读取["requestId"], "读健康目标", "{读取}");
+    assert_eq!(读取["result"]["goal"]["threadId"], "健康目标会话", "{读取}");
+    assert_eq!(读取["result"]["goal"]["status"], "paused", "{读取}");
+
+    桥.send(json!({"type":"send","message":{"id":35,"method":"test/retry-finish-unsubscribe","params":{"threadId":"missing-thread"}}}));
+    let mut 退订回执 = 0;
+    let mut 释放回执 = false;
+    for _ in 0..33 {
+        let 帧 = 桥.next();
+        if 帧["message"]["id"] == 35 {
+            释放回执 = true;
+        } else {
+            assert_eq!(
+                帧["message"]["error"]["data"]["code"], "CODEX_RETRY_SETTINGS_CHANGED",
+                "{帧}"
+            );
+            assert_eq!(帧["message"]["error"]["data"]["cleanupConfirmed"], true);
+            退订回执 += 1;
+        }
+    }
+    assert_eq!(退订回执, 32);
+    assert!(释放回执);
     关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(根).unwrap();
