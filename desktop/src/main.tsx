@@ -16,6 +16,7 @@ import { SessionPlan, type PlanProgress } from "./SessionPlan";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { ProjectActions } from "./ProjectActions";
+import { AssistantWorkspace } from "./AssistantWorkspace";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
 import { desktopPlatform, type DesktopPlatform } from "./platformUx";
@@ -136,9 +137,9 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, planMode, selectPlan, cancelPlan, reconnect }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, 首条提示, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, planMode, selectPlan, cancelPlan, reconnect }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
-  正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
+  正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; 首条提示?: string; children?: ReactNode;
   发送: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
   停止?: () => void; 等待停止?: boolean;
   goalMode: boolean; selectGoal?: () => void; cancelGoal: () => void;
@@ -159,7 +160,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     <div className="composer-surface" ref={attachments.surface}>
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
-        placeholder={goalMode ? t.goalControl.prompt : planMode ? t.planControl.prompt : 新聊天 ? t.firstPrompt : t.followupPrompt}
+        placeholder={goalMode ? t.goalControl.prompt : planMode ? t.planControl.prompt : 新聊天 ? 首条提示 ?? t.firstPrompt : t.followupPrompt}
         maxLength={65536} rows={新聊天 ? 3 : 2} />
       {(goalMode || planMode) && <div className="composer-goal-mode">
         <Icon name={goalMode ? "goal" : "plan"} />
@@ -951,6 +952,7 @@ function App() {
   }
   const session = history && sessions?.find(chat => chat.id === history.id);
   const chatTitle = session?.preview || t.sessionUntitled;
+  const assistantHome = scope?.mode === "personalAssistant" && !history && !historyError;
   const draftTarget = project ? `project:${project}` : destination;
   const chooseDestination = (value: string) => {
     if (scope) {
@@ -978,6 +980,15 @@ function App() {
       setModelOverride(choice ? { context: modelContext, choice } : null);
       setModelProblem(null);
     }} />;
+
+  const firstComposer = <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+    attachments={attachmentControls} goalMode={goalMode} selectGoal={chooseGoalMode} cancelGoal={cancelGoalMode}
+    planMode={planMode} selectPlan={choosePlanMode} cancelPlan={() => setPlanMode(false)}
+    发送受限={false} 新聊天 首条提示={assistantHome ? t.assistantTaskPrompt : undefined}
+    输入框={promptInput} 发送={() => void startNewChat()}>
+    {destinationControl}
+    {modelControl}
+  </Composer>;
 
   return <PlatformUX.Provider value={platform}><div className="app" onKeyDown={event => {
     if (!isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
@@ -1035,7 +1046,7 @@ function App() {
                 reviewLabel={t.review} reviewVisible={reviewVisible} onReview={toggleProjectReview} />}
           </li>)}</ul>}
         </nav>
-        {scope && <div className="chat-navigation">
+        {scope && (!assistantHome || searchVisible || archived) && <div className="chat-navigation">
           <div className="workspace-heading">
             <h2>{t.sessions}</h2>
             <div className="navigation-actions">
@@ -1074,17 +1085,15 @@ function App() {
       </aside>
       <section className="conversation" aria-label={t.sessions} inert={窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
-        {!history && !historyError && <div className="workspace-empty">
-          <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
-          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
-            attachments={attachmentControls} goalMode={goalMode} selectGoal={chooseGoalMode} cancelGoal={cancelGoalMode}
-            planMode={planMode} selectPlan={choosePlanMode} cancelPlan={() => setPlanMode(false)}
-            发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat()}>
-            {destinationControl}
-            {modelControl}
-          </Composer>
-          {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
-        </div>}
+        {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
+          sessions={query || archived ? null : sessions} loading={loadingSessions} busy={busy}
+          onOpen={id => void openSession(id)} onSettings={() => void openSettings()}
+          onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
+          : !history && !historyError && <div className="workspace-empty">
+            <h1>{t.welcome}</h1>
+            {firstComposer}
+            {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
+          </div>}
         {historyError && <div className="workspace-empty">
           <p role="alert">{t.historyFailed}</p>
           <button className="quiet-button" onClick={showNewChat}>{t.newChat}</button>

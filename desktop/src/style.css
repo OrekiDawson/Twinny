@@ -52,6 +52,14 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .workspace-empty { width: min(100% - 2 * var(--space-4), 760px); margin: clamp(48px, 18vh, 180px) auto var(--space-8); }
 .workspace-empty h1 { text-align: center; font-size: var(--text-display); font-weight: var(--weight-medium); margin-block-end: var(--space-6); overflow-wrap: anywhere; }
 .conversation-progress { text-align: center; }
+.assistant-workspace { display: grid; gap: var(--space-5); width: min(100% - 2 * var(--space-4), 820px); margin: clamp(24px, 9vh, 96px) auto var(--space-8); }
+.assistant-workspace-header, .assistant-history-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.assistant-workspace h1 { margin: 0; font-size: var(--text-display); font-weight: var(--weight-medium); }
+.assistant-workspace h2 { margin: 0; font-size: var(--text-title); font-weight: var(--weight-medium); }
+.assistant-workspace section > p { margin: var(--space-2) 0; color: var(--on-surface-variant); }
+.assistant-workspace .composer { margin: 0; }
+.assistant-task-list { list-style: none; padding: 0; margin: var(--space-1) 0 0; }
+.assistant-task-list button { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; }
 .conversation-content { --lane-width: min(calc(100cqi - clamp(32px, 7cqi, 88px)), 960px); display: flex; flex-direction: column; height: 100%; }
 .conversation-stream { flex: 1; min-height: 0; overflow: auto; padding-block: var(--space-6); scrollbar-gutter: stable both-edges; }
 .conversation-stream > *, .conversation-content > .composer, .chat-goal, .goal-load-error { width: var(--lane-width); max-width: 100%; margin-inline: auto; }
