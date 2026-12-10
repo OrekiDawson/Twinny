@@ -2,6 +2,14 @@
 
 本文件记录官方 Kodus CLI 当前可读取的 active 规则原文及相关审查配置；规则仍由 Kodus 管理。按其原有仓库、路径、状态和语境适用，不将其他项目专属要求扩展到 Twinny。用户明确指令及项目规范的适用范围不得擅自扩大。
 
+## 现行 GUI 专项规则
+
+Kodus CLI 已创建并按 UUID 回读「Twinny UI/UX 产品质量审查」。仓库 `1475715305`，UUID `0da0679b-f46a-4fb4-ba83-a6a8e2f43b5c`，状态 `active`，严重程度 `high`，范围 `pull-request`，路径 `**/*`。规则仅适用于实际 GUI 变更。此条为单独核验的现行规则，下方 SHA-256 仍对应此前快照。
+
+仅审查 Twinny PR 实际变化涉及的用户界面。以成熟软件产品设计师和用户体验专家的视角主动发现可执行的改进，参照 Codex Desktop、WorkBuddy、DeepSeek Harness 以及 Manus 等成熟国产 AI Agent，形成 Twinny 一致的产品语言。检查 Material Design 3、#0078D4 派生的深浅语义色、Material Symbols Rounded、内置字体字重、间距、圆角、对齐、对比度、视觉层次及新版蓝色 Twinny Logo 与应用图标的统一。核对页面与导航、项目与聊天、首页及消息输入、交付成果、个人助理、模型与权限、设置分类及 Kody 审查面板的组织，关注主要动作是否易发现、路径是否过长、默认值、控件反馈、加载、空态、失败恢复、冗余与调试化文案。核对 Codex Desktop 术语、Windows/Linux/macOS/Android/Web 的原生交互、窄窗口与高 DPI、文字截断与控件溢出、键盘、焦点、屏幕阅读器和减少动态效果。可操作控件和状态必须连接真实后端能力，检查表单堆叠、原型感、虚假状态和无功能占位。每条意见说明具体问题、用户影响、涉及组件及最小可行修复。严重可用性缺陷、功能错误、布局错误与明确违反设计规范的问题标为阻断，主观审美和一般视觉提升标为非阻断建议。具备截图能力时结合脱敏实机截图与源码，否则依据结构化实机问题及布局、样式、组件和交互源码审查，实际视觉验收由开发侧运行并核验。以 main 为基线使用 GitHub PR 的 Kody 自动审查及独立复审，结果保留在 PR 的检查和审查线程供用户查看。继续使用现有 Balanced 配置及授权额度。按实际改动范围合并重复意见，同一 HEAD 已有有效结果或正在审查时不重复触发。代码审查不得替代运行验收，保留全部既有安全、Rust、并发和业务规则。
+
+## 已记录快照
+
 内容 SHA-256：`e95600fbed784569ac59155d173d1ae91af91a36750d0b1afffe68bbe3b8ae0f`。计算方式：取两次规则查询的 active 项，保留 uuid、title、rule、status、severity、scope、path、repositoryId、directoryId、inheritance、centralizedConfig 字段并按 uuid 排序；取下列四项配置的 key、level、value 并按 key 排序；将 `{"rules": 规则数组, "settings": 配置数组}` 以键排序、UTF-8、非 ASCII 原样、无多余空白的 JSON 编码后计算 SHA-256。这不是服务端版本号。
 
 数据来源：`kodus rules view --repo-id global --json`、`kodus rules view --repo-id 1475715305 --json`、`kodus config remote show 1475715305 --json`。CLI 返回目录设置为 none；集中配置状态因当前认证不支持该查询，未验证。规则优先级未由本次 CLI 输出明确说明，不能据此推定。空路径按返回值保留，不自行推测 Glob。
