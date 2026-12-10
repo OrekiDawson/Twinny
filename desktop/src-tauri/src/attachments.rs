@@ -119,6 +119,12 @@ pub fn split_attached_text(text: &str) -> (&str, Vec<AttachedText>) {
     (text, Vec::new())
 }
 
+pub fn prompt_preview(preview: &str) -> &str {
+    preview.rsplit_once(FILE_SECTION)
+        .filter(|(_, tail)| tail.starts_with("[{\"name\":"))
+        .map_or(preview, |(prompt, _)| prompt)
+}
+
 fn read_attachment(path: &Path) -> Result<(String, String, String), &'static str> {
     let full_path = path
         .to_str()

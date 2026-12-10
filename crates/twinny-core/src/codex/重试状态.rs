@@ -40,6 +40,8 @@ pub fn 上游重试状态(参数: &Value, 引擎将重试: bool) -> Value {
             _,
         ) => "quotaExhausted",
         (Some("unauthorized"), _) | (_, Some(401 | 403)) => "authenticationOrAccessDenied",
+        (_, Some(402)) => "quotaExhausted",
+        (Some("modelNotFound"), _) | (_, Some(404)) => "modelUnavailable",
         (
             Some(
                 "cyberPolicy"
@@ -52,7 +54,8 @@ pub fn 上游重试状态(参数: &Value, 引擎将重试: bool) -> Value {
             _,
         ) => "policyDenied",
         (Some("rateLimitExceeded"), _) | (_, Some(429)) => "rateLimited",
-        (Some("serverOverloaded" | "flexUnavailable"), _) | (_, Some(502..=504)) => {
+        (Some("serverOverloaded" | "flexUnavailable" | "internalServerError"), _)
+        | (_, Some(500 | 502..=504)) => {
             "temporarilyUnavailable"
         }
         (Some("httpConnectionFailed" | "responseStreamConnectionFailed"), None) => {

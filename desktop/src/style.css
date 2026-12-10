@@ -64,6 +64,10 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .goal-details .message { overflow: auto; max-height: min(22dvh, 12rem); }
 .goal-load-error { display: flex; align-items: center; justify-content: space-between; color: var(--on-surface-variant); font-size: var(--text-label); }
 .conversation-live { color: var(--on-surface-variant); font-size: var(--text-label); }
+.provider-failure { padding: var(--space-2) var(--space-3); border-inline-start: 2px solid var(--error); background: var(--surface-raised); border-radius: var(--shape-field); }
+.provider-failure-title { margin: 0; color: var(--on-surface); }
+.provider-failure details { margin-block-start: var(--space-1); color: var(--on-surface-variant); font-size: var(--text-label); }
+.provider-failure summary { cursor: pointer; }
 .messages { display: grid; gap: var(--space-4); padding: 0; }
 .messages li { padding: var(--space-2) 0; border: 0; min-width: 0; max-width: min(100%, 76ch); }
 .messages li[data-kind="userMessage"] { justify-self: end; max-width: min(87%, 64ch); padding: var(--space-3) var(--space-4); border-radius: var(--shape-composer); background: var(--surface-message); }

@@ -10,6 +10,7 @@ import { SettingsWindow } from "./SettingsWindow";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
+import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import "./style.css";
@@ -21,7 +22,7 @@ type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
 type TurnDraft = { text: string; attachmentIds: number[] };
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
-type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean; can_send: boolean; entries: { kind: string; text: string; attachments?: { name: string; text: string }[] }[] };
+type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean; can_send: boolean; preserve_draft: boolean; entries: { kind: string; text: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
 type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
@@ -428,11 +429,16 @@ function App() {
       setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalPending", completed: "", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
     };
     try {
-      setHistory(await invoke<History>("send_turn", { id: chat.id, draft, onEvent }));
+      const updated = await invoke<History>("send_turn", { id: chat.id, draft, onEvent });
+      setHistory(updated);
       void refreshGoal(chat.id);
-      setPrompt(current => current === text ? "" : current);
-      discardDraftAttachments(draft.attachmentIds);
-      setLive(previous => ({ ...previous, items: {} }));
+      if (!updated.preserve_draft) {
+        setPrompt(current => current === text ? "" : current);
+        discardDraftAttachments(draft.attachmentIds);
+      }
+      setLive(previous => ({ ...previous, items: {},
+        status: previous.status === "turnExecutionFailed" && updated.entries.at(-1)?.problem ? "" : previous.status,
+      }));
       if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
       else if (scope && !archived) void refreshSessions(scope);
     } catch (error) {
@@ -471,7 +477,7 @@ function App() {
       const state = await invoke<string>("turn_state", { id });
       if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
       else {
-        setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false, entries: [] });
+        setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false, preserve_draft: false, entries: [] });
         setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
@@ -851,7 +857,9 @@ function App() {
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
               <span className="sr-only">{entry.kind === "userMessage" ? t.user : entry.kind === "agentMessage" ? t.assistant : t.error}</span>
-              {entry.text && <p className="message">{entry.kind === "error" ? t.turnExecutionFailed : entry.text}</p>}
+              {entry.text && <p className="message">{entry.text}</p>}
+              {entry.problem && <ProviderFailure problem={entry.problem} labels={t.providerFailure}
+                settings={index === history.entries.length - 1 ? () => void openSettings() : undefined} />}
               {entry.attachments?.map((file, index) => <details className="message-attachment" key={index}>
                 <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
                 <pre dir="auto">{file.text}</pre>

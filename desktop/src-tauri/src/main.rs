@@ -187,6 +187,7 @@ struct SessionHistory {
     recovered_user_text: Option<String>,
     recovered_draft_matches: bool,
     can_send: bool,
+    preserve_draft: bool,
     entries: Vec<HistoryEntry>,
 }
 
@@ -194,6 +195,8 @@ struct SessionHistory {
 struct HistoryEntry {
     kind: String,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<attachments::AttachedText>,
 }
@@ -355,15 +358,27 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                     } else {
                         (text.as_str(), Vec::new())
                     };
-                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), attachments });
+                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments });
                 }
             }
         }
-        if let Some(text) = turn.pointer("/error/message").and_then(Value::as_str) {
-            entries.push(HistoryEntry { kind: "error".into(), text: text.into(), attachments: Vec::new() });
+        if turn.get("error").is_some_and(Value::is_object) {
+            let problem = twinny_core::codex::重试状态::上游重试状态(turn, false);
+            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new() });
         }
     }
-    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false, can_send: false, entries })
+    Ok(SessionHistory { id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned), recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false, can_send: false, preserve_draft: false, entries })
+}
+
+fn retain_unexecuted_draft(thread: Option<&Value>, turn_id: &str) -> bool {
+    let Some(turn) = thread.and_then(|thread| thread.get("turns"))
+        .and_then(Value::as_array).and_then(|turns| turns.last()) else { return false; };
+    if turn["id"].as_str() != Some(turn_id) || turn["status"] != "failed" {
+        return false;
+    }
+    let problem = twinny_core::codex::重试状态::上游重试状态(turn, false);
+    (matches!(problem["httpStatusCode"].as_u64(), Some(401..=404)) || problem["reason"] == "modelUnavailable")
+        && turn["items"].as_array().is_some_and(|items| items.len() == 1 && items[0]["type"] == "userMessage")
 }
 
 #[tauri::command]
@@ -779,7 +794,10 @@ async fn 运行已绑定轮次(
     drop(待决策);
     let 历史编号 = if 已处理中断 { 编号 + 2 } else { 编号 + 1 };
     let response = process.request(历史编号, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
-    parse_history(response, id).map_err(|_| "result_unknown")
+    let preserve_draft = retain_unexecuted_draft(response.pointer("/result/thread"), &turn_id);
+    let mut history = parse_history(response, id).map_err(|_| "result_unknown")?;
+    history.preserve_draft = preserve_draft;
+    Ok(history)
 }
 
 fn 转发轮次通知(
@@ -838,7 +856,12 @@ fn directory_error(error: std::io::Error) -> &'static str {
 #[tauri::command]
 async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<String>, archived: Option<bool>) -> Result<SessionPage, &'static str> {
     let directory = chat_scope_directory(scope).await?;
-    查询聊天列表(Some(directory), cursor, search, archived.unwrap_or(false)).await
+    let mut page = 查询聊天列表(Some(directory), cursor, search, archived.unwrap_or(false)).await?;
+    for session in &mut page.sessions {
+        let length = attachments::prompt_preview(&session.preview).len();
+        session.preview.truncate(length);
+    }
+    Ok(page)
 }
 
 #[tauri::command]
@@ -974,6 +997,25 @@ async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 确认早期供应商拒绝后保留草稿且不展示原始响应() {
+        use super::*;
+        let mut response = json!({"result":{"thread":{
+            "id":"聊天","status":{"type":"idle"},"turns":[{
+                "id":"轮次","status":"failed","items":[{"type":"userMessage","content":[{"type":"text","text":"用户输入"}]}],
+                "error":{"message":"private test response","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}
+            }]
+        }}});
+        assert!(retain_unexecuted_draft(response.pointer("/result/thread"), "轮次"));
+        assert!(!retain_unexecuted_draft(response.pointer("/result/thread"), "另一轮次"));
+        let history = parse_history(response.clone(), "聊天").unwrap();
+        assert_eq!(history.entries.last().unwrap().problem.as_ref().unwrap()["httpStatusCode"], 401);
+        assert!(!serde_json::to_string(&history).unwrap().contains("private test response"));
+        response.pointer_mut("/result/thread/turns/0/items").unwrap().as_array_mut().unwrap()
+            .push(json!({"type":"commandExecution","status":"completed"}));
+        assert!(!retain_unexecuted_draft(response.pointer("/result/thread"), "轮次"));
+    }
+
     #[tokio::test]
     #[ignore = "需要本机官方 Codex App Server，无需模型凭据"]
     async fn 个人助理可在无版本库的独立目录创建官方聊天() {
@@ -1192,7 +1234,8 @@ fn main() {
     fn parses_history_and_rejects_mismatched_thread() {
         let response = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"question"}]},{"type":"agentMessage","text":"answer"}],"error":{"message":"failed"}}]}}});
         let history = parse_history(response.clone(), "a").unwrap();
-        assert_eq!(history.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), vec!["question", "answer", "failed"]);
+        assert_eq!(history.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), vec!["question", "answer", ""]);
+        assert_eq!(history.entries[2].problem.as_ref().unwrap()["reason"], "unknown");
         assert!(parse_history(response, "other").is_err());
         assert!(parse_history(json!({"result":{"thread":{"id":"a"}}}), "a").is_err());
     }
@@ -1386,7 +1429,7 @@ fn main() {
         drop(lease);
         let history = recover_turn_inner("fixture-session".into(), &registry).await.unwrap();
         assert_eq!(history.recovered_turn_status.as_deref(), Some("failed"));
-        assert!(history.entries.iter().any(|entry| entry.text == "fixture failure"));
+        assert!(history.entries.iter().any(|entry| entry.kind == "error" && entry.problem.is_some()));
         assert!(registry.begin("fixture-session").is_ok());
         std::fs::remove_file(path).unwrap();
     }
