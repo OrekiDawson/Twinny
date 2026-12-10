@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::{
     agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
-    agent_link::{合法标识, 本机查询, 联络错误, 项目范围},
+    agent_link::{本机查询, 联络错误, 规范会话标识, 项目范围},
     agent_trust::{DeviceCapability, DeviceTrustStore},
 };
 
@@ -161,15 +161,18 @@ impl RemoteProject {
         program: &Path,
         sessions: BTreeSet<String>,
     ) -> Result<Self, RemoteQueryError> {
-        if !合法标识(&project)
+        if !合法项目标识(&project)
             || sessions.is_empty()
             || sessions.len() > 256
-            || sessions.iter().any(|id| !合法标识(id))
             || !program.is_absolute()
             || !program.is_file()
         {
             return Err(RemoteQueryError::InvalidRegistration);
         }
+        let sessions = sessions
+            .into_iter()
+            .map(|id| 规范会话标识(&id).map_err(|_| RemoteQueryError::InvalidRegistration))
+            .collect::<Result<BTreeSet<_>, _>>()?;
         let scope = 项目范围::打开(workspace, profile)
             .map_err(|_| RemoteQueryError::InvalidRegistration)?;
         let workspace = Handle::from_path(&scope.工作目录)
@@ -202,9 +205,12 @@ impl RemoteProject {
 
     async fn dispatch(&self, peer: &VerifiedPeer, request: RemoteQuery) -> QueryReply {
         let (project, id) = request.target();
-        if !合法标识(project)
+        let Ok(id) = 规范会话标识(id) else {
+            return QueryReply::AccessDenied;
+        };
+        if !合法项目标识(project)
             || project != self.project
-            || !self.sessions.contains(id)
+            || !self.sessions.contains(&id)
             || !peer
                 .allows(project.to_owned(), DeviceCapability::SessionsRead)
                 .await
@@ -214,8 +220,8 @@ impl RemoteProject {
             return QueryReply::AccessDenied;
         }
         let operation = match &request {
-            RemoteQuery::Session { session_id, .. } => 本机查询::Session { id: session_id },
-            RemoteQuery::Goal { session_id, .. } => 本机查询::Goal { id: session_id },
+            RemoteQuery::Session { .. } => 本机查询::Session { id: &id },
+            RemoteQuery::Goal { .. } => 本机查询::Goal { id: &id },
         };
         let result = self.scope.查询(&self.program, operation).await;
         if !self.directories_still_bound().await
@@ -277,9 +283,10 @@ pub async fn query(
     request: &RemoteQuery,
 ) -> Result<QueryReply, RemoteQueryError> {
     let (project, id) = request.target();
-    if !合法标识(project) || !合法标识(id) {
+    if !合法项目标识(project) {
         return Err(RemoteQueryError::InvalidRequest);
     }
+    let id = 规范会话标识(id).map_err(|_| RemoteQueryError::InvalidRequest)?;
     let payload = encode(request, REQUEST_BYTES)?;
     tokio::time::timeout(REMOTE_TIMEOUT, async {
         let (mut send, mut recv) = peer
@@ -302,7 +309,7 @@ pub async fn query(
                 RemoteQuery::Session { .. } => "id",
                 RemoteQuery::Goal { .. } => "sessionId",
             };
-            if result[key].as_str() != Some(id) {
+            if result[key].as_str() != Some(id.as_str()) {
                 return Err(RemoteQueryError::InvalidRequest);
             }
         }
@@ -318,6 +325,14 @@ fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, RemoteQueryEr
         return Err(RemoteQueryError::InvalidRequest);
     }
     Ok(bytes)
+}
+
+fn 合法项目标识(内容: &str) -> bool {
+    !内容.is_empty()
+        && 内容.len() <= 128
+        && 内容
+            .bytes()
+            .all(|字符| 字符.is_ascii_alphanumeric() || b"-_".contains(&字符))
 }
 
 #[cfg(test)]
@@ -359,9 +374,14 @@ mod tests {
             &workspace,
             &profile,
             &program,
-            BTreeSet::from(["one".into()]),
+            BTreeSet::from(["019c0000000070008000000000000012".into()]),
         )
         .unwrap();
+        assert!(
+            scope
+                .sessions
+                .contains("019c0000-0000-7000-8000-000000000012")
+        );
         assert!(scope.directories_still_bound().await);
         std::fs::rename(&workspace, root.join("previous")).unwrap();
         std::fs::create_dir(&workspace).unwrap();
