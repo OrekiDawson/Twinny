@@ -117,6 +117,12 @@ P0 配对专项使用独立 Issue/原子 PR，以当前官方 Codex 与可用的
 
 生产切换须真实验收；紧急发行回退使用已验证历史产物，不恢复已退役业务源码。
 
+## 会话工作目录
+
+开发项目默认根目录由共享 Rust 核心从 Windows Known Folder 的 Documents、Linux XDG User Directories 或 macOS 用户域 Documents 获取，再追加固定子目录 `Codex`。用户配置的根目录优先。系统未配置文档目录或目录不可用时提示用户选择有效位置。创建新项目须独占子目录名称，保留现有文件、符号链接及重定向的实际语义。项目不强制初始化 Git。
+
+个人助理默认使用 `~/.twinny/workspace`，支持 `TWINNY_HOME` 与 `TWINNY_WORKSPACE`。普通项目目录与个人助理工作目录保持隔离。个人助理默认采用当前操作系统用户权限下的完整访问，用户可主动切换到工作区写入或只读。启动后检查官方 Codex 返回的沙箱和审批策略。Windows 降权依赖可用的原生沙箱。
+
 ## 阶段任务：七类交互入口
 
 桌面 GUI 与 Web 固定以 [CodexMonitor](https://github.com/Dimillian/CodexMonitor)（MIT）为首选复用基底；按 AGENTS.md 的前端复用边界执行。

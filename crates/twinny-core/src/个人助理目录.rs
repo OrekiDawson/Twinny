@@ -1,0 +1,234 @@
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const 权限配置文件: &str = "assistant-permission.json";
+static 权限写入序号: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum 个人助理权限 {
+    #[default]
+    #[serde(rename = "fullAccess")]
+    完整访问,
+    #[serde(rename = "workspaceWrite")]
+    工作区写入,
+    #[serde(rename = "readOnly")]
+    只读,
+}
+
+impl 个人助理权限 {
+    fn codex策略(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::完整访问 => ("danger-full-access", "never", "dangerFullAccess"),
+            Self::工作区写入 => ("workspace-write", "on-request", "workspaceWrite"),
+            Self::只读 => ("read-only", "on-request", "readOnly"),
+        }
+    }
+
+    pub fn codex新线程参数(self, 工作目录: &Path) -> Value {
+        let (沙箱, 审批, _) = self.codex策略();
+        json!({ "cwd": 工作目录, "sandbox": 沙箱, "approvalPolicy": 审批 })
+    }
+
+    #[cfg(windows)]
+    pub async fn 核验受限沙箱(
+        self,
+        引擎: &mut crate::codex::app_server::AppServerProcess,
+        请求编号: u64,
+    ) -> Result<(), &'static str> {
+        if self == Self::完整访问 {
+            return Ok(());
+        }
+        let 响应 = 引擎
+            .request(请求编号, "windowsSandbox/readiness", Value::Null)
+            .await
+            .map_err(|_| "assistant_sandbox_not_ready")?;
+        if 响应.pointer("/result/status").and_then(Value::as_str) != Some("ready") {
+            return Err("assistant_sandbox_not_ready");
+        }
+        Ok(())
+    }
+
+    /// 启动成功还须核对实际生效的权限，保留宿主及组织限制。
+    pub fn 核对线程权限(self, 响应: &Value) -> bool {
+        let (_, 审批, 沙箱类型) = self.codex策略();
+        响应
+            .pointer("/result/approvalPolicy")
+            .and_then(Value::as_str)
+            == Some(审批)
+            && 响应.pointer("/result/sandbox/type").and_then(Value::as_str) == Some(沙箱类型)
+    }
+}
+
+pub struct 个人助理目录 {
+    数据目录: PathBuf,
+    pub 工作目录: PathBuf,
+}
+
+impl 个人助理目录 {
+    /// 跟随实际账户主目录，解析当前进程的 Twinny 路径覆盖。
+    pub fn 从环境解析() -> io::Result<Self> {
+        Self::解析(
+            dirs::home_dir().as_deref(),
+            std::env::var_os("TWINNY_HOME"),
+            std::env::var_os("TWINNY_WORKSPACE"),
+        )
+    }
+
+    fn 解析(
+        主目录: Option<&Path>,
+        数据覆盖: Option<OsString>,
+        工作区覆盖: Option<OsString>,
+    ) -> io::Result<Self> {
+        let 解析覆盖 = |覆盖: OsString| -> io::Result<PathBuf> {
+            let 路径 = PathBuf::from(覆盖);
+            if 路径.is_absolute() {
+                return Ok(路径);
+            }
+            if let Ok(后缀) = 路径.strip_prefix("~") {
+                return Ok(主目录
+                    .ok_or_else(|| io::Error::other("用户主目录不可用"))?
+                    .join(后缀));
+            }
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Twinny 路径须为绝对路径或以 ~/ 开头",
+            ))
+        };
+        let 数据目录 = match 数据覆盖 {
+            Some(覆盖) => 解析覆盖(覆盖)?,
+            None => 主目录
+                .ok_or_else(|| io::Error::other("用户主目录不可用"))?
+                .join(".twinny"),
+        };
+        let 工作目录 = match 工作区覆盖 {
+            Some(覆盖) => 解析覆盖(覆盖)?,
+            None => 数据目录.join("workspace"),
+        };
+        Ok(Self {
+            数据目录, 工作目录
+        })
+    }
+
+    pub fn 读取权限(&self) -> io::Result<个人助理权限> {
+        let 路径 = self.数据目录.join(权限配置文件);
+        match fs::symlink_metadata(&路径) {
+            Ok(属性) if 属性.is_file() => {
+                let 内容 = fs::read(&路径)?;
+                serde_json::from_slice(&内容)
+                    .map_err(|错误| io::Error::new(io::ErrorKind::InvalidData, 错误))
+            }
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "个人助理权限配置须为普通文件",
+            )),
+            Err(错误) if 错误.kind() == io::ErrorKind::NotFound => Ok(个人助理权限::default()),
+            Err(错误) => Err(错误),
+        }
+    }
+
+    pub fn 保存权限(&self, 权限: 个人助理权限) -> io::Result<()> {
+        fs::create_dir_all(&self.数据目录)?;
+        let 编码 = serde_json::to_vec(&权限)?;
+        let 时间 = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let 序号 = 权限写入序号.fetch_add(1, Ordering::Relaxed);
+        let 临时 = self.数据目录.join(format!(
+            ".{权限配置文件}.{}.{时间}.{序号}.tmp",
+            std::process::id()
+        ));
+        let mut 文件 = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&临时)?;
+        let 写入 = 文件.write_all(&编码).and_then(|()| 文件.sync_all());
+        drop(文件);
+        let 结果 = 写入.and_then(|()| fs::rename(&临时, self.数据目录.join(权限配置文件)));
+        if 结果.is_err() {
+            let _ = fs::remove_file(&临时);
+        }
+        结果
+    }
+
+    /// 创建持久目录，沿用已有文件和目录内容。
+    pub fn 准备工作目录(&self) -> io::Result<PathBuf> {
+        fs::create_dir_all(&self.工作目录)?;
+        核验工作目录(&self.工作目录)
+    }
+}
+
+/// 已指定的工作目录必须存在且可读取。检查不写入引擎或项目配置。
+pub fn 核验工作目录(目录: &Path) -> io::Result<PathBuf> {
+    if !目录.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "工作目录须为绝对路径",
+        ));
+    }
+    let 路径 = 目录.canonicalize()?;
+    // read_dir 同时检查目录类型和访问权限。
+    fs::read_dir(&路径)?;
+    Ok(路径)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 解析默认位置和两种覆盖并保留已有文件() {
+        let 主目录 = std::env::temp_dir().join(format!(
+            "twinny-personal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        fs::create_dir(&主目录).unwrap();
+        let 默认 = 个人助理目录::解析(Some(&主目录), None, None).unwrap();
+        assert_eq!(默认.工作目录, 主目录.join(".twinny/workspace"));
+        assert_eq!(默认.读取权限().unwrap(), 个人助理权限::完整访问);
+        默认.保存权限(个人助理权限::只读).unwrap();
+        assert_eq!(默认.读取权限().unwrap(), 个人助理权限::只读);
+        默认.保存权限(个人助理权限::工作区写入).unwrap();
+        assert_eq!(默认.读取权限().unwrap(), 个人助理权限::工作区写入);
+        fs::write(默认.数据目录.join(权限配置文件), "invalid").unwrap();
+        assert_eq!(
+            默认.读取权限().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        assert!(!默认.工作目录.exists());
+        let 指定根 =
+            个人助理目录::解析(Some(&主目录), Some("~/自定义 Twinny".into()), None).unwrap();
+        assert_eq!(
+            指定根.工作目录,
+            主目录.join("自定义 Twinny").join("workspace")
+        );
+        let 工作区 = 个人助理目录::解析(
+            Some(&主目录),
+            Some(主目录.join("自定义 Twinny").into_os_string()),
+            Some(主目录.join("个人文件").into_os_string()),
+        )
+        .unwrap();
+        let 目录 = 工作区.准备工作目录().unwrap();
+        let 文档 = 目录.join("笔记.md");
+        fs::write(&文档, "keep").unwrap();
+        assert_eq!(工作区.准备工作目录().unwrap(), 目录);
+        assert_eq!(fs::read_to_string(文档).unwrap(), "keep");
+        assert!(!目录.join(".git").exists());
+        assert!(!目录.join(".codex").exists());
+        assert!(核验工作目录(&主目录.join("missing")).is_err());
+        assert!(个人助理目录::解析(Some(&主目录), None, Some("relative".into())).is_err());
+        fs::remove_dir_all(主目录).unwrap();
+    }
+}

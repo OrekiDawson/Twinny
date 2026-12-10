@@ -8,6 +8,8 @@
 
 官方 Codex CLI/App Server 是唯一执行引擎。
 
+Windows 首版验证新建会话能自动分配独立的系统 Documents/Codex 项目目录，且支持已有项目、用户选择根目录及恢复系统默认。独立个人助理目录、完整访问默认值及主动降权按 [会话工作目录](../architecture/twinny.md#会话工作目录) 验收，实际权限由官方 Codex 运行时响应核对。
+
 Twinny 的正式宿主系统为 Windows、Linux、macOS，交付 CLI、TUI、GUI、Web、飞书、微信、Android 接口七类入口；长期架构与权限边界以 AGENTS.md 的产品语义与架构规则为准。
 
 P0 优先交付作者能够日常使用的 Windows 原生开发工作台，恢复真实 AD MOD 双端持续开发能力：Rust 核心生产链路、官方 Codex 会话与 Goal/Steer、Shell、并发与异常恢复（含可配置重试次数）、非默认配置域隔离、飞书远程交互、最小可用桌面 GUI、普通用户无黑框及可安装更新的真实发行产物；不依赖 Hermes 或额外通用 Agent 才能完成开发调度。
