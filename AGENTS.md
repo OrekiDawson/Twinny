@@ -4,7 +4,7 @@
 
 ## 架构与技术原则
 
-- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除退役实现并收紧迁移守卫。前端、Android 客户端及必要构建工具沿用各平台技术。见 [架构与接口](docs/architecture/twinny.md)。
+- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除退役实现并收紧迁移守卫。前端、Android 客户端及必要构建工具沿用各平台技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
 - 采用[真实项目驱动开发](docs/policies/development.md#双项目总控与真实项目驱动开发)。既有总控聊天负责 Twinny 和 WowType，项目规则、工作树、会话和发行独立。WowType 正式开发以 [Twinny 局域网最小闭环](docs/architecture/agent-link.md#首个真实双机验收) 为接入条件。
@@ -20,7 +20,7 @@
 
 ## 测试与真实验收
 
-- 功能核验用真实运行时、目标平台和适用授权 Provider。界面截图用于视觉，运行证据用于功能。测试数据、上游推断和没运行的项目按实际标注。Windows 真实 Provider 与故障注入分域。WowType 开发验收沿用[指定运行组合、恢复条件与证据口径](docs/policies/供应商认证与安全规则.md#wowtype-真实开发验收)。两项目独立维护任务书、规则与进度。详见 [平台验收](docs/acceptance/platform-matrix.md)、[Windows 证据口径](docs/windows-compatibility-acceptance.md) 和 [故障排查](docs/runbooks/CI故障排查.md)。
+- 功能核验用真实运行时、目标平台和适用授权 Provider。界面截图用于视觉，运行证据用于功能。测试数据、上游推断和没运行的项目按实际标注。Windows 真实 Provider 与故障注入分域。WowType 开发验收沿用[指定运行组合、已授权切换例外、恢复条件与证据口径](docs/policies/供应商认证与安全规则.md#wowtype-真实开发验收)。两项目独立维护任务书、规则与进度。详见 [平台验收](docs/acceptance/platform-matrix.md)、[Windows 证据口径](docs/windows-compatibility-acceptance.md) 和 [故障排查](docs/runbooks/CI故障排查.md)。
 
 ## Git、CI、Kody 与持续交付
 
@@ -29,7 +29,7 @@
 
 ## 跨平台与发布
 
-- 共用业务 UI、MD3 令牌和[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。平台差异集中在共享组件和宿主接口。应用、项目与会话操作按归属放置，外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
+- 共用业务 UI、MD3 令牌和[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。平台差异集中在共享组件和宿主接口。应用、项目与会话操作按归属放置，外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。设置按用户目的呈现，区分新会话默认与当前会话配置，先显示布局并后台加载及保存。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
 
 ## 文档维护
 
