@@ -40,3 +40,9 @@ export function formatShortcut(keys: readonly string[], platform: string) {
     accessible: formatted.map(key => key.spoken).join(" + "),
   };
 }
+
+
+export function 输入法处理按键(event: Pick<KeyboardEvent, "isComposing" | "key" | "keyCode">) {
+  // WebKit 可能在确认键的 keydown 前结束组字。229 是本机输入法已经处理的标记。
+  return event.isComposing || event.key === "Process" || event.keyCode === 229;
+}
