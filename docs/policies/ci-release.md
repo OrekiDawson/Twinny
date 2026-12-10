@@ -114,7 +114,7 @@ npm 发布不再是门禁，已有 npm 404 不再投入修复。
 
 用户已授权必要真实线上测试，使用受信任工作流中的已配置测试 Secrets，最小权限/用量，不向不可信 PR 暴露，不输出凭据，不作生产 fallback。
 
-Windows 与 Linux 实机分别验收安装、升级与卸载，系统包管理器可按需提权，日常应用以普通用户启动。覆盖 GUI、CLI、官方 TUI、Daemon、官方 App Server、模型管理、个人助理、Kody 及局域网会话协作。使用真实模型、飞书、两个会话同时执行时的目标轮次插话隔离、长跑、失败恢复与配置迁移；Windows 额外核对无黑框、Git Bash 和 PowerShell，Linux 核对 KDE、Wayland、X11 与适用原生包。
+Windows 与 Linux 实机分别验收安装、升级与卸载。Windows MSIX 等用户级渠道的三项操作均须以普通用户在不提权的情况下完成。系统包管理器可按需提权，日常应用以普通用户启动。覆盖 GUI、CLI、官方 TUI、后台服务、官方 App Server、模型管理、个人助理、Kody 及局域网会话协作。使用真实模型和飞书，验证两个会话并发时的目标轮次插话隔离、持续运行、失败恢复与配置迁移。Windows 额外核对无黑框、Git Bash 和 PowerShell，Linux 核对 KDE、Wayland、X11 与适用原生包。
 
 未运行不得标 PASS。
 
