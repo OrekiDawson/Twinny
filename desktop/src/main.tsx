@@ -7,6 +7,8 @@ import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { coverageForResults, reviewField, sameSnapshot } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
 import { Icon } from "./Icon";
+import { ComposerAdd } from "./ComposerAdd";
+import { ProjectPicker, projectName } from "./ProjectPicker";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import "./style.css";
 
@@ -108,10 +110,6 @@ function ReviewPanel({ workspace, locale, repositories }: { workspace: string; l
   </>;
 }
 
-function projectName(directory: string) {
-  return directory.split(/[\\/]/).filter(Boolean).at(-1) ?? directory;
-}
-
 function recentProjects(): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem("twinny.projects") ?? "[]");
@@ -119,12 +117,11 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 展开的项目选项, 发送, 创建聊天, 输入框, 停止, 等待停止, attachments }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
-  发送: () => void; 创建聊天?: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
+  发送: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
   停止?: () => void; 等待停止?: boolean;
-  展开的项目选项?: ReactNode;
   attachments: {
     files: DraftAttachment[]; error: AttachmentError | null;
     pick: () => void; remove: (id: number) => void;
@@ -148,14 +145,11 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
         </li>)}
       </ul>}
       {attachments.error && <p className="attachment-error" role="alert">{t[attachments.error]}</p>}
-      {展开的项目选项}
       <div className="composer-toolbar">
         <div className="composer-context">
-          {支持发送 && <button type="button" className="quiet-button workbench-icon"
-            aria-label={t.attachFiles} title={t.attachFiles} onClick={attachments.pick}
-            disabled={操作中}><Icon name="attachFile" /></button>}
+          {支持发送 && <ComposerAdd label={t.composerAdd} attachmentLabel={t.attachFiles}
+            disabled={操作中} pickAttachment={attachments.pick} />}
           {工具区}
-          {新聊天 && !支持发送 && <button type="button" className="quiet-button composer-create" disabled={操作中} onClick={创建聊天}>{t.createEmptyChat}</button>}
         </div>
         <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
           disabled={停止 ? 等待停止 : !可以发送} aria-label={主操作名称} title={主操作名称} onClick={停止}>
@@ -211,7 +205,6 @@ function App() {
   const [destination, setDestination] = useState("new");
   const [draftProjectName, setDraftProjectName] = useState("");
   const [draftProjectRoot, setDraftProjectRoot] = useState<string | null>(null);
-  const [项目选项展开, 设置项目选项展开] = useState(false);
   const [searchVisible, setSearchVisible] = useState(false);
   const [search, setSearch] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);
@@ -533,31 +526,25 @@ function App() {
     setSearchVisible(false);
     setDraftProjectName("");
     setDraftProjectRoot(null);
-    设置项目选项展开(false);
     promptInput.current?.focus();
   }
 
   async function chooseProjectRoot() {
-    if (busy) return;
+    if (busy) return null;
     setPicking(true);
-    setSessionError(null);
     try {
-      const directory = await invoke<string | null>("pick_project_parent", { title: t.projectStorage.choose });
-      if (directory) setDraftProjectRoot(directory);
-    } catch (error) {
-      setSessionError(chatError(error, "openProjectFailed"));
+      return await invoke<string | null>("pick_project_parent", { title: t.projectStorage.choose });
     } finally {
       setPicking(false);
     }
   }
 
-  async function startNewChat(send: boolean) {
-    if (busy || (send && (!canSend || !prompt.trim()))) return;
+  async function startNewChat() {
+    if (busy || !canSend || !prompt.trim() || pendingAttachment.current) return;
     setOpening(true);
     setSessionError(null);
     try {
       let target = scope;
-      if (!target && destination === "assistant") target = { mode: "personalAssistant" };
       if (!target) {
         const directory = destination === "new" ? await invoke<string>("allocate_project", {
           parent: draftProjectRoot,
@@ -568,9 +555,9 @@ function App() {
         target = { mode: "project", directory };
       }
       const chat = await invoke<History>("new_chat", { scope: target });
-      openScope(target, true, !send);
+      openScope(target, true, false);
       setHistory(chat);
-      if (send) await sendTurn(chat, prompt, target);
+      await sendTurn(chat, prompt, target);
     } catch (error) {
       setSessionError(chatError(error, "createChatFailed"));
     } finally {
@@ -703,7 +690,7 @@ function App() {
 
   const title = scope?.mode === "personalAssistant" ? t.personalAssistant : project ? projectName(project) : null;
   const chatTitle = history && sessions?.find(chat => chat.id === history.id)?.preview;
-  const draftTarget = project ? `project:${project}` : scope?.mode === "personalAssistant" ? "assistant" : destination;
+  const draftTarget = project ? `project:${project}` : destination;
   const chooseDestination = (value: string) => {
     if (scope) {
       clearChat(true);
@@ -712,37 +699,14 @@ function App() {
     setSessionError(null);
     setDestination(value);
   };
-  const destinationControl = <>
-    <div className="destination-select">
-      <Icon name={draftTarget === "assistant" ? "assistant" : "project"} />
-      <select aria-label={t.chatDestination} value={draftTarget} disabled={busy}
-        onChange={event => {
-          if (event.target.value === "pick") void pickProject(true);
-          else chooseDestination(event.target.value);
-        }}>
-        <option value="new">{t.newProject}</option>
-        <option value="assistant">{t.personalAssistant}</option>
-        <option value="pick">{t.openProject}</option>
-        {projects.map(directory => <option key={directory} title={directory} value={`project:${directory}`}>{projectName(directory)}</option>)}
-      </select>
-      <Icon name="expand" />
-    </div>
-    {draftTarget === "new" && <button type="button" className="quiet-button project-options icon-label"
-      aria-expanded={项目选项展开} aria-controls="project-options-fields"
-      onClick={() => 设置项目选项展开(!项目选项展开)}>
-      <Icon name="expand" /><span className="button-label">{t.projectOptions}</span>
-    </button>}
-  </>;
-  const 展开的项目选项 = draftTarget === "new" && (
-      <div id="project-options-fields" className="project-options-fields" hidden={!项目选项展开}>
-        <label>{t.projectName}<input value={draftProjectName} maxLength={120} disabled={busy}
-          onChange={event => setDraftProjectName(event.target.value)} /></label>
-        {draftProjectRoot && <small className="settings-path">{draftProjectRoot}</small>}
-        <button type="button" className="quiet-button icon-label" disabled={busy} onClick={() => void chooseProjectRoot()}>
-          <Icon name="openProject" />{t.projectStorage.choose}
-        </button>
-      </div>
-  );
+  const destinationControl = scope?.mode !== "personalAssistant" && <ProjectPicker labels={t}
+    value={draftTarget} projects={projects} busy={busy} select={chooseDestination} browse={() => void pickProject(true)}
+    name={draftProjectName} root={draftProjectRoot} defaultRoot={appearance?.projectRoot ?? null}
+    chooseRoot={chooseProjectRoot} save={(name, root) => {
+      setDraftProjectName(name);
+      setDraftProjectRoot(root);
+      chooseDestination("new");
+    }} />;
 
   return <div className="app" onKeyDown={event => {
     if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
@@ -835,8 +799,8 @@ function App() {
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
-            展开的项目选项={展开的项目选项} attachments={attachmentControls}
-            发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat(true)} 创建聊天={() => void startNewChat(false)}>
+            attachments={attachmentControls}
+            发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat()}>
             {destinationControl}
           </Composer>
           {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
