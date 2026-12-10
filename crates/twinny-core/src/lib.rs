@@ -4,6 +4,8 @@
 #[path = "Kody服务.rs"]
 pub mod Kody服务;
 #[cfg(feature = "agent-link-lan")]
+pub mod agent_lan_discovery;
+#[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_pairing;
 pub mod agent_pairing;
 pub mod agent_trust;

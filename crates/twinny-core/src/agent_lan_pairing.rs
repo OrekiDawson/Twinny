@@ -176,7 +176,7 @@ impl LanPairingChannel {
     }
 }
 
-fn require_private_address(address: SocketAddr) -> Result<(), LanPairingError> {
+pub(crate) fn require_private_address(address: SocketAddr) -> Result<(), LanPairingError> {
     let private = match address.ip() {
         std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
         std::net::IpAddr::V6(ip) => {
