@@ -23,7 +23,7 @@
 ## Git、CI、Kody 与持续交付
 
 - PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。各项目额度见 [开发与协作](docs/policies/development.md#长期规范pr-范围锁定与超期强制收口)。
-- 最新 HEAD 通过适用 CI、Rust、Socket、GitHub Kody 自动审查及真实验收后按保护规则合并。Kody 采用 main 和 Balanced，重要 GUI 使用独立 UI/UX 专项复审。详见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
+- 合并时核验最新 HEAD 的 CI、Rust、Socket 和真实验收，按发行规则确认 GitHub Kody 审查覆盖当前有效差异。重要 GUI 使用独立 UI/UX 专项复审。见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
 
 ## 跨平台与发布
 
