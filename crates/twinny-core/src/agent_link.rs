@@ -80,7 +80,9 @@ impl 项目范围 {
         if 工作目录.to_str().is_none() || 配置域.to_str().is_none() {
             return Err(联络错误::ScopeUnavailable);
         }
-        Ok(Self { 工作目录, 配置域 })
+        Ok(Self {
+            工作目录, 配置域
+        })
     }
 
     pub async fn 查询(
