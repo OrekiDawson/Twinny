@@ -21,6 +21,7 @@ pub(crate) const 信任文件: &str = "agent-device-trust.json";
 pub(crate) const 旧暂存文件: &str = "agent-device-pending-pairings.json";
 pub(crate) const 暂存文件: &str = "agent-device-pending-pairings-v2.json";
 pub(crate) const 配对代次目录: &str = "agent-device-pairing-generations";
+pub(crate) const 旧配对代次文件: &str = "agent-device-pairing-generation.json";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +62,15 @@ struct 待完成配对 {
 #[serde(deny_unknown_fields)]
 struct 配对版本记录 {
     local: DeviceId,
-    peer: DeviceId,
+    #[serde(rename = "peer")]
+    对端: DeviceId,
+    #[serde(rename = "generation")]
+    配对代次: [u8; 16],
+}
+
+#[derive(Serialize)]
+struct 旧配对版本记录 {
+    local: DeviceId,
     #[serde(rename = "generation")]
     配对代次: [u8; 16],
 }
@@ -85,6 +94,8 @@ struct 配对暂存库 {
 pub struct DeviceTrustStore {
     directory: PathBuf,
     local: DeviceId,
+    #[cfg(all(windows, feature = "agent-link-lan"))]
+    _目录句柄: File,
 }
 
 impl DeviceTrustStore {
@@ -100,9 +111,13 @@ impl DeviceTrustStore {
                 "invalid trust store scope",
             ));
         }
+        #[cfg(all(windows, feature = "agent-link-lan"))]
+        let 目录句柄 = twinny_win_process::打开设备目录(directory)?;
         let store = Self {
             directory: directory.canonicalize()?,
             local,
+            #[cfg(all(windows, feature = "agent-link-lan"))]
+            _目录句柄: 目录句柄,
         };
         let _lock = store.获取锁(false)?;
         store.read()?;
@@ -130,9 +145,13 @@ impl DeviceTrustStore {
         }
         let mut 暂存库 = self.读取暂存库()?;
         let 当前 = 配对时间()?;
-        暂存库
-            .records
-            .retain(|entry| entry.expires_at > 当前 && entry.key != 配对凭证.peer);
+        暂存库.records.retain(|entry| {
+            entry.expires_at > 当前
+                && entry.key != 配对凭证.peer
+                && self
+                    .读配对版本(&entry.key)
+                    .is_ok_and(|代次| 代次 == entry.配对代次)
+        });
         if 信任.peers.len() >= 设备容量 || 暂存库.records.len() >= 设备容量 {
             return Err(io::Error::other("device trust limit reached"));
         }
@@ -318,11 +337,21 @@ impl DeviceTrustStore {
         getrandom::fill(&mut 版本)
             .map_err(|_| io::Error::other("cannot advance pairing generation"))?;
         fs::create_dir_all(self.directory.join(配对代次目录))?;
+        #[cfg(all(windows, feature = "agent-link-lan"))]
+        let _代次目录 = twinny_win_process::打开设备目录(&self.directory.join(配对代次目录))?;
         self.写入记录(
             &代次路径(peer),
             &配对版本记录 {
                 local: self.local,
-                peer: *peer,
+                对端: *peer,
+                配对代次: 版本,
+            },
+        )?;
+        // 旧开发版由同一把锁保护。更新其全局代次，避免旧进程提交撤权前的凭证。
+        self.写入记录(
+            旧配对代次文件,
+            &旧配对版本记录 {
+                local: self.local,
                 配对代次: 版本,
             },
         )?;
@@ -344,9 +373,16 @@ impl DeviceTrustStore {
     }
 
     fn 读配对版本(&self, 对端: &DeviceId) -> io::Result<[u8; 16]> {
+        #[cfg(all(windows, feature = "agent-link-lan"))]
+        let _代次目录 =
+            match twinny_win_process::打开设备目录(&self.directory.join(配对代次目录)) {
+                Ok(目录) => 目录,
+                Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok([0; 16]),
+                Err(错误) => return Err(错误),
+            };
         match self.读取记录::<配对版本记录>(&代次路径(对端))? {
             None => Ok([0; 16]),
-            Some(记录) if 记录.local == self.local && &记录.peer == 对端 => {
+            Some(记录) if 记录.local == self.local && &记录.对端 == 对端 => {
                 Ok(记录.配对代次)
             }
             Some(_) => Err(io::ErrorKind::InvalidData.into()),
@@ -354,12 +390,9 @@ impl DeviceTrustStore {
     }
 
     fn 获取锁(&self, 写入: bool) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.directory.join("agent-device-trust.lock"))?;
+        let mut 选项 = OpenOptions::new();
+        选项.read(true).write(true).create(true).truncate(false);
+        let file = 打开信任文件(&mut 选项, &self.directory.join("agent-device-trust.lock"))?;
         let 截止 = Instant::now() + 锁等待上限;
         loop {
             let 结果 = if 写入 {
@@ -409,11 +442,13 @@ impl DeviceTrustStore {
     }
 
     fn 读取记录<T: DeserializeOwned>(&self, 文件名: &str) -> io::Result<Option<T>> {
-        let file = match File::open(self.directory.join(文件名)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let file =
+            match 打开信任文件(OpenOptions::new().read(true), &self.directory.join(文件名))
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
         let mut bytes = Vec::new();
         file.take(文件容量 + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > 文件容量 {
@@ -468,6 +503,19 @@ impl DeviceTrustStore {
     }
 }
 
+fn 打开信任文件(选项: &mut OpenOptions, 路径: &Path) -> io::Result<File> {
+    #[cfg(all(windows, feature = "agent-link-lan"))]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        选项.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let 文件 = 选项.open(路径)?;
+    #[cfg(all(windows, feature = "agent-link-lan"))]
+    twinny_win_process::核验设备存储权限(&文件)?;
+    Ok(文件)
+}
+
 fn 代次路径(对端: &DeviceId) -> String {
     format!("{配对代次目录}/{:x}.json", Sha256::digest(对端))
 }
@@ -494,6 +542,9 @@ mod tests {
         getrandom::fill(&mut random).unwrap();
         let directory =
             std::env::temp_dir().join(format!("twinny-trust-{:016x}", u64::from_le_bytes(random)));
+        #[cfg(all(windows, feature = "agent-link-lan"))]
+        twinny_win_process::创建设备目录(&directory).unwrap();
+        #[cfg(not(all(windows, feature = "agent-link-lan")))]
         fs::create_dir(&directory).unwrap();
         let local = [1; 32];
         let peer = [2; 32];
@@ -529,6 +580,9 @@ mod tests {
         reopened.暂存配对(&新配对, "笔记本", 旧版本).unwrap();
         assert!(reopened.启用配对(首次, 旧版本).is_err());
         reopened.revoke(&peer).unwrap();
+        let 旧记录: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join(旧配对代次文件)).unwrap()).unwrap();
+        assert_ne!(旧记录["generation"], serde_json::json!(旧版本));
         assert!(reopened.暂存配对(&新配对, "笔记本", 旧版本).is_err());
         assert!(reopened.启用配对(新配对, 旧版本).is_err());
         let 新版本 = reopened.配对版本(&peer).unwrap();
@@ -552,6 +606,7 @@ mod tests {
         let 暂存路径 = directory.join(暂存文件);
         let 原暂存记录 = fs::read(&暂存路径).unwrap();
         fs::write(&暂存路径, b"damaged").unwrap();
+        drop(reopened);
         let reopened = DeviceTrustStore::open(&directory, local).unwrap();
         assert!(reopened.is_paired(&peer).unwrap());
         assert!(reopened.allows(&peer, "wowtype", capability).unwrap());
@@ -584,9 +639,11 @@ mod tests {
         fs::remove_file(directory.join(信任文件)).unwrap();
         fs::remove_file(directory.join(暂存文件)).unwrap();
         fs::remove_file(directory.join(旧暂存文件)).unwrap();
+        fs::remove_file(directory.join(旧配对代次文件)).unwrap();
         fs::remove_file(directory.join(代次路径(&peer))).unwrap();
         fs::remove_dir(directory.join(配对代次目录)).unwrap();
         fs::remove_file(directory.join("agent-device-trust.lock")).unwrap();
+        drop((reopened, store));
         fs::remove_dir(directory).unwrap();
     }
 }

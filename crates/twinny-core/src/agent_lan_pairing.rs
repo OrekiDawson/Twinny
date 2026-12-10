@@ -560,15 +560,20 @@ mod tests {
             std::env::temp_dir().join(format!("twinny-lan-{:016x}", u64::from_le_bytes(random)));
         let windows_dir = root.join("first");
         let linux_dir = root.join("second");
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
+        #[cfg(windows)]
+        {
+            twinny_win_process::创建设备目录(&root).unwrap();
+            twinny_win_process::创建设备目录(&windows_dir).unwrap();
+            twinny_win_process::创建设备目录(&linux_dir).unwrap();
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(&windows_dir).unwrap();
+            builder.create(&linux_dir).unwrap();
         }
-        builder.create(&windows_dir).unwrap();
-        builder.create(&linux_dir).unwrap();
         tokio::time::timeout(Duration::from_secs(20), async {
             let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
             let (first, first_trust) = LanPairingEndpoint::bind_persistent(&windows_dir, address)
