@@ -1,7 +1,7 @@
 //! 设备身份持久化。只在本机读取私钥，配对交换公钥。
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, ErrorKind, Read, Write},
     path::Path,
 };
@@ -9,14 +9,32 @@ use std::{
 use iroh::SecretKey;
 use zeroize::Zeroizing;
 
-use crate::agent_trust::{信任文件, 旧暂存文件, 暂存文件, 配对代次目录};
+use crate::agent_trust::{
+    信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录
+};
 
 const KEY_FILE: &str = "agent-device-identity.key";
 const MAX_BYTES: u64 = 8 * 1024;
 
 /// 目录由宿主为当前用户创建。已有信任记录的设备丢失密钥时须显式恢复。
 pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
-    if !directory.is_absolute() || !fs::symlink_metadata(directory)?.is_dir() {
+    if !directory.is_absolute() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    let _目录句柄 = match twinny_win_process::打开设备目录(directory) {
+        Ok(句柄) => 句柄,
+        Err(错误) if 错误.kind() == ErrorKind::NotFound => {
+            match twinny_win_process::创建设备目录(directory) {
+                Ok(()) => {}
+                Err(错误) if 错误.kind() == ErrorKind::AlreadyExists => {}
+                Err(错误) => return Err(错误),
+            }
+            twinny_win_process::打开设备目录(directory)?
+        }
+        Err(错误) => return Err(错误),
+    };
+    if !fs::symlink_metadata(directory)?.is_dir() {
         return Err(ErrorKind::InvalidInput.into());
     }
     let directory = directory.canonicalize()?;
@@ -29,7 +47,8 @@ pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for 文件名 in [信任文件, 旧暂存文件, 暂存文件, 配对代次目录] {
+    for 文件名 in [信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录]
+    {
         match fs::symlink_metadata(directory.join(文件名)) {
             Ok(_) => {
                 return Err(io::Error::new(
@@ -71,7 +90,7 @@ pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
     match installed {
         Ok(()) => {
             #[cfg(unix)]
-            File::open(&directory)?.sync_all()?;
+            fs::File::open(&directory)?.sync_all()?;
             Ok(secret)
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => load(&path),
@@ -83,7 +102,17 @@ fn load(path: &Path) -> io::Result<SecretKey> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(ErrorKind::InvalidData.into());
     }
-    let file = File::open(path)?;
+    let mut 选项 = OpenOptions::new();
+    选项.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        选项.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = 选项.open(path)?;
+    #[cfg(windows)]
+    twinny_win_process::核验设备存储权限(&file)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(ErrorKind::InvalidData.into());
@@ -95,7 +124,7 @@ fn load(path: &Path) -> io::Result<SecretKey> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ErrorKind::InvalidData.into());
     }
-    let secret = decode(&bytes)?;
+    let secret = 解码设备密钥(&bytes)?;
     Ok(SecretKey::from_bytes(&secret))
 }
 
@@ -120,7 +149,7 @@ fn encode(key: &[u8; 32]) -> io::Result<Zeroizing<Vec<u8>>> {
     Ok(Zeroizing::new(value))
 }
 
-fn decode(bytes: &[u8]) -> io::Result<Zeroizing<[u8; 32]>> {
+fn 解码设备密钥(bytes: &[u8]) -> io::Result<Zeroizing<[u8; 32]>> {
     #[cfg(windows)]
     {
         twinny_win_process::device_identity::解封(bytes)
@@ -148,15 +177,13 @@ mod tests {
             "twinny-identity-{:016x}",
             u64::from_le_bytes(random)
         ));
-        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        let builder = {
+        {
             use std::os::unix::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        builder.create(&root).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        }
+        #[cfg(windows)]
+        twinny_win_process::创建设备目录(&root).unwrap();
         let barrier = std::sync::Barrier::new(2);
         let first = std::thread::scope(|scope| {
             let parallel = scope.spawn(|| {
@@ -189,7 +216,8 @@ mod tests {
         assert!(load_or_create(&root).is_err());
         assert_eq!(fs::read(root.join(KEY_FILE)).unwrap(), b"corrupted");
         fs::remove_file(root.join(KEY_FILE)).unwrap();
-        for 文件名 in [信任文件, 旧暂存文件, 暂存文件, 配对代次目录] {
+        for 文件名 in [信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录]
+        {
             fs::write(root.join(文件名), b"previous trust").unwrap();
             assert_eq!(
                 load_or_create(&root).unwrap_err().kind(),
