@@ -284,7 +284,7 @@ impl LanPairingEndpoint {
         })
     }
 
-    async fn authorize(
+    pub(crate) async fn authorize(
         local: PublicKey,
         trust: &Arc<DeviceTrustStore>,
         peer: PublicKey,
@@ -519,6 +519,8 @@ mod tests {
     async fn 双端确认落盘后重新认证且撤销拒绝原连接() {
         use std::{collections::BTreeSet, fs, sync::OnceLock};
 
+        use crate::agent_lan_discovery::{DiscoveryError, LanDiscovery, connect_paired};
+
         let mut random = [0; 8];
         getrandom::fill(&mut random).unwrap();
         let root =
@@ -535,7 +537,7 @@ mod tests {
         builder.create(&windows_dir).unwrap();
         builder.create(&linux_dir).unwrap();
         tokio::time::timeout(Duration::from_secs(20), async {
-            let address = "127.0.0.1:0".parse().unwrap();
+            let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
             let (first, first_trust) = LanPairingEndpoint::bind_persistent(&windows_dir, address)
                 .await
                 .unwrap();
@@ -545,6 +547,10 @@ mod tests {
             let (first_trust, second_trust) = (Arc::new(first_trust), Arc::new(second_trust));
             let (first_id, second_id) = (first.id(), second.id());
             let second_address = second.bound_addresses()[0];
+            assert!(matches!(
+                connect_paired(&first, first_trust.clone(), second_id, &[]).await,
+                Err(DiscoveryError::Pairing(LanPairingError::PeerNotPaired))
+            ));
             assert!(matches!(
                 first
                     .connect_trusted(first_trust.clone(), second_id, second_address)
@@ -592,8 +598,10 @@ mod tests {
             assert_eq!(second.id(), second_id);
             let (first_trust, second_trust) = (Arc::new(first_trust), Arc::new(second_trust));
             let second_address = second.bound_addresses()[0];
+            let allowed = [address.ip()];
+            let advert = LanDiscovery::advertise(&second, "Twinny pairing test", &allowed).unwrap();
             let (outbound, incoming) = tokio::join!(
-                first.connect_trusted(first_trust, second_id, second_address),
+                connect_paired(&first, first_trust, second_id, &allowed),
                 second.accept_device(second_trust.clone())
             );
             let outbound = outbound.unwrap();
@@ -617,6 +625,7 @@ mod tests {
             );
             assert!(matches!(denied, Err(LanPairingError::PeerNotPaired)));
             drop(fresh);
+            drop(advert);
             tokio::join!(first.close(), second.close());
         })
         .await

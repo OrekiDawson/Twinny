@@ -75,9 +75,12 @@ fn 解析_utf8(值: &OsStr) -> Result<&str, &'static str> {
 
 #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
 mod 局域网查询 {
-    use std::{collections::BTreeSet, error::Error, ffi::OsString, path::Path, sync::Arc};
+    use std::{
+        collections::BTreeSet, error::Error, ffi::OsString, net::SocketAddr, path::Path, sync::Arc,
+    };
 
     use twinny_core::{
+        agent_lan_discovery::{LanDiscovery, connect_paired},
         agent_lan_pairing::{IncomingDevice, LanPairingEndpoint, open_device_trust},
         agent_lan_query::{RemoteProject, RemoteQuery, query, serve_until},
     };
@@ -87,7 +90,8 @@ mod 局域网查询 {
     pub const 用法: &str = concat!(
         "twinny-agent-link lan read-access <device-dir> <peer-key> <project-id> <allow|revoke>\n",
         "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address> <project-id> <session-id>",
+        "twinny-agent-link lan serve --advertise <name> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
+        "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>",
     );
 
     pub async fn 运行(参数: &[OsString]) -> Result<(), Box<dyn Error>> {
@@ -105,9 +109,17 @@ mod 局域网查询 {
                 println!("{}", serde_json::json!({"sessionRead":允许}));
                 Ok(())
             }
-            [命令, 绑定, 设备目录, 项目, 工作树, 配置, 程序, 会话 @ ..]
-                if 命令 == "serve-once" || 命令 == "serve" =>
-            {
+            [命令, 监听参数 @ ..] if 命令 == "serve-once" || 命令 == "serve" => {
+                let (设备名, 监听参数) = match 监听参数 {
+                    [开关, 名称, 其余 @ ..] if 命令 == "serve" && 开关 == "--advertise" => {
+                        (Some(解析_utf8(名称)?), 其余)
+                    }
+                    _ => (None, 监听参数),
+                };
+                let [绑定, 设备目录, 项目, 工作树, 配置, 程序, 会话 @ ..] = 监听参数
+                else {
+                    return Err(用法.into());
+                };
                 let 会话 = 会话
                     .iter()
                     .map(|值| 解析_utf8(值).map(str::to_owned))
@@ -119,11 +131,19 @@ mod 局域网查询 {
                     Path::new(程序),
                     会话,
                 )?;
-                let (端点, 信任) = LanPairingEndpoint::bind_persistent(
-                    Path::new(设备目录),
-                    解析_utf8(绑定)?.parse()?,
-                )
-                .await?;
+                let 绑定: SocketAddr = 解析_utf8(绑定)?.parse()?;
+                let (端点, 信任) =
+                    LanPairingEndpoint::bind_persistent(Path::new(设备目录), 绑定).await?;
+                let 发现服务 = match 设备名
+                    .map(|名称| LanDiscovery::advertise(&端点, 名称, &[绑定.ip()]))
+                    .transpose()
+                {
+                    Ok(发现服务) => 发现服务,
+                    Err(错误) => {
+                        端点.close().await;
+                        return Err(错误.into());
+                    }
+                };
                 println!(
                     "{}",
                     serde_json::json!({"device":端点.id().to_string(),"addresses":端点.bound_addresses()})
@@ -149,6 +169,7 @@ mod 局域网查询 {
                         Err(错误) => Err(错误.into()),
                     }
                 };
+                drop(发现服务);
                 端点.close().await;
                 结果
             }
@@ -167,14 +188,17 @@ mod 局域网查询 {
                     _ => return Err(用法.into()),
                 };
                 let 对端 = 解析_utf8(对端)?.parse()?;
-                let 地址 = 解析_utf8(地址)?.parse()?;
-                let (端点, 信任) = LanPairingEndpoint::bind_persistent(
-                    Path::new(设备目录),
-                    解析_utf8(绑定)?.parse()?,
-                )
-                .await?;
+                let 地址 = 解析_utf8(地址)?;
+                let 绑定: SocketAddr = 解析_utf8(绑定)?.parse()?;
+                let (端点, 信任) =
+                    LanPairingEndpoint::bind_persistent(Path::new(设备目录), 绑定).await?;
                 let 结果 = async {
-                    let 节点 = 端点.connect_trusted(Arc::new(信任), 对端, 地址).await?;
+                    let 信任 = Arc::new(信任);
+                    let 节点 = if 地址 == "discover" {
+                        connect_paired(&端点, 信任, 对端, &[绑定.ip()]).await?
+                    } else {
+                        端点.connect_trusted(信任, 对端, 地址.parse()?).await?
+                    };
                     let 回执 = query(&节点, &请求).await?;
                     println!("{}", serde_json::to_string(&回执)?);
                     Ok::<_, Box<dyn Error>>(())

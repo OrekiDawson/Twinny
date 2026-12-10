@@ -1,6 +1,11 @@
 //! 局域网 mDNS 只提供未认证候选。设备信任由配对通道确认。
 
-use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, SocketAddr, SocketAddrV6},
+    sync::Arc,
+    time::Duration,
+};
 
 use iroh::PublicKey;
 use mdns_sd::{
@@ -8,7 +13,12 @@ use mdns_sd::{
     ServiceInfo,
 };
 
-use crate::agent_lan_pairing::{LanPairingEndpoint, require_private_address};
+use crate::{
+    agent_lan_pairing::{
+        LanPairingEndpoint, LanPairingError, VerifiedPeer, require_private_address,
+    },
+    agent_trust::DeviceTrustStore,
+};
 
 const SERVICE_TYPE: &str = "_twinny-agent._udp.local.";
 const PROTOCOL_VERSION: &str = "1";
@@ -24,6 +34,10 @@ pub enum DiscoveryError {
     Mdns(#[from] mdns_sd::Error),
     #[error("local device discovery has stopped")]
     Stopped,
+    #[error("the paired device could not be reached through local discovery")]
+    PeerUnavailable,
+    #[error("could not authenticate discovered device: {0}")]
+    Pairing(#[from] LanPairingError),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,8 +59,8 @@ pub enum DiscoveryEvent {
 pub struct LanDiscovery {
     local_key: PublicKey,
     local_address: IpAddr,
-    instance: String,
-    events: Receiver<ServiceEvent>,
+    instance: Option<String>,
+    events: Option<Receiver<ServiceEvent>>,
     daemon: ServiceDaemon,
 }
 
@@ -57,46 +71,81 @@ impl LanDiscovery {
         name: &str,
         approved_addresses: &[IpAddr],
     ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, Some(name), approved_addresses, true)
+    }
+
+    /// 发布本机候选信息，无须同时浏览其他设备。
+    pub fn advertise(
+        endpoint: &LanPairingEndpoint,
+        name: &str,
+        approved_addresses: &[IpAddr],
+    ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, Some(name), approved_addresses, false)
+    }
+
+    /// 浏览已获准的接口，本机身份不会作为 DNS-SD 服务发布。
+    pub fn browse(
+        endpoint: &LanPairingEndpoint,
+        approved_addresses: &[IpAddr],
+    ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, None, approved_addresses, true)
+    }
+
+    fn open(
+        endpoint: &LanPairingEndpoint,
+        name: Option<&str>,
+        approved_addresses: &[IpAddr],
+        browse: bool,
+    ) -> Result<Self, DiscoveryError> {
         let [local] = endpoint.bound_addresses()[..] else {
             return Err(DiscoveryError::InterfaceNotApproved);
         };
         if local.port() == 0 || !approved_addresses.contains(&local.ip()) {
             return Err(DiscoveryError::InterfaceNotApproved);
         }
-        if !valid_name(name) {
+        if name.is_some_and(|name| !valid_name(name)) {
             return Err(DiscoveryError::InvalidName);
         }
 
         let key = endpoint.id().to_string();
         let label = format!("twinny-{}", &key[..24]);
         let hostname = format!("{label}.local.");
-        let properties = [
-            ("version", PROTOCOL_VERSION),
-            ("key", key.as_str()),
-            ("name", name),
-            ("os", std::env::consts::OS),
-            ("arch", std::env::consts::ARCH),
-        ];
-        let mut service = ServiceInfo::new(
-            SERVICE_TYPE,
-            &label,
-            &hostname,
-            local.ip(),
-            local.port(),
-            &properties[..],
-        )?;
         let address = local.ip();
         // 依据当前地址匹配，避免库将地址等价为长期有效的接口索引。
         let interface =
             IfKind::Predicate(IfPredicate::new(move |interface| interface.ip() == address));
-        service.set_interfaces(vec![interface.clone()]);
-        let instance = service.get_fullname().to_owned();
+        let service = name
+            .map(|name| {
+                let properties = [
+                    ("version", PROTOCOL_VERSION),
+                    ("key", key.as_str()),
+                    ("name", name),
+                    ("os", std::env::consts::OS),
+                    ("arch", std::env::consts::ARCH),
+                ];
+                let mut service = ServiceInfo::new(
+                    SERVICE_TYPE,
+                    &label,
+                    &hostname,
+                    address,
+                    local.port(),
+                    &properties[..],
+                )?;
+                service.set_interfaces(vec![interface.clone()]);
+                Ok::<_, mdns_sd::Error>(service)
+            })
+            .transpose()?;
+        let instance = service
+            .as_ref()
+            .map(|service| service.get_fullname().to_owned());
         let daemon = ServiceDaemon::new()?;
         let events = (|| {
             daemon.disable_interface(IfKind::All)?;
             daemon.enable_interface(interface)?;
-            let events = daemon.browse(SERVICE_TYPE)?;
-            daemon.register(service)?;
+            let events = browse.then(|| daemon.browse(SERVICE_TYPE)).transpose()?;
+            if let Some(service) = service {
+                daemon.register(service)?;
+            }
             Ok::<_, mdns_sd::Error>(events)
         })();
         match events {
@@ -115,9 +164,9 @@ impl LanDiscovery {
     }
 
     pub async fn next_event(&self) -> Result<DiscoveryEvent, DiscoveryError> {
+        let events = self.events.as_ref().ok_or(DiscoveryError::Stopped)?;
         loop {
-            let event = self
-                .events
+            let event = events
                 .recv_async()
                 .await
                 .map_err(|_| DiscoveryError::Stopped)?;
@@ -130,7 +179,10 @@ impl LanDiscovery {
                     }
                 }
                 ServiceEvent::ServiceRemoved(_, instance)
-                    if !instance.eq_ignore_ascii_case(&self.instance) =>
+                    if !self
+                        .instance
+                        .as_ref()
+                        .is_some_and(|local| instance.eq_ignore_ascii_case(local)) =>
                 {
                     return Ok(DiscoveryEvent::Removed { instance });
                 }
@@ -143,9 +195,56 @@ impl LanDiscovery {
 
 impl Drop for LanDiscovery {
     fn drop(&mut self) {
-        let _ = self.daemon.unregister(&self.instance);
+        if let Some(instance) = &self.instance {
+            let _ = self.daemon.unregister(instance);
+        }
         let _ = self.daemon.shutdown();
     }
+}
+
+/// DNS-SD only supplies addresses. Each attempt uses the previously paired key.
+pub async fn connect_paired(
+    endpoint: &LanPairingEndpoint,
+    trust: Arc<DeviceTrustStore>,
+    peer: PublicKey,
+    approved_addresses: &[IpAddr],
+) -> Result<VerifiedPeer, DiscoveryError> {
+    LanPairingEndpoint::authorize(endpoint.id(), &trust, peer).await?;
+    let discovery = LanDiscovery::browse(endpoint, approved_addresses)?;
+    tokio::time::timeout(Duration::from_secs(16), async {
+        let mut tried = BTreeSet::new();
+        loop {
+            let DiscoveryEvent::Candidate(candidate) = discovery.next_event().await? else {
+                continue;
+            };
+            if candidate.key != peer {
+                continue;
+            }
+            for address in candidate.addresses {
+                if !tried.insert(address) {
+                    continue;
+                }
+                if tried.len() > MAX_ADDRESSES {
+                    return Err(DiscoveryError::PeerUnavailable);
+                }
+                match tokio::time::timeout(
+                    Duration::from_secs(4),
+                    endpoint.connect_trusted(trust.clone(), peer, address),
+                )
+                .await
+                {
+                    Ok(Ok(connection)) => return Ok(connection),
+                    Ok(Err(
+                        error
+                        @ (LanPairingError::PeerNotPaired | LanPairingError::DeviceStorage(_)),
+                    )) => return Err(error.into()),
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| DiscoveryError::PeerUnavailable)?
 }
 
 fn valid_name(name: &str) -> bool {
