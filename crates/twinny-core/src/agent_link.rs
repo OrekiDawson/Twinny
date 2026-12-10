@@ -72,14 +72,15 @@ pub struct 项目范围 {
 
 impl 项目范围 {
     pub fn 打开(项目: &Path, 配置域: &Path) -> Result<Self, 联络错误> {
-        let 工作目录 = 核验工作目录(项目).map_err(|_| 联络错误::ScopeUnavailable)?;
-        if 工作目录.to_str().is_none() {
+        if 项目.to_str().is_none() || 配置域.to_str().is_none() {
             return Err(联络错误::ScopeUnavailable);
         }
-        Ok(Self {
-            工作目录,
-            配置域: 核验工作目录(配置域).map_err(|_| 联络错误::ScopeUnavailable)?,
-        })
+        let 工作目录 = 核验工作目录(项目).map_err(|_| 联络错误::ScopeUnavailable)?;
+        let 配置域 = 核验工作目录(配置域).map_err(|_| 联络错误::ScopeUnavailable)?;
+        if 工作目录.to_str().is_none() || 配置域.to_str().is_none() {
+            return Err(联络错误::ScopeUnavailable);
+        }
+        Ok(Self { 工作目录, 配置域 })
     }
 
     pub async fn 查询(
@@ -312,8 +313,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn 历史链接不能重新授予会话归属且非文本目录明确拒绝() {
-        use std::{ffi::OsString, fs, os::unix::ffi::OsStringExt, time::SystemTime};
+    fn 历史链接不能重新授予会话归属() {
+        use std::{fs, time::SystemTime};
 
         let 根 = std::env::temp_dir().join(format!(
             "twinny-link-project-{}-{}",
@@ -327,8 +328,7 @@ mod tests {
         let 工作目录 = 根.join("项目");
         let 配置域 = 根.join("配置域");
         let 历史位置 = 根.join("旧项目");
-        let 非文本目录 = 根.join(OsString::from_vec(vec![0xff]));
-        for 目录 in [&工作目录, &配置域, &非文本目录] {
+        for 目录 in [&工作目录, &配置域] {
             fs::create_dir(目录).unwrap();
         }
         std::os::unix::fs::symlink(&工作目录, &历史位置).unwrap();
@@ -336,11 +336,23 @@ mod tests {
         let 范围 = 项目范围::打开(&工作目录, &配置域).unwrap();
         assert!(匹配会话项目(&json!(范围.工作目录), &范围.工作目录));
         assert!(!匹配会话项目(&json!(历史位置), &范围.工作目录));
-        assert!(matches!(
-            项目范围::打开(&非文本目录, &配置域),
-            Err(联络错误::ScopeUnavailable)
-        ));
         fs::remove_dir_all(根).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 非文本路径在文件系统访问前被拒绝() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        // macOS 文件系统可能拒绝创建这类目录，直接验证协议边界。
+        let 目录 = std::env::temp_dir();
+        let 非文本路径 = 目录.join(OsString::from_vec(vec![0xff]));
+        for (项目, 配置域) in [(&非文本路径, &目录), (&目录, &非文本路径)] {
+            assert!(matches!(
+                项目范围::打开(项目, 配置域),
+                Err(联络错误::ScopeUnavailable)
+            ));
+        }
     }
 
     #[cfg(windows)]
