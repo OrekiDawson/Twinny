@@ -72,6 +72,8 @@ pub fn 生成供应商预览(
                 || 值.is_ascii_control()
                 || matches!(值, b'@' | b'?' | b'#' | b'\\')
         })
+        // 标准 URL 解析还会校验 ASCII 形式的国际化域名标签。
+        || url::Url::parse(地址).is_err()
     {
         return Err("invalid_base_url");
     }
@@ -147,6 +149,7 @@ mod tests {
             "https://192.168.1/v2",
             "https://example.127/v2",
             "https://192.168.1.0xFF/v2",
+            "https://xn--a./v2",
         ] {
             assert!(
                 生成供应商预览("kimiarena", 地址, None, None).is_err(),
@@ -154,6 +157,9 @@ mod tests {
             );
         }
         assert!(生成供应商预览("kimiarena", "https://gateway./v2", None, None).is_ok());
+        assert!(
+            生成供应商预览("kimiarena", "https://xn--bcher-kva.example/v2", None, None).is_ok()
+        );
         assert!(生成供应商预览("kimiarena", "https://gateway.example:8443/v2", None, None).is_ok());
     }
 
