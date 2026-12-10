@@ -4,7 +4,7 @@ use std::{error::Error, future::Future, net::SocketAddr, sync::Arc, time::Durati
 
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, SecretKey,
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{Connection, Incoming, RecvStream, SendStream, presets},
 };
 
 #[cfg(any(unix, windows))]
@@ -142,7 +142,14 @@ impl LanPairingEndpoint {
     }
 
     async fn handshake(&self) -> Result<Connection, LanPairingError> {
-        let incoming = self.0.accept().await.ok_or(LanPairingError::Closed)?;
+        Self::finish_handshake(self.next_incoming().await?).await
+    }
+
+    pub(crate) async fn next_incoming(&self) -> Result<Incoming, LanPairingError> {
+        self.0.accept().await.ok_or(LanPairingError::Closed)
+    }
+
+    async fn finish_handshake(incoming: Incoming) -> Result<Connection, LanPairingError> {
         tokio::time::timeout(Duration::from_secs(5), async { incoming.await })
             .await
             .map_err(|_| LanPairingError::StreamTimeout)?
@@ -190,7 +197,29 @@ impl LanPairingEndpoint {
         if connected.alpn() != TRUSTED_PROTOCOL {
             return Err(LanPairingError::InvalidFrame);
         }
-        let peer = self.authorize(&trust, connected.remote_id()).await?;
+        Self::verify_query_peer(self.id(), connected, trust)
+            .await
+            .map(IncomingDevice::Verified)
+    }
+
+    pub(crate) async fn accept_query_peer(
+        local: PublicKey,
+        incoming: Incoming,
+        trust: Arc<DeviceTrustStore>,
+    ) -> Result<VerifiedPeer, LanPairingError> {
+        let connected = Self::finish_handshake(incoming).await?;
+        if connected.alpn() != TRUSTED_PROTOCOL {
+            return Err(LanPairingError::InvalidFrame);
+        }
+        Self::verify_query_peer(local, connected, trust).await
+    }
+
+    async fn verify_query_peer(
+        local: PublicKey,
+        connected: Connection,
+        trust: Arc<DeviceTrustStore>,
+    ) -> Result<VerifiedPeer, LanPairingError> {
+        let peer = Self::authorize(local, &trust, connected.remote_id()).await?;
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut send, mut recv) = connected
                 .accept_bi()
@@ -211,11 +240,11 @@ impl LanPairingEndpoint {
         })
         .await
         .map_err(|_| LanPairingError::StreamTimeout)??;
-        Ok(IncomingDevice::Verified(VerifiedPeer {
+        Ok(VerifiedPeer {
             peer,
             trust,
             connection: connected,
-        }))
+        })
     }
 
     /// Fresh TLS authenticates the peer. Both hosts must still have their device trust.
@@ -225,7 +254,7 @@ impl LanPairingEndpoint {
         peer: PublicKey,
         address: SocketAddr,
     ) -> Result<VerifiedPeer, LanPairingError> {
-        let peer_id = self.authorize(&trust, peer).await?;
+        let peer_id = Self::authorize(self.id(), &trust, peer).await?;
         let connected = self.dial(peer, address, TRUSTED_PROTOCOL).await?;
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut send, mut recv) = connected
@@ -256,11 +285,11 @@ impl LanPairingEndpoint {
     }
 
     async fn authorize(
-        &self,
+        local: PublicKey,
         trust: &Arc<DeviceTrustStore>,
         peer: PublicKey,
     ) -> Result<DeviceId, LanPairingError> {
-        let local = *self.id().as_bytes();
+        let local = *local.as_bytes();
         let peer = *peer.as_bytes();
         let trust = trust.clone();
         let permitted = tokio::task::spawn_blocking(move || {

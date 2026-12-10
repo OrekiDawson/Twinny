@@ -67,7 +67,7 @@ impl DeviceTrustStore {
             directory: directory.canonicalize()?,
             local,
         };
-        let _lock = store.lock()?;
+        let _lock = store.读取锁()?;
         store.read()?;
         Ok(store)
     }
@@ -97,7 +97,7 @@ impl DeviceTrustStore {
     }
 
     pub fn is_paired(&self, peer: &DeviceId) -> io::Result<bool> {
-        let _lock = self.lock()?;
+        let _lock = self.读取锁()?;
         Ok(self.read()?.peers.iter().any(|device| &device.key == peer))
     }
 
@@ -143,7 +143,7 @@ impl DeviceTrustStore {
         project: &str,
         capability: DeviceCapability,
     ) -> io::Result<bool> {
-        let _lock = self.lock()?;
+        let _lock = self.读取锁()?;
         Ok(self
             .read()?
             .peers
@@ -219,14 +219,18 @@ impl DeviceTrustStore {
         })
     }
 
-    fn lock(&self) -> io::Result<File> {
-        let file = OpenOptions::new()
+    fn 锁文件(&self) -> io::Result<File> {
+        OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.directory.join("agent-device-trust.lock"))?;
-        file.try_lock().map_err(io::Error::from)?;
+            .open(self.directory.join("agent-device-trust.lock"))
+    }
+
+    fn 读取锁(&self) -> io::Result<File> {
+        let file = self.锁文件()?;
+        file.try_lock_shared().map_err(io::Error::from)?;
         Ok(file)
     }
 
@@ -258,7 +262,8 @@ impl DeviceTrustStore {
     }
 
     fn update(&self, change: impl FnOnce(&mut TrustData) -> io::Result<()>) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let _lock = self.锁文件()?;
+        _lock.try_lock().map_err(io::Error::from)?;
         let mut data = self.read()?;
         change(&mut data)?;
         let bytes = serde_json::to_vec(&data)?;
@@ -339,9 +344,12 @@ mod tests {
             .set_project_access(&peer, "wowtype", BTreeSet::from([capability]))
             .unwrap();
         let reopened = DeviceTrustStore::open(&directory, local).unwrap();
+        let 并发读取 = reopened.读取锁().unwrap();
         assert!(reopened.is_paired(&peer).unwrap());
         assert!(reopened.allows(&peer, "wowtype", capability).unwrap());
         assert!(!reopened.allows(&peer, "twinny", capability).unwrap());
+        assert!(reopened.revoke(&peer).is_err());
+        drop(并发读取);
         assert!(DeviceTrustStore::open(&directory, other).is_err());
         reopened.revoke(&peer).unwrap();
         assert!(!store.allows(&peer, "wowtype", capability).unwrap());

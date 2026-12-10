@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeSet,
     error::Error,
+    future::Future,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,15 +15,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    agent_lan_pairing::VerifiedPeer,
+    agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
     agent_link::{合法标识, 本机查询, 联络错误, 项目范围},
-    agent_trust::DeviceCapability,
+    agent_trust::{DeviceCapability, DeviceTrustStore},
 };
 
 const REQUEST_BYTES: usize = 768;
 const RESPONSE_BYTES: usize = 4 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(24);
+const MAX_ACTIVE_REQUESTS: usize = 4;
+const REQUEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(
@@ -71,6 +74,67 @@ pub enum RemoteQueryError {
     TimedOut,
     #[error("remote query transport failed")]
     Transport(#[source] Box<dyn Error + Send + Sync>),
+    #[error("a local query worker terminated unexpectedly")]
+    WorkerFailed,
+    #[error("the local query service did not drain before shutdown")]
+    DrainTimedOut,
+}
+
+/// Keeps the receiving endpoint active until the local host requests shutdown.
+/// Each peer is authenticated independently and may submit one query per connection.
+pub async fn serve_until(
+    endpoint: &LanPairingEndpoint,
+    trust: Arc<DeviceTrustStore>,
+    project: Arc<RemoteProject>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), RemoteQueryError> {
+    let mut workers = tokio::task::JoinSet::new();
+    tokio::pin!(shutdown);
+    let acceptance = loop {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => break Ok(()),
+            finished = workers.join_next(), if !workers.is_empty() => {
+                if finished.is_some_and(|task| task.is_err()) {
+                    break Err(RemoteQueryError::WorkerFailed);
+                }
+            }
+            incoming = endpoint.next_incoming(), if workers.len() < MAX_ACTIVE_REQUESTS => {
+                let incoming = match incoming {
+                    Ok(incoming) => incoming,
+                    Err(LanPairingError::Closed) => break Ok(()),
+                    Err(error) => break Err(RemoteQueryError::transport(error)),
+                };
+                let local = endpoint.id();
+                let trust = trust.clone();
+                let project = project.clone();
+                workers.spawn(async move {
+                    // Authentication, closed connections, and malformed requests are scoped
+                    // to this connection. They cannot stop the listener.
+                    if let Ok(peer) = LanPairingEndpoint::accept_query_peer(local, incoming, trust).await {
+                        let _ = project.serve_once(&peer).await;
+                    }
+                });
+            }
+        }
+    };
+
+    let drained = tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, async {
+        let mut clean = true;
+        while let Some(result) = workers.join_next().await {
+            clean &= result.is_ok();
+        }
+        clean
+    })
+    .await;
+    match drained {
+        Ok(true) => acceptance,
+        Ok(false) => Err(RemoteQueryError::WorkerFailed),
+        Err(_) => {
+            workers.shutdown().await;
+            Err(RemoteQueryError::DrainTimedOut)
+        }
+    }
 }
 
 impl RemoteQueryError {

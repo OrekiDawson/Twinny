@@ -79,14 +79,14 @@ mod 局域网查询 {
 
     use twinny_core::{
         agent_lan_pairing::{IncomingDevice, LanPairingEndpoint, open_device_trust},
-        agent_lan_query::{RemoteProject, RemoteQuery, query},
+        agent_lan_query::{RemoteProject, RemoteQuery, query, serve_until},
     };
 
     use super::解析_utf8;
 
     pub const 用法: &str = concat!(
         "twinny-agent-link lan read-access <device-dir> <peer-key> <project-id> <allow|revoke>\n",
-        "twinny-agent-link lan serve-once <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
+        "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address> <project-id> <session-id>",
     );
 
@@ -105,7 +105,8 @@ mod 局域网查询 {
                 println!("{}", serde_json::json!({"sessionRead":允许}));
                 Ok(())
             }
-            [命令, 绑定, 设备目录, 项目, 工作树, 配置, 程序, 会话 @ ..] if 命令 == "serve-once" =>
+            [命令, 绑定, 设备目录, 项目, 工作树, 配置, 程序, 会话 @ ..]
+                if 命令 == "serve-once" || 命令 == "serve" =>
             {
                 let 会话 = 会话
                     .iter()
@@ -127,14 +128,26 @@ mod 局域网查询 {
                     "{}",
                     serde_json::json!({"device":端点.id().to_string(),"addresses":端点.bound_addresses()})
                 );
-                let 结果 = match 端点.accept_device(Arc::new(信任)).await {
-                    Ok(IncomingDevice::Verified(节点)) => {
-                        项目.serve_once(&节点).await.map_err(Box::<dyn Error>::from)
+                let 信任 = Arc::new(信任);
+                let 结果 = if 命令 == "serve" {
+                    let mut 信号结果 = Ok(());
+                    let 运行结果 = serve_until(&端点, 信任, Arc::new(项目), async {
+                        信号结果 = 等待退出().await;
+                    })
+                    .await;
+                    运行结果
+                        .map_err(Box::<dyn Error>::from)
+                        .and(信号结果.map_err(Box::<dyn Error>::from))
+                } else {
+                    match 端点.accept_device(信任).await {
+                        Ok(IncomingDevice::Verified(节点)) => {
+                            项目.serve_once(&节点).await.map_err(Box::<dyn Error>::from)
+                        }
+                        Ok(IncomingDevice::Pairing(_)) => {
+                            Err("pair the device on the local host before querying".into())
+                        }
+                        Err(错误) => Err(错误.into()),
                     }
-                    Ok(IncomingDevice::Pairing(_)) => {
-                        Err("pair the device on the local host before querying".into())
-                    }
-                    Err(错误) => Err(错误.into()),
                 };
                 端点.close().await;
                 结果
@@ -172,5 +185,19 @@ mod 局域网查询 {
             }
             _ => Err(用法.into()),
         }
+    }
+
+    async fn 等待退出() -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut terminate = signal(SignalKind::terminate())?;
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = terminate.recv() => Ok(()),
+            }
+        }
+        #[cfg(windows)]
+        tokio::signal::ctrl_c().await
     }
 }
