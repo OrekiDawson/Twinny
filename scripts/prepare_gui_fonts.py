@@ -16,14 +16,14 @@ MANIFEST = Path(__file__).with_name("gui-fonts.json")
 CHUNK_SIZE = 1024 * 1024
 
 
-def correct(path, size, expected):
-    if not path.is_file() or path.stat().st_size != size:
+def 文件符合锁定校验(路径, 预期字节数, 预期摘要):
+    if not 路径.is_file() or 路径.stat().st_size != 预期字节数:
         return False
     digest = hashlib.sha256()
-    with path.open("rb") as source:
+    with 路径.open("rb") as source:
         while chunk := source.read(CHUNK_SIZE):
             digest.update(chunk)
-    return digest.hexdigest() == expected
+    return digest.hexdigest() == 预期摘要
 
 
 def copy_verified(source, target, size, expected):
@@ -52,13 +52,13 @@ def prepare(cache, output, offline, seed):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     for source in manifest:
         target = output / source["file"]
-        if correct(target, source["bytes"], source["sha256"]):
+        if 文件符合锁定校验(target, source["bytes"], source["sha256"]):
             continue
         cached = cache / source["archive"]
         size = source.get("archiveBytes", source["bytes"])
         digest = source.get("archiveSha256", source["sha256"])
         seed_file = seed / source["archive"] if seed else None
-        if not correct(cached, size, digest):
+        if not 文件符合锁定校验(cached, size, digest):
             if seed_file and seed_file.is_file():
                 with seed_file.open("rb") as supplied:
                     copy_verified(supplied, cached, size, digest)
