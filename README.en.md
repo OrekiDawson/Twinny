@@ -20,7 +20,7 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 
 ![Twinny desktop development build on Windows, showing the project sidebar and new-chat composer](./docs/assets/windows-workbench-preview.png)
 
-*Captured from a running Windows desktop development build. The public Alpha download currently provides the Feishu/Lark bridge.*
+*Captured from a running Windows desktop development build. See the [Linux preview on KDE Plasma](./docs/assets/linux-kde-workbench-preview.png) as well. The public Alpha download currently provides the Feishu/Lark bridge.*
 
 ## What you can use today
 
@@ -28,12 +28,12 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 | --- | --- |
 | **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, Goal management and accounting, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
 | **Public Alpha · downloadable** | Connect your local Codex to Feishu/Lark to send tasks, follow progress, queue messages or steer an active turn, and organize sessions by topic. |
-| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. Local session discovery has a development implementation. Remote agent spawning, cross-device handoffs, the personal assistant, and WeChat binding are in progress. |
-| **Planned** | Windows MSIX and portable downloads, desktop installers for other platforms, a shared web frontend, and an Android client. |
+| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. Local session discovery has a development implementation. Remote agent spawning, cross-device handoffs, the personal assistant, and WeChat binding are in progress. |
+| **Planned** | Same-version Windows and Linux desktop releases, a macOS installer, a shared web frontend, and an Android client. |
 
 ## Platforms and ways to use Twinny
 
-- **Desktop GUI** is the primary interface. Windows x64 comes first. A development build has run on Linux, and macOS is a target platform.
+- **Desktop GUI** is the primary interface. Windows and Linux are being developed in parallel. Windows is slated for MSIX and portable builds, and Linux for AppImage, native packages, and a one-command installer. macOS remains on the roadmap.
 - **CLI** is for scripts, automation, and other agents. The external-agent interface is in development and distinguishes queuing a message from steering an active turn. Live steering uses the official Codex App Server capability.
 - **Terminal UI** is the fallback when the desktop is unavailable and uses the [official Codex TUI](https://github.com/openai/codex) directly. Feishu/Lark already has its own chat entry point. WeChat is intended for future personal assistant messaging.
 

@@ -20,7 +20,7 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 
 ![Twinny Windows 桌面开发版：首页、新建会话输入框和项目侧栏](./docs/assets/windows-workbench-preview.png)
 
-*Windows 实机截图，来自运行中的桌面开发版。公开 Alpha 下载目前提供飞书／Lark 桥接包。*
+*Windows 实机截图，来自运行中的桌面开发版。也可以查看 [Linux KDE Plasma 开发版](./docs/assets/linux-kde-workbench-preview.png)。公开 Alpha 下载目前提供飞书／Lark 桥接包。*
 
 ## 现在能用到什么
 
@@ -28,18 +28,18 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 | --- | --- |
 | **已交付 · 主干** | Rust 原生 Codex App Server 桥接、模型与推理档位校验、Goal 读写与计量，以及 GitHub PR 与 Kody 审查集成。主干能力与具体版本的发行资产分别判断。 |
 | **公开 Alpha · 可下载** | 通过飞书／Lark 连接本机 Codex，发送任务、查看进度、排队或插话，并按话题管理会话。 |
-| **开发中 · 桌面预览** | Windows 实机运行了项目工作台、流式会话、命令审批、主窗口内设置和 Kody 审查视图。已有本机会话查询的开发实现。远程 Agent 派生、跨设备接力、个人助理和微信绑定在推进中。 |
-| **规划** | Windows MSIX 和便携发行、其他桌面平台的正式安装包、共享 Web 前端及 Android 入口。 |
+| **开发中 · 桌面预览** | Windows 实机运行了项目工作台、流式会话、命令审批、主窗口内设置和 Kody 审查视图，Linux 已启动 KDE 桌面开发版。已有本机会话查询的开发实现。远程 Agent 派生、跨设备接力、个人助理和微信绑定在推进中。 |
+| **规划** | Windows 与 Linux 同版本桌面发行、macOS 安装包、共享 Web 前端及 Android 入口。 |
 
 ## 平台与入口
 
-- **桌面 GUI** 是主要入口。Windows x64 优先，Linux 已运行开发构建，macOS 是目标平台。
+- **桌面 GUI** 是主要入口。Windows 和 Linux 同步开发。Windows 计划提供 MSIX 与便携版，Linux 计划提供 AppImage、原生软件包与一键安装。macOS 仍在路线中。
 - **CLI** 面向脚本、自动化和其他 Agent。外部 Agent 联络接口正在完善，设计上区分排队和运行中插话。实时插话通过官方 Codex App Server 的 Steer 能力执行。
 - **终端界面（TUI）** 在桌面不可用时直接使用[官方 Codex TUI](https://github.com/openai/codex)。飞书／Lark 已有独立的聊天入口，微信面向后续个人助理通信。
 
 ## 快速开始
 
-想体验桌面？上面的截图来自 [Windows 开发版](https://github.com/OrekiDawson/Twinny/blob/30066eb6a00750551c9125d071634e4c60db8ae8/desktop/README.md)，当前还没有公开桌面安装包。
+想体验桌面？上面的 Windows 截图来自 [Windows 开发版](https://github.com/OrekiDawson/Twinny/blob/30066eb6a00750551c9125d071634e4c60db8ae8/desktop/README.md)，当前还没有公开桌面安装包。
 
 想现在就从飞书给本机 Codex 派个任务？从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 选择标有 Alpha 的版本。[已核对的 Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.485594935800001) 提供 `.tgz` 和 `SHA256SUMS`，桥接包覆盖 Windows x64、Linux x64 和 macOS Intel／Apple Silicon。
 
