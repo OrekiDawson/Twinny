@@ -1,0 +1,19 @@
+# 字体资源规范
+
+适用于 Twinny 自有工作台、会话、设置、个人助理、Kody、安装和其他界面。交互与排版见 [语言与字体](../acceptance/platform-matrix.md#语言与字体)。
+
+## 来源与许可证
+
+- MiSans Variable SC、TC、Latin 和 L3 来自小米 [MiSans Global 官方下载页](https://hyperos.mi.com/font/download)。已核对各变体在同一官方项目的下载清单及 [MiSans 字体知识产权许可协议](https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%E4%BA%A7%E6%9D%83%E8%AE%B8%E5%8F%AF%E5%8D%8F%E8%AE%AE.pdf)。L3 官方字体仅提供常规字重。
+- 应用内嵌小米官方原始字节，发布时在「关于 Twinny」注明来源，并随应用保留字体内部版权信息及完整许可协议。禁止修改、裁剪、转码、单独分发或将 MiSans 原始文件提交至公共源码仓库。Twinny 的开源许可证不适用于 MiSans。
+- 适用地区字形按语言标记选择。日文、韩文由 Noto Sans CJK 的对应变体提供。代码及终端使用 JetBrains Mono，功能图标使用 Material Symbols Rounded。分别保留 SIL OFL 1.1 和 Apache 2.0 授权。系统原生控件保留系统字体。
+
+## 构建
+
+- [锁定清单](../../scripts/gui-fonts.json)记录官网地址、压缩包和原始文件的 SHA-256 与字节数。构建脚本仅从校验通过的缓存提取已锁定成员。更新资源前核对上游版本和适用许可。
+- 桌面开发与生产构建先执行 `npm run prepare:fonts`。构建机器需要 Python 3.8 或更新版本。缓存默认在用户目录下 `.cache/twinny/font-sources`，亦可用 `TWINNY_FONT_CACHE` 指定。设置 `TWINNY_FONT_OFFLINE=1` 可强制离线。也可凭 `--seed` 从已取得的官方文件压缩包和许可证导入缓存。
+- 生成的字体资源随应用包交付，从应用私有资源目录或同源应用资源加载。首启不向字体供应商或 CDN 下载。发行资产不得附带单独的 MiSans 字体下载项。各端共用清单和缓存校验逻辑，平台适配层按原生机制加载及映射。Android 和其他发布容器的接入随相应入口验收。
+
+## 证据
+
+发布前核对跟踪文件中无 MiSans 原始字体、随包字体和许可哈希一致、关于页署名可见。用没有系统 CJK 字体的环境检查简体中文、繁体中文、生僻汉字、日文、韩文、英文及混排，验证 400/500/600 的实际字形、换行、截断、深浅主题、窗口与 DPI 缩放。环境仅通过编译或源码分析时保留待验收状态。

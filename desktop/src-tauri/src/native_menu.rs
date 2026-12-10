@@ -20,20 +20,25 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
     let open_project = MenuItemBuilder::with_id(OPEN_PROJECT, label("openProject")?)
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
+    let about = AboutMetadataBuilder::new()
+        .name(Some("Twinny"))
+        .version(Some(app.package_info().version.to_string()))
+        .comments(Some(label("fontCredit")?))
+        .credits(Some(label("fontCredit")?))
+        .build();
     if !cfg!(target_os = "macos") {
         let file = SubmenuBuilder::new(app, label("file")?)
             .items(&[&open_project, &settings])
             .build()?;
-        let menu = MenuBuilder::new(app).item(&file).build()?;
+        let help = SubmenuBuilder::new(app, label("help")?)
+            .about_with_text(label("about")?, Some(about))
+            .build()?;
+        let menu = MenuBuilder::new(app).items(&[&file, &help]).build()?;
         app.get_webview_window("main").ok_or_else(|| std::io::Error::other("main window unavailable"))?.set_menu(menu)?;
         #[cfg(windows)]
         crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
         return Ok(());
     }
-    let about = AboutMetadataBuilder::new()
-        .name(Some("Twinny"))
-        .version(Some(app.package_info().version.to_string()))
-        .build();
     let application = SubmenuBuilder::new(app, "Twinny")
         .about_with_text(label("about")?, Some(about))
         .separator()

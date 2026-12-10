@@ -6,6 +6,7 @@ coverage/
 *.log
 .DS_Store
 /target/
+/desktop/public/fonts/bundled/
 /desktop/src-tauri/target/
 /desktop/src-tauri/gen/
 /desktop/src-tauri/icons/*

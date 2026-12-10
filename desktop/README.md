@@ -48,8 +48,9 @@ working directory. An installed build can also receive
 is running, and an existing draft can be kept while opening a pending target.
 The desktop and its chat connections currently run in the same process.
 
-On Windows x64, install Node.js, the stable Rust MSVC toolchain, Visual Studio
-C++ build tools and WebView2. From a Visual Studio x64 developer prompt:
+On Windows x64, install Node.js, Python 3.8 or later, the stable Rust MSVC
+toolchain, Visual Studio C++ build tools and WebView2. From a Visual Studio x64
+developer prompt:
 
 ```text
 cd desktop

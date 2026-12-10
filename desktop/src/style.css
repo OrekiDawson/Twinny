@@ -1,6 +1,7 @@
 @import "./theme.css";
 
 :root { font-family: var(--font-ui); font-synthesis-weight: none; color: var(--on-surface); background: var(--surface); }
+[lang] { font-family: var(--font-ui); }
 * { box-sizing: border-box; }
 body { margin: 0; font-size: var(--text-body); font-weight: var(--weight-regular); line-height: var(--line-body); letter-spacing: var(--tracking-body); }
 small { font-size: var(--text-label); }
@@ -29,7 +30,7 @@ button[aria-pressed="true"], button[aria-current] { background: var(--surface-se
 button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight: var(--weight-medium); }
 .conversation { flex: 1; position: relative; min-height: 0; }
 .workspace-empty { width: min(100% - 2 * var(--space-4), 680px); margin: clamp(56px, 22vh, 210px) auto var(--space-8); }
-.workspace-empty h1 { text-align: center; font-size: var(--text-display); margin-block-end: var(--space-6); overflow-wrap: anywhere; }
+.workspace-empty h1 { text-align: center; font-size: var(--text-display); font-weight: var(--weight-medium); margin-block-end: var(--space-6); overflow-wrap: anywhere; }
 .conversation-progress { text-align: center; }
 .conversation-content { display: flex; flex-direction: column; height: 100%; }
 .conversation-stream { flex: 1; min-height: 0; overflow: auto; padding: var(--space-6) clamp(var(--space-4), 4vw, 44px); scrollbar-gutter: stable; }

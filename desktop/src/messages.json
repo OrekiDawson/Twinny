@@ -203,6 +203,8 @@
     "nativeMenu": {
       "settings": "Settings",
       "about": "About Twinny",
+      "help": "Help",
+      "fontCredit": "Twinny uses Xiaomi’s MiSans fonts. © Xiaomi Inc. The MiSans Font Intellectual Property License Agreement is included in the application.",
       "hide": "Hide Twinny",
       "quit": "Quit Twinny",
       "show": "Open Twinny",
@@ -476,6 +478,8 @@
     "nativeMenu": {
       "settings": "设置",
       "about": "关于 Twinny",
+      "help": "帮助",
+      "fontCredit": "Twinny 使用小米 MiSans 字体。版权归小米科技有限责任公司所有，应用内附《MiSans 字体知识产权许可协议》。",
       "hide": "隐藏 Twinny",
       "quit": "退出 Twinny",
       "show": "打开 Twinny",

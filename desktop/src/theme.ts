@@ -55,8 +55,15 @@ export function useAppearance() {
 export function useShowReadyWindow(ready: boolean) {
   useEffect(() => {
     if (!ready) return;
-    // React has committed the first frame and applied the theme sheet before the host shows it.
-    const readyTimer = window.setTimeout(() => void invoke("show_ready_window").catch(() => undefined), 0);
-    return () => window.clearTimeout(readyTimer);
+    // Start the selected local font before showing the native window. Keep a
+    // deadline so a failed resource can never leave the application hidden.
+    let active = true;
+    const face = getComputedStyle(document.documentElement).getPropertyValue("--font-ui-primary").trim();
+    const font = document.fonts.load(`400 1rem ${face}`).catch(() => undefined);
+    let timer = 0;
+    void Promise.race([font, new Promise<void>(resolve => { timer = window.setTimeout(resolve, 1500); })])
+      .then(() => { if (active) void invoke("show_ready_window").catch(() => undefined); })
+      .finally(() => window.clearTimeout(timer));
+    return () => { active = false; window.clearTimeout(timer); };
   }, [ready]);
 }

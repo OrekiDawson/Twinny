@@ -16,7 +16,7 @@
 - **统一设置中心**：现有及新增设置页面遵循统一 MD3 交互，所有可修改项提供独立恢复默认入口，组合设置另提供整组入口，继承型设置可清除当前作用域的显式覆盖。Windows 首版验收已交付的可修改项。GUI、CLI、TUI、Web 等入口共享 Rust 配置核心；分组、恢复、数据保护与三平台要求见 [统一设置中心](docs/acceptance/platform-matrix.md#统一设置中心)。
 - **跨平台 GUI 设计**：所有自有 GUI 必须按实际平台及输入方式设计操作文案、布局和交互。Windows 桌面菜单可用「…」标明后续操作，Linux、macOS 使用完整语义名称，Android 采用简洁明确、触控优先的 MD3 移动端设计，Web 按实际布局适配。全部现有及新增界面使用专业、自然的产品文案，控件已表达的状态不在文案重复；统一设置按可读单位和合理精度显示。共享核心、配置、设计令牌及本地化资源，分平台验收已支持功能。完整要求见 [跨平台 GUI 设计](docs/acceptance/platform-matrix.md#跨平台-gui-设计)。
 - **设置窗口与主题**：桌面设置使用 Tauri 独立单实例非模态窗口，Android 使用独立全屏页，Web 使用独立设置路由。所有窗口共享持久化主题及设置，默认跟随系统，无法判断时使用深色。启动先应用主题再显示窗口。详见 [设置窗口与主题](docs/acceptance/platform-matrix.md#设置容器与主题同步)。
-- **初版语言与排版**：只交付简体中文及英语界面，默认跟随系统，不支持则用英语。语言偏好可即时切换并持久化。自有 GUI 共用内置 Roboto、Noto Sans SC、JetBrains Mono 及 MD3 Typography 令牌，原生系统控件使用原生字体。详见 [语言与字体](docs/acceptance/platform-matrix.md#语言与字体)。
+- **初版语言与排版**：只交付简体中文及英语界面，默认跟随系统，其他界面语言用英语。语言偏好可即时切换并持久化。自有 GUI 共用 MiSans Variable、地区字形与 MD3 Typography 令牌，MiSans L3 覆盖生僻汉字，Noto Sans CJK 兜底，JetBrains Mono 用于代码与终端。原生系统控件沿用原生字体。详见 [语言与字体](docs/acceptance/platform-matrix.md#语言与字体) 及 [字体资源规范](docs/policies/gui-fonts.md)。
 - **通用功能图标**：现有及新增 GUI 优先复用 Google 官方 Material Symbols Rounded，按需裁剪并随产品本地分发。通过共享语义组件统一大小、颜色、字重及选中状态。保留产品、供应商、Kody 品牌和系统原生图标。详见 [图标体系](docs/acceptance/platform-matrix.md#图标体系)。
 - **统一品牌**：Twinny 产品标识、双语 README 和各端发行资源以 `configs/logo.png` 的已确认蓝色星光方块为唯一母版。默认品牌种子为 `#0078D4`，用官方 Material Color Utilities 生成共享 HCT 色调及深浅语义色。图标从同一来源可重复生成并本地分发，保留原设计、比例及品牌归属。详见 [品牌及发行图标](docs/acceptance/platform-matrix.md#品牌及发行图标)。
 - **设置中心信息架构**：使用面向用户的一级名称。模型选择、推理强度、模型供应商、API 与翻译模型归入「模型」（Models）。供应商预设用于添加供应商，重试归入「高级」（Advanced）。常用操作优先，高级连接参数和协议选项按需展开，按真实能力呈现。
