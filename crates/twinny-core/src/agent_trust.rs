@@ -51,6 +51,7 @@ pub struct DeviceTrustStore {
 }
 
 impl DeviceTrustStore {
+    #[cfg(feature = "agent-link-lan")]
     pub(crate) fn belongs_to(&self, local: &DeviceId) -> bool {
         &self.local == local
     }
