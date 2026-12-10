@@ -16,6 +16,18 @@ use crate::{
 
 const 查询时限: Duration = Duration::from_secs(12);
 const 页大小: usize = 20;
+const 官方会话来源: &[&str] = &[
+    "cli",
+    "vscode",
+    "exec",
+    "appServer",
+    "subAgent",
+    "subAgentReview",
+    "subAgentCompact",
+    "subAgentThreadSpawn",
+    "subAgentOther",
+    "unknown",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum 联络错误 {
@@ -76,11 +88,19 @@ pub struct 项目范围 {
 
 impl 项目范围 {
     pub fn 打开(项目: &Path, 配置域: &Path) -> Result<Self, 联络错误> {
+        Self::打开并核验(项目, 配置域, 核验工作目录)
+    }
+
+    fn 打开并核验(
+        项目: &Path,
+        配置域: &Path,
+        核验目录: impl Fn(&Path) -> std::io::Result<PathBuf>,
+    ) -> Result<Self, 联络错误> {
         if 项目.to_str().is_none() || 配置域.to_str().is_none() {
             return Err(联络错误::ScopeUnavailable);
         }
-        let 工作目录 = 核验工作目录(项目).map_err(|_| 联络错误::ScopeUnavailable)?;
-        let 配置域 = 核验工作目录(配置域).map_err(|_| 联络错误::ScopeUnavailable)?;
+        let 工作目录 = 核验目录(项目).map_err(|_| 联络错误::ScopeUnavailable)?;
+        let 配置域 = 核验目录(配置域).map_err(|_| 联络错误::ScopeUnavailable)?;
         if 工作目录.to_str().is_none() || 配置域.to_str().is_none() {
             return Err(联络错误::ScopeUnavailable);
         }
@@ -141,8 +161,14 @@ impl 项目范围 {
                     return Err(联络错误::RuntimeUnavailable);
                 }
                 let 工作目录 = self.工作目录.to_str().ok_or(联络错误::ScopeUnavailable)?;
-                let 响应 = 请求(引擎, 2, "thread/list", json!({"cwd":工作目录,"limit":页大小,"cursor":cursor,"archived":archived,
-                    "modelProviders":[],"sourceKinds":["cli","vscode","exec","appServer","subAgent","unknown"]})).await?;
+                let 响应 = 请求(
+                    引擎,
+                    2,
+                    "thread/list",
+                    json!({"cwd":工作目录,"limit":页大小,"cursor":cursor,"archived":archived,
+                    "modelProviders":[],"sourceKinds":官方会话来源}),
+                )
+                .await?;
                 let 列表 = 响应
                     .get("data")
                     .and_then(Value::as_array)
@@ -161,16 +187,16 @@ impl 项目范围 {
                 Ok(json!({"sessions":会话,"nextCursor":游标}))
             }
             本机查询::Session { id } | 本机查询::Goal { id } => {
-                let id = 规范会话标识(id)?;
+                let 会话标识 = 规范会话标识(id)?;
                 let 响应 = 请求(
                     引擎,
                     2,
                     "thread/read",
-                    json!({"threadId":id,"includeTurns":false}),
+                    json!({"threadId":会话标识,"includeTurns":false}),
                 )
                 .await?;
                 let 元数据 = &响应["thread"];
-                if 元数据["id"].as_str() != Some(id.as_str())
+                if 元数据["id"].as_str() != Some(会话标识.as_str())
                     || !匹配会话项目(&元数据["cwd"], &self.工作目录)
                 {
                     return Err(联络错误::SessionUnavailable);
@@ -181,12 +207,12 @@ impl 项目范围 {
                     )
                     .map_err(|_| 联络错误::RuntimeUnavailable);
                 }
-                let 响应 = 请求(引擎, 3, "thread/goal/get", json!({"threadId":id})).await?;
+                let 响应 = 请求(引擎, 3, "thread/goal/get", json!({"threadId":会话标识})).await?;
                 let 目标 = 响应.get("goal").ok_or(联络错误::RuntimeUnavailable)?;
                 if 目标.is_null() {
-                    return Ok(json!({"sessionId":id,"goal":null}));
+                    return Ok(json!({"sessionId":会话标识,"goal":null}));
                 }
-                if 目标["threadId"].as_str() != Some(id.as_str()) {
+                if 目标["threadId"].as_str() != Some(会话标识.as_str()) {
                     return Err(联络错误::RuntimeUnavailable);
                 }
                 let 状态 = 目标["status"].as_str().filter(|状态| {
@@ -201,7 +227,7 @@ impl 项目范围 {
                     )
                 });
                 Ok(
-                    json!({"sessionId":id,"goal":{"status":状态,"timeUsedSeconds":目标["timeUsedSeconds"].as_u64(),"tokensUsed":目标["tokensUsed"].as_u64()}}),
+                    json!({"sessionId":会话标识,"goal":{"status":状态,"timeUsedSeconds":目标["timeUsedSeconds"].as_u64(),"tokensUsed":目标["tokensUsed"].as_u64()}}),
                 )
             }
         }
@@ -309,19 +335,8 @@ fn 文本(值: &Value, 上限: usize) -> Option<&str> {
     })
 }
 
-fn 合法标识(内容: &str) -> bool {
-    !内容.is_empty()
-        && 内容.len() <= 128
-        && 内容
-            .bytes()
-            .all(|字符| 字符.is_ascii_alphanumeric() || b"-_".contains(&字符))
-}
-
 fn 解析会话(元数据: &Value) -> Option<会话摘要> {
-    let id = 元数据["id"]
-        .as_str()
-        .filter(|内容| 合法标识(内容))?
-        .to_owned();
+    let 会话标识 = 规范会话标识(元数据["id"].as_str()?).ok()?;
     let 观测状态 = match 元数据.pointer("/status/type").and_then(Value::as_str) {
         Some("notLoaded") => 会话观测::Stored,
         Some("idle") => 会话观测::Idle,
@@ -330,7 +345,7 @@ fn 解析会话(元数据: &Value) -> Option<会话摘要> {
         _ => 会话观测::Unknown,
     };
     Some(会话摘要 {
-        id,
+        id: 会话标识,
         provider: 文本(&元数据["modelProvider"], 256).map(str::to_owned),
         model: 文本(&元数据["model"], 256).map(str::to_owned),
         观测状态,
@@ -436,12 +451,13 @@ mod tests {
     fn 非文本路径在文件系统访问前被拒绝() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-        // macOS 文件系统可能拒绝创建这类目录，直接验证协议边界。
         let 目录 = std::env::temp_dir();
         let 非文本路径 = 目录.join(OsString::from_vec(vec![0xff]));
         for (项目, 配置域) in [(&非文本路径, &目录), (&目录, &非文本路径)] {
             assert!(matches!(
-                项目范围::打开(项目, 配置域),
+                项目范围::打开并核验(项目, 配置域, |_| {
+                    panic!("非文本路径须在访问文件系统前被拒绝")
+                }),
                 Err(联络错误::ScopeUnavailable)
             ));
         }
@@ -466,12 +482,15 @@ mod tests {
 
     #[test]
     fn 会话查询不公开原始路径历史和凭据() {
-        let 元数据 = json!({"id":"thread-1","model":"m","modelProvider":"p","status":{"type":"notLoaded"},"cwd":"/private","preview":"secret","auth":"key"});
+        let 标识 = "019c0000-0000-7000-8000-000000000012";
+        let mut 元数据 = json!({"id":标识.replace('-', ""),"model":"m","modelProvider":"p","status":{"type":"notLoaded"},"cwd":"/private","preview":"secret","auth":"key"});
         let 结果 = serde_json::to_value(解析会话(&元数据).unwrap()).unwrap();
         assert_eq!(
             结果,
-            json!({"id":"thread-1","provider":"p","model":"m","observation":"stored"})
+            json!({"id":标识,"provider":"p","model":"m","observation":"stored"})
         );
-        assert!(!合法标识("../other-profile/session"));
+        assert_eq!(规范会话标识(结果["id"].as_str().unwrap()).unwrap(), 标识);
+        元数据["id"] = json!("../other-profile/session");
+        assert!(解析会话(&元数据).is_none());
     }
 }
