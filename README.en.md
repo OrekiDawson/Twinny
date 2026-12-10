@@ -26,9 +26,9 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 
 | Status | Capabilities |
 | --- | --- |
-| **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, Goal management and accounting, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
+| **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, retry settings, Goal management and accounting, local session queries, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
 | **Public Alpha · downloadable** | Connect your local Codex to Feishu/Lark to send tasks, follow progress, queue messages or steer an active turn, and organize sessions by topic. |
-| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. An Agent Link development build discovered a Linux node from Windows and read an authorized session. Two-way discovery, remote agent spawning, the personal assistant, and WeChat binding are in progress. |
+| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. With an Agent Link development build, Windows discovered a Debian device, started a remote test task, steered it within the same turn, and retrieved its result. Windows hosting, desktop integration, and assistant messaging are in development. |
 | **Planned** | Same-version Windows and Linux desktop releases, a macOS installer, a shared web frontend, and an Android client. |
 
 ## Platforms and ways to use Twinny
@@ -41,7 +41,7 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 
 Want to see the desktop? The screenshot above comes from the [Windows development build](https://github.com/OrekiDawson/Twinny/blob/30066eb6a00750551c9125d071634e4c60db8ae8/desktop/README.md). A public desktop installer is pending.
 
-Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases). The [verified Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486217192460001) provides a `.tgz` and `SHA256SUMS`. Its bridge package covers Windows x64, Linux x64, and Intel and Apple Silicon Macs.
+Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases). This [example Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) provides a `.tgz` and `SHA256SUMS`. Its bridge package covers Windows x64, Linux x64, and Intel and Apple Silicon Macs.
 
 1. Have Node.js **22.18.0 or newer** with npm, a configured Codex CLI **0.153.4 or newer**, and a Feishu/Lark bot app you can authorize. Verify and install the package using the [bridge installation guide](./agent_installation_guide.md).
 2. Run the installer and authorize the bot. See [Feishu/Lark app setup](./docs/usage.md#飞书lark-应用配置) for the platform settings.
@@ -49,7 +49,7 @@ Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha
 
 ## From one computer to several
 
-I'd like to send a Linux build to another machine while I keep tabs on the original session in Windows. Agent Link brings local session messaging, authorized devices, and remote subagents under one system. The personal assistant is a place to find, delegate, and follow those tasks. The desktop preview has an assistant entry point. Device pairing, remote spawning, and a shared assistant session across channels are still in development.
+I want to send a Linux build to another machine and still be able to ask “Where did it get to?” from Windows. That’s the problem Agent Link is meant to solve. Local session queries are on main, and I’m testing remote tasks on Windows and Debian machines. The desktop preview has an assistant entry point. Connecting it to task lookup, delegation, and a shared conversation across channels is still in development.
 
 ## A second look with Kody
 

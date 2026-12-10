@@ -57,6 +57,12 @@ Run `codex-twinny-bridge install` for the interactive wizard. It asks for your C
 
 `codex-twinny-bridge install agent` reports progress as NDJSON. When it emits `action_required`, give the verification link and authorization code to the user. Afterward, open the generated `guide_file_url` to complete the app setup, then run `codex-twinny-bridge status` and `codex-twinny-bridge doctor`. Keep using the same `TWINNY_HOME` if you chose a custom one. Preserve existing configuration, sessions, tasks, and credentials.
 
+## 重试设置 / Retry settings
+
+包含原生重试工具的发行包提供 `twinny-retry --help`。运行配置命令时指定 Codex 程序、`CODEX_HOME` 与项目目录。使用 `show-default` 查看配置域默认值，`set-default request 0` 关闭该域默认的请求重试，`reset-defaults` 恢复请求重试与流重连的默认继承。使用 `show <Provider>` 查看供应商覆盖，`set <Provider> request inherit` 清除请求重试覆盖，`reset-provider <Provider>` 清除该供应商的两项覆盖。`reset-connections` 清除该域的连接重试覆盖。已有会话继续使用启动时的配置。
+
+Run `twinny-retry --help` in releases that ship the native retry tool. Configuration commands take the Codex executable, `CODEX_HOME`, and the project directory. Use `show-default` to inspect the configuration domain, `set-default request 0` to disable request retries by default, and `reset-defaults` to restore inheritance for request retries and stream reconnects. Use `show <Provider>` to see provider overrides, `set <Provider> request inherit` to clear its request retry override, or `reset-provider <Provider>` to clear both overrides. Use `reset-connections` to restore the engine’s connection retry behavior for that domain. Existing sessions keep their startup settings.
+
 ## 历史版本 / Older releases
 
 旧版 npm 注册表安装及服务说明保留在[此前的安装文档](https://github.com/OrekiDawson/Twinny/blob/411883bc9b281d500418c06156ef55df30836c47/agent_installation_guide.md)。安装或更新当前桥接版时，使用 GitHub Releases 发布的目标版本。

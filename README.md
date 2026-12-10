@@ -26,9 +26,9 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 
 | 状态 | 当前能力 |
 | --- | --- |
-| **已交付 · 主干** | Rust 原生 Codex App Server 桥接、模型与推理档位校验、Goal 读写与计量，以及 GitHub PR 与 Kody 审查集成。主干能力与具体版本的发行资产分别判断。 |
+| **已交付 · 主干** | Rust 原生 Codex App Server 桥接、模型与推理档位校验、重试配置、Goal 读写与计量、本机会话查询，以及 GitHub PR 与 Kody 审查集成。主干能力与具体版本的发行资产分别判断。 |
 | **公开 Alpha · 可下载** | 通过飞书／Lark 连接本机 Codex，发送任务、查看进度、排队或插话，并按话题管理会话。 |
-| **开发中 · 桌面预览** | Windows 实机运行了项目工作台、流式会话、命令审批、主窗口内设置和 Kody 审查视图，Linux 已启动 KDE 桌面开发版。Agent Link 的开发版本已在 Windows 上发现 Linux 节点并读取已授权会话。双向发现、远程 Agent 派生、个人助理和微信绑定在推进中。 |
+| **开发中 · 桌面预览** | Windows 实机运行了项目工作台、流式会话、命令审批、主窗口内设置和 Kody 审查视图，Linux 已启动 KDE 桌面开发版。Agent Link 开发版已通过命令行在 Windows 上发现 Debian 设备、运行远端测试任务、对同一轮次插话并取回结果。反向托管、桌面集成和个人助理通信仍在开发。 |
 | **规划** | Windows 与 Linux 同版本桌面发行、macOS 安装包、共享 Web 前端及 Android 入口。 |
 
 ## 平台与入口
@@ -41,7 +41,7 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 
 想体验桌面？上面的 Windows 截图来自 [Windows 开发版](https://github.com/OrekiDawson/Twinny/blob/30066eb6a00750551c9125d071634e4c60db8ae8/desktop/README.md)，当前还没有公开桌面安装包。
 
-想现在就从飞书给本机 Codex 派个任务？从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 选择标有 Alpha 的版本。[已核对的 Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486217192460001) 提供 `.tgz` 和 `SHA256SUMS`，桥接包覆盖 Windows x64、Linux x64 和 macOS Intel／Apple Silicon。
+想现在就从飞书给本机 Codex 派个任务？从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 选择标有 Alpha 的版本。[示例 Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) 提供 `.tgz` 和 `SHA256SUMS`，桥接包覆盖 Windows x64、Linux x64 和 macOS Intel／Apple Silicon。
 
 1. 准备 Node.js **22.18.0 或更新版本**（含 npm）、已配置的 Codex CLI **0.153.4 或更新版本**，以及可授权的飞书／Lark 机器人应用。按[桥接版安装指南](./agent_installation_guide.md) 校验并安装发行包。
 2. 启动向导并完成机器人授权。需要时可查阅[飞书／Lark 应用配置](./docs/usage.md#飞书lark-应用配置)。
@@ -49,7 +49,7 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 
 ## 从一台电脑到多台
 
-我希望在一个地方把活分清楚，例如把 Linux 的构建交给另一台设备，同时在 Windows 上跟进原来的会话。Twinny 正在把本机会话联络、授权设备与远程子 Agent 整合为 Agent Link。个人助理也是这套系统的入口，负责查询、委派和跟进任务。桌面预览已有助理入口，跨设备配对、远程派生和跨渠道共用助理会话仍在开发。
+我希望把 Linux 构建交给另一台设备时，还能在 Windows 上接着问一句「现在跑到哪儿了？」这就是 Agent Link 要解决的问题。本机会话查询已经进入主干，跨设备任务正在用真实的 Windows 和 Debian 验证。桌面预览已有助理入口，查询与委派的桌面集成、跨渠道共用助理会话仍在开发。
 
 ## 让 Kody 再看一眼
 

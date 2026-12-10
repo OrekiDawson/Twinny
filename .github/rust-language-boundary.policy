@@ -126,6 +126,7 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
+    "scripts/check-openhub-provider.py": "离线核对供应商目录的开发工具",
     "src/app/wiring.test.ts": "Rust 桥接与运行时装配边界测试",
     "src/app/wiring.ts": "Rust 原生桥接与运行时装配",
     "src/codex/appserver.native.e2e.test.ts": "真实原生桥接与官方 App Server 边界验收",
@@ -156,10 +157,13 @@
     "scripts/检查Rust迁移守卫.py": "构建、发行及 CI 工具",
     "scripts/test_Rust迁移守卫.py": "测试基础设施",
     "scripts/pack-release.mjs": "构建、发行及 CI 工具",
+    "scripts/Provider验收.py": "发行候选提交的 Provider 验收证据校验",
+    "scripts/test_Provider验收.py": "Provider 发行验收门禁测试基础设施",
     "scripts/prepare_gui_fonts.py": "构建阶段准备及校验官方 GUI 字体资源",
     "scripts/test_上一稳定版发行基线.py": "测试基础设施",
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
+    "scripts/twinny-retry.mjs": "发行包重试设置命令的原生二进制启动入口",
     "scripts/verify-offline-package.mjs": "构建、发行及 CI 工具",
     "scripts/vitest-install-wizard-setup.ts": "安装向导测试的宿主探测隔离",
     "scripts/上一稳定版发行基线.py": "构建、发行及 CI 工具",
@@ -173,7 +177,7 @@
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
-      "sha256": "213f719b23cf77069c6dcc6936b2ad41319044e417f41d89ecc84647418f420e"
+      "sha256": "b71d3d45b63c6b5b0de653b56683732888f22c3ade76e27fa16bb301f3341b4c"
     }
   }
 }

@@ -13,7 +13,8 @@
     }
   },
   "bin": {
-    "codex-twinny-bridge": "dist/main.js"
+    "codex-twinny-bridge": "dist/main.js",
+    "twinny-retry": "dist/twinny-retry.mjs"
   },
   "repository": {
     "type": "git",
