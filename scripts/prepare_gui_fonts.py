@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 from urllib.error import URLError
 from urllib.request import urlopen
 from zipfile import BadZipFile, ZipFile
@@ -42,7 +43,16 @@ def copy_verified(source, target, size, expected):
             if remaining or digest.hexdigest() != expected:
                 raise ValueError(f"Size or SHA-256 mismatch for {target.name}")
             staged.close()
-            temporary.replace(target)
+            for attempt in range(4):
+                try:
+                    if not 文件符合锁定校验(target, size, expected):
+                        temporary.replace(target)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    # Another Windows build can be hashing the same cache file.
+                    time.sleep(0.05 * (attempt + 1))
         finally:
             staged.close()
             temporary.unlink(missing_ok=True)
@@ -52,12 +62,13 @@ def prepare(cache, output, offline, seed):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     for source in manifest:
         target = output / source["file"]
-        if 文件符合锁定校验(target, source["bytes"], source["sha256"]):
-            continue
         cached = cache / source["archive"]
         size = source.get("archiveBytes", source["bytes"])
         digest = source.get("archiveSha256", source["sha256"])
         seed_file = seed / source["archive"] if seed else None
+        target_valid = 文件符合锁定校验(target, source["bytes"], source["sha256"])
+        if target_valid and not (seed_file and seed_file.is_file()):
+            continue
         if not 文件符合锁定校验(cached, size, digest):
             if seed_file and seed_file.is_file():
                 with seed_file.open("rb") as supplied:
@@ -67,6 +78,8 @@ def prepare(cache, output, offline, seed):
             else:
                 with urlopen(source["url"], timeout=45) as download:
                     copy_verified(download, cached, size, digest)
+        if target_valid:
+            continue
         if member := source.get("member"):
             with ZipFile(cached) as archive:
                 # Some official ZIPs use the system code page for non-ASCII
