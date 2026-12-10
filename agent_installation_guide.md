@@ -6,14 +6,14 @@ This guide is for the Feishu/Lark bridge distributed on GitHub Releases. It requ
 
 ## 安装发行包 / Install the release archive
 
-从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 下载同一版本的 `.tgz` 和 `SHA256SUMS`。进入下载目录，用以下命令核对 SHA-256，再安装。以下以 [已验证的 Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.485594935800001) 为例。安装其他版本时，将示例文件名换成实际下载的文件名。
+从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 下载同一版本的 `.tgz` 和 `SHA256SUMS`。进入下载目录，用以下命令核对 SHA-256，再安装。以下以 [已验证的 Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) 为例。安装其他版本时，将示例文件名换成实际下载的文件名。
 
-Download the `.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/OrekiDawson/Twinny/releases). In the download directory, verify the SHA-256 before installing. These commands use the [verified Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.485594935800001) as an example. Substitute the actual filename for any other version.
+Download the `.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/OrekiDawson/Twinny/releases). In the download directory, verify the SHA-256 before installing. These commands use the [verified Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) as an example. Substitute the actual filename for any other version.
 
 **Windows PowerShell**
 
 ```powershell
-$archive = 'codex-twinny-bridge-1.0.0-alpha.485594935800001.tgz'
+$archive = 'codex-twinny-bridge-1.0.0-alpha.486659741690001.tgz'
 $entries = @(Get-Content -LiteralPath SHA256SUMS | Where-Object { ($_ -split '\s+', 2)[1] -eq $archive })
 if ($entries.Count -ne 1) { throw 'Expected one SHA-256 entry for the archive' }
 $expected = ($entries[0] -split '\s+', 2)[0]
@@ -26,7 +26,7 @@ codex-twinny-bridge.cmd --version
 **Linux**
 
 ```sh
-archive=codex-twinny-bridge-1.0.0-alpha.485594935800001.tgz
+archive=codex-twinny-bridge-1.0.0-alpha.486659741690001.tgz
 expected=$(awk -v name="$archive" 'substr($0, 67) == name && length($1) == 64 && $1 !~ /[^[:xdigit:]]/ {print tolower($1); count++} END {if (count != 1) exit 1}' SHA256SUMS) &&
 actual=$(sha256sum "./$archive") &&
 [ "${actual%% *}" = "$expected" ] &&
@@ -37,7 +37,7 @@ codex-twinny-bridge --version
 **macOS**
 
 ```sh
-archive=codex-twinny-bridge-1.0.0-alpha.485594935800001.tgz
+archive=codex-twinny-bridge-1.0.0-alpha.486659741690001.tgz
 expected=$(awk -v name="$archive" 'substr($0, 67) == name && length($1) == 64 && $1 !~ /[^[:xdigit:]]/ {print tolower($1); count++} END {if (count != 1) exit 1}' SHA256SUMS) &&
 actual=$(shasum -a 256 "./$archive") &&
 [ "${actual%% *}" = "$expected" ] &&

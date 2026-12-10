@@ -63,6 +63,8 @@ I chose [WowType](https://github.com/Gloridust/WowType), an input method with re
 
 ## Privacy and permissions
 
+When a shared Feishu or Lark group uses the `host` profile, anyone allowed to trigger the bot can run tasks with the host’s full-access permissions. Use a separate, least-privilege profile for shared groups. See the [security guidance](./docs/usage.md#安全说明).
+
 Your local Codex manages your code, working directories, and tool execution. Remote model providers and connected chat services process the data they need. Access depends on your Codex permission mode, the services you choose, and what you authorize. Bridge builds with telemetry enabled may send de-identified usage and reliability events. See [telemetry details](./docs/usage.md#telemetry) for the scope and opt-out.
 
 ## Contributing
