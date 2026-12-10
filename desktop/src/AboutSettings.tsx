@@ -89,8 +89,7 @@ export function AboutSettings({ labels: t }: { labels: Labels }) {
         <><dl>{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd dir="auto">{value}</dd></div>)}</dl>
           <button type="button" className="quiet-button" onClick={() => {
             const report = ["Twinny", ...details.map(([label, value]) => label + ": " + value)].join("\n");
-            void navigator.clipboard?.writeText(report).then(() => setFeedback(t.copied), () => setFeedback(t.copyFailed));
-            if (!navigator.clipboard) setFeedback(t.copyFailed);
+            void invoke("copy_build_diagnostics", { report }).then(() => setFeedback(t.copied), () => setFeedback(t.copyFailed));
           }}>{t.copy}</button></>}
     </details>
     {feedback && <p role="status">{feedback}</p>}

@@ -3,6 +3,7 @@ use std::time::Duration;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewWindow};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +47,18 @@ pub async fn about_info(window: WebviewWindow) -> Result<构建信息, &'static 
         tauri: tauri::VERSION,
         codex,
     })
+}
+
+#[tauri::command]
+pub fn copy_build_diagnostics(window: WebviewWindow, report: String) -> Result<(), &'static str> {
+    crate::attachments::check_window(&window)?;
+    if report.len() > 4096 || !report.starts_with("Twinny\n") {
+        return Err("invalid_diagnostics");
+    }
+    window
+        .clipboard()
+        .write_text(report)
+        .map_err(|_| "clipboard_unavailable")
 }
 
 #[derive(Deserialize)]
