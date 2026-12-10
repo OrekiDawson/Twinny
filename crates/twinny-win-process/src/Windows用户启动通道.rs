@@ -234,7 +234,8 @@ pub fn 核验设备存储权限(文件: &File) -> io::Result<()> {
             "Twinny device storage must be private",
         )
     };
-    if 所有者.is_null() || 列表.is_null() || sid字符串(所有者)? != 用户 {
+    let 可信主体 = |主体: &str| 主体 == 用户 || matches!(主体, "S-1-5-18" | "S-1-5-32-544");
+    if 所有者.is_null() || 列表.is_null() || !可信主体(&sid字符串(所有者)?) {
         return Err(拒绝());
     }
     // SAFETY: 列表、条目头部和标准允许条目均属于同一个有效描述符。
@@ -249,7 +250,7 @@ pub fn 核验设备存储权限(文件: &File) -> io::Result<()> {
             }
             let 主体 = std::ptr::addr_of_mut!((*条目.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
             let 主体 = sid字符串(主体)?;
-            if 主体 != 用户 && !matches!(主体.as_str(), "S-1-5-18" | "S-1-5-32-544") {
+            if !可信主体(&主体) {
                 return Err(拒绝());
             }
         }
