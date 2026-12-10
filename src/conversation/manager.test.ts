@@ -17964,13 +17964,13 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(授权).toHaveBeenCalledTimes(1));
     if (停止) {
       manager.submitIncoming(message("stop_during_attachment_authorization", "/stop"));
-      await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("stop_during_attachment_authorization", expect.stringContaining("任务尚未返回 turn ID")));
-      待授权.resolve(句柄);
-      await waitForExpect(() => expect(句柄.关闭).toHaveBeenCalledTimes(1));
+      await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
+        "stop_during_attachment_authorization", expect.stringContaining("尚未提交停止请求")
+      ));
+      expect(codex.pauseThreadGoal).not.toHaveBeenCalled();
       expect(codex.resumeGoal).not.toHaveBeenCalled();
       expect(codex.startTurn).not.toHaveBeenCalled();
       expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_goal"]);
-      return;
     }
     待授权.resolve(句柄);
     await waitForExpect(() => expect(codex.resumeGoal).toHaveBeenCalledTimes(1));
@@ -17985,6 +17985,10 @@ describe("ConversationManager", () => {
     await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m_goal"]));
     await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("Goal missed after relaunching"));
     expect(lark.replyText).not.toHaveBeenCalledWith("m_goal", "处理失败：Goal missed after relaunching");
+    if (停止) {
+      manager.submitIncoming(message("after_attachment_authorization", "next task"));
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
+    }
   });
 
   it("retains a user-paused Goal and its queue after restart without changing native usage", async () => {

@@ -11008,7 +11008,9 @@ export class ConversationManager {
     }
     if (activeHasGoal(active)) {
       if (!this.options.codex.pauseThreadGoal) throw new Error("无法暂停 Goal：当前 Codex 不支持暂停操作。");
-      if (active.附件授权 === null) active.stopPending = true;
+      if (active.附件授权 === null) {
+        throw new Error("正在准备附件访问，尚未提交停止请求；请稍后重试。");
+      }
       const goal = await this.options.codex.pauseThreadGoal({ profile: active.profile, threadId: activeRuntimeThreadId(active) });
       if (active.recoveryGoalHoldReason) throw new Error(active.recoveryGoalHoldReason);
       if (!goal) throw new Error("尚未找到原生 Goal，无法确认暂停；请稍后重试。");
