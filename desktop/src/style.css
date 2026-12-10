@@ -50,27 +50,25 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .approval-card pre { max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .approval-path { overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .approval-card .settings-actions { justify-content: flex-end; }
-.composer-surface { background: var(--surface-raised); border: 1px solid var(--outline-variant); border-radius: var(--shape-composer); padding: var(--space-2); }
+.composer-surface { background: var(--surface-raised); border: 1px solid var(--outline-variant); border-radius: var(--shape-composer); padding: var(--space-3); }
 .composer-surface:focus-within { border-color: var(--primary); }
-.composer textarea { display: block; resize: none; min-height: 0; max-height: min(28vh, 240px); field-sizing: content; width: 100%; overflow: auto; padding: var(--space-3) var(--space-2); border: 0; background: transparent; }
+.composer textarea { display: block; resize: none; min-height: 0; max-height: min(28vh, 240px); field-sizing: content; width: 100%; overflow: auto; padding: var(--space-2) 0; border: 0; background: transparent; }
 .composer textarea { min-block-size: 68px; }
 .workspace-empty .composer textarea { min-block-size: 96px; }
 .composer textarea::placeholder { color: var(--on-surface-variant); opacity: 1; }
 .composer textarea:focus-visible { outline: 0; }
-.composer-toolbar { display: flex; align-items: center; justify-content: end; gap: var(--space-2); padding: var(--space-1); }
+.composer-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); margin-block-start: var(--space-2); }
 .composer-context { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
-button.composer-send { display: grid; place-items: center; flex: none; inline-size: 38px; block-size: 38px; padding: 0; }
-button.composer-send:disabled { background: var(--surface-selected); color: var(--on-surface-selected); }
-button.composer-create { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--primary); }
+button.primary-button.composer-action { display: grid; place-items: center; inline-size: calc(var(--space-8) + var(--space-2)); aspect-ratio: 1; padding: 0; }
+button.composer-action:disabled { background: var(--surface-selected); color: var(--on-surface-selected); }
+button.composer-create { max-width: 100%; color: var(--primary); }
 .composer-status { margin: var(--space-2) var(--space-3) 0; color: var(--on-surface-variant); font-size: var(--text-label); }
 .destination-select { position: relative; min-width: 0; max-width: min(100%, 16rem); display: flex; align-items: center; border-radius: var(--shape-menu); }
 .destination-select > .material-symbol { position: absolute; inset-inline-start: var(--space-2); pointer-events: none; color: var(--on-surface-variant); }
 .destination-select > .material-symbol:last-child { inset-inline: auto var(--space-1); }
 .destination-select select { appearance: none; min-height: 34px; padding-inline: var(--space-8) var(--space-6); border: 0; border-radius: var(--shape-menu); background: transparent; cursor: pointer; }
 .destination-select select option { background: var(--surface-raised); color: var(--on-surface); }
-.project-options { flex: 0 1 auto; min-width: 0; }
-.project-options[open] { flex-basis: 100%; }
-.project-options summary { padding: var(--space-2); cursor: pointer; border-radius: var(--shape-menu); color: var(--on-surface-variant); }
+button.project-options { min-width: 0; max-width: 100%; padding-inline: var(--space-2); white-space: nowrap; }
 .project-options-fields { display: grid; gap: var(--space-2); max-width: 30rem; padding: var(--space-2); }
 .project-options-fields input { display: block; margin-block-start: var(--space-1); }
 .kody-panel { width: clamp(248px, 26vw, 356px); padding: var(--space-4); border-inline-start: 1px solid var(--outline-variant); }
@@ -118,10 +116,6 @@ form button { justify-self: start; }
 @media (max-width: 720px) {
   .workspace-navigation { position: absolute; inset: 0 auto 0 0; z-index: 3; width: min(75vw, 290px); max-width: none; min-width: 0; resize: none; border-inline-end: 1px solid var(--outline-variant); }
   .workspace-empty { margin-block-start: clamp(40px, 15vh, 100px); }
-}
-@media (max-width: 460px) {
-  .composer-toolbar { flex-wrap: wrap; }
-  .composer-context:not(:empty) { flex-basis: 100%; }
 }
 select { font: inherit; display: block; max-width: 100%; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
 .key-hint { margin-inline-start: 8px; font-family: system-ui, "Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", sans-serif; white-space: nowrap; }

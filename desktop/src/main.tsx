@@ -116,26 +116,30 @@ function recentProjects(): string[] {
   } catch { return []; }
 }
 
-function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 发送, 创建聊天, 输入框, 停止, 等待停止 }: {
+function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, children: 工具区, 展开的项目选项, 发送, 创建聊天, 输入框, 停止, 等待停止 }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; children?: ReactNode;
   发送: () => void; 创建聊天?: () => void; 输入框: React.RefObject<HTMLTextAreaElement | null>;
   停止?: () => void; 等待停止?: boolean;
+  展开的项目选项?: ReactNode;
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim();
-  return <form className="composer" onSubmit={event => { event.preventDefault(); if (可以发送) 发送(); }}>
+  const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : t.send;
+  return <form className="composer" onSubmit={event => { event.preventDefault(); if (!停止 && 可以发送) 发送(); }}>
     <div className="composer-surface">
       <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
         placeholder={新聊天 ? t.firstPrompt : t.followupPrompt} maxLength={65536} rows={新聊天 ? 3 : 2} />
+      {展开的项目选项}
       <div className="composer-toolbar">
-        <div className="composer-context">{工具区}</div>
-        {新聊天 && !支持发送 && <button type="button" className="quiet-button composer-create" disabled={操作中} onClick={创建聊天}>{t.createEmptyChat}</button>}
-        {停止 ? <button className="primary-button" type="button" disabled={等待停止} onClick={停止}>
-          {等待停止 ? t.stoppingTurn : t.stopTurn}
-        </button> : <button className="primary-button composer-send" type="submit" disabled={!可以发送} aria-label={t.send} title={t.send}>
-          <Icon name="send" />
-        </button>}
+        <div className="composer-context">
+          {工具区}
+          {新聊天 && !支持发送 && <button type="button" className="quiet-button composer-create" disabled={操作中} onClick={创建聊天}>{t.createEmptyChat}</button>}
+        </div>
+        <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
+          disabled={停止 ? 等待停止 : !可以发送} aria-label={主操作名称} title={主操作名称} onClick={停止}>
+          <Icon name={停止 ? "stop" : "send"} />
+        </button>
       </div>
     </div>
     {!支持发送 && <p className="composer-status" id="composer-availability">{t.sendUnavailable}</p>}
@@ -186,6 +190,7 @@ function App() {
   const [destination, setDestination] = useState("new");
   const [draftProjectName, setDraftProjectName] = useState("");
   const [draftProjectRoot, setDraftProjectRoot] = useState<string | null>(null);
+  const [项目选项展开, 设置项目选项展开] = useState(false);
   const [searchVisible, setSearchVisible] = useState(false);
   const [search, setSearch] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);
@@ -441,6 +446,7 @@ function App() {
     setSearchVisible(false);
     setDraftProjectName("");
     setDraftProjectRoot(null);
+    设置项目选项展开(false);
     promptInput.current?.focus();
   }
 
@@ -634,9 +640,14 @@ function App() {
       </select>
       <Icon name="expand" />
     </div>
-    {draftTarget === "new" && <details className="project-options">
-      <summary>{t.projectOptions}</summary>
-      <div className="project-options-fields">
+    {draftTarget === "new" && <button type="button" className="quiet-button project-options icon-label"
+      aria-expanded={项目选项展开} aria-controls="project-options-fields"
+      onClick={() => 设置项目选项展开(!项目选项展开)}>
+      <Icon name="expand" /><span className="button-label">{t.projectOptions}</span>
+    </button>}
+  </>;
+  const 展开的项目选项 = draftTarget === "new" && (
+      <div id="project-options-fields" className="project-options-fields" hidden={!项目选项展开}>
         <label>{t.projectName}<input value={draftProjectName} maxLength={120} disabled={busy}
           onChange={event => setDraftProjectName(event.target.value)} /></label>
         {draftProjectRoot && <small className="settings-path">{draftProjectRoot}</small>}
@@ -644,8 +655,7 @@ function App() {
           <Icon name="openProject" />{t.projectStorage.choose}
         </button>
       </div>
-    </details>}
-  </>;
+  );
 
   return <div className="app" onKeyDown={event => {
     if (event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
@@ -738,6 +748,7 @@ function App() {
         {!history && !historyError && <div className="workspace-empty">
           <h1>{scope?.mode === "personalAssistant" ? t.assistantWelcome : t.welcome}</h1>
           <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+            展开的项目选项={展开的项目选项}
             发送受限={false} 新聊天 输入框={promptInput} 发送={() => void startNewChat(true)} 创建聊天={() => void startNewChat(false)}>
             {destinationControl}
           </Composer>
