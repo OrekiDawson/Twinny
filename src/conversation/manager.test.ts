@@ -13050,7 +13050,10 @@ describe("ConversationManager", () => {
     };
     const manager = createManager({ repository, codex, lark, larkFiles, workspaceRoot, config: cardModeConfig() });
     manager.submitIncoming(message("m1", "first"));
-    await waitForExpect(() => expect(reply).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => {
+      expect(reply).toHaveBeenCalledTimes(1);
+      expect(turns).toHaveLength(1);
+    });
     for (let index = 0; index < 26; index++) {
       await turns[0]!.params.onAgentMessage?.({ id: `history-${index}`, text: `history-${index}-${"h".repeat(1400)}`, phase: "commentary" });
     }
