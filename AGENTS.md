@@ -27,7 +27,7 @@
 
 ## 跨平台与发布
 
-- 共享产品语义，遵循真实平台交互习惯。开发侧承担产品设计与视觉验收。GUI、原生窗口、输入法、文件选择、无障碍及主题见 [平台与界面](docs/acceptance/platform-matrix.md)，内嵌字体见 [字体规范](docs/policies/gui-fonts.md)。安装、迁移及可写数据位置见 [Windows 安装与发行](docs/windows-installation.md)。
+- 共用业务 UI、MD3 令牌和[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。平台差异集中在共享组件和宿主接口。GUI 与后台服务生命周期独立，系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
 
 ## 文档维护
 
