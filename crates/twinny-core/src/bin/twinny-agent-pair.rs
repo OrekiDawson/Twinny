@@ -12,7 +12,7 @@ use iroh::PublicKey;
 use tokio::{sync::oneshot, time::timeout};
 use twinny_core::{
     agent_lan_discovery::{DiscoveryCandidate, DiscoveryEvent, LanDiscovery},
-    agent_lan_pairing::{LanPairingChannel, LanPairingEndpoint},
+    agent_lan_pairing::{LanPairingChannel, LanPairingEndpoint, LanPairingError},
     agent_pairing::{Decision, PairingCoordinator},
     agent_trust::DeviceTrustStore,
 };
@@ -82,7 +82,16 @@ async fn 接收(
         eprintln!("Device public key: {}", 端点.id());
     }
     eprintln!("Waiting for one pairing request for up to 120 seconds.");
-    let 通道 = timeout(Duration::from_secs(120), 端点.accept()).await??;
+    let 通道 = timeout(Duration::from_secs(120), async {
+        loop {
+            match 端点.accept().await {
+                成功 @ Ok(_) => break 成功,
+                错误 @ Err(LanPairingError::Closed) => break 错误,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await??;
     drop(发现);
     let 名称 = 设备标记(通道.peer_key());
     Ok((通道, 名称))

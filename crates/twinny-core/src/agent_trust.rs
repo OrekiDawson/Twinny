@@ -5,14 +5,16 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent_pairing::{ConfirmedPairing, DeviceId};
+use crate::agent_pairing::{ConfirmedPairing, DeviceId, 有效期};
 
 const 文件容量: u64 = 256 * 1024;
 const 设备容量: usize = 128;
+const 锁等待上限: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,11 +40,23 @@ struct ProjectAccess {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct 待完成配对 {
+    key: DeviceId,
+    name: String,
+    request: [u8; 32],
+    expires_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 struct TrustData {
     version: u8,
     local: DeviceId,
     peers: Vec<DeviceTrust>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_pairings: Vec<待完成配对>,
 }
 
 pub struct DeviceTrustStore {
@@ -67,13 +81,13 @@ impl DeviceTrustStore {
             directory: directory.canonicalize()?,
             local,
         };
-        let _lock = store.lock()?;
+        let _lock = store.获取锁(false)?;
         store.read()?;
         Ok(store)
     }
 
-    /// A new peer starts without permission to use Agent operations.
-    pub fn record(&self, proof: ConfirmedPairing, name: &str) -> io::Result<()> {
+    /// 持久保存本次双端确认的待完成记录。暂存记录不参与身份验证和权限检查。
+    pub fn stage_pairing(&self, proof: &ConfirmedPairing, name: &str) -> io::Result<()> {
         if proof.local != self.local || !有效文本(name, 128) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -84,12 +98,48 @@ impl DeviceTrustStore {
             if data.peers.iter().any(|entry| entry.key == proof.peer) {
                 return Ok(());
             }
+            let 当前 = 配对时间()?;
+            data.pending_pairings
+                .retain(|entry| entry.expires_at > 当前 && entry.key != proof.peer);
+            if data.peers.len() >= 设备容量 || data.pending_pairings.len() >= 设备容量 {
+                return Err(io::Error::other("device trust limit reached"));
+            }
+            data.pending_pairings.push(待完成配对 {
+                key: proof.peer,
+                name: name.to_owned(),
+                request: proof.request,
+                expires_at: 当前 + 有效期.as_secs(),
+            });
+            Ok(())
+        })
+    }
+
+    /// 仅在本次连接已确认对端也完成暂存后调用。新设备仍需单独授权项目和动作。
+    pub fn activate_pairing(&self, proof: ConfirmedPairing) -> io::Result<()> {
+        if proof.local != self.local {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.update(|data| {
+            if data.peers.iter().any(|entry| entry.key == proof.peer) {
+                return Ok(());
+            }
             if data.peers.len() >= 设备容量 {
                 return Err(io::Error::other("device trust limit reached"));
             }
+            let 当前 = 配对时间()?;
+            let 位置 = data
+                .pending_pairings
+                .iter()
+                .position(|entry| {
+                    entry.key == proof.peer
+                        && entry.request == proof.request
+                        && entry.expires_at > 当前
+                })
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            let 配对 = data.pending_pairings.remove(位置);
             data.peers.push(DeviceTrust {
-                key: proof.peer,
-                name: name.to_owned(),
+                key: 配对.key,
+                name: 配对.name,
                 project_access: Vec::new(),
             });
             Ok(())
@@ -97,7 +147,7 @@ impl DeviceTrustStore {
     }
 
     pub fn is_paired(&self, peer: &DeviceId) -> io::Result<bool> {
-        let _lock = self.lock()?;
+        let _lock = self.获取锁(false)?;
         Ok(self.read()?.peers.iter().any(|device| &device.key == peer))
     }
 
@@ -143,7 +193,7 @@ impl DeviceTrustStore {
         project: &str,
         capability: DeviceCapability,
     ) -> io::Result<bool> {
-        let _lock = self.lock()?;
+        let _lock = self.获取锁(false)?;
         Ok(self
             .read()?
             .peers
@@ -179,19 +229,34 @@ impl DeviceTrustStore {
     pub fn revoke(&self, peer: &DeviceId) -> io::Result<()> {
         self.update(|data| {
             data.peers.retain(|entry| &entry.key != peer);
+            data.pending_pairings.retain(|entry| &entry.key != peer);
             Ok(())
         })
     }
 
-    fn lock(&self) -> io::Result<File> {
+    fn 获取锁(&self, 写入: bool) -> io::Result<File> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(self.directory.join("agent-device-trust.lock"))?;
-        file.try_lock().map_err(io::Error::from)?;
-        Ok(file)
+        let 截止 = Instant::now() + 锁等待上限;
+        loop {
+            let 结果 = if 写入 {
+                file.try_lock()
+            } else {
+                file.try_lock_shared()
+            };
+            match 结果 {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < 截止 => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
+                Err(fs::TryLockError::Error(错误)) => return Err(错误),
+            }
+        }
     }
 
     fn read(&self) -> io::Result<TrustData> {
@@ -202,6 +267,7 @@ impl DeviceTrustStore {
                     local: self.local,
                     version: 1,
                     peers: Vec::new(),
+                    pending_pairings: Vec::new(),
                 });
             }
             Err(error) => return Err(error),
@@ -212,7 +278,11 @@ impl DeviceTrustStore {
             return Err(io::Error::other("device trust file too large"));
         }
         let data: TrustData = serde_json::from_slice(&bytes)?;
-        if data.version != 1 || data.local != self.local || data.peers.len() > 设备容量 {
+        if data.version != 1
+            || data.local != self.local
+            || data.peers.len() > 设备容量
+            || data.pending_pairings.len() > 设备容量
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "device trust ownership or format does not match",
@@ -222,7 +292,7 @@ impl DeviceTrustStore {
     }
 
     fn update(&self, change: impl FnOnce(&mut TrustData) -> io::Result<()>) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let _lock = self.获取锁(true)?;
         let mut data = self.read()?;
         change(&mut data)?;
         let bytes = serde_json::to_vec(&data)?;
@@ -258,6 +328,13 @@ impl DeviceTrustStore {
     }
 }
 
+fn 配对时间() -> io::Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(io::Error::other)
+}
+
 fn 有效文本(text: &str, upper: usize) -> bool {
     !text.trim().is_empty() && text.len() <= upper && !text.chars().any(char::is_control)
 }
@@ -279,25 +356,37 @@ mod tests {
         let other = [3; 32];
         let store = DeviceTrustStore::open(&directory, local).unwrap();
         assert!(!store.is_paired(&peer).unwrap());
-        let mut coordinator = PairingCoordinator::default();
-        let connection = || PairingConnection::new(local, peer, [4; 32]).unwrap();
-        coordinator.begin(connection()).unwrap();
-        assert!(
+        let 确认证据 = |握手| {
+            let mut coordinator = PairingCoordinator::default();
+            let connection = PairingConnection::new(local, peer, [握手; 32]).unwrap();
+            coordinator.begin(connection.clone()).unwrap();
             coordinator
-                .decide_locally(&connection(), Decision::Accept)
+                .decide_locally(&connection, Decision::Accept)
+                .unwrap();
+            coordinator
+                .receive_peer(&connection, Decision::Accept)
                 .unwrap()
-                .is_none()
-        );
-        store
-            .record(
-                coordinator
-                    .receive_peer(&connection(), Decision::Accept)
-                    .unwrap()
-                    .unwrap(),
-                "笔记本",
-            )
-            .unwrap();
+                .unwrap()
+        };
+        let 首次 = 确认证据(4);
+        store.stage_pairing(&首次, "笔记本").unwrap();
+        let reopened = DeviceTrustStore::open(&directory, local).unwrap();
         let capability = DeviceCapability::AgentsSpawn;
+        assert!(!reopened.is_paired(&peer).unwrap());
+        assert!(
+            reopened
+                .set_project_access(&peer, "wowtype", BTreeSet::from([capability]))
+                .is_err()
+        );
+
+        let 新配对 = 确认证据(5);
+        reopened.stage_pairing(&新配对, "笔记本").unwrap();
+        assert!(reopened.activate_pairing(首次).is_err());
+        reopened.revoke(&peer).unwrap();
+        assert!(reopened.activate_pairing(新配对).is_err());
+        let 成功配对 = 确认证据(6);
+        reopened.stage_pairing(&成功配对, "笔记本").unwrap();
+        reopened.activate_pairing(成功配对).unwrap();
         assert!(!store.allows(&peer, "wowtype", capability).unwrap());
         store
             .set_project_access(&peer, "wowtype", BTreeSet::from([capability]))
@@ -307,7 +396,20 @@ mod tests {
         assert!(reopened.allows(&peer, "wowtype", capability).unwrap());
         assert!(!reopened.allows(&peer, "twinny", capability).unwrap());
         assert!(DeviceTrustStore::open(&directory, other).is_err());
-        reopened.revoke(&peer).unwrap();
+        let 共享锁 = reopened.获取锁(false).unwrap();
+        assert!(store.allows(&peer, "wowtype", capability).unwrap());
+        std::thread::scope(|作用域| {
+            let (开始撤销, 等待撤销) = std::sync::mpsc::channel();
+            let 信任库 = &reopened;
+            let 撤销 = 作用域.spawn(move || {
+                开始撤销.send(()).unwrap();
+                信任库.revoke(&peer)
+            });
+            等待撤销.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+            drop(共享锁);
+            撤销.join().unwrap().unwrap();
+        });
         assert!(!store.allows(&peer, "wowtype", capability).unwrap());
         assert!(
             !DeviceTrustStore::open(&directory, local)
