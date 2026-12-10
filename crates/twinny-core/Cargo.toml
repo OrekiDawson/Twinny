@@ -8,6 +8,10 @@ license = "MIT"
 [features]
 agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "twinny-win-process/device-identity"]
 
+[[bin]]
+name = "twinny-agent-pair"
+required-features = ["agent-link-lan"]
+
 [dependencies]
 dirs = "6"
 getrandom = "0.3"

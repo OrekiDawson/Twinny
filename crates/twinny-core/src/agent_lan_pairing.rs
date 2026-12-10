@@ -367,6 +367,10 @@ impl LanPairingChannel {
         &self.binding
     }
 
+    pub fn peer_key(&self) -> PublicKey {
+        self.connection.remote_id()
+    }
+
     /// The callback must be serviced by a local, authenticated user interaction.
     pub async fn complete<F, DecisionFuture>(
         mut self,

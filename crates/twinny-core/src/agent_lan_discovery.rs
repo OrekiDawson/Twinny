@@ -33,6 +33,7 @@ pub struct DiscoveryCandidate {
     pub name: String,
     pub os: String,
     pub architecture: String,
+    pub pairing_open: bool,
     pub addresses: Vec<SocketAddr>,
 }
 
@@ -45,8 +46,8 @@ pub enum DiscoveryEvent {
 pub struct LanDiscovery {
     local_key: PublicKey,
     local_address: IpAddr,
-    instance: String,
-    events: Receiver<ServiceEvent>,
+    instance: Option<String>,
+    events: Option<Receiver<ServiceEvent>>,
     daemon: ServiceDaemon,
 }
 
@@ -57,46 +58,80 @@ impl LanDiscovery {
         name: &str,
         approved_addresses: &[IpAddr],
     ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, Some((name, false)), approved_addresses, true)
+    }
+
+    pub fn advertise_pairing(
+        endpoint: &LanPairingEndpoint,
+        name: &str,
+        approved_addresses: &[IpAddr],
+    ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, Some((name, true)), approved_addresses, false)
+    }
+
+    pub fn browse(
+        endpoint: &LanPairingEndpoint,
+        approved_addresses: &[IpAddr],
+    ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, None, approved_addresses, true)
+    }
+
+    fn open(
+        endpoint: &LanPairingEndpoint,
+        advertisement: Option<(&str, bool)>,
+        approved_addresses: &[IpAddr],
+        browse: bool,
+    ) -> Result<Self, DiscoveryError> {
         let [local] = endpoint.bound_addresses()[..] else {
             return Err(DiscoveryError::InterfaceNotApproved);
         };
         if local.port() == 0 || !approved_addresses.contains(&local.ip()) {
             return Err(DiscoveryError::InterfaceNotApproved);
         }
-        if !valid_name(name) {
+        if advertisement.is_some_and(|(name, _)| !valid_name(name)) {
             return Err(DiscoveryError::InvalidName);
         }
 
         let key = endpoint.id().to_string();
         let label = format!("twinny-{}", &key[..24]);
         let hostname = format!("{label}.local.");
-        let properties = [
-            ("version", PROTOCOL_VERSION),
-            ("key", key.as_str()),
-            ("name", name),
-            ("os", std::env::consts::OS),
-            ("arch", std::env::consts::ARCH),
-        ];
-        let mut service = ServiceInfo::new(
-            SERVICE_TYPE,
-            &label,
-            &hostname,
-            local.ip(),
-            local.port(),
-            &properties[..],
-        )?;
         let address = local.ip();
         // 依据当前地址匹配，避免库将地址等价为长期有效的接口索引。
         let interface =
             IfKind::Predicate(IfPredicate::new(move |interface| interface.ip() == address));
-        service.set_interfaces(vec![interface.clone()]);
-        let instance = service.get_fullname().to_owned();
+        let service = advertisement
+            .map(|(name, pairing)| {
+                let properties = [
+                    ("version", PROTOCOL_VERSION),
+                    ("key", key.as_str()),
+                    ("name", name),
+                    ("os", std::env::consts::OS),
+                    ("arch", std::env::consts::ARCH),
+                    ("pairing", if pairing { "1" } else { "0" }),
+                ];
+                let mut service = ServiceInfo::new(
+                    SERVICE_TYPE,
+                    &label,
+                    &hostname,
+                    address,
+                    local.port(),
+                    &properties[..],
+                )?;
+                service.set_interfaces(vec![interface.clone()]);
+                Ok::<_, mdns_sd::Error>(service)
+            })
+            .transpose()?;
+        let instance = service
+            .as_ref()
+            .map(|service| service.get_fullname().to_owned());
         let daemon = ServiceDaemon::new()?;
         let events = (|| {
             daemon.disable_interface(IfKind::All)?;
             daemon.enable_interface(interface)?;
-            let events = daemon.browse(SERVICE_TYPE)?;
-            daemon.register(service)?;
+            let events = browse.then(|| daemon.browse(SERVICE_TYPE)).transpose()?;
+            if let Some(service) = service {
+                daemon.register(service)?;
+            }
             Ok::<_, mdns_sd::Error>(events)
         })();
         match events {
@@ -115,9 +150,9 @@ impl LanDiscovery {
     }
 
     pub async fn next_event(&self) -> Result<DiscoveryEvent, DiscoveryError> {
+        let events = self.events.as_ref().ok_or(DiscoveryError::Stopped)?;
         loop {
-            let event = self
-                .events
+            let event = events
                 .recv_async()
                 .await
                 .map_err(|_| DiscoveryError::Stopped)?;
@@ -130,7 +165,10 @@ impl LanDiscovery {
                     }
                 }
                 ServiceEvent::ServiceRemoved(_, instance)
-                    if !instance.eq_ignore_ascii_case(&self.instance) =>
+                    if !self
+                        .instance
+                        .as_ref()
+                        .is_some_and(|own| instance.eq_ignore_ascii_case(own)) =>
                 {
                     return Ok(DiscoveryEvent::Removed { instance });
                 }
@@ -143,7 +181,9 @@ impl LanDiscovery {
 
 impl Drop for LanDiscovery {
     fn drop(&mut self) {
-        let _ = self.daemon.unregister(&self.instance);
+        if let Some(instance) = &self.instance {
+            let _ = self.daemon.unregister(instance);
+        }
         let _ = self.daemon.shutdown();
     }
 }
@@ -219,6 +259,7 @@ fn parse_candidate(
         name: name.into(),
         os: platform("os")?.into(),
         architecture: platform("arch")?.into(),
+        pairing_open: service.get_property_val_str("pairing") == Some("1"),
         addresses,
     })
 }
@@ -244,10 +285,9 @@ mod tests {
                 Err(DiscoveryError::InterfaceNotApproved)
             ));
             let allowed = [address.ip()];
-            let first_discovery =
-                LanDiscovery::start(&first, "Twinny 测试节点一", &allowed).unwrap();
+            let first_discovery = LanDiscovery::browse(&first, &allowed).unwrap();
             let second_discovery =
-                LanDiscovery::start(&second, "Twinny 测试节点二", &allowed).unwrap();
+                LanDiscovery::advertise_pairing(&second, "Twinny 测试节点二", &allowed).unwrap();
             let candidate = loop {
                 if let DiscoveryEvent::Candidate(candidate) =
                     first_discovery.next_event().await.unwrap()
@@ -259,6 +299,7 @@ mod tests {
             assert_eq!(candidate.name, "Twinny 测试节点二");
             assert_eq!(candidate.addresses, second.bound_addresses());
             assert_eq!(candidate.os, std::env::consts::OS);
+            assert!(candidate.pairing_open);
             let (outbound, inbound) = tokio::join!(
                 first.connect(candidate.key, candidate.addresses[0]),
                 second.accept()
