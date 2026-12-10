@@ -23,7 +23,7 @@ use approval::{审批展示, 桌面审批};
 use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::goal_management::{self, GoalChange, GoalError, GoalSnapshot};
-use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelCatalogError, ModelChoice};
+use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelChoice};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
 use twinny_core::personal_workspace::{self, 个人助理权限};
@@ -632,6 +632,7 @@ struct 活动线程 {
     请求编号: u64,
     助理权限: Option<个人助理权限>,
     工作目录: PathBuf,
+    配置域: Option<PathBuf>,
     模型: Option<ModelChoice>,
 }
 
@@ -661,12 +662,8 @@ impl 活动线程 {
             if 选定.provider != 当前.provider {
                 return Err("modelSelectionChanged");
             }
-            let 目录 = self.工作目录.to_str().ok_or("directory_invalid")?;
-            let 目录模型 = model_catalog::read(&mut self.进程, &mut self.请求编号, Some(&当前), 目录)
-                .await.map_err(|error| match error {
-                    ModelCatalogError::Invalid | ModelCatalogError::Request(twinny_core::codex::app_server::AppServerError::Remote { .. }) => "modelListUnavailable",
-                    _ => "resume_guard_unavailable",
-                })?;
+            let 目录模型 = model_catalog::read(模型目录程序(), &self.工作目录, self.配置域.as_deref(), Some(&当前))
+                .await.map_err(|_| "modelListUnavailable")?;
             if !目录模型.supports(选定) { return Err("modelSelectionChanged"); }
             选定.apply_to_turn(&mut 参数);
         }
@@ -692,6 +689,10 @@ struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
 #[derive(Default)]
 struct 模型目录查询(tokio::sync::Mutex<()>);
 
+fn 模型目录程序() -> &'static std::path::Path {
+    std::path::Path::new(if cfg!(windows) { "codex.exe" } else { "codex" })
+}
+
 #[tauri::command]
 async fn composer_models(
     id: Option<String>, scope: Option<ChatScope>, parent: Option<PathBuf>, window: tauri::WebviewWindow,
@@ -700,11 +701,11 @@ async fn composer_models(
 ) -> Result<ModelCatalog, &'static str> {
     attachments::check_window(&window)?;
     let _request = gate.0.try_lock().map_err(|_| "modelListUnavailable")?;
-    let (path, model) = if let Some(id) = id {
+    let (path, domain, model) = if let Some(id) = id {
         let active = 运行时.0.lock().await;
         let thread = active.get(&id).ok_or("modelListUnavailable")?;
         let model = thread.模型.clone().ok_or("modelListUnavailable")?;
-        (thread.工作目录.clone(), Some(model))
+        (thread.工作目录.clone(), thread.配置域.clone(), Some(model))
     } else {
         let path = match scope {
             Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }).await?,
@@ -727,19 +728,10 @@ async fn composer_models(
             }
             Err("modelListUnavailable")
         }).await.map_err(|_| "modelListUnavailable")??;
-        (path, None)
+        (path, None, None)
     };
-    let cwd = path.to_str().ok_or("directory_invalid")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, &path, None)
-        .await.map_err(|_| "modelListUnavailable")?;
-    let result = tokio::time::timeout(Duration::from_secs(20), async {
-        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
-            .await.map_err(|_| "modelListUnavailable")?;
-        model_catalog::read(&mut process, &mut 2, model.as_ref(), cwd)
-            .await.map_err(|_| "modelListUnavailable")
-    }).await.unwrap_or(Err("modelListUnavailable"));
-    if process.terminate_and_wait().await.is_err() { return Err("modelListUnavailable"); }
-    result
+    model_catalog::read(模型目录程序(), &path, domain.as_deref(), model.as_ref())
+        .await.map_err(|_| "modelListUnavailable")
 }
 
 #[tauri::command]
@@ -1103,10 +1095,15 @@ async fn 创建活动线程(
     } else {
         json!({"cwd": directory.to_str().ok_or("directory_invalid")?})
     };
+    if let Some(selection) = selection {
+        let catalog = model_catalog::read(模型目录程序(), &directory, codex_home, None)
+            .await.map_err(|_| "modelListUnavailable")?;
+        if !catalog.supports(selection) { return Err("modelSelectionChanged"); }
+        selection.apply_to_thread(&mut 参数).map_err(|_| "modelSelectionChanged")?;
+    }
     let mut process = AppServerProcess::spawn(
         if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
-    let mut next_id = 3_u64;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null}))
             .await.map_err(|_| "connection_failed")?;
@@ -1114,16 +1111,8 @@ async fn 创建活动线程(
         if let Some(权限) = 助理权限 {
             权限.核验受限沙箱(&mut process, 2).await?;
         }
-        if let Some(selection) = selection {
-            let cwd = directory.to_str().ok_or("directory_invalid")?;
-            let catalog = model_catalog::read(&mut process, &mut next_id, None, cwd)
-                .await.map_err(|_| "modelListUnavailable")?;
-            if !catalog.supports(selection) { return Err("modelSelectionChanged"); }
-            selection.apply_to_thread(&mut 参数);
-        }
-        let response = process.request(next_id, "thread/start", 参数)
+        let response = process.request(3, "thread/start", 参数)
             .await.map_err(|_| "request_failed")?;
-        next_id += 1;
         if 助理权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
             return Err("assistant_permission_unavailable");
         }
@@ -1144,7 +1133,7 @@ async fn 创建活动线程(
     match result {
         Ok(历史) => {
             let 模型 = 历史.model_settings.clone();
-            Ok((历史, 活动线程 { 进程: process, 请求编号: next_id, 助理权限, 工作目录: directory, 模型 }))
+            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型 }))
         }
         Err(错误) => {
             process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
