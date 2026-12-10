@@ -27,7 +27,7 @@ use tauri::ipc::Channel;
 use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
 use twinny_core::codex::goal_management::{self, GoalChange, GoalError, GoalSnapshot};
 use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelChoice};
-use twinny_core::codex::plan_interaction::{self, PlanProgress};
+use twinny_core::codex::plan_interaction::{self, PlanProgress, 计划执行目标};
 use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
 use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
 use twinny_core::personal_workspace::{self, 个人助理权限};
@@ -280,7 +280,7 @@ struct SessionHistory {
     preserve_draft: bool,
     model_settings: Option<ModelChoice>,
     model_selection_applied: Option<bool>,
-    executable_plan: Option<String>,
+    executable_plan: Option<计划执行目标>,
     planning: bool,
     entries: Vec<HistoryEntry>,
 }
@@ -294,7 +294,7 @@ struct HistoryEntry {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<attachments::AttachedText>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    plan_id: Option<String>,
+    plan_target: Option<计划执行目标>,
 }
 
 #[derive(Default)]
@@ -455,21 +455,26 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                     } else {
                         (text.as_str(), Vec::new())
                     };
-                    let plan_id = if kind == "plan" { item["id"].as_str().map(str::to_owned) } else { None };
-                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments, plan_id });
+                    let plan_target = if kind == "plan" {
+                        turn["id"].as_str().zip(item["id"].as_str()).map(|(turn_id, item_id)| 计划执行目标 {
+                            turn_id: turn_id.to_owned(),
+                            item_id: item_id.to_owned(),
+                        })
+                    } else { None };
+                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments, plan_target });
                 }
             }
         }
         if turn.get("error").is_some_and(Value::is_object) {
             let problem = twinny_core::codex::重试状态::会话供应商故障(turn, 最近成功.is_some_and(|之后| 之后 > 位置));
-            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new(), plan_id: None });
+            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new(), plan_target: None });
         }
     }
     Ok(SessionHistory {
         id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
         recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false,
         can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None,
-        executable_plan: plan_interaction::最新可执行计划(turns).map(str::to_owned), planning: false, entries,
+        executable_plan: plan_interaction::最新可执行计划(thread, expected_id), planning: false, entries,
     })
 }
 
@@ -557,7 +562,7 @@ struct TurnDraft {
     model: Option<ModelChoice>,
     #[serde(default)]
     plan: bool,
-    execute_plan: Option<String>,
+    execute_plan: Option<计划执行目标>,
 }
 
 #[tauri::command]
@@ -727,9 +732,8 @@ impl 活动线程 {
             if !目录模型.supports(选定) { return Err("modelSelectionChanged"); }
             选定.apply_to_turn(&mut 参数);
         }
-        if let Some(预期) = 草稿.execute_plan.as_deref()
-            && 状态.pointer("/result/thread/turns").and_then(Value::as_array)
-                .and_then(|轮次| plan_interaction::最新可执行计划(轮次)) != Some(预期)
+        if let Some(预期) = 草稿.execute_plan.as_ref()
+            && !状态.pointer("/result/thread").is_some_and(|线程| plan_interaction::计划确认仍有效(线程, 聊天, 预期))
         { return Err("plan_changed"); }
         if 草稿.plan || self.计划模式 || 草稿.execute_plan.is_some() {
             let 当前 = 状态.pointer("/result/thread").and_then(model_settings).or_else(|| self.模型.clone());
@@ -825,7 +829,11 @@ async fn send_turn(
     if id.trim().is_empty() || id.len() > 256 || draft.text.trim().is_empty() || draft.text.len() > 65536 {
         return Err("invalid_input");
     }
-    if draft.execute_plan.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256 || draft.plan || !draft.attachment_ids.is_empty()) {
+    if draft.execute_plan.as_ref().is_some_and(|target| {
+        target.turn_id.is_empty() || target.turn_id.len() > 256
+            || target.item_id.is_empty() || target.item_id.len() > 256
+            || draft.plan || !draft.attachment_ids.is_empty()
+    }) {
         return Err("invalid_input");
     }
     let text = attachments.prepare(&draft.text, &draft.attachment_ids)?;

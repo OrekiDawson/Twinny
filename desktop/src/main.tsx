@@ -33,12 +33,13 @@ type ReconnectResult = { status: "confirm"; target: ResumeTarget } | { status: "
 type ChatSummary = { id: string; preview: string; status: string | null };
 type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
-type TurnDraft = { text: string; attachmentIds: number[]; model: ModelChoice | null; plan: boolean; executePlan: string | null };
+type PlanTarget = { turnId: string; itemId: string };
+type TurnDraft = { text: string; attachmentIds: number[]; model: ModelChoice | null; plan: boolean; executePlan: PlanTarget | null };
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
   can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
-  planning: boolean; executable_plan: string | null;
-  entries: { kind: string; text: string; plan_id?: string; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
+  planning: boolean; executable_plan: PlanTarget | null;
+  entries: { kind: string; text: string; plan_target?: PlanTarget; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 function readSettingsRoute(): SettingsCategory | null {
   const path = location.hash;
   if (path === "#/settings") return "appearance";
@@ -458,7 +459,7 @@ function App() {
     }
   }
 
-  async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: string | null = null) {
+  async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: PlanTarget | null = null) {
     if (!chat.can_send || !text.trim() || opening || pendingAttachment.current) return;
     const draft: TurnDraft = { text, attachmentIds: executePlan ? [] : draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection,
       plan: !executePlan && planMode, executePlan };
@@ -1057,9 +1058,9 @@ function App() {
               {!entry.problem && entry.kind !== "plan" && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
               {entry.kind !== "plan" && entry.text && <p className="message">{entry.text}</p>}
               {entry.kind === "plan" && <SessionPlan labels={t.planControl} text={entry.text}
-                revise={entry.plan_id === history.executable_plan && history.can_send && !busy && !turnError ? choosePlanMode : undefined}
-                execute={entry.plan_id === history.executable_plan && history.can_send && !busy && !turnError && !goalMode && goal?.status !== "active"
-                  ? () => void sendTurn(history, t.planControl.executionPrompt, undefined, entry.plan_id) : undefined} />}
+                revise={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !busy && !turnError ? choosePlanMode : undefined}
+                execute={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !busy && !turnError && !goalMode && goal?.status !== "active"
+                  ? () => void sendTurn(history, t.planControl.executionPrompt, undefined, entry.plan_target) : undefined} />}
               {entry.problem && <ProviderFailure problem={entry.problem} labels={t.providerFailure} disabled={busy}
                 settings={index === history.entries.length - 1 ? () => void openSettings() : undefined}
                 retry={index === history.entries.length - 1 && entry.problem.canRetryDraft && history.can_send && history.preserve_draft && !turnError && history.entries[index - 1]?.text === prompt
