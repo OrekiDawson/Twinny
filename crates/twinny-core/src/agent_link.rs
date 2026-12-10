@@ -104,8 +104,23 @@ impl 项目范围 {
         }
 
         match 查询 {
-            本机查询::Device => Ok(json!({"transport":"local", "os":std::env::consts::OS,
-                "architecture":std::env::consts::ARCH, "runtime":"codex", "profileVerified":true})),
+            本机查询::Device => Ok(json!({
+                "transport": "local",
+                "os": std::env::consts::OS,
+                "architecture": std::env::consts::ARCH,
+                "runtime": "codex",
+                "profileVerified": true,
+                "protocolVersion": 1,
+                "authority": "isolatedRead",
+                "capabilities": {
+                    "queries": ["device", "sessions", "session", "goal"],
+                    "sessionCreate": false,
+                    "queue": false,
+                    "steer": false,
+                    "subscribe": false,
+                    "wait": false
+                }
+            })),
             本机查询::Sessions { cursor, archived } => {
                 if cursor.is_some_and(|游标| 游标.is_empty() || 游标.len() > 4096) {
                     return Err(联络错误::RuntimeUnavailable);
