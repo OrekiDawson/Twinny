@@ -1,6 +1,6 @@
 # 协议交互能力与交付状态
 
-以 [官方 App Server 文档](https://developers.openai.com/codex/app-server) 和实际安装版本生成的类型为依据。当前核对本机 Codex CLI 0.174.0 的 `codex app-server generate-ts`。升级运行时后重新生成并核对变更，连接时依据同一运行时能力及权限选择控件。下表的桌面状态指现有开发代码和运行证据，发行验收单独记录。
+以 [官方 App Server 文档](https://developers.openai.com/codex/app-server) 和实际安装版本生成的类型为依据。当前核对本机 Codex CLI 0.174.0 的 `codex app-server generate-ts`。升级运行时后重新生成并核对变更，连接时依据同一运行时能力及权限选择控件。下表描述共享开发阶段，既有桌面功能证据主要来自 Windows。Linux 的连接、配置和运行按验收矩阵逐项补证，两端分别记录实机结果与发行状态。
 
 | 能力 | 官方原生或 Twinny 扩展 | 已有桌面证据及后续验收 |
 | --- | --- | --- |
