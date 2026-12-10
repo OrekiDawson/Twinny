@@ -1,0 +1,552 @@
+//! 接收端持有官方 App Server 与任务回执，网络连接只递交和观察操作。
+
+use std::{io, path::Path, sync::Arc, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::{
+    sync::{Mutex, Semaphore, mpsc, watch},
+    time::{Instant, sleep_until, timeout},
+};
+
+use crate::{
+    agent_creation_receipts::回执文件,
+    agent_lan_query::{QueryReply, RemoteProject},
+    agent_link::{匹配会话项目, 请求},
+    agent_pairing::DeviceId,
+    agent_trust::DeviceTrustStore,
+    codex::{
+        app_server::{AppServerEvent, AppServerProcess},
+        goal_unknown_store::acquire_bounded,
+        thread::{
+            构造轮次启动, 构造轮次引导, 核对新会话模型设置, 轮次启动选项, 轮次输入
+        },
+        turn::轮次聚合,
+    },
+};
+
+const 操作时限: Duration = Duration::from_secs(10);
+const 正文上限: usize = 1536;
+const 回执数量: usize = 256;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct 操作身份 {
+    pub(crate) 对端: DeviceId,
+    pub(crate) 会话: String,
+    pub(crate) 请求: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "state", content = "turn", rename_all = "camelCase")]
+enum 状态 {
+    Accepted,
+    Running(String),
+    Completed(Value),
+    Steered(String),
+    RuntimeUnsupported,
+    Rejected,
+    OutcomeUnknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct 回执 {
+    身份: 操作身份,
+    指纹: [u8; 32],
+    插话: bool,
+    状态: 状态,
+}
+
+struct 插话请求 {
+    身份: 操作身份,
+    轮次: String,
+    文本: String,
+}
+
+struct 待确认插话 {
+    身份: 操作身份,
+    编号: u64,
+    截止: Instant,
+}
+
+struct 活动任务 {
+    身份: 操作身份,
+    插话: mpsc::Sender<插话请求>,
+    结束: watch::Receiver<bool>,
+}
+
+pub(crate) struct 运行宿主 {
+    文件: Arc<回执文件>,
+    活动: Mutex<Option<活动任务>>,
+    停止: watch::Sender<bool>,
+    锁额度: Arc<Semaphore>,
+}
+
+impl 运行宿主 {
+    pub(crate) fn 打开(目录: &Path, 范围: &[u8]) -> io::Result<Self> {
+        let (停止, _) = watch::channel(false);
+        Ok(Self {
+            文件: Arc::new(回执文件::打开(
+                目录,
+                "agent-turns",
+                范围,
+                2 * 1024 * 1024,
+            )?),
+            活动: Mutex::new(None),
+            停止,
+            锁额度: Arc::new(Semaphore::new(1)),
+        })
+    }
+
+    pub(crate) async fn 停止(&self) {
+        self.停止.send_replace(true);
+        let 等待 = self
+            .活动
+            .lock()
+            .await
+            .as_ref()
+            .map(|任务| 任务.结束.clone());
+        if let Some(mut 等待) = 等待 {
+            let _ = 等待.wait_for(|已结束| *已结束).await;
+        }
+    }
+
+    pub(crate) async fn 开始(
+        self: &Arc<Self>,
+        项目: Arc<RemoteProject>,
+        信任: Arc<DeviceTrustStore>,
+        身份: 操作身份,
+        文本: String,
+    ) -> QueryReply {
+        let 指纹 = 内容指纹(None, &文本);
+        let mut 活动 = self.活动.lock().await;
+        let 是否有空闲 = 活动.is_none() && !*self.停止.borrow();
+        match self.预留(&身份, 指纹, false, 是否有空闲).await {
+            Ok(None) => {}
+            Ok(Some(回执)) => {
+                return Self::回送(回执, 活动.as_ref());
+            }
+            Err(错误) => return 错误,
+        }
+        let (发送, 接收) = mpsc::channel(4);
+        let (完成, 结束) = watch::channel(false);
+        *活动 = Some(活动任务 {
+            身份: 身份.clone(),
+            插话: 发送,
+            结束,
+        });
+
+        let 宿主 = self.clone();
+        let 本次 = 身份.clone();
+        let 停止 = self.停止.subscribe();
+        tokio::spawn(async move {
+            let 结果 = 宿主.执行(项目, 信任, &本次, 文本, 接收, 停止).await;
+            let _ = 宿主.更新(&本次, 结果).await;
+            *宿主.活动.lock().await = None;
+            完成.send_replace(true);
+        });
+        状态回执(&身份, 状态::Accepted)
+    }
+
+    pub(crate) async fn 插话(
+        &self, 身份: 操作身份, 轮次: String, 文本: String
+    ) -> QueryReply {
+        let 指纹 = 内容指纹(Some(&轮次), &文本);
+        let 活动 = self.活动.lock().await;
+        let 发送 = 活动
+            .as_ref()
+            .filter(|任务| 任务.身份.对端 == 身份.对端 && 任务.身份.会话 == 身份.会话)
+            .and_then(|任务| 任务.插话.try_reserve().ok());
+        match self.预留(&身份, 指纹, true, 发送.is_some()).await {
+            Ok(None) => {}
+            Ok(Some(回执)) => return Self::回送(回执, 活动.as_ref()),
+            Err(错误) => return 错误,
+        }
+        if let Some(发送) = 发送 {
+            发送.send(插话请求 {
+                身份: 身份.clone(),
+                轮次,
+                文本,
+            });
+        }
+        状态回执(&身份, 状态::Accepted)
+    }
+
+    pub(crate) async fn 查询(&self, 身份: 操作身份) -> QueryReply {
+        let 活动 = self.活动.lock().await;
+        let 文件 = self.文件.clone();
+        let 查询 = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let (_锁, 记录) = 文件.加锁读取::<回执>()?;
+            Ok(记录.into_iter().find(|项| 项.身份 == 身份))
+        })
+        .await;
+        match 查询 {
+            Ok(Ok(Some(回执))) => Self::回送(回执, 活动.as_ref()),
+            Ok(Ok(None)) => QueryReply::AccessDenied,
+            _ => QueryReply::RuntimeUnavailable,
+        }
+    }
+
+    fn 回送(回执: 回执, 活动: Option<&活动任务>) -> QueryReply {
+        let 是否活动 = 活动.is_some_and(|任务| {
+            任务.身份.会话 == 回执.身份.会话
+                && 任务.身份.对端 == 回执.身份.对端
+                && (回执.插话 || 任务.身份 == 回执.身份)
+        });
+        let 状态 = match 回执.状态 {
+            状态::Accepted | 状态::Running(_) if !是否活动 => 状态::OutcomeUnknown,
+            其余 => 其余,
+        };
+        状态回执(&回执.身份, 状态)
+    }
+
+    async fn 预留(
+        &self,
+        身份: &操作身份,
+        指纹: [u8; 32],
+        插话: bool,
+        允许新请求: bool,
+    ) -> Result<Option<回执>, QueryReply> {
+        let 身份 = 身份.clone();
+        let 文件 = self.文件.clone();
+        tokio::task::spawn_blocking(move || {
+            let (_锁, mut 记录) = 文件
+                .加锁读取::<回执>()
+                .map_err(|_| QueryReply::RuntimeUnavailable)?;
+            if let Some(已有) = 记录
+                .iter()
+                .position(|项| 项.身份.对端 == 身份.对端 && 项.身份.请求 == 身份.请求)
+            {
+                let 已有 = 记录.swap_remove(已有);
+                return if 已有.身份 == 身份 && 已有.插话 == 插话 && 已有.指纹 == 指纹
+                {
+                    Ok(Some(已有))
+                } else {
+                    Err(QueryReply::RequestConflict)
+                };
+            }
+            if !允许新请求 || 记录.len() >= 回执数量 {
+                return Err(QueryReply::CapacityExceeded);
+            }
+            记录.push(回执 {
+                身份,
+                指纹,
+                插话,
+                状态: 状态::Accepted,
+            });
+            文件
+                .保存(&记录)
+                .map_err(|_| QueryReply::RuntimeUnavailable)?;
+            Ok(None)
+        })
+        .await
+        .map_err(|_| QueryReply::RuntimeUnavailable)?
+    }
+
+    async fn 更新(&self, 身份: &操作身份, 状态: 状态) -> io::Result<()> {
+        let 身份 = 身份.clone();
+        let 文件 = self.文件.clone();
+        tokio::task::spawn_blocking(move || {
+            let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+            let 项 = 记录
+                .iter_mut()
+                .find(|项| 项.身份 == 身份)
+                .ok_or(io::ErrorKind::NotFound)?;
+            项.状态 = 状态;
+            文件.保存(&记录)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    async fn 执行(
+        &self,
+        项目: Arc<RemoteProject>,
+        信任: Arc<DeviceTrustStore>,
+        身份: &操作身份,
+        文本: String,
+        插话: mpsc::Receiver<插话请求>,
+        停止: watch::Receiver<bool>,
+    ) -> 状态 {
+        let Ok(守卫) = acquire_bounded(
+            项目.scope.配置域.clone(),
+            身份.会话.clone(),
+            self.锁额度.clone(),
+            操作时限,
+        )
+        .await
+        else {
+            return 状态::Rejected;
+        };
+        let 就绪 = 项目.启动任务引擎(身份).await;
+        let Ok(mut 引擎) = 就绪 else {
+            return if tokio::task::spawn_blocking(move || 守卫.resolve())
+                .await
+                .is_ok_and(|结果| 结果.is_ok())
+            {
+                状态::Rejected
+            } else {
+                状态::OutcomeUnknown
+            };
+        };
+        let mut 失权 = 守卫.subscribe_loss();
+        let 状态 = tokio::select! {
+            结果 = self.运行轮次(
+                &项目, &信任, 身份, 文本, &mut 引擎, 插话, 停止,
+            ) => 结果,
+            _ = 失权.wait_for(|已失权| *已失权) => 状态::OutcomeUnknown,
+        };
+        let 收尾 = 引擎.terminate_and_wait().await;
+        if 收尾.is_err() || matches!(状态, 状态::OutcomeUnknown) {
+            return 状态::OutcomeUnknown;
+        }
+        if !tokio::task::spawn_blocking(move || 守卫.resolve())
+            .await
+            .is_ok_and(|结果| 结果.is_ok())
+        {
+            return 状态::OutcomeUnknown;
+        }
+        状态
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn 运行轮次(
+        &self,
+        项目: &RemoteProject,
+        信任: &Arc<DeviceTrustStore>,
+        身份: &操作身份,
+        文本: String,
+        引擎: &mut AppServerProcess,
+        mut 插话: mpsc::Receiver<插话请求>,
+        mut 停止: watch::Receiver<bool>,
+    ) -> 状态 {
+        if *停止.borrow() || !项目.任务仍获准(信任, 身份.对端).await {
+            return 状态::Rejected;
+        }
+        let 启动 = 构造轮次启动(
+            &身份.会话,
+            轮次启动选项 {
+                输入: 轮次输入::文本(文本),
+                工作目录: 项目.scope.工作目录.to_string_lossy().into_owned(),
+                当前会话名称: None,
+                沙箱策略: None,
+                模型: None,
+                模式: None,
+                推理强度: None,
+            },
+        );
+        let (Ok(启动), Ok(mut 聚合)) = (启动, 轮次聚合::新建(身份.会话.clone()))
+        else {
+            return 状态::Rejected;
+        };
+        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 4, 启动.方法, 启动.参数)).await
+        else {
+            return 状态::OutcomeUnknown;
+        };
+        let Some(轮次) = 响应
+            .pointer("/turn/id")
+            .and_then(Value::as_str)
+            .filter(|值| 合法轮次(值))
+        else {
+            return 状态::OutcomeUnknown;
+        };
+        if 聚合.确认启动(&响应).is_err()
+            || self.更新(身份, 状态::Running(轮次.into())).await.is_err()
+        {
+            return 状态::OutcomeUnknown;
+        }
+        let mut 编号 = 5;
+        let mut 待确认: Option<待确认插话> = None;
+        loop {
+            if 待确认.is_none()
+                && let Some(结果) = 聚合.结果()
+            {
+                return 状态::Completed(压缩结果(结果));
+            }
+            if 聚合.错误().is_some() || 聚合.工具配对已隔离() {
+                return 状态::OutcomeUnknown;
+            }
+            let 截止 = 待确认.as_ref().map(|项| 项.截止);
+            tokio::select! {
+                biased;
+                _ = async { let _ = 停止.wait_for(|已停止| *已停止).await; } => return 状态::OutcomeUnknown,
+                _ = 等待截止(截止) => {
+                    if let Some(项) = 待确认.take() {
+                        let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
+                    }
+                }
+                请求项 = 插话.recv(), if 待确认.is_none() => {
+                    let Some(请求项) = 请求项 else { return 状态::OutcomeUnknown };
+                    if 请求项.轮次 != 轮次 || !项目.任务仍获准(信任, 身份.对端).await {
+                        let _ = self.更新(&请求项.身份, 状态::Rejected).await;
+                        continue;
+                    }
+                    let Ok(引导) = 构造轮次引导(&身份.会话, 轮次, 轮次输入::文本(请求项.文本)) else {
+                        let _ = self.更新(&请求项.身份, 状态::Rejected).await;
+                        continue;
+                    };
+                    let 帧 = json!({"id":编号, "method":引导.方法, "params":引导.参数});
+                    if matches!(timeout(操作时限, 引擎.send(&帧)).await, Ok(Ok(()))) {
+                        待确认 = Some(待确认插话 {
+                            身份: 请求项.身份, 编号, 截止: Instant::now() + 操作时限,
+                        });
+                        编号 += 1;
+                    } else {
+                        let _ = self.更新(&请求项.身份, 状态::OutcomeUnknown).await;
+                        return 状态::OutcomeUnknown;
+                    }
+                }
+                事件 = 引擎.next_event() => match 事件 {
+                    Ok(AppServerEvent::Notification(通知)) => {
+                        if 聚合.记录通知(通知).is_err() { return 状态::OutcomeUnknown; }
+                    }
+                    Ok(AppServerEvent::Response(响应)) => {
+                        if let Some(项) = 待确认.take_if(|项| 响应["id"].as_u64() == Some(项.编号)) {
+                            let 状态 = 插话回执(&响应, 轮次);
+                            if matches!(状态, 状态::Steered(_)) {
+                                聚合.引导成功(轮次);
+                            }
+                            let _ = self.更新(&项.身份, 状态).await;
+                        }
+                    }
+                    Ok(AppServerEvent::ServerRequest(_) | AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) | Err(_) => {
+                        return 状态::OutcomeUnknown;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+}
+
+impl RemoteProject {
+    async fn 启动任务引擎(&self, 身份: &操作身份) -> Result<AppServerProcess, ()> {
+        let Some(运行组合) = &self.运行组合 else {
+            return Err(());
+        };
+        let mut 引擎 = AppServerProcess::spawn(
+            &self.program,
+            &self.scope.工作目录,
+            Some(&self.scope.配置域),
+        )
+        .await
+        .map_err(|_| ())?;
+        let 初始化 = timeout(操作时限, async {
+            self.scope.初始化并核对域(&mut 引擎).await.map_err(|_| ())?;
+            let 元数据 = 请求(
+                &mut 引擎,
+                2,
+                "thread/read",
+                json!({"threadId":身份.会话,"includeTurns":false}),
+            )
+            .await
+            .map_err(|_| ())?;
+            if 元数据.pointer("/thread/id").and_then(Value::as_str) != Some(身份.会话.as_str())
+                || !匹配会话项目(&元数据["thread"]["cwd"], &self.scope.工作目录)
+            {
+                return Err(());
+            }
+            let mut 参数 = json!({"threadId":身份.会话,"cwd":self.scope.工作目录,
+                "sandbox":"workspace-write","approvalPolicy":"never"});
+            运行组合.设置启动参数(&mut 参数);
+            let 响应 = 请求(&mut 引擎, 3, "thread/resume", 参数.clone())
+                .await
+                .map_err(|_| ())?;
+            if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(身份.会话.as_str())
+                || !匹配会话项目(&响应["thread"]["cwd"], &self.scope.工作目录)
+                || 响应["sandbox"]["type"] != "workspaceWrite"
+                || 响应["approvalPolicy"] != "never"
+            {
+                return Err(());
+            }
+            核对新会话模型设置(参数.as_object().ok_or(())?, &身份.会话, &响应).map_err(|_| ())
+        })
+        .await;
+        if matches!(初始化, Ok(Ok(()))) {
+            Ok(引擎)
+        } else {
+            let _ = 引擎.terminate_and_wait().await;
+            Err(())
+        }
+    }
+}
+
+fn 状态回执(身份: &操作身份, 状态: 状态) -> QueryReply {
+    QueryReply::Completed(json!({"requestId":身份.请求, "sessionId":身份.会话, "task":状态}))
+}
+
+fn 内容指纹(轮次: Option<&str>, 文本: &str) -> [u8; 32] {
+    let mut 指纹 = Sha256::new();
+    if let Some(轮次) = 轮次 {
+        指纹.update(轮次.as_bytes());
+    }
+    指纹.update([0]);
+    指纹.update(文本.as_bytes());
+    指纹.finalize().into()
+}
+
+pub(crate) fn 合法轮次(值: &str) -> bool {
+    !值.is_empty()
+        && 值.len() <= 128
+        && 值
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+}
+
+fn 压缩结果(结果: Value) -> Value {
+    let 原文 = 结果["text"].as_str().unwrap_or_default();
+    let 全文: String = 原文
+        .chars()
+        .filter(|字| !字.is_control() || matches!(*字, '\n' | '\t'))
+        .collect();
+    let 最大长度 = 全文.floor_char_boundary(正文上限);
+    json!({"turnId":结果["turnId"],"status":结果["status"],"text":&全文[..最大长度],"truncated":最大长度 < 原文.len()})
+}
+
+async fn 等待截止(截止: Option<Instant>) {
+    match 截止 {
+        Some(截止) => sleep_until(截止).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn 插话回执(响应: &Value, 轮次: &str) -> 状态 {
+    match (响应.get("result"), 响应.get("error")) {
+        (Some(值), None) if 值["turnId"].as_str() == Some(轮次) => 状态::Steered(轮次.into()),
+        (None, Some(错误)) if 错误["code"] == -32601 => 状态::RuntimeUnsupported,
+        (None, Some(错误)) if 错误["code"].is_number() => 状态::Rejected,
+        _ => 状态::OutcomeUnknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 拒绝跨轮次插话且保留协议不支持状态() {
+        assert!(matches!(
+            插话回执(&json!({"id":5,"result":{"turnId":"other"}}), "expected"),
+            状态::OutcomeUnknown
+        ));
+        assert!(matches!(
+            插话回执(&json!({"id":5,"error":{"code":-32601}}), "expected"),
+            状态::RuntimeUnsupported
+        ));
+        assert!(matches!(
+            插话回执(&json!({"id":5,"result":{"turnId":"expected"}}), "expected"),
+            状态::Steered(轮次) if 轮次 == "expected"
+        ));
+    }
+
+    #[test]
+    fn 超长结果保持有效编码且适合响应帧() {
+        let 结果 = 压缩结果(
+            json!({"turnId":"fixture","status":"completed","text":"\"\n界".repeat(1100)}),
+        );
+        assert_eq!(结果["truncated"], true);
+        assert!(serde_json::to_vec(&结果).unwrap().len() < 4096);
+    }
+}

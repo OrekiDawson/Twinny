@@ -90,17 +90,21 @@ mod 局域网查询 {
     use super::解析_utf8;
 
     pub const 用法: &str = concat!(
-        "twinny-agent-link lan <read-access|create-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
+        "twinny-agent-link lan <read-access|create-access|run-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
         "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort>]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
+        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
-        "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>",
+        "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>\n",
+        "twinny-agent-link lan <run|task|steer> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]",
     );
 
     pub async fn 运行(参数: &[OsString]) -> Result<(), Box<dyn Error>> {
         match 参数 {
             [命令, 设备目录, 对端, 项目, 动作]
-                if 命令 == "read-access" || 命令 == "create-access" =>
+                if matches!(
+                    命令.to_str(),
+                    Some("read-access" | "create-access" | "run-access")
+                ) =>
             {
                 let 对端 = 解析_utf8(对端)?.parse::<iroh::PublicKey>()?;
                 let 项目 = 解析_utf8(项目)?;
@@ -110,7 +114,15 @@ mod 局域网查询 {
                     _ => return Err(用法.into()),
                 };
                 let 信任 = open_device_trust(Path::new(设备目录))?;
-                if 命令 == "create-access" {
+                if 命令 == "run-access" {
+                    信任.set_project_capability(
+                        对端.as_bytes(),
+                        项目,
+                        DeviceCapability::TasksRun,
+                        允许,
+                    )?;
+                    println!("{}", serde_json::json!({"tasksRun":允许}));
+                } else if 命令 == "create-access" {
                     信任.set_project_capability(
                         对端.as_bytes(),
                         项目,
@@ -144,6 +156,12 @@ mod 局域网查询 {
                     }
                     _ => (None, 监听参数),
                 };
+                let (启用运行, 监听参数) = match 监听参数 {
+                    [开关, 其余 @ ..] if 运行组合.is_some() && 开关 == "--allow-run" => {
+                        (true, 其余)
+                    }
+                    _ => (false, 监听参数),
+                };
                 let (设备名, 监听参数) = match 监听参数 {
                     [开关, 名称, 其余 @ ..] if 命令 == "serve" && 开关 == "--advertise" => {
                         (Some(解析_utf8(名称)?), 其余)
@@ -172,8 +190,12 @@ mod 局域网查询 {
                 let (端点, 信任) =
                     LanPairingEndpoint::bind_persistent(Path::new(设备目录), 绑定).await?;
                 if 启用创建
-                    && let Err(错误) =
-                        项目.enable_creation(Path::new(设备目录), 端点.id().as_bytes(), 运行组合)
+                    && let Err(错误) = 项目.enable_creation(
+                        Path::new(设备目录),
+                        端点.id().as_bytes(),
+                        运行组合,
+                        启用运行,
+                    )
                 {
                     端点.close().await;
                     return Err(错误.into());
@@ -204,9 +226,10 @@ mod 局域网查询 {
                         .and(信号结果.map_err(Box::<dyn Error>::from))
                 } else {
                     match 端点.accept_device(信任).await {
-                        Ok(IncomingDevice::Verified(节点)) => {
-                            项目.serve_once(&节点).await.map_err(Box::<dyn Error>::from)
-                        }
+                        Ok(IncomingDevice::Verified(节点)) => Arc::new(项目)
+                            .serve_once(&节点)
+                            .await
+                            .map_err(Box::<dyn Error>::from),
                         Ok(IncomingDevice::Pairing(_)) => {
                             Err("pair the device on the local host before querying".into())
                         }
@@ -233,6 +256,24 @@ mod 局域网查询 {
                         project,
                         request_id: 标识,
                         name: 解析_utf8(名称)?.to_owned(),
+                    },
+                    (Some("run"), [请求, 文本]) => RemoteQuery::Run {
+                        project,
+                        session_id: 标识,
+                        request_id: 解析_utf8(请求)?.to_owned(),
+                        text: 解析_utf8(文本)?.to_owned(),
+                    },
+                    (Some("task"), [请求]) => RemoteQuery::Task {
+                        project,
+                        session_id: 标识,
+                        request_id: 解析_utf8(请求)?.to_owned(),
+                    },
+                    (Some("steer"), [请求, 轮次, 文本]) => RemoteQuery::Steer {
+                        project,
+                        session_id: 标识,
+                        request_id: 解析_utf8(请求)?.to_owned(),
+                        turn_id: 解析_utf8(轮次)?.to_owned(),
+                        text: 解析_utf8(文本)?.to_owned(),
                     },
                     _ => return Err(用法.into()),
                 };

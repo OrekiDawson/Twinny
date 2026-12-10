@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -13,11 +13,14 @@ use crate::{agent_link::Codex运行组合, agent_pairing::DeviceId};
 const 回执上限: usize = 256;
 const 存储字节上限: u64 = 256 * 1024;
 
-pub(crate) struct 创建回执库 {
+pub(crate) struct 回执文件 {
     目录: PathBuf,
     文件: PathBuf,
     锁: PathBuf,
+    字节上限: u64,
 }
+
+pub(crate) struct 创建回执库(回执文件);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,16 +43,12 @@ pub(crate) enum 创建预留 {
 
 impl 创建回执库 {
     pub(crate) fn 打开(目录: &Path, 范围: &[u8]) -> io::Result<Self> {
-        let 目录 = 目录.canonicalize()?;
-        if !目录.is_dir() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let 前缀 = format!("agent-creation-{:x}", Sha256::digest(范围));
-        Ok(Self {
-            文件: 目录.join(format!("{前缀}.json")),
-            锁: 目录.join(format!("{前缀}.lock")),
+        Ok(Self(回执文件::打开(
             目录,
-        })
+            "agent-creation",
+            范围,
+            存储字节上限,
+        )?))
     }
 
     pub(crate) fn 预留(
@@ -59,8 +58,7 @@ impl 创建回执库 {
         名称: &str,
         运行组合: Option<&Codex运行组合>,
     ) -> io::Result<创建预留> {
-        let _锁 = self.取得锁()?;
-        let mut 记录 = self.读取()?;
+        let (_锁, mut 记录) = self.0.加锁读取::<回执>()?;
         if let Some(已有) = 记录.iter().find(|项| 项.对端 == 对端 && 项.请求 == 请求)
         {
             return Ok(if 已有.名称 != 名称 || 已有.运行组合.as_ref() != 运行组合 {
@@ -81,30 +79,63 @@ impl 创建回执库 {
             运行组合: 运行组合.cloned(),
             会话: None,
         });
-        self.保存(&记录)?;
+        self.0.保存(&记录)?;
         Ok(创建预留::已预留)
     }
 
     pub(crate) fn 完成(&self, 对端: DeviceId, 请求: &str, 会话: &str) -> io::Result<()> {
-        let _锁 = self.取得锁()?;
-        let mut 记录 = self.读取()?;
+        let (_锁, mut 记录) = self.0.加锁读取::<回执>()?;
         let 选中 = 记录
             .iter_mut()
             .find(|项| 项.对端 == 对端 && 项.请求 == 请求 && 项.会话.is_none())
             .ok_or(io::ErrorKind::InvalidData)?;
         选中.会话 = Some(会话.into());
-        self.保存(&记录)
+        self.0.保存(&记录)
     }
 
     pub(crate) fn 包含会话(&self, 对端: DeviceId, 会话: &str) -> io::Result<bool> {
-        let _锁 = self.取得锁()?;
-        Ok(self
-            .读取()?
+        let (_锁, 记录) = self.0.加锁读取::<回执>()?;
+        Ok(记录
             .iter()
             .any(|项| 项.对端 == 对端 && 项.会话.as_deref() == Some(会话)))
     }
 
-    fn 取得锁(&self) -> io::Result<File> {
+    pub(crate) fn 包含指定会话(
+        &self,
+        对端: DeviceId,
+        会话: &str,
+        运行组合: &Codex运行组合,
+    ) -> io::Result<bool> {
+        let (_锁, 记录) = self.0.加锁读取::<回执>()?;
+        Ok(记录.iter().any(|项| {
+            项.对端 == 对端
+                && 项.会话.as_deref() == Some(会话)
+                && 项.运行组合.as_ref() == Some(运行组合)
+        }))
+    }
+}
+
+impl 回执文件 {
+    pub(crate) fn 打开(
+        目录: &Path,
+        类型: &'static str,
+        范围: &[u8],
+        字节上限: u64,
+    ) -> io::Result<Self> {
+        let 目录 = 目录.canonicalize()?;
+        if !目录.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let 前缀 = format!("{类型}-{:x}", Sha256::digest(范围));
+        Ok(Self {
+            文件: 目录.join(format!("{前缀}.json")),
+            锁: 目录.join(format!("{前缀}.lock")),
+            目录,
+            字节上限,
+        })
+    }
+
+    pub(crate) fn 加锁读取<T: DeserializeOwned>(&self) -> io::Result<(File, Vec<T>)> {
         let 文件 = OpenOptions::new()
             .read(true)
             .write(true)
@@ -112,28 +143,33 @@ impl 创建回执库 {
             .truncate(false)
             .open(&self.锁)?;
         文件.lock()?;
-        Ok(文件)
+        let 记录 = self.读取()?;
+        Ok((文件, 记录))
     }
 
-    fn 读取(&self) -> io::Result<Vec<回执>> {
+    fn 读取<T: DeserializeOwned>(&self) -> io::Result<Vec<T>> {
         let 文件 = match File::open(&self.文件) {
             Ok(文件) => 文件,
             Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(错误) => return Err(错误),
         };
         let mut 字节 = Vec::new();
-        文件.take(存储字节上限 + 1).read_to_end(&mut 字节)?;
-        if 字节.len() as u64 > 存储字节上限 {
+        文件.take(self.字节上限 + 1).read_to_end(&mut 字节)?;
+        if 字节.len() as u64 > self.字节上限 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let 记录: Vec<回执> = serde_json::from_slice(&字节)?;
+        let 记录: Vec<T> = serde_json::from_slice(&字节)?;
         if 记录.len() > 回执上限 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(记录)
     }
 
-    fn 保存(&self, 记录: &[回执]) -> io::Result<()> {
+    pub(crate) fn 保存<T: Serialize>(&self, 记录: &[T]) -> io::Result<()> {
+        let 内容 = serde_json::to_vec(记录)?;
+        if 内容.len() as u64 > self.字节上限 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let mut 随机 = [0; 16];
         getrandom::fill(&mut 随机).map_err(|_| io::Error::other("receipt staging unavailable"))?;
         let 临时 = self
@@ -147,10 +183,7 @@ impl 创建回执库 {
             选项.mode(0o600);
         }
         let mut 文件 = 选项.open(&临时)?;
-        let 写入 = serde_json::to_writer(&mut 文件, 记录)
-            .map_err(io::Error::from)
-            .and_then(|()| 文件.flush())
-            .and_then(|()| 文件.sync_all());
+        let 写入 = 文件.write_all(&内容).and_then(|()| 文件.sync_all());
         drop(文件);
         let 结果 = 写入.and_then(|()| fs::rename(&临时, &self.文件));
         if 结果.is_err() {

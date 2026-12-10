@@ -119,7 +119,7 @@ impl Codex运行组合 {
         })
     }
 
-    fn 设置启动参数(&self, 参数: &mut Value) {
+    pub(crate) fn 设置启动参数(&self, 参数: &mut Value) {
         参数["modelProvider"] = json!(self.provider);
         参数["model"] = json!(self.model);
         参数["config"] = json!({"model_reasoning_effort":self.reasoning_effort});
@@ -173,8 +173,9 @@ impl 项目范围 {
         self.已核验的查询(引擎, 查询).await
     }
 
-    async fn 初始化并核对域(
-        &self, 引擎: &mut AppServerProcess
+    pub(crate) async fn 初始化并核对域(
+        &self,
+        引擎: &mut AppServerProcess,
     ) -> Result<(), 联络错误> {
         let 初始化 = 引擎.initialize(1, json!({"clientInfo":{"name":"twinny-agent-link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
             .await.map_err(|_| 联络错误::RuntimeUnavailable)?;
@@ -328,7 +329,7 @@ impl 项目范围 {
     }
 }
 
-async fn 请求(
+pub(crate) async fn 请求(
     引擎: &mut AppServerProcess,
     编号: u64,
     方法: &str,
@@ -382,7 +383,7 @@ async fn 匹配目录(值: &Value, 预期: &Path) -> bool {
 
 // 已保存的工作目录只能与用户授权的规范项目目录作词法匹配。
 // 解析历史路径上的链接会把旧会话重新归属到链接的当前目标。
-fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
+pub(crate) fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
     let Some(历史路径) = 值
         .as_str()
         .filter(|路径| !路径.is_empty() && 路径.len() <= 32_768 && !路径.contains('\0'))

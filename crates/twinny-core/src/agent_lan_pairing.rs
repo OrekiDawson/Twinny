@@ -330,6 +330,10 @@ impl VerifiedPeer {
         self.peer
     }
 
+    pub(crate) fn 信任库(&self) -> Arc<DeviceTrustStore> {
+        self.trust.clone()
+    }
+
     pub async fn allows(&self, project: String, action: DeviceCapability) -> std::io::Result<bool> {
         if self.connection.close_reason().is_some() {
             return Ok(false);

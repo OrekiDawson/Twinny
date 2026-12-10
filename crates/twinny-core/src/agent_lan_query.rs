@@ -17,11 +17,12 @@ use serde_json::Value;
 use crate::{
     agent_creation_receipts::{创建回执库, 创建预留},
     agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
+    agent_lan_turn::{合法轮次, 操作身份, 运行宿主},
     agent_link::{Codex运行组合, 本机查询, 联络错误, 规范会话标识, 项目范围},
     agent_trust::{DeviceCapability, DeviceTrustStore},
 };
 
-const REQUEST_BYTES: usize = 768;
+const REQUEST_BYTES: usize = 16 * 1024;
 const RESPONSE_BYTES: usize = 4 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(24);
@@ -49,6 +50,24 @@ pub enum RemoteQuery {
         request_id: String,
         name: String,
     },
+    Run {
+        project: String,
+        session_id: String,
+        request_id: String,
+        text: String,
+    },
+    Task {
+        project: String,
+        session_id: String,
+        request_id: String,
+    },
+    Steer {
+        project: String,
+        session_id: String,
+        request_id: String,
+        turn_id: String,
+        text: String,
+    },
 }
 
 impl RemoteQuery {
@@ -67,6 +86,39 @@ impl RemoteQuery {
                 request_id,
                 ..
             } => (project, request_id),
+            Self::Run {
+                project,
+                request_id,
+                ..
+            }
+            | Self::Task {
+                project,
+                request_id,
+                ..
+            }
+            | Self::Steer {
+                project,
+                request_id,
+                ..
+            } => (project, request_id),
+        }
+    }
+
+    fn task_session(&self) -> Option<&str> {
+        match self {
+            Self::Run { session_id, .. }
+            | Self::Task { session_id, .. }
+            | Self::Steer { session_id, .. } => Some(session_id),
+            _ => None,
+        }
+    }
+
+    fn 合法参数(&self) -> bool {
+        match self {
+            Self::Create { name, .. } => 合法会话名(name),
+            Self::Run { text, .. } => 合法任务文本(text),
+            Self::Steer { turn_id, text, .. } => 合法轮次(turn_id) && 合法任务文本(text),
+            _ => true,
         }
     }
 }
@@ -147,6 +199,11 @@ pub async fn serve_until(
         clean
     })
     .await;
+    if let Some(宿主) = &project.运行宿主 {
+        tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, 宿主.停止())
+            .await
+            .map_err(|_| RemoteQueryError::DrainTimedOut)?;
+    }
     match drained {
         Ok(true) => acceptance,
         Ok(false) => Err(RemoteQueryError::WorkerFailed),
@@ -167,12 +224,13 @@ impl RemoteQueryError {
 /// configuration directory, or set of approved sessions.
 pub struct RemoteProject {
     project: String,
-    scope: 项目范围,
+    pub(crate) scope: 项目范围,
     directories: Arc<(Handle, Handle)>,
-    program: PathBuf,
+    pub(crate) program: PathBuf,
     sessions: BTreeSet<String>,
     创建回执: Option<Arc<创建回执库>>,
-    运行组合: Option<Codex运行组合>,
+    pub(crate) 运行组合: Option<Codex运行组合>,
+    运行宿主: Option<Arc<运行宿主>>,
 }
 
 impl RemoteProject {
@@ -211,6 +269,7 @@ impl RemoteProject {
             sessions,
             创建回执: None,
             运行组合: None,
+            运行宿主: None,
         })
     }
 
@@ -219,7 +278,14 @@ impl RemoteProject {
         device_directory: &Path,
         local: &[u8; 32],
         运行组合: Option<Codex运行组合>,
+        启用运行: bool,
     ) -> io::Result<()> {
+        if 启用运行 && 运行组合.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "remote tasks require a confirmed runtime selection",
+            ));
+        }
         let 范围 = serde_json::to_vec(&(
             local,
             &self.project,
@@ -228,6 +294,9 @@ impl RemoteProject {
             &self.program,
         ))?;
         self.创建回执 = Some(Arc::new(创建回执库::打开(device_directory, &范围)?));
+        if 启用运行 {
+            self.运行宿主 = Some(Arc::new(运行宿主::打开(device_directory, &范围)?));
+        }
         self.运行组合 = 运行组合;
         Ok(())
     }
@@ -244,7 +313,7 @@ impl RemoteProject {
         .unwrap_or(false)
     }
 
-    async fn dispatch(&self, peer: &VerifiedPeer, request: RemoteQuery) -> QueryReply {
+    async fn dispatch(self: &Arc<Self>, peer: &VerifiedPeer, request: RemoteQuery) -> QueryReply {
         let (project, id) = request.target();
         if !合法项目标识(project) || project != self.project {
             return QueryReply::AccessDenied;
@@ -252,8 +321,41 @@ impl RemoteProject {
         let Ok(id) = 规范会话标识(id) else {
             return QueryReply::AccessDenied;
         };
+        if !request.合法参数() {
+            return QueryReply::AccessDenied;
+        }
         if let RemoteQuery::Create { name, .. } = &request {
             return self.创建会话(peer, id, name).await;
+        }
+        if let Some(会话) = request.task_session() {
+            let (Some(宿主), Ok(会话)) = (&self.运行宿主, 规范会话标识(会话))
+            else {
+                return QueryReply::AccessDenied;
+            };
+            if !self.获准(peer, DeviceCapability::TasksRun).await
+                || (!matches!(request, RemoteQuery::Task { .. })
+                    && !self.由该设备按指定组合创建(peer, &会话).await)
+            {
+                return QueryReply::AccessDenied;
+            }
+            let 身份 = 操作身份 {
+                对端: peer.device_id(),
+                会话,
+                请求: id,
+            };
+            let 回执 = match request {
+                RemoteQuery::Run { text, .. } => {
+                    宿主.开始(self.clone(), peer.信任库(), 身份, text).await
+                }
+                RemoteQuery::Task { .. } => 宿主.查询(身份).await,
+                RemoteQuery::Steer { turn_id, text, .. } => 宿主.插话(身份, turn_id, text).await,
+                _ => unreachable!(),
+            };
+            return if self.获准(peer, DeviceCapability::TasksRun).await {
+                回执
+            } else {
+                QueryReply::AccessDenied
+            };
         }
         if !self.获准(peer, DeviceCapability::SessionsRead).await {
             return QueryReply::AccessDenied;
@@ -264,7 +366,7 @@ impl RemoteProject {
         let operation = match &request {
             RemoteQuery::Session { .. } => 本机查询::Session { id: &id },
             RemoteQuery::Goal { .. } => 本机查询::Goal { id: &id },
-            RemoteQuery::Create { .. } => unreachable!(),
+            _ => unreachable!(),
         };
         let result = self.scope.查询(&self.program, operation).await;
         if !self.获准(peer, DeviceCapability::SessionsRead).await {
@@ -284,6 +386,31 @@ impl RemoteProject {
             .await
             .unwrap_or(false)
             && self.directories_still_bound().await
+    }
+
+    pub(crate) async fn 任务仍获准(
+        &self,
+        信任: &Arc<DeviceTrustStore>,
+        对端: crate::agent_pairing::DeviceId,
+    ) -> bool {
+        let (信任, 项目) = (信任.clone(), self.project.clone());
+        let 可执行 = tokio::task::spawn_blocking(move || {
+            信任.allows(&对端, &项目, DeviceCapability::TasksRun)
+        })
+        .await
+        .is_ok_and(|结果| 结果.unwrap_or(false));
+        可执行 && self.directories_still_bound().await
+    }
+
+    async fn 由该设备按指定组合创建(&self, peer: &VerifiedPeer, 会话: &str) -> bool {
+        let (Some(回执库), Some(运行组合)) = (self.创建回执.clone(), self.运行组合.clone())
+        else {
+            return false;
+        };
+        let (对端, 会话) = (peer.device_id(), 会话.to_owned());
+        tokio::task::spawn_blocking(move || 回执库.包含指定会话(对端, &会话, &运行组合))
+            .await
+            .is_ok_and(|结果| 结果.unwrap_or(false))
     }
 
     async fn 由该设备创建(&self, peer: &VerifiedPeer, 会话: &str) -> bool {
@@ -351,7 +478,7 @@ impl RemoteProject {
         QueryReply::Completed(回执)
     }
 
-    pub async fn serve_once(&self, peer: &VerifiedPeer) -> Result<(), RemoteQueryError> {
+    pub async fn serve_once(self: &Arc<Self>, peer: &VerifiedPeer) -> Result<(), RemoteQueryError> {
         let (mut send, request) = tokio::time::timeout(IO_TIMEOUT, async {
             let (send, mut recv) = peer
                 .connection
@@ -397,9 +524,7 @@ pub async fn query(
         return Err(RemoteQueryError::InvalidRequest);
     }
     let id = 规范会话标识(id).map_err(|_| RemoteQueryError::InvalidRequest)?;
-    if let RemoteQuery::Create { name, .. } = request
-        && !合法会话名(name)
-    {
+    if !request.合法参数() {
         return Err(RemoteQueryError::InvalidRequest);
     }
     let payload = encode(request, REQUEST_BYTES)?;
@@ -423,9 +548,19 @@ pub async fn query(
             let key = match request {
                 RemoteQuery::Session { .. } => "id",
                 RemoteQuery::Goal { .. } => "sessionId",
-                RemoteQuery::Create { .. } => "requestId",
+                _ => "requestId",
             };
             if result[key].as_str() != Some(id.as_str()) {
+                return Err(RemoteQueryError::InvalidRequest);
+            }
+            if let Some(会话) = request.task_session()
+                && result["sessionId"].as_str()
+                    != Some(
+                        规范会话标识(会话)
+                            .map_err(|_| RemoteQueryError::InvalidRequest)?
+                            .as_str(),
+                    )
+            {
                 return Err(RemoteQueryError::InvalidRequest);
             }
             if matches!(request, RemoteQuery::Create { .. })
@@ -460,6 +595,10 @@ fn 合法项目标识(内容: &str) -> bool {
 
 fn 合法会话名(名称: &str) -> bool {
     !名称.trim().is_empty() && 名称.len() <= 128 && !名称.chars().any(char::is_control)
+}
+
+fn 合法任务文本(文本: &str) -> bool {
+    !文本.trim().is_empty() && 文本.len() <= 4096 && !文本.contains('\0')
 }
 
 #[cfg(test)]

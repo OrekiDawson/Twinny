@@ -24,6 +24,7 @@ pub enum DeviceCapability {
     SessionsRead,
     MessagesSend,
     AgentsSpawn,
+    TasksRun,
 }
 
 #[derive(Serialize, Deserialize)]
