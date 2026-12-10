@@ -4,7 +4,7 @@
 
 ## 架构与技术原则
 
-- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。遵循 GUI First，程序化 CLI 与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除退役实现。前端、Android 客户端及必要构建工具沿用各平台技术。见 [架构与接口](docs/architecture/twinny.md)。
+- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除退役实现。前端、Android 客户端及必要构建工具沿用各平台技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
 
