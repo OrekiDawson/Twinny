@@ -172,6 +172,8 @@ fn goal_error(error: GoalError) -> &'static str {
     match error {
         GoalError::Stale => "goal_changed",
         GoalError::InvalidObjective => "goal_invalid",
+        GoalError::ReadTimedOut => "goal_read_timed_out",
+        GoalError::WriterUnavailable => "goal_writer_unavailable",
         GoalError::InvalidResponse | GoalError::Unconfirmed | GoalError::Request(_) => "goal_unconfirmed",
     }
 }
@@ -190,40 +192,25 @@ async fn manage_goal(
     #[cfg(not(windows))]
     let _ = app;
     let _lease = registry.begin(&id)?;
-    let mut active = running.0.lock().await.remove(&id);
-    if let Some(thread) = active.as_mut() {
-        let number = thread.请求编号;
-        let next = number.checked_add(3).ok_or("goal_connection_lost")?;
-        thread.请求编号 = next;
-        let result = tokio::time::timeout(Duration::from_secs(20),
-            goal_management::change(&mut thread.进程, number, &id, &change)).await;
-        match result {
-            Ok(Err(GoalError::Request(error))) if !matches!(error, twinny_core::codex::app_server::AppServerError::Remote { .. }) => {
-                let _ = thread.进程.terminate_and_wait().await;
-                return Err("goal_connection_lost");
-            }
-            Err(_) => {
-                let _ = thread.进程.terminate_and_wait().await;
-                return Err("goal_connection_lost");
-            }
-            Ok(result) => {
-                running.0.lock().await.insert(id, active.expect("active thread exists"));
-                return result.map_err(goal_error);
-            }
-        }
+    let mut 线程 = running.0.lock().await.remove(&id).ok_or("goal_writer_unavailable")?;
+    let 编号 = 线程.请求编号;
+    线程.请求编号 = 编号.checked_add(4).ok_or("goal_connection_lost")?;
+    let 结果 = goal_management::change(&mut 线程.进程, 编号, &id, &change).await;
+    let 连接无效 = match &结果 {
+        Err(GoalError::ReadTimedOut | GoalError::Unconfirmed | GoalError::WriterUnavailable) => true,
+        Err(GoalError::Request(error)) => !matches!(error, twinny_core::codex::app_server::AppServerError::Remote { .. }),
+        _ => false,
+    };
+    if 连接无效 {
+        线程.进程.terminate_and_wait().await.map_err(|_| "goal_connection_lost")?;
+        return match 结果 {
+            Err(GoalError::ReadTimedOut) => Err("goal_read_timed_out"),
+            Err(GoalError::WriterUnavailable) => Err("goal_writer_unavailable"),
+            _ => Err("goal_connection_lost"),
+        };
     }
-    // A cold thread is edited through the official persisted-goal RPCs.
-    // It does not have to be resumed or dispatch a model turn.
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
-        .await.map_err(|_| "engine_unavailable")?;
-    let result = tokio::time::timeout(Duration::from_secs(20), async {
-        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
-            .await.map_err(|_| "connection_failed")?;
-        goal_management::change(&mut process, 2, &id, &change).await.map_err(goal_error)
-    }).await.unwrap_or(Err("goal_unconfirmed"));
-    if process.terminate_and_wait().await.is_err() { return Err("goal_unconfirmed"); }
-    result
+    running.0.lock().await.insert(id, 线程);
+    结果.map_err(goal_error)
 }
 
 #[derive(serde::Serialize)]

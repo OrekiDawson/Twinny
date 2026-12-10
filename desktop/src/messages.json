@@ -49,6 +49,9 @@
       "cancel": "Cancel",
       "save": "Save",
       "changed": "The goal changed. Check its current state before trying again.",
+      "readTimedOut": "Reading the goal timed out. Resume the chat to try again.",
+      "writerUnavailable": "Resume this chat to manage its goal.",
+      "pauseInOwner": "Pause the goal in the client running this chat.",
       "unconfirmed": "Couldn’t confirm the change to the goal.",
       "attachments": "Remove attachments to save this goal, or leave goal mode to send them."
     },
@@ -394,6 +397,9 @@
       "cancel": "取消",
       "save": "保存",
       "changed": "目标已有变化，请核对当前状态后再操作。",
+      "readTimedOut": "读取目标超时，请恢复会话后再试。",
+      "writerUnavailable": "继续会话后可管理目标。",
+      "pauseInOwner": "请在运行此会话的客户端暂停目标。",
       "unconfirmed": "无法确认目标已更新。",
       "attachments": "移除附件后可保存目标，也可退出目标模式后发送附件。"
     },

@@ -291,7 +291,7 @@ function App() {
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [goalMode, setGoalMode] = useState(false);
   const [goalSaving, setGoalSaving] = useState(false);
-  const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | null>(null);
+  const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | "readTimedOut" | "writerUnavailable" | null>(null);
   const goalSavingRef = useRef(false);
   const goalRequest = useRef(0);
   const busy = opening || loadingSessions || picking || attaching || goalSaving;
@@ -367,8 +367,9 @@ function App() {
       setGoalState("loaded");
       return true;
     } catch (error) {
-      setGoalProblem(error === "goal_changed" ? "changed" : "unconfirmed");
-      if (error === "goal_connection_lost") {
+      setGoalProblem(error === "goal_changed" ? "changed" : error === "goal_read_timed_out" ? "readTimedOut"
+        : error === "goal_writer_unavailable" ? "writerUnavailable" : "unconfirmed");
+      if (error === "goal_connection_lost" || error === "goal_read_timed_out" || error === "goal_writer_unavailable") {
         setHistory(current => current?.id === id ? { ...current, can_send: false } : current);
       }
       await refreshGoal(id);
@@ -1017,7 +1018,7 @@ function App() {
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
           {goal && <SessionGoalBar key={history.id} goal={goal} labels={t} locale={locale}
-            disabled={busy || !!turnError} stale={goalState === "error"}
+            disabled={busy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
             refresh={() => void refreshGoal(history.id)}
             change={change => void changeGoal(history.id, change)} />}
           {!goal && goalState === "error" && <div className="goal-load-error">

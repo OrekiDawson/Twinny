@@ -23,8 +23,8 @@ function goalDuration(seconds: number, locale: Locale) {
     .join(" ");
 }
 
-export function SessionGoalBar({ goal, labels: t, locale, disabled, stale, refresh, change }: {
-  goal: SessionGoal; labels: Labels; locale: Locale; disabled: boolean; stale: boolean;
+export function SessionGoalBar({ goal, labels: t, locale, disabled, readOnly, stale, refresh, change }: {
+  goal: SessionGoal; labels: Labels; locale: Locale; disabled: boolean; readOnly: boolean; stale: boolean;
   refresh: () => void; change: (request: GoalChange) => void;
 }) {
   const labels = t.goalControl;
@@ -52,13 +52,14 @@ export function SessionGoalBar({ goal, labels: t, locale, disabled, stale, refre
     </summary>
     <div className="goal-details">
       <p className="message" dir="auto">{goal.objective}</p>
+      {readOnly && !stale && <p>{goal.status === "active" ? labels.pauseInOwner : labels.writerUnavailable}</p>}
       <div className="settings-actions">
         {stale && <button type="button" className="quiet-button" disabled={disabled} onClick={refresh}>{t.goalRefresh}</button>}
-        {!stale && goal.created_at != null && goal.status === "active" && <button type="button" className="quiet-button"
+        {!stale && !readOnly && goal.created_at != null && goal.status === "active" && <button type="button" className="quiet-button"
           disabled={disabled} onClick={() => change({ kind: "pause", expected: goal })}>{labels.pause}</button>}
-        {!stale && goal.created_at != null && goal.status === "paused" && <button type="button" className="quiet-button"
+        {!stale && !readOnly && goal.created_at != null && goal.status === "paused" && <button type="button" className="quiet-button"
           disabled={disabled} onClick={event => open("edit", event.currentTarget)}>{labels.edit}</button>}
-        {!stale && goal.created_at != null && ["paused", "blocked", "complete", "budgetLimited", "usageLimited"].includes(goal.status) &&
+        {!stale && !readOnly && goal.created_at != null && ["paused", "blocked", "complete", "budgetLimited", "usageLimited"].includes(goal.status) &&
           <button type="button" className="quiet-button" disabled={disabled}
             onClick={event => open("clear", event.currentTarget)}>{labels.clear}</button>}
       </div>
@@ -68,7 +69,7 @@ export function SessionGoalBar({ goal, labels: t, locale, disabled, stale, refre
       onClose={() => { setDraft(null); focusReturn.current?.focus(); }}>
       <form onSubmit={event => {
         event.preventDefault();
-        if (containsComposingInput(event.currentTarget) || disabled || stale) return;
+        if (containsComposingInput(event.currentTarget) || disabled || readOnly || stale) return;
         if (draft.kind === "edit" && !draft.objective.trim()) return;
         change(draft.kind === "edit" ? { kind: "edit", expected: draft.snapshot, objective: draft.objective }
           : { kind: "clear", expected: draft.snapshot });
@@ -81,7 +82,7 @@ export function SessionGoalBar({ goal, labels: t, locale, disabled, stale, refre
         <div className="settings-actions">
           <button type="button" className="quiet-button" autoFocus={draft.kind === "clear"}
             onClick={() => dialog.current?.close()}>{labels.cancel}</button>
-          <button type="submit" className="primary-button" disabled={disabled || stale || draft.kind === "edit" && !draft.objective.trim()}>
+          <button type="submit" className="primary-button" disabled={disabled || readOnly || stale || draft.kind === "edit" && !draft.objective.trim()}>
             {draft.kind === "edit" ? labels.save : labels.clear}
           </button>
         </div>
