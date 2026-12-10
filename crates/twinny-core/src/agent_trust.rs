@@ -51,6 +51,10 @@ pub struct DeviceTrustStore {
 }
 
 impl DeviceTrustStore {
+    pub(crate) fn belongs_to(&self, local: &DeviceId) -> bool {
+        &self.local == local
+    }
+
     pub fn open(directory: &Path, local: DeviceId) -> io::Result<Self> {
         if !directory.is_absolute() || local == [0; 32] {
             return Err(io::Error::new(

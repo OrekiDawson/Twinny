@@ -1,18 +1,27 @@
 //! 首次配对使用 Iroh 的 QUIC 握手，并限制为显式选择的私有网络端点。
 
-use std::{error::Error, net::SocketAddr, time::Duration};
+use std::{error::Error, future::Future, net::SocketAddr, sync::Arc, time::Duration};
 
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, SecretKey,
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 
-use crate::agent_pairing::{Decision, PAIRING_EXPORTER_LABEL, PairingConnection, PairingError};
 #[cfg(any(unix, windows))]
-use crate::{agent_device_identity, agent_trust::DeviceTrustStore};
+use crate::agent_device_identity;
+use crate::{
+    agent_pairing::{
+        Decision, DeviceId, PAIRING_EXPORTER_LABEL, PairingConnection, PairingCoordinator,
+        PairingError, 有效期,
+    },
+    agent_trust::{DeviceCapability, DeviceTrustStore},
+};
 
-const PROTOCOL: &[u8] = b"twinny-agent-link/pairing/1";
+const PROTOCOL: &[u8] = b"twinny-agent-link/pairing/2";
+const TRUSTED_PROTOCOL: &[u8] = b"twinny-agent-link/trusted/1";
 const HELLO: [u8; 1] = [0];
+const VERIFIED: [u8; 1] = [3];
+const STORED: [u8; 1] = [4];
 
 #[derive(Debug, thiserror::Error)]
 pub enum LanPairingError {
@@ -26,6 +35,12 @@ pub enum LanPairingError {
     StreamTimeout,
     #[error("the TLS handshake did not yield channel binding material")]
     ChannelBinding,
+    #[error("the local device has not authorized this peer")]
+    PeerNotPaired,
+    #[error("device pairing was declined")]
+    Declined,
+    #[error("device pairing was not confirmed by both peers")]
+    PairingUnconfirmed,
     #[error("the local device identity or trust store is unavailable")]
     DeviceStorage(#[source] std::io::Error),
     #[error("secure pairing transport failed")]
@@ -66,7 +81,7 @@ impl LanPairingEndpoint {
         let endpoint = Endpoint::builder(presets::Minimal)
             .clear_ip_transports()
             .secret_key(key)
-            .alpns(vec![PROTOCOL.to_vec()])
+            .alpns(vec![PROTOCOL.to_vec(), TRUSTED_PROTOCOL.to_vec()])
             .bind_addr(address)
             .map_err(LanPairingError::transport)?
             .bind()
@@ -88,12 +103,7 @@ impl LanPairingEndpoint {
         peer: PublicKey,
         address: SocketAddr,
     ) -> Result<LanPairingChannel, LanPairingError> {
-        require_private_address(address)?;
-        let connected = self
-            .0
-            .connect(EndpointAddr::new(peer).with_ip_addr(address), PROTOCOL)
-            .await
-            .map_err(LanPairingError::transport)?;
+        let connected = self.dial(peer, address, PROTOCOL).await?;
         let (mut send, receive) = connected
             .open_bi()
             .await
@@ -104,9 +114,42 @@ impl LanPairingEndpoint {
         LanPairingChannel::new(self.id(), connected, send, receive)
     }
 
+    async fn dial(
+        &self,
+        peer: PublicKey,
+        address: SocketAddr,
+        protocol: &[u8],
+    ) -> Result<Connection, LanPairingError> {
+        require_private_address(address)?;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.0
+                .connect(EndpointAddr::new(peer).with_ip_addr(address), protocol),
+        )
+        .await
+        .map_err(|_| LanPairingError::StreamTimeout)?
+        .map_err(LanPairingError::transport)
+    }
+
     pub async fn accept(&self) -> Result<LanPairingChannel, LanPairingError> {
+        self.accept_pairing(self.handshake().await?).await
+    }
+
+    async fn handshake(&self) -> Result<Connection, LanPairingError> {
         let incoming = self.0.accept().await.ok_or(LanPairingError::Closed)?;
-        let connected = incoming.await.map_err(LanPairingError::transport)?;
+        tokio::time::timeout(Duration::from_secs(5), async { incoming.await })
+            .await
+            .map_err(|_| LanPairingError::StreamTimeout)?
+            .map_err(LanPairingError::transport)
+    }
+
+    async fn accept_pairing(
+        &self,
+        connected: Connection,
+    ) -> Result<LanPairingChannel, LanPairingError> {
+        if connected.alpn() != PROTOCOL {
+            return Err(LanPairingError::InvalidFrame);
+        }
         let (send, receive) = tokio::time::timeout(Duration::from_secs(5), async {
             let (send, mut receive) = connected
                 .accept_bi()
@@ -127,9 +170,154 @@ impl LanPairingEndpoint {
         LanPairingChannel::new(self.id(), connected, send, receive)
     }
 
+    pub async fn accept_device(
+        &self,
+        trust: Arc<DeviceTrustStore>,
+    ) -> Result<IncomingDevice, LanPairingError> {
+        let connected = self.handshake().await?;
+        if connected.alpn() == PROTOCOL {
+            return self
+                .accept_pairing(connected)
+                .await
+                .map(IncomingDevice::Pairing);
+        }
+        if connected.alpn() != TRUSTED_PROTOCOL {
+            return Err(LanPairingError::InvalidFrame);
+        }
+        let peer = self.authorize(&trust, connected.remote_id()).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut send, mut recv) = connected
+                .accept_bi()
+                .await
+                .map_err(LanPairingError::transport)?;
+            if recv
+                .read_to_end(1)
+                .await
+                .map_err(LanPairingError::transport)?
+                != HELLO
+            {
+                return Err(LanPairingError::InvalidFrame);
+            }
+            send.write_all(&VERIFIED)
+                .await
+                .map_err(LanPairingError::transport)?;
+            finish_delivered(&mut send).await
+        })
+        .await
+        .map_err(|_| LanPairingError::StreamTimeout)??;
+        Ok(IncomingDevice::Verified(VerifiedPeer {
+            peer,
+            trust,
+            connection: connected,
+        }))
+    }
+
+    /// Fresh TLS authenticates the peer. Both hosts must still have their device trust.
+    pub async fn connect_trusted(
+        &self,
+        trust: Arc<DeviceTrustStore>,
+        peer: PublicKey,
+        address: SocketAddr,
+    ) -> Result<VerifiedPeer, LanPairingError> {
+        let peer_id = self.authorize(&trust, peer).await?;
+        let connected = self.dial(peer, address, TRUSTED_PROTOCOL).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut send, mut recv) = connected
+                .open_bi()
+                .await
+                .map_err(LanPairingError::transport)?;
+            send.write_all(&HELLO)
+                .await
+                .map_err(LanPairingError::transport)?;
+            send.finish().map_err(LanPairingError::transport)?;
+            if recv
+                .read_to_end(1)
+                .await
+                .map_err(LanPairingError::transport)?
+                != VERIFIED
+            {
+                return Err(LanPairingError::InvalidFrame);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| LanPairingError::StreamTimeout)??;
+        Ok(VerifiedPeer {
+            peer: peer_id,
+            trust,
+            connection: connected,
+        })
+    }
+
+    async fn authorize(
+        &self,
+        trust: &Arc<DeviceTrustStore>,
+        peer: PublicKey,
+    ) -> Result<DeviceId, LanPairingError> {
+        let local = *self.id().as_bytes();
+        let peer = *peer.as_bytes();
+        let trust = trust.clone();
+        let permitted = tokio::task::spawn_blocking(move || {
+            if !trust.belongs_to(&local) {
+                return Ok(false);
+            }
+            trust.is_paired(&peer)
+        })
+        .await
+        .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
+        .map_err(LanPairingError::DeviceStorage)?;
+        if permitted {
+            Ok(peer)
+        } else {
+            Err(LanPairingError::PeerNotPaired)
+        }
+    }
+
     pub async fn close(self) {
         self.0.close().await;
     }
+}
+
+pub enum IncomingDevice {
+    Pairing(LanPairingChannel),
+    Verified(VerifiedPeer),
+}
+
+/// An authenticated device observation. Each business effect reads current policy.
+pub struct VerifiedPeer {
+    peer: DeviceId,
+    trust: Arc<DeviceTrustStore>,
+    connection: Connection,
+}
+
+impl VerifiedPeer {
+    pub fn device_id(&self) -> DeviceId {
+        self.peer
+    }
+
+    pub async fn allows(&self, project: String, action: DeviceCapability) -> std::io::Result<bool> {
+        if self.connection.close_reason().is_some() {
+            return Ok(false);
+        }
+        let trust = self.trust.clone();
+        let peer = self.peer;
+        tokio::task::spawn_blocking(move || trust.allows(&peer, &project, action))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+}
+
+async fn finish_delivered(send: &mut SendStream) -> Result<(), LanPairingError> {
+    send.finish().map_err(LanPairingError::transport)?;
+    if send
+        .stopped()
+        .await
+        .map_err(LanPairingError::transport)?
+        .is_some()
+    {
+        return Err(LanPairingError::InvalidFrame);
+    }
+    Ok(())
 }
 
 /// 只传输配对决定。会话与任务能力由独立的设备授权检查控制。
@@ -138,6 +326,17 @@ pub struct LanPairingChannel {
     binding: PairingConnection,
     send: SendStream,
     receive: RecvStream,
+}
+
+struct 配对尝试<'a> {
+    coordinator: &'a mut PairingCoordinator,
+    binding: PairingConnection,
+}
+
+impl Drop for 配对尝试<'_> {
+    fn drop(&mut self) {
+        self.coordinator.disconnected(&self.binding);
+    }
 }
 
 impl LanPairingChannel {
@@ -168,7 +367,71 @@ impl LanPairingChannel {
         &self.binding
     }
 
-    pub async fn send_decision(&mut self, decision: Decision) -> Result<(), LanPairingError> {
+    /// The callback must be serviced by a local, authenticated user interaction.
+    pub async fn complete<F, DecisionFuture>(
+        mut self,
+        coordinator: &mut PairingCoordinator,
+        trust: Arc<DeviceTrustStore>,
+        name: String,
+        confirm: F,
+    ) -> Result<DeviceId, LanPairingError>
+    where
+        F: FnOnce(String) -> DecisionFuture,
+        DecisionFuture: Future<Output = Decision>,
+    {
+        let fingerprint = coordinator.begin(self.binding.clone())?;
+        let attempt = 配对尝试 {
+            coordinator,
+            binding: self.binding.clone(),
+        };
+        let result = tokio::time::timeout(有效期, async {
+            let connection = self.connection.clone();
+            let decision = tokio::select! {
+                decision = confirm(fingerprint) => decision,
+                _ = connection.closed() => return Err(LanPairingError::PairingUnconfirmed),
+            };
+            attempt
+                .coordinator
+                .decide_locally(&attempt.binding, decision)?;
+            self.send_decision(decision).await?;
+            if decision == Decision::Reject {
+                finish_delivered(&mut self.send).await?;
+                return Err(LanPairingError::Declined);
+            }
+            let remote = self.receive_decision().await?;
+            let proof = attempt
+                .coordinator
+                .receive_peer(&attempt.binding, remote)?
+                .ok_or(LanPairingError::Declined)?;
+            let peer = proof.peer();
+            tokio::task::spawn_blocking(move || trust.record(proof, &name))
+                .await
+                .map_err(|error| LanPairingError::DeviceStorage(std::io::Error::other(error)))?
+                .map_err(LanPairingError::DeviceStorage)?;
+
+            self.send
+                .write_all(&STORED)
+                .await
+                .map_err(LanPairingError::transport)?;
+            tokio::try_join!(finish_delivered(&mut self.send), async {
+                if self
+                    .receive
+                    .read_to_end(1)
+                    .await
+                    .map_err(LanPairingError::transport)?
+                    != STORED
+                {
+                    return Err(LanPairingError::PairingUnconfirmed);
+                }
+                Ok(())
+            })?;
+            Ok(peer)
+        })
+        .await;
+        result.map_err(|_| LanPairingError::PairingUnconfirmed)?
+    }
+
+    async fn send_decision(&mut self, decision: Decision) -> Result<(), LanPairingError> {
         let frame = [match decision {
             Decision::Accept => 1,
             Decision::Reject => 2,
@@ -176,17 +439,16 @@ impl LanPairingChannel {
         self.send
             .write_all(&frame)
             .await
-            .map_err(LanPairingError::transport)?;
-        self.send.finish().map_err(LanPairingError::transport)
+            .map_err(LanPairingError::transport)
     }
 
-    pub async fn receive_decision(&mut self) -> Result<Decision, LanPairingError> {
-        let frame = self
-            .receive
-            .read_to_end(1)
+    async fn receive_decision(&mut self) -> Result<Decision, LanPairingError> {
+        let mut frame = [0];
+        self.receive
+            .read_exact(&mut frame)
             .await
             .map_err(LanPairingError::transport)?;
-        match frame.as_slice() {
+        match frame {
             [1] => Ok(Decision::Accept),
             [2] => Ok(Decision::Reject),
             _ => Err(LanPairingError::InvalidFrame),
@@ -217,59 +479,114 @@ mod tests {
     use super::*;
     use crate::agent_pairing::PairingCoordinator;
 
+    #[cfg(any(unix, windows))]
     #[tokio::test]
-    async fn 真实握手绑定双端指纹和决定() {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            let address = "127.0.0.1:0".parse().unwrap();
-            let first = LanPairingEndpoint::bind(SecretKey::from_bytes(&[17; 32]), address)
-                .await
-                .unwrap();
-            let second = LanPairingEndpoint::bind(SecretKey::from_bytes(&[23; 32]), address)
-                .await
-                .unwrap();
-            let (first_channel, second_channel) = tokio::join!(
-                first.connect(second.id(), second.bound_addresses()[0]),
-                second.accept()
-            );
-            let mut first_channel = first_channel.unwrap();
-            let mut second_channel = second_channel.unwrap();
+    async fn 双端确认落盘后重新认证且撤销拒绝原连接() {
+        use std::{collections::BTreeSet, fs, sync::OnceLock};
 
+        let mut random = [0; 8];
+        getrandom::fill(&mut random).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("twinny-lan-{:016x}", u64::from_le_bytes(random)));
+        let windows_dir = root.join("first");
+        let linux_dir = root.join("second");
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&windows_dir).unwrap();
+        builder.create(&linux_dir).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let address = "127.0.0.1:0".parse().unwrap();
+            let (first, first_trust) = LanPairingEndpoint::bind_persistent(&windows_dir, address)
+                .await
+                .unwrap();
+            let (second, second_trust) = LanPairingEndpoint::bind_persistent(&linux_dir, address)
+                .await
+                .unwrap();
+            let (first_trust, second_trust) = (Arc::new(first_trust), Arc::new(second_trust));
+            let (first_id, second_id) = (first.id(), second.id());
+            let second_address = second.bound_addresses()[0];
+            assert!(matches!(
+                first
+                    .connect_trusted(first_trust.clone(), second_id, second_address)
+                    .await,
+                Err(LanPairingError::PeerNotPaired)
+            ));
+            let (outbound, inbound) =
+                tokio::join!(first.connect(second_id, second_address), second.accept());
             let mut first_state = PairingCoordinator::default();
             let mut second_state = PairingCoordinator::default();
-            let first_code = first_state.begin(first_channel.binding().clone()).unwrap();
-            let second_code = second_state
-                .begin(second_channel.binding().clone())
-                .unwrap();
-            assert_eq!(first_code, second_code);
-            for (state, channel) in [
-                (&mut first_state, &mut first_channel),
-                (&mut second_state, &mut second_channel),
-            ] {
-                assert!(
-                    state
-                        .decide_locally(channel.binding(), Decision::Accept)
-                        .unwrap()
-                        .is_none()
-                );
-                channel.send_decision(Decision::Accept).await.unwrap();
-            }
+            let left = OnceLock::new();
+            let right = OnceLock::new();
+            let (one, two) = tokio::join!(
+                outbound.unwrap().complete(
+                    &mut first_state,
+                    first_trust,
+                    "second".into(),
+                    |code| async {
+                        left.set(code).unwrap();
+                        Decision::Accept
+                    }
+                ),
+                inbound.unwrap().complete(
+                    &mut second_state,
+                    second_trust,
+                    "first".into(),
+                    |code| async {
+                        right.set(code).unwrap();
+                        Decision::Accept
+                    }
+                ),
+            );
+            assert_eq!(left.into_inner(), right.into_inner());
+            assert_eq!(one.unwrap(), *second_id.as_bytes());
+            assert_eq!(two.unwrap(), *first_id.as_bytes());
+            tokio::join!(first.close(), second.close());
 
-            let first_decision = first_channel.receive_decision().await.unwrap();
-            let second_decision = second_channel.receive_decision().await.unwrap();
-            let first_proof = first_state
-                .receive_peer(first_channel.binding(), first_decision)
-                .unwrap()
+            let (first, first_trust) = LanPairingEndpoint::bind_persistent(&windows_dir, address)
+                .await
                 .unwrap();
-            let second_proof = second_state
-                .receive_peer(second_channel.binding(), second_decision)
-                .unwrap()
+            let (second, second_trust) = LanPairingEndpoint::bind_persistent(&linux_dir, address)
+                .await
                 .unwrap();
-            assert_eq!(first_proof.peer(), *second.id().as_bytes());
-            assert_eq!(second_proof.peer(), *first.id().as_bytes());
+            assert_eq!(first.id(), first_id);
+            assert_eq!(second.id(), second_id);
+            let (first_trust, second_trust) = (Arc::new(first_trust), Arc::new(second_trust));
+            let second_address = second.bound_addresses()[0];
+            let (outbound, incoming) = tokio::join!(
+                first.connect_trusted(first_trust, second_id, second_address),
+                second.accept_device(second_trust.clone())
+            );
+            let outbound = outbound.unwrap();
+            let IncomingDevice::Verified(peer) = incoming.unwrap() else {
+                panic!("expected a verified peer");
+            };
+            assert_eq!(outbound.device_id(), *second_id.as_bytes());
+            assert_eq!(peer.device_id(), *first_id.as_bytes());
+            let action = DeviceCapability::SessionsRead;
+            assert!(!peer.allows("wowtype".into(), action).await.unwrap());
+            second_trust
+                .set_project_access(&peer.device_id(), "wowtype", BTreeSet::from([action]))
+                .unwrap();
+            assert!(peer.allows("wowtype".into(), action).await.unwrap());
+            assert!(!peer.allows("twinny".into(), action).await.unwrap());
+            second_trust.revoke(&peer.device_id()).unwrap();
+            assert!(!peer.allows("wowtype".into(), action).await.unwrap());
+            let (fresh, denied) = tokio::join!(
+                first.dial(second_id, second_address, TRUSTED_PROTOCOL),
+                second.accept_device(second_trust)
+            );
+            assert!(matches!(denied, Err(LanPairingError::PeerNotPaired)));
+            drop(fresh);
             tokio::join!(first.close(), second.close());
         })
         .await
-        .expect("pairing completes before the timeout");
+        .expect("pairing and authentication complete before the deadline");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

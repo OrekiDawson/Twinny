@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 pub type DeviceId = [u8; 32];
 pub const PAIRING_EXPORTER_LABEL: &[u8] = b"EXPORTER-Twinny-Agent-Link-Pairing-v1";
-const 有效期: Duration = Duration::from_secs(120);
+pub(crate) const 有效期: Duration = Duration::from_secs(120);
 const 请求间隔: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
