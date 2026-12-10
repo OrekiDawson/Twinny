@@ -158,6 +158,17 @@ impl DeviceTrustStore {
 
     /// Local setup for read-only clients. Other capabilities are retained.
     pub fn set_session_read(&self, peer: &DeviceId, project: &str, allow: bool) -> io::Result<()> {
+        self.set_project_capability(peer, project, DeviceCapability::SessionsRead, allow)
+    }
+
+    /// Modifies one capability from a local administration entry point.
+    pub fn set_project_capability(
+        &self,
+        peer: &DeviceId,
+        project: &str,
+        action: DeviceCapability,
+        allow: bool,
+    ) -> io::Result<()> {
         if !有效文本(project, 256) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -167,7 +178,6 @@ impl DeviceTrustStore {
                 .iter_mut()
                 .find(|entry| &entry.key == peer)
                 .ok_or(io::ErrorKind::PermissionDenied)?;
-            let action = DeviceCapability::SessionsRead;
             match device
                 .project_access
                 .iter_mut()

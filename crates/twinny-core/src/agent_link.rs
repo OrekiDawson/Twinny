@@ -45,6 +45,9 @@ pub enum 联络错误 {
     TimedOut,
     #[error("the local runtime could not be shut down safely")]
     CleanupUnconfirmed,
+    #[cfg(feature = "agent-link-lan")]
+    #[error("the new session's durable state could not be confirmed")]
+    CreationUnconfirmed,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,6 +131,14 @@ impl 项目范围 {
         引擎: &mut AppServerProcess,
         查询: 本机查询<'_>,
     ) -> Result<Value, 联络错误> {
+        self.初始化并核对域(引擎).await?;
+
+        self.已核验的查询(引擎, 查询).await
+    }
+
+    async fn 初始化并核对域(
+        &self, 引擎: &mut AppServerProcess
+    ) -> Result<(), 联络错误> {
         let 初始化 = 引擎.initialize(1, json!({"clientInfo":{"name":"twinny-agent-link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
             .await.map_err(|_| 联络错误::RuntimeUnavailable)?;
         let 域 = 初始化
@@ -136,7 +147,14 @@ impl 项目范围 {
         if !匹配目录(域, &self.配置域).await {
             return Err(联络错误::DomainMismatch);
         }
+        Ok(())
+    }
 
+    async fn 已核验的查询(
+        &self,
+        引擎: &mut AppServerProcess,
+        查询: 本机查询<'_>,
+    ) -> Result<Value, 联络错误> {
         match 查询 {
             本机查询::Device => Ok(json!({
                 "transport": "local",
@@ -216,6 +234,54 @@ impl 项目范围 {
                 )
             }
         }
+    }
+
+    #[cfg(feature = "agent-link-lan")]
+    pub(crate) async fn 创建持久会话(
+        &self,
+        程序: &Path,
+        名称: &str,
+    ) -> Result<String, 联络错误> {
+        let mut 引擎 = AppServerProcess::spawn(程序, &self.工作目录, Some(&self.配置域))
+            .await
+            .map_err(|_| 联络错误::RuntimeUnavailable)?;
+        let 创建 = tokio::time::timeout(查询时限, async {
+            self.初始化并核对域(&mut 引擎).await?;
+            let 响应 = 请求(
+                &mut 引擎,
+                2,
+                "thread/start",
+                json!({"cwd":self.工作目录,"ephemeral":false,"allowProviderModelFallback":false}),
+            )
+            .await?;
+            let 线程 = &响应["thread"];
+            if 线程["ephemeral"] != false || !匹配会话项目(&线程["cwd"], &self.工作目录)
+            {
+                return Err(联络错误::CreationUnconfirmed);
+            }
+            let 标识 =
+                规范会话标识(线程["id"].as_str().ok_or(联络错误::CreationUnconfirmed)?)
+                    .map_err(|_| 联络错误::CreationUnconfirmed)?;
+            请求(
+                &mut 引擎,
+                3,
+                "thread/name/set",
+                json!({"threadId":标识,"name":名称}),
+            )
+            .await?;
+            Ok::<_, 联络错误>(标识)
+        })
+        .await;
+        引擎
+            .terminate_and_wait()
+            .await
+            .map_err(|_| 联络错误::CleanupUnconfirmed)?;
+        let 标识 = 创建.map_err(|_| 联络错误::TimedOut)??;
+        // thread/start 回执不证明会话落盘。用新的官方进程读回同一个会话。
+        self.查询(程序, 本机查询::Session { id: &标识 })
+            .await
+            .map_err(|_| 联络错误::CreationUnconfirmed)?;
+        Ok(标识)
     }
 }
 

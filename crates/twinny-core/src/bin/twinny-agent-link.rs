@@ -83,20 +83,24 @@ mod 局域网查询 {
         agent_lan_discovery::{LanDiscovery, connect_paired},
         agent_lan_pairing::{IncomingDevice, LanPairingEndpoint, open_device_trust},
         agent_lan_query::{RemoteProject, RemoteQuery, query, serve_until},
+        agent_trust::DeviceCapability,
     };
 
     use super::解析_utf8;
 
     pub const 用法: &str = concat!(
-        "twinny-agent-link lan read-access <device-dir> <peer-key> <project-id> <allow|revoke>\n",
+        "twinny-agent-link lan <read-access|create-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
         "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan serve --advertise <name> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>",
+        "twinny-agent-link lan serve [--allow-create] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
+        "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
+        "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>",
     );
 
     pub async fn 运行(参数: &[OsString]) -> Result<(), Box<dyn Error>> {
         match 参数 {
-            [命令, 设备目录, 对端, 项目, 动作] if 命令 == "read-access" => {
+            [命令, 设备目录, 对端, 项目, 动作]
+                if 命令 == "read-access" || 命令 == "create-access" =>
+            {
                 let 对端 = 解析_utf8(对端)?.parse::<iroh::PublicKey>()?;
                 let 项目 = 解析_utf8(项目)?;
                 let 允许 = match 动作.to_str() {
@@ -105,11 +109,27 @@ mod 局域网查询 {
                     _ => return Err(用法.into()),
                 };
                 let 信任 = open_device_trust(Path::new(设备目录))?;
-                信任.set_session_read(对端.as_bytes(), 项目, 允许)?;
-                println!("{}", serde_json::json!({"sessionRead":允许}));
+                if 命令 == "create-access" {
+                    信任.set_project_capability(
+                        对端.as_bytes(),
+                        项目,
+                        DeviceCapability::AgentsSpawn,
+                        允许,
+                    )?;
+                    println!("{}", serde_json::json!({"sessionCreate":允许}));
+                } else {
+                    信任.set_session_read(对端.as_bytes(), 项目, 允许)?;
+                    println!("{}", serde_json::json!({"sessionRead":允许}));
+                }
                 Ok(())
             }
             [命令, 监听参数 @ ..] if 命令 == "serve-once" || 命令 == "serve" => {
+                let (启用创建, 监听参数) = match 监听参数 {
+                    [开关, 其余 @ ..] if 命令 == "serve" && 开关 == "--allow-create" => {
+                        (true, 其余)
+                    }
+                    _ => (false, 监听参数),
+                };
                 let (设备名, 监听参数) = match 监听参数 {
                     [开关, 名称, 其余 @ ..] if 命令 == "serve" && 开关 == "--advertise" => {
                         (Some(解析_utf8(名称)?), 其余)
@@ -124,7 +144,10 @@ mod 局域网查询 {
                     .iter()
                     .map(|值| 解析_utf8(值).map(str::to_owned))
                     .collect::<Result<BTreeSet<_>, _>>()?;
-                let 项目 = RemoteProject::open(
+                if !启用创建 && 会话.is_empty() {
+                    return Err(用法.into());
+                }
+                let mut 项目 = RemoteProject::open(
                     解析_utf8(项目)?.to_owned(),
                     Path::new(工作树),
                     Path::new(配置),
@@ -134,6 +157,14 @@ mod 局域网查询 {
                 let 绑定: SocketAddr = 解析_utf8(绑定)?.parse()?;
                 let (端点, 信任) =
                     LanPairingEndpoint::bind_persistent(Path::new(设备目录), 绑定).await?;
+                if 启用创建 {
+                    if let Err(错误) =
+                        项目.enable_creation(Path::new(设备目录), 端点.id().as_bytes())
+                    {
+                        端点.close().await;
+                        return Err(错误.into());
+                    }
+                }
                 let 发现服务 = match 设备名
                     .map(|名称| LanDiscovery::advertise(&端点, 名称, &[绑定.ip()]))
                     .transpose()
@@ -173,17 +204,22 @@ mod 局域网查询 {
                 端点.close().await;
                 结果
             }
-            [命令, 绑定, 设备目录, 对端, 地址, 项目, 会话] => {
+            [命令, 绑定, 设备目录, 对端, 地址, 项目, 标识, 尾项 @ ..] => {
                 let project = 解析_utf8(项目)?.to_owned();
-                let session_id = 解析_utf8(会话)?.to_owned();
-                let 请求 = match 命令.to_str() {
-                    Some("session") => RemoteQuery::Session {
+                let 标识 = 解析_utf8(标识)?.to_owned();
+                let 请求 = match (命令.to_str(), 尾项) {
+                    (Some("session"), []) => RemoteQuery::Session {
                         project,
-                        session_id,
+                        session_id: 标识,
                     },
-                    Some("goal") => RemoteQuery::Goal {
+                    (Some("goal"), []) => RemoteQuery::Goal {
                         project,
-                        session_id,
+                        session_id: 标识,
+                    },
+                    (Some("create"), [名称]) => RemoteQuery::Create {
+                        project,
+                        request_id: 标识,
+                        name: 解析_utf8(名称)?.to_owned(),
                     },
                     _ => return Err(用法.into()),
                 };

@@ -1,4 +1,4 @@
-//! 远程会话只读查询。请求使用本机登记的项目和会话标识。
+//! 经配对认证的远程会话操作。执行范围来自接收端登记。
 
 use std::{
     collections::BTreeSet,
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    agent_creation_receipts::{创建回执库, 创建预留},
     agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
     agent_link::{本机查询, 联络错误, 规范会话标识, 项目范围},
     agent_trust::{DeviceCapability, DeviceTrustStore},
@@ -35,8 +36,19 @@ const REQUEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
     deny_unknown_fields
 )]
 pub enum RemoteQuery {
-    Session { project: String, session_id: String },
-    Goal { project: String, session_id: String },
+    Session {
+        project: String,
+        session_id: String,
+    },
+    Goal {
+        project: String,
+        session_id: String,
+    },
+    Create {
+        project: String,
+        request_id: String,
+        name: String,
+    },
 }
 
 impl RemoteQuery {
@@ -50,6 +62,11 @@ impl RemoteQuery {
                 project,
                 session_id,
             } => (project, session_id),
+            Self::Create {
+                project,
+                request_id,
+                ..
+            } => (project, request_id),
         }
     }
 }
@@ -62,6 +79,9 @@ pub enum QueryReply {
     RuntimeUnavailable,
     RuntimeUnsupported,
     TimedOut,
+    OutcomeUnknown,
+    RequestConflict,
+    CapacityExceeded,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,6 +171,7 @@ pub struct RemoteProject {
     directories: Arc<(Handle, Handle)>,
     program: PathBuf,
     sessions: BTreeSet<String>,
+    创建回执: Option<Arc<创建回执库>>,
 }
 
 impl RemoteProject {
@@ -162,7 +183,6 @@ impl RemoteProject {
         sessions: BTreeSet<String>,
     ) -> Result<Self, RemoteQueryError> {
         if !合法项目标识(&project)
-            || sessions.is_empty()
             || sessions.len() > 256
             || !program.is_absolute()
             || !program.is_file()
@@ -188,7 +208,20 @@ impl RemoteProject {
             directories: Arc::new((workspace, profile)),
             program,
             sessions,
+            创建回执: None,
         })
+    }
+
+    pub fn enable_creation(&mut self, device_directory: &Path, local: &[u8; 32]) -> io::Result<()> {
+        let 范围 = serde_json::to_vec(&(
+            local,
+            &self.project,
+            &self.scope.工作目录,
+            &self.scope.配置域,
+            &self.program,
+        ))?;
+        self.创建回执 = Some(Arc::new(创建回执库::打开(device_directory, &范围)?));
+        Ok(())
     }
 
     async fn directories_still_bound(&self) -> bool {
@@ -205,31 +238,28 @@ impl RemoteProject {
 
     async fn dispatch(&self, peer: &VerifiedPeer, request: RemoteQuery) -> QueryReply {
         let (project, id) = request.target();
+        if !合法项目标识(project) || project != self.project {
+            return QueryReply::AccessDenied;
+        }
         let Ok(id) = 规范会话标识(id) else {
             return QueryReply::AccessDenied;
         };
-        if !合法项目标识(project)
-            || project != self.project
-            || !self.sessions.contains(&id)
-            || !peer
-                .allows(project.to_owned(), DeviceCapability::SessionsRead)
-                .await
-                .unwrap_or(false)
-            || !self.directories_still_bound().await
-        {
+        if let RemoteQuery::Create { name, .. } = &request {
+            return self.创建会话(peer, id, name).await;
+        }
+        if !self.获准(peer, DeviceCapability::SessionsRead).await {
+            return QueryReply::AccessDenied;
+        }
+        if !self.sessions.contains(&id) && !self.由该设备创建(peer, &id).await {
             return QueryReply::AccessDenied;
         }
         let operation = match &request {
             RemoteQuery::Session { .. } => 本机查询::Session { id: &id },
             RemoteQuery::Goal { .. } => 本机查询::Goal { id: &id },
+            RemoteQuery::Create { .. } => unreachable!(),
         };
         let result = self.scope.查询(&self.program, operation).await;
-        if !self.directories_still_bound().await
-            || !peer
-                .allows(project.to_owned(), DeviceCapability::SessionsRead)
-                .await
-                .unwrap_or(false)
-        {
+        if !self.获准(peer, DeviceCapability::SessionsRead).await {
             return QueryReply::AccessDenied;
         }
         match result {
@@ -239,6 +269,66 @@ impl RemoteProject {
             Err(联络错误::TimedOut) => QueryReply::TimedOut,
             Err(_) => QueryReply::RuntimeUnavailable,
         }
+    }
+
+    async fn 获准(&self, peer: &VerifiedPeer, 操作: DeviceCapability) -> bool {
+        peer.allows(self.project.clone(), 操作)
+            .await
+            .unwrap_or(false)
+            && self.directories_still_bound().await
+    }
+
+    async fn 由该设备创建(&self, peer: &VerifiedPeer, 会话: &str) -> bool {
+        let Some(回执库) = self.创建回执.clone() else {
+            return false;
+        };
+        let (对端, 会话) = (peer.device_id(), 会话.to_owned());
+        tokio::task::spawn_blocking(move || 回执库.包含会话(对端, &会话))
+            .await
+            .is_ok_and(|结果| 结果.unwrap_or(false))
+    }
+
+    async fn 创建会话(&self, peer: &VerifiedPeer, 请求: String, 名称: &str) -> QueryReply {
+        let Some(回执库) = self.创建回执.clone() else {
+            return QueryReply::AccessDenied;
+        };
+        if !合法会话名(名称) || !self.获准(peer, DeviceCapability::AgentsSpawn).await {
+            return QueryReply::AccessDenied;
+        }
+        let 对端 = peer.device_id();
+        let 预留 = {
+            let (回执库, 请求, 名称) = (回执库.clone(), 请求.clone(), 名称.to_owned());
+            tokio::task::spawn_blocking(move || 回执库.预留(对端, &请求, &名称)).await
+        };
+        let 会话 = match 预留 {
+            Ok(Ok(创建预留::已完成(会话))) => 会话,
+            Ok(Ok(创建预留::冲突)) => return QueryReply::RequestConflict,
+            Ok(Ok(创建预留::容量已满)) => return QueryReply::CapacityExceeded,
+            Ok(Ok(创建预留::已预留)) => {
+                if !self.获准(peer, DeviceCapability::AgentsSpawn).await {
+                    return QueryReply::AccessDenied;
+                }
+                let Ok(会话) = self.scope.创建持久会话(&self.program, 名称).await else {
+                    return QueryReply::OutcomeUnknown;
+                };
+                if !self.directories_still_bound().await {
+                    return QueryReply::OutcomeUnknown;
+                }
+                let (请求副本, 会话副本) = (请求.clone(), 会话.clone());
+                let 持久化 =
+                    tokio::task::spawn_blocking(move || 回执库.完成(对端, &请求副本, &会话副本))
+                        .await;
+                if !matches!(持久化, Ok(Ok(()))) {
+                    return QueryReply::OutcomeUnknown;
+                }
+                会话
+            }
+            _ => return QueryReply::OutcomeUnknown,
+        };
+        if !self.获准(peer, DeviceCapability::AgentsSpawn).await {
+            return QueryReply::AccessDenied;
+        }
+        QueryReply::Completed(serde_json::json!({"requestId":请求,"sessionId":会话}))
     }
 
     pub async fn serve_once(&self, peer: &VerifiedPeer) -> Result<(), RemoteQueryError> {
@@ -287,6 +377,11 @@ pub async fn query(
         return Err(RemoteQueryError::InvalidRequest);
     }
     let id = 规范会话标识(id).map_err(|_| RemoteQueryError::InvalidRequest)?;
+    if let RemoteQuery::Create { name, .. } = request
+        && !合法会话名(name)
+    {
+        return Err(RemoteQueryError::InvalidRequest);
+    }
     let payload = encode(request, REQUEST_BYTES)?;
     tokio::time::timeout(REMOTE_TIMEOUT, async {
         let (mut send, mut recv) = peer
@@ -308,8 +403,16 @@ pub async fn query(
             let key = match request {
                 RemoteQuery::Session { .. } => "id",
                 RemoteQuery::Goal { .. } => "sessionId",
+                RemoteQuery::Create { .. } => "requestId",
             };
             if result[key].as_str() != Some(id.as_str()) {
+                return Err(RemoteQueryError::InvalidRequest);
+            }
+            if matches!(request, RemoteQuery::Create { .. })
+                && !result["sessionId"]
+                    .as_str()
+                    .is_some_and(|值| 规范会话标识(值).is_ok_and(|规范| 规范 == 值))
+            {
                 return Err(RemoteQueryError::InvalidRequest);
             }
         }
@@ -333,6 +436,10 @@ fn 合法项目标识(内容: &str) -> bool {
         && 内容
             .bytes()
             .all(|字符| 字符.is_ascii_alphanumeric() || b"-_".contains(&字符))
+}
+
+fn 合法会话名(名称: &str) -> bool {
+    !名称.trim().is_empty() && 名称.len() <= 128 && !名称.chars().any(char::is_control)
 }
 
 #[cfg(test)]
