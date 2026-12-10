@@ -28,7 +28,7 @@
 
 ## 跨平台与发布
 
-- 共用业务 UI、MD3 令牌和[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。平台差异集中在共享组件和宿主接口。应用、项目与会话操作按归属放置，外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及非阻塞首帧按平台规范集中实现。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
+- 共用业务 UI、MD3 令牌和[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。平台差异集中在共享组件和宿主接口。应用、项目与会话操作按归属放置，外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
 
 ## 文档维护
 

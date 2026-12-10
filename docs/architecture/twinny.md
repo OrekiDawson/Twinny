@@ -79,7 +79,7 @@
 
 Rust Core 为 GUI、CLI、TUI、Web、个人助理和远程子 Agent 提供同一能力目录与管理接口。复用目标版本的 Codex App Server 配置、Skills 枚举与启停、MCP 发现、认证和工具调用；协议矩阵注明官方能力、Twinny 扩展及上游限制。按 [MCP 协议](https://modelcontextprotocol.io/specification/)与 [Agent Skills 规范](https://agentskills.io/specification)兼容外部资源。GitHub 与 Kodus 继续 CLI-first。
 
-自动发现可用安装和候选配置入口。读另一个配置域的文件前，须由用户明确选择并授权来源，然后读取 ChatGPT Desktop、Codex Desktop、Codex CLI 或项目的受支持配置与元数据。按配置域、用户、项目和会话作用域预览来源、依赖、冲突和授权要求。用户选定后导入可迁移 MCP 配置和完整 Skill 目录，保留 `SKILL.md`、`scripts`、`references`、`assets`、许可和必要资源。安装、更新、启停与卸载核验真实生效状态，处理原子提交、回滚及并发修改。未授权的环境值、令牌、专有实现及受限资源留在源环境；受支持的专属能力通过公开 API、标准 MCP 或许可适用的成熟实现补齐。
+自动发现可用安装和候选配置入口。自动盘点安装入口限无内容的存在性检查。读取另一配置域或项目的配置与内容型元数据前，须由用户明确选择并授权该来源，然后读取 ChatGPT Desktop、Codex Desktop、Codex CLI 或项目的受支持配置与元数据。按配置域、用户、项目和会话作用域预览来源、依赖、冲突和授权要求。用户选定后导入可迁移 MCP 配置和完整 Skill 目录，保留 `SKILL.md`、`scripts`、`references`、`assets`、许可和必要资源。安装、更新、启停与卸载核验真实生效状态，处理原子提交、回滚及并发修改。未授权的环境值、令牌、专有实现及受限资源留在源环境；受支持的专属能力通过公开 API、标准 MCP 或许可适用的成熟实现补齐。
 
 会话初始化只投影获准的必要元数据；正文、资源、工具清单与 Schema 按任务发现及读取。跨设备查询返回目标节点授权范围内的能力，按来源、许可、依赖和权限同步可迁移资源，凭据在目标设备重新授权。状态以实际调用区分已迁移、等效实现、需要重新授权及暂不支持。保护边界见 [配置域隔离](../policies/供应商认证与安全规则.md)。
 
