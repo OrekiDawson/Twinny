@@ -4387,8 +4387,8 @@ mod tests {
     #[tokio::test]
     async fn 准备投影后按代次派发目标() {
         let 进程 = test_app_server(
-            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'); Start-Sleep -Seconds 1; [Console]::Out.WriteLine((@{id=$a.id;result=@{}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/get'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
-            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'; sleep 1; printf '%s\n' '{"id":1,"result":{}}'; IFS= read -r b; case "$b" in *thread/goal/get*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
+            r#"$a=[Console]::In.ReadLine()|ConvertFrom-Json; if($a.method -ne 'thread/resume'){exit 2}; [Console]::Out.WriteLine('{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'); $ready=[Console]::In.ReadLine()|ConvertFrom-Json; if($ready.method -ne 'fixture/release'){exit 4}; [Console]::Out.WriteLine((@{id=$a.id;result=@{}}|ConvertTo-Json -Compress)); $b=[Console]::In.ReadLine()|ConvertFrom-Json; if($b.method -ne 'thread/goal/get'){exit 3}; [Console]::Out.WriteLine((@{id=$b.id;result=@{goal=@{threadId='a';status='blocked'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 60"#,
+            r#"IFS= read -r a; case "$a" in *thread/resume*) ;; *) exit 2 ;; esac; printf '%s\n' '{"method":"turn/started","params":{"threadId":"a","turn":{"id":"early"}}}'; IFS= read -r ready; case "$ready" in *fixture/release*) ;; *) exit 4 ;; esac; printf '%s\n' '{"id":1,"result":{}}'; IFS= read -r b; case "$b" in *thread/goal/get*) ;; *) exit 3 ;; esac; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"a","status":"blocked"}}}'; exec sleep 60"#,
         ).await;
         let (连接, 上游) = Codex连接::启动(进程);
         let (控制, mut 事件) = 目标控制器::启动(连接.clone(), 上游);
@@ -4453,6 +4453,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        连接.发送原始(json!({"method":"fixture/release"})).await.unwrap();
         assert!(请求.await.unwrap().is_ok());
         let 消费屏障 = tokio::spawn(async move { while 事件.recv().await.is_some() {} });
         确认.await.unwrap();
