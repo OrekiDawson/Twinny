@@ -24,6 +24,7 @@ fn main() {
  let mut 待取消订阅: Option<String> = None;
  let mut 同批新会话 = Vec::new();
  let mut 同批待退订 = Vec::new();
+ let mut 同批失效会话 = std::collections::HashSet::new();
  let mut 暂存启动数量 = 0;
  let mut delayed_goal_released = false;
  let mut pause_prepare_status = "active";
@@ -57,6 +58,7 @@ fn main() {
   } else if line.contains("test/retry-upstream-exit") {
    return;
   } else if line.contains("test/retry-finish-unsubscribe") {
+   assert!(同批失效会话.is_empty());
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
    if let Some(编号) = 待取消订阅.take() {
     writeln!(out, "{{\"id\":{编号},\"result\":{{\"status\":\"unsubscribed\"}}}}").unwrap();
@@ -74,11 +76,15 @@ fn main() {
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
    if std::path::Path::new("同时完成重试启动").exists() {
     assert!(line.contains("\"model_providers.fixture.request_max_retries\":3"));
-    同批新会话.push(request_id(&line).to_owned());
+    let (_, 模型参数) = line.split_once("\"model\":\"retry-fixture-").unwrap();
+    let (标记, _) = 模型参数.split_once('"').unwrap();
+    同批新会话.push((request_id(&line).to_owned(), 标记.to_owned()));
     if 同批新会话.len() == 32 {
      writeln!(std::fs::OpenOptions::new().append(true).open(&路径).unwrap(), "request_max_retries = 0").unwrap();
-     for 编号 in 同批新会话.drain(..) {
-      writeln!(out, "{{\"id\":{编号},\"result\":{{\"thread\":{{\"id\":\"provisional-thread-{编号}\"}}}}}}").unwrap();
+     for (编号, 标记) in 同批新会话.drain(..) {
+      let 会话 = format!("同批失效-{标记}");
+      assert!(同批失效会话.insert(会话.clone()));
+      writeln!(out, "{{\"id\":{编号},\"result\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}").unwrap();
      }
     }
     out.flush().unwrap();
@@ -109,8 +115,11 @@ fn main() {
    let 会话 = if 首次 { "provisional-thread" } else { "fresh-thread" };
    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}", request_id(&line)).unwrap();
    if 首次 { writeln!(out, "{{\"method\":\"thread/started\",\"params\":{{\"thread\":{{\"id\":\"{会话}\"}}}}}}").unwrap(); }
-  } else if line.contains("thread/unsubscribe") && line.contains("provisional-thread") {
+  } else if line.contains("thread/unsubscribe") && (line.contains("provisional-thread") || line.contains("同批失效-")) {
    if std::path::Path::new("同时完成重试启动").exists() {
+    let (_, 参数) = line.split_once("\"threadId\":\"").unwrap();
+    let (会话, _) = 参数.split_once('"').unwrap();
+    assert!(同批失效会话.remove(会话), "重复或无效的退订目标：{}", 会话);
     同批待退订.push(request_id(&line).to_owned());
    } else {
     待取消订阅 = Some(request_id(&line).to_owned());
@@ -514,7 +523,7 @@ fn 实际重试退订占满容量时允许读取健康会话目标() {
     let (mut 桥, 根) = 启动重试夹具();
     std::fs::write(根.join("同时完成重试启动"), b"").unwrap();
     for 编号 in 2..=33 {
-        桥.send(json!({"type":"send","message":{"id":编号,"method":"thread/start","params":{}}}));
+        桥.send(json!({"type":"send","message":{"id":编号,"method":"thread/start","params":{"model":format!("retry-fixture-{编号}")}}}));
     }
     // 等到所有启动响应都已结算，并且每个失效会话都已进入真实退订。
     for _ in 0..32 {
@@ -539,23 +548,27 @@ fn 实际重试退订占满容量时允许读取健康会话目标() {
     assert_eq!(读取["result"]["goal"]["status"], "paused", "{读取}");
 
     桥.send(json!({"type":"send","message":{"id":35,"method":"test/retry-finish-unsubscribe","params":{"threadId":"missing-thread"}}}));
-    let mut 退订回执 = 0;
-    let mut 释放回执 = false;
+    let mut 待响应: std::collections::BTreeSet<_> = (2..=35).filter(|编号| *编号 != 34).collect();
     for _ in 0..33 {
         let 帧 = 桥.next();
-        if 帧["message"]["id"] == 35 {
-            释放回执 = true;
+        let 编号 = 帧["message"]["id"].as_u64().expect("缺少响应编号");
+        assert!(待响应.remove(&编号), "重复或意外响应：{帧}");
+        if 编号 == 35 {
+            assert_eq!(帧["message"]["result"], json!({}), "{帧}");
         } else {
             assert_eq!(
                 帧["message"]["error"]["data"]["code"], "CODEX_RETRY_SETTINGS_CHANGED",
                 "{帧}"
             );
             assert_eq!(帧["message"]["error"]["data"]["cleanupConfirmed"], true);
-            退订回执 += 1;
+            assert_eq!(
+                帧["message"]["error"]["data"]["threadId"],
+                format!("同批失效-{编号}"),
+                "{帧}"
+            );
         }
     }
-    assert_eq!(退订回执, 32);
-    assert!(释放回执);
+    assert!(待响应.is_empty(), "缺少响应：{待响应:?}");
     关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(根).unwrap();
