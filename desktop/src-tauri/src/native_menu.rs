@@ -1,8 +1,8 @@
-use tauri::menu::{AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::DialogExt;
 
 const SETTINGS: &str = "settings";
+const ABOUT: &str = "about";
 const OPEN_PROJECT: &str = "open-project";
 const MENU_EVENT: &str = "twinny:native-menu";
 
@@ -30,25 +30,20 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
     let open_project = MenuItemBuilder::with_id(OPEN_PROJECT, label("openProject")?)
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
-    let about = AboutMetadataBuilder::new()
-        .name(Some("Twinny"))
-        .version(Some(app.package_info().version.to_string()))
-        .comments(Some(label("fontCredit")?))
-        .credits(Some(label("fontCredit")?))
-        .build();
+    let about = MenuItemBuilder::with_id(ABOUT, label("about")?).build(app)?;
     if !cfg!(target_os = "macos") {
         let file = SubmenuBuilder::new(app, label("file")?)
             .items(&[&open_project, &settings])
             .build()?;
         let help = SubmenuBuilder::new(app, label("help")?)
-            .about_with_text(label("about")?, Some(about))
+            .item(&about)
             .build()?;
         let menu = MenuBuilder::new(app).items(&[&file, &help]).build()?;
         app.get_webview_window("main").ok_or_else(|| std::io::Error::other("main window unavailable"))?.set_menu(menu)?;
         return Ok(());
     }
     let application = SubmenuBuilder::new(app, "Twinny")
-        .about_with_text(label("about")?, Some(about))
+        .item(&about)
         .separator()
         .item(&settings)
         .separator()
@@ -85,30 +80,13 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
-#[tauri::command]
-pub fn show_about(window: tauri::WebviewWindow, locale: String) -> Result<(), &'static str> {
-    if window.label() != "main" { return Err("invalid_window"); }
-    let locale = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
-    let messages: serde_json::Value =
-        serde_json::from_str(include_str!("../../src/messages.json")).map_err(|_| "menu_unavailable")?;
-    let labels = &messages[locale]["nativeMenu"];
-    let title = labels["about"].as_str().ok_or("menu_unavailable")?;
-    let credit = labels["fontCredit"].as_str().ok_or("menu_unavailable")?;
-    let version = window.app_handle().package_info().version.clone();
-    window.dialog().message(format!("Twinny {version}\n\n{credit}"))
-        .title(title)
-        .parent(&window)
-        .show(|_| {});
-    Ok(())
-}
-
 pub fn dispatch(app: &AppHandle, id: &str) {
     #[cfg(windows)]
     if id.starts_with("tray-") {
         crate::windows_lifecycle::处理托盘命令(app, id);
         return;
     }
-    if !matches!(id, SETTINGS | OPEN_PROJECT) {
+    if !matches!(id, SETTINGS | OPEN_PROJECT | ABOUT) {
         return;
     }
     let _ = app.emit_to("main", MENU_EVENT, id);

@@ -7,6 +7,8 @@ import messages from "./messages.json";
 import { updateLive, type LiveEvent, type LiveApproval } from "./live";
 import { reviewField } from "./review";
 import { SettingsWindow } from "./SettingsWindow";
+import { AboutDialog } from "./AboutDialog";
+import { settingsPaint, settingsTiming } from "./settingsTiming";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
@@ -151,6 +153,7 @@ function App() {
   const [canSend, setCanSend] = useState(false);
   const [platform, setPlatform] = useState<DesktopPlatform>("other");
   const [quitConfirmation, setQuitConfirmation] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [hostReady, setHostReady] = useState(false);
   const [integratedTitleBar, setIntegratedTitleBar] = useState(false);
   const [workbenchMenu, setWorkbenchMenu] = useState(false);
@@ -179,6 +182,8 @@ function App() {
   const { appearance, unavailable, locale, labels: t } = useAppearance();
   useShowReadyWindow(hostReady && (!!appearance || unavailable));
   async function openSettings() {
+    settingsTiming("settings-click");
+    settingsPaint("settings-feedback");
     setMenuError(null);
     try {
       await invoke("open_settings", { locale });
@@ -832,6 +837,8 @@ function App() {
     let active = true;
     const subscription = listen<string>("twinny:native-menu", event => {
       if (!active) return;
+      if (event.payload === "about") setAboutOpen(true);
+      if (event.payload === "settings-unavailable") setMenuError("nativeMenuUnavailable");
       if (event.payload === "settings") void menuActions.current.openSettings();
       if (event.payload === "tray-quit-confirm") setQuitConfirmation(true);
       if (event.payload === "open-project") void menuActions.current.pickProject();
@@ -911,9 +918,7 @@ function App() {
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
       {workbenchMenu && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
-        openSettings={() => void openSettings()} about={() => {
-          void invoke("show_about", { locale }).catch(() => setMenuError("menuFailed"));
-        }} />}
+        openSettings={() => void openSettings()} about={() => setAboutOpen(true)} />}
       {integratedTitleBar && <span className="workbench-drag-region" ref={titleBar.drag} aria-hidden="true" />}
       {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
         maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
@@ -1091,6 +1096,7 @@ function App() {
         </div>
       </aside>}
     </main>
+    {aboutOpen && <AboutDialog labels={t.about} close={() => setAboutOpen(false)} />}
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
   </div></PlatformUX.Provider>;
 }

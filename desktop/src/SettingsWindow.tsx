@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { Icon, type SymbolName } from "./Icon";
 import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
-import { useAppearance, useShowReadyWindow, type LanguagePreference, type ThemePreference } from "./theme";
+import { settingsTiming, settingsPaint } from "./settingsTiming";
+import { useAppearance, type LanguagePreference, type ThemePreference } from "./theme";
 
 type SettingsPage = "appearance" | "models" | "assistant" | "advanced";
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
@@ -12,20 +14,26 @@ type 权限快照 = { current: 助理权限; default: 助理权限 };
 
 export function SettingsWindow() {
   const { appearance, unavailable, labels } = useAppearance();
-  useShowReadyWindow(!!appearance || unavailable);
+  useEffect(() => {
+    settingsTiming("settings-renderer");
+    const paint = listen("twinny:settings-shown", () => settingsPaint("settings-paint"));
+    void paint.then(() => invoke("show_ready_window")).catch(() => undefined);
+    return () => { void paint.then(stop => stop(), () => undefined); };
+  }, []);
   const [page, setPage] = useState<SettingsPage>("appearance");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [个人助理权限, 设置助理权限] = useState<权限快照>();
   const [权限错误, 设置权限错误] = useState(false);
   useEffect(() => {
+    if (page !== "assistant") return;
     let 当前 = true;
     invoke<权限快照>("assistant_permission", { permission: null }).then(
       权限 => { if (当前) 设置助理权限(权限); },
       () => { if (当前) 设置权限错误(true); },
     );
     return () => { 当前 = false; };
-  }, []);
+  }, [page]);
 
   async function 更新助理权限(permission: 助理权限) {
     setSaving(true);
@@ -67,11 +75,12 @@ export function SettingsWindow() {
     <nav className="settings-navigation" aria-label={labels.settings}>
       {pages.map(item => <button key={item.id} className="navigation-item icon-label"
         aria-current={page === item.id ? "page" : undefined} aria-controls={item.id}
-        onClick={() => setPage(item.id)}><Icon name={item.icon} filled={page === item.id} />
+        onClick={() => { settingsTiming("category-click"); setPage(item.id); settingsPaint("category-paint"); }}><Icon name={item.icon} filled={page === item.id} />
         <span className="button-label">{item.label}</span></button>)}
     </nav>
     <main className="settings-content">
       <section id="appearance" aria-label={labels.appearance.title} hidden={page !== "appearance"}>
+        {!appearance && !unavailable && <p role="status">{labels.loadingLocalSettings}</p>}
         {appearance && <div className="setting-row">
           <label htmlFor="appearance-theme">{labels.appearance.theme}</label>
           <div className="setting-controls">
@@ -104,7 +113,7 @@ export function SettingsWindow() {
       </section>
       <section id="models" aria-label={labels.settingsPages.models} hidden={page !== "models"}>
         <h2>{labels.providers.title}</h2>
-        <ProviderPresets labels={labels.providers} />
+        {page === "models" && <ProviderPresets labels={labels.providers} />}
       </section>
       <section id="assistant" aria-label={labels.personalAssistant} hidden={page !== "assistant"}>
         {个人助理权限 && <div className="setting-row">
@@ -142,7 +151,7 @@ export function SettingsWindow() {
         </div>}
         {failed && <p role="alert">{labels.appearance.unavailable}</p>}
         <h2>{labels.retry.title}</h2>
-        <RetrySettings labels={labels.retry} />
+        {page === "advanced" && <RetrySettings labels={labels.retry} />}
       </section>
     </main>
   </div>;

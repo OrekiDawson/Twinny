@@ -166,6 +166,16 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .project-picker-recents > p { margin: var(--space-1) var(--space-2) 0; color: var(--on-surface-variant); font-size: var(--text-label); }
 .project-picker-dialog { inline-size: min(26rem, calc(100vw - 2rem)); max-block-size: calc(100dvh - 2rem); padding: var(--space-6); border: 0; border-radius: var(--shape-composer); background: var(--surface-raised); color: var(--on-surface); box-shadow: 0 12px 42px #0005; }
 .project-picker-dialog::backdrop { background: #0006; }
+.about-dialog { inline-size: min(32rem, calc(100vw - 2rem)); }
+.about-heading { display: flex; align-items: center; gap: var(--space-3); }
+.about-heading h2, .about-heading p { margin: 0; }
+.about-heading img { object-fit: contain; }
+.about-credit, .about-heading p { color: var(--on-surface-variant); }
+.about-links { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.about-details { padding-block: var(--space-2); }
+.about-details summary { cursor: pointer; }
+.about-details dl > div { display: grid; grid-template-columns: minmax(7rem, auto) minmax(0, 1fr); gap: var(--space-2); }
+.about-details dd { margin: 0; overflow-wrap: anywhere; }
 .project-picker-dialog form { display: grid; gap: var(--space-2); }
 .project-picker-dialog h2 { margin: 0 0 var(--space-2); font-size: var(--text-title); font-weight: var(--weight-medium); }
 .project-picker-dialog label, .project-picker-location > span { font-weight: var(--weight-regular); }
@@ -183,7 +193,7 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .review-manual { margin-block-start: var(--space-6); }
 .review-manual > summary { cursor: pointer; }
 .review-manual form { margin-block-start: var(--space-2); }
-.review-findings ul { list-style: none; margin: 0; padding: 0; }
+.review-findings > details > ul { list-style: none; margin: 0; padding: 0; }
 .review-findings > details > ul > li { border-block-start: 1px solid var(--outline-variant); }
 .review-item-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: center; }
 .review-chip { display: inline-flex; padding: 1px var(--space-2); border-radius: var(--shape-menu); background: var(--surface-selected); color: var(--on-surface-selected); font-size: var(--text-label); }

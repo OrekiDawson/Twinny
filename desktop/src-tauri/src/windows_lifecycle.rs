@@ -132,7 +132,7 @@ pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
     match 编号 {
         "tray-quit" => 请求退出(app),
         "tray-settings" => {
-            let _ = crate::appearance::open_settings_window(app, 语言);
+            crate::appearance::open_settings_window(app, 语言);
         }
         "tray-show" => 恢复工作台(app),
         "tray-new" | "tray-assistant" | "tray-running" => {

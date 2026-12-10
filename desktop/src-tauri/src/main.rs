@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod appearance;
 mod approval;
 mod attachments;
@@ -8,6 +9,7 @@ mod native_menu;
 mod retry;
 mod session_resume;
 mod window_chrome;
+mod window_layout;
 #[cfg(windows)]
 mod windows_lifecycle;
 
@@ -76,13 +78,13 @@ fn open_review_link(window: tauri::WebviewWindow, address: String) -> Result<(),
     use tauri_plugin_opener::OpenerExt;
 
     attachments::check_window(&window)?;
-    let address = url::Url::parse(&address).map_err(|_| "invalid_review_link")?;
-    if !matches!(address.scheme(), "https" | "http") || address.host().is_none()
-        || !address.username().is_empty() || address.password().is_some()
+    let 链接 = url::Url::parse(&address).map_err(|_| "invalid_review_link")?;
+    if !matches!(链接.scheme(), "https" | "http") || 链接.host().is_none()
+        || !链接.username().is_empty() || 链接.password().is_some()
     {
         return Err("invalid_review_link");
     }
-    window.opener().open_url(address.as_str(), None::<&str>).map_err(|_| "review_link_unavailable")
+    window.opener().open_url(链接.as_str(), None::<&str>).map_err(|_| "review_link_unavailable")
 }
 
 #[tauri::command]
@@ -1784,7 +1786,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_review_link, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, appearance::prepare_settings, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_review_link, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

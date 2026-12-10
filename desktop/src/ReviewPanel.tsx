@@ -185,6 +185,7 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
     {findingsError && <p role="alert">{t.reviewFindingsUnavailable}</p>}
     {findings && !changed && <section className="review-summary review-findings">
       <h3>{t.reviewFindings} ({findings.count})</h3>
+      {!status && <details><summary>{t.reviewEvidence}</summary><p>{t.reviewHead} · <code>{findings.headSha}</code></p></details>}
       {ordered.map(([severity, items]) => <details key={severity} open>
         <summary><span className="review-chip" data-severity={severity}>{reviewField(severity, locale)}</span> ({items.length})</summary>
         <ul>{items.map(item => {
