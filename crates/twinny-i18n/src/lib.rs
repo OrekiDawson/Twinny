@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod linux_locale;
+
 use icu_locale_core::Locale;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -203,19 +205,28 @@ impl<'de> Deserialize<'de> for ResourceValue {
 /// Parses a platform locale and maps it to a supported two-part language-region tag.
 /// Explicit Chinese script subtags take precedence over region defaults.
 pub fn normalize_locale(tag: &str) -> LocaleCode {
-    let Ok(locale) = Locale::try_from_str(tag) else {
-        return LocaleCode::EnUs;
-    };
+    try_normalize_locale(tag).unwrap_or(LocaleCode::EnUs)
+}
+
+fn try_normalize_locale(tag: &str) -> Option<LocaleCode> {
+    let locale = Locale::try_from_str(tag).ok()?;
     let language = locale.id.language.as_str();
     let region = locale.id.region.as_ref().map(|value| value.as_str());
     let script = locale.id.script.as_ref().map(|value| value.as_str());
 
     match language {
-        "zh" => normalize_chinese(region, script),
-        "en" if matches!(script, None | Some("Latn")) => english_locale(region),
-        "ja" if matches!(script, None | Some("Jpan")) && region == Some("JP") => LocaleCode::JaJp,
-        "ko" if matches!(script, None | Some("Kore")) && region == Some("KR") => LocaleCode::KoKr,
-        _ => LocaleCode::EnUs,
+        "zh" => match normalize_chinese(region, script) {
+            LocaleCode::EnUs => None,
+            locale => Some(locale),
+        },
+        "en" if matches!(script, None | Some("Latn")) => Some(english_locale(region)),
+        "ja" if matches!(script, None | Some("Jpan")) && region == Some("JP") => {
+            Some(LocaleCode::JaJp)
+        }
+        "ko" if matches!(script, None | Some("Kore")) && region == Some("KR") => {
+            Some(LocaleCode::KoKr)
+        }
+        _ => None,
     }
 }
 

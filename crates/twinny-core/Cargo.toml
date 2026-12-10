@@ -8,6 +8,10 @@ license = "MIT"
 [features]
 agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "tokio/signal", "twinny-win-process/device-identity"]
 
+[[bin]]
+name = "twinny-agent-pair"
+required-features = ["agent-link-lan"]
+
 [dependencies]
 dirs = "6"
 getrandom = "0.3"
@@ -20,6 +24,7 @@ same-file = "1"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+twinny-i18n = { path = "../twinny-i18n" }
 zeroize = { version = "1.9", optional = true }
 
 [dev-dependencies]

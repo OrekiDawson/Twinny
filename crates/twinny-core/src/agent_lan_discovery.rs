@@ -47,6 +47,7 @@ pub struct DiscoveryCandidate {
     pub name: String,
     pub os: String,
     pub architecture: String,
+    pub pairing_open: bool,
     pub addresses: Vec<SocketAddr>,
 }
 
@@ -71,7 +72,7 @@ impl LanDiscovery {
         name: &str,
         approved_addresses: &[IpAddr],
     ) -> Result<Self, DiscoveryError> {
-        Self::open(endpoint, Some(name), approved_addresses, true)
+        Self::open(endpoint, Some((name, false)), approved_addresses, true)
     }
 
     /// 发布本机候选信息，无须同时浏览其他设备。
@@ -80,7 +81,15 @@ impl LanDiscovery {
         name: &str,
         approved_addresses: &[IpAddr],
     ) -> Result<Self, DiscoveryError> {
-        Self::open(endpoint, Some(name), approved_addresses, false)
+        Self::open(endpoint, Some((name, false)), approved_addresses, false)
+    }
+
+    pub fn advertise_pairing(
+        endpoint: &LanPairingEndpoint,
+        name: &str,
+        approved_addresses: &[IpAddr],
+    ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, Some((name, true)), approved_addresses, false)
     }
 
     /// 浏览已获准的接口，本机身份不会作为 DNS-SD 服务发布。
@@ -93,7 +102,7 @@ impl LanDiscovery {
 
     fn open(
         endpoint: &LanPairingEndpoint,
-        name: Option<&str>,
+        advertisement: Option<(&str, bool)>,
         approved_addresses: &[IpAddr],
         browse: bool,
     ) -> Result<Self, DiscoveryError> {
@@ -103,7 +112,7 @@ impl LanDiscovery {
         if local.port() == 0 || !approved_addresses.contains(&local.ip()) {
             return Err(DiscoveryError::InterfaceNotApproved);
         }
-        if name.is_some_and(|name| !valid_name(name)) {
+        if advertisement.is_some_and(|(name, _)| !valid_name(name)) {
             return Err(DiscoveryError::InvalidName);
         }
 
@@ -114,14 +123,15 @@ impl LanDiscovery {
         // 依据当前地址匹配，避免库将地址等价为长期有效的接口索引。
         let interface =
             IfKind::Predicate(IfPredicate::new(move |interface| interface.ip() == address));
-        let service = name
-            .map(|name| {
+        let service = advertisement
+            .map(|(name, pairing)| {
                 let properties = [
                     ("version", PROTOCOL_VERSION),
                     ("key", key.as_str()),
                     ("name", name),
                     ("os", std::env::consts::OS),
                     ("arch", std::env::consts::ARCH),
+                    ("pairing", if pairing { "1" } else { "0" }),
                 ];
                 let mut service = ServiceInfo::new(
                     SERVICE_TYPE,
@@ -318,6 +328,7 @@ fn parse_candidate(
         name: name.into(),
         os: platform("os")?.into(),
         architecture: platform("arch")?.into(),
+        pairing_open: service.get_property_val_str("pairing") == Some("1"),
         addresses,
     })
 }
@@ -343,10 +354,9 @@ mod tests {
                 Err(DiscoveryError::InterfaceNotApproved)
             ));
             let allowed = [address.ip()];
-            let first_discovery =
-                LanDiscovery::start(&first, "Twinny 测试节点一", &allowed).unwrap();
+            let first_discovery = LanDiscovery::browse(&first, &allowed).unwrap();
             let second_discovery =
-                LanDiscovery::start(&second, "Twinny 测试节点二", &allowed).unwrap();
+                LanDiscovery::advertise_pairing(&second, "Twinny 测试节点二", &allowed).unwrap();
             let candidate = loop {
                 if let DiscoveryEvent::Candidate(candidate) =
                     first_discovery.next_event().await.unwrap()
@@ -358,6 +368,7 @@ mod tests {
             assert_eq!(candidate.name, "Twinny 测试节点二");
             assert_eq!(candidate.addresses, second.bound_addresses());
             assert_eq!(candidate.os, std::env::consts::OS);
+            assert!(candidate.pairing_open);
             let (outbound, inbound) = tokio::join!(
                 first.connect(candidate.key, candidate.addresses[0]),
                 second.accept()
