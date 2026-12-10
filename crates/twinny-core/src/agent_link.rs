@@ -8,7 +8,10 @@ use std::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{codex::app_server::AppServerProcess, personal_workspace::核验工作目录};
+use crate::{
+    codex::app_server::{AppServerError, AppServerProcess},
+    personal_workspace::核验工作目录,
+};
 
 const 查询时限: Duration = Duration::from_secs(12);
 const 页大小: usize = 20;
@@ -22,7 +25,7 @@ pub enum 联络错误 {
     #[error("the local session is unavailable in the authorized project")]
     SessionUnavailable,
     #[error("the official runtime does not support this query")]
-    RuntimeUnsupported,
+    运行时不支持此查询,
     #[error("the official runtime did not return usable metadata")]
     RuntimeUnavailable,
     #[error("the local runtime query timed out")]
@@ -167,7 +170,10 @@ impl 项目范围 {
                     json!({"threadId":id,"includeTurns":false}),
                 )
                 .await
-                .map_err(|_| 联络错误::SessionUnavailable)?;
+                .map_err(|错误| match 错误 {
+                    联络错误::运行时不支持此查询 => 错误,
+                    _ => 联络错误::SessionUnavailable,
+                })?;
                 let 元数据 = &响应["thread"];
                 if 元数据["id"].as_str() != Some(id)
                     || !匹配会话项目(&元数据["cwd"], &self.工作目录)
@@ -216,15 +222,21 @@ async fn 请求(
     let 响应 = 引擎
         .request(编号, 方法, 参数)
         .await
-        .map_err(|_| 联络错误::RuntimeUnavailable)?;
-    if 响应.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
-        return Err(联络错误::RuntimeUnsupported);
-    }
+        .map_err(运行时请求错误)?;
     响应
         .get("result")
         .filter(|结果| 结果.is_object())
         .cloned()
         .ok_or(联络错误::RuntimeUnavailable)
+}
+
+fn 运行时请求错误(错误: AppServerError) -> 联络错误 {
+    match 错误 {
+        AppServerError::Remote { 错误 } if 错误["code"].as_i64() == Some(-32601) => {
+            联络错误::运行时不支持此查询
+        }
+        _ => 联络错误::RuntimeUnavailable,
+    }
 }
 
 async fn 匹配目录(值: &Value, 预期: &Path) -> bool {
@@ -239,7 +251,11 @@ async fn 匹配目录(值: &Value, 预期: &Path) -> bool {
 // 已保存的工作目录只能与用户授权的规范项目目录作词法匹配。
 // 解析历史路径上的链接会把旧会话重新归属到链接的当前目标。
 fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
-    let Some(历史路径) = 文本(值, 32_768).map(Path::new) else {
+    let Some(历史路径) = 值
+        .as_str()
+        .filter(|路径| !路径.is_empty() && 路径.len() <= 32_768 && !路径.contains('\0'))
+        .map(Path::new)
+    else {
         return false;
     };
     if 历史路径 == 预期 {
@@ -312,6 +328,36 @@ fn 解析会话(元数据: &Value) -> Option<会话摘要> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 方法不支持保持独立状态且不透出错误正文() {
+        let 错误 = |code| AppServerError::Remote {
+            错误: json!({"code":code,"message":"private"}),
+        };
+        assert!(matches!(
+            运行时请求错误(错误(-32601)),
+            联络错误::运行时不支持此查询
+        ));
+        assert!(matches!(
+            运行时请求错误(错误(-32602)),
+            联络错误::RuntimeUnavailable
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 工作目录词法比较保留合法空白字符() {
+        let 路径 = "/project/中文\n\t代码";
+        assert!(匹配会话项目(&json!(路径), Path::new(路径)));
+        assert!(!匹配会话项目(
+            &json!("/project/中文代码"),
+            Path::new(路径)
+        ));
+        assert!(!匹配会话项目(
+            &json!("/project/\u{0000}"),
+            Path::new("/project/\u{0000}")
+        ));
+    }
 
     #[cfg(unix)]
     #[test]
