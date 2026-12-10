@@ -7,6 +7,8 @@ pub mod agent_link;
 pub mod codex;
 pub mod command_router;
 pub mod process;
+#[path = "供应商目录.rs"]
+pub mod provider_catalog;
 
 #[path = "个人助理目录.rs"]
 pub mod personal_workspace;
