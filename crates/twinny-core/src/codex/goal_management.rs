@@ -109,10 +109,12 @@ pub enum GoalError {
     ReadTimedOut,
     #[error("goal changes require an idle persistent thread owned by this App Server")]
     WriterUnavailable,
-    #[error(
-        "the goal operation could not be confirmed; close this connection and check the goal using a fresh read-only connection"
-    )]
+    #[error("the goal operation could not be confirmed from the runtime's response")]
     Unconfirmed,
+    #[error(
+        "the goal result is unknown after a connection failure; close this connection and verify through a fresh read-only connection"
+    )]
+    WriteDisconnected,
     #[error("the runtime did not complete the goal request")]
     Request(#[from] AppServerError),
 }
@@ -194,9 +196,10 @@ async fn 读取截止前(
 /// The caller must keep the process exclusive and prevent local Turn dispatch
 /// for the entire operation. Unproven writers can only read the goal.
 ///
-/// Uses at most four consecutive request IDs. On `ReadTimedOut` or `Unconfirmed`,
-/// discard the process. Use a fresh connection for read-only verification of an
-/// unconfirmed write because dropping a pending RPC can invalidate its transport.
+/// Uses at most four consecutive request IDs. After `ReadTimedOut` or
+/// `WriteDisconnected`, discard the original transport. An `Unconfirmed`
+/// response leaves it available for queued notifications and read-only checks.
+/// Never replay a write with an unknown outcome.
 pub async fn change(
     process: &mut AppServerProcess,
     request_id: u64,
@@ -248,15 +251,20 @@ async fn 限时修改(
     let result = match timeout_at(截止, process.request(request_id + 2, method, params)).await {
         Ok(Ok(response)) => response,
         Ok(Err(error @ AppServerError::Remote { .. })) => return Err(GoalError::Request(error)),
-        Ok(Err(_)) | Err(_) => return Err(GoalError::Unconfirmed),
+        Ok(Err(_)) | Err(_) => return Err(GoalError::WriteDisconnected),
     };
     if matches!(change, GoalChange::Clear { .. }) {
-        if result.pointer("/result/cleared").and_then(Value::as_bool) != Some(true)
-            || !matches!(读取截止前(process, readback, thread, 截止).await, Ok(None))
-        {
+        if result.pointer("/result/cleared").and_then(Value::as_bool) != Some(true) {
             return Err(GoalError::Unconfirmed);
         }
-        return Ok(None);
+        return match 读取截止前(process, readback, thread, 截止).await {
+            Ok(None) => Ok(None),
+            Err(GoalError::ReadTimedOut) => Err(GoalError::WriteDisconnected),
+            Err(GoalError::Request(error)) if !matches!(error, AppServerError::Remote { .. }) => {
+                Err(GoalError::WriteDisconnected)
+            }
+            _ => Err(GoalError::Unconfirmed),
+        };
     }
     let updated = GoalSnapshot::from_response(&result, thread)
         .map_err(|_| GoalError::Unconfirmed)?
@@ -366,7 +374,7 @@ mod tests {
                 created_at: Some(4),
             },
         };
-        for 模式 in ["cold", "read", "write"] {
+        for 模式 in ["cold", "read", "write", "valid"] {
             let 工作目录 = 目录.join(模式);
             std::fs::create_dir(&工作目录).unwrap();
             let mut 服务 = AppServerProcess::spawn(&夹具, &工作目录, Some(&工作目录))
@@ -383,7 +391,7 @@ mod tests {
             let 截止 = Instant::now() + Duration::from_secs(30);
             let 结果 = {
                 let 修改 = 限时修改(&mut 服务, 2, "t", &清除, 截止);
-                if 模式 == "cold" {
+                if matches!(模式, "cold" | "valid") {
                     修改.await
                 } else {
                     tokio::pin!(修改);
@@ -402,7 +410,7 @@ mod tests {
                     结果
                 }
             };
-            if 模式 != "cold" {
+            if matches!(模式, "read" | "write") {
                 assert!(matches!(
                     服务
                         .request(9, "thread/goal/get", json!({"threadId":"t"}))
@@ -410,15 +418,22 @@ mod tests {
                     Err(AppServerError::SessionUnusable)
                 ));
             }
+            if 模式 == "valid" {
+                assert!(
+                    matches!(服务.next_event().await.unwrap(), super::super::app_server::AppServerEvent::Notification(值) if 值["method"] == "fixture/observed")
+                );
+                assert!(read(&mut 服务, 9, "t").await.unwrap().is_some());
+            }
             服务.terminate_and_wait().await.unwrap();
             match 模式 {
                 "cold" => assert!(matches!(结果, Err(GoalError::WriterUnavailable))),
                 "read" => assert!(matches!(结果, Err(GoalError::ReadTimedOut))),
-                "write" => assert!(matches!(结果, Err(GoalError::Unconfirmed))),
+                "write" => assert!(matches!(结果, Err(GoalError::WriteDisconnected))),
+                "valid" => assert!(matches!(结果, Err(GoalError::Unconfirmed))),
                 _ => unreachable!(),
             }
             assert_eq!(工作目录.join("write").exists(), 模式 == "write");
-            if 模式 != "cold" {
+            if matches!(模式, "read" | "write") {
                 std::fs::remove_file(记录).unwrap();
             }
             std::fs::remove_dir(工作目录).unwrap();
