@@ -53,6 +53,8 @@ def main():
             parser.exit(1, f"{args.provider} 的 openHubSourceCommit 与核对提交不符\n")
         git = ["git", "--no-replace-objects", "-C", str(args.openhub), "cat-file"]
         子进程环境 = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+        if subprocess.check_output([*git, "-t", args.commit], env=子进程环境).strip() != b"commit":
+            parser.exit(1, "OpenHub 来源必须是提交对象\n")
         size = int(subprocess.check_output([*git, "-s", 来源对象], env=子进程环境))
         if size <= 0 or size > MAX_SOURCE_BYTES:
             parser.exit(1, "OpenHub 目录大小不在核验范围内\n")
@@ -62,10 +64,10 @@ def main():
         fields = [twinny for origin, twinny in COMMON_FIELDS if 上游条目[origin] != current[twinny]]
         if AUTHENTICATION[上游条目["authentication"]] != current["authentication"]:
             fields.append("authentication")
-        upstream_evidence = 上游条目.get("evidence", {})
+        上游证据 = 上游条目.get("evidence", {})
         unverifiable = []
         for evidence, field, value, group, capability, expected in EVIDENCE_FIELDS:
-            if upstream_evidence.get(evidence, {}).get(field) != value:
+            if 上游证据.get(evidence, {}).get(field) != value:
                 unverifiable.append(f"{evidence}.{field}")
             elif current[group].get(capability) != expected:
                 fields.append(f"{group}.{capability}")
