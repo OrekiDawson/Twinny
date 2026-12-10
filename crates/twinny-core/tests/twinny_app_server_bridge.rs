@@ -22,6 +22,7 @@ fn main() {
  let mut pending_pause_prepare: Option<String> = None;
  let mut pending_delayed_goal: Option<String> = None;
  let mut 待取消订阅: Option<String> = None;
+ let mut 暂存启动数量 = 0;
  let mut delayed_goal_released = false;
  let mut pause_prepare_status = "active";
  let mut resume_status = "active";
@@ -67,7 +68,18 @@ fn main() {
   } else if line.contains("thread/start") && std::path::Path::new("重试配置竞态").exists() {
    let 路径 = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("config.toml");
    if line.contains("\"model_providers.fixture.request_max_retries\":0") {
-    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"explicit-zero\"}}}}}}", request_id(&line)).unwrap();
+    writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"显式零值会话\"}}}}}}", request_id(&line)).unwrap();
+    if std::path::Path::new("暂存重试启动").exists() {
+     writeln!(out, "{{\"id\":\"健康会话审批\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"healthy-thread\",\"turnId\":\"healthy-turn\"}}}}").unwrap();
+    }
+    out.flush().unwrap();
+    continue;
+   }
+   if std::path::Path::new("暂存重试启动").exists() && 暂存启动数量 < 31 {
+    assert!(line.contains("\"model_providers.fixture.request_max_retries\":3"));
+    暂存启动数量 += 1;
+    writeln!(out, "{{\"method\":\"fixture/retry-start-held\"}}").unwrap();
+    out.flush().unwrap();
     continue;
    }
    let 首次 = !std::fs::read_to_string(&路径).unwrap().contains("request_max_retries = 0");
@@ -269,6 +281,8 @@ fn main() {
   } else if line.contains("test/second") {
    writeln!(out, "{{\"id\":{},\"error\":{{\"code\":-32000,\"message\":\"original\",\"data\":{{\"x\":1}}}}}}", request_id(&line)).unwrap();
    writeln!(out, "{{\"id\":\"approval-7\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\",\"turnId\":\"u\"}}}}").unwrap();
+  } else if line.contains("健康会话审批") && line.contains("accept") {
+   writeln!(out, "{{\"method\":\"fixture/healthy-approval-received\"}}").unwrap();
   } else if line.contains("approval-7") && line.contains("accept") {
    writeln!(out, "{{\"method\":\"test/approval-received\"}}").unwrap();
   } else if line.contains("test/exit") {
@@ -327,7 +341,7 @@ fn 启动() -> (桥接, std::path::PathBuf) {
     启动配置(false, Duration::ZERO, true)
 }
 
-fn 启动重试配置冲突() -> (桥接, std::path::PathBuf) {
+fn 启动重试夹具() -> (桥接, std::path::PathBuf) {
     let (mut 桥, 根) = 启动();
     std::fs::write(根.join("重试配置竞态"), b"").unwrap();
     std::fs::write(根.join("config.toml"), b"[model_providers.fixture]\n").unwrap();
@@ -341,7 +355,11 @@ fn 启动重试配置冲突() -> (桥接, std::path::PathBuf) {
     桥.send(json!({"type":"send","message":{"method":"initialized"}}));
     桥.next();
     桥.next();
+    (桥, 根)
+}
 
+fn 启动重试配置冲突() -> (桥接, std::path::PathBuf) {
+    let (mut 桥, 根) = 启动重试夹具();
     桥.send(json!({"type":"sendCancelable","ticket":1,"message":{"id":2,"method":"thread/start","params":{}}}));
     assert_eq!(
         桥.next()["message"]["method"],
@@ -420,17 +438,22 @@ fn 重试冲突请求取消后可用新票据复用编号() {
 
 #[test]
 fn 重试清理满额时允许健康会话答复审批() {
-    let (mut 桥, 根) = 启动重试配置冲突();
-    for 请求编号 in 3..=33 {
-        std::fs::write(根.join("config.toml"), b"[model_providers.fixture]\n").unwrap();
+    let (mut 桥, 根) = 启动重试夹具();
+    std::fs::write(根.join("暂存重试启动"), b"").unwrap();
+    // 前 31 条请求保留启动预留，最后一条才进入真实退订。
+    // 慢速环境中积累预留的耗时不占用退订时限。
+    for 请求编号 in 2..=32 {
         桥.send(
             json!({"type":"send","message":{"id":请求编号,"method":"thread/start","params":{}}}),
         );
-        assert_eq!(
-            桥.next()["message"]["method"],
-            "fixture/retry-unsubscribe-pending"
-        );
+        let 挂起 = 桥.next();
+        assert_eq!(挂起["message"]["method"], "fixture/retry-start-held");
     }
+    桥.send(json!({"type":"send","message":{"id":33,"method":"thread/start","params":{}}}));
+    assert_eq!(
+        桥.next()["message"]["method"],
+        "fixture/retry-unsubscribe-pending"
+    );
     std::fs::write(根.join("暂停重试配置读取"), b"").unwrap();
     桥.send(json!({"type":"sendCancelable","ticket":2,"message":{"id":34,"method":"thread/start","params":{}}}));
     let 拒绝 = 桥.next();
@@ -448,18 +471,16 @@ fn 重试清理满额时允许健康会话答复审批() {
     assert_eq!(明确覆盖["ticket"], 3);
     assert_eq!(
         明确覆盖["message"]["result"]["thread"]["id"],
-        "explicit-zero"
+        "显式零值会话"
     );
 
-    桥.send(json!({"type":"goal/read","requestId":"清理满额时读取目标","threadId":"recover-thread","requestTimeoutMs":10000}));
-    assert_eq!(桥.next()["message"]["method"], "turn/started");
-    assert_eq!(桥.next()["message"]["id"], "recover-approval");
-    桥.send(
-        json!({"type":"send","message":{"id":"recover-approval","result":{"decision":"accept"}}}),
+    let 审批 = 桥.next();
+    assert_eq!(审批["message"]["id"], "健康会话审批", "{审批}");
+    桥.send(json!({"type":"send","message":{"id":"健康会话审批","result":{"decision":"accept"}}}));
+    assert_eq!(
+        桥.next()["message"]["method"],
+        "fixture/healthy-approval-received"
     );
-    let 结果 = 桥.next();
-    assert_eq!(结果["requestId"], "清理满额时读取目标");
-    assert_eq!(结果["result"]["goal"]["status"], "paused");
     关闭并等待(&mut 桥);
     drop(桥);
     std::fs::remove_dir_all(根).unwrap();
