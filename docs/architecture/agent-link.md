@@ -20,7 +20,7 @@ Twinny Agent Network 是 Agent Link 的分布式执行与通信层。四种原�
 | [NATS Rust](https://github.com/nats-io/nats.rs) | Apache-2.0。参考 JetStream 的消息 ID、持久化确认、显式消费位点和断线重放。首版由节点已有本地存储维护结果，后续按需要评估外部消息服务器。 |
 | [KDE Connect LAN](https://github.com/KDE/kdeconnect-kde/tree/master/core/backends/lan) | 参考候选发现、配对请求和已信任密钥校验。实现保留 Rust 原生 Daemon，不引入 KDE、Qt 或 D-Bus 运行依赖。 |
 
-Agent Harness 保持 Rust Core 和官方 Codex。优先用 Windows 和 Debian 的真实节点完成双向远程派生、通信、持久化和权限拒绝，再实测 NAT 及自托管中继。GUI、CLI、TUI、Web 等入口共享同一状态。测试任务单独使用获准工作树，不恢复已暂停的项目开发。
+Agent Harness 保持 Rust Core 和官方 Codex。优先用 Windows 和 Debian 的真实节点完成双向远程派生、通信、持久化和权限拒绝，再实测 NAT 及自托管中继。GUI、CLI、TUI、Web 等入口共享同一状态。独立探针使用获准的测试工作树。WowType 正式开发按[真实开发验收条件](../policies/供应商认证与安全规则.md#wowtype-真实开发验收)恢复。
 
 ## 身份与执行授权
 
@@ -55,6 +55,6 @@ GUI 使用 MiSans、MD3、Material Symbols Rounded、主题及键盘交互。项
 
 ## 首个真实双机验收
 
-先用目前的 Windows 台式机和 Debian 13 KDE 笔记本完成 [WowType 真实开发验收](../policies/供应商认证与安全规则.md#wowtype-真实开发验收)。实测自动发现、双端指纹确认、永久信任、网络切换、撤销和无输入重连。关闭自动发现而保留单播直连后，实测高级设置手动添加地址、发起配对和双端核对指纹。两台设备使用真实的独立会话，在授权范围内双向派生、发送实时插话、委派 Linux 编译或兼容性实测并回收结果。验收共享 PR 预算、认领冲突、断线与重启恢复和未配对拒绝。再应用于 Twinny 自身。通过外部 CLI 验证本机/远程/跨容器查询、创建、排队、同一轮次内的实时插话、显式排队降级、JSONL 重放、等待取消及幂等，无需前端在线。
+先用目前的 Windows 台式机和 Debian 13 KDE 笔记本完成 [WowType 真实开发验收](../policies/供应商认证与安全规则.md#wowtype-真实开发验收)。实测自动发现、双端指纹确认、永久信任、网络切换、撤销和无输入重连。关闭自动发现而保留单播直连后，实测高级设置手动添加地址、发起配对和双端核对指纹。在同一 WowType 真实需求下，两台设备分别使用独立会话和工作树，逐步验证并行开发、跨会话联络、个人助理协调、双向派生、实时插话及 Linux 实测结果回传。验收共享 PR 预算、认领冲突、断线与重启恢复和未配对拒绝。再应用于 Twinny 自身。通过外部 CLI 验证本机/远程/跨容器查询、创建、排队、同一轮次内的实时插话、显式排队降级、JSONL 重放、等待取消及幂等，无需前端在线。
 
 每项验收关联设备 OS 和架构、环境、实际 Git SHA 或 PR HEAD、执行命令及退出状态、产物、日志和适用截图。缺乏实机证据的能力保持待验收，macOS 和其他节点不作为首个双机交付依赖。
