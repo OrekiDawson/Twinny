@@ -17,6 +17,7 @@ const 设备容量: usize = 128;
 const 锁等待上限: Duration = Duration::from_secs(2);
 pub(crate) const 信任文件: &str = "agent-device-trust.json";
 pub(crate) const 暂存文件: &str = "agent-device-pending-pairings.json";
+pub(crate) const 配对版本文件: &str = "agent-device-pairing-generation.json";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,15 @@ struct 待完成配对 {
     name: String,
     request: [u8; 32],
     expires_at: u64,
+    #[serde(default)]
+    generation: [u8; 16],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct 配对版本记录 {
+    local: DeviceId,
+    generation: [u8; 16],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,7 +105,10 @@ impl DeviceTrustStore {
 
     /// 持久保存本次双端确认的待完成记录。暂存记录不参与身份验证和权限检查。
     pub fn 暂存配对(
-        &self, 配对凭证: &ConfirmedPairing, 设备名称: &str
+        &self,
+        配对凭证: &ConfirmedPairing,
+        设备名称: &str,
+        配对版本: [u8; 16],
     ) -> io::Result<()> {
         if 配对凭证.local != self.local || !有效文本(设备名称, 128) {
             return Err(io::Error::new(
@@ -104,15 +117,18 @@ impl DeviceTrustStore {
             ));
         }
         let _锁 = self.获取锁(true)?;
+        self.核对配对版本(配对版本)?;
         let 信任 = self.read()?;
         if 信任.peers.iter().any(|entry| entry.key == 配对凭证.peer) {
             return Ok(());
         }
         let mut 暂存库 = self.读取暂存库()?;
         let 当前 = 配对时间()?;
-        暂存库
-            .records
-            .retain(|entry| entry.expires_at > 当前 && entry.key != 配对凭证.peer);
+        暂存库.records.retain(|entry| {
+            entry.expires_at > 当前
+                && entry.key != 配对凭证.peer
+                && entry.generation == 配对版本
+        });
         if 信任.peers.len() >= 设备容量 || 暂存库.records.len() >= 设备容量 {
             return Err(io::Error::other("device trust limit reached"));
         }
@@ -121,16 +137,20 @@ impl DeviceTrustStore {
             name: 设备名称.to_owned(),
             request: 配对凭证.请求,
             expires_at: 当前 + 有效期.as_secs(),
+            generation: 配对版本,
         });
         self.写入记录(暂存文件, &暂存库)
     }
 
     /// 仅在本次连接已确认对端也完成暂存后调用。新设备仍需单独授权项目和动作。
-    pub fn 启用配对(&self, 配对凭证: ConfirmedPairing) -> io::Result<()> {
+    pub fn 启用配对(
+        &self, 配对凭证: ConfirmedPairing, 配对版本: [u8; 16]
+    ) -> io::Result<()> {
         if 配对凭证.local != self.local {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let _锁 = self.获取锁(true)?;
+        self.核对配对版本(配对版本)?;
         let mut 信任 = self.read()?;
         if 信任.peers.iter().any(|entry| entry.key == 配对凭证.peer) {
             return Ok(());
@@ -147,6 +167,7 @@ impl DeviceTrustStore {
                 entry.key == 配对凭证.peer
                     && entry.request == 配对凭证.请求
                     && entry.expires_at > 当前
+                    && entry.generation == 配对版本
             })
             .ok_or(io::ErrorKind::PermissionDenied)?;
         let 配对 = 暂存库.records.remove(位置);
@@ -242,14 +263,40 @@ impl DeviceTrustStore {
     pub fn revoke(&self, peer: &DeviceId) -> io::Result<()> {
         let _锁 = self.获取锁(true)?;
         let mut 信任 = self.read()?;
-        let mut 暂存库 = self.读取暂存库()?;
-        let 暂存数量 = 暂存库.records.len();
-        暂存库.records.retain(|entry| &entry.key != peer);
-        if 暂存库.records.len() != 暂存数量 {
-            self.写入记录(暂存文件, &暂存库)?;
-        }
+        // 使旧握手作废，撤销时无需读取或修改可能损坏的暂存文件。
+        let mut 版本 = [0; 16];
+        getrandom::fill(&mut 版本)
+            .map_err(|_| io::Error::other("cannot advance pairing generation"))?;
+        self.写入记录(
+            配对版本文件,
+            &配对版本记录 {
+                local: self.local,
+                generation: 版本,
+            },
+        )?;
         信任.peers.retain(|entry| &entry.key != peer);
         self.写入记录(信任文件, &信任)
+    }
+
+    #[cfg(any(feature = "agent-link-lan", test))]
+    pub(crate) fn 配对版本(&self) -> io::Result<[u8; 16]> {
+        let _锁 = self.获取锁(false)?;
+        self.读配对版本()
+    }
+
+    fn 核对配对版本(&self, 版本: [u8; 16]) -> io::Result<()> {
+        if self.读配对版本()? != 版本 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+
+    fn 读配对版本(&self) -> io::Result<[u8; 16]> {
+        match self.读取记录::<配对版本记录>(配对版本文件)? {
+            None => Ok([0; 16]),
+            Some(记录) if 记录.local == self.local => Ok(记录.generation),
+            Some(_) => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 
     fn 获取锁(&self, 写入: bool) -> io::Result<File> {
@@ -329,8 +376,8 @@ impl DeviceTrustStore {
     }
 
     fn 写入记录(&self, 文件名: &str, 数据: &impl Serialize) -> io::Result<()> {
-        let bytes = serde_json::to_vec(数据)?;
-        if bytes.len() as u64 > 文件容量 {
+        let 记录字节 = serde_json::to_vec(数据)?;
+        if 记录字节.len() as u64 > 文件容量 {
             return Err(io::Error::other("device trust file too large"));
         }
         let mut 随机 = [0; 8];
@@ -348,7 +395,7 @@ impl DeviceTrustStore {
             options.mode(0o600);
         }
         let mut file = options.open(&临时文件)?;
-        let write = file.write_all(&bytes).and_then(|()| file.sync_all());
+        let write = file.write_all(&记录字节).and_then(|()| file.sync_all());
         drop(file);
         let result = write.and_then(|()| fs::rename(&临时文件, self.directory.join(文件名)));
         if result.is_err() {
@@ -402,7 +449,8 @@ mod tests {
                 .unwrap()
         };
         let 首次 = 确认证据(peer, 4);
-        store.暂存配对(&首次, "笔记本").unwrap();
+        let 旧版本 = store.配对版本().unwrap();
+        store.暂存配对(&首次, "笔记本", 旧版本).unwrap();
         assert!(!directory.join(信任文件).exists());
         let reopened = DeviceTrustStore::open(&directory, local).unwrap();
         let capability = DeviceCapability::AgentsSpawn;
@@ -414,21 +462,26 @@ mod tests {
         );
 
         let 新配对 = 确认证据(peer, 5);
-        reopened.暂存配对(&新配对, "笔记本").unwrap();
-        assert!(reopened.启用配对(首次).is_err());
+        reopened.暂存配对(&新配对, "笔记本", 旧版本).unwrap();
+        assert!(reopened.启用配对(首次, 旧版本).is_err());
         reopened.revoke(&peer).unwrap();
-        assert!(reopened.启用配对(新配对).is_err());
+        assert!(reopened.暂存配对(&新配对, "笔记本", 旧版本).is_err());
+        assert!(reopened.启用配对(新配对, 旧版本).is_err());
+        let 新版本 = reopened.配对版本().unwrap();
         let 成功配对 = 确认证据(peer, 6);
-        reopened.暂存配对(&成功配对, "笔记本").unwrap();
-        reopened.启用配对(成功配对).unwrap();
+        reopened.暂存配对(&成功配对, "笔记本", 新版本).unwrap();
+        reopened.启用配对(成功配对, 新版本).unwrap();
         assert!(!store.allows(&peer, "wowtype", capability).unwrap());
         store
             .set_project_access(&peer, "wowtype", BTreeSet::from([capability]))
             .unwrap();
         let 信任原文 = fs::read(directory.join(信任文件)).unwrap();
         let 待完成 = 确认证据(other, 7);
-        store.暂存配对(&待完成, "其他设备").unwrap();
+        store.暂存配对(&待完成, "其他设备", 新版本).unwrap();
         assert_eq!(fs::read(directory.join(信任文件)).unwrap(), 信任原文);
+        let 暂存路径 = directory.join(暂存文件);
+        let 原暂存记录 = fs::read(&暂存路径).unwrap();
+        fs::write(&暂存路径, b"damaged").unwrap();
         let reopened = DeviceTrustStore::open(&directory, local).unwrap();
         assert!(reopened.is_paired(&peer).unwrap());
         assert!(reopened.allows(&peer, "wowtype", capability).unwrap());
@@ -449,6 +502,9 @@ mod tests {
             撤销.join().unwrap().unwrap();
         });
         assert!(!store.allows(&peer, "wowtype", capability).unwrap());
+        fs::write(&暂存路径, 原暂存记录).unwrap();
+        assert!(reopened.启用配对(待完成, 新版本).is_err());
+        assert!(!reopened.is_paired(&other).unwrap());
         assert!(
             !DeviceTrustStore::open(&directory, local)
                 .unwrap()
@@ -457,6 +513,7 @@ mod tests {
         );
         fs::remove_file(directory.join(信任文件)).unwrap();
         fs::remove_file(directory.join(暂存文件)).unwrap();
+        fs::remove_file(directory.join(配对版本文件)).unwrap();
         fs::remove_file(directory.join("agent-device-trust.lock")).unwrap();
         fs::remove_dir(directory).unwrap();
     }

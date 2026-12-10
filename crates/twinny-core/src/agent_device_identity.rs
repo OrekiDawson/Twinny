@@ -9,7 +9,7 @@ use std::{
 use iroh::SecretKey;
 use zeroize::Zeroizing;
 
-use crate::agent_trust::{信任文件, 暂存文件};
+use crate::agent_trust::{信任文件, 暂存文件, 配对版本文件};
 
 const KEY_FILE: &str = "agent-device-identity.key";
 const MAX_BYTES: u64 = 8 * 1024;
@@ -29,7 +29,7 @@ pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for 文件名 in [信任文件, 暂存文件] {
+    for 文件名 in [信任文件, 暂存文件, 配对版本文件] {
         match fs::symlink_metadata(directory.join(文件名)) {
             Ok(_) => {
                 return Err(io::Error::new(
@@ -189,7 +189,7 @@ mod tests {
         assert!(load_or_create(&root).is_err());
         assert_eq!(fs::read(root.join(KEY_FILE)).unwrap(), b"corrupted");
         fs::remove_file(root.join(KEY_FILE)).unwrap();
-        for 文件名 in [信任文件, 暂存文件] {
+        for 文件名 in [信任文件, 暂存文件, 配对版本文件] {
             fs::write(root.join(文件名), b"previous trust").unwrap();
             assert_eq!(
                 load_or_create(&root).unwrap_err().kind(),
