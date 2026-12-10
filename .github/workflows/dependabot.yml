@@ -119,8 +119,8 @@ jobs:
                 $runs[] | select(.name == $gate.context and .app.id == $gate.integration_id)
                 | if .conclusion == "success" then "passed"
                   elif .app.id == 413034 and .name == "Kody Code Review" and .conclusion == "skipped"
-                       and ([.output.title, .output.summary] | map(. // "") | join(" ")
-                         | test("license required|no active license|has no license"; "i"))
+                       and .output.title == "Code Review Skipped"
+                       and .output.summary == "User Not Licensed — Assign seat to user"
                   then "licenseSkipped" else "unverified" end
               ]] as $all
               | {eligible: ($all | all(length == 1 and .[0] != "unverified")),
