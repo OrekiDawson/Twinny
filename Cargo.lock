@@ -3162,6 +3162,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "twinny-i18n",
  "twinny-win-process",
  "windows-sys 0.61.2",
  "zeroize",
