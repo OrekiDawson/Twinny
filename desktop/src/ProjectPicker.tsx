@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput, isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
+import { DialogActions, showConfirmation } from "./DialogActions";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"];
@@ -44,7 +45,7 @@ export function ProjectPicker({
 
   const editing = custom !== null;
   useEffect(() => {
-    if (editing) dialog.current?.showModal();
+    if (editing) showConfirmation(dialog.current);
   }, [editing]);
 
   async function chooseLocation() {
@@ -141,10 +142,8 @@ export function ProjectPicker({
             onClick={() => setCustom({ ...custom, root: null })}>{labels.useDefaultProjectLocation}</button>}
         </div>
         {locationError && <p role="alert">{labels.openProjectFailed}</p>}
-        <div className="settings-actions">
-          <button type="button" className="quiet-button" disabled={choosing} onClick={() => dialog.current?.close()}>{labels.projectCancel}</button>
-          <button type="submit" className="primary-button" disabled={choosing}>{labels.projectConfirm}</button>
-        </div>
+        <DialogActions confirm={{ label: labels.projectConfirm, disabled: choosing }}
+          dismiss={{ label: labels.projectCancel, disabled: choosing, run: () => dialog.current?.close() }} />
       </form>
     </dialog>, document.body)}
   </div>;

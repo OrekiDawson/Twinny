@@ -4,7 +4,6 @@ use std::{io, time::Duration};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use crate::活动聊天;
@@ -131,7 +130,7 @@ pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
         "en-US"
     };
     match 编号 {
-        "tray-quit" => 请求退出(app, 语言),
+        "tray-quit" => 请求退出(app),
         "tray-settings" => {
             let _ = crate::appearance::open_settings_window(app, 语言);
         }
@@ -144,41 +143,48 @@ pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
     }
 }
 
-fn 请求退出(app: &AppHandle, 语言: &str) {
+fn 请求退出(app: &AppHandle) {
     let 状态 = app.state::<生命周期>();
-    if *状态.停止.borrow() || 状态.确认中.swap(true, Ordering::AcqRel) {
+    if 状态.正在退出() {
         return;
     }
-    if let Ok(_阻止新命令) = 状态.命令名额.try_acquire_many(并发上限) {
+    if !状态.确认中.load(Ordering::Acquire)
+        && let Ok(_阻止新命令) = 状态.命令名额.try_acquire_many(并发上限)
+    {
         退出应用(app.clone());
         return;
     }
-    let 信息: serde_json::Value = serde_json::from_str(include_str!("../../src/messages.json"))
-        .expect("valid localized labels");
-    let 文案 = &信息[语言]["nativeMenu"];
-    let 文本 = |键: &str| 文案[键].as_str().expect("localized quit label");
-    let app = app.clone();
-    let 对话框 = app
-        .dialog()
-        .message(文本("quitActive"))
-        .title("Twinny")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            文本("quit").into(),
-            文本("cancelQuit").into(),
-        ));
-    对话框.show(move |确认| {
-        if 确认 {
-            退出应用(app);
-        } else {
-            app.state::<生命周期>()
-                .确认中
-                .store(false, Ordering::Release);
-        }
-    });
+    状态.确认中.store(true, Ordering::Release);
+    恢复工作台(app);
+    if app.get_webview_window("main").is_none()
+        || app
+            .emit_to("main", "twinny:native-menu", "tray-quit-confirm")
+            .is_err()
+    {
+        状态.确认中.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn 提交退出确认(app: &AppHandle, 确认: bool) -> Result<(), &'static str> {
+    let 状态 = app.state::<生命周期>();
+    if !状态.确认中.load(Ordering::Acquire) {
+        return Err("no_pending_quit");
+    }
+    if 确认 {
+        退出应用(app.clone());
+    }
+    状态.确认中.store(false, Ordering::Release);
+    Ok(())
 }
 
 fn 退出应用(app: AppHandle) {
-    app.state::<生命周期>().停止.send_replace(true);
+    if !app
+        .state::<生命周期>()
+        .停止
+        .send_if_modified(|停止| !std::mem::replace(停止, true))
+    {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let 结果 = tokio::time::timeout(Duration::from_secs(15), async {
             let 状态 = app.state::<生命周期>();

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import { Icon } from "./Icon";
+import { DialogActions, showConfirmation } from "./DialogActions";
 import { reviewField } from "./review";
 import type messages from "./messages.json";
 import type { Locale } from "./theme";
@@ -34,7 +35,7 @@ export function SessionGoalBar({ goal, labels: t, locale, disabled, readOnly, st
   const [draft, setDraft] = useState<{ kind: "edit" | "clear"; snapshot: SessionGoal; objective: string } | null>(null);
   const showing = draft !== null;
   useEffect(() => {
-    if (showing) dialog.current?.showModal();
+    if (showing) showConfirmation(dialog.current);
   }, [showing]);
 
   function open(kind: "edit" | "clear", button: HTMLButtonElement) {
@@ -79,13 +80,10 @@ export function SessionGoalBar({ goal, labels: t, locale, disabled, readOnly, st
         {draft.kind === "edit" ? <textarea rows={4} maxLength={4000} autoFocus value={draft.objective} aria-label={t.goal}
           onChange={event => setDraft({ ...draft, objective: event.target.value })} />
           : <p>{labels.clearHint}</p>}
-        <div className="settings-actions">
-          <button type="button" className="quiet-button" autoFocus={draft.kind === "clear"}
-            onClick={() => dialog.current?.close()}>{labels.cancel}</button>
-          <button type="submit" className="primary-button" disabled={disabled || readOnly || stale || draft.kind === "edit" && !draft.objective.trim()}>
-            {draft.kind === "edit" ? labels.save : labels.clear}
-          </button>
-        </div>
+        <DialogActions dangerous={draft.kind === "clear"}
+          confirm={{ label: draft.kind === "edit" ? labels.save : labels.clear,
+            disabled: disabled || readOnly || stale || draft.kind === "edit" && !draft.objective.trim() }}
+          dismiss={{ label: labels.cancel, run: () => dialog.current?.close() }} />
       </form>
     </dialog>, document.body)}
   </details>;

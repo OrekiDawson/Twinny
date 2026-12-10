@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
+import { integratedMenuShortcut } from "./platformUx";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"];
@@ -58,16 +59,14 @@ export function TitleBarMenu({ labels, openProject, openSettings, about }: {
       if (event.target instanceof Node && !host.current?.contains(event.target)) setOpen(null);
     }
     function shortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || isCompositionKey(event) || event.repeat) return;
-      const key = event.key.toLowerCase();
-      if (event.altKey && !event.ctrlKey && !event.metaKey && (key === "f" || key === "h")) {
-        event.preventDefault();
-        setOpen(key === "f" ? "file" : "help");
-      } else if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && (key === "o" || key === ",")) {
-        event.preventDefault();
+      if (event.defaultPrevented || isCompositionKey(event) || event.repeat || document.querySelector("dialog:modal")) return;
+      const command = integratedMenuShortcut(event);
+      if (!command) return;
+      event.preventDefault();
+      if (command === "file" || command === "help") setOpen(command);
+      else {
         setOpen(null);
-        if (key === "o") actions.current.openProject();
-        else actions.current.openSettings();
+        actions.current[command]();
       }
     }
     document.addEventListener("pointerdown", dismiss);

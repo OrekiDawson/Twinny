@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
@@ -16,6 +16,8 @@ import { SessionPlan, type PlanProgress } from "./SessionPlan";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
+import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
+import { desktopPlatform, type DesktopPlatform } from "./platformUx";
 import "./style.css";
 
 type Labels = typeof messages["en-US"];
@@ -193,10 +195,49 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
   </form>;
 }
 
+function QuitConfirmation({ labels, dismiss }: { labels: Labels; dismiss: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const waiting = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(false);
+  const title = useId();
+  const details = useId();
+  useEffect(() => { showConfirmation(dialog.current); }, []);
+
+  async function decide(accepted: boolean) {
+    if (waiting.current) return;
+    waiting.current = true;
+    setBusy(true);
+    try {
+      await invoke("respond_to_quit", { accepted });
+      dialog.current?.close();
+      dismiss();
+    } catch {
+      waiting.current = false;
+      setBusy(false);
+      if (accepted) setProblem(true);
+      else { dialog.current?.close(); dismiss(); }
+    }
+  }
+
+  return <dialog className="project-picker-dialog" ref={dialog} aria-labelledby={title} aria-describedby={details}
+    onCancel={event => { event.preventDefault(); void decide(false); }}>
+    <h2 id={title}>{labels.nativeMenu.quit}</h2>
+    <p id={details}>{labels.nativeMenu.quitActive}</p>
+    {problem && <p role="alert">{labels.nativeMenuUnavailable}</p>}
+    <DialogActions dangerous
+      confirm={{ label: labels.nativeMenu.quit, disabled: busy, run: () => void decide(true) }}
+      dismiss={{ label: labels.nativeMenu.cancelQuit, disabled: busy, run: () => void decide(false) }} />
+  </dialog>;
+}
+
 function App() {
   const [canSend, setCanSend] = useState(false);
+  const [platform, setPlatform] = useState<DesktopPlatform>("other");
+  const [quitConfirmation, setQuitConfirmation] = useState(false);
   const [hostReady, setHostReady] = useState(false);
   const [integratedTitleBar, setIntegratedTitleBar] = useState(false);
+  const [workbenchMenu, setWorkbenchMenu] = useState(false);
   const titleBar = useTitleBarLayout(integratedTitleBar);
   const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
   const [窄窗口, 设置窄窗口] = useState(() => window.matchMedia("(max-width: 720px)").matches);
@@ -847,11 +888,13 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    void invoke<{ can_send: boolean; integrated_title_bar: boolean }>("desktop_info").then(
+    void invoke<{ can_send: boolean; integrated_title_bar: boolean; workbench_menu: boolean; platform: string }>("desktop_info").then(
       value => {
         if (!active) return;
         setCanSend(value.can_send);
         setIntegratedTitleBar(value.integrated_title_bar);
+        setWorkbenchMenu(value.workbench_menu);
+        setPlatform(desktopPlatform(value.platform));
       },
       () => { if (active) setMenuError("hostUnavailable"); },
     ).finally(() => { if (active) setHostReady(true); });
@@ -874,6 +917,7 @@ function App() {
     const subscription = listen<string>("twinny:native-menu", event => {
       if (!active) return;
       if (event.payload === "settings") void menuActions.current.openSettings();
+      if (event.payload === "tray-quit-confirm") setQuitConfirmation(true);
       if (event.payload === "open-project") void menuActions.current.pickProject();
       if (event.payload === "tray-new") menuActions.current.showNewChat();
       if (event.payload === "tray-assistant") menuActions.current.showAssistant();
@@ -918,7 +962,7 @@ function App() {
       setModelProblem(null);
     }} />;
 
-  return <div className="app" onKeyDown={event => {
+  return <PlatformUX.Provider value={platform}><div className="app" onKeyDown={event => {
     if (!isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
   }}>
     <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
@@ -930,7 +974,7 @@ function App() {
         }}>
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
-      {integratedTitleBar && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
+      {workbenchMenu && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
         openSettings={() => void openSettings()} about={() => {
           void invoke("show_about", { locale }).catch(() => setMenuError("menuFailed"));
         }} />}
@@ -1066,11 +1110,12 @@ function App() {
               {待审批.cwd && <p dir="auto" className="approval-path">{待审批.cwd}</p>}
               {待审批.details ? <pre dir="auto">{待审批.details}</pre> : <p>{t.approvalDetailsUnavailable}</p>}
               {审批失败 && <p role="alert">{t.approvalReplyFailed}</p>}
-              <div className="settings-actions">
-                {待审批.can_decline && <button type="button" className="quiet-button" disabled={提交审批中 || 停止已请求} onClick={() => void 提交审批("decline")}>{t.approvalDecline}</button>}
-                {!待审批.can_decline && 待审批.can_cancel && <button type="button" className="quiet-button" disabled={提交审批中 || 停止已请求} onClick={() => void 提交审批("cancel")}>{t.approvalCancel}</button>}
-                {待审批.can_accept && <button type="button" className="primary-button" disabled={提交审批中 || 停止已请求} onClick={() => void 提交审批("accept")}>{t.approvalAccept}</button>}
-              </div>
+              <DialogActions dangerous
+                confirm={待审批.can_accept ? { label: t.approvalAccept, disabled: 提交审批中 || 停止已请求, run: () => void 提交审批("accept") } : undefined}
+                dismiss={待审批.can_decline || 待审批.can_cancel ? {
+                  label: 待审批.can_decline ? t.approvalDecline : t.approvalCancel, disabled: 提交审批中 || 停止已请求,
+                  run: () => void 提交审批(待审批.can_decline ? "decline" : "cancel"),
+                } : undefined} />
             </section>}
             {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
             {planProgress && <SessionPlan labels={t.planControl} progress={planProgress} running={!!活动轮次} />}
@@ -1108,7 +1153,8 @@ function App() {
         <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} />
       </aside>}
     </main>
-  </div>;
+    {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
+  </div></PlatformUX.Provider>;
 }
 
 observeInputComposition();

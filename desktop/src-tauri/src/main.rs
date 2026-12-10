@@ -134,6 +134,8 @@ async fn read_scoped_kody(
 struct DesktopInfo {
     can_send: bool,
     integrated_title_bar: bool,
+    workbench_menu: bool,
+    platform: &'static str,
 }
 
 #[tauri::command]
@@ -141,6 +143,20 @@ fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>) -> Deskto
     DesktopInfo {
         can_send: true,
         integrated_title_bar: chrome.enabled(),
+        workbench_menu: native_menu::uses_workbench_menu(&chrome),
+        platform: std::env::consts::OS,
+    }
+}
+
+#[tauri::command]
+fn respond_to_quit(window: tauri::WebviewWindow, accepted: bool) -> Result<(), &'static str> {
+    attachments::check_window(&window)?;
+    #[cfg(windows)]
+    return windows_lifecycle::提交退出确认(window.app_handle(), accepted);
+    #[cfg(not(windows))]
+    {
+        let _ = accepted;
+        Err("quit_confirmation_unavailable")
     }
 }
 
@@ -1732,7 +1748,7 @@ fn main() {
             #[cfg(windows)]
             windows_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, native_menu::show_about, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::open_settings, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_appearance, provider_presets, preview_provider, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

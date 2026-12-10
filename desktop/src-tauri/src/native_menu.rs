@@ -6,6 +6,10 @@ const SETTINGS: &str = "settings";
 const OPEN_PROJECT: &str = "open-project";
 const MENU_EVENT: &str = "twinny:native-menu";
 
+pub fn uses_workbench_menu(chrome: &crate::window_chrome::WindowChrome) -> bool {
+    cfg!(target_os = "linux") || chrome.enabled()
+}
+
 pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::Error>> {
     let messages: serde_json::Value =
         serde_json::from_str(include_str!("../../src/messages.json"))?;
@@ -16,8 +20,8 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
             .ok_or_else(|| std::io::Error::other("missing native menu label"))
     };
     #[cfg(windows)]
-    if app.state::<crate::window_chrome::WindowChrome>().enabled() {
-        crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
+    crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
+    if uses_workbench_menu(&app.state::<crate::window_chrome::WindowChrome>()) {
         return Ok(());
     }
     let settings = MenuItemBuilder::with_id(SETTINGS, label("settings")?)
@@ -41,8 +45,6 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
             .build()?;
         let menu = MenuBuilder::new(app).items(&[&file, &help]).build()?;
         app.get_webview_window("main").ok_or_else(|| std::io::Error::other("main window unavailable"))?.set_menu(menu)?;
-        #[cfg(windows)]
-        crate::windows_lifecycle::安装托盘(app, &messages[locale], locale)?;
         return Ok(());
     }
     let application = SubmenuBuilder::new(app, "Twinny")
