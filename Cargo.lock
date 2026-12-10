@@ -597,6 +597,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "twinny-i18n",
  "twinny-win-process",
  "uuid",
  "windows-sys",
