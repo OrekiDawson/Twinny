@@ -16,4 +16,4 @@ dist/native/**/twinny-app-server-bridge -text !eol
 dist/native/**/twinny-app-server-bridge.exe -text !eol
 dist/native/**/twinny-retry -text !eol
 dist/native/**/twinny-retry.exe -text !eol
-*.icns binary
+*.[iI][cC][nN][sS] binary !eol
