@@ -163,6 +163,8 @@ Windows、Linux 和 macOS 的新建会话沿用 [会话工作目录](../architec
 
 Release 实机记录点击反馈、框架首帧、可操作本地控件和分类切换。点击反馈 ≤50 ms；以正确本地值可编辑为准，首次打开 ≤200 ms，再开 ≤100 ms，切换 ≤50 ms。后台读写分别记录，使用同一环境验收在线、离线及返回后的工作台状态。其他经常使用的界面遵循同样的非阻塞原则。
 
+设置中的通信渠道沿用主窗口路由，个人助理首页提供同一入口。显示实际账号、最近通信、可用操作与故障信息；使用平台认可的配置、扫码或 OAuth，呈现期限、刷新、解绑、重绑、连接测试和通知设置。组件采用 MD3，并校验源端与 GUI 同步。
+
 设置中的关于页使用正式应用标识及实际包版本，显示开发者、项目简介和 GitHub 入口。提供项目、第三方与 MiSans 许可入口，展示并可复制实际构建、提交、平台架构及运行时版本。检查真实桌面发布及当前版本，清晰反馈网络失败、无适配版本、有更新，沿用安装更新的授权与任务保护。
 
 验收默认来源、组合项复选或互斥、清除显式覆盖、分域持久化。专测显式值等于继承值时，单项和整组恢复仍清除覆盖，上游默认调整可实际生效。核对恢复前后的认证、Provider、MCP、Skills、会话和个人数据。
@@ -216,6 +218,10 @@ Release 实机记录点击反馈、框架首帧、可操作本地控件和分类
 
 ## 阶段任务：安装、平台与版本
 
+Windows、Linux、macOS 原生发行与一键安装及源码兜底继续维护。无头交付覆盖 Docker/Compose、Rootless Docker、Podman、Kubernetes/K3s、WSL2、Distrobox、Toolbox、Dev Containers、Nix/NixOS 和可用的 LXC/Incus。最小真实验收分别使用 Docker、Podman、Kubernetes、Nix；按目标实际结果记录其他环境。
+
+OCI 经 GHCR 发布 linux/amd64、linux/arm64，按同一 SemVer、摘要和 CI/CD 证据追踪。Compose 支持无 GUI、无 TTY、无 systemd，核验 PID 1、信号、回收、资源、健康、日志和优雅退出。配置、记忆、会话及任务使用持久卷，凭据运行时注入。默认普通用户运行，容器无 privileged 或 Docker Socket。Helm 使用 Deployment 和 Job，支持 PVC、Secrets、ConfigMap、资源配额和探针，验收 Agent Pod 回收和重建后真正恢复。
+
 Windows 使用 [主安装和便携路线](../windows-installation.md)，普通用户运行并核验无黑框和自启。Linux 提供 DEB、RPM、Arch 包与 AppImage，macOS 使用 DMG 或 App Bundle。
 
 升级保留选择，卸载或关闭自启清理注册；直接删除型发行提供删除前清理入口及说明。
@@ -268,7 +274,7 @@ Windows 普通用户无黑框，保留输出、退出码及取消回收；真实
 
 分独立原子 PR 推进，不打断 P0 或当前交付。
 
-Nix/NixOS 纳入原生构建及分发体系，维护 flake.nix、flake.lock 及必要软件包描述，支持 nix run、nix profile install、nix build、nix develop，后续提供可选 NixOS 后台服务模块。
+Nix/NixOS 纳入原生构建及分发体系，维护 flake.nix、flake.lock 及必要软件包描述，支持 nix run、nix profile install、nix build、nix develop，提供可选 NixOS 后台服务模块。
 
 统一安装入口识别 NixOS 及可用 Nix 环境，优先适用的 Nix 安装方式，避免不兼容通用 Linux 二进制；复用正式 Rust/GUI 构建逻辑，锁定依赖，不重复实现业务。
 

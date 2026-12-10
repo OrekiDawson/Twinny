@@ -4,9 +4,9 @@
 
 ## 架构与技术原则
 
-- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。各入口共享业务及配置。迁移以原子业务为单位，接管后同 PR 删除退役实现。前端、Android 客户端及必要构建工具沿用各平台技术。见 [架构与接口](docs/architecture/twinny.md)。
+- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。遵循 GUI First，程序化 CLI 与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除退役实现。前端、Android 客户端及必要构建工具沿用各平台技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
-- [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
+- [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
 
 ## 开发与代码
 
@@ -23,7 +23,7 @@
 
 ## Git、CI、Kody 与持续交付
 
-- PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。各项目额度见 [开发与协作](docs/policies/development.md#长期规范pr-范围锁定与超期强制收口)。
+- PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。PR 额度和依赖维护分别见 [开发与协作](docs/policies/development.md#长期规范pr-范围锁定与超期强制收口)和[依赖维护](docs/policies/ci-release.md#依赖维护)。
 - 合并时核验最新 HEAD 的 CI、Rust、Socket 和真实验收，按发行规则确认 GitHub Kody 审查覆盖当前有效差异。Kody 工作台依赖 [Rust 核验的独立审查证据](docs/architecture/twinny.md#kody-命令交付与验收)。重要 GUI 使用独立 UI/UX 专项复审。见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
 
 ## 跨平台与发布
