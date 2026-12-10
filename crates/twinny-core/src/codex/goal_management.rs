@@ -109,7 +109,9 @@ pub enum GoalError {
     ReadTimedOut,
     #[error("goal changes require an idle persistent thread owned by this App Server")]
     WriterUnavailable,
-    #[error("the goal operation could not be confirmed")]
+    #[error(
+        "the goal operation could not be confirmed; close this connection and check the goal using a fresh read-only connection"
+    )]
     Unconfirmed,
     #[error("the runtime did not complete the goal request")]
     Request(#[from] AppServerError),
@@ -192,8 +194,9 @@ async fn 读取截止前(
 /// The caller must keep the process exclusive and prevent local Turn dispatch
 /// for the entire operation. Unproven writers can only read the goal.
 ///
-/// Uses at most four consecutive request IDs. After an uncertain response,
-/// inspect the current goal with a separate read; never replay the write.
+/// Uses at most four consecutive request IDs. On `ReadTimedOut` or `Unconfirmed`,
+/// discard the process. Use a fresh connection for read-only verification of an
+/// unconfirmed write because dropping a pending RPC can invalidate its transport.
 pub async fn change(
     process: &mut AppServerProcess,
     request_id: u64,
@@ -376,25 +379,47 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let 结果 = 限时修改(
-                &mut 服务,
-                2,
-                "t",
-                &清除,
-                Instant::now() + Duration::from_millis(750),
-            )
-            .await;
+            let 记录 = 工作目录.join(模式);
+            let 截止 = Instant::now() + Duration::from_secs(30);
+            let 结果 = {
+                let 修改 = 限时修改(&mut 服务, 2, "t", &清除, 截止);
+                if 模式 == "cold" {
+                    修改.await
+                } else {
+                    tokio::pin!(修改);
+                    tokio::select! {
+                        结果 = &mut 修改 => panic!("{模式} finished before synchronization: {结果:?}"),
+                        () = async {
+                            while !记录.exists() {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                        } => {}
+                    }
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(30)).await;
+                    let 结果 = 修改.await;
+                    tokio::time::resume();
+                    结果
+                }
+            };
+            if 模式 != "cold" {
+                assert!(matches!(
+                    服务
+                        .request(9, "thread/goal/get", json!({"threadId":"t"}))
+                        .await,
+                    Err(AppServerError::SessionUnusable)
+                ));
+            }
             服务.terminate_and_wait().await.unwrap();
-            let 写入记录 = 工作目录.join("mutation");
             match 模式 {
                 "cold" => assert!(matches!(结果, Err(GoalError::WriterUnavailable))),
                 "read" => assert!(matches!(结果, Err(GoalError::ReadTimedOut))),
                 "write" => assert!(matches!(结果, Err(GoalError::Unconfirmed))),
                 _ => unreachable!(),
             }
-            assert_eq!(写入记录.exists(), 模式 == "write");
-            if 模式 == "write" {
-                std::fs::remove_file(写入记录).unwrap();
+            assert_eq!(工作目录.join("write").exists(), 模式 == "write");
+            if 模式 != "cold" {
+                std::fs::remove_file(记录).unwrap();
             }
             std::fs::remove_dir(工作目录).unwrap();
         }
