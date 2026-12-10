@@ -4,8 +4,12 @@ import type { FormEvent } from "react";
 import messages from "./messages.json";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { containsComposingInput } from "./composition";
+import { RetrySettings } from "./RetrySettings";
+import { SettingsSelect } from "./SettingsSelect";
 
 type Labels = (typeof messages)["en-US"]["providers"];
+type RetryLabels = (typeof messages)["en-US"]["retry"];
+type ConfiguredProvider = { id: string; name: string; protocol: "responses" | "chat" | "unknown" };
 type Preset = {
   id: string;
   name: string;
@@ -14,7 +18,7 @@ type Preset = {
   verification: { inference: string; codexVersion?: string };
 };
 
-export function ProviderPresets({ labels }: { labels: Labels }) {
+export function ProviderPresets({ labels, retryLabels }: { labels: Labels; retryLabels: RetryLabels }) {
   const [presets, setPresets] = useState<Preset[]>([]);
   const [selected, setSelected] = useState("");
   const [endpoint, setEndpoint] = useState("");
@@ -23,6 +27,9 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
   const [preview, setPreview] = useState("");
   const [error, setError] = useState<"unavailable" | "invalid" | null>(null);
   const [busy, setBusy] = useState(false);
+  const [configured, setConfigured] = useState<ConfiguredProvider[] | null>(null);
+  const [configuredUnavailable, setConfiguredUnavailable] = useState(false);
+  const [advancedProvider, setAdvancedProvider] = useState<string | null>(null);
   const preset = presets.find(item => item.id === selected);
 
   useEffect(() => {
@@ -30,6 +37,10 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
     invoke<{ providers: Preset[] }>("provider_presets").then(
       catalog => { if (active) setPresets(catalog.providers); },
       () => { if (active) setError("unavailable"); },
+    );
+    invoke<ConfiguredProvider[]>("configured_providers").then(
+      providers => { if (active) setConfigured(providers); },
+      () => { if (active) setConfiguredUnavailable(true); },
     );
     return () => { active = false; };
   }, []);
@@ -63,14 +74,29 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
   }
 
   return <>
+    <section aria-label={labels.configured}>
+      <h2>{labels.configured}</h2>
+      {configuredUnavailable ? <p role="status">{labels.configuredUnavailable}</p>
+        : configured === null ? <p role="status">{labels.configuredLoading}</p>
+        : configured.length === 0 ? <p>{labels.configuredEmpty}</p>
+        : configured.map(item => <details key={item.id} className="settings-disclosure"
+          open={advancedProvider === item.id}
+          onToggle={event => {
+            if (event.currentTarget.open) setAdvancedProvider(item.id);
+            else setAdvancedProvider(active => active === item.id ? null : active);
+          }}>
+          <summary>{item.name}</summary>
+          <p className="settings-path">{labels.protocols[item.protocol]}</p>
+          {advancedProvider === item.id && <RetrySettings key={item.id} labels={retryLabels} provider={item.id} />}
+        </details>)}
+    </section>
+    <h2>{labels.title}</h2>
     <form className="provider-settings" onSubmit={loadProfile}>
       <div className="setting-row">
         <label htmlFor="preset-provider">{labels.provider}</label>
         <div className="setting-controls">
-        <select id="preset-provider" value={selected} disabled={busy} onChange={event => select(event.target.value)}>
-          <option value="">{labels.select}</option>
-          {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
+          <SettingsSelect id="preset-provider" label={labels.provider} value={selected} disabled={busy} onChange={select}
+            options={[{ value: "", label: labels.select }, ...presets.map(item => ({ value: item.id, label: item.name }))]} />
         </div>
       </div>
       {preset && <>
@@ -86,10 +112,9 @@ export function ProviderPresets({ labels }: { labels: Labels }) {
         <div className="setting-row">
           <label htmlFor="preset-effort">{labels.effort}</label>
           <div className="setting-controls">
-            <select id="preset-effort" value={effort} disabled={busy}
-              onChange={event => { setEffort(event.target.value); setPreview(""); }}>
-              {Object.entries(labels.efforts).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-            </select>
+            <SettingsSelect id="preset-effort" label={labels.effort} value={effort} disabled={busy}
+              onChange={value => { setEffort(value); setPreview(""); }}
+              options={Object.entries(labels.efforts).map(([value, label]) => ({ value, label }))} />
             <ResetSettingButton label={labels.reset} setting={labels.effort} atDefault={!effort}
               disabled={busy} onReset={() => { setEffort(""); setPreview(""); }} />
           </div>

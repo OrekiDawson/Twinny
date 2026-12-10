@@ -957,7 +957,8 @@ function App() {
     {goalProblem && <p className="workbench-alert" role="status">{t.goalControl[goalProblem]}</p>}
     {project && reviewLookupFailed === project && <p className="workbench-alert" role="alert">{t.reviewRepositoryUnavailable}</p>}
     <main className="workbench">
-      <aside id="workspace-navigation" className="workspace-navigation" hidden={!navigationVisible}>
+      <aside id="workspace-navigation" className="workspace-navigation" data-collapsed={!navigationVisible || undefined}>
+        <div className="workspace-navigation-scroll" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
           <button className="navigation-item icon-label" disabled={busy} onClick={() => {
             showNewChat();
@@ -1023,12 +1024,20 @@ function App() {
           {sessionError && <button className="quiet-button icon-label" disabled={busy} onClick={() => void refreshSessions(scope)}><Icon name="refresh" />{t.refresh}</button>}
           {nextCursor && <button className="quiet-button" disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
         </div>}
+        </div>
+        <div className="workspace-navigation-footer">
+          <button type="button" className="navigation-item icon-label"
+            aria-label={t.settings} title={navigationVisible ? undefined : t.settings} onClick={() => openSettings()}>
+            <Icon name="settings" />
+            {navigationVisible && <span className="button-label">{t.settings}</span>}
+          </button>
+        </div>
       </aside>
       <section className="conversation" aria-label={t.sessions} inert={窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
           sessions={query || archived ? null : sessions} loading={loadingSessions} busy={busy}
-          onOpen={id => void openSession(id)} onSettings={() => void openSettings()}
+          onOpen={id => void openSession(id)}
           onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
           : !history && !historyError && <div className="workspace-empty">
             <h1>{t.welcome}</h1>

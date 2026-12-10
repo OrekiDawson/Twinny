@@ -28,7 +28,11 @@ code, pre, samp { font-family: var(--font-code); }
 .workbench > * { min-width: 0; overflow: auto; }
 .workspace-navigation { background: var(--surface-raised); }
 .kody-panel { background: var(--surface-window); }
-.workspace-navigation { width: 248px; min-width: 196px; max-width: min(360px, 38vw); resize: horizontal; padding: var(--space-3); }
+.workspace-navigation { display: flex; flex-direction: column; overflow: hidden; width: 248px; min-width: 196px; max-width: min(360px, 38vw); resize: horizontal; padding: var(--space-3); }
+.workspace-navigation-scroll { flex: 1; min-block-size: 0; overflow: auto; }
+.workspace-navigation-footer { margin-block-start: auto; padding-block-start: var(--space-2); }
+.workspace-navigation[data-collapsed] { position: relative; inset: auto; flex: none; width: 48px; min-width: 48px; max-width: 48px; padding-inline: var(--space-1); resize: none; }
+.workspace-navigation[data-collapsed] .workspace-navigation-footer > button { display: grid; place-items: center; padding-inline: 0; }
 .workspace-navigation nav, .chat-navigation { display: flex; flex-direction: column; gap: var(--space-1); }
 .workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 36px; padding-inline: var(--space-2) 0; margin-block-start: var(--space-3); }
 .workspace-heading h2 { margin: 0; font-size: var(--text-label); color: var(--on-surface-variant); }
@@ -52,7 +56,7 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .workspace-empty h1 { text-align: center; font-size: var(--text-display); font-weight: var(--weight-medium); margin-block-end: var(--space-6); overflow-wrap: anywhere; }
 .conversation-progress { text-align: center; }
 .assistant-workspace { display: grid; gap: var(--space-5); width: min(100% - 2 * var(--space-4), 820px); margin: clamp(24px, 9vh, 96px) auto var(--space-8); }
-.assistant-workspace-header, .assistant-history-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.assistant-history-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .assistant-workspace h1 { margin: 0; font-size: var(--text-display); font-weight: var(--weight-medium); }
 .assistant-workspace h2 { margin: 0; font-size: var(--text-title); font-weight: var(--weight-medium); }
 .assistant-workspace section > p { margin: var(--space-2) 0; color: var(--on-surface-variant); }
@@ -144,6 +148,7 @@ button.attachment-remove { display: grid; place-items: center; inline-size: var(
 .composer-add { position: relative; flex: none; }
 .composer-add-trigger[aria-expanded="true"] { background: var(--surface-selected); }
 .composer-add-menu { inset-inline-start: 0; inline-size: min(13rem, calc(100vw - 4rem)); }
+.composer-add-separator { border: 0; border-block-start: 1px solid var(--outline-variant); margin: var(--space-1) 0; }
 .composer-model { margin-inline-start: auto; min-inline-size: 0; max-inline-size: min(100%, 16rem); }
 button.composer-model-trigger { max-inline-size: 100%; min-height: 34px; padding-inline: var(--space-2); font-weight: var(--weight-regular); }
 .composer-model-trigger .material-symbol { font-size: var(--text-body); }
@@ -271,8 +276,9 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 .settings-content form { margin-block: var(--space-3); }
 .settings-content form.setting-row { margin-block: 0; }
 .settings-path { display: block; color: var(--on-surface-variant); overflow-wrap: anywhere; }
-.retry-field-controls { display: grid; gap: var(--space-1); }
-.retry-field-controls .settings-actions { justify-content: flex-end; }
+.network-settings { border-block-start: 1px solid var(--outline-variant); margin-block-start: var(--space-5); padding-block-start: var(--space-3); }
+.retry-group-actions { display: flex; justify-content: end; margin-block-start: var(--space-2); }
+.settings-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-block-size: 2rem; }
 .settings-content label > input, .settings-content label > select { margin-block-start: var(--space-1); }
 .settings-disclosure { padding-block: var(--space-2); }
 .settings-disclosure > summary { cursor: pointer; padding-block: var(--space-1); font-weight: var(--weight-medium); }
@@ -285,6 +291,11 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 .settings-route .settings-actions { align-items: center; }
 .settings-route :is(select, input) { min-height: 36px; padding: var(--space-2); }
 .setting-controls :is(select, input) { width: 100%; }
+.settings-select { position: relative; min-width: 0; }
+.settings-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-height: 36px; border: 1px solid var(--outline-variant); border-radius: var(--shape-field); background: var(--surface-input); font-weight: var(--weight-regular); text-align: start; }
+.settings-select-list { position: absolute; z-index: 5; inset: calc(100% + var(--space-1)) 0 auto; max-height: 15rem; overflow: auto; display: grid; gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--outline-variant); border-radius: var(--shape-menu); background: var(--surface-raised); }
+.settings-select-list button { text-align: start; }
+.settings-select-list button[aria-selected="true"] { background: var(--surface-selected); color: var(--on-surface-selected); }
 @container (max-width: 350px) {
   .setting-row { grid-template-columns: minmax(0, 1fr); }
   .setting-controls { max-width: 19rem; }

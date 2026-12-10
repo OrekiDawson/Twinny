@@ -53,6 +53,7 @@ export function ComposerAdd({ label, attachmentLabel, disabled, pickAttachment, 
         onClick={() => { close(); pickAttachment(); }}>
         <Icon name="attachFile" />{attachmentLabel}
       </button>
+      {(pickPlan || pickGoal) && <hr className="composer-add-separator" />}
       {pickPlan && <button type="button" data-composer-add-item className="quiet-button icon-label" disabled={disabled}
         onClick={() => { close(); pickPlan(); }}><Icon name="plan" />{planLabel}</button>}
       {pickGoal && <button type="button" data-composer-add-item className="quiet-button icon-label" disabled={disabled}

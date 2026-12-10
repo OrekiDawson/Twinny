@@ -109,6 +109,30 @@ pub struct ThemeState {
     project_root_is_default: bool,
 }
 
+fn 项目根目录显示路径(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            let display = path.as_os_str().to_string_lossy();
+            match prefix.kind() {
+                Prefix::VerbatimDisk(_) => {
+                    if let Some(rest) = display.strip_prefix(r"\\?\") {
+                        return PathBuf::from(rest);
+                    }
+                }
+                Prefix::VerbatimUNC(..) => {
+                    if let Some(rest) = display.strip_prefix(r"\\?\UNC\") {
+                        return PathBuf::from(format!(r"\\{rest}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    path
+}
+
 impl Appearance {
     pub fn load(directory: &Path) -> io::Result<Self> {
         let path = directory.join("desktop-appearance.json");
@@ -231,7 +255,8 @@ pub async fn theme_state(
         project_root_is_default: preferences.project_root.is_none(),
         project_root: preferences
             .project_root
-            .or_else(|| twinny_core::project_directory::默认项目根目录().ok()),
+            .or_else(|| twinny_core::project_directory::默认项目根目录().ok())
+            .map(项目根目录显示路径),
         effective: if actual == Some(Theme::Light) {
             "light"
         } else {

@@ -8,6 +8,7 @@ import { settingsTiming, settingsPaint } from "./settingsTiming";
 import type { LanguagePreference, ThemePreference, ThemeState } from "./theme";
 import type messages from "./messages.json";
 import { AboutSettings } from "./AboutSettings";
+import { SettingsSelect } from "./SettingsSelect";
 
 type Labels = typeof messages["en-US"];
 export const settingsPages = ["appearance", "models", "assistant", "advanced", "about"] as const;
@@ -105,12 +106,12 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {appearance && <div className="setting-row">
           <label htmlFor="appearance-theme">{labels.appearance.theme}</label>
           <div className="setting-controls">
-            <select id="appearance-theme" disabled={saving} value={appearance.preference}
-              onChange={event => void setTheme(event.target.value as ThemePreference)}>
-              <option value="system">{labels.appearance.system}</option>
-              <option value="light">{labels.appearance.light}</option>
-              <option value="dark">{labels.appearance.dark}</option>
-            </select>
+            <SettingsSelect id="appearance-theme" label={labels.appearance.theme} disabled={saving} value={appearance.preference}
+              onChange={value => void setTheme(value as ThemePreference)} options={[
+                { value: "system", label: labels.appearance.system },
+                { value: "light", label: labels.appearance.light },
+                { value: "dark", label: labels.appearance.dark },
+              ]} />
             <ResetSettingButton label={labels.appearance.reset} setting={labels.appearance.theme}
               atDefault={appearance.preference === appearance.defaultPreference} disabled={saving}
               onReset={() => void setTheme(appearance.defaultPreference)} />
@@ -119,12 +120,12 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {appearance && <div className="setting-row">
           <label htmlFor="appearance-language">{labels.appearance.language}</label>
           <div className="setting-controls">
-            <select id="appearance-language" disabled={saving} value={appearance.language}
-              onChange={event => void setLanguage(event.target.value as LanguagePreference)}>
-              <option value="system">{labels.appearance.system}</option>
-              <option value="zh-CN">{labels.appearance.chinese}</option>
-              <option value="en-US">{labels.appearance.english}</option>
-            </select>
+            <SettingsSelect id="appearance-language" label={labels.appearance.language} disabled={saving} value={appearance.language}
+              onChange={value => void setLanguage(value as LanguagePreference)} options={[
+                { value: "system", label: labels.appearance.system },
+                { value: "zh-CN", label: labels.appearance.chinese },
+                { value: "en-US", label: labels.appearance.english },
+              ]} />
             <ResetSettingButton label={labels.appearance.reset} setting={labels.appearance.language}
               atDefault={appearance.language === appearance.defaultLanguage} disabled={saving}
               onReset={() => void setLanguage(appearance.defaultLanguage)} />
@@ -133,8 +134,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {(failed || unavailable) && <p role="alert">{labels.appearance.unavailable}</p>}
       </section>
       <section id="models" aria-label={labels.settingsPages.models} hidden={page !== "models"}>
-        <h2>{labels.providers.title}</h2>
-        {page === "models" && <ProviderPresets labels={labels.providers} />}
+        {page === "models" && <ProviderPresets labels={labels.providers} retryLabels={labels.retry} />}
       </section>
       <section id="assistant" aria-label={labels.personalAssistant} hidden={page !== "assistant"}>
         {个人助理权限 && <div className="setting-row">
@@ -143,13 +143,13 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
             <small className="settings-path" id="assistant-permission-hint">{labels.assistantPermission.notice}</small>
           </div>
           <div className="setting-controls">
-            <select id="assistant-permission" disabled={saving} value={个人助理权限.current}
-              aria-describedby="assistant-permission-hint"
-              onChange={event => void 更新助理权限(event.target.value as 助理权限)}>
-              <option value="fullAccess">{labels.assistantPermission.fullAccess}</option>
-              <option value="workspaceWrite">{labels.assistantPermission.workspaceWrite}</option>
-              <option value="readOnly">{labels.assistantPermission.readOnly}</option>
-            </select>
+            <SettingsSelect id="assistant-permission" label={labels.assistantPermission.title}
+              description="assistant-permission-hint" disabled={saving} value={个人助理权限.current}
+              onChange={value => void 更新助理权限(value as 助理权限)} options={[
+                { value: "fullAccess", label: labels.assistantPermission.fullAccess },
+                { value: "workspaceWrite", label: labels.assistantPermission.workspaceWrite },
+                { value: "readOnly", label: labels.assistantPermission.readOnly },
+              ]} />
             <ResetSettingButton label={labels.appearance.reset} setting={labels.assistantPermission.title}
               atDefault={个人助理权限.current === 个人助理权限.default} disabled={saving}
               onReset={() => void 更新助理权限(个人助理权限.default)} />
@@ -159,20 +159,24 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {权限错误 && <p role="alert">{labels.assistantPermission.unavailable}</p>}
       </section>
       <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
-        {appearance && <div className="setting-row">
+        <h2>{labels.projectStorage.group}</h2>
+        <div className="setting-row">
           <div>
             {labels.projectStorage.root}
-            <small className="settings-path">{appearance.projectRoot ?? labels.projectStorage.unavailable}</small>
+            <small className="settings-path">{appearance?.projectRoot ?? (appearance || unavailable
+              ? labels.projectStorage.unavailable : labels.loadingLocalSettings)}</small>
           </div>
           <div className="setting-controls">
-            <button disabled={saving} onClick={() => void setProjectRoot(true)}>{labels.projectStorage.choose}</button>
+            <button disabled={!appearance || saving} onClick={() => void setProjectRoot(true)}>{labels.projectStorage.choose}</button>
             <ResetSettingButton label={labels.appearance.reset} setting={labels.projectStorage.root}
-              atDefault={appearance.projectRootIsDefault} disabled={saving} onReset={() => void setProjectRoot(false)} />
+              atDefault={appearance?.projectRootIsDefault ?? false} disabled={!appearance || saving} onReset={() => void setProjectRoot(false)} />
           </div>
-        </div>}
+        </div>
         {failed && <p role="alert">{labels.appearance.unavailable}</p>}
-        <h2>{labels.retry.title}</h2>
-        {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
+        <div className="network-settings">
+          <h2>{labels.retry.title}</h2>
+          {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
+        </div>
       </section>
       <section id="about" aria-label={labels.nativeMenu.about} hidden={page !== "about"}>
         {page === "about" && <AboutSettings labels={labels.about} />}

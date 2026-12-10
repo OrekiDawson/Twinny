@@ -9,6 +9,7 @@ use twinny_core::codex::重试配置::{
     Codex重试配置, 原生最大重试次数, 重试类别, 重试配置修改
 };
 use twinny_core::codex::重试默认值::重试默认值存储;
+use twinny_core::provider_catalog::{self, 已配置供应商};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +70,17 @@ pub async fn retry_settings(operation: RetryOperation) -> Result<Value, &'static
     let domain = desktop_domain()?;
     let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
     execute_retry_settings(operation, domain, cwd).await
+}
+
+#[tauri::command]
+pub async fn configured_providers() -> Result<Vec<已配置供应商>, &'static str> {
+    let domain = desktop_domain()?;
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    provider_catalog::读取已配置供应商(
+        if cfg!(windows) { "codex.exe" } else { "codex" },
+        &cwd,
+        &domain,
+    ).await
 }
 
 async fn execute_retry_settings(

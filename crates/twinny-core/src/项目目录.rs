@@ -7,8 +7,9 @@ use crate::personal_workspace::{个人助理目录, 核验工作目录};
 pub fn 默认项目根目录() -> io::Result<PathBuf> {
     系统文档目录()
         .filter(|目录| 目录.is_absolute())
+        .or_else(|| dirs::home_dir().filter(|目录| 目录.is_absolute()))
         .map(|目录| 目录.join("Codex"))
-        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "系统 Documents 目录不可用"))
+        .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "系统项目目录不可用"))
 }
 
 #[cfg(not(target_os = "macos"))]

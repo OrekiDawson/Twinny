@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { SettingsSelect } from "./SettingsSelect";
 import { useEffect, useRef, useState } from "react";
 import { containsComposingInput } from "./composition";
 import { Icon } from "./Icon";
@@ -215,12 +216,12 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
     <details className="review-manual">
       <summary>{t.reviewManualTarget}</summary>
       <form onSubmit={search}>
-        <label>{t.reviewRepository}
-          <select value={repository} disabled={loading} onChange={event => setRepository(event.target.value)}>
-            <option value="">{t.reviewRepositoryChoose}</option>
-            {repositories.map(([remote, name]) => <option key={remote} value={name}>{remote} · {name}</option>)}
-          </select>
-        </label>
+        <label htmlFor="review-repository">{t.reviewRepository}</label>
+        <SettingsSelect id="review-repository" label={t.reviewRepository} value={repository} disabled={loading}
+          onChange={setRepository} options={[
+            { value: "", label: t.reviewRepositoryChoose },
+            ...Array.from(new Map(repositories.map(([remote, name]) => [name, { value: name, label: remote + " · " + name }])).values()),
+          ]} />
         <label htmlFor="review-pr">{t.reviewPr}</label>
         <input id="review-pr" type="number" min="1" step="1" value={pr} disabled={loading} required
           onChange={event => setPr(event.target.value)} />

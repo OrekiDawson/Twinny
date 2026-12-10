@@ -31,27 +31,23 @@
       "linkFailed": "Couldn’t open this link."
     },
     "retry": {
-      "title": "Retry settings",
-      "effect": "Changes apply to supported new Codex sessions. Set a value to 0 to skip that type of retry.",
-      "domain": "Configuration directory",
-      "defaults": "Configuration defaults",
-      "readDefaults": "Load retry defaults",
+      "title": "Network and retries",
       "reset": "Restore default",
       "resetGroup": "Restore group defaults",
       "request": "Request retries",
-      "stream": "Stream reconnects",
-      "inherit": "Inherit engine default",
-      "save": "Save",
-      "provider": "Provider overrides",
-      "providerId": "Custom provider ID",
-      "readProvider": "Load provider overrides",
-      "readOnly": "This provider configuration is read-only.",
-      "loading": "Reading retry settings…",
-      "saved": "Retry settings saved.",
-      "writeUnconfirmed": "Couldn’t confirm the change. Reload the settings before trying again.",
-      "defaultsUnavailable": "Configuration defaults are unavailable.",
-      "providerUnavailable": "Retry settings are unavailable for this provider.",
-      "range": "0–{max} retries"
+      "requestDescription": "Retry allowance after a request fails.",
+      "stream": "Reconnect attempts",
+      "streamDescription": "Reconnect allowance when a response is interrupted.",
+      "inherit": "Use default",
+      "readOnly": "This provider’s retry policy is read-only.",
+      "loading": "Loading…",
+      "saving": "Saving…",
+      "saved": "Saved.",
+      "writeUnconfirmed": "Couldn’t confirm the change.",
+      "defaultsUnavailable": "Couldn’t load retry settings.",
+      "providerUnavailable": "Couldn’t load retry settings for this provider.",
+      "retry": "Try again",
+      "range": "Enter a whole number from 0 to {max}."
     },
     "workspace": "Workspace",
     "sessions": "Chats",
@@ -86,7 +82,7 @@
       "attachments": "Remove attachments to save this goal, or leave goal mode to send them."
     },
     "planControl": {
-      "mode": "Plan",
+      "mode": "Plan mode",
       "leave": "Leave plan mode",
       "prompt": "Describe what you want to plan or revise",
       "proposal": "Proposed plan",
@@ -122,7 +118,7 @@
       "unconfirmed": "The runtime did not confirm the selected model settings.",
       "efforts": { "none": "None", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max", "ultra": "Ultra" }
     },
-    "attachFiles": "Attach text files",
+    "attachFiles": "Add attachments",
     "attachments": "Attachments",
     "removeAttachment": "Remove {name}",
     "attachmentLimit": "Attach up to 8 files per message.",
@@ -336,6 +332,15 @@
     "directoryUnavailable": "Check the working directory path and try again.",
     "providers": {
       "title": "Add a provider from a preset",
+      "configured": "Configured providers",
+      "configuredLoading": "Loading configured providers…",
+      "configuredEmpty": "No custom providers configured.",
+      "configuredUnavailable": "Couldn’t check configured providers.",
+      "protocols": {
+        "responses": "Configured for Responses",
+        "chat": "Configured for Chat Completions",
+        "unknown": "Protocol unavailable"
+      },
       "connection": "Connection details",
       "provider": "Model provider",
       "select": "Select provider",
@@ -442,9 +447,10 @@
     "assistantRecentChats": "Recent assistant chats",
     "assistantNoHistory": "Your assistant chats will appear here.",
     "projectStorage": {
+      "group": "Project storage",
       "root": "Default project location",
       "choose": "Choose project location",
-      "unavailable": "Documents is unavailable. Choose a location."
+      "unavailable": "Choose a location for new projects."
     },
     "newProject": "New project",
     "projectName": "Project name (optional)",
@@ -484,27 +490,23 @@
       "linkFailed": "无法打开此链接。"
     },
     "retry": {
-      "title": "重试设置",
-      "effect": "更改适用于受支持的新建 Codex 会话。设为 0 次可关闭对应重试。",
-      "domain": "配置目录",
-      "defaults": "配置域默认值",
-      "readDefaults": "读取重试默认值",
+      "title": "网络与重试",
       "reset": "恢复默认",
-      "resetGroup": "整组恢复默认",
+      "resetGroup": "恢复本组默认设置",
       "request": "请求重试次数",
-      "stream": "流重连次数",
-      "inherit": "继承引擎默认值",
-      "save": "保存",
-      "provider": "供应商覆盖",
-      "providerId": "自定义供应商标识",
-      "readProvider": "读取供应商覆盖",
+      "requestDescription": "请求失败后允许重试的次数。",
+      "stream": "断线重连次数",
+      "streamDescription": "流式响应中断后的重连次数。",
+      "inherit": "继承默认值",
       "readOnly": "此供应商的重试设置为只读。",
-      "loading": "正在读取重试设置…",
-      "saved": "已保存重试设置。",
-      "writeUnconfirmed": "无法确认更改。请重新读取设置后再试。",
-      "defaultsUnavailable": "无法读取配置域默认值。",
-      "providerUnavailable": "无法读取此供应商的重试设置。",
-      "range": "0–{max} 次"
+      "loading": "正在加载…",
+      "saving": "正在保存…",
+      "saved": "已保存。",
+      "writeUnconfirmed": "无法确认更改。",
+      "defaultsUnavailable": "无法加载重试设置。",
+      "providerUnavailable": "无法加载此供应商的重试设置。",
+      "retry": "重试",
+      "range": "请输入 0 至 {max} 的整数。"
     },
     "workspace": "工作台",
     "sessions": "聊天",
@@ -539,7 +541,7 @@
       "attachments": "移除附件后可保存目标，也可退出目标模式后发送附件。"
     },
     "planControl": {
-      "mode": "计划",
+      "mode": "计划模式",
       "leave": "退出计划模式",
       "prompt": "描述要制定的计划或修改要求",
       "proposal": "拟定计划",
@@ -575,7 +577,7 @@
       "unconfirmed": "运行时未确认选定的模型设置。",
       "efforts": { "none": "无", "minimal": "极低", "low": "低", "medium": "中", "high": "高", "xhigh": "极高", "max": "最高", "ultra": "超高" }
     },
-    "attachFiles": "添加文本附件",
+    "attachFiles": "添加附件",
     "attachments": "附件",
     "removeAttachment": "移除 {name}",
     "attachmentLimit": "每条消息最多可添加 8 个附件。",
@@ -789,6 +791,15 @@
     "directoryUnavailable": "请检查工作目录路径后重试。",
     "providers": {
       "title": "从预设添加供应商",
+      "configured": "已配置供应商",
+      "configuredLoading": "正在加载已配置供应商…",
+      "configuredEmpty": "尚未配置自定义供应商。",
+      "configuredUnavailable": "无法查看已配置供应商。",
+      "protocols": {
+        "responses": "已配置 Responses 协议",
+        "chat": "已配置 Chat Completions 协议",
+        "unknown": "协议未知"
+      },
       "connection": "连接参数",
       "provider": "模型供应商",
       "select": "选择供应商",
@@ -895,9 +906,10 @@
     "assistantRecentChats": "最近的助理会话",
     "assistantNoHistory": "你的助理会话会显示在这里。",
     "projectStorage": {
+      "group": "项目存储",
       "root": "默认项目位置",
       "choose": "选择项目位置",
-      "unavailable": "无法读取文档目录。请选择项目位置。"
+      "unavailable": "请选择新项目的存储位置。"
     },
     "newProject": "新建项目",
     "projectName": "项目名称（可选）",

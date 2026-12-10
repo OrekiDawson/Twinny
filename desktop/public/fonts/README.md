@@ -11,7 +11,7 @@ Noto Sans SC 缺字回退及 JetBrains Mono 代码字体使用固定的 [Google 
 
 `material-symbols-rounded.woff2` 来源于 [Google Material Symbols Rounded](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/variablefont)。以 FontTools 4.63.0 按 `desktop/src/Icon.tsx` 的码点裁剪，固定字重 400、光学尺寸 24、级别 0，保留填充轴。Google 图标按随附的 `material-symbols-APACHE-2.0.txt` 分发。
 
-`Icon.tsx` 内的停止 SVG 使用同一提交的 [Material Symbols Rounded Stop](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/stop/materialsymbolsrounded/stop_24px.svg)，沿用同一许可证。
+`Icon.tsx` 内的停止和设置 SVG 使用同一提交的 [Stop](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/stop/materialsymbolsrounded/stop_24px.svg) 与 [Settings](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/settings/materialsymbolsrounded/settings_24px.svg)，沿用同一许可证。
 
 附件入口和移除按钮使用同一提交的 [Attach File](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/attach_file/materialsymbolsrounded/attach_file_24px.svg) 与 [Close](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/close/materialsymbolsrounded/close_24px.svg)，沿用同一许可证。
 
