@@ -166,6 +166,45 @@ jobs:
         run: |
           cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
           cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: 构建 Linux 桌面 DEB 并核验内嵌引擎
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          codex_tag=rust-v0.174.0
+          archive=codex-package-x86_64-unknown-linux-musl.tar.gz
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          curl --fail --location --silent --show-error --retry 2 --max-time 180 \
+            --output "$stage/$archive" "https://github.com/openai/codex/releases/download/$codex_tag/$archive"
+          for notice in LICENSE NOTICE; do
+            curl --fail --location --silent --show-error --retry 2 --max-time 60 \
+              --output "$stage/$notice" "https://raw.githubusercontent.com/openai/codex/$codex_tag/$notice"
+          done
+          plugin_license="$stage/Tauri-GStreamer-LICENSE-MIT"
+          curl --fail --location --silent --show-error --retry 2 --max-time 60 \
+            --output "$plugin_license" "https://raw.githubusercontent.com/tauri-apps/tauri-gstreamer-plugin/gst-plugin-tauri-v0.0.2/LICENSE-MIT"
+          touch "$stage/bundle-start"
+          bash desktop/构建Linux安装包.sh deb "$stage/$archive" "$stage/LICENSE" "$stage/NOTICE" "$plugin_license" --debug
+          mapfile -d '' -t packages < <(find desktop/src-tauri/target/debug/bundle/deb \
+            -maxdepth 1 -type f -name '*.deb' -newer "$stage/bundle-start" -print0)
+          test "${#packages[@]}" -eq 1
+          deb=${packages[0]}
+          test "$(dpkg-deb --field "$deb" Package)" = twinny
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          dpkg-deb --extract "$deb" "$stage/root"
+          runtime="$stage/root/usr/lib/Twinny/runtime"
+          test -x "$stage/root/usr/bin/twinny-desktop"
+          test -x "$runtime/bin/codex-exec-server"
+          test -x "$runtime/bin/codex-code-mode-host"
+          test -x "$runtime/codex-resources/bwrap"
+          test -x "$runtime/codex-path/rg"
+          cmp "$runtime/LICENSE" "$stage/LICENSE"
+          cmp "$runtime/NOTICE" "$stage/NOTICE"
+          cmp "$stage/root/usr/lib/Twinny/licenses/Twinny-LICENSE" LICENSE
+          cmp "$stage/root/usr/lib/Twinny/licenses/Tauri-GStreamer-LICENSE-MIT" "$plugin_license"
+          mkdir "$stage/profile"
+          CODEX_HOME="$stage/profile" "$runtime/bin/codex" --version | grep -Fx 'codex-cli 0.174.0'
 
   rust-gate:
     name: Rust 检查门禁

@@ -238,6 +238,8 @@ Windows 使用 [MSIX、ZIP／7z 安装及便携路线](../windows-installation.m
 
 AppImage 安装版支持用户级安装、桌面集成、升级卸载；便携版直接运行、数据独立、默认不注册服务或自启。
 
+构建 Linux x86_64 桌面候选时，先在 desktop 执行 npm ci 及 npm run tauri -- build --no-bundle，再使用 desktop/构建Linux安装包.sh 生成 DEB 或 AppImage。向脚本提供官方 Codex 0.174.0 的 Linux x86_64 原生归档、同标签的 LICENSE 与 NOTICE，以及 Tauri GStreamer 插件 v0.0.2 的 LICENSE-MIT。归档及第三方许可摘要固定校验，包内保留 CLI、App Server 所需的程序与许可，运行时由 Twinny 从 Tauri 资源目录加载。DEB 的桌面入口适用系统的软件包管理流程。AppImage 的渠道安装和便携集成单独实测。
+
 所有可发现安装渠道按 AGENTS.md 双向检查重复安装，便携版首次及后续启动检测冲突，不扫描任意目录；跨渠道迁移经用户确认并保留数据、包管理器归属及防降级。
 
 CD 验证 ZIP/7z 解压、内容一致性和运行，所有产物分别提供 SHA-256，真实验收各渠道安装、迁移及失败恢复。
