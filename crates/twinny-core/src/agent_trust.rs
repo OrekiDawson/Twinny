@@ -214,6 +214,17 @@ impl DeviceTrustStore {
         Ok(self.read()?.peers.iter().any(|device| &device.key == peer))
     }
 
+    #[cfg(feature = "agent-link-lan")]
+    pub(crate) fn 已配对设备(&self) -> io::Result<Vec<(DeviceId, String)>> {
+        let _锁 = self.获取锁(false)?;
+        Ok(self
+            .read()?
+            .peers
+            .into_iter()
+            .map(|设备| (设备.key, 设备.name))
+            .collect())
+    }
+
     /// This operation is local administration and must never be exposed as a
     /// remotely callable Agent command.
     pub fn set_project_access(

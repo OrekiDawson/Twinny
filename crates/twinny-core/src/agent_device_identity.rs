@@ -47,19 +47,7 @@ pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for 文件名 in [信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录]
-    {
-        match fs::symlink_metadata(directory.join(文件名)) {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    ErrorKind::NotFound,
-                    "device key lost; pair the device again",
-                ));
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
+    核对设备尚未初始化(&directory)?;
 
     let secret = SecretKey::generate();
     let bytes = Zeroizing::new(secret.to_bytes());
@@ -96,6 +84,50 @@ pub(crate) fn load_or_create(directory: &Path) -> io::Result<SecretKey> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => load(&path),
         Err(error) => Err(error),
     }
+}
+
+pub(crate) fn 读取已有设备密钥(目录: &Path) -> io::Result<Option<SecretKey>> {
+    if !目录.is_absolute() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let 属性 = match fs::symlink_metadata(目录) {
+        Ok(属性) => 属性,
+        Err(错误) if 错误.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(错误) => return Err(错误),
+    };
+    if !属性.is_dir() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    let _目录句柄 = twinny_win_process::打开设备目录(目录)?;
+    #[cfg(unix)]
+    check_private(&属性)?;
+    let 目录 = 目录.canonicalize()?;
+    match load(&目录.join(KEY_FILE)) {
+        Ok(密钥) => Ok(Some(密钥)),
+        Err(错误) if 错误.kind() == ErrorKind::NotFound => {
+            核对设备尚未初始化(&目录)?;
+            Ok(None)
+        }
+        Err(错误) => Err(错误),
+    }
+}
+
+fn 核对设备尚未初始化(目录: &Path) -> io::Result<()> {
+    for 文件名 in [信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录]
+    {
+        match fs::symlink_metadata(目录.join(文件名)) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    "device key lost; pair the device again",
+                ));
+            }
+            Err(错误) if 错误.kind() == ErrorKind::NotFound => {}
+            Err(错误) => return Err(错误),
+        }
+    }
+    Ok(())
 }
 
 fn load(path: &Path) -> io::Result<SecretKey> {

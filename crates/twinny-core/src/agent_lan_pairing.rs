@@ -55,6 +55,7 @@ impl LanPairingError {
     }
 }
 
+#[derive(Clone)]
 pub struct LanPairingEndpoint(Endpoint);
 
 #[cfg(any(unix, windows))]
