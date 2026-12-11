@@ -79,6 +79,11 @@ function 读取项目列表(配置域: string): string[] {
   } catch { return []; }
 }
 
+function 保存项目列表(配置域: string, 项目: string[]) {
+  try { localStorage.setItem(项目存储键(配置域), JSON.stringify(项目)); }
+  catch { /* 当前窗口仍保留项目。 */ }
+}
+
 function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, 首条提示, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, planMode, selectPlan, cancelPlan, reconnect }: {
   文案: Labels; 草稿: string; 更新草稿: (新草稿: string) => void; 操作中: boolean;
   正在打开: boolean; 支持发送: boolean; 发送受限: boolean; 新聊天: boolean; 首条提示?: string; children?: ReactNode;
@@ -790,11 +795,10 @@ function App() {
 
   function rememberProject(directory: string) {
     const 配置域 = 当前配置域.current;
-    if (!配置域) return;
     const 新项目列表 = [directory, ...当前项目列表.current.filter(path => path !== directory)];
     当前项目列表.current = 新项目列表;
     setProjects(新项目列表);
-    try { localStorage.setItem(项目存储键(配置域), JSON.stringify(新项目列表)); } catch { /* 当前窗口仍保留项目。 */ }
+    if (配置域) 保存项目列表(配置域, 新项目列表);
   }
 
   function showNewChat() {
@@ -896,7 +900,7 @@ function App() {
   }
 
   async function openLaunchTarget() {
-    if (!当前配置域.current || busy || 活动轮次 || 启动目标正在打开.current) return;
+    if (busy || 活动轮次 || 启动目标正在打开.current) return;
     启动目标正在打开.current = true;
     setPicking(true);
     try {
@@ -958,9 +962,11 @@ function App() {
         setIntegratedTitleBar(value.integrated_title_bar);
         setWorkbenchMenu(value.workbench_menu);
         setPlatform(desktopPlatform(value.platform));
+        const 待保存项目 = 当前项目列表.current;
         当前配置域.current = value.profile;
-        当前项目列表.current = [...new Set([...读取项目列表(value.profile), ...value.imported_projects])];
+        当前项目列表.current = [...new Set([...待保存项目, ...读取项目列表(value.profile), ...value.imported_projects])];
         setProjects(当前项目列表.current);
+        if (待保存项目.length) 保存项目列表(value.profile, 当前项目列表.current);
       },
       () => { if (active) setMenuError("hostUnavailable"); },
     ).finally(() => { if (active) setHostReady(true); });
