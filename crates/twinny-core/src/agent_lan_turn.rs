@@ -70,7 +70,8 @@ enum 状态 {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct 任务历史页 {
-    pub(crate) session_id: String,
+    #[serde(rename = "sessionId")]
+    pub(crate) 会话标识: String,
     pub(crate) tasks: Vec<任务摘要>,
     pub(crate) next_cursor: Option<String>,
 }
@@ -209,9 +210,22 @@ struct 活动任务 {
     结束: watch::Receiver<bool>,
 }
 
+#[derive(Default)]
+struct 任务槽 {
+    版本: u64,
+    任务: Option<活动任务>,
+}
+
+impl 任务槽 {
+    fn 替换(&mut self, 任务: Option<活动任务>) {
+        self.任务 = 任务;
+        self.版本 = self.版本.wrapping_add(1);
+    }
+}
+
 pub(crate) struct 运行宿主 {
     文件: Arc<回执文件>,
-    活动: Mutex<Option<活动任务>>,
+    活动: Mutex<任务槽>,
     停止: watch::Sender<bool>,
     锁额度: Arc<Semaphore>,
 }
@@ -226,7 +240,7 @@ impl 运行宿主 {
                 范围,
                 2 * 1024 * 1024,
             )?),
-            活动: Mutex::new(None),
+            活动: Mutex::default(),
             停止,
             锁额度: Arc::new(Semaphore::new(1)),
         })
@@ -238,6 +252,7 @@ impl 运行宿主 {
             .活动
             .lock()
             .await
+            .任务
             .as_ref()
             .map(|任务| 任务.结束.clone());
         if let Some(mut 等待) = 等待 {
@@ -254,24 +269,24 @@ impl 运行宿主 {
     ) -> QueryReply {
         let 指纹 = 内容指纹(None, &文本);
         let mut 活动 = self.活动.lock().await;
-        let 是否有空闲 = 活动.is_none() && !*self.停止.borrow();
+        let 是否有空闲 = 活动.任务.is_none() && !*self.停止.borrow();
         match self
             .预留(&身份, 指纹, 请求类别::运行, 是否有空闲, None)
             .await
         {
             Ok(None) => {}
             Ok(Some(回执)) => {
-                return Self::回送(回执, 活动.as_ref());
+                return Self::回送(回执, 活动.任务.as_ref());
             }
             Err(错误) => return 错误,
         }
         let (发送, 接收) = mpsc::channel(4);
         let (完成, 结束) = watch::channel(false);
-        *活动 = Some(活动任务 {
+        活动.替换(Some(活动任务 {
             身份: 身份.clone(),
             控制: 发送,
             结束,
-        });
+        }));
 
         let 宿主 = self.clone();
         let 本次 = 身份.clone();
@@ -292,7 +307,7 @@ impl 运行宿主 {
             }
             drop(控制终态);
             let 回执结果 = 宿主.保存任务终态(&本次, 结果, 写入).await;
-            *宿主.活动.lock().await = None;
+            宿主.活动.lock().await.替换(None);
             完成.send_replace(true);
             if let Err(错误) = 回执结果 {
                 let _ = writeln!(
@@ -324,6 +339,7 @@ impl 运行宿主 {
         };
         let 活动 = self.活动.lock().await;
         let 任务 = 活动
+            .任务
             .as_ref()
             .filter(|任务| 任务.身份.对端 == 身份.对端 && 任务.身份.会话 == 身份.会话);
         let 发送 = 任务.map(|任务| &任务.控制);
@@ -331,7 +347,7 @@ impl 运行宿主 {
         let 所属任务 = 任务.map(|任务| 任务.身份.请求.clone());
         match self.预留(&身份, 指纹, 类别, 允许入队, 所属任务).await {
             Ok(None) => {}
-            Ok(Some(回执)) => return Self::回送(回执, 活动.as_ref()),
+            Ok(Some(回执)) => return Self::回送(回执, 活动.任务.as_ref()),
             Err(错误) => return 错误,
         }
         if 发送.is_some_and(|队列| {
@@ -360,7 +376,7 @@ impl 运行宿主 {
         })
         .await;
         match 查询 {
-            Ok(Ok(Some(回执))) => Self::回送(回执, 活动.as_ref()),
+            Ok(Ok(Some(回执))) => Self::回送(回执, 活动.任务.as_ref()),
             Ok(Ok(None)) => QueryReply::AccessDenied,
             _ => QueryReply::RuntimeUnavailable,
         }
@@ -372,15 +388,33 @@ impl 运行宿主 {
         会话: String,
         游标: Option<String>,
     ) -> QueryReply {
-        let 活动 = self.活动.lock().await;
-        let 文件 = self.文件.clone();
-        let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
-            let (_锁, 记录) = 文件.加锁读取::<回执>()?;
-            Ok(记录)
-        })
-        .await;
-        let Ok(Ok(记录)) = 记录 else {
-            return QueryReply::RuntimeUnavailable;
+        let mut 版本 = self.活动.lock().await.版本;
+        let mut 快照 = None;
+        // 槽位在读盘过程中改变时重读一次。避免将新任务或刚结算的任务误报为未知。
+        for _ in 0..2 {
+            let 文件 = self.文件.clone();
+            let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
+                let (_锁, 记录) = 文件.加锁读取::<回执>()?;
+                Ok(记录)
+            })
+            .await;
+            let Ok(Ok(记录)) = 记录 else {
+                return QueryReply::RuntimeUnavailable;
+            };
+            let 当前 = self.活动.lock().await;
+            if 当前.版本 == 版本 {
+                let 活动 = 当前
+                    .任务
+                    .as_ref()
+                    .filter(|任务| 任务.身份.对端 == 对端 && 任务.身份.会话 == 会话)
+                    .map(|任务| 任务.身份.请求.clone());
+                快照 = Some((记录, 活动));
+                break;
+            }
+            版本 = 当前.版本;
+        }
+        let Some((记录, 活动)) = 快照 else {
+            return QueryReply::TimedOut;
         };
         let mut 记录 = 记录
             .into_iter()
@@ -394,15 +428,15 @@ impl 运行宿主 {
             .by_ref()
             .take(任务页大小)
             .map(|项| {
-                let 状态 = Self::可见状态(&项.身份, false, None, 项.状态, 活动.as_ref());
-                摘要任务(项.身份.请求, 状态)
+                let 是否活动 = 活动.as_deref() == Some(项.身份.请求.as_str());
+                摘要任务(项.身份.请求, 项.状态, 是否活动)
             })
             .collect::<Vec<_>>();
         let 下页 = 记录
             .next()
             .and_then(|_| 本页.last().map(|项| 项.request_id.clone()));
         match serde_json::to_value(任务历史页 {
-            session_id: 会话,
+            会话标识: 会话,
             tasks: 本页,
             next_cursor: 下页,
         }) {
@@ -893,7 +927,7 @@ impl 运行宿主 {
     }
 }
 
-fn 摘要任务(标识: String, 状态: 状态) -> 任务摘要 {
+fn 摘要任务(标识: String, 状态: 状态, 是否活动: bool) -> 任务摘要 {
     use 任务摘要状态 as 摘要;
     let mut 摘要 = 任务摘要 {
         request_id: 标识,
@@ -903,10 +937,14 @@ fn 摘要任务(标识: String, 状态: 状态) -> 任务摘要 {
         output_available: false,
     };
     摘要.state = match 状态 {
-        状态::Accepted => 摘要::Accepted,
+        状态::Accepted if 是否活动 => 摘要::Accepted,
         状态::Running(轮次) => {
             摘要.turn_id = Some(轮次);
-            摘要::Running
+            if 是否活动 {
+                摘要::Running
+            } else {
+                摘要::OutcomeUnknown
+            }
         }
         状态::Completed(轮次) => {
             摘要.turn_id = 轮次["turnId"]
@@ -1155,6 +1193,10 @@ mod tests {
             Ok(None)
         ));
         宿主
+            .更新(&标识(任务页大小 + 1), 状态::Running("known-turn".into()))
+            .await
+            .unwrap();
+        宿主
             .更新(
                 &标识(1),
                 状态::Completed(json!({
@@ -1171,6 +1213,7 @@ mod tests {
         assert_eq!(首批["tasks"].as_array().unwrap().len(), 任务页大小);
         assert_eq!(首批["tasks"][0]["requestId"], 标识(任务页大小 + 1).请求);
         assert_eq!(首批["tasks"][0]["state"], "outcomeUnknown");
+        assert_eq!(首批["tasks"][0]["turnId"], "known-turn");
         assert_eq!(首批["nextCursor"], 标识(2).请求);
         assert_eq!(
             宿主.历史(对端, 会话.into(), Some(其他会话.请求)).await,

@@ -735,7 +735,7 @@ fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>
     let Ok(页) = 任务历史页::deserialize(结果) else {
         return false;
     };
-    if Some(页.session_id.as_str()) != 会话 || 页.tasks.len() > 任务页大小 {
+    if Some(页.会话标识.as_str()) != 会话 || 页.tasks.len() > 任务页大小 {
         return false;
     }
     let mut 标识 = BTreeSet::new();
@@ -745,6 +745,7 @@ fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>
             || !标识.insert(任务.request_id.as_str())
             || 任务.turn_id.as_deref().is_some_and(|轮次| !合法轮次(轮次))
             || (任务.state == 任务摘要状态::Running && 任务.turn_id.is_none())
+            || (任务.output_available && 任务.turn_id.is_none())
             || (任务.state != 任务摘要状态::Completed
                 && (任务.output_available || 任务.turn_status.is_some()))
         {
@@ -833,6 +834,20 @@ fn 合法任务文本(文本: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 拒绝缺少轮次标识却声明结果可读的任务历史() {
+        let 会话 = "019c0000-0000-7000-8000-000000000012";
+        let mut 页 = serde_json::json!({
+            "sessionId":会话,"nextCursor":null,"tasks":[{
+                "requestId":"019c0000-0000-7000-8000-000000000013",
+                "state":"completed","turnId":null,"turnStatus":"completed","outputAvailable":true
+            }]
+        });
+        assert!(!核对任务历史(&页, Some(会话), None));
+        页["tasks"][0]["turnId"] = serde_json::json!("known-turn");
+        assert!(核对任务历史(&页, Some(会话), None));
+    }
 
     #[test]
     fn 会话分页只接受本项目按标识递进的响应() {
