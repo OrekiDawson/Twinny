@@ -38,6 +38,7 @@ const 正文上限: usize = 1536;
 const 分页字节: usize = 512;
 const 结果存储预算: u64 = 128 * 1024 * 1024;
 const 结果索引字节上限: u64 = 1024;
+const 结果索引扩展名: &str = "结果索引.json";
 const 回执数量: usize = 256;
 const 授权复查间隔: Duration = Duration::from_secs(1);
 
@@ -148,6 +149,8 @@ struct 控制请求 {
     动作: 控制动作,
 }
 
+type 控制回执 = (操作身份, 状态);
+
 struct 待确认控制 {
     身份: 操作身份,
     编号: u64,
@@ -235,11 +238,17 @@ impl 运行宿主 {
         let 停止 = self.停止.subscribe();
         tokio::spawn(async move {
             let mut 接收 = 接收;
-            let mut 控制终态 = Vec::new();
+            let (控制终态, 待持久化) = mpsc::unbounded_channel();
+            let 写入 = tokio::spawn(Self::写入控制终态(宿主.文件.clone(), 待持久化));
             let 结果 = 宿主
-                .执行(项目, 信任, &本次, 文本, &mut 接收, &mut 控制终态, 停止)
+                .执行(项目, 信任, &本次, 文本, &mut 接收, &控制终态, 停止)
                 .await;
-            宿主.结算控制终态(&mut 接收, 控制终态).await;
+            接收.close();
+            while let Some(项) = 接收.recv().await {
+                let _ = 控制终态.send((项.身份, 状态::Rejected));
+            }
+            drop(控制终态);
+            let _ = 写入.await;
             let _ = 宿主.更新(&本次, 结果).await;
             *宿主.活动.lock().await = None;
             完成.send_replace(true);
@@ -316,7 +325,7 @@ impl 运行宿主 {
             let 索引 = 结果索引::读取或生成(
                 &文件,
                 &身份,
-                &正文路径.with_extension("output.json"),
+                &正文路径.with_extension(结果索引扩展名),
             )?;
             let 正文 = File::open(正文路径).map_err(|_| QueryReply::ResultUnavailable)?;
             let 分页 = 读取结果页(正文, 索引.字节数, 偏移).map_err(|错误| {
@@ -462,40 +471,38 @@ impl 运行宿主 {
         .map_err(io::Error::other)?
     }
 
-    async fn 结算控制终态(
-        &self,
-        控制: &mut mpsc::Receiver<控制请求>,
-        mut 结算: Vec<(操作身份, 状态)>,
+    async fn 写入控制终态(
+        文件: Arc<回执文件>,
+        mut 待持久化: mpsc::UnboundedReceiver<控制回执>,
     ) {
-        控制.close();
-        while let Some(项) = 控制.recv().await {
-            结算.push((项.身份, 状态::Rejected));
-        }
-        if 结算.is_empty() {
-            return;
-        }
-        let 文件 = self.文件.clone();
-        let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
-            let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
-            for (身份, 终态) in 结算 {
-                if let Some(项) = 记录.iter_mut().find(|项| 项.控制 && 项.身份 == 身份)
-                {
-                    项.状态 = 终态;
-                }
+        while let Some(首项) = 待持久化.recv().await {
+            let mut 批次 = vec![首项];
+            while let Ok(项) = 待持久化.try_recv() {
+                批次.push(项);
             }
-            文件.保存(&记录)
-        })
-        .await;
+            let 文件 = 文件.clone();
+            let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
+                let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+                for (身份, 终态) in 批次 {
+                    if let Some(项) = 记录.iter_mut().find(|项| 项.控制 && 项.身份 == 身份)
+                    {
+                        项.状态 = 终态;
+                    }
+                }
+                文件.保存(&记录)
+            })
+            .await;
+        }
     }
 
     async fn 记录控制结果(
         &self,
         身份: 操作身份,
         结果: 状态,
-        待结算: Option<&mut Vec<(操作身份, 状态)>>,
+        待结算: Option<&mpsc::UnboundedSender<控制回执>>,
     ) {
         if let Some(队列) = 待结算 {
-            队列.push((身份, 结果));
+            let _ = 队列.send((身份, 结果));
         } else {
             let _ = self.更新(&身份, 结果).await;
         }
@@ -509,7 +516,7 @@ impl 运行宿主 {
         身份: &操作身份,
         文本: String,
         控制: &mut mpsc::Receiver<控制请求>,
-        控制终态: &mut Vec<(操作身份, 状态)>,
+        控制终态: &mpsc::UnboundedSender<控制回执>,
         停止: watch::Receiver<bool>,
     ) -> 状态 {
         let Ok(守卫) = acquire_bounded(
@@ -565,7 +572,7 @@ impl 运行宿主 {
         文本: String,
         引擎: &mut AppServerProcess,
         控制: &mut mpsc::Receiver<控制请求>,
-        控制终态: &mut Vec<(操作身份, 状态)>,
+        控制终态: &mpsc::UnboundedSender<控制回执>,
         mut 停止: watch::Receiver<bool>,
     ) -> 状态 {
         if *停止.borrow() || !项目.任务仍获准(信任, 身份.对端).await {
@@ -626,7 +633,7 @@ impl 运行宿主 {
                     } else {
                         状态::Rejected
                     };
-                    控制终态.push((项.身份, 状态));
+                    let _ = 控制终态.send((项.身份, 状态));
                 }
                 return 状态::Completed(结果);
             }
@@ -643,6 +650,9 @@ impl 运行宿主 {
                     控制.close();
                     let 截止 = Instant::now() + 操作时限;
                     撤权截止 = Some(截止);
+                    while let Ok(项) = 控制.try_recv() {
+                        let _ = 控制终态.send((项.身份, 状态::Rejected));
+                    }
                     let 已提交 = if 待中断.is_none() && !待确认.as_ref().is_some_and(|项| 项.中断) {
                         if let Ok(请求) = 构造轮次请求(
                             &身份.会话,
@@ -664,14 +674,14 @@ impl 运行宿主 {
                 _ = 等待截止(截止) => {
                     if let Some(项) = 待确认.take() {
                         self.记录控制结果(项.身份, 状态::OutcomeUnknown,
-                            撤权截止.is_some().then_some(&mut *控制终态)).await;
+                            撤权截止.is_some().then_some(控制终态)).await;
                     }
                 }
                 _ = 等待截止(中断截止) => {
                     if let Some(项) = &mut 待中断 {
                         项.截止 = None;
                         self.记录控制结果(项.身份.clone(), 状态::OutcomeUnknown,
-                            撤权截止.is_some().then_some(&mut *控制终态)).await;
+                            撤权截止.is_some().then_some(控制终态)).await;
                     }
                 }
                 请求项 = 控制.recv(), if 待确认.is_none() && 撤权截止.is_none() => {
@@ -721,7 +731,7 @@ impl 运行宿主 {
                                 });
                             }
                             self.记录控制结果(项.身份, 状态,
-                                撤权截止.is_some().then_some(&mut *控制终态)).await;
+                                撤权截止.is_some().then_some(控制终态)).await;
                         }
                     }
                     Ok(AppServerEvent::ServerRequest(_) | AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) | Err(_) => {
@@ -746,19 +756,20 @@ impl RemoteProject {
         )
         .await
         .map_err(|_| 状态::Rejected)?;
+        let 启动截止 = Instant::now() + 操作时限;
         let 启动 = async {
-            timeout(操作时限, self.scope.初始化并核对域(&mut 引擎))
+            tokio::time::timeout_at(启动截止, self.scope.初始化并核对域(&mut 引擎))
                 .await
                 .map_err(|_| 状态::Rejected)?
                 .map_err(|_| 状态::Rejected)?;
             #[cfg(windows)]
             if !matches!(
-                timeout(操作时限, 请求(&mut 引擎, 2, "windowsSandbox/readiness", Value::Null)).await,
+                tokio::time::timeout_at(启动截止, 请求(&mut 引擎, 2, "windowsSandbox/readiness", Value::Null)).await,
                 Ok(Ok(结果)) if 结果["status"] == "ready"
             ) {
                 return Err(状态::CommandSandboxUnavailable);
             }
-            timeout(操作时限, async {
+            tokio::time::timeout_at(启动截止, async {
             let 元数据 = 请求(
                 &mut 引擎,
                 3,
@@ -1009,7 +1020,25 @@ mod tests {
                 .is_ok()
         );
         接收.close();
-        宿主.结算控制终态(&mut 接收, Vec::new()).await;
+        let (控制终态, 待持久化) = mpsc::unbounded_channel();
+        let 写入 = tokio::spawn(运行宿主::写入控制终态(
+            宿主.文件.clone(),
+            待持久化,
+        ));
+        let 未派发 = 接收.recv().await.unwrap();
+        控制终态.send((未派发.身份, 状态::Rejected)).unwrap();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if 宿主.查询(控制.clone()).await == 状态回执(&控制, 状态::Rejected) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(控制终态);
+        写入.await.unwrap();
         assert_eq!(
             宿主.查询(控制.clone()).await,
             状态回执(&控制, 状态::Rejected)
@@ -1109,7 +1138,7 @@ mod tests {
             请求: "task".into(),
         };
         let 正文路径 = 宿主.文件.关联文件(&serde_json::to_vec(&任务).unwrap());
-        let 索引路径 = 正文路径.with_extension("output.json");
+        let 索引路径 = 正文路径.with_extension(结果索引扩展名);
         let 正文 = format!("{}界", "a".repeat(分页字节));
         std::fs::write(正文路径, &正文).unwrap();
         assert!(matches!(
