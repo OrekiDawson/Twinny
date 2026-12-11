@@ -4,11 +4,13 @@
 
 ## 架构与技术原则
 
-- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。所有由 Twinny 创建、接管或托管且当前用户有权查看的会话，无论来自 GUI、CLI、TUI、Web、个人助理、飞书、微信、Android、后台服务或本机／局域网远程入口，都必须自动进入 GUI 统一会话目录，实时订阅原生状态、消息、工具、审批和结果。Subagent 属于父会话的委派执行单元，仅在其子 Agent 列表实时显示名称、任务、执行设备、状态及必要进度，不作为普通独立聊天条目，不展开详细会话；独立会话不因参与协作而被降级为 Subagent。不得依赖手动刷新、切换页面或任务结束后补录。后台与 GUI 生命周期独立，断线重连按事件游标补齐、去重并明确标记离线与未同步状态，尊重配置域、设备、项目及读取权限，不暴露无权会话。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化以 Rust 为长期主语言，按[工程工具规范](docs/policies/ci-release.md#工程工具的-rust-迁移)逐步由 Rust 接管。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
+- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。所有由 Twinny 创建、接管或托管且当前用户有权查看的会话，无论来自 GUI、CLI、TUI、Web、个人助理、飞书、微信、Android、后台服务或本机／局域网远程入口，都必须自动进入 GUI 统一会话目录，实时订阅原生状态、消息、工具、审批和结果。Subagent 属于父会话的委派执行单元，仅在父会话右栏的子 Agent 状态列表实时显示名称、任务、执行设备、状态及必要进度，不作为普通独立聊天条目，不展开详细会话；独立会话不因参与协作而被降级为 Subagent。不得依赖手动刷新、切换页面或任务结束后补录。后台与 GUI 生命周期独立，断线重连按事件游标补齐、去重并明确标记离线与未同步状态，尊重配置域、设备、项目及读取权限，不暴露无权会话。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化以 Rust 为长期主语言，按[工程工具规范](docs/policies/ci-release.md#工程工具的-rust-迁移)逐步由 Rust 接管。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
 - 供应商目录按固定来源提交核对共享元数据，区分公开资料、认证与实测能力。目录预览不写回用户配置。维护及验证见[供应商目录规范](docs/policies/供应商认证与安全规则.md#供应商目录维护)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
 - 采用[真实项目驱动开发](docs/policies/development.md#双项目总控与真实项目驱动开发)。既有总控聊天负责 Twinny 和 WowType，项目规则、工作树、会话和发行独立。WowType 正式开发以 [Twinny 局域网最小闭环](docs/architecture/agent-link.md#首个真实双机验收) 为接入条件，须由实际 Twinny GUI 发起、管理并观察真实会话；CLI、协议夹具、后台脚本仅作为支撑，不得替代 GUI 产品验收。总控可继续在 ChatGPT Desktop 修复 Twinny，不能把该宿主中的开发当作 Twinny 自身的使用证据。
+
+- 发行包内嵌官方 Codex CLI/App Server 与获准再分发的 Kodus CLI，作为独立受管运行时按平台固定版本、完整性校验、升级及回滚；Codex 是开发执行引擎，Kodus 是独立审查工具，不内嵌 Kodus 服务端。若 Kodus 需要 Node.js，仅随其隔离私有运行时交付，不要求用户安装 Node/npm，不恢复 Twinny 自有 Node Sidecar。Twinny 自有代码保持 MIT，第三方按实际发行版本保留独立许可证、NOTICE、归属及适用义务，生成依赖清单；未确认再分发权的产物不得打包，不以 MIT 覆盖第三方代码。Git 和 GitHub CLI（gh）不随 Twinny 安装包再分发，通过系统检测与官方安装渠道独立安装。
 
 ## 开发与代码
 
@@ -29,6 +31,9 @@
 
 - PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。双项目按各自[仓库额度](docs/policies/development.md#双项目总控与真实项目驱动开发)调度，依赖更新见[依赖维护](docs/policies/ci-release.md#依赖维护)。
 - 合并时核验最新 HEAD 的 CI、Rust、Socket 和真实验收，按发行规则确认 GitHub Kody 审查覆盖当前有效差异。Kody 工作台依赖 [Rust 核验的独立审查证据](docs/architecture/twinny.md#kody-命令交付与验收)。重要 GUI 使用独立 UI/UX 专项复审。见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
+
+- Git 与 GitHub（gh）在 GUI 中合为一个“源代码管理”模块，而非两个独立工作台：左侧统一入口，中央按当前项目、工作树和分支显示文件状态、Diff、暂存/取消暂存、中文提交、分支切换与创建、fetch/pull/push、PR、CI 与工作树管理；复用真实 Git/gh 执行链，写后刷新并隔离并发操作。分别检测 Git、gh 的安装、版本、路径和 gh 认证；缺失时提供一键安装所需或全部缺失工具，优先系统包管理器与官方来源，显示真实后台进度、权限提示、失败原因与重试，安装后重新探测并立即可用，无黑框、不要求重启 Twinny、不无故修改系统 PATH。登录与安装分离，复用用户已授权的 gh 认证，不自动获取更高权限。无远端、离线、未认证或检测失败仅在依赖对应能力的局部入口提示，不出现全局阻断横幅，普通会话、本地 Git 和无 Git 项目继续可用。
+- 右栏常驻可折叠的 Kody 审查与 Subagent 状态区，Kody 按当前项目、工作树、PR 与最新 HEAD 展示真实 CI/审查门禁、问题位置、严重性、证据、处理状态及单项/批量修复、独立复审、授权合并动作；旧 HEAD 的结论明确过期，未运行不冒充通过，不用开发 Agent 自评替代独立审查。Subagent 只在父会话右栏显示实时状态列表，不展开详细子会话。
 
 ## 跨平台与发布
 
