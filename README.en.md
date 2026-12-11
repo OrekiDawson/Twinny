@@ -1,403 +1,74 @@
 <div align="center">
 
-<img src="./configs/logo.png" alt="Twinny" width="160">
+<img src="./configs/logo.png" alt="Twinny" width="120">
 
 # Twinny
 
-**Bring Codex CLI into Feishu / Lark and continue your Codex sessions from chat.**
+A cross-platform AI development workbench. Built in Rust, powered by Codex, designed for the desktop.
 
-[![GitHub Release](https://img.shields.io/github/v/release/OrekiDawson/Twinny)](https://github.com/OrekiDawson/Twinny/releases)
-[![MIT License](https://img.shields.io/github/license/OrekiDawson/codex-twinny-bridge)](./LICENSE)
+**The public Alpha provides the Feishu/Lark bridge. The desktop workbench is in development.**
 
-Choose the Codex executable, credentials and session directory, and use third-party API providers or model aggregators.
-
-[Quick install](#installation) · [Features](#features) · [Agent install guide](./agent_installation_guide.md) · [简体中文](./README.md)
+[GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) · [Quick start](#quick-start) · [MIT License](./LICENSE) · [简体中文](./README.md)
 
 </div>
 
-> Based on [Twinny](https://github.com/hachiwii/twinny), modified and redistributed under the MIT License.
+## Why I built Twinny
 
-## Features
+It started with a small request I wanted to send from my phone: “Hold off on committing until the tests finish.” I wanted to send it in Lark and pick up the same Codex session when I got back. At my desk I had a similar problem. The diff was in one window, the tests in another, and the review in my browser. By the time I found all three, I'd often forgotten my next question.
 
-- **Use Codex in Feishu / Lark**: direct messages, group chats, topics, and multiple Codex profiles.
-- **Choose your Codex environment**: select the CLI path and `CODEX_HOME` during setup to isolate credentials, sessions, and model configuration.
-- **Use third-party APIs**: reuse an OpenAI-compatible provider without signing in to an official Codex account.
-- **Run in the background**: managed services for macOS, Linux, WSL2, and Windows.
+I wanted a workbench I'd happily open every day. Codex does the work, with projects, sessions, and reviews close at hand. A quick look should tell me what's running, what needs my approval, and which change still needs a second look.
 
-## Requirements
+![Twinny desktop development build on Windows, showing the project sidebar and new-chat composer](./docs/assets/windows-workbench-preview.png)
 
-- macOS, Linux, WSL2, or Windows. The installer manages a macOS LaunchAgent, or a `--system-daemon` LaunchDaemon, on macOS, a systemd user service on Linux/WSL2 with systemd enabled, and a user-level scheduled task on Windows.
-- Node.js 22.18.0 or newer. Codex Twinny Bridge uses Node.js' built-in `node:sqlite` module and does not require an extra SQLite native addon.
-- Codex CLI 0.153.4 or newer in `PATH` (requires `hooks/list` and per-thread hook trust overrides), or set `CODEX_BINARY`; the installer can install Codex automatically if it is missing.
-- A Feishu/Lark bot app with the permissions and event subscriptions listed below.
+*Captured from a running Windows desktop development build. See the [Linux preview on KDE Plasma](./docs/assets/linux-kde-workbench-preview.png) as well. The public Alpha download currently provides the Feishu/Lark bridge.*
 
-## Installation
+## What you can use today
 
-### Installation guide for Codex
+| Status | Capabilities |
+| --- | --- |
+| **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, retry settings, Goal management and accounting, local session queries, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
+| **Public Alpha · downloadable** | Connect your local Codex to Feishu/Lark to send tasks, follow progress, queue messages or steer an active turn, and organize sessions by topic. |
+| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. With an Agent Link development build, Windows discovered a Debian device, started a remote test task, steered it within the same turn, and retrieved its result. Windows hosting, desktop integration, and assistant messaging are in development. |
+| **Planned** | Same-version Windows and Linux desktop releases, a macOS installer, a shared web frontend, and an Android client. |
 
-Copy this prompt into Codex and let it run the agent installer:
+## Platforms and ways to use Twinny
 
-```text
-Read https://raw.githubusercontent.com/OrekiDawson/codex-twinny-bridge/main/agent_installation_guide.md and follow instructions in it.
-```
+- **Desktop GUI** is the primary interface. Windows and Linux are being developed in parallel and are planned to ship on the same version. Windows is slated for MSIX and portable ZIP and 7z builds, and Linux for AppImage, native packages, and a one-command installer. macOS remains on the roadmap.
+- **CLI** is for scripts, automation, and other agents. The external-agent interface is in development and distinguishes queuing a message from steering an active turn. Live steering uses the official Codex App Server capability.
+- **Terminal UI** is the fallback when the desktop is unavailable and uses the [official Codex TUI](https://github.com/openai/codex) directly. Feishu/Lark already has its own chat entry point. WeChat is intended for future personal assistant messaging.
 
-### Install Manually
+## Quick start
 
-The npm package is a historical release. The following commands install that older version; current releases are available on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases).
+Want to see the desktop? The screenshot above comes from the [Windows development build](https://github.com/OrekiDawson/Twinny/blob/30066eb6a00750551c9125d071634e4c60db8ae8/desktop/README.md). A public desktop installer is pending.
 
-```sh
-npm install -g codex-twinny-bridge
-codex-twinny-bridge install
-```
+Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases). This [example Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) provides a `.tgz` and `SHA256SUMS`. Its bridge package covers Windows x64, Linux x64, and Intel and Apple Silicon Macs.
 
+1. Have Node.js **22.18.0 or newer** with npm, a configured Codex CLI **0.153.4 or newer**, and a Feishu/Lark bot app you can authorize. Verify and install the package using the [bridge installation guide](./agent_installation_guide.md).
+2. Run the installer and authorize the bot. See [Feishu/Lark app setup](./docs/usage.md#飞书lark-应用配置) for the platform settings.
+3. Send `/status` in a direct message to the bot. Once connected, try a small task like “Find the quickest test command for this project, run it once, and tell me what happened.”
 
-For offline installation, download the complete `.tgz` for the desired version from [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases), transfer it to the target machine, and use its actual path:
+## From one computer to several
 
-The release package includes native bridge executables for Linux x64, Windows x64, and macOS Intel and Apple Silicon.
+I want to send a Linux build to another machine and still be able to ask “Where did it get to?” from Windows. That’s the problem Agent Link is meant to solve. Local session queries are on main, and I’m testing remote tasks on Windows and Debian machines. The desktop preview has an assistant entry point. Connecting it to task lookup, delegation, and a shared conversation across channels is still in development.
 
-```sh
-npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
-codex-twinny-bridge install
-```
+## A second look with Kody
 
-Installing the package can be offline; setting up Feishu and using remote models still require a network connection. Users need Node.js and npm, but not pnpm.
+Codex writes the code. Kody takes a fresh look at the diff. The Rust core retrieves review evidence through the GitHub and Kodus CLIs, and the desktop development build can display real PR checks and review comments. After a fix, the current commit still needs its CI results and an independent review. Service errors, skipped reviews, and passing checks each have their own status. Delegating fixes and managing the complete re-review workflow from the panel are in development.
 
-Releases that include the native retry tool provide `twinny-retry --help`. Specify the Codex executable, `CODEX_HOME`, and the project directory. Use `show-default` to read domain defaults, `set-default request 0` to disable request retries by default in that domain, `reset-defaults` to restore inheritance for request retries and stream reconnects together, and `show <Provider>` to see provider overrides. Use `set <Provider> request inherit` to clear the request retry override or `reset-provider <Provider>` to clear both retry overrides for that provider. Use `reset-connections` to restore the engine’s connection retry behavior for the selected configuration directory. Open sessions keep the settings they started with.
+## How it fits together
 
-The installer defaults to the CC Switch directory `~/.codex-3rdparty`, respecting an explicit `CODEX_HOME` or profile setting. Keep `~/.codex` for ChatGPT Desktop; use `-C` to select the separate project working directory. For “Third-party API / model aggregator,” configure `model_provider`, `base_url`, and `requires_openai_auth = false` in the selected directory's `config.toml` first.
+**Rust and Tokio** handle the host and its asynchronous work. The **official Codex App Server** provides execution, sessions, and the approval protocol. The desktop preview uses **Tauri 2, React, TypeScript**, and **Material Design 3** to put projects, tasks, and reviews within reach. The public bridge Alpha still runs on Node.js. First we’ll retire the old backend, ship native builds for Windows and Linux, and use them to work on WowType across machines. Then we’ll move our Python build, check, and release tools into a Rust `xtask`. [Architecture](./docs/architecture/twinny.md) · [Codex App Server](https://developers.openai.com/codex/app-server)
 
-On macOS, Twinny installs as a LaunchAgent in the current GUI session by default. In SSH, CI, or another environment without a GUI LaunchAgent, the installer exits and asks you to use system daemon mode:
+I chose [WowType](https://github.com/Gloridust/WowType), an input method with real features, target platforms, and regressions, as the first project to use Twinny long term. If editing a file, resuming a session, or finding a review comment slows that work down, it helps decide what Twinny needs next. Useful WowType changes go through its regular testing, review, and release process.
 
-```sh
-codex-twinny-bridge install --system-daemon
-```
+## Privacy and permissions
 
-`--system-daemon` writes the plist to `/Library/LaunchDaemons` through `sudo` and sets `UserName` to the current user. Later `start`, `stop`, `restart`, and `status` commands keep using LaunchDaemon based on the service settings in `config.toml`.
+When a shared Feishu or Lark group uses the `host` profile, anyone allowed to trigger the bot can run tasks with the host’s full-access permissions. Use a separate, least-privilege profile for shared groups. See the [security guidance](./docs/usage.md#安全说明).
 
-Native Windows installs create a user-level Task Scheduler task that starts when the user logs in. If WSL2 does not have systemd enabled, the installer does not create a managed service; run Twinny in the foreground with `TWINNY_HOME=/path/to/home codex-twinny-bridge run`, or enable WSL systemd and reinstall.
+Your local Codex manages your code, working directories, and tool execution. Remote model providers and connected chat services process the data they need. Access depends on your Codex permission mode, the services you choose, and what you authorize. Bridge builds with telemetry enabled may send de-identified usage and reliability events. See [telemetry details](./docs/usage.md#telemetry) for the scope and opt-out.
 
-Useful service commands:
+## Contributing
 
-```sh
-codex-twinny-bridge doctor
-codex-twinny-bridge status
-codex-twinny-bridge update
-codex-twinny-bridge start
-codex-twinny-bridge stop
-codex-twinny-bridge restart
-codex-twinny-bridge uninstall
-```
+Reproducible [issues](https://github.com/OrekiDawson/Twinny/issues) and focused pull requests are welcome. Read the [contributor guidelines](./AGENTS.md) before starting. A platform, version, and redacted log can make a report much easier to reproduce.
 
-Use `TWINNY_HOME=/path/to/home` with any command when you are not using the default home.
-
-Secrets are stored outside `config.toml`. Non-macOS installs, including Windows, store the Lark `app_secret` in the `lark_app_secret` field in `TWINNY_HOME/auth.json`. macOS installs use the system Keychain by default; with `--disable-keychain`, or if the Keychain write fails, the installer stores the secret in `auth.json` instead. On startup, Twinny reads `auth.json` first, then falls back to `TWINNY_LARK_APP_SECRET` and the legacy secret store (macOS Keychain, `runtime/secrets.json` on other platforms).
-
-## Feishu/Lark App Configuration
-
-You need to grant these required API permissions in the Feishu/Lark developer console:
-
-```text
-im:message.p2p_msg:readonly
-im:message.group_at_msg:readonly
-im:message:readonly
-im:message:send_as_bot
-im:message:update
-im:message:recall
-im:message.reactions:write_only
-im:chat:read
-im:chat:create
-im:chat:update
-im:resource
-contact:user.base:readonly
-docs:document.comment:read
-docs:document.comment:create
-docs:document.comment:write_only
-docs:document.media:download
-wiki:node:read
-```
-
-Recommended: also grant `im:message.group_msg`. It lets `/activate owner` and `/activate all` receive non-@ group messages. If you only use `owner_at` or `all_at`, the required `im:message.group_at_msg:readonly` scope is enough. The install guide page pre-fills this recommended scope in its import JSON so you can switch group response modes later.
-
-If you enable auto-activation greeting (P2P requires `permissions.p2p_default_profile != "none"` and `greeting.p2p.mode != "none"`; groups require both `group_default_profile` and `group_default_mode` to be non-`none` and `greeting.group.mode != "none"`), also grant `im:chat.members:bot_access`. P2P greeting additionally needs `p2p_chat_create`; group greeting additionally needs `im.chat.member.bot.added_v1`.
-
-Subscribe to these events/callbacks:
-
-```text
-im.message.receive_v1
-im.message.recalled_v1
-drive.notice.comment_add_v1
-application.bot.menu_v6
-card.action.trigger
-```
-
-Use the Feishu/Lark event long connection (WebSocket) mode. Twinny does not require a public HTTP callback URL for message events.
-
-Optional bot shortcut menu entries can use these `event_key` values:
-
-
-| Event key | Action                                               |
-| --------- | ---------------------------------------------------- |
-| `help`    | Send command help.                                   |
-| `status`  | Show the current conversation and thread status.     |
-| `queue`   | Toggle queue-next-message mode.                      |
-| `new`     | Open a new Codex thread in the current conversation. |
-| `stop`    | Stop the active turn and clear queued work.          |
-
-
-## Usage
-
-Send normal messages to the bot to start or continue a Codex turn. In groups, the owner must activate the group before ordinary messages are routed to Codex.
-
-### Conversation Commands
-
-
-| Command                               | Usage                                                                                                        |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `/help`                               | Show available commands.                                                                                     |
-| `/status`                             | Show conversation, Codex thread, model, token, and queue status.                                             |
-| `/new`                                | Stop the current task, clear queued messages, and open a new Codex thread.                                   |
-| `/stop [all\|<side_id>]`              | Stop the active task and clear queued messages. Use `all` to stop side turns too, or a side id to stop one side turn. |
-| `/next`                               | Interrupt the current task and start the next queued message.                                                |
-| `/steer <message>`                    | Inject `message` into the currently running Codex turn; `message` may be parsed as commands.                 |
-| `/queue [message]`                    | Without a message, queue your next message. With a message, add it to the next turn and parse commands when dequeued. |
-| `/goal <objective>`                   | Set and run a Codex goal. A later `/goal` while the goal is active updates the objective.                    |
-| `/plan [message]`                     | Enter plan mode. If a message is provided, process it in plan mode immediately.                              |
-| `/exit`                               | Exit plan mode in the next queued control step.                                                              |
-| `/side <message>` or `/btw <message>` | Start an ephemeral side conversation forked from the current Codex thread.                                   |
-| `/compact`                            | Compact the current Codex thread context in the next queued control step.                                    |
-| `/thread [message]`                   | Create a new Lark topic backed by a new Codex thread. If `message` is present, proxy it into that topic and parse commands there. |
-| `/fork [message]`                     | Fork the current Codex thread into a new Lark topic. If `message` is present, proxy it into that topic and parse commands there. |
-| `/watch <lark_doc_url> [owner\|all]` or `/watch rm <id\|url>` | Watch @bot comments on a Feishu/Lark document and route them to the current thread. Without arguments, list watcher ids for the current thread. `owner` responds only to the owner, `all` responds to everyone, and `rm` deletes a watcher from the current thread. |
-| `/model <model> <effort>`             | Set the model and reasoning effort for future turns in the current thread.                                   |
-| `/cron <cron exp> <message>`, `/cron`, `/cron rm <id>` | Manage cron jobs for the current conversation; `message` may be parsed as commands when the job triggers.    |
-| `/logo`                               | Send the Twinny logo image.                                                                                  |
-| `/twinny` or `/banner`                | Send the Twinny banner card.                                                                                 |
-
-Commands are parsed left to right. Fixed-argument commands only consume their own arguments, so another command can follow `/model <model> <effort>`. `/plan`, `/goal`, and `/side` consume the remaining text as raw text and do not parse commands inside it. `/queue`, `/steer`, `/thread`, `/fork`, and `/cron <cron exp> <message>` recursively parse their `message` when it is executed. `/queue` and `/steer` are valid only as the outermost first command; inside `/thread`, `/fork`, or another command tail they are treated as ordinary text.
-
-Examples:
-
-```text
-/queue /model gpt-5.5 xhigh /plan xxx
-/cron * * * * * /goal xxx
-```
-
-
-### Group Administration
-
-Only the configured owner can run these commands:
-
-
-| Command                         | Usage                                                                  |
-| ------------------------------- | ---------------------------------------------------------------------- |
-| `/activate <owner_at\|owner\|all_at\|all> [profile]` | Activate a group, set who can route messages to Codex, refresh the group name, and optionally bind the group to a profile. |
-| `/deactivate`                   | Disable Twinny in the current group and clear pending work.            |
-| `/pair {guest_ou_id} <profile>` | Authorize a non-owner P2P user and bind that user to a profile.        |
-| `/reload [profile]`             | Reload all Codex profiles, or one named profile, after editing config. |
-| `/restart`                      | Schedule a managed Twinny service restart.                             |
-| `/upgrade [stable\|beta]`       | Check and upgrade Twinny. Defaults to `stable` and only upgrades to a higher version. |
-| `/upgrade check [stable\|beta]` | Check whether the selected channel has a newer version.                |
-
-
-Response modes:
-
-- `owner_at`: only owner messages that mention the bot.
-- `owner`: all owner messages.
-- `all_at`: messages from any group member that mention the bot.
-- `all`: all messages from any group member.
-
-## Recommended Practice
-
-Create a dedicated Feishu/Lark group for a project. Write an [AGENTS.md](http://AGENTS.md) inside the group's workspace. Let the owner activate the group with the least permissive useful mode, then create one topic per development task:
-
-```text
-/activate all host
-/thread fix the login callback race
-/thread add the GitHub README
-```
-
-Use `/fork` when a task needs an alternative direction while preserving the original Codex thread history:
-
-```text
-/fork try the smaller refactor path
-```
-
-Keep each task's discussion inside its topic. This keeps Codex context, local workspace state, Lark discussion, and status cards separated by task.
-
-## Security Notes
-
-Twinny runs on the owner's local machine. Treat it as a local automation bridge, not as a hardened multi-tenant execution service.
-
-The current default configuration is not fully ready for broad multi-user sharing. In particular, if you activate a group with the `host` profile and `all` response mode, every group member who can speak in that group can run work with the same Codex execution authority as the owner:
-
-```text
-/activate all host
-```
-
-Be careful with `all_at` as well: every group member who can mention the bot can submit work when the group is bound to a powerful profile.
-
-Before using Twinny in shared groups:
-
-- Prefer a dedicated `codex_home` for guest or team profiles instead of sharing the owner's configuration.
-- Configure Codex sandbox, filesystem, network, and approval-related settings for that profile.
-- Add workspace-level `.codex` overrides where your Codex setup supports project-local safety policy.
-- Keep `permissions.p2p_default_profile = "none"` unless you intentionally want unpaired P2P users to get access.
-- Keep `permissions.group_default_profile = "none"` and `permissions.group_default_mode = "none"` unless you intentionally want new groups to auto-activate on the first matching message.
-- Use `owner_at` or `owner` instead of `all` or `all_at` unless the group is tightly controlled.
-
-## Advanced Configuration
-
-### Cron and thread control tools
-
-- `add_cron(cron_exp, msg, thread_id?, silent?)` defaults `silent` to `false`. With `true`, work still runs, but Twinny suppresses trigger messages, reactions, progress/result cards and automatic failure replies. Explicit message-sending tools remain available. `list_cron` includes `silent`; silent runs have a null `last_lark_message_id`. Upgrading migrates legacy standalone `TWINNY_SILENT_CRON=true` markers into the field; new jobs use the parameter.
-- `tell_thread(thread_id, msg, mode?)` supports only `queue` (default, schedule a new turn) and `steer` (inject into the active turn or start one when idle).
-- `stop_thread(thread_id)` acts like `/stop` in the target: interrupts the current turn and clears queued messages without starting work or stopping side sessions. It returns `previous_state` (`status`, `turn_id`, `mode`, `queued_message_count`), `interrupted`, and `cleared_messages` (each with `message_id`, `sender_open_id`, `text`). The target must be the current conversation's main thread or a normal Lark-linked thread, and cannot be the caller. Replace the former `interrupt` mode by calling `stop_thread`, then `tell_thread` with the replacement task.
-
-### Bash turn context
-
-Twinny injects `TWINNY_THREAD_ID`, `TWINNY_TURN_ID`, and `TWINNY_TRIGGER_OPEN_ID` into Codex Bash/shell commands. IDs identify the actual executing thread/turn, including side/fork threads and goal continuation turns. Human-started turns use the initial human sender (the first message in a batch); steering does not replace it. Cron, bot and cross-thread messages inherit the target thread's latest human-started turn. If none exists, Twinny walks `parent_thread`, limiting each ancestor lookup to the time its child was created. If no confirmed human exists in that ancestry, the open ID is empty.
-
-The dynamic `PreToolUse` hook is trusted individually by key/hash through thread config overrides. Twinny neither enables global `bypass_hook_trust` nor persists hook trust. Context files are isolated by app-server/thread/turn and cleaned up after each run. Unmanaged turns and Codex subagents without a known Lark initiator receive an empty `TWINNY_TRIGGER_OPEN_ID`, never a previous user's identity. These variables are context metadata, not authentication credentials. Existing PTYs/background processes retain their original environment.
-
-Twinny reads `config.toml` from `TWINNY_HOME`.
-
-Recognized fields:
-
-
-| Field                                   | Meaning and values                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `[codex].binary`                        | Codex CLI executable path or command name. Defaults to `codex`. Use an absolute path when the managed service cannot find Codex through `PATH`. On Windows this is usually `codex.cmd`.                                                                                                                                                                                                   |
-| `[codex].masquerade_as_codex_cli`       | Sends Codex TUI clientInfo during Codex app-server initialization: `name = "codex-tui"`, `title = null`, and `version` parsed from the startup `codex --version` output. Defaults to `false`.                                                                                                                                                                                             |
-| `[lark.reaction].working`               | Lark emoji type added while Twinny is working. Defaults to `JubilantRabbit`.                                                                                                                                                                                                                                                                                                             |
-| `[lark.reaction].queued`                | Lark emoji type added to queued messages. Defaults to `OneSecond`.                                                                                                                                                                                                                                                                                                                       |
-| `[lark.redaction].email`                | Redaction strategy for email addresses in outgoing Lark payloads. `mask` keeps the domain and masks the local part, for example `alice@example.com` becomes `a***e@example.com`; `whitespace` inserts spaces, for example `alice @ example.com`; `none` sends raw email addresses. Feishu may reject bot messages that contain raw email addresses or phone numbers. Defaults to `mask`. |
-| `[lark.redaction].chinese_phone_number` | Redaction strategy for Chinese phone numbers in outgoing Lark payloads. `mask` keeps the first 3 and last 4 digits, for example `138****5678`; `whitespace` inserts spaces, for example `138 1234 5678`; `none` sends raw phone numbers. Feishu may reject bot messages that contain raw email addresses or phone numbers. Defaults to `mask`.                                           |
-| `[permissions].p2p_default_profile`     | Profile used when an unpaired P2P user first messages Twinny. Use `none` to deny by default, or a configured profile name to auto-authorize. Defaults to `none`.                                                                                                                                                                                                                         |
-| `[permissions].p2p_default_workspace`   | Default workspace template for new P2P conversations. Supports `{{twinny_home}}` and `{{conversation_key}}` variables. Defaults to `{{twinny_home}}/workspaces/{{conversation_key}}`. If the rendered directory already exists, Twinny reuses it; otherwise it creates it.                                                                                                               |
-| `[permissions].group_default_profile`   | Profile used when a new group auto-activates. It only takes effect when both this field and `group_default_mode` are not `none`. Defaults to `none`.                                                                                                                                                                                                                                      |
-| `[permissions].group_default_mode`      | Group response mode after auto-activation. Values are `owner_at`, `owner`, `all_at`, `all`, or `none`. When this and `group_default_profile` are both not `none`, the first new-group message matching the mode creates the workspace and activates the group. Defaults to `none`.                                                                                                       |
-| `[permissions].group_default_workspace` | Default workspace template for new group conversations. Supports `{{twinny_home}}` and `{{conversation_key}}` variables. Defaults to `{{twinny_home}}/workspaces/{{conversation_key}}`. If the rendered directory already exists, Twinny reuses it; otherwise it creates it.                                                                                                             |
-| `[greeting.p2p].mode`                   | Greeting mode after a P2P conversation is created: `none`, `text`, or `codex_turn`. `text` sends the configured message directly to the P2P chat; `codex_turn` sends `message` to Codex and posts a turn card. Defaults to `none`.                                                                                                                                                       |
-| `[greeting.p2p].message`                | P2P greeting text or Codex turn input. Required as a non-empty string when `mode` is not `none`.                                                                                                                                                                                                                                                                                         |
-| `[greeting.group].mode`                 | Greeting mode after a group conversation is created: `none`, `text`, or `codex_turn`. Defaults to `none`.                                                                                                                                                                                                                                                                               |
-| `[greeting.group].message`              | Group greeting text or Codex turn input. Required as a non-empty string when `mode` is not `none`.                                                                                                                                                                                                                                                                                       |
-| `[service.launchd].mode`                | macOS launchd placement. `gui` uses the current `gui/<uid>` LaunchAgent by default; `daemon` uses a system LaunchDaemon. Usually written by `twinny install --system-daemon`.                                                                                                                                                                                                              |
-| `[service.launchd].user_name`           | The plist `UserName` when `mode = "daemon"`. Usually written automatically by `twinny install --system-daemon` from the current user.                                                                                                                                                                                                                                                      |
-| `[upgrade].channel`                     | Auto-upgrade channel. `stable` maps to the npm `latest` dist-tag; `beta` maps to the npm `beta` dist-tag. Defaults to `stable`.                                                                                                                                                                                                                                                             |
-| `[upgrade].check_interval`              | Auto-upgrade check interval. Supports `ms`, `s`, `m`, `h`, and `d` suffixes. Defaults to `1d`.                                                                                                                                                                                                                                                                                             |
-| `[upgrade].auto_update`                 | Whether Twinny should automatically apply a detected newer version. Defaults to `true`. When `false`, Twinny only notifies the owner.                                                                                                                                                                                                                                                        |
-| `[upgrade].registry`                    | Optional npm registry URL. When set, manual and automatic upgrade checks and downloads use that registry.                                                                                                                                                                                                                                                                                   |
-| `[profiles.<name>].codex_home`          | `CODEX_HOME` for that profile. Absolute paths are used as-is; relative paths are resolved under `TWINNY_HOME`. `host` defaults to `CODEX_HOME` or `~/.codex-3rdparty`; other profiles inherit `host` unless set. |
-| `[profiles.<name>].default_model`       | Default model for new threads in that profile. `host` defaults to `gpt-5.5`; other profiles inherit `host` unless set.                                                                                                                                                                                                                                                                   |
-| `[profiles.<name>].default_effort`      | Default reasoning effort for new threads in that profile. Common values are `minimal`, `low`, `medium`, `high`, and `xhigh`; `host` defaults to `medium`; other profiles inherit `host` unless set.                                                                                                                                                                                      |
-| `[telemetry].enabled`                   | Boolean opt-out for telemetry-capable builds. Set to `false` to disable event capture. See [Telemetry](#telemetry).                                                                                                                                                                                                                                                                      |
-
-
-Telemetry data scope and opt-out settings are covered in [Telemetry](#telemetry).
-
-Example `config.toml`:
-
-```toml
-[codex]
-binary = "/opt/homebrew/bin/codex"
-masquerade_as_codex_cli = false
-
-[lark.reaction]
-working = "JubilantRabbit"
-queued = "OneSecond"
-
-[lark.redaction]
-email = "mask"
-chinese_phone_number = "mask"
-
-[permissions]
-p2p_default_profile = "none"
-p2p_default_workspace = "{{twinny_home}}/workspaces/{{conversation_key}}"
-group_default_profile = "none"
-group_default_mode = "none"
-group_default_workspace = "{{twinny_home}}/workspaces/{{conversation_key}}"
-
-[greeting.p2p]
-mode = "none"
-message = ""
-
-[greeting.group]
-mode = "none"
-message = ""
-
-[upgrade]
-channel = "stable"
-check_interval = "1d"
-auto_update = true
-
-[profiles.host]
-codex_home = "~/.codex-3rdparty"
-default_model = "gpt-5.5"
-default_effort = "medium"
-
-[profiles.guest]
-codex_home = "./profiles/guest-codex"
-default_model = "gpt-5.5"
-default_effort = "medium"
-```
-
-Relative `codex_home` paths are resolved under `TWINNY_HOME`. Each profile starts its own Codex app-server process with `CODEX_HOME` set to that profile's `codex_home`.
-
-After editing profile config, run `/reload [profile]` from Lark or restart the daemon.
-
-### Auto Upgrade
-
-Twinny enables auto-upgrade only when the running version matches `a.b.c` or `a.b.c-numericTimestamp`. Local development builds such as `dev` disable auto-upgrade. Manual `/upgrade` also refuses to apply an upgrade in that state because Twinny cannot reliably enforce "only upgrade to a newer version."
-
-Version ordering compares `major.minor.patch` first. For the same base version, a version without a suffix is newer than one with a suffix. If both versions have numeric timestamp suffixes, the larger suffix is newer.
-
-Auto-upgrade first checks the npm dist-tag, then downloads the target package into a temporary `runtime/upgrade` runner directory. A detached Node helper performs the replacement: stop the current daemon, back up the whole sqlite directory, back up and replace the runner, start the new runner, and wait up to 2 minutes for the new version to write runtime status. If startup times out or fails, the helper restores the sqlite directory and old runner, then starts the old version again. The sqlite backup includes `-wal` and `-shm` files; even after the daemon stops, WAL may contain committed transactions that have not been checkpointed, so copying the whole sqlite directory is the safest backup.
-
-macOS LaunchAgent, macOS LaunchDaemon, systemd user service, and Windows Task Scheduler are supported through the detached helper. For LaunchDaemon installs, the helper uses a sentinel file plus the current runtime pid and launchd KeepAlive instead of depending on interactive `sudo`. Foreground `codex-twinny-bridge run` has no managed supervisor and is not supported for automatic replacement restarts.
-
-## Multiple Instances With `TWINNY_HOME`
-
-Run multiple isolated Twinny instances by giving each instance its own home:
-
-```sh
-TWINNY_HOME="$HOME/.codex-twinny-bridge-work" codex-twinny-bridge install
-TWINNY_HOME="$HOME/.codex-twinny-bridge-personal" codex-twinny-bridge install
-
-TWINNY_HOME="$HOME/.codex-twinny-bridge-work" codex-twinny-bridge status
-TWINNY_HOME="$HOME/.codex-twinny-bridge-personal" codex-twinny-bridge logs
-```
-
-Each home gets separate config and needs a separate Feishu bot app.
-
-## Telemetry
-
-Twinny builds with telemetry enabled may send anonymous, best-effort usage and reliability events. The data is used to monitor product quality, understand failure patterns, and support the maintainer's personal research interests around local-agent workflows.
-
-Twinny does not collect or upload conversation content or credentials. This includes Lark message text, prompts, Codex answers, Feishu/Lark app secrets or tokens, Codex credentials or session tokens, chat names, sender names, raw Lark or Codex IDs, raw local paths, environment variable values, API keys, and other secrets. Identifiers such as install, conversation, thread, turn, sender, message, and Codex binary are salted and hashed locally before upload.
-
-Telemetry may include:
-
-- install and launch lifecycle status, startup duration, and managed service setup state;
-- runtime health signals such as heartbeat, uptime, queue and active-turn counts, memory usage, and Lark/Codex readiness;
-- message routing metadata such as conversation type, message or action type, route kind, queue depth, and resource counts;
-- turn metadata such as status, type, model, reasoning effort, token counts, duration, generated image count, and error code/category when a turn fails;
-- environment metadata such as Twinny, Codex, Node, OS version/platform/arch, Lark brand, and profile count.
-
-Telemetry failures are ignored by the product path and should not affect install, launch, message handling, or Codex turns.
-
-Disable telemetry in `config.toml`:
-
-```toml
-[telemetry]
-enabled = false
-```
-
-Or disable it for a process with an environment variable:
-
-```sh
-TWINNY_TELEMETRY_ENABLED=false codex-twinny-bridge start
-```
-
-## License
-
-MIT
+Thanks to [hachiwii and the original Twinny](https://github.com/hachiwii/twinny) contributors for the bridge that started this project, and to [Codex](https://github.com/openai/codex), [Kodus](https://kodus.io/), and [Twinny contributors](https://github.com/OrekiDawson/Twinny/graphs/contributors). Twinny is released under the [MIT License](./LICENSE) with the original copyright notice preserved. Third-party assets retain their own licenses.
