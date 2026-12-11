@@ -57,7 +57,7 @@ Queue 接收并持久化待发消息，后续在合法边界派发。Steer 仅�
 
 #### 局域网托管任务
 
-使用 `agent-link-lan` 构建功能启用 CLI。接收端以 `lan serve --allow-create --require-runtime <provider> <model> <effort> --allow-run` 加上本机绑定、设备目录、项目标识、工作树、配置域及 Codex 可执行文件启动。部署者通过 `create-access` 和 `run-access` 分别授予项目权限。任务入口只操作由同一已认证设备在该项目创建、且运行组合匹配的会话。主机核对官方恢复回执和工作区沙箱。
+使用 `agent-link-lan` 构建功能启用 CLI。接收端以 `lan serve --allow-create --require-runtime <provider> <model> <effort> --allow-run` 加上本机绑定、设备目录、项目标识、工作树、配置域及 Codex 可执行文件启动。部署者通过 `create-access` 和 `run-access` 分别授予项目权限。任务派发、入队和活动轮次控制仅操作由同一已认证设备在该项目创建、且运行组合匹配的会话。主机核对官方恢复回执和工作区沙箱。
 
 在无需 Node.js 的宿主上，将官方 Codex 原生可执行文件所在目录加入本机查询的 `PATH`，并将该可执行文件的绝对路径交给 `lan serve`。既有 npm 安装提供的 `codex` 脚本入口仍依赖 Node.js。
 
@@ -78,6 +78,10 @@ Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新
 `lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]` 按提交顺序读取该设备在目标会话的任务回执。需要该会话的运行权限。摘要包含请求 UUID、当前所见状态、已知轮次和结果可用性，调用方沿 `nextCursor` 继续到 `null`。宿主重启后未确认的任务报告 `outcomeUnknown`，正文继续通过单独的 `result` 入口授权读取。
 
 任务状态包含简短摘要。若 `outputAvailable` 为真，使用 `result` 加任务请求 UUID，从 `0` 开始按 `nextOffset` 读取 UTF-8 正文，直到该字段为 `null`。所有偏移使用字节计数，结果权限与任务归属继续校验。
+
+`lan queue <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <text>` 持久化待执行任务。接收端按入队顺序在活动任务退出后派发，最多保留 16 条待派发项。用同一 UUID 查询、等待或重放，回执与历史只返回状态。任务仍为 `queued` 时，可用 `lan cancel-queued` 和同一 UUID 撤回；进入活动轮次后用绑定 Turn ID 的 `cancel`。
+
+排队文本保存在接收端的受保护设备目录，派发或撤回后从回执移除。启动回执的 `queueAvailable` 表示当前允许托管执行，且工作区和配置域均提供可核验的持久目录身份。持久排队暂时不可用时保留已有回执，查询和直接运行按各自的授权条件处理。原发起设备持有当前 `TasksRun` 权限时，可撤回其在原会话中仍处于 `queued` 的任务，即使宿主已切换运行组合。重新派发始终核对目录身份、运行组合、会话和当前授权。正常关停时，已认领但尚未尝试启动的任务恢复到原位置，其队列名额保留至启动确认。可能已发送启动请求且结果不明的任务报告 `outcomeUnknown`。使用支持排队的客户端与接收端。
 
 ## 同项目跨设备协作
 
