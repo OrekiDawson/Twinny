@@ -255,7 +255,8 @@ mod 局域网查询 {
                 };
                 println!(
                     "{}",
-                    serde_json::json!({"device":端点.id().to_string(),"addresses":端点.bound_addresses()})
+                    serde_json::json!({"device":端点.id().to_string(),"addresses":端点.bound_addresses(),
+                        "queueAvailable":项目.支持持久排队()})
                 );
                 let 信任 = Arc::new(信任);
                 let 结果 = if 命令 == "serve" {

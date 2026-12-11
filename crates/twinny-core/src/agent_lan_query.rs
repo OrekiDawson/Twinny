@@ -243,16 +243,22 @@ pub async fn serve_until(
     project: Arc<RemoteProject>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), RemoteQueryError> {
-    let 队列 = project
-        .运行宿主
-        .as_ref()
-        .map(|宿主| tokio::spawn(宿主.clone().驱动队列(project.clone(), trust.clone())));
+    let 宿主 = project.运行宿主.as_ref();
+    let 队列 = async {
+        if let Some(宿主) = 宿主.filter(|_| project.支持持久排队()) {
+            宿主.驱动队列(&project, &trust).await;
+        }
+    };
+    let 驱动队列 = project.支持持久排队();
     let mut workers = tokio::task::JoinSet::new();
+    tokio::pin!(队列);
     tokio::pin!(shutdown);
+    let _停机 = 宿主.map(|宿主| 停机守卫(宿主));
     let acceptance = loop {
         tokio::select! {
             biased;
             _ = &mut shutdown => break Ok(()),
+            _ = &mut 队列, if 驱动队列 => return Err(RemoteQueryError::WorkerFailed),
             finished = workers.join_next(), if !workers.is_empty() => {
                 if finished.is_some_and(|task| task.is_err()) {
                     break Err(RemoteQueryError::WorkerFailed);
@@ -278,28 +284,27 @@ pub async fn serve_until(
         }
     };
 
-    if let Some(宿主) = &project.运行宿主 {
-        宿主.停止接单().await;
+    if let Some(宿主) = 宿主 {
+        宿主.停止接单();
     }
     let drained = tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, async {
-        let mut clean = true;
-        while let Some(result) = workers.join_next().await {
-            clean &= result.is_ok();
-        }
+        let 连接收尾 = async {
+            let mut clean = true;
+            while let Some(result) = workers.join_next().await {
+                clean &= result.is_ok();
+            }
+            clean
+        };
+        let 宿主收尾 = async {
+            队列.await;
+            if let Some(宿主) = 宿主 {
+                宿主.等待活动任务().await;
+            }
+        };
+        let (clean, ()) = tokio::join!(连接收尾, 宿主收尾);
         clean
     })
     .await;
-    if let Some(宿主) = &project.运行宿主 {
-        tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, 宿主.停止())
-            .await
-            .map_err(|_| RemoteQueryError::DrainTimedOut)?;
-    }
-    if let Some(队列) = 队列 {
-        tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, 队列)
-            .await
-            .map_err(|_| RemoteQueryError::DrainTimedOut)?
-            .map_err(|_| RemoteQueryError::WorkerFailed)?;
-    }
     match drained {
         Ok(true) => acceptance,
         Ok(false) => Err(RemoteQueryError::WorkerFailed),
@@ -307,6 +312,14 @@ pub async fn serve_until(
             workers.shutdown().await;
             Err(RemoteQueryError::DrainTimedOut)
         }
+    }
+}
+
+struct 停机守卫<'a>(&'a 运行宿主);
+
+impl Drop for 停机守卫<'_> {
+    fn drop(&mut self) {
+        self.0.停止接单();
     }
 }
 
@@ -331,6 +344,10 @@ pub struct RemoteProject {
 }
 
 impl RemoteProject {
+    pub fn 支持持久排队(&self) -> bool {
+        self.运行宿主.is_some() && self.目录指纹.is_some()
+    }
+
     pub fn open(
         project: String,
         workspace: &Path,
@@ -791,7 +808,7 @@ fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>
             || !标识.insert(任务.请求标识.as_str())
             || 任务.轮次标识.as_deref().is_some_and(|轮次| !合法轮次(轮次))
             || (任务.状态 == 任务摘要状态::Running && 任务.轮次标识.is_none())
-            || (matches!(任务.状态, 任务摘要状态::Queued | 任务摘要状态::Cancelled)
+            || (matches!(任务.状态, 任务摘要状态::已排队 | 任务摘要状态::已撤回)
                 && 任务.轮次标识.is_some())
             || (任务.结果可用 && 任务.轮次标识.is_none())
             || (任务.状态 != 任务摘要状态::Completed && (任务.结果可用 || 任务.轮次状态.is_some()))
@@ -906,6 +923,86 @@ fn 计算目录指纹(工作区: &Handle, 配置域: &Handle) -> io::Result<[u8;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 取消托管服务后释放同一队列宿主() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 =
+            std::env::temp_dir().join(format!("twinny-服务取消-{}", uuid::Uuid::from_bytes(随机)));
+        let 工作区 = 根.join("项目");
+        let 配置域 = 根.join("配置");
+        let 设备目录 = 根.join("设备");
+        std::fs::create_dir_all(&工作区).unwrap();
+        std::fs::create_dir(&配置域).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&设备目录)
+                .unwrap();
+        }
+        let (端点, 信任) =
+            LanPairingEndpoint::bind_persistent(&设备目录, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+        let 打开宿主 = || {
+            let mut 项目 = RemoteProject::open(
+                "demo".into(),
+                &工作区,
+                &配置域,
+                &std::env::current_exe().unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            项目.enable_creation(
+                &设备目录,
+                端点.id().as_bytes(),
+                Some(Codex运行组合::新建("fixture", "model", "xhigh").unwrap()),
+                true,
+            )?;
+            Ok::<_, io::Error>(项目)
+        };
+        let 项目 = Arc::new(打开宿主().unwrap());
+        assert!(项目.支持持久排队());
+        let 服务端点 = 端点.clone();
+        let 服务 = tokio::spawn(async move {
+            serve_until(&服务端点, Arc::new(信任), 项目, std::future::pending()).await
+        });
+        // 确认驱动已读盘，再取消外层服务 Future。
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if std::fs::read_dir(&设备目录).unwrap().flatten().any(|项| {
+                    let 名称 = 项.file_name();
+                    let 名称 = 名称.to_string_lossy();
+                    名称.starts_with("agent-turns-") && 名称.ends_with(".lock")
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap();
+        服务.abort();
+        assert!(服务.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match 打开宿主() {
+                    Ok(_) => break,
+                    Err(错误) if 错误.kind() == io::ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                    Err(错误) => panic!("重新打开宿主失败：{错误:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        端点.close().await;
+        std::fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     fn 拒绝缺少轮次标识却声明结果可读的任务历史() {
