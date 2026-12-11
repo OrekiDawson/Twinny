@@ -139,17 +139,22 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
         if (!active) return;
         const 已配对 = new Set(peers.map(设备 => 设备.deviceId));
         更新已确认配对(已配对);
-        const results = await Promise.allSettled(peers.map(async device => ({
-          ...await query<Omit<Project, "device">>(device, { operation: "projects" }), device,
-        })));
+        const results = await Promise.allSettled(peers.map(async device => {
+          try {
+            return { ...await query<Omit<Project, "device">>(device, { operation: "projects" }), device };
+          } catch (错误) {
+            if (active && 远端访问被拒绝(错误)) {
+              更新拒绝共享的设备(之前 => 之前.has(device.deviceId) ? 之前 : new Set([...之前, device.deviceId]));
+            }
+            throw 错误;
+          }
+        }));
         if (!active) return;
         更新拒绝共享的设备(之前 => {
           const 目前 = new Set([...之前].filter(设备 => 已配对.has(设备)));
-          results.forEach((结果, 位置) => {
-            const 设备 = peers[位置].deviceId;
-            if (结果.status === "fulfilled") 目前.delete(设备);
-            else if (远端访问被拒绝(结果.reason)) 目前.add(设备);
-          });
+          for (const 结果 of results) {
+            if (结果.status === "fulfilled") 目前.delete(结果.value.device.deviceId);
+          }
           return 目前;
         });
         setProjects(results.flatMap(result => result.status === "fulfilled" ? [result.value] : []));
@@ -376,12 +381,17 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const runtime = 目录不可读 || connections.failed ? null : 当前项目?.runtimeSelection;
   return <>
     {sidebar && createPortal(<div className="chat-navigation">
-      {projects.length > 0 && <ul className="project-list">{projects.map(project =>
+      {projects.length > 0 && <ul className="project-list">{projects.filter(project =>
+        !拒绝共享的设备.has(project.device.deviceId) && 已确认配对?.has(project.device.deviceId) !== false
+      ).map(project =>
         <li key={project.device.deviceId}>
           <button type="button" className="project-row" disabled={busy}
             aria-pressed={当前项目 === project}
             onClick={() => {
-              if (当前项目 === project) return;
+              if (当前项目 === project) {
+                if (目录拒绝) setSessionRefresh(value => value + 1);
+                return;
+              }
               ++sessionLoad.current;
               setSelection(project);
               设置目录拒绝(false);
