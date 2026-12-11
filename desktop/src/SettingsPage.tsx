@@ -206,7 +206,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
     { id: "projects", label: labels.projectStorage.group, icon: "project" },
     { id: "models", label: labels.settingsPages.models, icon: "providers" },
     { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
-    { id: "devices", label: labels.lanFirewall.title, icon: "project" },
+    { id: "devices", label: labels.lanFirewall.title, icon: "设备" },
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
     { id: "about", label: labels.nativeMenu.about, icon: "info" },
   ];
