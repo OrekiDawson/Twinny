@@ -33,6 +33,9 @@ use crate::{
             轮次输入,
         },
         turn::轮次聚合,
+        会话轮次锁::{
+            获取会话轮次锁, 获取轮次日志锁, 读取未确认轮次, 轮次日志文件
+        },
     },
 };
 
@@ -1070,6 +1073,23 @@ impl 运行宿主 {
         {
             return 状态::Rejected;
         }
+        let 日志 = 项目.scope.配置域.join(轮次日志文件);
+        let 会话 = 身份.会话.clone();
+        let Ok(Ok(_同机所有权)) = timeout(
+            操作时限,
+            tokio::task::spawn_blocking(move || -> io::Result<_> {
+                let 会话锁 = 获取会话轮次锁(&日志, &会话).map_err(io::Error::from)?;
+                let _日志锁 = 获取轮次日志锁(&日志, false).map_err(io::Error::from)?;
+                if 读取未确认轮次(&日志)?.contains_key(&会话) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(会话锁)
+            }),
+        )
+        .await
+        else {
+            return 状态::Rejected;
+        };
         let Ok(守卫) = acquire_bounded(
             项目.scope.配置域.clone(),
             身份.会话.clone(),

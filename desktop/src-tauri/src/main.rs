@@ -23,6 +23,7 @@ mod desktop_lifecycle;
 
 use runtime_domain::运行域;
 use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
+use twinny_core::codex::会话轮次锁::{会话轮次锁, 获取会话轮次锁, 获取轮次日志锁, 读取未确认轮次, 轮次日志文件};
 
 use std::time::Duration;
 use std::collections::{HashMap, HashSet};
@@ -377,68 +378,43 @@ struct TurnState { active: HashSet<String>, unknown: HashSet<String> }
 
 struct TurnRegistry { state: Mutex<TurnState>, journals: Vec<PathBuf> }
 
-#[derive(Default)]
-struct TurnLocks(Vec<std::fs::File>);
-
-impl Drop for TurnLocks {
-    fn drop(&mut self) {
-        // Closing a descriptor alone can leave a Linux flock held by a concurrent fork.
-        for file in &self.0 {
-            let _ = file.unlock();
-        }
-    }
-}
-
 impl TurnRegistry {
-    fn lock_file(journal: &std::path::Path, name: &str) -> Result<std::fs::File, &'static str> {
-        let path = journal.with_extension(format!("jsonl.{name}"));
-        std::fs::OpenOptions::new().read(true).write(true).create(true).open(path).map_err(|_| "turn_guard_unavailable")
-    }
-
-    fn journal_lock(&self) -> Result<TurnLocks, &'static str> {
-        let mut files = TurnLocks::default();
-        for journal in &self.journals {
-            let file = Self::lock_file(journal, "turn-journal.lock")?;
-            file.lock().map_err(|_| "turn_guard_unavailable")?;
-            files.0.push(file);
-        }
-        Ok(files)
+    fn journal_lock(&self) -> Result<Vec<会话轮次锁>, &'static str> {
+        self.journals.iter().map(|日志| {
+            获取轮次日志锁(日志, true).map_err(|_| "turn_guard_unavailable")
+        }).collect()
     }
 
     fn read_unknown(&self) -> Result<HashMap<String, Option<String>>, &'static str> {
         let _lock = self.journal_lock()?;
         let mut combined = HashMap::new();
         for journal in &self.journals {
-        let mut unknown = HashMap::new();
-        match std::fs::read_to_string(journal) {
-            Ok(contents) => for line in contents.lines() {
-                let entry: Value = serde_json::from_str(line).map_err(|_| "turn_guard_unavailable")?;
-                let values = entry.as_array().ok_or("turn_guard_unavailable")?;
-                let id = values.first().and_then(Value::as_str).ok_or("turn_guard_unavailable")?;
-                let is_unknown = values.get(1).and_then(Value::as_bool).ok_or("turn_guard_unavailable")?;
-                let turn = match values.get(2) { None | Some(Value::Null) => None, Some(Value::String(id)) if !id.is_empty() => Some(id.clone()), _ => return Err("turn_guard_unavailable") };
-                if values.len() > 3 { return Err("turn_guard_unavailable"); }
-                if is_unknown { unknown.insert(id.to_owned(), turn); } else { unknown.remove(id); }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(_) => return Err("turn_guard_unavailable"),
-        }
-        for (id, turn) in unknown {
-            combined.entry(id).and_modify(|existing| { if *existing != turn { *existing = None; } }).or_insert(turn);
-        }
+            for (id, turn) in 读取未确认轮次(journal).map_err(|_| "turn_guard_unavailable")? {
+                combined.entry(id).and_modify(|existing| { if *existing != turn { *existing = None; } }).or_insert(turn);
+            }
         }
         Ok(combined)
     }
 
-    fn thread_lock(&self, id: &str) -> Result<TurnLocks, &'static str> {
-        let hash = id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
-        let mut files = TurnLocks::default();
-        for journal in &self.journals {
-            let file = Self::lock_file(journal, &format!("turn-{hash:016x}.lock"))?;
-            file.try_lock().map_err(|_| "turn_busy")?;
-            files.0.push(file);
+    fn result_unknown(&self, id: &str) -> Result<bool, &'static str> {
+        if self.read_unknown()?.contains_key(id) { return Ok(true); }
+        for domain in self.journals.iter().filter_map(|path| path.parent()) {
+            if twinny_core::codex::goal_unknown_store::is_blocked(domain, id)
+                .map_err(|_| "turn_guard_unavailable")?
+            {
+                return Ok(true);
+            }
         }
-        Ok(files)
+        Ok(false)
+    }
+
+    fn thread_lock(&self, id: &str) -> Result<Vec<会话轮次锁>, &'static str> {
+        self.journals.iter().map(|日志| {
+            获取会话轮次锁(日志, id).map_err(|错误| match 错误 {
+                std::fs::TryLockError::WouldBlock => "turn_busy",
+                std::fs::TryLockError::Error(_) => "turn_guard_unavailable",
+            })
+        }).collect()
     }
 
     #[cfg(test)]
@@ -474,21 +450,29 @@ impl TurnRegistry {
         let mut state = self.state.lock().map_err(|_| "turn_guard_unavailable")?;
         if state.active.contains(id) { return Err("turn_busy"); }
         let file = self.thread_lock(id)?;
-        if self.read_unknown()?.contains_key(id) { return Err("result_unknown"); }
+        if self.result_unknown(id)? { return Err("result_unknown"); }
         state.active.insert(id.to_owned());
         Ok(TurnLease { registry: self, id: id.to_owned(), _file: file })
     }
 }
 
 #[tauri::command]
-fn turn_state(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<&'static str, &'static str> {
-    let state = registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
-    if state.active.contains(&id) { return Ok("busy"); }
-    let _file = match registry.thread_lock(&id) { Ok(file) => file, Err("turn_busy") => return Ok("busy"), Err(error) => return Err(error) };
-    Ok(if registry.read_unknown()?.contains_key(&id) { "unknown" } else { "ready" })
+async fn turn_state(id: String, app: tauri::AppHandle) -> Result<&'static str, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    tokio::task::spawn_blocking(move || {
+        let registry = app.state::<TurnRegistry>();
+        let state = registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
+        if state.active.contains(&id) { return Ok("busy"); }
+        let _file = match registry.thread_lock(&id) {
+            Ok(file) => file,
+            Err("turn_busy") => return Ok("busy"),
+            Err(error) => return Err(error),
+        };
+        Ok(if registry.result_unknown(&id)? { "unknown" } else { "ready" })
+    }).await.map_err(|_| "turn_guard_unavailable")?
 }
 
-struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: TurnLocks }
+struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: Vec<会话轮次锁> }
 
 impl TurnLease<'_> {
     fn mark_unknown(&self) -> Result<(), &'static str> {
@@ -600,7 +584,7 @@ async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, �
 async fn resume_session_checked(id: String, registry: &TurnRegistry, domain: Option<(&std::path::Path, &std::path::Path)>) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
     let _lock = registry.thread_lock(&id)?;
-    if registry.read_unknown()?.contains_key(&id) { return Err("result_unknown"); }
+    if registry.result_unknown(&id)? { return Err("result_unknown"); }
     resume_session_inner(id, domain).await
 }
 
@@ -1409,6 +1393,25 @@ async fn list_sessions(cursor: Option<String>, domain: tauri::State<'_, 运行�
 #[cfg(test)]
 mod tests {
     #[test]
+    fn 本机会话与接收端共享轮次锁并保留其他会话可用性() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("twinny-host-turn-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let journal = path.join(轮次日志文件);
+        let registry = TurnRegistry::load(journal.clone()).unwrap();
+        let receiver = 获取会话轮次锁(&journal, "remote-session").unwrap();
+        assert!(matches!(registry.begin("remote-session"), Err("turn_busy")));
+        assert!(registry.begin("other-session").is_ok());
+        drop(receiver);
+        assert!(registry.begin("remote-session").is_ok());
+        registry.append("remote-session", true, None).unwrap();
+        let _journal_lock = 获取轮次日志锁(&journal, false).unwrap();
+        assert!(读取未确认轮次(&journal).unwrap().contains_key("remote-session"));
+        drop(_journal_lock);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn 确认早期供应商拒绝后保留草稿且不展示原始响应() {
         use super::*;
         let mut response = json!({"result":{"thread":{
@@ -1924,7 +1927,7 @@ fn main() {
         .setup(move |app| {
             window_chrome::install(app.handle());
             let domain = 运行域::打开(app.handle())?;
-            let registry = TurnRegistry::load_many(vec![domain.引擎配置目录.join("turn-journal.jsonl")])
+            let registry = TurnRegistry::load_many(vec![domain.引擎配置目录.join(轮次日志文件)])
                 .map_err(std::io::Error::other)?;
             app.manage(registry);
             let appearance = appearance::Appearance::load(&domain.配置目录, domain.旧外观目录.as_deref())?;

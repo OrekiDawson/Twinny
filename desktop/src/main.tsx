@@ -705,6 +705,42 @@ function App() {
     catch { setHistoryError(true); }
     finally { setOpening(false); }
   }
+  const 观察会话编号 = history?.id;
+  const 等待其他写入方 = turnError === "turnBusy";
+  useEffect(() => {
+    if (!观察会话编号 || opening || networkOpen || sourceOpen || settingsPage !== null) return;
+    const id = 观察会话编号;
+    let 仍在观察 = true;
+    let 已见运行 = 等待其他写入方;
+    let 定时器: number | undefined;
+    const 当前会话 = () => 仍在观察 && selectedChat.current === id && !runningTurns.current.has(id);
+    async function 观察() {
+      try {
+        if (!当前会话()) return;
+        const 状态 = await invoke<string>("turn_state", { id });
+        if (!当前会话()) return;
+        if (状态 === "busy") {
+          已见运行 = true;
+          setTurnError(之前 => 之前 ?? "turnBusy");
+        } else if (状态 === "unknown" && 已见运行) {
+          setTurnError(之前 => 之前 === "turnBusy" ? "turnUnknown" : 之前);
+        } else if (状态 === "ready" && 已见运行) {
+          const 已保存 = await invoke<History>("resume_session", { id });
+          if (!当前会话()) return;
+          已见运行 = false;
+          setHistory(之前 => 之前?.id === id ? 已保存 : 之前);
+          setTurnError(之前 => 之前 === "turnBusy" ? null : 之前);
+        }
+      } catch {
+        // 瞬时读盘失败保留当前界面，下一次观察继续核验执行状态。
+      } finally {
+        if (仍在观察) 定时器 = window.setTimeout(() => void 观察(), 2500);
+      }
+    }
+    void 观察();
+    return () => { 仍在观察 = false; window.clearTimeout(定时器); };
+  }, [观察会话编号, 等待其他写入方, opening, networkOpen, sourceOpen, settingsPage]);
+
   async function reconnectChat() {
     if (!history || !scope || busy || history.can_send) return;
     const id = history.id;
