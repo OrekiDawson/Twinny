@@ -14,6 +14,8 @@ struct Event {
     item_id: Option<String>,
     text: String,
     truncated: bool,
+    #[serde(rename = "exitCode", skip_serializing_if = "Option::is_none")]
+    退出码: Option<i32>,
 }
 
 #[derive(Default)]
@@ -42,12 +44,18 @@ impl Activity {
                         chunk.push(character);
                         count += 1;
                         if count == MAX_TEXT_CHARS {
-                            self.add("messageDelta", Some(id), std::mem::take(&mut chunk), false);
+                            self.add(
+                                "messageDelta",
+                                Some(id),
+                                std::mem::take(&mut chunk),
+                                false,
+                                None,
+                            );
                             count = 0;
                         }
                     }
                     if !chunk.is_empty() {
-                        self.add("messageDelta", Some(id), chunk, false);
+                        self.add("messageDelta", Some(id), chunk, false, None);
                     }
                 }
             }
@@ -91,19 +99,33 @@ impl Activity {
                     _ => return,
                 };
                 let (text, truncated) = preview(label);
-                self.add(kind, Some(id), text, truncated);
+                let 退出码 = if kind == "commandFinished" {
+                    item["exitCode"]
+                        .as_i64()
+                        .and_then(|值| i32::try_from(值).ok())
+                } else {
+                    None
+                };
+                self.add(kind, Some(id), text, truncated, 退出码);
             }
             Some("turn/diff/updated") => {
                 if let Some(diff) = params["diff"].as_str() {
                     let (text, truncated) = preview(diff);
-                    self.add("diff", None, text, truncated);
+                    self.add("diff", None, text, truncated, None);
                 }
             }
             _ => {}
         }
     }
 
-    fn add(&mut self, kind: &'static str, id: Option<&str>, text: String, truncated: bool) {
+    fn add(
+        &mut self,
+        kind: &'static str,
+        id: Option<&str>,
+        text: String,
+        truncated: bool,
+        退出码: Option<i32>,
+    ) {
         self.cursor += 1;
         if self.events.len() == MAX_EVENTS {
             self.events.pop_front();
@@ -114,6 +136,7 @@ impl Activity {
             item_id: id.map(str::to_owned),
             text,
             truncated,
+            退出码,
         });
     }
 
@@ -182,6 +205,10 @@ pub(crate) fn valid_page(value: &Value, after: u64) -> bool {
                 .is_some_and(|text| text.chars().count() <= MAX_TEXT_CHARS)
             || !event["truncated"].is_boolean()
             || !(event["itemId"].is_null() || item_id(&event["itemId"]).is_some())
+            || event.get("exitCode").is_some_and(|值| {
+                event["kind"] != "commandFinished"
+                    || !值.as_i64().is_some_and(|码| i32::try_from(码).is_ok())
+            })
         {
             return false;
         }
@@ -207,6 +234,32 @@ fn preview(text: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 命令完成事件提供退出码但不转发命令正文() {
+        let mut 状态 = Activity::default();
+        let mut 事件 = serde_json::json!({
+            "method": "item/started",
+            "params": {
+                "threadId": "session", "turnId": "turn",
+                "item": {
+                    "type": "commandExecution", "id": "command",
+                    "command": "sensitive fixture", "exitCode": null,
+                },
+            },
+        });
+        状态.record(&事件, "session", "turn");
+        事件["method"] = serde_json::json!("item/completed");
+        事件["params"]["item"]["exitCode"] = serde_json::json!(7);
+        状态.record(&事件, "session", "turn");
+        let mut 页 = 状态.read(0);
+        assert!(valid_page(&页, 0));
+        assert!(页["events"][0].get("exitCode").is_none());
+        assert_eq!(页["events"][1]["exitCode"], 7);
+        assert!(!页.to_string().contains("sensitive fixture"));
+        页["events"][0]["exitCode"] = serde_json::json!(0);
+        assert!(!valid_page(&页, 0));
+    }
 
     #[test]
     fn activity_replays_after_cursor_and_filters_unrelated_turns() {

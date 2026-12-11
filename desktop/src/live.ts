@@ -33,7 +33,7 @@ export type 远端任务操作 = "run" | "steer" | "queue";
 type 远端活动类型 = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
   | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
 export type 远端活动页 = {
-  events: { cursor: number; text: string; kind: 远端活动类型; itemId: string | null; truncated: boolean }[];
+  events: { cursor: number; text: string; kind: 远端活动类型; itemId: string | null; truncated: boolean; exitCode?: number }[];
   nextCursor: number; hasMore: boolean; lost: boolean;
 };
 export type 远端活动记录 = {

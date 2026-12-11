@@ -519,7 +519,10 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
               {event.kind === "messageDelta" || event.kind === "messageFinal" ? <p className="message" dir="auto">{event.text}</p>
                 : event.kind === "diff" ? <details>
                   <summary>{t.activity.diff}</summary><pre className="network-output" dir="auto">{event.text}</pre>
-                </details> : <span>{t.activity[event.kind]}{event.text && <> · {event.text}</>}</span>}
+                </details> : <span>{t.activity[event.kind]}{event.text && <> · {event.text}</>}
+                  {event.kind === "commandFinished" && event.exitCode !== undefined
+                    && <> · {t.activity.exitCode.replace("{code}", String(event.exitCode))}</>}
+                </span>}
               {event.truncated && <p>{t.activityTruncated}</p>}
             </li>)}</ol>
           </section>}
