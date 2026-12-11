@@ -65,6 +65,24 @@ test("离开远端会话时停止分页，循环游标也会结束查询", async
   );
 });
 
+test("已排队的早期回执持续轮询，撤回后的历史可以复用", async () => {
+  const 请求: (string | null)[] = [];
+  let 状态 = "queued";
+  async function 读页(游标: string | null): Promise<远端任务页> {
+    请求.push(游标);
+    if (游标 === null) return { sessionId: "远端", tasks: [{
+      requestId: "排队任务", state: 状态, turnId: null, turnStatus: null, outputAvailable: false,
+    }], nextCursor: "排队任务" };
+    return { sessionId: "远端", tasks: [], nextCursor: null };
+  }
+  const 排队时 = await 读取远端任务记录(null, 读页, () => true);
+  状态 = "cancelled";
+  const 撤回后 = await 读取远端任务记录(排队时, 读页, () => true);
+  const 后续 = await 读取远端任务记录(撤回后, 读页, () => true);
+  assert.deepEqual(请求, [null, "排队任务", null, "排队任务", "排队任务"]);
+  assert.equal(后续?.任务[0]?.state, "cancelled");
+});
+
 test("轮流复核未知历史，每次仍查询末页的活动轮次", async () => {
   const 请求: (string | null)[] = [];
   const 回执 = (编号: string, 状态: string) => ({ requestId: 编号, state: 状态, turnId: null, turnStatus: null, outputAvailable: false });

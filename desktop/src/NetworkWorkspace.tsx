@@ -15,6 +15,7 @@ type Project = {
   canCreate: boolean;
   canRun: boolean;
   activityAvailable?: boolean;
+  queueAvailable?: boolean;
   executionOs?: string;
   runtimeSelection: { provider: string; model: string; reasoningEffort: string } | null;
 };
@@ -26,6 +27,7 @@ type ActivityKind = "messageDelta" | "messageFinal" | "commandStarted" | "comman
 type ActivityEvent = { cursor: number; text: string; kind: ActivityKind; itemId: string | null; truncated: boolean };
 type ActivityPage = { activity: { events: ActivityEvent[]; nextCursor: number; hasMore: boolean; lost: boolean } };
 type Timeline = { requestId: string; cursor: number; lost: boolean; items: Map<string, ActivityEvent> };
+type 任务操作 = "run" | "steer" | "queue";
 
 function advanceTimeline(previous: Timeline, events: ActivityEvent[], cursor: number, lost: boolean): Timeline {
   const items = new Map(previous.items);
@@ -74,7 +76,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const [taskRefreshFailed, setTaskRefreshFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [sessionRefresh, setSessionRefresh] = useState(0);
-  const [pendingTurn, setPendingTurn] = useState<{ sessionId: string; requestId: string } | null>(null);
+  const [pendingTurn, setPendingTurn] = useState<{
+    sessionId: string; requestId: string; 状态: "accepted" | "queued";
+  } | null>(null);
   const createRetry = useRef<{ key: string; id: string } | null>(null);
   const turnRetry = useRef<{ key: string; id: string } | null>(null);
   const sessionLoad = useRef(0);
@@ -243,18 +247,21 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     setSessionRefresh(value => value + 1);
   }
 
-  async function send(project: Project, selected: Session, text: string, turn: 远端任务 | undefined) {
-    const operation = turn ? "steer" : "run";
-    const key = JSON.stringify([project.device.deviceId, project.project, selected.id, operation, turn?.turnId, text]);
+  async function send(project: Project, selected: Session, text: string, 操作: 任务操作, 轮次: string | null) {
+    const key = JSON.stringify([project.device.deviceId, project.project, selected.id, 操作, 轮次, text]);
     const requestId = turnRetry.current?.key === key ? turnRetry.current.id : crypto.randomUUID();
     turnRetry.current = { key, id: requestId };
     const receipt = await query<{ task: { state: string } }>(project.device, {
-      operation, project: project.project, sessionId: selected.id, requestId, text,
-      ...(turn && { turnId: turn.turnId }),
+      operation: 操作, project: project.project, sessionId: selected.id, requestId, text,
+      ...(操作 === "steer" && { turnId: 轮次 }),
     });
-    if (receipt.task.state === "rejected" || receipt.task.state === "outcomeUnknown") throw receipt.task.state;
+    const 状态 = receipt.task.state;
+    if (状态 === "rejected" || 状态 === "outcomeUnknown" || 状态 === "runtimeUnsupported" || 状态 === "commandSandboxUnavailable") throw 状态;
+    if (!["queued", "accepted", "running", "completed", "cancelled", "steered"].includes(状态)) throw "unexpected";
     turnRetry.current = null;
-    if (!turn) setPendingTurn({ sessionId: selected.id, requestId });
+    if (操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) setPendingTurn({
+      sessionId: selected.id, requestId, 状态,
+    });
     setPrompt("");
     setSessionRefresh(value => value + 1);
   }
@@ -268,6 +275,14 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     setSessionRefresh(value => value + 1);
   }
 
+  async function 撤回任务(项目: Project, 会话: Session, 任务: 远端任务) {
+    const 回执 = await query<{ task: { state: string } }>(项目.device, {
+      operation: "cancelQueued", project: 项目.project, sessionId: 会话.id, requestId: 任务.requestId,
+    });
+    if (回执.task.state !== "cancelled") throw "outcomeUnknown";
+    setSessionRefresh(value => value + 1);
+  }
+
   async function loadOutput(project: Project, selected: Session, requestId: string, offset = 0) {
     const result = await query<Output>(project.device, {
       operation: "result", project: project.project, sessionId: selected.id, requestId, offset,
@@ -276,8 +291,15 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
       nextOffset: result.output.nextOffset }));
   }
 
-  const canSteer = !!task?.turnId && !taskRefreshFailed;
-  const awaitingDispatch = !!pendingTurn && pendingTurn.sessionId === session?.id;
+  const 活动轮次 = task?.turnId ?? null;
+  const canSteer = !!活动轮次 && !taskRefreshFailed;
+  const 等待回执 = pendingTurn?.sessionId === session?.id ? pendingTurn : null;
+  const 当前项目 = projects.find(项目 => 项目.device.deviceId === selection?.device.deviceId && 项目.project === selection?.project);
+  const 支持排队 = 当前项目?.canRun === true && 当前项目.queueAvailable === true;
+  const 已有排队 = tasks?.some(任务 => 任务.state === "queued");
+  const 主要操作: 任务操作 | null = 支持排队 && (task || 已有排队) ? "queue"
+    : canSteer ? "steer" : task ? null : "run";
+  const 可提交 = 当前项目?.canRun === true && !busy && !!prompt.trim() && !!tasks && !taskRefreshFailed && !等待回执;
   const runtime = selection?.runtimeSelection;
   return <>
     {sidebar && createPortal(<div className="chat-navigation">
@@ -331,12 +353,15 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
             {提权界面.setup === "unknown" ? elevation.unknownHost + " " : ""}{elevation.remoteSetup}
           </p>}
           {taskRefreshFailed && <p role="status">{t.statusUnavailable}</p>}
-          {!taskRefreshFailed && awaitingDispatch && <p role="status">{t.states.accepted}</p>}
-          {!taskRefreshFailed && tasks && tasks.length === 0 && !awaitingDispatch && <p>{t.noTasks}</p>}
+          {!taskRefreshFailed && 等待回执 && <p role="status">{t.states[等待回执.状态]}</p>}
+          {!taskRefreshFailed && tasks && tasks.length === 0 && !等待回执 && <p>{t.noTasks}</p>}
           {tasks && <ul className="network-tasks">{tasks.map(item => {
             const state = item.turnStatus ?? item.state;
             return <li key={item.requestId}>
               <span>{t.states[state as keyof Labels["states"]] ?? t.states.outcomeUnknown}</span>
+              {item.state === "queued" && 当前项目?.canRun && <button className="quiet-button" type="button"
+                disabled={busy || taskRefreshFailed}
+                onClick={() => void act(() => 撤回任务(selection, session, item))}>{t.cancelQueued}</button>}
               {item.outputAvailable && <button className="quiet-button" type="button" disabled={busy}
                 onClick={() => void act(() => loadOutput(selection, session, item.requestId))}>{t.result}</button>}
             </li>;
@@ -363,17 +388,23 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
       </div>
       {selection?.canRun && session && <form className="composer" onSubmit={event => {
         event.preventDefault();
-        if (containsComposingInput(event.currentTarget) || !prompt.trim() || !tasks || awaitingDispatch
-            || taskRefreshFailed || task && !canSteer) return;
-        void act(() => send(selection, session, prompt.trim(), task));
+        if (!可提交 || !主要操作 || containsComposingInput(event.currentTarget)) return;
+        void act(() => send(selection, session, prompt.trim(), 主要操作, 活动轮次));
       }}>
         <textarea value={prompt} aria-label={t.taskPrompt} placeholder={t.taskPrompt}
           onChange={event => setPrompt(event.target.value)} />
         <div className="network-actions">
           {task && canSteer && <button type="button" className="quiet-button" disabled={busy}
             onClick={() => void act(() => stop(selection, session, task))}>{t.stop}</button>}
-          <button className="primary-button" disabled={busy || !prompt.trim() || !tasks || taskRefreshFailed
-            || awaitingDispatch || !!task && !canSteer}>{canSteer ? t.steer : t.send}</button>
+          {主要操作 === "queue" && canSteer && <button type="button" className="quiet-button" disabled={!可提交}
+            onClick={event => {
+              if (可提交 && event.currentTarget.form && !containsComposingInput(event.currentTarget.form)) {
+                void act(() => send(selection, session, prompt.trim(), "steer", 活动轮次));
+              }
+            }}>{t.steer}</button>}
+          <button className="primary-button" disabled={!可提交 || !主要操作}>
+            {主要操作 === "steer" ? t.steer : 主要操作 === "queue" ? t.queue : t.send}
+          </button>
         </div>
       </form>}
     </div>

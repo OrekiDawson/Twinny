@@ -457,6 +457,7 @@ impl RemoteProject {
             }
             return QueryReply::Completed(serde_json::json!({
                 "project": self.project, "canCreate": can_create, "canRun": can_run, "activityAvailable": can_run,
+                "queueAvailable": can_run && self.支持持久排队(),
                 "runtimeSelection": self.运行组合,
                 "executionOs": std::env::consts::OS,
             }));
@@ -507,7 +508,9 @@ impl RemoteProject {
                 return QueryReply::AccessDenied;
             }
             let 会话获准 = match request {
-                RemoteQuery::Task { .. } | RemoteQuery::Result { .. } | RemoteQuery::Activity { .. } => true,
+                RemoteQuery::Task { .. }
+                | RemoteQuery::Result { .. }
+                | RemoteQuery::Activity { .. } => true,
                 RemoteQuery::CancelQueued { .. } => self.由该设备创建(peer, &会话).await,
                 _ => self.由该设备按指定组合创建(peer.device_id(), &会话).await,
             };
@@ -781,6 +784,7 @@ pub async fn query(
                 return if result["project"].as_str().is_some_and(合法项目标识)
                     && result["canCreate"].is_boolean()
                     && result["canRun"].is_boolean()
+                    && result.get("queueAvailable").is_none_or(Value::is_boolean)
                 {
                     Ok(reply)
                 } else {
@@ -1072,6 +1076,15 @@ mod tests {
         let 第二会话 = "019c0000-0000-7000-8000-000000000014";
         let 第二创建编号 = "019c0000-0000-7000-8000-000000000015";
         let 项目 = Arc::new(打开宿主("old"));
+        assert_eq!(
+            项目.dispatch(&获准设备, RemoteQuery::Projects).await,
+            QueryReply::AccessDenied,
+        );
+        接收信任
+            .set_session_read(&获准设备.device_id(), "demo", true)
+            .unwrap();
+        let 宣告 = 项目.dispatch(&获准设备, RemoteQuery::Projects).await;
+        assert!(matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == true));
         let 创建回执 = 项目.创建回执.as_ref().unwrap();
         for (编号, 会话编号) in [(创建编号, 会话), (第二创建编号, 第二会话)] {
             创建回执
@@ -1102,12 +1115,20 @@ mod tests {
         新组合项目.目录指纹 = None;
         let 新组合项目 = Arc::new(新组合项目);
         assert!(!新组合项目.支持持久排队());
+        let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
+        assert!(
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == true)
+        );
         let 撤回 = || RemoteQuery::CancelQueued {
             project: "demo".into(),
             session_id: 会话.into(),
             request_id: 排队编号.into(),
         };
         权限(false);
+        let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
+        assert!(
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == false)
+        );
         assert_eq!(
             新组合项目.dispatch(&获准设备, 撤回()).await,
             QueryReply::AccessDenied

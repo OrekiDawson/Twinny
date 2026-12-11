@@ -8,11 +8,15 @@ export type LiveState = { status: string; items: Record<string, string> };
 export type 远端任务 = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 export type 远端任务页 = { sessionId: string; tasks: 远端任务[]; nextCursor: string | null };
 type 远端任务记录 = { 页: Map<string | null, 远端任务页>; 上次历史游标: string | null | undefined; 任务: 远端任务[] };
-const 远端任务终态 = new Set(["completed", "runtimeUnsupported", "commandSandboxUnavailable", "rejected"]);
+const 远端任务终态 = new Set(["completed", "cancelled", "runtimeUnsupported", "commandSandboxUnavailable", "rejected"]);
 const 远端任务最多页数 = 32; // 宿主最多保存 256 条回执，每页最多八条。
 
 export function 远端任务进行中(任务: 远端任务) {
   return 任务.state === "accepted" || 任务.state === "running";
+}
+
+function 远端任务待更新(任务: 远端任务) {
+  return 远端任务进行中(任务) || 任务.state === "queued";
 }
 
 export async function 读取远端任务记录(
@@ -25,13 +29,13 @@ export async function 读取远端任务记录(
   const 上次页列表 = [...(上次?.页 ?? [])];
   const 历史锚点 = 上次页列表.findIndex(([页游标]) => 页游标 === 上次?.上次历史游标);
   const 轮询顺序 = [...上次页列表.slice(历史锚点 + 1), ...上次页列表.slice(0, 历史锚点 + 1)];
-  const 历史游标 = 轮询顺序.find(([, 页]) => 页.nextCursor && !页.tasks.some(远端任务进行中)
+  const 历史游标 = 轮询顺序.find(([, 页]) => 页.nextCursor && !页.tasks.some(远端任务待更新)
     && 页.tasks.some(回执 => !远端任务终态.has(回执.state)))?.[0];
   let 游标: string | null = null;
   while (仍在观察()) {
     if (页缓存.size >= 远端任务最多页数 || 页缓存.has(游标)) throw "unexpected";
     const 上次页 = 上次?.页.get(游标);
-    const 页: 远端任务页 = 上次页?.nextCursor && !上次页.tasks.some(远端任务进行中) && 游标 !== 历史游标
+    const 页: 远端任务页 = 上次页?.nextCursor && !上次页.tasks.some(远端任务待更新) && 游标 !== 历史游标
       ? 上次页 : await 读页(游标);
     if (!仍在观察()) return null;
     页缓存.set(游标, 页);
