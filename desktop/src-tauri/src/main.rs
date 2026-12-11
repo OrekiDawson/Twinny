@@ -225,12 +225,14 @@ async fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>, dom
 enum 数据位置 {
     Data,
     Sessions,
+    Previous,
 }
 
-fn 解析数据位置(domain: &运行域, kind: 数据位置) -> PathBuf {
-    match kind {
-        数据位置::Data => domain.数据目录.clone(),
-        数据位置::Sessions => domain.引擎配置目录.join("sessions"),
+fn 解析数据位置(运行域: &运行域, 位置: 数据位置) -> Option<PathBuf> {
+    match 位置 {
+        数据位置::Data => Some(运行域.数据目录.clone()),
+        数据位置::Sessions => Some(运行域.引擎配置目录.join("sessions")),
+        数据位置::Previous => 运行域.迁移候选.clone(),
     }
 }
 
@@ -238,8 +240,9 @@ fn 解析数据位置(domain: &运行域, kind: 数据位置) -> PathBuf {
 fn data_locations(window: tauri::WebviewWindow, domain: tauri::State<'_, 运行域>) -> Result<Value, &'static str> {
     attachments::check_window(&window)?;
     Ok(json!({
-        "data": appearance::项目根目录显示路径(解析数据位置(&domain, 数据位置::Data)),
-        "sessions": appearance::项目根目录显示路径(解析数据位置(&domain, 数据位置::Sessions)),
+        "data": appearance::项目根目录显示路径(domain.数据目录.clone()),
+        "sessions": appearance::项目根目录显示路径(domain.引擎配置目录.join("sessions")),
+        "previous": domain.迁移候选.clone().map(appearance::项目根目录显示路径),
     }))
 }
 
@@ -247,7 +250,7 @@ fn data_locations(window: tauri::WebviewWindow, domain: tauri::State<'_, 运行�
 async fn open_data_location(window: tauri::WebviewWindow, domain: tauri::State<'_, 运行域>, kind: 数据位置) -> Result<(), &'static str> {
     use tauri_plugin_opener::OpenerExt;
     attachments::check_window(&window)?;
-    let 路径 = 解析数据位置(&domain, kind);
+    let 路径 = 解析数据位置(&domain, kind).ok_or("directory_unavailable")?;
     tokio::task::spawn_blocking(move || {
         let 路径 = appearance::项目根目录显示路径(路径);
         let 路径 = 路径.to_str().ok_or("directory_invalid")?;

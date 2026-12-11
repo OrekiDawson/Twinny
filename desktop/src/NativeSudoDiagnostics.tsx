@@ -77,14 +77,14 @@ export function ElevationSetupDialog({ presentation, labels, sudoLabels, dismiss
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
-  const [tools, setTools] = useState<"checking" | "available" | "missing" | "failed">("checking");
+  const [tools, setTools] = useState<"checking" | "available" | "missing" | "检测失败">("checking");
   useEffect(() => showConfirmation(dialog.current), []);
   useEffect(() => {
     if (presentation.setup !== "unix") return;
     let current = true;
     void invoke<boolean>("unix_elevation_tools_available").then(
       available => { if (current) setTools(available ? "available" : "missing"); },
-      () => { if (current) setTools("failed"); },
+      () => { if (current) setTools("检测失败"); },
     );
     return () => { current = false; };
   }, [presentation.setup]);
@@ -96,7 +96,7 @@ export function ElevationSetupDialog({ presentation, labels, sudoLabels, dismiss
       <p>{labels.bridgeMissing}</p>
     </> : <p role="status">{presentation.setup === "unknown" ? labels.unknownHost
       : tools === "checking" ? labels.checking : tools === "available" ? labels.bridgeMissing
-        : tools === "failed" ? labels.detectionFailed : labels.toolsMissing}</p>}
+        : tools === "检测失败" ? labels.detectionFailed : labels.toolsMissing}</p>}
     <DialogActions dangerous focusDismiss dismiss={{ label: labels.close, run: () => dialog.current?.close() }} />
   </dialog>;
 }

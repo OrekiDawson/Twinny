@@ -20,6 +20,7 @@ pub(crate) struct 运行域 {
     pub 启动配置文件: PathBuf,
     pub 强制配置域: bool,
     pub 旧外观目录: Option<PathBuf>,
+    pub 迁移候选: Option<PathBuf>,
     旧数据目录: Option<PathBuf>,
     pub 引擎配置目录: PathBuf,
     受管运行时: PathBuf,
@@ -39,6 +40,17 @@ impl 运行域 {
         #[cfg(windows)]
         let 日志目录 = 数据目录.join("logs");
         let 配置域根 = 准备子目录(&数据目录, "profiles")?;
+        let 迁移候选 = if 自定义数据.is_none() {
+            let 旧产品数据 = 原应用数据.with_file_name(if cfg!(target_os = "linux") {
+                "twinny"
+            } else {
+                "Twinny"
+            });
+            let 候选 = 旧产品数据.join("profiles/default/codex");
+            (候选 != 数据目录 && 候选.join("sessions").is_dir()).then_some(候选)
+        } else {
+            None
+        };
         let 启动配置文件 = 配置目录.join("启动配置域");
         let 显式配置域 = match std::env::var("TWINNY_PROFILE") {
             Ok(名称) => Some(名称),
@@ -113,6 +125,7 @@ impl 运行域 {
             启动配置文件,
             强制配置域,
             旧外观目录,
+            迁移候选,
             旧数据目录,
             引擎配置目录,
             受管运行时,

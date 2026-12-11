@@ -276,6 +276,11 @@ function App() {
   const 会话列表请求 = useRef(0);
   const [archived, setArchived] = useState(false);
   const [scope, setScope] = useState<ChatScope | null>(null);
+  const 会话列表视图 = useRef({ scope, query, archived });
+  会话列表视图.current = { scope, query, archived };
+  const 会话列表工作 = useRef<{ active: boolean; next: {
+    target: ChatScope; cursor: string | null; term: string; fromArchive: boolean; generation: number;
+  } | null }>({ active: false, next: null });
   const project = scope?.mode === "project" ? scope.directory : null;
   const [reviewTarget, setReviewTarget] = useState<{ project: string; repositories: ProjectRepositories } | null>(null);
   const repositories = reviewTarget && reviewTarget.project === project ? reviewTarget.repositories : null;
@@ -620,8 +625,11 @@ function App() {
       }
       const status = runningTurns.current.get(chat.id)?.live.status ?? "";
       setLive({ items: {}, status: status === "turnExecutionFailed" && updated.entries.at(-1)?.problem ? "" : status });
-      if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
-      else if (scope && !archived) void refreshSessions(scope);
+      const 当前 = 会话列表视图.current;
+      const 本轮范围 = 新聊天范围 ?? scope;
+      if (当前.scope && JSON.stringify(当前.scope) === JSON.stringify(本轮范围)) {
+        void refreshSessions(当前.scope, null, 当前.query, 当前.archived);
+      }
     } catch (error) {
       const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
       if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current.set(chat.id, draft);
@@ -770,20 +778,32 @@ function App() {
   }
 
   async function refreshSessions(target: ChatScope, cursor: string | null = null, term = query, fromArchive = archived) {
-    if (cursor && loadingSessions) return;
-    const 当前请求 = ++会话列表请求.current;
+    const 工作 = 会话列表工作.current;
+    if (cursor && 工作.active) return;
+    工作.next = { target, cursor, term, fromArchive, generation: ++会话列表请求.current };
     setLoadingSessions(true);
     setSessionError(null);
     if (!cursor) { setSessions(null); setNextCursor(null); }
+    if (工作.active) return;
+    工作.active = true;
     try {
-      const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor, search: term || null, archived: fromArchive });
-      if (当前请求 !== 会话列表请求.current) return;
-      setSessions(previous => cursor ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))] : page.sessions);
-      setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
-    } catch (error) {
-      if (当前请求 === 会话列表请求.current) setSessionError(chatError(error, "sessionFailed"));
+      while (工作.next) {
+        const { target, cursor, term, fromArchive, generation } = 工作.next;
+        工作.next = null;
+        try {
+          const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor, search: term || null, archived: fromArchive });
+          if (generation !== 会话列表请求.current) continue;
+          setSessions(previous => cursor
+            ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))]
+            : page.sessions);
+          setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
+        } catch (error) {
+          if (generation === 会话列表请求.current) setSessionError(chatError(error, "sessionFailed"));
+        }
+      }
     } finally {
-      if (当前请求 === 会话列表请求.current) setLoadingSessions(false);
+      工作.active = false;
+      setLoadingSessions(false);
     }
   }
 
@@ -802,6 +822,7 @@ function App() {
     if (target.mode === "personalAssistant") setSourceOpen(false);
     clearChat(保留草稿);
     ++会话列表请求.current;
+    会话列表工作.current.next = null;
     setLoadingSessions(false);
     setSearchVisible(false);
     设置正在组合搜索(false);
@@ -826,6 +847,7 @@ function App() {
     setSourceOpen(false);
     clearChat();
     ++会话列表请求.current;
+    会话列表工作.current.next = null;
     setLoadingSessions(false);
     setScope(null);
     setSessionError(null);

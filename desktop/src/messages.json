@@ -4,6 +4,8 @@
       "title": "Twinny folders",
       "data": "Data folder",
       "sessions": "Session folder",
+      "previous": "Previous Twinny data",
+      "previousHint": "To recover those sessions and goals, select this folder in Import Codex sessions.",
       "open": "Open {name}",
       "openButton": "Open folder",
       "failed": "Couldn’t access the Twinny folder."
@@ -686,6 +688,8 @@
       "title": "Twinny 存储目录",
       "data": "数据目录",
       "sessions": "会话目录",
+      "previous": "旧版 Twinny 数据",
+      "previousHint": "在「导入 Codex 会话」中选择此目录，可恢复其中的会话与目标。",
       "open": "打开{name}",
       "openButton": "打开目录",
       "failed": "无法访问 Twinny 目录。"

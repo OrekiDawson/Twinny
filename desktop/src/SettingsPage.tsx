@@ -24,17 +24,17 @@ type 配置域条目 = { id: string; createdAt: number | null; sessions: number 
 type 配置域列表 = { current: string; next: string; overridden: boolean; preferenceInvalid: boolean; profiles: 配置域条目[] };
 
 function 数据目录设置({ labels }: { labels: Labels["dataLocations"] }) {
-  const [路径, 设置路径] = useState<{ data: string; sessions: string } | null>(null);
+  const [路径, 设置路径] = useState<{ data: string; sessions: string; previous: string | null } | null>(null);
   const [失败, 设置失败] = useState(false);
   useEffect(() => {
     let 活动 = true;
-    void invoke<{ data: string; sessions: string }>("data_locations").then(
+    void invoke<{ data: string; sessions: string; previous: string | null }>("data_locations").then(
       结果 => { if (活动) 设置路径(结果); },
       () => { if (活动) 设置失败(true); },
     );
     return () => { 活动 = false; };
   }, []);
-  async function 打开(kind: "data" | "sessions") {
+  async function 打开(kind: "data" | "sessions" | "previous") {
     设置失败(false);
     try { await invoke("open_data_location", { kind }); }
     catch { 设置失败(true); }
@@ -45,6 +45,11 @@ function 数据目录设置({ labels }: { labels: Labels["dataLocations"] }) {
       <button type="button" className="quiet-button" aria-label={labels.open.replace("{name}", labels[kind])}
         disabled={!路径} onClick={() => void 打开(kind)}>{labels.openButton}</button>
     </div>)}
+    {路径?.previous && <div className="setting-row">
+      <div>{labels.previous}<small className="settings-path">{labels.previousHint}</small>
+        <small className="settings-path" dir="auto">{路径.previous}</small></div>
+      <button type="button" className="quiet-button" onClick={() => void 打开("previous")}>{labels.openButton}</button>
+    </div>}
     {失败 && <p role="alert">{labels.failed}</p>}
   </div>;
 }

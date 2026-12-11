@@ -37,8 +37,8 @@ export function integratedMenuShortcut(event: Pick<KeyboardEvent, "key" | "altKe
   return null;
 }
 
-export function absoluteProjectPath(path: string, target: DesktopPlatform): boolean {
-  return target === "windows"
-    ? /^(?:[a-z]:[\\/]|\\\\[^\\/])/i.test(path)
-    : path.startsWith("/");
+export function absoluteProjectPath(项目路径: string, 目标平台: DesktopPlatform): boolean {
+  return 目标平台 === "windows"
+    ? /^(?:[a-z]:[\\/]|\\\\[^\\/])/i.test(项目路径)
+    : 项目路径.startsWith("/");
 }
