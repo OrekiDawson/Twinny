@@ -23,16 +23,15 @@ pub async fn windows_sudo_status(window: tauri::WebviewWindow) -> Result<NativeS
 #[cfg(windows)]
 fn read_native_sudo() -> NativeSudo {
     use std::io::ErrorKind;
-    use std::path::PathBuf;
     use winreg::{
         RegKey,
         enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
     };
 
-    let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
+    let Some(program) = native_program() else {
         return NativeSudo::Unknown;
     };
-    match root.join("System32").join("sudo.exe").metadata() {
+    match program.metadata() {
         Ok(metadata) if metadata.is_file() => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return NativeSudo::Unsupported,
         _ => return NativeSudo::Unknown,
@@ -54,6 +53,103 @@ fn read_native_sudo() -> NativeSudo {
     match (configured, policy) {
         (Ok(configured), Ok(policy)) => interpret(configured, policy),
         _ => NativeSudo::Unknown,
+    }
+}
+
+#[cfg(windows)]
+fn native_program() -> Option<std::path::PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut path = [0; 1024];
+    // The system directory comes from Windows, including when inherited environment variables differ.
+    let length = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+    (0 < length && length < path.len())
+        .then(|| std::path::PathBuf::from(OsString::from_wide(&path[..length])).join("sudo.exe"))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn configure_windows_sudo(
+    window: tauri::WebviewWindow,
+) -> Result<NativeSudo, &'static str> {
+    crate::attachments::check_window(&window)?;
+    tauri::async_runtime::spawn_blocking(configure_inline)
+        .await
+        .map_err(|_| "sudo_configuration_failed")?
+}
+
+#[cfg(windows)]
+fn configure_inline() -> Result<NativeSudo, &'static str> {
+    use std::{mem::size_of, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0},
+        System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+        UI::Shell::{
+            SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        },
+    };
+
+    static CONFIGURATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _exclusive = CONFIGURATION
+        .try_lock()
+        .map_err(|_| "sudo_configuration_pending")?;
+    match read_native_sudo() {
+        NativeSudo::Inline => return Ok(NativeSudo::Inline),
+        NativeSudo::Disabled | NativeSudo::NewWindow | NativeSudo::InputDisabled => {}
+        _ => return Err("sudo_configuration_unavailable"),
+    }
+    let program = native_program().ok_or("sudo_configuration_unavailable")?;
+    let file: Vec<_> = program.as_os_str().encode_wide().chain([0]).collect();
+    let directory: Vec<_> = program
+        .parent()
+        .ok_or("sudo_configuration_unavailable")?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: windows::core::w!("runas").as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: windows::core::w!("config --enable normal").as_ptr(),
+        lpDirectory: directory.as_ptr(),
+        nShow: 0,
+        ..Default::default()
+    };
+    // Run the one fixed configuration action through UAC. No caller-supplied command,
+    // credentials or working directory cross the system authorization boundary.
+    unsafe {
+        if ShellExecuteExW(&mut info) == 0 {
+            return Err(
+                if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_CANCELLED as i32) {
+                    "sudo_authorization_denied"
+                } else {
+                    "sudo_configuration_failed"
+                },
+            );
+        }
+        if info.hProcess.is_null() {
+            return Err("sudo_configuration_unconfirmed");
+        }
+        let wait = WaitForSingleObject(info.hProcess, 30_000);
+        let mut exit_code = 1;
+        let exited =
+            wait == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut exit_code) != 0;
+        CloseHandle(info.hProcess);
+        if !exited {
+            return Err("sudo_configuration_unconfirmed");
+        }
+        if exit_code != 0 {
+            return Err("sudo_configuration_failed");
+        }
+    }
+    let effective = read_native_sudo();
+    if effective == NativeSudo::Inline {
+        Ok(effective)
+    } else {
+        Err("sudo_configuration_unconfirmed")
     }
 }
 

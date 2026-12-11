@@ -28,15 +28,25 @@
     },
     "nativeSudo": {
       "title": "Windows Sudo",
-      "checking": "Checking system setting…",
-      "unsupported": "Unavailable on this version of Windows.",
-      "disabled": "Available but disabled.",
-      "newWindow": "Configured to open a new window.",
-      "inputDisabled": "Configured without input.",
-      "inline": "Configured for inline execution.",
-      "policyRestricted": "Restricted by system policy.",
-      "unknown": "Couldn’t confirm the system setting.",
-      "scope": "This setting does not grant administrator access to Twinny."
+      "scope": "This setting does not grant administrator access to Twinny.",
+      "configure": "Enable inline mode",
+      "confirmation": "This changes Windows Sudo for the device and requires approval from Windows. Twinny will continue running under your current user.",
+      "authorize": "Continue to Windows authorization",
+      "cancel": "Cancel",
+      "waiting": "Waiting for Windows authorization and verification…",
+      "denied": "Authorization was declined.",
+      "unconfirmed": "The change could not be confirmed. Check the system setting before retrying.",
+      "failed": "Windows couldn’t apply the configuration.",
+      "states": {
+        "checking": "Checking system setting…",
+        "unsupported": "Unavailable on this version of Windows.",
+        "disabled": "Available but disabled.",
+        "newWindow": "Configured to open a new window.",
+        "inputDisabled": "Configured without input.",
+        "inline": "Configured for inline execution.",
+        "policyRestricted": "Restricted by system policy.",
+        "unknown": "Couldn’t confirm the system setting."
+      }
     },
     "lanFirewall": {
       "title": "Devices and local network",
@@ -624,15 +634,25 @@
     },
     "nativeSudo": {
       "title": "Windows Sudo",
-      "checking": "正在检查系统设置…",
-      "unsupported": "此 Windows 版本不支持原生 Sudo。",
-      "disabled": "系统支持，尚未启用。",
-      "newWindow": "已配置为在新窗口运行。",
-      "inputDisabled": "已配置为禁用输入。",
-      "inline": "已配置为内联运行。",
-      "policyRestricted": "系统策略限制内联运行。",
-      "unknown": "暂时无法确认系统设置。",
-      "scope": "这项系统设置不会为 Twinny 授予管理员权限。"
+      "scope": "这项系统设置不会为 Twinny 授予管理员权限。",
+      "configure": "启用内联模式",
+      "confirmation": "这项设置作用于此设备的 Windows Sudo，需要在 Windows 系统窗口中授权。Twinny 仍以你的当前用户身份运行。",
+      "authorize": "继续系统授权",
+      "cancel": "取消",
+      "waiting": "正在等待 Windows 授权并验证结果…",
+      "denied": "已拒绝系统授权。",
+      "unconfirmed": "暂时无法确认更改，请先检查系统设置再重试。",
+      "failed": "Windows 无法应用该配置。",
+      "states": {
+        "checking": "正在检查系统设置…",
+        "unsupported": "此 Windows 版本不支持原生 Sudo。",
+        "disabled": "系统支持，尚未启用。",
+        "newWindow": "已配置为在新窗口运行。",
+        "inputDisabled": "已配置为禁用输入。",
+        "inline": "已配置为内联运行。",
+        "policyRestricted": "系统策略限制内联运行。",
+        "unknown": "暂时无法确认系统设置。"
+      }
     },
     "lanFirewall": {
       "title": "设备与局域网",
