@@ -50,6 +50,72 @@ pub fn 解析配置域根(数据根: &Path) -> io::Result<PathBuf> {
     Ok(正式目录)
 }
 
+pub struct 受管配置域 {
+    pub 目录: PathBuf,
+    pub 引擎目录: PathBuf,
+}
+
+pub fn 准备受管配置域(
+    数据根: &Path,
+    配置域根: &Path,
+    名称: &str,
+    自定义数据根: bool,
+) -> io::Result<受管配置域> {
+    if !核验配置域名称(名称) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Twinny profile",
+        ));
+    }
+    let 目录 = 准备子目录(配置域根, 名称)?;
+    // 沿用默认域的原生 sessions 和已有自定义数据根、独立域的存放位置。
+    let 引擎目录 = if 名称 == "default" && !自定义数据根 {
+        数据根.to_path_buf()
+    } else {
+        准备子目录(&目录, "codex")?
+    };
+    准备子目录(&引擎目录, "sessions")?;
+    Ok(受管配置域 {
+        目录, 引擎目录
+    })
+}
+
+pub fn 打开指定受管配置域(名称: &str) -> io::Result<受管配置域> {
+    if !核验配置域名称(名称) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Twinny profile",
+        ));
+    }
+    let 自定义数据根 = std::env::var_os("TWINNY_DATA_DIR").is_some();
+    let 数据根 = 准备数据根()?;
+    let 配置域根 = 准备独立目录(解析配置域根(&数据根)?)?;
+    if 名称.starts_with("import-") {
+        let 导入目录 = 配置域根.join(名称);
+        核验目录祖先(&导入目录)?;
+        if crate::codex::会话导入::读取导入概要(&导入目录)?.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "imported Twinny profile not found",
+            ));
+        }
+    }
+    准备受管配置域(&数据根, &配置域根, 名称, 自定义数据根)
+}
+
+pub fn 核验配置域名称(名称: &str) -> bool {
+    !名称.is_empty()
+        && 名称.len() <= 32
+        && 名称
+            .bytes()
+            .all(|字节| 字节.is_ascii_lowercase() || 字节.is_ascii_digit() || 字节 == b'-')
+        && 名称.bytes().any(|字节| 字节.is_ascii_lowercase())
+        && !matches!(名称, "con" | "prn" | "aux" | "nul")
+        && !(名称.len() == 4
+            && (名称.starts_with("com") || 名称.starts_with("lpt"))
+            && 名称.as_bytes()[3].is_ascii_digit())
+}
+
 pub fn 解析设备信任目录(
     数据根: &Path, 旧应用数据: Option<&Path>
 ) -> io::Result<PathBuf> {
@@ -218,6 +284,16 @@ mod 测试 {
         assert_eq!(解析配置域根(&根).unwrap(), 旧配置域);
         assert_eq!(fs::read(&文件).unwrap(), b"original session");
         assert!(!新配置域.exists());
+
+        let 默认域 = 准备受管配置域(&根, &旧配置域, "default", false).unwrap();
+        assert_eq!(默认域.引擎目录, 根);
+        let 自定义默认域 = 准备受管配置域(&根, &旧配置域, "default", true).unwrap();
+        assert_eq!(自定义默认域.引擎目录, 旧配置域.join("default/codex"));
+        assert_eq!(fs::read(&文件).unwrap(), b"original session");
+        let 项目域 = 准备受管配置域(&根, &旧配置域, "wowtype", true).unwrap();
+        assert_eq!(项目域.引擎目录, 旧配置域.join("wowtype/codex"));
+        assert!(项目域.引擎目录.join("sessions").is_dir());
+        assert!(准备受管配置域(&根, &旧配置域, "../outside", true).is_err());
 
         准备独立目录(新设备信任.clone()).unwrap();
         let 旧设备信任 = 准备子目录(&根, "agent-link").unwrap();

@@ -1,8 +1,11 @@
 use std::{ffi::OsStr, path::Path};
 
-use twinny_core::agent_link::{本机查询, 项目范围};
+use twinny_core::{
+    agent_link::{本机查询, 项目范围},
+    data_directory::打开指定受管配置域,
+};
 
-const 用法: &str = "twinny-agent-link --codex-home <absolute directory> --project <absolute directory> <device|sessions|session|goal> [argument]";
+const 用法: &str = "twinny-agent-link <--codex-home absolute-directory|--managed-profile name> --project <absolute directory> <device|sessions|session|goal> [argument]";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -27,7 +30,9 @@ async fn 运行() -> Result<(), Box<dyn std::error::Error>> {
     let [域开关, 域, 项目开关, 项目, 命令, 尾项 @ ..] = 参数.as_slice() else {
         return Err(用法.into());
     };
-    if 域开关 != "--codex-home" || 项目开关 != "--project" {
+    if !matches!(域开关.to_str(), Some("--codex-home" | "--managed-profile"))
+        || 项目开关 != "--project"
+    {
         return Err(用法.into());
     }
     let 查询 = match (命令.to_str(), 尾项) {
@@ -58,7 +63,12 @@ async fn 运行() -> Result<(), Box<dyn std::error::Error>> {
         },
         _ => return Err(用法.into()),
     };
-    let 范围 = 项目范围::打开(Path::new(项目), Path::new(域))?;
+    let 域 = if 域开关 == "--managed-profile" {
+        打开指定受管配置域(解析_utf8(域)?)?.引擎目录
+    } else {
+        Path::new(域).to_path_buf()
+    };
+    let 范围 = 项目范围::打开(Path::new(项目), &域)?;
     let 结果 = 范围
         .查询(
             Path::new(if cfg!(windows) { "codex.exe" } else { "codex" }),
@@ -94,15 +104,15 @@ mod 局域网查询 {
         agent_trust::DeviceCapability,
     };
 
-    use super::解析_utf8;
+    use super::{打开指定受管配置域, 解析_utf8};
 
     pub const 用法: &str = concat!(
         "twinny-agent-link lan nodes <device-dir> [--bind <private-local-address>]\n",
         "twinny-agent-link lan rename <device-dir> <peer-key> <device-name>\n",
         "twinny-agent-link lan unpair <device-dir> <peer-key>\n",
         "twinny-agent-link lan <read-access|create-access|run-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
-        "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
+        "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home|--managed-profile name> <codex-executable> <approved-session-id>...\n",
+        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home|--managed-profile name> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
         "twinny-agent-link lan sessions <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> [--cursor <cursor>]\n",
         "twinny-agent-link lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]\n",
@@ -211,9 +221,17 @@ mod 局域网查询 {
                     }
                     _ => (None, 监听参数),
                 };
-                let [绑定, 设备目录, 项目, 工作树, 配置, 程序, 会话 @ ..] = 监听参数
-                else {
+                let [绑定, 设备目录, 项目, 工作树, 余项 @ ..] = 监听参数 else {
                     return Err(用法.into());
+                };
+                let (受管, 域, 程序, 会话) = match 余项 {
+                    [开关, 名称, 程序, 会话 @ ..] if 开关 == "--managed-profile" => {
+                        (true, 名称, 程序, 会话)
+                    }
+                    [配置, 程序, 会话 @ ..] if 配置 != "--managed-profile" => {
+                        (false, 配置, 程序, 会话)
+                    }
+                    _ => return Err(用法.into()),
                 };
                 let 会话 = 会话
                     .iter()
@@ -222,10 +240,15 @@ mod 局域网查询 {
                 if !启用创建 && 会话.is_empty() {
                     return Err(用法.into());
                 }
+                let 配置 = if 受管 {
+                    打开指定受管配置域(解析_utf8(域)?)?.引擎目录
+                } else {
+                    Path::new(域).to_path_buf()
+                };
                 let mut 项目 = RemoteProject::open(
                     解析_utf8(项目)?.to_owned(),
                     Path::new(工作树),
-                    Path::new(配置),
+                    &配置,
                     Path::new(程序),
                     会话,
                 )?;

@@ -59,6 +59,8 @@ Queue 接收并持久化待发消息，后续在合法边界派发。Steer 仅�
 
 #### 局域网托管任务
 
+在桌面与接收服务上使用相同的 Twinny 数据根和具名配置域，就能从本机工作台打开获准会话，沿用同一份官方会话历史。接收服务在工作树之后传入 `--managed-profile <名称>`，本机只读查询也支持同一选项。桌面在「设置 → 项目」选择该配置域后按提示重启。自定义数据根在两个进程使用相同的 `TWINNY_DATA_DIR`。显式 `CODEX_HOME` 路径部署继续使用原目录。活动轮次由接收服务持有，目录显示无法替代活动事件同步。
+
 使用 `agent-link-lan` 构建功能启用 CLI。接收端以 `lan serve --allow-create --require-runtime <provider> <model> <effort> --allow-run` 加上本机绑定、设备目录、项目标识、工作树、配置域及 Codex 可执行文件启动。部署者通过 `create-access` 和 `run-access` 分别授予项目权限。任务派发、入队和活动轮次控制仅操作由同一已认证设备在该项目创建、且运行组合匹配的会话。主机核对官方恢复回执和工作区沙箱。
 
 在无需 Node.js 的宿主上，将官方 Codex 原生可执行文件所在目录加入本机查询的 `PATH`，并将该可执行文件的绝对路径交给 `lan serve`。既有 npm 安装提供的 `codex` 脚本入口仍依赖 Node.js。

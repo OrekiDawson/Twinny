@@ -8,7 +8,8 @@ use tauri::Manager;
 use twinny_core::data_directory::核验外部域隔离;
 use twinny_core::{
     data_directory::{
-        准备子目录, 准备数据根, 准备独立目录, 解析设备信任目录, 解析配置域根
+        准备受管配置域, 准备子目录, 准备数据根, 准备独立目录, 核验配置域名称, 解析设备信任目录,
+        解析配置域根,
     },
     project_directory::待建绝对路径,
 };
@@ -78,14 +79,10 @@ impl 运行域 {
             None
         };
         let 配置目录 = 准备子目录(&准备子目录(&配置目录, "profiles")?, &配置域名称)?;
-        let 配置域目录 = 准备子目录(&配置域根, &配置域名称)?;
-        // 默认域使用引擎原生 sessions 子目录。显式数据根和导入域继续使用各自的现有布局。
-        let 引擎配置目录 = if 配置域名称 == "default" && 自定义数据.is_none() {
-            数据目录.clone()
-        } else {
-            准备子目录(&配置域目录, "codex")?
-        };
-        准备子目录(&引擎配置目录, "sessions")?;
+        let 受管配置域 =
+            准备受管配置域(&数据目录, &配置域根, &配置域名称, 自定义数据.is_some())?;
+        let 配置域目录 = 受管配置域.目录;
+        let 引擎配置目录 = 受管配置域.引擎目录;
         let 受管运行时 = 准备子目录(&数据目录, "runtime")?;
         let 内嵌运行时 = 系统路径.resource_dir()?.join("runtime");
         let 指定引擎 = std::env::var_os("TWINNY_CODEX_BINARY")
@@ -170,19 +167,33 @@ pub(crate) fn 读取有效启动配置域(
     配置: &Path, 配置域根: &Path
 ) -> io::Result<String> {
     let 名称 = 读取启动配置域(配置)?;
-    if 名称 != "default" {
-        let 配置域 = 配置域根.join(&名称);
-        if !名称.starts_with("import-")
-            || !配置域.symlink_metadata()?.is_dir()
-            || twinny_core::codex::会话导入::读取导入概要(&配置域)?.is_none()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "所选启动配置域不可用",
-            ));
-        }
+    if !配置域可选(配置域根, &名称) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "所选启动配置域不可用",
+        ));
     }
     Ok(名称)
+}
+
+pub(crate) fn 配置域可选(根: &Path, 名称: &str) -> bool {
+    if !核验配置域名称(名称) {
+        return false;
+    }
+    if 名称 == "default" {
+        return true;
+    }
+    let 目录 = 根.join(名称);
+    if !目录.symlink_metadata().is_ok_and(|属性| 属性.is_dir()) {
+        return false;
+    }
+    if 名称.starts_with("import-") {
+        return twinny_core::codex::会话导入::读取导入概要(&目录).is_ok_and(|记录| 记录.is_some());
+    }
+    let 引擎目录 = 目录.join("codex");
+    [&引擎目录, &引擎目录.join("sessions")]
+        .into_iter()
+        .all(|路径| 路径.symlink_metadata().is_ok_and(|属性| 属性.is_dir()))
 }
 
 fn 读取启动配置域(配置: &Path) -> io::Result<String> {
@@ -248,19 +259,6 @@ fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn 核验配置域名称(名称: &str) -> bool {
-    !名称.is_empty()
-        && 名称.len() <= 32
-        && 名称
-            .bytes()
-            .all(|字节| 字节.is_ascii_lowercase() || 字节.is_ascii_digit() || 字节 == b'-')
-        && 名称.bytes().any(|字节| 字节.is_ascii_lowercase())
-        && !matches!(名称, "con" | "prn" | "aux" | "nul")
-        && !(名称.len() == 4
-            && (名称.starts_with("com") || 名称.starts_with("lpt"))
-            && 名称.as_bytes()[3].is_ascii_digit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +279,29 @@ mod tests {
         ] {
             assert!(!核验配置域名称(无效名称));
         }
+    }
+
+    #[test]
+    fn 可切换已创建的受管配置域及保留导入验证() {
+        let 目录 = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("twinny-select-managed-{}", std::process::id()));
+        fs::create_dir(&目录).unwrap();
+        assert!(!配置域可选(&目录, "wowtype"));
+        assert!(!配置域可选(&目录, "../unrelated"));
+        fs::create_dir_all(目录.join("wowtype/codex/sessions")).unwrap();
+        assert!(配置域可选(&目录, "wowtype"));
+        let 启动 = 目录.join("selection");
+        fs::write(
+            &启动, "wowtype
+",
+        )
+        .unwrap();
+        assert_eq!(读取有效启动配置域(&启动, &目录).unwrap(), "wowtype");
+        fs::create_dir_all(目录.join("import-invalid/codex/sessions")).unwrap();
+        assert!(!配置域可选(&目录, "import-invalid"));
+        fs::remove_dir_all(目录).unwrap();
     }
 
     #[cfg(windows)]

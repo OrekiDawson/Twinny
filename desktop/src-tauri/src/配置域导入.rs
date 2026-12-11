@@ -14,7 +14,7 @@ use twinny_core::codex::{
     会话导入::{会话导入暂存, 暂存会话导入, 读取导入概要},
 };
 
-use crate::runtime_domain::{核验配置域名称, 读取有效启动配置域, 运行域};
+use crate::runtime_domain::{读取有效启动配置域, 运行域, 配置域可选};
 
 #[derive(Default)]
 pub(crate) struct 配置域修改(tokio::sync::Mutex<()>);
@@ -58,19 +58,25 @@ pub(crate) async fn native_profiles(
             let Ok(名称) = 项.file_name().into_string() else {
                 continue;
             };
-            if 名称.starts_with("import-")
-                && 核验配置域名称(&名称)
-                && 项.file_type().is_ok_and(|类型| 类型.is_dir())
-                && let Ok(Some(记录)) = 读取导入概要(&项.path())
-            {
-                配置域.push(配置域条目 {
-                    id: 名称,
-                    created_at: Some(记录.created_at),
-                    sessions: Some(记录.sessions),
-                });
+            if 名称 == "default" || !配置域可选(&配置域根, &名称) {
+                continue;
             }
+            let 记录 = if 名称.starts_with("import-") {
+                读取导入概要(&项.path()).map_err(|_| "profile_unavailable")?
+            } else {
+                None
+            };
+            配置域.push(配置域条目 {
+                id: 名称,
+                created_at: 记录.as_ref().map(|概要| 概要.created_at),
+                sessions: 记录.as_ref().map(|概要| 概要.sessions),
+            });
         }
-        配置域[1..].sort_by_key(|项| std::cmp::Reverse(项.created_at));
+        配置域[1..].sort_by(|甲, 乙| {
+            乙.created_at
+                .cmp(&甲.created_at)
+                .then_with(|| 甲.id.cmp(&乙.id))
+        });
         if !配置域.iter().any(|项| 项.id == 当前) {
             配置域.push(配置域条目 {
                 id: 当前.clone(),
@@ -110,16 +116,10 @@ pub(crate) async fn select_native_profile(
     if domain.强制配置域 {
         return Err("profile_overridden");
     }
-    if !核验配置域名称(&id) || (id != "default" && !id.starts_with("import-")) {
-        return Err("profile_invalid");
-    }
-    let 目标 = domain.配置域根.join(&id);
+    let 根 = domain.配置域根.clone();
     let 启动 = domain.启动配置文件.clone();
     tokio::task::spawn_blocking(move || {
-        if id != "default"
-            && !(目标.symlink_metadata().is_ok_and(|属性| 属性.is_dir())
-                && 读取导入概要(&目标).is_ok_and(|记录| 记录.is_some()))
-        {
+        if !配置域可选(&根, &id) {
             return Err("profile_invalid");
         }
         保存启动选择(&启动, &id).map_err(|_| "profile_save_failed")
