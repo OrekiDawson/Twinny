@@ -132,24 +132,29 @@ fn matches_settings(event: &Value, id: &str, requested: &Value) -> Option<bool> 
             && (!workspace
                 || (policy["networkAccess"] == json!(false)
                     && workspace_root_matches(
+                        &actual["cwd"],
                         &policy["writableRoots"],
                         &expected["writableRoots"],
                     ))),
     )
 }
 
-fn workspace_root_matches(actual: &Value, expected: &Value) -> bool {
-    let (Some(actual), Some(expected)) = (actual.as_array(), expected[0].as_str()) else {
+fn workspace_root_matches(cwd: &Value, actual: &Value, expected: &Value) -> bool {
+    let (Some(cwd), Some(actual), Some(expected)) =
+        (cwd.as_str(), actual.as_array(), expected[0].as_str())
+    else {
         return false;
     };
-    actual.len() == 1
-        && actual[0].as_str().is_some_and(|path| {
-            std::path::Path::new(path) == std::path::Path::new(expected)
-                || (cfg!(windows)
-                    && path
-                        .trim_start_matches(r"\\?\")
-                        .eq_ignore_ascii_case(expected.trim_start_matches(r"\\?\")))
-        })
+    let matches = |path: &str| {
+        std::path::Path::new(path) == std::path::Path::new(expected)
+            || (cfg!(windows)
+                && path
+                    .trim_start_matches(r"\\?\")
+                    .eq_ignore_ascii_case(expected.trim_start_matches(r"\\?\")))
+    };
+    // Newer Codex omits the working directory from additional writable roots.
+    matches(cwd)
+        && (actual.is_empty() || (actual.len() == 1 && actual[0].as_str().is_some_and(matches)))
 }
 
 #[cfg(test)]
@@ -164,11 +169,17 @@ mod tests {
         let mut event = json!({"method":"thread/settings/updated","params":{
             "threadId":"target","threadSettings":expected.clone()
         }});
+        event["params"]["threadSettings"]["cwd"] = json!("/project");
         assert_eq!(matches_settings(&event, "other", &expected), None);
         assert_eq!(matches_settings(&event, "target", &expected), Some(true));
         event["params"]["threadSettings"]["sandboxPolicy"]["networkAccess"] = json!(true);
         assert_eq!(matches_settings(&event, "target", &expected), Some(false));
         event["params"]["threadSettings"]["sandboxPolicy"]["networkAccess"] = json!(false);
+        event["params"]["threadSettings"]["sandboxPolicy"]["writableRoots"] = json!([]);
+        assert_eq!(matches_settings(&event, "target", &expected), Some(true));
+        event["params"]["threadSettings"]["cwd"] = json!("/other");
+        assert_eq!(matches_settings(&event, "target", &expected), Some(false));
+        event["params"]["threadSettings"]["cwd"] = json!("/project");
         event["params"]["threadSettings"]["sandboxPolicy"]["writableRoots"] =
             json!(["/project", "/other"]);
         assert_eq!(matches_settings(&event, "target", &expected), Some(false));
