@@ -720,7 +720,9 @@ function App() {
     catch { if (selectedChat.current === id) setHistoryError(true); }
     finally { if (selectedChat.current === id) setOpening(false); }
   }
-  const [本机接收活动, 保存本机接收活动] = useState<{ 会话: string; 记录: 远端活动记录 } | null>(null);
+  type 本机活动 = { 会话: string; 轮次: string; 记录: 远端活动记录 };
+  const [本机接收活动, 保存本机接收活动] = useState<本机活动 | null>(null);
+  const 本机活动游标 = useRef<本机活动 | null>(null);
   const 观察会话编号 = history?.id;
   const 等待其他写入方 = turnError === "turnBusy";
   useEffect(() => {
@@ -743,19 +745,27 @@ function App() {
           已见运行 = true;
           setTurnError(之前 => 之前 ?? "turnBusy");
           观察间隔 = 900;
-          const 快照 = await invoke<{ sessionId: string; turnId: string; page: 远端活动页 } | null>(
-            "local_agent_activity", { id },
-          );
-          if (!当前会话() || 快照?.sessionId !== id) return;
-          const 范围 = JSON.stringify([id, 快照.turnId]);
-          保存本机接收活动(之前 => {
-            const 现有 = 之前?.记录.范围 === 范围 ? 之前.记录
+          const 已见 = 本机活动游标.current?.会话 === id ? 本机活动游标.current : null;
+          const 结果 = await invoke<
+            { state: "absent" | "unchanged" }
+            | { state: "updated"; snapshot: { sessionId: string; turnId: string; page: 远端活动页 } }
+          >("local_agent_activity", { id, turnId: 已见?.轮次 ?? null, cursor: 已见?.记录.游标 ?? 0 });
+          if (!当前会话()) return;
+          if (结果.state === "absent") {
+            if (本机活动游标.current?.会话 === id) {
+              本机活动游标.current = null;
+              保存本机接收活动(null);
+            }
+          } else if (结果.state === "updated" && 结果.snapshot.sessionId === id) {
+            const { turnId: 轮次, page: 页 } = 结果.snapshot;
+            const 范围 = JSON.stringify([id, 轮次]);
+            const 现有 = 已见?.记录.范围 === 范围 ? 已见.记录
               : { 范围, 游标: 0, 缺失: false, 条目: new Map(), 待衔接: new Set<string>() };
-            if (快照.page.nextCursor <= 现有.游标) return 之前;
-            const 首条 = 快照.page.events[0];
-            const 已跨过 = !!首条 && 首条.cursor > 现有.游标 + 1;
-            return { 会话: id, 记录: 合并远端活动(现有, { ...快照.page, lost: 已跨过 }) };
-          });
+            if (页.nextCursor <= 现有.游标) return;
+            const 活动 = { 会话: id, 轮次, 记录: 合并远端活动(现有, 页) };
+            本机活动游标.current = 活动;
+            保存本机接收活动(活动);
+          }
         } else if (状态 === "unknown" && 已见运行) {
           setTurnError(之前 => 之前 === "turnBusy" ? "turnUnknown" : 之前);
         } else if (状态 === "ready" && (已见运行 || (已读?.id === id && 已读.revision !== 版本))) {
@@ -774,7 +784,10 @@ function App() {
           const 已保存 = await 读取.结果;
           if (!当前会话() || (本地会话代数.current.get(id) ?? 0) !== 读取.本地代数) return;
           已见运行 = false;
-          保存本机接收活动(之前 => 之前?.会话 === id ? null : 之前);
+          if (本机活动游标.current?.会话 === id) {
+            本机活动游标.current = null;
+            保存本机接收活动(null);
+          }
           已读会话修订.current = { id, revision: 版本 };
           setHistory(之前 => 之前?.id === id ? 已保存 : 之前);
           setTurnError(之前 => 之前 === "turnBusy" ? null : 之前);

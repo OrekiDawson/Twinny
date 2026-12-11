@@ -10,15 +10,19 @@ use twinny_core::{
 #[tauri::command]
 pub async fn local_agent_activity(
     id: String,
+    turn_id: Option<String>,
+    cursor: u64,
     window: tauri::WebviewWindow,
     domain: tauri::State<'_, crate::运行域>,
-) -> Result<Option<serde_json::Value>, &'static str> {
+) -> Result<twinny_core::本机活动读取, &'static str> {
     crate::attachments::check_window(&window)?;
     let 配置域 = domain.引擎配置目录.clone();
-    tokio::task::spawn_blocking(move || twinny_core::读取本机活动(&配置域, &id))
-        .await
-        .map_err(|_| "activity_unavailable")?
-        .map_err(|_| "activity_unavailable")
+    tokio::task::spawn_blocking(move || {
+        twinny_core::读取本机活动(&配置域, &id, turn_id.as_deref(), cursor)
+    })
+    .await
+    .map_err(|_| "activity_unavailable")?
+    .map_err(|_| "activity_unavailable")
 }
 
 fn device_directory(window: &tauri::WebviewWindow) -> Result<PathBuf, &'static str> {

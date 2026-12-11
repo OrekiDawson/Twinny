@@ -10,7 +10,7 @@ pub mod agent_device_identity;
 #[cfg(feature = "agent-link-lan")]
 mod agent_lan_activity;
 #[cfg(feature = "agent-link-lan")]
-pub use agent_lan_activity::读取本机活动;
+pub use agent_lan_activity::{本机活动读取, 读取本机活动};
 #[cfg(all(feature = "agent-link-lan", any(windows, unix)))]
 pub mod agent_lan_client;
 #[cfg(feature = "agent-link-lan")]

@@ -1,8 +1,9 @@
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -16,6 +17,46 @@ const MAX_EVENTS: usize = 384;
 const MAX_TEXT_CHARS: usize = 320;
 const 本机活动保留数: usize = 96;
 const 本机活动字节上限: u64 = 256 * 1024;
+
+const 本机活动目录: &str = "twinny-local-activity";
+const 投影头上限: u64 = 160;
+
+fn 核验本机活动目录(
+    配置域: &Path, 可创建: bool
+) -> io::Result<(PathBuf, Option<File>)> {
+    let 目录 = 配置域.join(本机活动目录);
+    #[cfg(windows)]
+    {
+        if 可创建 {
+            match twinny_win_process::创建设备目录(&目录) {
+                Ok(()) => {}
+                Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(错误) => return Err(错误),
+            }
+        }
+        let 句柄 = twinny_win_process::打开设备目录(&目录)?;
+        Ok((目录, Some(句柄)))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        if 可创建 {
+            match fs::DirBuilder::new().mode(0o700).create(&目录) {
+                Ok(()) => {}
+                Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(错误) => return Err(错误),
+            }
+        }
+        let 属性 = fs::symlink_metadata(&目录)?;
+        if !属性.is_dir()
+            || 属性.uid() != nix::unistd::geteuid().as_raw()
+            || 属性.mode() & 0o077 != 0
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok((目录, None))
+    }
+}
 
 fn 活动路径(配置域: &Path, 会话: &str) -> (PathBuf, PathBuf) {
     let 前缀 = 配置域.join(format!(
@@ -34,11 +75,14 @@ struct 活动文件 {
     标记: PathBuf,
     发布锁: Option<File>,
     _写入权: File,
+    _私有目录: Option<File>,
+    轮次: String,
 }
 
 impl 活动文件 {
     fn 打开(配置域: &Path, 会话: &str, 轮次: &str) -> io::Result<Self> {
-        let (数据, 锁) = 活动路径(配置域, 会话);
+        let (目录, 私有目录) = 核验本机活动目录(配置域, true)?;
+        let (数据, 锁) = 活动路径(&目录, 会话);
         let 写入权 = OpenOptions::new()
             .read(true)
             .write(true)
@@ -64,25 +108,39 @@ impl 活动文件 {
             标记,
             发布锁: Some(文件),
             _写入权: 写入权,
+            _私有目录: 私有目录,
+            轮次: 轮次.to_owned(),
         })
     }
 
     fn 发布(&self, 内容: &Value) -> io::Result<()> {
         let 字节 = serde_json::to_vec(内容)?;
-        if 字节.len() as u64 > 本机活动字节上限 {
+        let 游标 = 内容
+            .pointer("/page/nextCursor")
+            .and_then(Value::as_u64)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let 头 = format!("{} {游标}\n", self.轮次);
+        if 头.len() as u64 > 投影头上限 || (头.len() + 字节.len()) as u64 > 本机活动字节上限
+        {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let 临时 = self
             .数据
             .with_extension(format!("{}.tmp", std::process::id()));
         let 保存 = (|| {
-            let mut 文件 = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&临时)?;
-            let 写入 = 文件.write_all(&字节);
+            let mut 选项 = OpenOptions::new();
+            选项.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                选项.mode(0o600);
+            }
+            let mut 文件 = 选项.open(&临时)?;
+            #[cfg(windows)]
+            twinny_win_process::核验设备存储权限(&文件)?;
+            文件.write_all(头.as_bytes())?;
+            文件.write_all(&字节)?;
             drop(文件);
-            写入?;
             fs::rename(&临时, &self.数据)
         })();
         if 保存.is_err() {
@@ -110,9 +168,26 @@ pub(crate) async fn 推送本机活动(
     轮次: String,
     mut 待保存: watch::Receiver<Option<Value>>,
 ) -> io::Result<()> {
-    let mut 文件 = tokio::task::spawn_blocking(move || 活动文件::打开(&配置域, &会话, &轮次))
-        .await
-        .map_err(io::Error::other)??;
+    let 截止 = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut 文件 = loop {
+        if 待保存.has_changed().is_err() {
+            return Ok(());
+        }
+        let (配置域, 会话, 轮次) = (配置域.clone(), 会话.clone(), 轮次.clone());
+        match tokio::task::spawn_blocking(move || 活动文件::打开(&配置域, &会话, &轮次))
+            .await
+            .map_err(io::Error::other)?
+        {
+            Ok(文件) => break 文件,
+            Err(错误)
+                if 错误.kind() == io::ErrorKind::WouldBlock
+                    && tokio::time::Instant::now() < 截止 =>
+            {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            Err(错误) => return Err(错误),
+        }
+    };
     while 待保存.changed().await.is_ok() {
         let 内容 = 待保存.borrow_and_update().clone();
         if let Some(内容) = 内容 {
@@ -126,52 +201,107 @@ pub(crate) async fn 推送本机活动(
         .map_err(io::Error::other)
 }
 
-/// 本机工作台只读取当前受管配置域的限长投影。没有活动发布者时忽略残留文件。
-pub fn 读取本机活动(配置域: &Path, 会话: &str) -> io::Result<Option<Value>> {
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", content = "snapshot", rename_all = "camelCase")]
+pub enum 本机活动读取 {
+    #[serde(rename = "absent")]
+    无活动,
+    #[serde(rename = "unchanged")]
+    无变化,
+    #[serde(rename = "updated")]
+    有更新(Value),
+}
+
+/// 按客户端已读的轮次及游标核对文件头。未改动时只读取头并确认发布者仍在。
+pub fn 读取本机活动(
+    配置域: &Path,
+    会话: &str,
+    已见轮次: Option<&str>,
+    已见游标: u64,
+) -> io::Result<本机活动读取> {
     let 会话 = 规范会话标识(会话).map_err(|_| io::ErrorKind::InvalidInput)?;
-    let (数据, _) = 活动路径(配置域, &会话);
-    let 文件 = match File::open(&数据) {
-        Ok(文件) => 文件,
-        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(None),
+    let (目录, _私有目录) = match 核验本机活动目录(配置域, false) {
+        Ok(结果) => 结果,
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(本机活动读取::无活动),
         Err(错误) => return Err(错误),
     };
-    let mut 字节 = Vec::new();
-    文件.take(本机活动字节上限 + 1).read_to_end(&mut 字节)?;
-    if 字节.len() as u64 > 本机活动字节上限 {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let 快照: Value = serde_json::from_slice(&字节)?;
-    let 首游标 = 快照
-        .pointer("/page/events/0/cursor")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            快照
-                .pointer("/page/nextCursor")
-                .and_then(Value::as_u64)
-                .map(|值| 值.saturating_add(1))
-        });
-    if 快照["sessionId"] != 会话
-        || !快照["turnId"].as_str().is_some_and(合法轮次)
-        || !首游标.is_some_and(|游标| {
-            校验事件页(&快照["page"], 游标.saturating_sub(1), 本机活动保留数)
-        })
+    let (数据, _) = 活动路径(&目录, &会话);
+    let mut 选项 = OpenOptions::new();
+    选项.read(true);
+    #[cfg(windows)]
     {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        选项.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let 文件 = match 选项.open(&数据) {
+        Ok(文件) => 文件,
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(本机活动读取::无活动),
+        Err(错误) => return Err(错误),
+    };
+    let 属性 = 文件.metadata()?;
+    if !属性.is_file() || 属性.len() > 本机活动字节上限 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let 标记 = 发布锁路径(
-        &数据,
-        快照["turnId"].as_str().ok_or(io::ErrorKind::InvalidData)?,
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if 属性.uid() != nix::unistd::geteuid().as_raw() || 属性.mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    #[cfg(windows)]
+    twinny_win_process::核验设备存储权限(&文件)?;
+    let mut 输入 = BufReader::with_capacity(投影头上限 as usize, 文件);
+    let mut 头 = String::new();
+    let 已读 = (&mut 输入).take(投影头上限).read_line(&mut 头)?;
+    let (轮次, 游标) = 头
+        .strip_suffix('\n')
+        .and_then(|值| 值.split_once(' '))
+        .and_then(|(轮次, 游标)| 游标.parse::<u64>().ok().map(|游标| (轮次, 游标)))
+        .filter(|(轮次, _)| 合法轮次(轮次))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let 标记 = 发布锁路径(&数据, 轮次);
     let 文件 = match OpenOptions::new().read(true).write(true).open(标记) {
         Ok(文件) => 文件,
-        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(本机活动读取::无活动),
         Err(错误) => return Err(错误),
     };
     match 文件.try_lock() {
-        Ok(()) => Ok(None),
-        Err(TryLockError::WouldBlock) => Ok(Some(快照)),
-        Err(错误) => Err(错误.into()),
+        Ok(()) => return Ok(本机活动读取::无活动),
+        Err(TryLockError::WouldBlock) => {}
+        Err(错误) => return Err(错误.into()),
     }
+    if 已见轮次 == Some(轮次) && 已见游标 == 游标 {
+        return Ok(本机活动读取::无变化);
+    }
+    let mut 字节 = Vec::new();
+    let 剩余上限 = 本机活动字节上限 - 已读 as u64;
+    输入.take(剩余上限 + 1).read_to_end(&mut 字节)?;
+    if 字节.len() as u64 > 剩余上限 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut 快照: Value = serde_json::from_slice(&字节)?;
+    let 页 = &快照["page"];
+    let 首游标 = 页.pointer("/events/0/cursor").and_then(Value::as_u64);
+    if 快照["sessionId"] != 会话
+        || 快照["turnId"] != 轮次
+        || 页["nextCursor"] != 游标
+        || !首游标.is_some_and(|游标| 校验事件页(页, 游标.saturating_sub(1), 本机活动保留数))
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let 连续游标 = if 已见轮次 == Some(轮次) {
+        已见游标
+    } else {
+        0
+    };
+    快照["page"]["lost"] =
+        serde_json::json!(首游标.unwrap_or_default() > 连续游标.saturating_add(1));
+    if let Some(事件) = 快照["page"]["events"].as_array_mut() {
+        事件.retain(|项| 项["cursor"].as_u64().is_some_and(|值| 值 > 连续游标));
+    }
+    Ok(本机活动读取::有更新(快照))
 }
 
 #[derive(Serialize)]
@@ -357,19 +487,19 @@ pub(crate) fn valid_page(value: &Value, after: u64) -> bool {
     校验事件页(value, after, 24)
 }
 
-fn 校验事件页(value: &Value, after: u64, 上限: usize) -> bool {
+fn 校验事件页(活动页: &Value, 此前游标: u64, 上限: usize) -> bool {
     let (Some(events), Some(next), Some(lost), Some(more)) = (
-        value["events"].as_array(),
-        value["nextCursor"].as_u64(),
-        value["lost"].as_bool(),
-        value["hasMore"].as_bool(),
+        活动页["events"].as_array(),
+        活动页["nextCursor"].as_u64(),
+        活动页["lost"].as_bool(),
+        活动页["hasMore"].as_bool(),
     ) else {
         return false;
     };
     if events.len() > 上限 || (events.is_empty() && (lost || more)) {
         return false;
     }
-    let mut cursor = after;
+    let mut cursor = 此前游标;
     for (index, event) in events.iter().enumerate() {
         let Some(number) = event["cursor"].as_u64() else {
             return false;
@@ -453,7 +583,10 @@ mod tests {
         assert!(活动.本机快照(会话, 轮次, &mut 已发送).is_none());
         let 文件 = 活动文件::打开(&根, 会话, 轮次).unwrap();
         文件.发布(&快照).unwrap();
-        let 读回 = 读取本机活动(&根, 会话).unwrap().unwrap();
+        let 本机活动读取::有更新(读回) = 读取本机活动(&根, 会话, None, 0).unwrap()
+        else {
+            panic!("活动发布后应能读取");
+        };
         assert_eq!(读回["turnId"], 轮次);
         assert_eq!(
             读回["page"]["events"].as_array().unwrap().len(),
@@ -461,13 +594,50 @@ mod tests {
         );
         assert_eq!(读回["page"]["events"][0]["cursor"], 5);
         assert_eq!(读回["page"]["nextCursor"], 100);
-        assert!(读取本机活动(&根, 其他).unwrap().is_none());
+        assert_eq!(读回["page"]["lost"], true);
+        assert!(matches!(
+            读取本机活动(&根, 会话, Some(轮次), 100).unwrap(),
+            本机活动读取::无变化
+        ));
+        let 本机活动读取::有更新(增量) = 读取本机活动(&根, 会话, Some(轮次), 99).unwrap()
+        else {
+            panic!("应返回游标之后的事件");
+        };
+        assert_eq!(增量["page"]["events"].as_array().unwrap().len(), 1);
+        assert_eq!(增量["page"]["lost"], false);
+        assert!(matches!(
+            读取本机活动(&根, 其他, None, 0).unwrap(),
+            本机活动读取::无活动
+        ));
 
-        let (路径, _) = 活动路径(&根, 会话);
+        let 数据路径 = 文件.数据.clone();
+        let 残留内容 = fs::read(&数据路径).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            assert_eq!(fs::metadata(&数据路径).unwrap().mode() & 0o777, 0o600);
+            let 目录 = 根.join(本机活动目录);
+            fs::set_permissions(&目录, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(
+                读取本机活动(&根, 会话, None, 0).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            fs::set_permissions(&目录, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         drop(文件);
-        assert!(!路径.exists());
-        fs::write(&路径, serde_json::to_vec(&快照).unwrap()).unwrap();
-        assert!(读取本机活动(&根, 会话).unwrap().is_none());
+        assert!(!数据路径.exists());
+        let mut 选项 = OpenOptions::new();
+        选项.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            选项.mode(0o600);
+        }
+        选项.open(&数据路径).unwrap().write_all(&残留内容).unwrap();
+        assert!(matches!(
+            读取本机活动(&根, 会话, Some(轮次), 100).unwrap(),
+            本机活动读取::无活动
+        ));
         fs::remove_dir_all(根).unwrap();
     }
 
@@ -495,6 +665,59 @@ mod tests {
         assert!(!页.to_string().contains("sensitive fixture"));
         页["events"][0]["exitCode"] = serde_json::json!(0);
         assert!(!valid_page(&页, 0));
+    }
+
+    #[tokio::test]
+    async fn 后续轮次等待先前发布者释放写锁() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 = std::env::temp_dir().join(format!(
+            "twinny-activity-handoff-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        fs::create_dir(&根).unwrap();
+        let 会话 = "019c0000-0000-7000-8000-000000000013";
+        let 上一轮 = 活动文件::打开(&根, 会话, "previous").unwrap();
+        let (发送, 接收) = watch::channel(None);
+        let 任务 = tokio::spawn(推送本机活动(
+            根.clone(),
+            会话.into(),
+            "next".into(),
+            接收,
+        ));
+        发送.send_replace(Some(serde_json::json!({
+            "sessionId": 会话, "turnId": "next",
+            "page": {"nextCursor": 1, "lost": false, "hasMore": false, "events": [
+                {"cursor": 1, "kind": "messageDelta", "itemId": "response", "text": "next", "truncated": false}
+            ] }
+        })));
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert!(!任务.is_finished());
+        drop(上一轮);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    读取本机活动(&根, 会话, None, 0).unwrap(),
+                    本机活动读取::有更新(_)
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(发送);
+        tokio::time::timeout(Duration::from_secs(3), 任务)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            读取本机活动(&根, 会话, Some("next"), 1).unwrap(),
+            本机活动读取::无活动
+        ));
+        fs::remove_dir_all(根).unwrap();
     }
 
     #[test]
