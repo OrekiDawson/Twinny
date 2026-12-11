@@ -36,9 +36,12 @@ def 构造归档(版本, 额外=None):
     return 数据.getvalue()
 
 
-def 构造AgentLink测试归档(根, 发行目录, 版本):
+def 构造AgentLink测试归档(根, 发行目录, 版本, *, 含许可正文=True):
     声明 = 根 / "notices.txt"
-    声明.write_bytes(b"Twinny Agent Link third-party notices\nhttps://crates.io/crates/iroh/1.6.0\n")
+    许可 = (Path(__file__).resolve().parents[1] / "LICENSE").read_bytes()
+    标题 = b"Twinny Agent Link third-party notices\n"
+    段落 = 发行._AgentLink许可分隔.encode("ascii") + b"MIT License (MIT)\n- iroh 1.6.0 https://crates.io/crates/iroh/1.6.0\n\n"
+    声明.write_bytes(标题 + 段落 + (许可 if 含许可正文 else b""))
     for 目标, 扩展名 in 发行._AgentLink平台.values():
         原生 = 根 / f"native-{目标}"
         原生.mkdir()
@@ -153,6 +156,13 @@ class 发行测试(unittest.TestCase):
             摘要.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 发行.读取归档(版本, 根, 包含AgentLink=True)
+
+    def test_AgentLink拒绝许可证只有标题和依赖链接(self):
+        with tempfile.TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            构造AgentLink测试归档(根, 根, "1.0.0-alpha.1", 含许可正文=False)
+            with self.assertRaisesRegex(ValueError, "缺少依赖或许可正文"):
+                发行.读取AgentLink发行("1.0.0-alpha.1", 根)
 
     def test_Git索引与工作树换行(self):
         with tempfile.TemporaryDirectory() as 临时目录:

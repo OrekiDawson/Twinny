@@ -204,10 +204,9 @@ jobs:
 
       - name: 验证便携 Agent Link 独立启动
         if: runner.os == 'Windows' || runner.os == 'Linux'
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ needs.build.outputs.version }}
-        run: uv run --locked python scripts/发行渠道.py smoke-agent-link $env:RELEASE_VERSION artifacts
+        uses: ./.github/actions/smoke-agent-link
+        with:
+          version: ${{ needs.build.outputs.version }}
 
   provider_acceptance:
     name: 核对候选 Provider 验收

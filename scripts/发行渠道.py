@@ -39,6 +39,8 @@ _条目上限 = 100000
 _扩展头上限 = 1024 * 1024
 _AgentLink摘要文件 = "SHA256SUMS-agent-link"
 _AgentLink第三方许可 = "THIRD-PARTY-NOTICES.txt"
+_AgentLink声明标题 = "Twinny Agent Link third-party notices"
+_AgentLink许可分隔 = "\n" + "=" * 78 + "\n"
 _AgentLink平台 = {
     "windows-amd64": ("x86_64-pc-windows-msvc", ".exe"),
     "linux-amd64": ("x86_64-unknown-linux-gnu", ""),
@@ -412,9 +414,19 @@ def 校验AgentLink归档(内容, 版本, 平台):
                     raise ValueError("Agent Link 归档缺少可执行权限")
             if 归档.read("VERSION") != f"{版本}\n".encode("ascii"):
                 raise ValueError("Agent Link 归档版本不匹配")
-            许可声明 = 归档.read(_AgentLink第三方许可).decode("utf-8")
-            if "Twinny Agent Link third-party notices" not in 许可声明 or "https://crates.io/crates/iroh/" not in 许可声明:
+            许可声明 = 归档.read(_AgentLink第三方许可).decode("utf-8").replace("\r\n", "\n")
+            标题, *许可段落 = 许可声明.split(_AgentLink许可分隔)
+            if not 标题.startswith(_AgentLink声明标题) or not 许可段落:
                 raise ValueError("Agent Link 缺少生成的第三方许可声明")
+            已声明库 = set()
+            for 段落 in 许可段落:
+                段落标题, _, 正文 = 段落.strip().partition("\n\n")
+                依赖名单 = re.findall(r"^- (\S+) \S+ https://crates\.io/crates/", 段落标题, re.MULTILINE)
+                if not 依赖名单 or not 正文.strip():
+                    raise ValueError("Agent Link 第三方许可段落缺少依赖或许可正文")
+                已声明库.update(依赖名单)
+            if "iroh" not in 已声明库:
+                raise ValueError("Agent Link 缺少 Iroh 第三方许可声明")
             if 归档.testzip() is not None:
                 raise ValueError("Agent Link 归档条目损坏")
     except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, UnicodeDecodeError, zlib.error) as 错误:
@@ -444,7 +456,7 @@ def 验证AgentLink启动(版本, 目录):
     程序 = AgentLink程序名(_AgentLink平台[平台][1])
     with tempfile.TemporaryDirectory(prefix="twinny-agent-link-") as 临时目录:
         根 = Path(临时目录)
-        空路径 = 根 / "empty"
+        空路径 = 根 / "empty-executable-search-path"
         空路径.mkdir()
         with zipfile.ZipFile(io.BytesIO(文件[AgentLink资产名(版本, 平台)])) as 归档:
             for 名称 in 程序:

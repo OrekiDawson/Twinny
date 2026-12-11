@@ -295,10 +295,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 验证便携 Agent Link 独立启动
         if: runner.os == 'Windows' || runner.os == 'Linux'
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-        run: uv run --locked python scripts/发行渠道.py smoke-agent-link $env:RELEASE_VERSION artifacts
+        uses: ./.github/actions/smoke-agent-link
+        with:
+          version: ${{ needs.verify.outputs.version }}
       - uses: pnpm/action-setup@v6.1.1
         if: runner.os == 'Windows'
         with:
