@@ -19,6 +19,99 @@ export type SettingsPage = typeof settingsPages[number];
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
 
+type 配置域条目 = { id: string; createdAt: number | null; sessions: number | null };
+type 配置域列表 = { current: string; next: string; overridden: boolean; preferenceInvalid: boolean; profiles: 配置域条目[] };
+
+function 会话导入设置({ labels }: { labels: Labels["sessionImport"] }) {
+  const [列表, 设置列表] = useState<配置域列表 | null>(null);
+  const [操作, 设置操作] = useState<"import" | "select" | null>(null);
+  const [提示, 设置提示] = useState<string | null>(null);
+  const [错误, 设置错误] = useState<string | null>(null);
+  useEffect(() => {
+    let 当前 = true;
+    invoke<配置域列表>("native_profiles").then(
+      值 => { if (当前) 设置列表(值); },
+      () => { if (当前) 设置错误(labels.failed); },
+    );
+    return () => { 当前 = false; };
+  }, [labels.failed]);
+
+  async function 导入() {
+    设置操作("import");
+    设置提示(null);
+    设置错误(null);
+    try {
+      const 导入项 = await invoke<配置域条目 | null>("import_native_sessions", { title: labels.choose });
+      if (导入项) {
+        设置列表(当前 => 当前 ? { ...当前, profiles: [
+          ...当前.profiles.filter(项 => 项.id === "default"),
+          导入项,
+          ...当前.profiles.filter(项 => 项.id !== "default" && 项.id !== 导入项.id),
+        ] } : 当前);
+        设置提示(labels.complete.replace("{count}", String(导入项.sessions ?? 0)));
+      }
+    } catch (故障) {
+      const 原因 = typeof 故障 === "string" ? 故障 : "";
+      设置错误(原因 === "session_import_changed" ? labels.changed
+        : 原因 === "session_import_missing" ? labels.missing
+        : 原因 === "session_import_format" ? labels.unsupported : labels.failed);
+    } finally {
+      设置操作(null);
+    }
+  }
+
+  async function 选择(id: string) {
+    设置操作("select");
+    设置错误(null);
+    try {
+      await invoke("select_native_profile", { id });
+      设置列表(当前 => 当前 ? { ...当前, next: id, preferenceInvalid: false } : 当前);
+      设置提示(id === 列表?.current ? null : labels.restart);
+    } catch {
+      设置错误(labels.saveFailed);
+    } finally {
+      设置操作(null);
+    }
+  }
+
+  return <div className="settings-group" aria-label={labels.title}>
+    <div className="setting-row">
+      <div>
+        <label htmlFor="import-native-sessions">{labels.title}</label>
+        <small className="settings-path" id="session-import-hint">{labels.notice}</small>
+      </div>
+      <div className="setting-controls">
+        <button id="import-native-sessions" type="button" className="quiet-button"
+          aria-describedby="session-import-hint" disabled={操作 !== null || !列表}
+          onClick={() => void 导入()}>{操作 === "import" ? labels.importing : labels.choose}</button>
+      </div>
+    </div>
+    {列表 && <div className="setting-row">
+      <div>
+        <label htmlFor="native-profile">{labels.profile}</label>
+        <small className="settings-path" id="native-profile-hint">{列表.overridden ? labels.fixed : labels.profileNotice}</small>
+      </div>
+      <div className="setting-controls">
+        <SettingsSelect id="native-profile" label={labels.profile} description="native-profile-hint"
+          disabled={操作 !== null || 列表.overridden} value={列表.next}
+          onChange={value => void 选择(value)} options={列表.profiles.map(配置域 => ({
+            value: 配置域.id,
+            label: 配置域.createdAt !== null
+              ? labels.importedProfile.replace("{date}", new Date(配置域.createdAt * 1000).toLocaleString())
+              : 配置域.id === "default" ? labels.defaultProfile : 配置域.id,
+          }))} />
+      </div>
+    </div>}
+    {列表?.preferenceInvalid && <div className="setting-row">
+      <small role="status">{labels.profileInvalid}</small>
+      <button className="quiet-button" type="button" disabled={操作 !== null}
+        onClick={() => void 选择("default")}>{labels.restoreDefault}</button>
+    </div>}
+    {提示 && <p role="status">{提示}</p>}
+    {错误 && <p role="alert">{错误}</p>}
+  </div>;
+}
+
 export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels, platform }: {
   page: SettingsPage; selectPage: (page: SettingsPage) => void; close: () => void;
   appearance: ThemeState | null; unavailable: boolean; labels: Labels; platform: DesktopPlatform;
@@ -198,6 +291,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           </div>
         </div>
         {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
+        {page === "projects" && <会话导入设置 labels={labels.sessionImport} />}
       </section>
       <section id="devices" aria-label={labels.lanFirewall.title} hidden={page !== "devices"}>
         {page === "devices" && <NetworkSettings labels={labels.lanFirewall} />}

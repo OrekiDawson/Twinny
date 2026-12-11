@@ -68,9 +68,13 @@ function readSettingsRoute(): SettingsCategory | null {
   return path.startsWith("#/settings/") ? settingsPages.find(item => item === page) ?? null : null;
 }
 
-function recentProjects(): string[] {
+function projectStorageKey(配置域: string): string {
+  return 配置域 === "default" ? "twinny.projects" : "twinny.projects." + 配置域;
+}
+
+function recentProjects(配置域: string): string[] {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem("twinny.projects") ?? "[]");
+    const value: unknown = JSON.parse(localStorage.getItem(projectStorageKey(配置域)) ?? "[]");
     return Array.isArray(value) ? value.filter(path => typeof path === "string" && path.length > 0) : [];
   } catch { return []; }
 }
@@ -245,7 +249,8 @@ function App() {
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "projectSandboxNotReady" | "projectPermissionUnavailable" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
-  const [projects, setProjects] = useState(recentProjects);
+  const 当前配置域 = useRef("default");
+  const [projects, setProjects] = useState<string[]>([]);
   const [picking, setPicking] = useState(false);
   const [等待打开启动目标, 设置等待打开启动目标] = useState(false);
   const 启动目标正在打开 = useRef(false);
@@ -785,7 +790,7 @@ function App() {
   function rememberProject(directory: string) {
     const next = [directory, ...projects.filter(path => path !== directory)];
     setProjects(next);
-    try { localStorage.setItem("twinny.projects", JSON.stringify(next)); } catch { /* 当前窗口仍保留项目。 */ }
+    try { localStorage.setItem(projectStorageKey(当前配置域.current), JSON.stringify(next)); } catch { /* 当前窗口仍保留项目。 */ }
   }
 
   function showNewChat() {
@@ -941,13 +946,16 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    void invoke<{ can_send: boolean; integrated_title_bar: boolean; workbench_menu: boolean; platform: string }>("desktop_info").then(
+    void invoke<{ can_send: boolean; integrated_title_bar: boolean; workbench_menu: boolean; platform: string;
+      profile: string; imported_projects: string[] }>("desktop_info").then(
       value => {
         if (!active) return;
         setCanSend(value.can_send);
         setIntegratedTitleBar(value.integrated_title_bar);
         setWorkbenchMenu(value.workbench_menu);
         setPlatform(desktopPlatform(value.platform));
+        当前配置域.current = value.profile;
+        setProjects([...new Set([...recentProjects(value.profile), ...value.imported_projects])]);
       },
       () => { if (active) setMenuError("hostUnavailable"); },
     ).finally(() => { if (active) setHostReady(true); });

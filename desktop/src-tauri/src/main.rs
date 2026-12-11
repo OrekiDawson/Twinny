@@ -12,6 +12,8 @@ mod native_menu;
 mod network;
 mod retry;
 mod runtime_domain;
+#[path = "配置域导入.rs"]
+mod 配置域导入;
 mod session_permission;
 mod session_resume;
 mod source_control;
@@ -199,16 +201,24 @@ struct DesktopInfo {
     integrated_title_bar: bool,
     workbench_menu: bool,
     platform: &'static str,
+    profile: String,
+    imported_projects: Vec<PathBuf>,
 }
 
 #[tauri::command]
-fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>) -> DesktopInfo {
-    DesktopInfo {
+async fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>, domain: tauri::State<'_, 运行域>) -> Result<DesktopInfo, &'static str> {
+    let 配置域目录 = domain.配置域目录.clone();
+    let 导入项目 = tokio::task::spawn_blocking(move || {
+        twinny_core::codex::会话导入::读取导入项目(&配置域目录).ok().flatten().unwrap_or_default()
+    }).await.unwrap_or_default();
+    Ok(DesktopInfo {
         can_send: true,
         integrated_title_bar: chrome.enabled(),
         workbench_menu: native_menu::uses_workbench_menu(&chrome),
         platform: std::env::consts::OS,
-    }
+        profile: domain.当前配置域.clone(),
+        imported_projects: 导入项目,
+    })
 }
 
 #[tauri::command]
@@ -1888,6 +1898,7 @@ fn main() {
         .manage(Kody服务::default())
         .manage(活动聊天::default())
         .manage(模型目录查询::default())
+        .manage(配置域导入::配置域修改::default())
         .manage(attachments::DraftAttachments::default())
         .manage(轮次中断::default())
         .manage(桌面审批::default())
@@ -1898,7 +1909,7 @@ fn main() {
             #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, network::paired_devices, network::agent_query, source_control::source_snapshot, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, network::paired_devices, network::agent_query, source_control::source_snapshot, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

@@ -1,5 +1,25 @@
 {
   "en-US": {
+    "sessionImport": {
+      "title": "Import Codex sessions",
+      "notice": "Close the source app and select its Codex data folder. Twinny copies local conversations and goals into a separate profile. Sign in again from Twinny.",
+      "choose": "Choose Codex data folder",
+      "importing": "Importing…",
+      "complete": "Copied {count} session records. Choose the imported profile to use it next time.",
+      "changed": "The source changed during import. Close the source app and try again.",
+      "missing": "No supported session records were found in that folder.",
+      "unsupported": "This folder contains a session or goal format Twinny could not open.",
+      "failed": "Twinny could not import the sessions. Check access to the source and availability of the local engine.",
+      "profile": "Profile for next launch",
+      "profileNotice": "The current profile stays active until Twinny exits and starts again.",
+      "profileInvalid": "The saved profile is unavailable. Twinny started with the default profile.",
+      "restoreDefault": "Restore default profile",
+      "fixed": "This launch specifies a profile. Remove the launch override to switch profiles here.",
+      "saveFailed": "Twinny could not save the profile choice.",
+      "restart": "Exit and reopen Twinny to use the selected profile.",
+      "defaultProfile": "Default",
+      "importedProfile": "Codex import · {date}"
+    },
     "sessionPermission": {
       "title": "Session permissions",
       "unknown": "Unconfirmed",
@@ -624,6 +644,26 @@
     "projectDefaultUnavailable": "The default project location is unavailable. Choose a project location."
   },
   "zh-CN": {
+    "sessionImport": {
+      "title": "导入 Codex 会话",
+      "notice": "先退出来源应用，再选择其 Codex 数据目录。Twinny 会将本地会话与目标复制到独立配置域。账号请在 Twinny 内重新登录。",
+      "choose": "选择 Codex 数据目录",
+      "importing": "正在导入…",
+      "complete": "已复制 {count} 条会话记录。选择导入的配置域，即可在下次启动使用。",
+      "changed": "源数据在导入期间发生变化。请退出来源应用后重试。",
+      "missing": "该目录没有可导入的会话记录。",
+      "unsupported": "该目录中的会话或目标格式无法打开。",
+      "failed": "无法导入会话。请检查源目录权限与本地引擎状态。",
+      "profile": "下次启动使用的配置域",
+      "profileNotice": "当前配置域会继续使用，直到退出并重新打开 Twinny。",
+      "profileInvalid": "已保存的配置域不可用。本次已使用默认配置域启动。",
+      "restoreDefault": "恢复默认配置域",
+      "fixed": "本次启动已指定配置域。移除启动覆盖后，可在这里切换。",
+      "saveFailed": "无法保存配置域选择。",
+      "restart": "退出并重新打开 Twinny 即可使用所选配置域。",
+      "defaultProfile": "默认配置域",
+      "importedProfile": "Codex 导入 · {date}"
+    },
     "sessionPermission": {
       "title": "会话权限",
       "unknown": "待确认",

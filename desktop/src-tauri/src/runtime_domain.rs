@@ -10,12 +10,18 @@ pub(crate) struct 运行域 {
     pub 数据目录: PathBuf,
     pub 配置目录: PathBuf,
     pub 配置域目录: PathBuf,
+    pub 配置域根: PathBuf,
+    pub 当前配置域: String,
+    pub 启动配置文件: PathBuf,
+    pub 强制配置域: bool,
     pub 旧外观目录: Option<PathBuf>,
     旧数据目录: Option<PathBuf>,
     pub 引擎配置目录: PathBuf,
     受管运行时: PathBuf,
     内嵌运行时: PathBuf,
     指定引擎: Option<PathBuf>,
+    #[cfg(windows)]
+    沙箱初始化失败: bool,
 }
 
 impl 运行域 {
@@ -40,7 +46,19 @@ impl 运行域 {
         #[cfg(target_os = "linux")]
         准备子目录(&数据目录, "logs")?;
         let 配置域根 = 准备子目录(&数据目录, "profiles")?;
-        let 配置域名称 = std::env::var("TWINNY_PROFILE").unwrap_or_else(|_| "default".into());
+        let 启动配置文件 = 配置目录.join("启动配置域");
+        let 显式配置域 = match std::env::var("TWINNY_PROFILE") {
+            Ok(名称) => Some(名称),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(错误) => return Err(错误.into()),
+        };
+        let 强制配置域 = 显式配置域.is_some();
+        let 配置域名称 = match 显式配置域 {
+            Some(名称) => 名称,
+            None => {
+                读取有效启动配置域(&启动配置文件, &配置域根).unwrap_or_else(|_| "default".into())
+            }
+        };
         if !核验配置域名称(&配置域名称) {
             return Err(
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid Twinny profile").into(),
@@ -70,32 +88,40 @@ impl 运行域 {
                 }
             })
             .transpose()?;
-        let 运行域 = Self {
+        #[cfg(windows)]
+        let mut 沙箱初始化失败 = false;
+        #[cfg(windows)]
+        if 指定引擎.is_none()
+            && 内嵌运行时.join("bin/codex.exe").is_file()
+            && let Err(错误) = 初始化受限沙箱配置(&引擎配置目录)
+        {
+            use std::io::Write;
+            沙箱初始化失败 = true;
+            if let Ok(mut 日志) = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(日志目录.join("受限沙箱初始化失败.log"))
+            {
+                let _ = writeln!(日志, "受限沙箱初始化失败：{错误}");
+            }
+        }
+        Ok(Self {
             数据目录,
             配置目录,
             配置域目录,
+            配置域根,
+            当前配置域: 配置域名称,
+            启动配置文件,
+            强制配置域,
             旧外观目录,
             旧数据目录,
             引擎配置目录,
             受管运行时,
             内嵌运行时,
             指定引擎,
-        };
-        #[cfg(windows)]
-        if 运行域.指定引擎.is_none()
-            && 运行域.内嵌运行时.join("bin/codex.exe").is_file()
-            && let Err(错误) = 初始化受限沙箱配置(&运行域.引擎配置目录)
-        {
-            use std::io::Write;
-            if let Ok(mut 日志) = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(日志目录.join("sandbox-initialization.log"))
-            {
-                let _ = writeln!(日志, "受限沙箱初始化失败：{错误}");
-            }
-        }
-        Ok(运行域)
+            #[cfg(windows)]
+            沙箱初始化失败,
+        })
     }
 
     pub fn 设备信任目录(&self) -> PathBuf {
@@ -114,6 +140,10 @@ impl 运行域 {
     }
 
     pub fn 引擎程序(&self) -> Result<PathBuf, &'static str> {
+        #[cfg(windows)]
+        if self.沙箱初始化失败 {
+            return Err("project_sandbox_not_ready");
+        }
         if let Some(指定路径) = &self.指定引擎 {
             return 指定路径
                 .is_file()
@@ -129,6 +159,40 @@ impl 运行域 {
         .find(|路径| 路径.is_file())
         .ok_or("engine_unavailable")
     }
+}
+
+pub(crate) fn 读取有效启动配置域(
+    配置: &Path, 配置域根: &Path
+) -> io::Result<String> {
+    let 名称 = 读取启动配置域(配置)?;
+    if 名称 != "default" {
+        let 配置域 = 配置域根.join(&名称);
+        if !名称.starts_with("import-")
+            || !配置域.symlink_metadata()?.is_dir()
+            || twinny_core::codex::会话导入::读取导入概要(&配置域)?.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "所选启动配置域不可用",
+            ));
+        }
+    }
+    Ok(名称)
+}
+
+fn 读取启动配置域(配置: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut 名称 = String::new();
+    match fs::File::open(配置) {
+        Ok(文件) => 文件.take(34).read_to_string(&mut 名称)?,
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok("default".into()),
+        Err(错误) => return Err(错误),
+    };
+    let 名称 = 名称.strip_suffix('\n').unwrap_or(&名称);
+    if !核验配置域名称(名称) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "启动配置域无效"));
+    }
+    Ok(名称.to_owned())
 }
 
 #[cfg(windows)]
@@ -274,7 +338,7 @@ fn 准备子目录(父目录: &Path, 名称: &str) -> io::Result<PathBuf> {
     Ok(路径)
 }
 
-fn 核验配置域名称(名称: &str) -> bool {
+pub(crate) fn 核验配置域名称(名称: &str) -> bool {
     !名称.is_empty()
         && 名称.len() <= 32
         && 名称
