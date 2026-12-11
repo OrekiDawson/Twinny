@@ -289,11 +289,11 @@ pub async fn serve_until(
     }
     let drained = tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, async {
         let 连接收尾 = async {
-            let mut clean = true;
+            let mut 连接均正常结束 = true;
             while let Some(result) = workers.join_next().await {
-                clean &= result.is_ok();
+                连接均正常结束 &= result.is_ok();
             }
-            clean
+            连接均正常结束
         };
         let 宿主收尾 = async {
             队列.await;
@@ -301,8 +301,8 @@ pub async fn serve_until(
                 宿主.等待活动任务().await;
             }
         };
-        let (clean, ()) = tokio::join!(连接收尾, 宿主收尾);
-        clean
+        let (连接均正常结束, ()) = tokio::join!(连接收尾, 宿主收尾);
+        连接均正常结束
     })
     .await;
     match drained {

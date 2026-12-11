@@ -205,8 +205,13 @@ enum 控制动作 {
 }
 
 enum 请求类别 {
-    运行,
-    排队(排队载荷),
+    运行 {
+        队列可用: bool,
+    },
+    排队 {
+        载荷: 排队载荷,
+        可能回排: Option<操作身份>,
+    },
     插话,
     取消(String),
 }
@@ -238,6 +243,7 @@ struct 等待中断终态 {
 
 struct 活动任务 {
     身份: 操作身份,
+    可回排: bool,
     控制: mpsc::Sender<控制请求>,
     结束: watch::Receiver<bool>,
 }
@@ -353,7 +359,15 @@ impl 运行宿主 {
         let mut 活动 = self.活动.lock().await;
         let 是否有空闲 = 活动.任务.is_none() && !*self.停止.borrow();
         match self
-            .预留(&身份, 指纹, 请求类别::运行, 是否有空闲, None)
+            .预留(
+                &身份,
+                指纹,
+                请求类别::运行 {
+                    队列可用: 项目.支持持久排队(),
+                },
+                是否有空闲,
+                None,
+            )
             .await
         {
             Ok(None) => {}
@@ -379,6 +393,7 @@ impl 运行宿主 {
         let (完成, 结束) = watch::channel(false);
         活动.替换(Some(活动任务 {
             身份: 身份.clone(),
+            可回排: matches!(&输入, 待执行输入::排队(_)),
             控制: 发送,
             结束,
         }));
@@ -453,8 +468,21 @@ impl 运行宿主 {
         };
         let 活动 = self.活动.lock().await;
         let 接受新请求 = !*self.停止.borrow();
+        let 可能回排 = 活动
+            .任务
+            .as_ref()
+            .filter(|任务| 任务.可回排)
+            .map(|任务| 任务.身份.clone());
         match self
-            .预留(&身份, 指纹, 请求类别::排队(载荷), 接受新请求, None)
+            .预留(
+                &身份,
+                指纹,
+                请求类别::排队 {
+                    载荷, 可能回排
+                },
+                接受新请求,
+                None,
+            )
             .await
         {
             Ok(None) => {
@@ -814,7 +842,7 @@ impl 运行宿主 {
         let 身份 = 身份.clone();
         let 文件 = self.文件.clone();
         tokio::task::spawn_blocking(move || {
-            let 控制 = !matches!(类别, 请求类别::运行 | 请求类别::排队(_));
+            let 控制 = !matches!(类别, 请求类别::运行 { .. } | 请求类别::排队 { .. });
             let (_锁, mut 记录) = 文件
                 .加锁读取::<回执>()
                 .map_err(|_| QueryReply::RuntimeUnavailable)?;
@@ -855,13 +883,23 @@ impl 运行宿主 {
                 .filter(|项| matches!(项.状态, 状态::已排队(_)))
                 .count();
             let 状态 = match 类别 {
-                请求类别::运行 if 排队数量 > 0 => {
+                请求类别::运行 { 队列可用: true } if 排队数量 > 0 => {
                     return Err(QueryReply::CapacityExceeded);
                 }
-                请求类别::排队(_) if 排队数量 >= 排队上限 => {
-                    return Err(QueryReply::CapacityExceeded);
+                请求类别::排队 {
+                    载荷, 可能回排
+                } => {
+                    // 已认领的队首在确认启动前可能原位回排。
+                    let 保留名额 = 可能回排.as_ref().is_some_and(|队首| {
+                        记录
+                            .iter()
+                            .any(|项| 项.身份 == *队首 && matches!(项.状态, 状态::Accepted))
+                    });
+                    if 排队数量 + usize::from(保留名额) >= 排队上限 {
+                        return Err(QueryReply::CapacityExceeded);
+                    }
+                    状态::已排队(Box::new(载荷))
                 }
-                请求类别::排队(载荷) => 状态::已排队(Box::new(载荷)),
                 _ => 状态::Accepted,
             };
             记录.push(回执 {
@@ -1480,6 +1518,98 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn 未启动队首占用一个队列名额且不可用队列不阻止直接运行() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 =
+            std::env::temp_dir().join(format!("twinny-排队额度-{}", uuid::Uuid::from_bytes(随机)));
+        std::fs::create_dir(&根).unwrap();
+        let 宿主 = 运行宿主::打开(&根, b"queue-capacity").unwrap();
+        let 任务 = |编号| 操作身份 {
+            对端: [1; 32],
+            会话: "会话".into(),
+            请求: format!("任务-{编号}"),
+        };
+        let 认领 = 任务(0);
+        assert!(matches!(
+            宿主
+                .预留(
+                    &认领,
+                    [0; 32],
+                    请求类别::运行 { 队列可用: true },
+                    true,
+                    None
+                )
+                .await,
+            Ok(None)
+        ));
+        let 排队 = |可能回排| 请求类别::排队 {
+            载荷: 排队载荷 {
+                文本: "正文".into(),
+                运行组合: Codex运行组合::新建("fixture", "model", "xhigh").unwrap(),
+                目录指纹: [1; 32],
+            },
+            可能回排,
+        };
+        for 编号 in 1..排队上限 {
+            assert!(matches!(
+                宿主
+                    .预留(&任务(编号), [1; 32], 排队(Some(认领.clone())), true, None)
+                    .await,
+                Ok(None)
+            ));
+        }
+        let 候选 = 任务(排队上限);
+        assert!(matches!(
+            宿主
+                .预留(&候选, [1; 32], 排队(Some(认领.clone())), true, None)
+                .await,
+            Err(QueryReply::CapacityExceeded)
+        ));
+        宿主
+            .更新(&认领, 状态::Running("轮次".into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            宿主
+                .预留(&候选, [1; 32], 排队(Some(认领)), true, None)
+                .await,
+            Ok(None)
+        ));
+
+        let 直接运行 = 任务(排队上限 + 1);
+        assert!(matches!(
+            宿主
+                .预留(
+                    &直接运行,
+                    [2; 32],
+                    请求类别::运行 { 队列可用: true },
+                    true,
+                    None
+                )
+                .await,
+            Err(QueryReply::CapacityExceeded)
+        ));
+        assert!(matches!(
+            宿主
+                .预留(
+                    &直接运行,
+                    [2; 32],
+                    请求类别::运行 {
+                        队列可用: false
+                    },
+                    true,
+                    None
+                )
+                .await,
+            Ok(None)
+        ));
+        assert_eq!(宿主.查询(候选.clone()).await, 排队回执(&候选));
+        drop(宿主);
+        std::fs::remove_dir_all(根).unwrap();
+    }
+
+    #[tokio::test]
     async fn 排队回执重启后按序认领并拒绝跨域派发() {
         let mut 随机 = [0; 16];
         getrandom::fill(&mut 随机).unwrap();
@@ -1621,7 +1751,15 @@ mod tests {
         for 编号 in (1..=任务页大小 + 1).rev() {
             let 身份 = 标识(编号);
             assert!(matches!(
-                宿主.预留(&身份, [1; 32], 请求类别::运行, true, None).await,
+                宿主
+                    .预留(
+                        &身份,
+                        [1; 32],
+                        请求类别::运行 { 队列可用: true },
+                        true,
+                        None
+                    )
+                    .await,
                 Ok(None)
             ));
         }
@@ -1629,7 +1767,9 @@ mod tests {
         let 其他会话 = 任务(98, 对端, "unrelated-session");
         for 身份 in [&其他设备, &其他会话] {
             assert!(matches!(
-                宿主.预留(身份, [2; 32], 请求类别::运行, true, None).await,
+                宿主
+                    .预留(身份, [2; 32], 请求类别::运行 { 队列可用: true }, true, None)
+                    .await,
                 Ok(None)
             ));
         }
@@ -1720,7 +1860,15 @@ mod tests {
             宿主.文件.保存(&既有).unwrap();
         }
         assert!(matches!(
-            宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
+            宿主
+                .预留(
+                    &任务,
+                    [1; 32],
+                    请求类别::运行 { 队列可用: true },
+                    true,
+                    None
+                )
+                .await,
             Ok(None)
         ));
         宿主
@@ -1852,7 +2000,15 @@ mod tests {
             ..任务.clone()
         };
         assert!(matches!(
-            宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
+            宿主
+                .预留(
+                    &任务,
+                    [1; 32],
+                    请求类别::运行 { 队列可用: true },
+                    true,
+                    None
+                )
+                .await,
             Ok(None)
         ));
         let 有效控制 = 操作身份 {
@@ -1935,6 +2091,7 @@ mod tests {
             请求: "操作".into(),
         };
         let 活动 = 活动任务 {
+            可回排: false,
             身份: 操作身份 {
                 请求: "新任务".into(),
                 ..身份.clone()
@@ -1965,6 +2122,7 @@ mod tests {
             let (控制, _) = mpsc::channel(1);
             let (_, 结束) = watch::channel(false);
             活动任务 {
+                可回排: false,
                 身份: 操作身份 {
                     对端: 设备,
                     会话: 会话.into(),
@@ -2104,7 +2262,15 @@ mod tests {
         let 正文 = format!("{}界", "a".repeat(分页字节));
         std::fs::write(正文路径, &正文).unwrap();
         assert!(matches!(
-            宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
+            宿主
+                .预留(
+                    &任务,
+                    [1; 32],
+                    请求类别::运行 { 队列可用: true },
+                    true,
+                    None
+                )
+                .await,
             Ok(None)
         ));
         assert_eq!(
