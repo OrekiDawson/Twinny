@@ -14,7 +14,7 @@ use crate::{
     agent_lan_pairing::{
         LanPairingEndpoint, VerifiedPeer, open_device_trust, require_private_address,
     },
-    agent_lan_query::{QueryReply, RemoteQuery, query},
+    agent_lan_query::{QueryReply, RemoteQuery, RemoteQueryError, query},
 };
 
 type Route = (SocketAddr, SocketAddr);
@@ -200,15 +200,18 @@ impl LanClient {
         连接: &Arc<已认证连接>,
         请求: &RemoteQuery,
     ) -> Result<QueryReply, &'static str> {
-        let 响应 = query(&连接.对端, 请求)
-            .await
-            .map_err(|_| "request_unconfirmed");
-        if 响应.is_err() {
-            // The receiver may already have acted. Reconnect only on a later explicit request.
-            连接.断开();
-            self.移除连接(范围, 连接).await;
+        match query(&连接.对端, 请求).await {
+            Ok(响应) => Ok(响应),
+            Err(RemoteQueryError::InvalidLocalRequest) => Err("invalid_request"),
+            Err(_) => {
+                // An unconfirmed request is never replayed. A stream can fail while the
+                // other requests and their replies on this connection are still healthy.
+                if 连接.对端.connection.close_reason().is_some() {
+                    self.移除连接(范围, 连接).await;
+                }
+                Err("request_unconfirmed")
+            }
         }
-        响应
     }
 
     async fn 移除连接(&self, 范围: &连接范围, 对应: &Arc<已认证连接>) {
@@ -335,6 +338,35 @@ mod 测试 {
             .长连接
             .clone()
             .unwrap();
+        let (mut 慢流, _慢回复) = 连接.对端.connection.open_bi().await.unwrap();
+        慢流.write_all(b"{").await.unwrap();
+        assert_eq!(
+            客户端
+                .通过缓存连接请求(
+                    &范围,
+                    &连接,
+                    &RemoteQuery::Sessions {
+                        project: String::new(),
+                        cursor: None,
+                    }
+                )
+                .await
+                .unwrap_err(),
+            "invalid_request"
+        );
+        let 并发响应 = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                客户端.通过缓存连接请求(&范围, &连接, &请求),
+                客户端.通过缓存连接请求(&范围, &连接, &请求),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            并发响应,
+            (Ok(QueryReply::Completed(_)), Ok(QueryReply::Completed(_)))
+        ));
+        慢流.reset(0_u8.into()).unwrap();
         // 模拟桌面会话列表两次刷新之间的空闲期。
         tokio::time::sleep(Duration::from_secs(12)).await;
         接收信任.set_session_read(&本机标识, "demo", false).unwrap();

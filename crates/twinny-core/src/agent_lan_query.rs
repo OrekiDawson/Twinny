@@ -240,6 +240,8 @@ pub enum QueryReply {
 pub enum RemoteQueryError {
     #[error("the receiver's project or session registration is invalid")]
     InvalidRegistration,
+    #[error("invalid local query")]
+    InvalidLocalRequest,
     #[error("invalid remote query frame")]
     InvalidRequest,
     #[error("the peer did not answer in time")]
@@ -299,18 +301,36 @@ pub async fn serve_until(
                     // Authentication, closed connections, and malformed requests are scoped
                     // to this connection. They cannot stop the listener.
                     if let Ok(peer) = LanPairingEndpoint::accept_query_peer(local, incoming, trust).await {
+                        let 可复用 = peer.支持复用();
+                        let 对端 = Arc::new(peer);
+                        let mut 请求组 = tokio::task::JoinSet::new();
                         loop {
-                            let 读取 = tokio::select! {
+                            let 流 = tokio::select! {
                                 biased;
                                 _ = 停收.wait_for(|状态| *状态) => break,
-                                请求 = RemoteProject::读取请求(&peer) => 请求,
+                                _ = 请求组.join_next(), if !请求组.is_empty() => continue,
+                                流 = RemoteProject::接收请求流(&对端), if 请求组.len() < MAX_ACTIVE_REQUESTS => 流,
                             };
-                            let Ok((发送, 请求)) = 读取 else { break };
-                            let Ok(Ok(_名额)) = tokio::time::timeout(IO_TIMEOUT, 运行名额.acquire()).await else { break };
-                            if project.处理请求(&peer, 发送, 请求).await.is_err() || !peer.支持复用() {
+                            let Ok((发送, 接收)) = 流 else { break };
+                            let 名额 = tokio::select! {
+                                biased;
+                                _ = 停收.wait_for(|状态| *状态) => break,
+                                名额 = tokio::time::timeout(IO_TIMEOUT, 运行名额.clone().acquire_owned()) => 名额,
+                            };
+                            let Ok(Ok(名额)) = 名额 else { break };
+                            let 对端 = 对端.clone();
+                            let 项目 = project.clone();
+                            请求组.spawn(async move {
+                                let _名额 = 名额;
+                                if let Ok(请求) = RemoteProject::读取请求(接收).await {
+                                    let _ = 项目.处理请求(&对端, 发送, 请求).await;
+                                }
+                            });
+                            if !可复用 {
                                 break;
                             }
                         }
+                        while 请求组.join_next().await.is_some() {}
                     }
                 });
             }
@@ -726,30 +746,34 @@ impl RemoteProject {
     }
 
     pub async fn serve_once(self: &Arc<Self>, peer: &VerifiedPeer) -> Result<(), RemoteQueryError> {
-        let (发送, 请求) = Self::读取请求(peer).await?;
+        let (发送, 接收) = Self::接收请求流(peer).await?;
+        let 请求 = Self::读取请求(接收).await?;
         self.处理请求(peer, 发送, 请求).await
     }
 
-    async fn 读取请求(
+    async fn 接收请求流(
         peer: &VerifiedPeer,
-    ) -> Result<(iroh::endpoint::SendStream, RemoteQuery), RemoteQueryError> {
+    ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), RemoteQueryError> {
         let 空闲上限 = if peer.支持复用() {
             复用连接空闲上限
         } else {
             IO_TIMEOUT
         };
-        let (send, mut recv) = tokio::time::timeout(空闲上限, peer.connection.accept_bi())
+        tokio::time::timeout(空闲上限, peer.connection.accept_bi())
             .await
             .map_err(|_| RemoteQueryError::TimedOut)?
-            .map_err(RemoteQueryError::transport)?;
+            .map_err(RemoteQueryError::transport)
+    }
+
+    async fn 读取请求(
+        mut 接收: iroh::endpoint::RecvStream,
+    ) -> Result<RemoteQuery, RemoteQueryError> {
         tokio::time::timeout(IO_TIMEOUT, async {
-            let frame = recv
+            let 帧 = 接收
                 .read_to_end(REQUEST_BYTES)
                 .await
                 .map_err(RemoteQueryError::transport)?;
-            let request = serde_json::from_slice::<RemoteQuery>(&frame)
-                .map_err(|_| RemoteQueryError::InvalidRequest)?;
-            Ok::<_, RemoteQueryError>((send, request))
+            serde_json::from_slice(&帧).map_err(|_| RemoteQueryError::InvalidRequest)
         })
         .await
         .map_err(|_| RemoteQueryError::TimedOut)?
@@ -788,19 +812,20 @@ pub async fn query(
         .target()
         .map(|(project, id)| {
             if !合法项目标识(project) {
-                return Err(RemoteQueryError::InvalidRequest);
+                return Err(RemoteQueryError::InvalidLocalRequest);
             }
             let id = id
                 .map(规范会话标识)
                 .transpose()
-                .map_err(|_| RemoteQueryError::InvalidRequest)?;
+                .map_err(|_| RemoteQueryError::InvalidLocalRequest)?;
             Ok((project, id))
         })
         .transpose()?;
     if !request.合法参数() {
-        return Err(RemoteQueryError::InvalidRequest);
+        return Err(RemoteQueryError::InvalidLocalRequest);
     }
-    let payload = encode(request, REQUEST_BYTES)?;
+    let payload =
+        encode(request, REQUEST_BYTES).map_err(|_| RemoteQueryError::InvalidLocalRequest)?;
     tokio::time::timeout(REMOTE_TIMEOUT, async {
         let (mut send, mut recv) = peer
             .connection
