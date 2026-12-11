@@ -1145,7 +1145,7 @@ function App() {
               setSourceOpen(open => !open);
               if (窄窗口) setNavigationVisible(false);
             }}>
-            <Icon name="github" /><span className="button-label">{t.sourceControl.title}</span>
+            <Icon name="GitHub线框" /><span className="button-label">{t.sourceControl.title}</span>
           </button>
           <div ref={setNetworkSidebar} hidden={!networkOpen} />
           <div className="workspace-heading">

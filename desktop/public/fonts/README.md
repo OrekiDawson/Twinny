@@ -23,6 +23,8 @@ Noto Sans SC 缺字回退及 JetBrains Mono 代码字体使用固定的 [Google 
 
 远程会话入口使用同一提交的 [Devices](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/devices/materialsymbolsrounded/devices_24px.svg)，沿用同一许可证。
 
-GitHub 入口使用 [Primer Octicons v19.19.0 的 mark-github-24](https://github.com/primer/octicons/blob/v19.19.0/icons/mark-github-24.svg)，随包保留 `../licenses/Octicons-MIT.txt`。
+GitHub 账户工具使用 [Primer Octicons v19.19.0 的 mark-github-24](https://github.com/primer/octicons/blob/v19.19.0/icons/mark-github-24.svg)，随包保留 `../licenses/Octicons-MIT.txt`。
+
+GitHub 左栏使用 [Lucide 0.468.0 的 Github](https://github.com/lucide-icons/lucide/blob/0.468.0/icons/github.svg)，随包保留 `../licenses/Lucide-LICENSE.txt`。
 
 故障状态使用同一提交的 [Cloud Off](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/cloud_off/materialsymbolsrounded/cloud_off_24px.svg) 和 [Check Circle](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web/check_circle/materialsymbolsrounded/check_circle_24px.svg)。

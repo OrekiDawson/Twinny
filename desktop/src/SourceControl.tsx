@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { Icon } from "./Icon";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 
@@ -139,7 +140,7 @@ export function SourceControl({ directory, labels }: { directory: string | null;
             <summary>{labels.tools}</summary>
             <p>{labels.localAvailable}</p>
             <p>Git · <span dir="auto">{data.git?.version ?? labels.notInstalled}</span></p>
-            <p>GitHub CLI · <span dir="auto">{github === "unknown" ? labels.authUnknown
+            <p className="icon-label"><Icon name="github" /><span>GitHub CLI ·</span><span dir="auto">{github === "unknown" ? labels.authUnknown
               : github ? github.gh?.version ?? labels.notInstalled : labels.checkingAuth}</span></p>
             {github && github !== "unknown" && github.gh && <p role="status">{github.authenticated === null ? labels.authUnknown
               : github.authenticated ? labels.authenticated : labels.notAuthenticated}</p>}
