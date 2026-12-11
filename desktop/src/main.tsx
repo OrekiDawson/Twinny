@@ -735,7 +735,7 @@ function App() {
         } else if (状态 === "unknown" && 已见运行) {
           setTurnError(之前 => 之前 === "turnBusy" ? "turnUnknown" : 之前);
         } else if (状态 === "ready" && (已见运行 || (已读?.id === id && 已读.revision !== 版本))) {
-          const 已保存 = await invoke<History>("resume_session", { id });
+          const 已保存 = await invoke<History>("refresh_session_history", { id, revision });
           if (!当前会话()) return;
           已见运行 = false;
           已读会话修订.current = { id, revision: 版本 };

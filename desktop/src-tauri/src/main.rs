@@ -461,21 +461,33 @@ struct 会话轮次快照 {
     revision: Vec<Option<String>>,
 }
 
+impl TurnRegistry {
+    fn 核验就绪版本(&self, 会话: &str) -> Result<Vec<Option<String>>, &'static str> {
+        if 会话.trim().is_empty() || 会话.len() > 256 {
+            return Err("invalid_session");
+        }
+        let 锁 = self.thread_lock(会话)?;
+        if self.result_unknown(会话)? {
+            return Err("result_unknown");
+        }
+        锁.iter().map(会话轮次锁::历史版本).collect::<std::io::Result<Vec<_>>>()
+            .map_err(|_| "turn_guard_unavailable")
+    }
+}
+
+async fn 取得会话历史版本(app: tauri::AppHandle, 会话: String) -> Result<Vec<Option<String>>, &'static str> {
+    tokio::task::spawn_blocking(move || app.state::<TurnRegistry>().核验就绪版本(&会话))
+        .await.map_err(|_| "turn_guard_unavailable")?
+}
+
 #[tauri::command]
 async fn turn_state(id: String, app: tauri::AppHandle) -> Result<会话轮次快照, &'static str> {
-    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
-    tokio::task::spawn_blocking(move || {
-        let registry = app.state::<TurnRegistry>();
-        let locks = match registry.thread_lock(&id) {
-            Ok(locks) => locks,
-            Err("turn_busy") => return Ok(会话轮次快照 { state: "busy", revision: Vec::new() }),
-            Err(error) => return Err(error),
-        };
-        let revision = locks.iter().map(会话轮次锁::历史版本)
-            .collect::<std::io::Result<Vec<_>>>().map_err(|_| "turn_guard_unavailable")?;
-        let state = if registry.result_unknown(&id)? { "unknown" } else { "ready" };
-        Ok(会话轮次快照 { state, revision })
-    }).await.map_err(|_| "turn_guard_unavailable")?
+    match 取得会话历史版本(app, id).await {
+        Ok(版本) => Ok(会话轮次快照 { state: "ready", revision: 版本 }),
+        Err("turn_busy") => Ok(会话轮次快照 { state: "busy", revision: Vec::new() }),
+        Err("result_unknown") => Ok(会话轮次快照 { state: "unknown", revision: Vec::new() }),
+        Err(错误) => Err(错误),
+    }
 }
 
 struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: Vec<会话轮次锁> }
@@ -490,6 +502,11 @@ impl TurnLease<'_> {
     }
 
     fn complete(&self) -> Result<(), &'static str> {
+        for 锁 in &self._file {
+            if let Err(错误) = 锁.更新历史版本() {
+                eprintln!("Twinny 会话历史版本更新失败：{:?}", 错误.kind());
+            }
+        }
         self.registry.clear_unknown(&self.id, None)
     }
 }
@@ -569,6 +586,29 @@ async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, �
     if let Some(thread) = 运行时.0.lock().await.get(&历史.id) {
         历史.can_send = true;
         历史.permission = thread.已核实权限;
+    }
+    Ok(历史)
+}
+
+#[tauri::command]
+async fn refresh_session_history(
+    id: String,
+    revision: Vec<Option<String>>,
+    app: tauri::AppHandle,
+    domain: tauri::State<'_, 运行域>,
+    运行时: tauri::State<'_, 活动聊天>,
+) -> Result<SessionHistory, &'static str> {
+    // 读历史期间允许发送或接收任务，完成后再核对快照是否仍有效。
+    if 取得会话历史版本(app.clone(), id.clone()).await? != revision {
+        return Err("history_changed");
+    }
+    let mut 历史 = resume_session_inner(id.clone(), Some((&domain.引擎程序()?, &domain.引擎配置目录))).await?;
+    if 取得会话历史版本(app, id).await? != revision {
+        return Err("history_changed");
+    }
+    if let Some(线程) = 运行时.0.lock().await.get(&历史.id) {
+        历史.can_send = true;
+        历史.permission = 线程.已核实权限;
     }
     Ok(历史)
 }
@@ -1408,6 +1448,15 @@ mod tests {
         let desktop = 获取会话轮次锁(&journal, "remote-session").unwrap();
         assert_eq!(desktop.历史版本().unwrap().as_deref(), Some(revision.as_str()));
         drop(desktop);
+        let 读取前 = registry.核验就绪版本("remote-session").unwrap();
+        {
+            let 执行 = registry.begin("remote-session").unwrap();
+            assert!(matches!(registry.核验就绪版本("remote-session"), Err("turn_busy")));
+            执行.mark_unknown().unwrap();
+            执行.complete().unwrap();
+        }
+        assert_ne!(读取前, registry.核验就绪版本("remote-session").unwrap());
+        drop(registry);
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -1954,7 +2003,7 @@ fn main() {
             #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, network::paired_devices, network::agent_query, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, network::paired_devices, network::agent_query, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }
