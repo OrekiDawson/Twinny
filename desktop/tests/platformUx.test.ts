@@ -51,4 +51,7 @@ test("Windows 项目提示采用盘符及网络路径的原生显示格式", () 
   assert.equal(项目路径显示(String.raw`\\?\C:\项目\WowType`, "windows"), String.raw`C:\项目\WowType`);
   assert.equal(项目路径显示(String.raw`\\?\unc\server\share\项目`, "windows"), String.raw`\\server\share\项目`);
   assert.equal(项目路径显示(String.raw`\\?\C:\项目\WowType`, "linux"), String.raw`\\?\C:\项目\WowType`);
+  for (const 路径 of [String.raw`\\?\C:\project.\WowType`, String.raw`\\?\UNC\server\share\project `]) {
+    assert.equal(项目路径显示(路径, "windows"), 路径);
+  }
 });

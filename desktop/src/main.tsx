@@ -537,6 +537,7 @@ function App() {
 
   async function applySessionPermission(id: string, permission: SessionPermission) {
     if (applyingPermissions.current.has(id)) return;
+    本地会话代数.current.set(id, (本地会话代数.current.get(id) ?? 0) + 1);
     applyingPermissions.current.add(id);
     pendingPermissions.current.set(id, permission);
     setRunningVersion(version => version + 1);
@@ -726,7 +727,8 @@ function App() {
     let 仍在观察 = true;
     let 已见运行 = 等待其他写入方;
     let 定时器: number | undefined;
-    const 当前会话 = () => 仍在观察 && selectedChat.current === id && !runningTurns.current.has(id);
+    const 当前会话 = () => 仍在观察 && selectedChat.current === id
+      && !runningTurns.current.has(id) && !applyingPermissions.current.has(id);
     async function 观察() {
       try {
         if (!当前会话()) return;

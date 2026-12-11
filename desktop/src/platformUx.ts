@@ -39,6 +39,8 @@ export function integratedMenuShortcut(event: Pick<KeyboardEvent, "key" | "altKe
 
 export function 项目路径显示(路径: string, 平台: DesktopPlatform): string {
   if (平台 !== "windows") return 路径;
+  // 末尾的点或空格需要保留原始格式，否则普通 Windows 路径可能指向其他目录。
+  if (路径.startsWith("\\\\?\\") && /[. ](?:[\\/]|$)/.test(路径.slice(4))) return 路径;
   const 网络前缀 = "\\\\?\\UNC\\";
   if (路径.slice(0, 网络前缀.length).toUpperCase() === 网络前缀) {
     return "\\\\" + 路径.slice(网络前缀.length);
