@@ -6049,6 +6049,7 @@ dependencies = [
  "cap-primitives",
  "cap-std",
  "dirs 6.0.0",
+ "embed-resource",
  "getrandom 0.3.4",
  "if-addrs",
  "iroh",
@@ -6091,6 +6092,7 @@ dependencies = [
  "url",
  "windows",
  "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

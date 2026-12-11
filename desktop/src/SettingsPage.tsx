@@ -5,9 +5,11 @@ import { ProviderPresets } from "./ProviderPresets";
 import { ResetSettingButton } from "./ResetSettingButton";
 import { RetrySettings } from "./RetrySettings";
 import { settingsTiming, settingsPaint } from "./settingsTiming";
+import type { DesktopPlatform } from "./platformUx";
 import type { LanguagePreference, ThemePreference, ThemeState } from "./theme";
 import type messages from "./messages.json";
 import { AboutSettings } from "./AboutSettings";
+import { NativeSudoDiagnostics } from "./NativeSudoDiagnostics";
 import { NetworkSettings } from "./NetworkSettings";
 import { SettingsSelect } from "./SettingsSelect";
 
@@ -17,9 +19,9 @@ export type SettingsPage = typeof settingsPages[number];
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
 
-export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels }: {
+export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels, platform }: {
   page: SettingsPage; selectPage: (page: SettingsPage) => void; close: () => void;
-  appearance: ThemeState | null; unavailable: boolean; labels: Labels;
+  appearance: ThemeState | null; unavailable: boolean; labels: Labels; platform: DesktopPlatform;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -185,7 +187,10 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
       </section>
       <section id="about" aria-label={labels.nativeMenu.about} hidden={page !== "about"}>
-        {page === "about" && <AboutSettings labels={labels.about} />}
+        {page === "about" && <>
+          <AboutSettings labels={labels.about} />
+          {platform === "windows" && <NativeSudoDiagnostics labels={labels.nativeSudo} />}
+        </>}
       </section>
     </main>
   </div>;

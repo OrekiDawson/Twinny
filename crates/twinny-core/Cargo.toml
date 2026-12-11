@@ -32,6 +32,9 @@ url = "2.5"
 uuid = { version = "1", default-features = false }
 zeroize = { version = "1.9", optional = true }
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 

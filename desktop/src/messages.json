@@ -1,5 +1,17 @@
 {
   "en-US": {
+    "nativeSudo": {
+      "title": "Windows Sudo",
+      "checking": "Checking system setting…",
+      "unsupported": "Unavailable on this version of Windows.",
+      "disabled": "Available but disabled.",
+      "newWindow": "Configured to open a new window.",
+      "inputDisabled": "Configured without input.",
+      "inline": "Configured for inline execution.",
+      "policyRestricted": "Restricted by system policy.",
+      "unknown": "Couldn’t confirm the system setting.",
+      "scope": "This setting does not grant administrator access to Twinny."
+    },
     "lanFirewall": {
       "title": "Devices and local network",
       "service": "Twinny LAN collaboration service",
@@ -558,6 +570,18 @@
     "projectDefaultUnavailable": "The default project location is unavailable. Choose a project location."
   },
   "zh-CN": {
+    "nativeSudo": {
+      "title": "Windows Sudo",
+      "checking": "正在检查系统设置…",
+      "unsupported": "此 Windows 版本不支持原生 Sudo。",
+      "disabled": "系统支持，尚未启用。",
+      "newWindow": "已配置为在新窗口运行。",
+      "inputDisabled": "已配置为禁用输入。",
+      "inline": "已配置为内联运行。",
+      "policyRestricted": "系统策略限制内联运行。",
+      "unknown": "暂时无法确认系统设置。",
+      "scope": "这项系统设置不会为 Twinny 授予管理员权限。"
+    },
     "lanFirewall": {
       "title": "设备与局域网",
       "service": "Twinny 局域网协作服务",

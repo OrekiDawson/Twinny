@@ -1214,7 +1214,7 @@ function App() {
     </main>
       </div>
       {settingsPage && <SettingsPage page={settingsPage} selectPage={routeToSettings} close={returnToWorkbench}
-        appearance={appearance} unavailable={unavailable} labels={t} />}
+        appearance={appearance} unavailable={unavailable} labels={t} platform={platform} />}
     </div>
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
   </div></PlatformUX.Provider>;
