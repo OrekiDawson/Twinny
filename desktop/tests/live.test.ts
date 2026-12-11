@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { updateLive, 读取远端任务记录, 远端任务重试键, type LiveEvent, type 远端任务页 } from "../src/live.ts";
+import { updateLive, 合并远端活动, 读取远端任务记录, 远端任务重试键, type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
 
 test("renders incremental output and preserves failed and approval states", () => {
   const labels = { running: "running", approval: "approval not handled", completed: "completed", failed: "failed", interrupted: "interrupted" };
@@ -89,6 +89,29 @@ test("远程普通任务重试不受活动轮次或提交按钮变化影响", ()
   assert.equal(远端任务重试键(目标, "queue", 内容, "原轮次"), 远端任务重试键(目标, "run", 内容, null));
   assert.notEqual(远端任务重试键(目标, "queue", 内容, "原轮次"), 远端任务重试键(目标, "steer", 内容, "原轮次"));
   assert.notEqual(远端任务重试键(目标, "steer", 内容, "原轮次"), 远端任务重试键(目标, "steer", 内容, "新轮次"));
+});
+
+test("远程活动重连忽略已读增量，保留此前内容并标记断档", () => {
+  const 初始: 远端活动记录 = { 范围: "设备、会话与任务", 游标: 0, 缺失: false, 条目: new Map(), 待衔接: new Set() };
+  const 首条 = { cursor: 1, text: "第一段", kind: "messageDelta", itemId: "消息", truncated: false } as const;
+  const 原文 = 合并远端活动(初始, { events: [首条], nextCursor: 1, hasMore: false, lost: false });
+  const 断档页 = 合并远端活动(原文, {
+    events: [首条, { ...首条, cursor: 4, itemId: "另一条消息", text: "其他输出" }], nextCursor: 4, hasMore: true, lost: true,
+  });
+  const 补读 = 合并远端活动(断档页, {
+    events: [{ ...首条, cursor: 5, text: "恢复后的输出" }], nextCursor: 5, hasMore: false, lost: false,
+  });
+  assert.equal(补读.条目.get("item:消息")?.text, "第一段\n…\n恢复后的输出");
+  assert.equal(补读.游标, 5);
+  assert.equal(补读.缺失, true);
+  const 完成页: 远端活动页 = { events: [{
+    ...首条, cursor: 6, kind: "messageFinal", text: "截短的最终摘要", truncated: true,
+  }], nextCursor: 6, hasMore: false, lost: false };
+  const 完成 = 合并远端活动(补读, 完成页);
+  assert.equal(完成.条目.get("item:消息")?.text, "第一段\n…\n恢复后的输出");
+  assert.equal(完成.条目.get("item:消息")?.truncated, true);
+  assert.equal(完成.游标, 6);
+  assert.deepEqual(合并远端活动(完成, 完成页), 完成);
 });
 
 test("轮流复核未知历史，每次仍查询末页的活动轮次", async () => {

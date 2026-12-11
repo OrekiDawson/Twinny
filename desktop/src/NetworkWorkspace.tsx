@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 读取远端任务记录, 远端任务进行中, 远端任务重试键, type 远端任务, type 远端任务页, type 远端任务操作 } from "./live";
+import { 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键,
+  type 远端活动页, type 远端活动记录, type 远端任务, type 远端任务页, type 远端任务操作 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
 type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
@@ -22,28 +23,7 @@ type Project = {
 type Session = { id: string; title?: string; observation: string };
 type SessionPage = { project: string; sessions: Session[]; nextCursor: string | null };
 type Output = { output: { text: string; nextOffset: number | null } };
-type ActivityKind = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
-  | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
-type ActivityEvent = { cursor: number; text: string; kind: ActivityKind; itemId: string | null; truncated: boolean };
-type ActivityPage = { activity: { events: ActivityEvent[]; nextCursor: number; hasMore: boolean; lost: boolean } };
-type Timeline = { requestId: string; cursor: number; lost: boolean; items: Map<string, ActivityEvent> };
-
-function advanceTimeline(previous: Timeline, events: ActivityEvent[], cursor: number, lost: boolean): Timeline {
-  const items = new Map(previous.items);
-  for (const event of events) {
-    if (event.cursor <= previous.cursor) continue;
-    const key = event.kind === "diff" ? "diff" : `item:${event.itemId ?? event.cursor}`;
-    const old = items.get(key);
-    if (event.kind === "messageFinal" && event.truncated && old?.kind === "messageDelta") continue;
-    const text = event.kind === "messageDelta" && old?.kind === "messageDelta" ? old.text + event.text : event.text;
-    items.set(key, { ...event, text: text.slice(-32000), truncated: event.truncated || text.length > 32000 });
-    if (items.size > 200) {
-      const first = items.keys().next();
-      if (!first.done) items.delete(first.value);
-    }
-  }
-  return { ...previous, items, cursor, lost: previous.lost || lost };
-}
+const 完成后活动补读次数 = 3;
 
 async function query<T>(device: Peer, request: object) {
   const reply = await invoke<{ status: string; result: T }>("agent_query", { deviceId: device.deviceId, request });
@@ -85,11 +65,14 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const sessionLoad = useRef(0);
   const taskLoad = useRef(0);
   const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
-  const [timeline, setTimeline] = useState<Timeline | null>(null);
+  const 已读活动 = useRef<远端活动记录 | null>(null);
+  const [timeline, setTimeline] = useState<远端活动记录 | null>(null);
   const [activityUnavailable, setActivityUnavailable] = useState(false);
   const task = tasks?.find(远端任务进行中);
-  const activityRequest = task?.requestId ?? tasks?.filter(item => item.outputAvailable).at(-1)?.requestId;
+  const activityRequest = task?.requestId ?? tasks?.filter(item => item.state === "completed" && !!item.turnId).at(-1)?.requestId;
   const isExecuting = !!task;
+  const 活动范围 = selection && session && activityRequest
+    ? JSON.stringify([selection.device.deviceId, selection.project, session.id, activityRequest]) : null;
 
   function showError(error: unknown) {
     setProblem(typeof error === "string" && Object.hasOwn(t.errors, error)
@@ -175,42 +158,53 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     return () => { active = false; window.clearTimeout(timer); };
   }, [selection, session, sessionRefresh]);
 
-  useEffect(() => {
-    if (!visible || !selection?.activityAvailable || !session || !activityRequest) return;
+  useLayoutEffect(() => {
+    if (!visible || !selection?.activityAvailable || !session || !activityRequest || !活动范围) return;
     const project = selection;
     const sessionId = session.id;
     const requestId = activityRequest;
     let active = true;
     let timer: number | undefined;
-    let current: Timeline = { requestId, cursor: 0, lost: false, items: new Map() };
+    const 空记录: 远端活动记录 = { 范围: 活动范围, 游标: 0, 缺失: false, 条目: new Map(), 待衔接: new Set() };
+    let current = 已读活动.current?.范围 === 活动范围 ? 已读活动.current : 空记录;
+    let 完成后补读 = 完成后活动补读次数;
     setActivityUnavailable(false);
     async function readActivity() {
       try {
-        const { activity } = await query<ActivityPage>(project.device, {
-          operation: "activity", project: project.project, sessionId, requestId, after: current.cursor,
+        const { activity } = await query<{ activity: 远端活动页 }>(project.device, {
+          operation: "activity", project: project.project, sessionId, requestId, after: current.游标,
         });
         if (!active) return;
         setActivityUnavailable(false);
         if (activity.events.length) {
-          current = advanceTimeline(current, activity.events, activity.nextCursor, activity.lost);
+          current = 合并远端活动(current, activity);
+          已读活动.current = current;
           setTimeline(current);
         }
         if (activity.hasMore || isExecuting)
           timer = window.setTimeout(() => void readActivity(), activity.hasMore ? 0 : 1200);
-      } catch {
+      } catch (错误) {
         if (!active) return;
         setActivityUnavailable(true);
-        if (isExecuting) timer = window.setTimeout(() => void readActivity(), 2500);
+        if (错误 === "accessDenied" || 错误 === "device_not_paired") {
+          current = 空记录;
+          已读活动.current = null;
+          setTimeline(null);
+        }
+        if (isExecuting || (错误 !== "resultUnavailable" && 完成后补读-- > 0)) {
+          timer = window.setTimeout(() => void readActivity(), 2500);
+        }
       }
     }
     void readActivity();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [visible, selection, session, activityRequest, isExecuting]);
+  }, [visible, selection, session, activityRequest, 活动范围, isExecuting]);
 
   function selectSession(value: Session | null) {
     if (session === value) return;
     ++taskLoad.current;
     任务记录.current = null;
+    已读活动.current = null;
     setSession(value);
     setTimeline(null);
     setActivityUnavailable(false);
@@ -372,11 +366,11 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
                 onClick={() => void act(() => loadOutput(selection, session, item.requestId))}>{t.result}</button>}
             </li>;
           })}</ul>}
-          {activityUnavailable && isExecuting && <p role="status">{t.activityUnavailable}</p>}
-          {timeline?.requestId === activityRequest && timeline && timeline.items.size > 0 && <section aria-label={t.activityTitle}>
+          {activityUnavailable && <p role="status">{isExecuting ? t.activityUnavailable : t.activityReplayUnavailable}</p>}
+          {timeline && timeline.范围 === 活动范围 && timeline.条目.size > 0 && <section aria-label={t.activityTitle}>
             <h3>{t.activityTitle}</h3>
-            {timeline.lost && <p role="status">{t.activityGap}</p>}
-            <ol className="network-tasks">{[...timeline.items.values()].map(event => <li key={event.kind === "diff" ? "diff" : event.itemId ?? event.cursor}>
+            {timeline.缺失 && <p role="status">{t.activityGap}</p>}
+            <ol className="network-tasks">{[...timeline.条目.values()].map(event => <li key={event.kind === "diff" ? "diff" : event.itemId ?? event.cursor}>
               {event.kind === "messageDelta" || event.kind === "messageFinal" ? <p className="message" dir="auto">{event.text}</p>
                 : event.kind === "diff" ? <details>
                   <summary>{t.activity.diff}</summary><pre className="network-output" dir="auto">{event.text}</pre>

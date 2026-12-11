@@ -8,6 +8,41 @@ export type LiveState = { status: string; items: Record<string, string> };
 export type 远端任务 = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 export type 远端任务页 = { sessionId: string; tasks: 远端任务[]; nextCursor: string | null };
 export type 远端任务操作 = "run" | "steer" | "queue";
+type 远端活动类型 = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
+  | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
+export type 远端活动页 = {
+  events: { cursor: number; text: string; kind: 远端活动类型; itemId: string | null; truncated: boolean }[];
+  nextCursor: number; hasMore: boolean; lost: boolean;
+};
+export type 远端活动记录 = {
+  范围: string; 游标: number; 缺失: boolean; 条目: Map<string, 远端活动页["events"][number]>;
+  待衔接: Set<string>;
+};
+
+export function 合并远端活动(上次: 远端活动记录, 页: 远端活动页): 远端活动记录 {
+  const 条目 = new Map(上次.条目);
+  const 缺失条目 = new Set(页.lost ? 条目.keys() : 上次.待衔接);
+  for (const 事件 of 页.events) {
+    if (事件.cursor <= 上次.游标) continue;
+    const 键 = 事件.kind === "diff" ? "diff" : `item:${事件.itemId ?? 事件.cursor}`;
+    const 原条目 = 条目.get(键);
+    const 追加 = 事件.kind === "messageDelta" && 原条目?.kind === "messageDelta";
+    const 保留原文 = 事件.kind === "messageFinal" && 事件.truncated && 原条目?.kind === "messageDelta";
+    const 缺口 = 缺失条目.delete(键);
+    const 文字 = 保留原文 ? 原条目.text
+      : 追加 ? 原条目.text + (缺口 ? "\n…\n" : "") + 事件.text : 事件.text;
+    条目.set(键, { ...事件, text: 文字.slice(-32000),
+      truncated: 文字.length > 32000 || (追加 ? 原条目.truncated || 缺口 : 事件.truncated) });
+    if (条目.size > 200) {
+      const 首项 = 条目.keys().next();
+      if (!首项.done) {
+        条目.delete(首项.value);
+        缺失条目.delete(首项.value);
+      }
+    }
+  }
+  return { ...上次, 条目, 待衔接: 缺失条目, 游标: Math.max(上次.游标, 页.nextCursor), 缺失: 上次.缺失 || 页.lost };
+}
 type 远端任务记录 = { 页: Map<string | null, 远端任务页>; 上次历史游标: string | null | undefined; 任务: 远端任务[] };
 const 远端任务终态 = new Set(["completed", "cancelled", "runtimeUnsupported", "commandSandboxUnavailable", "rejected"]);
 const 远端任务最多页数 = 32; // 宿主最多保存 256 条回执，每页最多八条。
