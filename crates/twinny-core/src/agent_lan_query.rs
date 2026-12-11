@@ -17,7 +17,9 @@ use serde_json::Value;
 use crate::{
     agent_creation_receipts::{创建回执库, 创建预留},
     agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
-    agent_lan_turn::{合法轮次, 操作身份, 运行宿主},
+    agent_lan_turn::{
+        任务历史页, 任务摘要状态, 任务页大小, 合法轮次, 操作身份, 运行宿主
+    },
     agent_link::{
         Codex运行组合, 会话摘要, 本机查询, 联络错误, 规范会话标识, 项目范围
     },
@@ -69,6 +71,11 @@ pub enum RemoteQuery {
         session_id: String,
         request_id: String,
     },
+    Tasks {
+        project: String,
+        session_id: String,
+        cursor: Option<String>,
+    },
     Result {
         project: String,
         session_id: String,
@@ -101,6 +108,11 @@ impl RemoteQuery {
             | Self::Goal {
                 project,
                 session_id,
+            }
+            | Self::Tasks {
+                project,
+                session_id,
+                ..
             } => (project, Some(session_id)),
             Self::Create {
                 project,
@@ -152,6 +164,9 @@ impl RemoteQuery {
             Self::Run { text, .. } => 合法任务文本(text),
             Self::Steer { turn_id, text, .. } => 合法轮次(turn_id) && 合法任务文本(text),
             Self::Cancel { turn_id, .. } => 合法轮次(turn_id),
+            Self::Tasks { cursor, .. } => cursor
+                .as_deref()
+                .is_none_or(|标识| 规范会话标识(标识).is_ok()),
             _ => true,
         }
     }
@@ -376,6 +391,25 @@ impl RemoteProject {
         };
         if let RemoteQuery::Create { name, .. } = &request {
             return self.创建会话(peer, id, name).await;
+        }
+        if let RemoteQuery::Tasks { cursor, .. } = request {
+            let Some(宿主) = &self.运行宿主 else {
+                return QueryReply::AccessDenied;
+            };
+            if !self.获准(peer, DeviceCapability::TasksRun).await
+                || !self.由该设备创建(peer, &id).await
+            {
+                return QueryReply::AccessDenied;
+            }
+            let Ok(游标) = cursor.as_deref().map(规范会话标识).transpose() else {
+                return QueryReply::AccessDenied;
+            };
+            let 结果 = 宿主.历史(peer.device_id(), id, 游标).await;
+            return if self.获准(peer, DeviceCapability::TasksRun).await {
+                结果
+            } else {
+                QueryReply::AccessDenied
+            };
         }
         if let Some(会话) = request.task_session() {
             let (Some(宿主), Ok(会话)) = (&self.运行宿主, 规范会话标识(会话))
@@ -648,6 +682,18 @@ pub async fn query(
                     Err(RemoteQueryError::InvalidRequest)
                 };
             }
+            if let RemoteQuery::Tasks { cursor, .. } = request {
+                let 游标 = cursor
+                    .as_deref()
+                    .map(规范会话标识)
+                    .transpose()
+                    .map_err(|_| RemoteQueryError::InvalidRequest)?;
+                return if 核对任务历史(result, id.as_deref(), 游标.as_deref()) {
+                    Ok(reply)
+                } else {
+                    Err(RemoteQueryError::InvalidRequest)
+                };
+            }
             let key = match request {
                 RemoteQuery::Session { .. } => "id",
                 RemoteQuery::Goal { .. } => "sessionId",
@@ -683,6 +729,31 @@ pub async fn query(
     })
     .await
     .map_err(|_| RemoteQueryError::TimedOut)?
+}
+
+fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>) -> bool {
+    let Ok(页) = 任务历史页::deserialize(结果) else {
+        return false;
+    };
+    if Some(页.session_id.as_str()) != 会话 || 页.tasks.len() > 任务页大小 {
+        return false;
+    }
+    let mut 标识 = BTreeSet::new();
+    for 任务 in &页.tasks {
+        if !规范会话标识(&任务.request_id).is_ok_and(|标识| 标识 == 任务.request_id)
+            || 游标 == Some(任务.request_id.as_str())
+            || !标识.insert(任务.request_id.as_str())
+            || 任务.turn_id.as_deref().is_some_and(|轮次| !合法轮次(轮次))
+            || (任务.state == 任务摘要状态::Running && 任务.turn_id.is_none())
+            || (任务.state != 任务摘要状态::Completed
+                && (任务.output_available || 任务.turn_status.is_some()))
+        {
+            return false;
+        }
+    }
+    页.next_cursor.as_ref().is_none_or(|下页| {
+        页.tasks.len() == 任务页大小 && 页.tasks.last().is_some_and(|项| &项.request_id == 下页)
+    })
 }
 
 fn 划分会话页(

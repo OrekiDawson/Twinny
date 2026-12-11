@@ -42,6 +42,7 @@ const 结果索引扩展名: &str = "结果索引.json";
 const 回执数量: usize = 256;
 const 授权复查间隔: Duration = Duration::from_secs(1);
 const 回执写入次数: usize = 3;
+pub(crate) const 任务页大小: usize = 8;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +65,44 @@ enum 状态 {
     CommandSandboxUnavailable,
     Rejected,
     OutcomeUnknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct 任务历史页 {
+    pub(crate) session_id: String,
+    pub(crate) tasks: Vec<任务摘要>,
+    pub(crate) next_cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct 任务摘要 {
+    pub(crate) request_id: String,
+    pub(crate) state: 任务摘要状态,
+    pub(crate) turn_id: Option<String>,
+    pub(crate) turn_status: Option<轮次终态>,
+    pub(crate) output_available: bool,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum 任务摘要状态 {
+    Accepted,
+    Running,
+    Completed,
+    RuntimeUnsupported,
+    CommandSandboxUnavailable,
+    Rejected,
+    OutcomeUnknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum 轮次终态 {
+    Completed,
+    Interrupted,
+    Failed,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -327,6 +366,51 @@ impl 运行宿主 {
         }
     }
 
+    pub(crate) async fn 历史(
+        &self,
+        对端: DeviceId,
+        会话: String,
+        游标: Option<String>,
+    ) -> QueryReply {
+        let 活动 = self.活动.lock().await;
+        let 文件 = self.文件.clone();
+        let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let (_锁, 记录) = 文件.加锁读取::<回执>()?;
+            Ok(记录)
+        })
+        .await;
+        let Ok(Ok(记录)) = 记录 else {
+            return QueryReply::RuntimeUnavailable;
+        };
+        let mut 记录 = 记录
+            .into_iter()
+            .filter(|项| !项.控制 && 项.身份.对端 == 对端 && 项.身份.会话 == 会话);
+        if let Some(游标) = 游标
+            && !记录.any(|项| 项.身份.请求 == 游标)
+        {
+            return QueryReply::AccessDenied;
+        }
+        let 本页 = 记录
+            .by_ref()
+            .take(任务页大小)
+            .map(|项| {
+                let 状态 = Self::可见状态(&项.身份, false, None, 项.状态, 活动.as_ref());
+                摘要任务(项.身份.请求, 状态)
+            })
+            .collect::<Vec<_>>();
+        let 下页 = 记录
+            .next()
+            .and_then(|_| 本页.last().map(|项| 项.request_id.clone()));
+        match serde_json::to_value(任务历史页 {
+            session_id: 会话,
+            tasks: 本页,
+            next_cursor: 下页,
+        }) {
+            Ok(结果) => QueryReply::Completed(结果),
+            Err(_) => QueryReply::RuntimeUnavailable,
+        }
+    }
+
     pub(crate) async fn 结果(&self, 身份: 操作身份, 偏移: u64) -> QueryReply {
         let 文件 = self.文件.clone();
         let 结果 = tokio::task::spawn_blocking(move || -> Result<_, QueryReply> {
@@ -359,22 +443,38 @@ impl 运行宿主 {
     }
 
     fn 回送(回执: 回执, 活动: Option<&活动任务>) -> QueryReply {
+        let 状态 = Self::可见状态(
+            &回执.身份,
+            回执.控制,
+            回执.所属任务.as_deref(),
+            回执.状态,
+            活动,
+        );
+        状态回执(&回执.身份, 状态)
+    }
+
+    fn 可见状态(
+        身份: &操作身份,
+        控制: bool,
+        所属任务: Option<&str>,
+        状态: 状态,
+        活动: Option<&活动任务>,
+    ) -> 状态 {
         let 是否活动 = 活动.is_some_and(|任务| {
-            任务.身份.会话 == 回执.身份.会话
-                && 任务.身份.对端 == 回执.身份.对端
-                && if 回执.控制 {
-                    回执.所属任务.as_deref() == Some(任务.身份.请求.as_str())
+            任务.身份.会话 == 身份.会话
+                && 任务.身份.对端 == 身份.对端
+                && if 控制 {
+                    所属任务 == Some(任务.身份.请求.as_str())
                 } else {
-                    任务.身份 == 回执.身份
+                    任务.身份 == *身份
                 }
         });
-        let 状态 = match 回执.状态 {
+        match 状态 {
             状态::Accepted | 状态::Running(_) | 状态::InterruptRequested(_) if !是否活动 => {
                 状态::OutcomeUnknown
             }
             其余 => 其余,
-        };
-        状态回执(&回执.身份, 状态)
+        }
     }
 
     async fn 预留(
@@ -793,6 +893,43 @@ impl 运行宿主 {
     }
 }
 
+fn 摘要任务(标识: String, 状态: 状态) -> 任务摘要 {
+    use 任务摘要状态 as 摘要;
+    let mut 摘要 = 任务摘要 {
+        request_id: 标识,
+        state: 摘要::OutcomeUnknown,
+        turn_id: None,
+        turn_status: None,
+        output_available: false,
+    };
+    摘要.state = match 状态 {
+        状态::Accepted => 摘要::Accepted,
+        状态::Running(轮次) => {
+            摘要.turn_id = Some(轮次);
+            摘要::Running
+        }
+        状态::Completed(轮次) => {
+            摘要.turn_id = 轮次["turnId"]
+                .as_str()
+                .filter(|值| 合法轮次(值))
+                .map(str::to_owned);
+            摘要.turn_status = match 轮次["status"].as_str() {
+                Some("completed") => Some(轮次终态::Completed),
+                Some("interrupted") => Some(轮次终态::Interrupted),
+                Some("failed") => Some(轮次终态::Failed),
+                _ => None,
+            };
+            摘要.output_available = 摘要.turn_id.is_some() && 轮次["outputAvailable"] == true;
+            摘要::Completed
+        }
+        状态::RuntimeUnsupported => 摘要::RuntimeUnsupported,
+        状态::CommandSandboxUnavailable => 摘要::CommandSandboxUnavailable,
+        状态::Rejected => 摘要::Rejected,
+        _ => 摘要::OutcomeUnknown,
+    };
+    摘要
+}
+
 impl RemoteProject {
     async fn 启动任务引擎(&self, 身份: &操作身份) -> Result<AppServerProcess, 状态> {
         let Some(运行组合) = &self.运行组合 else {
@@ -971,6 +1108,89 @@ fn 控制回执(响应: &Value, 轮次: &str, 中断: bool) -> 状态 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 历史只列当前对端和会话的任务并按原提交顺序分页() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-task-history-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 宿主 = 运行宿主::打开(&目录, b"history").unwrap();
+        let 任务 = |编号: usize, 对端, 会话: &str| 操作身份 {
+            对端,
+            会话: 会话.into(),
+            请求: format!("019c0000-0000-7000-8000-{编号:012}"),
+        };
+        let 对端 = [7; 32];
+        let 会话 = "local-session";
+        let 标识 = |编号| 任务(编号, 对端, 会话);
+        for 编号 in (1..=任务页大小 + 1).rev() {
+            let 身份 = 标识(编号);
+            assert!(matches!(
+                宿主.预留(&身份, [1; 32], 请求类别::运行, true, None).await,
+                Ok(None)
+            ));
+        }
+        let 其他设备 = 任务(99, [8; 32], 会话);
+        let 其他会话 = 任务(98, 对端, "unrelated-session");
+        for 身份 in [&其他设备, &其他会话] {
+            assert!(matches!(
+                宿主.预留(身份, [2; 32], 请求类别::运行, true, None).await,
+                Ok(None)
+            ));
+        }
+        assert!(matches!(
+            宿主
+                .预留(
+                    &标识(100),
+                    [3; 32],
+                    请求类别::插话,
+                    true,
+                    Some(标识(1).请求)
+                )
+                .await,
+            Ok(None)
+        ));
+        宿主
+            .更新(
+                &标识(1),
+                状态::Completed(json!({
+                    "turnId":"turn-old", "status":"completed", "text":"保留的结果"
+                })),
+            )
+            .await
+            .unwrap();
+        drop(宿主);
+        let 宿主 = 运行宿主::打开(&目录, b"history").unwrap();
+        let QueryReply::Completed(首批) = 宿主.历史(对端, 会话.into(), None).await else {
+            panic!("缺少首批任务");
+        };
+        assert_eq!(首批["tasks"].as_array().unwrap().len(), 任务页大小);
+        assert_eq!(首批["tasks"][0]["requestId"], 标识(任务页大小 + 1).请求);
+        assert_eq!(首批["tasks"][0]["state"], "outcomeUnknown");
+        assert_eq!(首批["nextCursor"], 标识(2).请求);
+        assert_eq!(
+            宿主.历史(对端, 会话.into(), Some(其他会话.请求)).await,
+            QueryReply::AccessDenied
+        );
+        let QueryReply::Completed(末页) = 宿主.历史(对端, 会话.into(), Some(标识(2).请求)).await
+        else {
+            panic!("缺少末页任务");
+        };
+        assert_eq!(
+            末页["tasks"],
+            json!([{
+                "requestId":标识(1).请求,"state":"completed","turnId":"turn-old",
+                "turnStatus":"completed","outputAvailable":true
+            }])
+        );
+        assert!(末页["nextCursor"].is_null());
+        drop(宿主);
+        std::fs::remove_dir_all(目录).unwrap();
+    }
 
     #[tokio::test]
     async fn 回执接近容量时保留有效取消并结算未派发控制() {

@@ -61,6 +61,8 @@ Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新
 
 `run` 提交任务，`task` 用同一请求 UUID 读取状态及终态。`wait` 使用同一标识，在指定秒数内以 JSONL 输出状态变化并等待终态；超时或关闭客户端只结束观察。连接中断时，以退避重新认证并读取原回执。Steer 与 `cancel` 使用各自请求 UUID 及预期 Turn ID。取消仅在官方确认该 Turn 进入 `interrupted` 终态后完成。终态可回放，活动进程在宿主退出后以实际状态报告。
 
+`lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]` 按提交顺序读取该设备在目标会话的任务回执。需要该会话的运行权限。摘要包含请求 UUID、当前所见状态、已知轮次和结果可用性，调用方沿 `nextCursor` 继续到 `null`。宿主重启后未确认的任务报告 `outcomeUnknown`，正文继续通过单独的 `result` 入口授权读取。
+
 任务状态包含简短摘要。若 `outputAvailable` 为真，使用 `result` 加任务请求 UUID，从 `0` 开始按 `nextOffset` 读取 UTF-8 正文，直到该字段为 `null`。所有偏移使用字节计数，结果权限与任务归属继续校验。
 
 ## 同项目跨设备协作
