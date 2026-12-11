@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{Mutex, Semaphore, mpsc, watch},
+    task::JoinSet,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
 
@@ -499,15 +500,16 @@ impl 运行宿主 {
             .map_err(|_| QueryReply::RuntimeUnavailable)?;
         let 标记 = self.活动.lock().await.标记历史快照(范围);
         let 文件 = self.文件.clone();
-        let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
-            // 放弃等待的请求也必须等实际读盘结束才让出许可。
+        // 丢弃工作集会取消尚未启动的读取，已开始的读取持有许可直至退出。
+        let mut 读取 = JoinSet::new();
+        读取.spawn_blocking(move || -> io::Result<_> {
             let _许可 = 许可;
             let (_锁, 记录) = 文件.加锁读取::<回执>()?;
             Ok(记录)
-        })
-        .await
-        .map_err(|_| QueryReply::RuntimeUnavailable)?
-        .map_err(|_| QueryReply::RuntimeUnavailable)?;
+        });
+        let Some(Ok(Ok(记录))) = 读取.join_next().await else {
+            return Err(QueryReply::RuntimeUnavailable);
+        };
         let 活动 = self.活动.lock().await.核对历史快照(范围, &标记);
         Ok(活动.ok().map(|活动请求| 历史快照 {
             记录, 活动请求
@@ -1637,6 +1639,58 @@ mod tests {
         drop(许可);
         drop(宿主);
         std::fs::remove_dir_all(目录).unwrap();
+    }
+
+    #[test]
+    fn 历史查询超时会取消尚未开始的读盘() {
+        let 运行时 = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        运行时.block_on(async {
+            let mut 随机 = [0; 16];
+            getrandom::fill(&mut 随机).unwrap();
+            let 目录 = std::env::temp_dir().join(format!(
+                "twinny-lan-history-cancel-{}",
+                uuid::Uuid::from_bytes(随机)
+            ));
+            std::fs::create_dir(&目录).unwrap();
+            let 宿主 = 运行宿主::打开(&目录, b"history-cancel").unwrap();
+            let (文件锁, _) = 宿主.文件.加锁读取::<回执>().unwrap();
+            let (释放, 等待释放) = std::sync::mpsc::channel::<()>();
+            let (已占用, 占用确认) = tokio::sync::oneshot::channel();
+            let 占用 = tokio::task::spawn_blocking(move || {
+                let _ = 已占用.send(());
+                let _ = 等待释放.recv();
+            });
+            占用确认.await.unwrap();
+
+            {
+                let 查询 = 宿主.历史([1; 32], "会话".into(), None);
+                tokio::pin!(查询);
+                tokio::select! {
+                    biased;
+                    _ = &mut 查询 => panic!("阻塞线程尚未空闲"),
+                    _ = tokio::task::yield_now() => {}
+                }
+                assert_eq!(宿主.历史读盘额度.available_permits(), 0);
+                tokio::time::advance(操作时限).await;
+                assert_eq!(查询.await, QueryReply::TimedOut);
+            }
+
+            // 文件仍被锁定。过期读取若进入线程，后续任务会被它挡住。
+            释放.send(()).unwrap();
+            占用.await.unwrap();
+            tokio::time::resume();
+            let 后续 = timeout(Duration::from_secs(2), tokio::task::spawn_blocking(|| ())).await;
+            drop(文件锁);
+            assert!(matches!(后续, Ok(Ok(()))));
+            assert_eq!(宿主.历史读盘额度.available_permits(), 1);
+            drop(宿主);
+            std::fs::remove_dir_all(目录).unwrap();
+        });
     }
 
     #[test]
