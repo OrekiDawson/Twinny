@@ -70,7 +70,8 @@ struct 配对版本记录 {
 
 #[derive(Serialize)]
 struct 旧配对版本记录 {
-    local: DeviceId,
+    #[serde(rename = "local")]
+    本机: DeviceId,
     #[serde(rename = "generation")]
     配对代次: [u8; 16],
 }
@@ -138,7 +139,11 @@ impl DeviceTrustStore {
             ));
         }
         let _锁 = self.获取锁(true)?;
-        self.核对配对版本(&配对凭证.peer, 配对版本)?;
+        #[cfg(all(windows, feature = "agent-link-lan"))]
+        let _代次目录 = self.打开配对代次目录()?;
+        if self.读配对版本文件(&配对凭证.peer)? != 配对版本 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let 信任 = self.read()?;
         if 信任.peers.iter().any(|entry| entry.key == 配对凭证.peer) {
             return Ok(());
@@ -148,9 +153,10 @@ impl DeviceTrustStore {
         暂存库.records.retain(|entry| {
             entry.expires_at > 当前
                 && entry.key != 配对凭证.peer
-                && self
-                    .读配对版本(&entry.key)
-                    .is_ok_and(|代次| 代次 == entry.配对代次)
+                && !matches!(
+                    self.读配对版本文件(&entry.key),
+                    Ok(代次) if 代次 != entry.配对代次
+                )
         });
         if 信任.peers.len() >= 设备容量 || 暂存库.records.len() >= 设备容量 {
             return Err(io::Error::other("device trust limit reached"));
@@ -351,7 +357,7 @@ impl DeviceTrustStore {
         self.写入记录(
             旧配对代次文件,
             &旧配对版本记录 {
-                local: self.local,
+                本机: self.local,
                 配对代次: 版本,
             },
         )?;
@@ -374,12 +380,20 @@ impl DeviceTrustStore {
 
     fn 读配对版本(&self, 对端: &DeviceId) -> io::Result<[u8; 16]> {
         #[cfg(all(windows, feature = "agent-link-lan"))]
-        let _代次目录 =
-            match twinny_win_process::打开设备目录(&self.directory.join(配对代次目录)) {
-                Ok(目录) => 目录,
-                Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok([0; 16]),
-                Err(错误) => return Err(错误),
-            };
+        let _代次目录 = self.打开配对代次目录()?;
+        self.读配对版本文件(对端)
+    }
+
+    #[cfg(all(windows, feature = "agent-link-lan"))]
+    fn 打开配对代次目录(&self) -> io::Result<Option<File>> {
+        match twinny_win_process::打开设备目录(&self.directory.join(配对代次目录)) {
+            Ok(目录) => Ok(Some(目录)),
+            Err(错误) if 错误.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(错误) => Err(错误),
+        }
+    }
+
+    fn 读配对版本文件(&self, 对端: &DeviceId) -> io::Result<[u8; 16]> {
         match self.读取记录::<配对版本记录>(&代次路径(对端))? {
             None => Ok([0; 16]),
             Some(记录) if 记录.local == self.local && &记录.对端 == 对端 => {
