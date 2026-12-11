@@ -261,12 +261,10 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     });
     const 状态 = receipt.task.state;
     if (状态 === "outcomeUnknown") throw 状态;
-    if (状态 === "rejected" || 状态 === "runtimeUnsupported" || 状态 === "commandSandboxUnavailable") {
-      delete 任务重试记录.current[请求类型];
-      throw 状态;
-    }
-    if (!["queued", "accepted", "running", "completed", "cancelled", "steered"].includes(状态)) throw "unexpected";
-    delete 任务重试记录.current[请求类型];
+    const 拒绝 = 状态 === "rejected" || 状态 === "runtimeUnsupported" || 状态 === "commandSandboxUnavailable";
+    if (!拒绝 && !["queued", "accepted", "running", "completed", "cancelled", "steered"].includes(状态)) throw "unexpected";
+    if (任务重试记录.current[请求类型] === 原请求) delete 任务重试记录.current[请求类型];
+    if (拒绝) throw 状态;
     if (原请求.操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) setPendingTurn({
       sessionId: selected.id, requestId, 状态,
     });
