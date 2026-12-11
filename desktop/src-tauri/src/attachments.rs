@@ -279,7 +279,8 @@ mod tests {
     fn attachment_snapshots_long_unicode_paths_and_removal() {
         let root = std::env::temp_dir().join(format!("twinny-附件-{}", std::process::id()));
         let directory = root
-            .join("较长的文件目录".repeat(15))
+            .join("较长的文件目录".repeat(10))
+            .join("第二层目录".repeat(10))
             .join("with spaces and 中文".repeat(5));
         std::fs::create_dir_all(&directory).unwrap();
         let file = directory.join("需求 草稿.md");

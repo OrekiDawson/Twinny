@@ -44,9 +44,11 @@ jobs:
             desktop_present=false
           fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            echo 'rust=true' >> "$GITHUB_OUTPUT"
-            echo 'agent_lan=true' >> "$GITHUB_OUTPUT"
-            echo "desktop=$desktop_present" >> "$GITHUB_OUTPUT"
+            {
+              echo 'rust=true'
+              echo 'agent_lan=true'
+              echo "desktop=$desktop_present"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! checked_out=$(git rev-parse --verify HEAD) ||
@@ -184,10 +186,10 @@ jobs:
             echo '::error::无法确定 Rust 检查范围。'
             exit 1
           fi
-          核验() {
+          check_result() {
             if [[ "$2" == true && "$3" == success ]] || [[ "$2" == false && "$3" == skipped ]]; then return; fi
             echo "::error::$1 检查状态不符合要求：需要=$2，结果=$3"
             return 1
           }
-          核验 Rust "$RUST_NEEDED" "$RUST_RESULT"
-          核验 桌面 "$DESKTOP_NEEDED" "$DESKTOP_RESULT"
+          check_result Rust "$RUST_NEEDED" "$RUST_RESULT"
+          check_result 桌面 "$DESKTOP_NEEDED" "$DESKTOP_RESULT"

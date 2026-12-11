@@ -426,6 +426,10 @@ impl TurnLease<'_> {
 
 impl Drop for TurnLease<'_> {
     fn drop(&mut self) {
+        // Explicit unlock also releases a descriptor inherited briefly across fork.
+        for file in &self._file {
+            let _ = file.unlock();
+        }
         if let Ok(mut state) = self.registry.state.lock() { state.active.remove(&self.id); }
     }
 }
