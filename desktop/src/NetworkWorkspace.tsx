@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 读取远端任务记录, 远端任务进行中, type 远端任务, type 远端任务页 } from "./live";
+import { 读取远端任务记录, 远端任务进行中, 远端任务重试键, type 远端任务, type 远端任务页, type 远端任务操作 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
 type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
@@ -27,7 +27,6 @@ type ActivityKind = "messageDelta" | "messageFinal" | "commandStarted" | "comman
 type ActivityEvent = { cursor: number; text: string; kind: ActivityKind; itemId: string | null; truncated: boolean };
 type ActivityPage = { activity: { events: ActivityEvent[]; nextCursor: number; hasMore: boolean; lost: boolean } };
 type Timeline = { requestId: string; cursor: number; lost: boolean; items: Map<string, ActivityEvent> };
-type 任务操作 = "run" | "steer" | "queue";
 
 function advanceTimeline(previous: Timeline, events: ActivityEvent[], cursor: number, lost: boolean): Timeline {
   const items = new Map(previous.items);
@@ -80,7 +79,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     sessionId: string; requestId: string; 状态: "accepted" | "queued";
   } | null>(null);
   const createRetry = useRef<{ key: string; id: string } | null>(null);
-  const turnRetry = useRef<{ key: string; id: string } | null>(null);
+  const turnRetry = useRef<Partial<Record<"普通" | "插话", { key: string; id: string; 操作: 远端任务操作 }>>>({});
   const sessionLoad = useRef(0);
   const taskLoad = useRef(0);
   const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
@@ -247,19 +246,22 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     setSessionRefresh(value => value + 1);
   }
 
-  async function send(project: Project, selected: Session, text: string, 操作: 任务操作, 轮次: string | null) {
-    const key = JSON.stringify([project.device.deviceId, project.project, selected.id, 操作, 轮次, text]);
-    const requestId = turnRetry.current?.key === key ? turnRetry.current.id : crypto.randomUUID();
-    turnRetry.current = { key, id: requestId };
+  async function send(project: Project, selected: Session, text: string, 操作: 远端任务操作, 轮次: string | null) {
+    const key = 远端任务重试键([project.device.deviceId, project.project, selected.id], 操作, text, 轮次);
+    const 请求类型 = 操作 === "steer" ? "插话" : "普通";
+    const 上次请求 = turnRetry.current[请求类型];
+    const 原请求 = 上次请求?.key === key ? 上次请求 : { key, id: crypto.randomUUID(), 操作 };
+    turnRetry.current[请求类型] = 原请求;
+    const requestId = 原请求.id;
     const receipt = await query<{ task: { state: string } }>(project.device, {
-      operation: 操作, project: project.project, sessionId: selected.id, requestId, text,
-      ...(操作 === "steer" && { turnId: 轮次 }),
+      operation: 原请求.操作, project: project.project, sessionId: selected.id, requestId, text,
+      ...(原请求.操作 === "steer" && { turnId: 轮次 }),
     });
     const 状态 = receipt.task.state;
     if (状态 === "rejected" || 状态 === "outcomeUnknown" || 状态 === "runtimeUnsupported" || 状态 === "commandSandboxUnavailable") throw 状态;
     if (!["queued", "accepted", "running", "completed", "cancelled", "steered"].includes(状态)) throw "unexpected";
-    turnRetry.current = null;
-    if (操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) setPendingTurn({
+    delete turnRetry.current[请求类型];
+    if (原请求.操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) setPendingTurn({
       sessionId: selected.id, requestId, 状态,
     });
     setPrompt("");
@@ -297,7 +299,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const 当前项目 = projects.find(项目 => 项目.device.deviceId === selection?.device.deviceId && 项目.project === selection?.project);
   const 支持排队 = 当前项目?.canRun === true && 当前项目.queueAvailable === true;
   const 已有排队 = tasks?.some(任务 => 任务.state === "queued");
-  const 主要操作: 任务操作 | null = 支持排队 && (task || 已有排队) ? "queue"
+  const 主要操作: 远端任务操作 | null = 支持排队 && (task || 已有排队) ? "queue"
     : canSteer ? "steer" : task ? null : "run";
   const 可提交 = 当前项目?.canRun === true && !busy && !!prompt.trim() && !!tasks && !taskRefreshFailed && !等待回执;
   const runtime = selection?.runtimeSelection;

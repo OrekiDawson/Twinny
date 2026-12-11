@@ -7,6 +7,7 @@ export type LiveState = { status: string; items: Record<string, string> };
 
 export type 远端任务 = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 export type 远端任务页 = { sessionId: string; tasks: 远端任务[]; nextCursor: string | null };
+export type 远端任务操作 = "run" | "steer" | "queue";
 type 远端任务记录 = { 页: Map<string | null, 远端任务页>; 上次历史游标: string | null | undefined; 任务: 远端任务[] };
 const 远端任务终态 = new Set(["completed", "cancelled", "runtimeUnsupported", "commandSandboxUnavailable", "rejected"]);
 const 远端任务最多页数 = 32; // 宿主最多保存 256 条回执，每页最多八条。
@@ -17,6 +18,10 @@ export function 远端任务进行中(任务: 远端任务) {
 
 function 远端任务待更新(任务: 远端任务) {
   return 远端任务进行中(任务) || 任务.state === "queued";
+}
+
+export function 远端任务重试键(目标: string[], 操作: 远端任务操作, 文本: string, 轮次: string | null) {
+  return JSON.stringify(操作 === "steer" ? [目标, 文本, 轮次] : [目标, 文本]);
 }
 
 export async function 读取远端任务记录(

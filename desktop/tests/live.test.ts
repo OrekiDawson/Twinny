@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { updateLive, 读取远端任务记录, type LiveEvent, type 远端任务页 } from "../src/live.ts";
+import { updateLive, 读取远端任务记录, 远端任务重试键, type LiveEvent, type 远端任务页 } from "../src/live.ts";
 
 test("renders incremental output and preserves failed and approval states", () => {
   const labels = { running: "running", approval: "approval not handled", completed: "completed", failed: "failed", interrupted: "interrupted" };
@@ -81,6 +81,14 @@ test("已排队的早期回执持续轮询，撤回后的历史可以复用", as
   const 后续 = await 读取远端任务记录(撤回后, 读页, () => true);
   assert.deepEqual(请求, [null, "排队任务", null, "排队任务", "排队任务"]);
   assert.equal(后续?.任务[0]?.state, "cancelled");
+});
+
+test("远程普通任务重试不受活动轮次或提交按钮变化影响", () => {
+  const 目标 = ["已配对设备", "项目", "会话"];
+  const 内容 = "执行同一任务";
+  assert.equal(远端任务重试键(目标, "queue", 内容, "原轮次"), 远端任务重试键(目标, "run", 内容, null));
+  assert.notEqual(远端任务重试键(目标, "queue", 内容, "原轮次"), 远端任务重试键(目标, "steer", 内容, "原轮次"));
+  assert.notEqual(远端任务重试键(目标, "steer", 内容, "原轮次"), 远端任务重试键(目标, "steer", 内容, "新轮次"));
 });
 
 test("轮流复核未知历史，每次仍查询末页的活动轮次", async () => {
