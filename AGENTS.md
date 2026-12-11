@@ -21,7 +21,7 @@
 - 优先在原生活动 Turn 完成安全且已授权的工作。Goal 用于持久目标及合法恢复，保留原 Thread、累计计时和有效成果。运行时能力、用户授权与高风险操作分别核对。未知副作用先只读核验，仅隔离受影响会话，并保留安全中断。
 - 保护凭据与作用域。跨设备、跨 Provider 或备份的数据外发按明确授权；维护人员权限、高风险操作和费用沿用现有边界。详见 [Provider 和安全](docs/policies/供应商认证与安全规则.md)。
 
-- 在现有三种普通权限之外提供明确的管理员（root）会话模式；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
+- 在现有三种普通权限之外提供明确的管理员（root）会话模式；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
 
 ## 测试与真实验收
 
