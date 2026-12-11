@@ -167,6 +167,8 @@ jobs:
           path: |
             artifacts/codex-twinny-bridge-${{ steps.candidate.outputs.version }}.tgz
             artifacts/SHA256SUMS
+            artifacts/twinny-agent-link-${{ steps.candidate.outputs.version }}-*.zip
+            artifacts/SHA256SUMS-agent-link
           if-no-files-found: error
           retention-days: 7
 
@@ -241,7 +243,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          uv run --locked python scripts/发行渠道.py artifact $env:RELEASE_VERSION artifacts
+          uv run --locked python scripts/发行渠道.py artifact $env:RELEASE_VERSION artifacts --agent-link
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -287,10 +289,16 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          uv run --locked python scripts/发行渠道.py artifact $env:RELEASE_VERSION artifacts
+          uv run --locked python scripts/发行渠道.py artifact $env:RELEASE_VERSION artifacts --agent-link
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 验证便携 Agent Link 独立启动
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: uv run --locked python scripts/发行渠道.py smoke-agent-link $env:RELEASE_VERSION artifacts
       - uses: pnpm/action-setup@v6.1.1
         if: runner.os == 'Windows'
         with:

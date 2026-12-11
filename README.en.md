@@ -49,6 +49,8 @@ Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha
 
 ## From one computer to several
 
+If your selected release includes a Windows or Linux AMD64 Agent Link ZIP, you can extract it and run the pairing and session commands directly. The [standalone CLI guide](./docs/architecture/agent-link.md) covers SHA-256 verification and configuring the receiving machine’s official Codex runtime.
+
 I want to send a Linux build to another machine and still be able to ask “Where did it get to?” from Windows. That’s the problem Agent Link is meant to solve. Local session queries are on main, and I’m testing remote tasks on Windows and Debian machines. The desktop preview has an assistant entry point. Connecting it to task lookup, delegation, and a shared conversation across channels is still in development.
 
 ## A second look with Kody

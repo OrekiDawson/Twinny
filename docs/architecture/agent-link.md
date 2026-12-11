@@ -51,6 +51,8 @@ Queue 接收并持久化待发消息，后续在合法边界派发。Steer 仅�
 
 在无需 Node.js 的宿主上，将官方 Codex 原生可执行文件所在目录加入本机查询的 `PATH`，并将该可执行文件的绝对路径交给 `lan serve`。既有 npm 安装提供的 `codex` 脚本入口仍依赖 Node.js。
 
+发行页若提供对应版本的 `twinny-agent-link-<版本>-windows-amd64.zip` 或 `twinny-agent-link-<版本>-linux-amd64.zip`，使用同一发行的 `SHA256SUMS-agent-link` 核对下载，再解压到用户可写目录。两个程序可直接运行 `--help`，执行开发任务仍需要宿主本地的官方 Codex、项目工作树和已授权配置。便携包内含版本、项目许可和按 Cargo 锁文件生成的第三方声明。
+
 Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新设备目录。使用已有设备目录时，宿主核验所有者及访问控制列表，权限过宽则拒绝启动。Unix 设备目录由当前用户持有，仅授予该用户访问。Windows 在首个模型请求前先核对官方沙箱就绪状态，再通过 `command/exec` 运行无网络的固定探针。任一检查失败时回执为 `commandSandboxUnavailable`。
 
 设备和组织策略支持 MXC 时，可在接收端所选 Codex 配置域指定 `windows.sandbox = "mxc"`。现有配置仍由宿主管理，每次托管任务按实际生效的沙箱验收。配置域使用系统临时目录以外的独立可写位置。见 [Codex Windows 沙箱文档](https://learn.chatgpt.com/docs/windows/windows-sandbox)。

@@ -1,5 +1,5 @@
 name: 构建原生桥接
-description: 在目标平台构建锁定依赖的桥接程序
+description: 在目标平台构建锁定依赖的桥接程序与适用的独立 Agent Link
 inputs:
   target:
     description: 预期的原生 Rust 目标
@@ -17,11 +17,24 @@ runs:
         if ($LASTEXITCODE -ne 0 -or "$hostLine" -ne "host: $env:NATIVE_TARGET") { throw "原生运行器目标不匹配: $hostLine" }
         cargo build --release --locked -p twinny-core --bin twinny-app-server-bridge --bin twinny-retry --target $env:NATIVE_TARGET
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: 构建 P0 平台独立 Agent Link
+      if: inputs.target == 'x86_64-pc-windows-msvc' || inputs.target == 'x86_64-unknown-linux-gnu'
+      shell: pwsh
+      env:
+        NATIVE_TARGET: ${{ inputs.target }}
+      run: |
+        if ($env:NATIVE_TARGET -eq 'x86_64-unknown-linux-gnu') {
+          $env:CARGO_PROFILE_RELEASE_STRIP = 'debuginfo'
+        }
+        cargo build --release --locked -p twinny-core --features agent-link-lan --bin twinny-agent-link --bin twinny-agent-pair --target $env:NATIVE_TARGET
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - uses: actions/upload-artifact@v4
       with:
         name: native-${{ inputs.target }}
         path: |
           target/${{ inputs.target }}/release/twinny-app-server-bridge${{ runner.os == 'Windows' && '.exe' || '' }}
           target/${{ inputs.target }}/release/twinny-retry${{ runner.os == 'Windows' && '.exe' || '' }}
+          target/${{ inputs.target }}/release/twinny-agent-link${{ runner.os == 'Windows' && '.exe' || '' }}
+          target/${{ inputs.target }}/release/twinny-agent-pair${{ runner.os == 'Windows' && '.exe' || '' }}
         if-no-files-found: error
         retention-days: 7

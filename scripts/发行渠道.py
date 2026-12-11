@@ -7,15 +7,20 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import socket
+import stat
 import subprocess
+import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+import zipfile
 from pathlib import Path
 from 检查换行 import 查询换行策略, 校验文本
 from 发行网络 import 网络执行错误, 网络时限错误, 执行网络操作
@@ -32,6 +37,12 @@ _摘要上限 = 4096
 _解压上限 = 512 * 1024 * 1024
 _条目上限 = 100000
 _扩展头上限 = 1024 * 1024
+_AgentLink摘要文件 = "SHA256SUMS-agent-link"
+_AgentLink第三方许可 = "THIRD-PARTY-NOTICES.txt"
+_AgentLink平台 = {
+    "windows-amd64": ("x86_64-pc-windows-msvc", ".exe"),
+    "linux-amd64": ("x86_64-unknown-linux-gnu", ""),
+}
 
 
 class 响应超限(ValueError):
@@ -337,22 +348,130 @@ def 验证稳定版升级(旧版本, 候选版本):
         raise ValueError("候选版本必须高于已有稳定版")
 
 
-def 读取归档(版本, 目录):
+def 读取受限(路径, 上限):
+    with 路径.open("rb") as 文件:
+        内容 = 文件.read(上限 + 1)
+    if len(内容) > 上限:
+        raise ValueError("发行文件超过大小限制")
+    return 内容
+
+
+def AgentLink资产名(版本, 平台):
+    return f"twinny-agent-link-{版本}-{平台}.zip"
+
+
+def AgentLink程序名(扩展名):
+    return [f"{名称}{扩展名}" for 名称 in ("twinny-agent-link", "twinny-agent-pair")]
+
+
+def 摘要清单(文件):
+    return "".join(f"{hashlib.sha256(字节).hexdigest()}  {名称}\n" for 名称, 字节 in 文件.items()).encode("ascii")
+
+
+def 构建AgentLink归档(版本, 目录, 原生目录, 许可声明, *, 许可证=Path(__file__).resolve().parents[1] / "LICENSE"):
+    发行渠道(版本)
+    目录, 原生目录 = Path(目录), Path(原生目录)
+    许可证字节 = 读取受限(许可证, 65536)
+    第三方许可字节 = 读取受限(Path(许可声明), _扩展头上限)
+    文件 = {}
+    for 平台, (目标, 扩展名) in _AgentLink平台.items():
+        程序 = AgentLink程序名(扩展名)
+        内容 = {名称: 读取受限(原生目录 / f"native-{目标}" / 名称, _归档上限 // 2) for 名称 in 程序}
+        内容.update(LICENSE=许可证字节, VERSION=f"{版本}\n".encode("ascii"))
+        内容[_AgentLink第三方许可] = 第三方许可字节
+        缓冲 = io.BytesIO()
+        with zipfile.ZipFile(缓冲, "w") as 归档:
+            for 名称, 字节 in 内容.items():
+                条目 = zipfile.ZipInfo(名称)
+                条目.create_system = 3
+                权限 = 0o755 if 名称 in 程序 else 0o644
+                条目.external_attr = (stat.S_IFREG | 权限) << 16
+                归档.writestr(条目, 字节, compress_type=zipfile.ZIP_DEFLATED)
+        文件[AgentLink资产名(版本, 平台)] = 缓冲.getvalue()
+    for 名称, 字节 in 文件.items():
+        with (目录 / 名称).open("xb") as 输出:
+            输出.write(字节)
+    with (目录 / _AgentLink摘要文件).open("xb") as 输出:
+        输出.write(摘要清单(文件))
+
+
+def 校验AgentLink归档(内容, 版本, 平台):
+    程序 = AgentLink程序名(_AgentLink平台[平台][1])
+    必需 = set(程序) | {"LICENSE", "VERSION", _AgentLink第三方许可}
+    try:
+        with zipfile.ZipFile(io.BytesIO(内容)) as 归档:
+            条目 = 归档.infolist()
+            if len(条目) != len(必需) or {项.filename for 项 in 条目} != 必需:
+                raise ValueError("Agent Link 归档条目缺失、重复或超出预期")
+            for 项 in 条目:
+                权限 = 项.external_attr >> 16
+                上限 = _归档上限 // 2 if 项.filename in 程序 else _扩展头上限
+                if not stat.S_ISREG(权限) or not 0 < 项.file_size <= 上限:
+                    raise ValueError("Agent Link 归档条目类型或大小无效")
+                if 项.filename in 程序 and not 权限 & stat.S_IXUSR:
+                    raise ValueError("Agent Link 归档缺少可执行权限")
+            if 归档.read("VERSION") != f"{版本}\n".encode("ascii"):
+                raise ValueError("Agent Link 归档版本不匹配")
+            许可声明 = 归档.read(_AgentLink第三方许可).decode("utf-8")
+            if "Twinny Agent Link third-party notices" not in 许可声明 or "https://crates.io/crates/iroh/" not in 许可声明:
+                raise ValueError("Agent Link 缺少生成的第三方许可声明")
+            if 归档.testzip() is not None:
+                raise ValueError("Agent Link 归档条目损坏")
+    except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, UnicodeDecodeError, zlib.error) as 错误:
+        raise ValueError("Agent Link 归档无效") from 错误
+
+
+def 读取AgentLink发行(版本, 目录):
+    发行渠道(版本)
+    目录 = Path(目录)
+    文件 = {}
+    for 平台 in _AgentLink平台:
+        名称 = AgentLink资产名(版本, 平台)
+        内容 = 读取受限(目录 / 名称, _归档上限)
+        校验AgentLink归档(内容, 版本, 平台)
+        文件[名称] = 内容
+    摘要 = 读取受限(目录 / _AgentLink摘要文件, _摘要上限)
+    if 摘要 != 摘要清单(文件):
+        raise ValueError("Agent Link SHA-256 不匹配")
+    return {**文件, _AgentLink摘要文件: 摘要}
+
+
+def 验证AgentLink启动(版本, 目录):
+    if platform.machine().lower() not in {"amd64", "x86_64"} or sys.platform not in {"win32", "linux"}:
+        raise ValueError("Agent Link 启动验收只适用于 Windows 和 Linux AMD64")
+    平台 = "windows-amd64" if sys.platform == "win32" else "linux-amd64"
+    文件 = 读取AgentLink发行(版本, 目录)
+    程序 = AgentLink程序名(_AgentLink平台[平台][1])
+    with tempfile.TemporaryDirectory(prefix="twinny-agent-link-") as 临时目录:
+        根 = Path(临时目录)
+        空路径 = 根 / "empty"
+        空路径.mkdir()
+        with zipfile.ZipFile(io.BytesIO(文件[AgentLink资产名(版本, 平台)])) as 归档:
+            for 名称 in 程序:
+                可执行文件 = 根 / 名称
+                可执行文件.write_bytes(归档.read(名称))
+                可执行文件.chmod(0o700)
+                响应 = subprocess.run(
+                    [str(可执行文件), "--help"], cwd=根, env={**os.environ, "PATH": str(空路径)},
+                    capture_output=True, timeout=15, check=True,
+                )
+                if 名称.encode("ascii").removesuffix(b".exe") not in 响应.stdout:
+                    raise ValueError(f"Agent Link 启动响应不匹配：{名称}")
+
+
+def 读取归档(版本, 目录, *, 包含AgentLink=False):
     发行渠道(版本)
     目录 = Path(目录)
     名称 = f"{包名称}-{版本}.tgz"
-    def 读取受限(路径, 上限):
-        with 路径.open("rb") as 文件:
-            内容 = 文件.read(上限 + 1)
-        if len(内容) > 上限:
-            raise ValueError("发行文件超过大小限制")
-        return 内容
     归档 = 读取受限(目录 / 名称, _归档上限)
     摘要文件 = 读取受限(目录 / "SHA256SUMS", _摘要上限)
     if 摘要文件 != f"{hashlib.sha256(归档).hexdigest()}  {名称}\n".encode():
         raise ValueError("本地 SHA256SUMS 不匹配")
     校验归档内容(归档, 版本)
-    return {名称: 归档, "SHA256SUMS": 摘要文件}
+    文件 = {名称: 归档, "SHA256SUMS": 摘要文件}
+    if 包含AgentLink:
+        文件.update(读取AgentLink发行(版本, 目录))
+    return 文件
 
 
 def 校验归档内容(归档, 版本, *, 仓库=Path(__file__).resolve().parents[1]):
@@ -489,21 +608,29 @@ def 对齐发行(服务, 版本, 文件, 运行标识):
 def main():
     解析器 = argparse.ArgumentParser(description="Twinny GitHub 发行管理")
     子命令 = 解析器.add_subparsers(dest="命令", required=True)
-    for 名称 in ("kind", "artifact", "tag", "github"):
+    for 名称 in ("kind", "artifact", "tag", "github", "pack-agent-link", "smoke-agent-link"):
         子 = 子命令.add_parser(名称)
         子.add_argument("version")
-        if 名称 == "artifact":
+        if 名称 in {"artifact", "github", "pack-agent-link", "smoke-agent-link"}:
             子.add_argument("directory")
+        if 名称 in {"artifact", "github"}:
+            子.add_argument("--agent-link", action="store_true")
+        if 名称 == "pack-agent-link":
+            子.add_argument("native_directory")
+            子.add_argument("notices")
         if 名称 == "tag":
             子.add_argument("commit")
         if 名称 == "github":
-            子.add_argument("directory")
             子.add_argument("commit", nargs="?")
     参数 = 解析器.parse_args()
     if 参数.命令 == "kind":
         print(发行渠道(参数.version))
     elif 参数.命令 == "artifact":
-        读取归档(参数.version, 参数.directory)
+        读取归档(参数.version, 参数.directory, 包含AgentLink=参数.agent_link)
+    elif 参数.命令 == "pack-agent-link":
+        构建AgentLink归档(参数.version, 参数.directory, 参数.native_directory, 参数.notices)
+    elif 参数.命令 == "smoke-agent-link":
+        验证AgentLink启动(参数.version, 参数.directory)
     elif 参数.命令 == "tag":
         print(确保发行标签(GitHub接口(os.environ.get("GH_TOKEN")), 参数.version, 参数.commit))
     else:
@@ -511,7 +638,8 @@ def main():
         运行标识 = os.environ.get("GITHUB_RUN_ID")
         提交 = os.environ.get("GITHUB_SHA") or 参数.commit
         服务 = 发行服务(接口, 参数.version, 提交, 运行标识)
-        对齐发行(服务, 参数.version, 读取归档(参数.version, 参数.directory), 运行标识)
+        文件 = 读取归档(参数.version, 参数.directory, 包含AgentLink=参数.agent_link)
+        对齐发行(服务, 参数.version, 文件, 运行标识)
         print(f"GitHub 发行版本及资产摘要已验证：{参数.version}")
 
 

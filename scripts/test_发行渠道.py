@@ -36,6 +36,17 @@ def 构造归档(版本, 额外=None):
     return 数据.getvalue()
 
 
+def 构造AgentLink测试归档(根, 发行目录, 版本):
+    声明 = 根 / "notices.txt"
+    声明.write_bytes(b"Twinny Agent Link third-party notices\nhttps://crates.io/crates/iroh/1.6.0\n")
+    for 目标, 扩展名 in 发行._AgentLink平台.values():
+        原生 = 根 / f"native-{目标}"
+        原生.mkdir()
+        for 名称 in 发行.AgentLink程序名(扩展名):
+            (原生 / 名称).write_bytes(f"fixture {目标} {名称}".encode("ascii"))
+    发行.构建AgentLink归档(版本, 发行目录, 根, 声明)
+
+
 class 模拟服务:
     def __init__(self):
         self.发行 = {"id": 42, "tag_name": "1.0.0-alpha.1", "draft": True, "prerelease": True, "body": "<!-- twinny-release-run:123 -->", "assets": []}
@@ -122,6 +133,26 @@ class 发行测试(unittest.TestCase):
             (路径 / 名称).write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 发行.读取归档("1.0.0-alpha.1", 路径)
+
+    def test_AgentLink双平台归档校验且保留桥接摘要(self):
+        with tempfile.TemporaryDirectory() as 临时目录:
+            根 = Path(临时目录)
+            版本 = "1.0.0-alpha.1"
+            桥接名 = f"codex-twinny-bridge-{版本}.tgz"
+            桥接 = 构造归档(版本)
+            (根 / 桥接名).write_bytes(桥接)
+            桥接摘要 = 发行.摘要清单({桥接名: 桥接})
+            (根 / "SHA256SUMS").write_bytes(桥接摘要)
+            构造AgentLink测试归档(根, 根, 版本)
+            文件 = 发行.读取归档(版本, 根, 包含AgentLink=True)
+            self.assertEqual(文件["SHA256SUMS"], 桥接摘要)
+            self.assertEqual(len(文件), 5)
+            self.assertEqual(发行.读取归档(版本, 根), {桥接名: 桥接, "SHA256SUMS": 桥接摘要})
+
+            摘要 = 根 / "SHA256SUMS-agent-link"
+            摘要.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                发行.读取归档(版本, 根, 包含AgentLink=True)
 
     def test_Git索引与工作树换行(self):
         with tempfile.TemporaryDirectory() as 临时目录:
@@ -419,6 +450,7 @@ class 发行测试(unittest.TestCase):
                 内容 = 构造归档(版本)
                 (根 / "artifacts" / 名称).write_bytes(内容)
                 (根 / "artifacts/SHA256SUMS").write_bytes(f"{hashlib.sha256(内容).hexdigest()}  {名称}\n".encode("ascii"))
+                构造AgentLink测试归档(根, 根 / "artifacts", 版本)
                 (根 / "sitecustomize.py").write_text('''
 import inspect, json, os, socket, subprocess, sys, types, urllib.parse, urllib.request
 port = int(os.environ["TWINNY_TEST_PORT"])
@@ -503,7 +535,11 @@ else:
                 self.assertEqual(状态["tags"], {版本: 提交})
                 self.assertFalse(状态["release"]["draft"])
                 self.assertEqual(状态["latest"], "false")
-                self.assertEqual({项["name"] for 项 in 状态["release"]["assets"]}, {名称, "SHA256SUMS"})
+                self.assertEqual(
+                    {项["name"] for 项 in 状态["release"]["assets"]},
+                    {名称, "SHA256SUMS", "SHA256SUMS-agent-link",
+                     f"twinny-agent-link-{版本}-windows-amd64.zip", f"twinny-agent-link-{版本}-linux-amd64.zip"},
+                )
         finally:
             服务器.shutdown()
             服务器.server_close()

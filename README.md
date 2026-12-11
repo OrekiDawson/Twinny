@@ -49,6 +49,8 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 
 ## 从一台电脑到多台
 
+如果所选发行提供 Windows 或 Linux AMD64 的 Agent Link ZIP，解压即可运行配对和联络命令。按[独立 CLI 指南](./docs/architecture/agent-link.md)核对 SHA-256，并为接收端配置本机的官方 Codex。
+
 我希望把 Linux 构建交给另一台设备时，还能在 Windows 上接着问一句「现在跑到哪儿了？」这就是 Agent Link 要解决的问题。本机会话查询已经进入主干，跨设备任务正在用真实的 Windows 和 Debian 验证。桌面预览已有助理入口，查询与委派的桌面集成、跨渠道共用助理会话仍在开发。
 
 ## 让 Kody 再看一眼
