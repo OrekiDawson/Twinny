@@ -23,7 +23,7 @@
 - 优先在原生活动 Turn 完成安全且已授权的工作。Goal 用于持久目标及合法恢复，保留原 Thread、累计计时和有效成果。运行时能力、用户授权与高风险操作分别核对。未知副作用先只读核验，仅隔离受影响会话，并保留安全中断。
 - 保护凭据与作用域。跨设备、跨 Provider 或备份的数据外发按明确授权；维护人员权限、高风险操作和费用沿用现有边界。详见 [Provider 和安全](docs/policies/供应商认证与安全规则.md)。
 
-- 只提供只读、工作区访问、完全访问（当前用户）和管理员（root）四种会话权限，默认由 Twinny 自身决定，禁止跟随外部 Codex 设置；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
+- 只提供只读、工作区访问、完全访问（当前用户）和提升系统权限四种会话权限，默认由 Twinny 自身决定，禁止跟随外部 Codex 设置；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
 
 ## 测试与真实验收
 
@@ -36,13 +36,13 @@
 - PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。双项目按各自[仓库额度](docs/policies/development.md#双项目总控与真实项目驱动开发)调度，依赖更新见[依赖维护](docs/policies/ci-release.md#依赖维护)。
 - 合并时核验最新 HEAD 的 CI、Rust、Socket 和真实验收，按发行规则确认 GitHub Kody 审查覆盖当前有效差异。Kody 工作台依赖 [Rust 核验的独立审查证据](docs/architecture/twinny.md#kody-命令交付与验收)。重要 GUI 使用独立 UI/UX 专项复审。见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
 
-- Git 与 GitHub（gh）在 GUI 中合为一个“源代码管理”模块，而非两个独立工作台：左侧统一入口，中央按当前项目、工作树和分支显示文件状态、Diff、暂存/取消暂存、中文提交、分支切换与创建、fetch/pull/push、PR、CI 与工作树管理；复用真实 Git/gh 执行链，写后刷新并隔离并发操作。分别检测 Git、gh 的安装、版本、路径和 gh 认证；缺失时提供一键安装所需或全部缺失工具，优先系统包管理器与官方来源，显示真实后台进度、权限提示、失败原因与重试，安装后重新探测并立即可用，无黑框、不要求重启 Twinny、不无故修改系统 PATH。登录与安装分离，复用用户已授权的 gh 认证，不自动获取更高权限。无远端、离线、未认证或检测失败仅在依赖对应能力的局部入口提示，不出现全局阻断横幅，普通会话、本地 Git 和无 Git 项目继续可用。
+- Git 与 GitHub（gh）在 GUI 中合为同一个「GitHub」工作台。左栏以 GitHub 品牌图标进入，中央按当前项目、工作树和分支显示文件状态、Diff、暂存/取消暂存、中文提交、分支切换与创建、fetch/pull/push、PR、CI 与工作树管理；复用真实 Git/gh 执行链，写后刷新并隔离并发操作。分别检测 Git、gh 的安装、版本、路径和 gh 认证；缺失时提供一键安装所需或全部缺失工具，优先系统包管理器与官方来源，显示真实后台进度、权限提示、失败原因与重试，安装后重新探测并立即可用，无黑框、不要求重启 Twinny、不无故修改系统 PATH。登录与安装分离，复用用户已授权的 gh 认证，不自动获取更高权限。无远端、离线、未认证或检测失败仅在依赖对应能力的局部入口提示，不出现全局阻断横幅，普通会话、本地 Git 和无 Git 项目继续可用。
 - 右栏常驻可折叠的 Kody 审查与 Subagent 状态区，Kody 按当前项目、工作树、PR 与最新 HEAD 展示真实 CI/审查门禁、问题位置、严重性、证据、处理状态及单项/批量修复、独立复审、授权合并动作；旧 HEAD 的结论明确过期，未运行不冒充通过，不用开发 Agent 自评替代独立审查。Subagent 只在父会话右栏显示实时状态列表，不展开详细子会话。
 
 ## 跨平台与发布
 
 - GUI First 是当前交付顺序。Windows 与 Linux 共同优先交付用户可见的桌面增量，必要的 Rust 生产调用链随对应产品功能接管。每批 GUI 变更按[实机验收](docs/acceptance/platform-matrix.md#平台设计策略)操作对应流程并保存证据。
-- 平台按任务书确定交付优先级。共享变更覆盖适用的 P0 平台，平台专属变更在目标平台验收，非阻塞问题可独立推进。共用 Rust Core、Tauri、配置、协议、MD3 与[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。平台差异集中在共享组件和宿主接口。应用、项目与会话操作按归属放置，外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。设置按用户目的呈现，区分新会话默认与当前会话配置，先显示布局并后台加载及保存。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
+- 平台按任务书确定交付优先级。共享变更覆盖适用的 P0 平台，平台专属变更在目标平台验收，非阻塞问题可独立推进。共用 Rust Core、Tauri、配置、协议、MD3 与[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。权限、路径、快捷键、系统设置、安装与卸载、认证等平台语义由共享 Platform UX Adapter 与国际化资源统一呈现，按操作所涉及的设备选取语义。左栏使用「其他设备上的会话」呈现授权远端会话，具体图标和文案见[工作台规范](docs/acceptance/platform-matrix.md#会话工作台)。应用、项目与会话操作按归属放置，外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。设置按用户目的呈现，区分新会话默认与当前会话配置，先显示布局并后台加载及保存。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
 
 - 安装完成首次启动尽早执行语义化局域网防火墙授权，遵循系统原生确认、最小入站范围、已有授权复用、拒绝不阻断本机及更新/卸载生命周期，详见 [Agent Link](docs/architecture/agent-link.md#本机与局域网) 与 [Windows 安装](docs/windows-installation.md)。
 
