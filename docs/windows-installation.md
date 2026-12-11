@@ -6,6 +6,8 @@ Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trus
 
 使用稳定 Package Identity、Publisher、应用 ID、图标和 App Execution Alias。开机自启的用户选择和各渠道验收见[平台规范](acceptance/platform-matrix.md#长期规范跨平台运行打包与验收)。升级保留选择，卸载清理自身注册。支持 twinny CLI/TUI、必要 Daemon、自启、托盘、关窗后继续、无黑框和显式退出。同一用户的新旧应用不重复启动服务。验收 GUI、CLI、TUI、Daemon、Codex App Server、ACP、Kody、远程 Agent Network、官方运行时独立更新及数据持久性。是否修改单实例、自启或别名按真实安装行为核验。
 
+安装完成后的首次启动尽早引导 Agent Link 防火墙授权，先用居中 MD3 窗口解释设备发现、会话同步和协作，再按系统允许的机制启动真实授权流程；系统已有规则或策略不允许弹窗时显示实际状态，不模拟或强制弹出系统窗口。Windows 默认仅受信任专用网络，应用名 Twinny、服务/防火墙规则名「Twinny 局域网协作服务」，使用稳定可执行文件身份、正式图标及版本元数据；Linux/macOS 按实际防火墙和网络授权机制适配。只开放必要入站范围，既有授权不重复请求，升级尽量保留有效规则，卸载清理 Twinny 自有规则，拒绝/失败不影响本机开发。设置的设备与局域网分类展示状态、重新授权及诊断；防火墙放行不等于设备配对或执行授权。不关闭防火墙、不绕过系统策略。 Windows 提权桥及管理员模式遵循[会话权限](policies/runtime-interactions.md#会话权限)，核实 MSIX 与便携渠道的真实宿主授权能力，不伪造系统提权成功。
+
 ## 构建与签名
 
 使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建 MSIX、MSIXBundle、AppInstaller 及两种便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，不宣称正式安装和发布通过。
@@ -20,4 +22,4 @@ GitHub Actions、README、下载页、安装文档及发行脚本共用真实资
 
 ## 实机验收
 
-真实 Windows 普通用户完成全新安装、重新安装、修复、卸载、覆盖升级、AppInstaller 自动更新、安全延迟、失败回滚、数据恢复、传统安装迁移及一键安装。测试 GUI 关闭后本机与远程 Agent 继续执行、升级重启后的会话恢复、命令别名和便携隔离。按 [Windows 兼容验收](windows-compatibility-acceptance.md) 核实无黑框及日志，按 [CI 与发行](policies/ci-release.md) 核验最终资产下载、签名及 SHA-256。
+真实 Windows 普通用户完成首次启动防火墙引导、系统允许/拒绝、重新授权、升级保留及卸载规则清理，并核验独立特权桥与普通实例并行、无黑框及取消。完成全新安装、重新安装、修复、卸载、覆盖升级、AppInstaller 自动更新、安全延迟、失败回滚、数据恢复、传统安装迁移及一键安装。测试 GUI 关闭后本机与远程 Agent 继续执行、升级重启后的会话恢复、命令别名和便携隔离。按 [Windows 兼容验收](windows-compatibility-acceptance.md) 核实无黑框及日志，按 [CI 与发行](policies/ci-release.md) 核验最终资产下载、签名及 SHA-256。
