@@ -2003,9 +2003,30 @@ impl Kody服务 {
         if !有Git {
             return Ok(Vec::new());
         }
-        match self
+        #[cfg(windows)]
+        let 已解析;
+        #[cfg(windows)]
+        let 服务 = if self.默认程序 {
+            let (_, _, 程序, 路径) =
+                tokio::time::timeout(外部命令超时, 解析Windows程序(Some(工作树.to_owned())))
+                    .await
+                    .map_err(|_| Kody执行错误::命令超时("git"))??;
+            if 程序.as_os_str().is_empty() {
+                return Err(Kody执行错误::程序缺失("git"));
+            }
+            let mut 服务 = self.clone();
+            服务.git程序 = 程序;
+            服务.安全搜索路径 = Some(路径);
+            已解析 = 服务;
+            &已解析
+        } else {
+            self
+        };
+        #[cfg(not(windows))]
+        let 服务 = self;
+        match 服务
             .运行文本(
-                &self.git程序,
+                &服务.git程序,
                 &["-C", 路径文本(工作树)?, "remote", "-v"],
                 None,
             )
