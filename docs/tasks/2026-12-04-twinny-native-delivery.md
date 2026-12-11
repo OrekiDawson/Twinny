@@ -10,6 +10,7 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 
 | 优先级 | 交付范围与权威专题 |
 |---|---|
+| 最高 P0 Windows 与 Linux GUI 产品化 | 先交付用户能操作并观察到的 MD3 Desktop Compact 增量，覆盖工作台、个人助理、设置、输入区、模型与权限菜单、Kody、弹窗及导航。每批以相同功能在两端启动当前候选，完成实际操作并保存截图。优先处理布局、交互、响应和用户语义，同步接通直接依赖的 Rust 生产能力。见[平台设计与真实验收](../acceptance/platform-matrix.md#平台设计策略)。 |
 | P0 Windows 与 Linux 日常开发 | 官方会话、流式执行、Plan、Clarify、Approval、Goal、Steer、Queue、停止、进程及重启恢复。接通工具、终端、Diff、Git、GitHub、CI、Kody 与真实故障恢复。随上游检查官方新能力；智能伙伴沿用原生 TUI，GUI 以可复用协议及本机／局域网实测为交付条件。见 [运行时能力](../policies/runtime-interactions.md) 和 [架构](../architecture/twinny.md)。 |
 | P0 配置与连续性 | 交付 [模型与供应商管理](../policies/供应商认证与安全规则.md)，按[供应商目录规范](../policies/供应商认证与安全规则.md#供应商目录维护)核对来源、预览及两平台接入。执行[新会话默认及既有会话独立权限](../policies/runtime-interactions.md#会话权限)和[共享输入区](../acceptance/platform-matrix.md#项目选择与输入区)验收。按用户目的组织设置，验收后台加载、保存恢复和作用范围。保留显式配置域、授权认证、切换与压缩、代理、重试、故障隔离、内置翻译及受支持 Shell。 |
 | P0 生产链路收口 | 核对主干、活动 PR 和实际安装包入口，先补登已退役的模块，再按[迁移边界](../architecture/twinny.md#阶段任务rust-迁移与可靠性)原子接管其余 TS/Node 业务。优先完成 Windows／Linux 安装、更新、后台服务、配置及会话管理。使用同一版本的原生发行包，在缺少 Node.js、npm、pnpm 和 Node Sidecar 的目标环境实测，随后用 WowType 局域网真实开发回归。 |
@@ -17,7 +18,7 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 | P0 个人助理与分布式 Agent | 交付[个人助理工作台](../architecture/twinny.md#个人助理与-github-备份)及独立身份和生命周期，覆盖任务、授权、历史、记忆、提醒及能力管理，保留独立工作区和主动降权。[飞书与微信](../architecture/twinny.md#个人助理通信渠道)从 GUI 真实绑定并共用助理主会话及后台任务。通过 [Agent Link](../architecture/agent-link.md) 交付本机和远程会话管理、双向子 Agent 派生、后台执行、历史与结果、项目认领、设备权限和协调。先本机闭环，再以 Windows 与 Debian 打通局域网最小闭环。达到 [双机接入条件](../architecture/agent-link.md#首个真实双机验收) 后立即用 WowType 正式需求验收，再用于 Twinny。独立排期推进双平台增量。单个平台非阻塞问题不暂停另一平台开发。 |
 | P1 与 P2 | P1 高级会话与内容管理、个人助理扩展、macOS 原生安装、共享 Web、Maid Native 路线的 Android、容器与集群发行、Nix 可复现构建和跨平台交互。P2 语音、高级多模态及低频体验。按专题滚动推进，保留长期全平台范围。 |
 
-优先收口旧 TS/Node 生产后端，同时推进 Windows／Linux 原生交付与 WowType 局域网真实开发。后端退役与双平台真实闭环均达标后，按[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)逐组迁移自有 Python 工具，最后清理工具链及相关 CI。当前 P0 交付继续使用已验证的工程工具。
+按双平台桌面产品增量安排每轮工程优先级，必要的旧 TS/Node 生产能力随真实调用链接管。持续使用 WowType 正式开发与局域网联调发现交互缺陷。非阻断后端重构、Python 工具迁移和远期能力降低当前优先级。旧后端退役和双平台真实闭环均达标后，按[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)接管自有 Python 工具。
 
 ## 3. 核心功能与交付
 
