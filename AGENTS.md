@@ -21,6 +21,8 @@
 
 ## 测试与真实验收
 
+- 产品可用性优先于工程指标。用户反馈日常不可用时，立即以 Windows/Linux 实际 GUI 操作复现并修复阻断；暂停不直接解除阻断的重构、语言迁移、扩展平台及重复审计。以真实会话、工具执行、恢复和正式项目开发证明可用性，不以 PR、代码比例、测试数量或 CI 绿灯替代。期限届满未达标须如实记录，不擅自延期或重置 Goal。
+
 - 功能核验用真实运行时、目标平台和适用授权 Provider。界面截图用于视觉，运行证据用于功能。测试数据、上游推断和没运行的项目按实际标注。Windows 真实 Provider 与故障注入分域。WowType 开发验收沿用[指定运行组合、已授权切换例外、恢复条件与证据口径](docs/policies/供应商认证与安全规则.md#wowtype-真实开发验收)。两项目独立维护任务书、规则与进度。详见 [平台验收](docs/acceptance/platform-matrix.md)、[Windows 证据口径](docs/windows-compatibility-acceptance.md) 和 [故障排查](docs/runbooks/CI故障排查.md)。
 
 ## Git、CI、Kody 与持续交付
