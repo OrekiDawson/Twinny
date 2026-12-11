@@ -25,6 +25,22 @@ pub use Windows进程::{
 
 #[cfg(windows)]
 pub fn 持久替换文件(源: &std::path::Path, 目标: &std::path::Path) -> std::io::Result<()> {
+    持久移动文件(源, 目标, true)
+}
+
+#[cfg(windows)]
+pub fn 持久发布新文件(
+    源: &std::path::Path, 目标: &std::path::Path
+) -> std::io::Result<()> {
+    持久移动文件(源, 目标, false)
+}
+
+#[cfg(windows)]
+fn 持久移动文件(
+    源: &std::path::Path,
+    目标: &std::path::Path,
+    替换: bool,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -47,15 +63,13 @@ pub fn 持久替换文件(源: &std::path::Path, 目标: &std::path::Path) -> st
     let 目标名 = 目标.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
     let 源 = 原生路径(&父目录.join(源名))?;
     let 目标 = 原生路径(&父目录.join(目标名))?;
+    let 选项 = if 替换 {
+        MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING
+    } else {
+        MOVEFILE_WRITE_THROUGH
+    };
     // SAFETY: 参数在调用期间有效，均为无嵌入空字符的 UTF-16 路径。
-    if unsafe {
-        MoveFileExW(
-            源.as_ptr(),
-            目标.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
+    if unsafe { MoveFileExW(源.as_ptr(), 目标.as_ptr(), 选项) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())

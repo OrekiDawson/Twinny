@@ -40,7 +40,7 @@ pub mod personal_workspace;
 pub mod project_directory;
 
 #[cfg(windows)]
-pub use twinny_win_process::{启动入口, 用户启动通道};
+pub use twinny_win_process::{启动入口, 持久发布新文件, 用户启动通道};
 
 pub use twinny_i18n as i18n;
 

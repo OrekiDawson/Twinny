@@ -123,26 +123,40 @@ impl 运行域 {
 #[cfg(windows)]
 fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
+    static 暂存序号: AtomicU64 = AtomicU64::new(0);
     let 配置 = 配置域.join("config.toml");
-    // Windows 安装包固定携带支持 MXC 的运行时，工作区权限仍由引擎回执确认。
-    let mut 文件 = match fs::OpenOptions::new()
+    match 配置.symlink_metadata() {
+        Ok(_) => return Ok(()),
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
+        Err(错误) => return Err(错误),
+    }
+    let 时间 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let 序号 = 暂存序号.fetch_add(1, Ordering::Relaxed);
+    let 暂存 = 配置域.join(format!(
+        ".config.toml.{}.{时间}.{序号}.tmp",
+        std::process::id()
+    ));
+    let mut 文件 = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(&配置)
-    {
-        Ok(文件) => 文件,
-        Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(错误) => return Err(错误),
-    };
+        .open(&暂存)?;
+    // Windows 安装包固定携带支持 MXC 的运行时，工作区权限仍由引擎回执确认。
     let 写入 = 文件
         .write_all(b"[windows]\nsandbox = \"mxc\"\n")
         .and_then(|()| 文件.sync_all());
     drop(文件);
-    if 写入.is_err() {
-        let _ = fs::remove_file(配置);
+    let 发布 = 写入.and_then(|()| twinny_core::持久发布新文件(&暂存, &配置));
+    let _ = fs::remove_file(暂存);
+    match 发布 {
+        Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        结果 => 结果,
     }
-    写入
 }
 
 fn 应用目录(框架路径: &Path) -> io::Result<PathBuf> {
@@ -292,6 +306,12 @@ mod tests {
             fs::read_to_string(&配置).unwrap(),
             "[windows]\nsandbox = \"elevated\"\n"
         );
+        let 暂存 = 目录.join("atomic-test.tmp");
+        fs::write(&暂存, b"pending config").unwrap();
+        let 结果 = twinny_core::持久发布新文件(&暂存, &配置).unwrap_err();
+        assert_eq!(结果.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::read_to_string(&配置).unwrap().contains("elevated"));
+        fs::remove_file(暂存).unwrap();
         fs::remove_file(配置).unwrap();
         fs::remove_dir(目录).unwrap();
     }
