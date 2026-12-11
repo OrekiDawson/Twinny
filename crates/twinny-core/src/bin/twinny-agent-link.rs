@@ -81,7 +81,9 @@ mod 局域网查询 {
     };
 
     use twinny_core::{
-        agent_lan_discovery::{DiscoveryError, LanDiscovery, connect_paired},
+        agent_lan_discovery::{
+            DiscoveryError, LanDiscovery, connect_paired, 查询已配对节点
+        },
         agent_lan_pairing::{
             IncomingDevice, LanPairingEndpoint, LanPairingError, open_device_trust,
         },
@@ -95,6 +97,9 @@ mod 局域网查询 {
     use super::解析_utf8;
 
     pub const 用法: &str = concat!(
+        "twinny-agent-link lan nodes <device-dir> [--bind <private-local-address>]\n",
+        "twinny-agent-link lan rename <device-dir> <peer-key> <device-name>\n",
+        "twinny-agent-link lan unpair <device-dir> <peer-key>\n",
         "twinny-agent-link lan <read-access|create-access|run-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
         "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
         "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
@@ -108,6 +113,35 @@ mod 局域网查询 {
 
     pub async fn 运行(参数: &[OsString]) -> Result<(), Box<dyn Error>> {
         match 参数 {
+            [命令, 设备目录, 选项 @ ..] if 命令 == "nodes" => {
+                let 绑定 = match 选项 {
+                    [] => None,
+                    [标记, 地址] if 标记 == "--bind" => Some(解析_utf8(地址)?.parse()?),
+                    _ => return Err(用法.into()),
+                };
+                let 节点 = 查询已配对节点(Path::new(设备目录), 绑定).await?;
+                println!("{}", serde_json::json!({"nodes":节点}));
+                Ok(())
+            }
+            [命令, 设备目录, 对端, 名称] if 命令 == "rename" => {
+                let 对端 = 解析_utf8(对端)?.parse::<iroh::PublicKey>()?;
+                let 名称 = 解析_utf8(名称)?;
+                open_device_trust(Path::new(设备目录))?.rename(对端.as_bytes(), 名称)?;
+                println!(
+                    "{}",
+                    serde_json::json!({"deviceId":对端.to_string(),"name":名称})
+                );
+                Ok(())
+            }
+            [命令, 设备目录, 对端] if 命令 == "unpair" => {
+                let 对端 = 解析_utf8(对端)?.parse::<iroh::PublicKey>()?;
+                open_device_trust(Path::new(设备目录))?.revoke(对端.as_bytes())?;
+                println!(
+                    "{}",
+                    serde_json::json!({"deviceId":对端.to_string(),"paired":false})
+                );
+                Ok(())
+            }
             [命令, 设备目录, 对端, 项目, 动作]
                 if matches!(
                     命令.to_str(),

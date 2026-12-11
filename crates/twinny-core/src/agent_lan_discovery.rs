@@ -1,8 +1,10 @@
 //! 局域网 mDNS 只提供未认证候选。设备信任由配对通道确认。
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    io,
     net::{IpAddr, SocketAddr, SocketAddrV6},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -12,11 +14,14 @@ use mdns_sd::{
     IfKind, IfPredicate, Receiver, ResolvedService, ScopedIp, ServiceDaemon, ServiceEvent,
     ServiceInfo,
 };
+use serde::Serialize;
 
 use crate::{
     agent_lan_pairing::{
-        LanPairingEndpoint, LanPairingError, VerifiedPeer, require_private_address,
+        LanPairingEndpoint, LanPairingError, VerifiedPeer, open_device_trust,
+        require_private_address,
     },
+    agent_pairing::DeviceId,
     agent_trust::DeviceTrustStore,
 };
 
@@ -55,6 +60,155 @@ pub struct DiscoveryCandidate {
 pub enum DiscoveryEvent {
     Candidate(DiscoveryCandidate),
     Removed { instance: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct 已配对节点 {
+    device_id: String,
+    name: String,
+    status: 节点观测,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advertised: Option<节点广播平台>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum 节点观测 {
+    Online,
+    NotObserved,
+}
+
+#[derive(Serialize)]
+struct 节点广播平台 {
+    os: String,
+    architecture: String,
+}
+
+/// 无绑定地址时仅读取本机信任库。网络观测只向已配对设备尝试认证。
+#[cfg(any(unix, windows))]
+pub async fn 查询已配对节点(
+    设备目录: &Path,
+    绑定: Option<SocketAddr>,
+) -> Result<Vec<已配对节点>, DiscoveryError> {
+    let (信任, 广播平台) = if let Some(地址) = 绑定 {
+        let (端点, 信任) = LanPairingEndpoint::bind_persistent(设备目录, 地址).await?;
+        let 信任 = Arc::new(信任);
+        let 观测 = 观测已配对节点(&端点, &信任, 地址.ip()).await;
+        端点.close().await;
+        (信任, 观测?)
+    } else {
+        let 目录 = 设备目录.to_owned();
+        let 信任 = tokio::task::spawn_blocking(move || open_device_trust(&目录))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|结果| 结果)
+            .map_err(LanPairingError::DeviceStorage)?;
+        (Arc::new(信任), BTreeMap::new())
+    };
+    构造已配对节点(读取配对设备(&信任).await?, 广播平台)
+}
+
+async fn 读取配对设备(
+    信任: &Arc<DeviceTrustStore>,
+) -> Result<Vec<(DeviceId, String)>, DiscoveryError> {
+    let 信任 = 信任.clone();
+    tokio::task::spawn_blocking(move || 信任.已配对设备())
+        .await
+        .map_err(io::Error::other)
+        .and_then(|结果| 结果)
+        .map_err(|错误| LanPairingError::DeviceStorage(错误).into())
+}
+
+fn 构造已配对节点(
+    配对: Vec<(DeviceId, String)>,
+    mut 广播平台: BTreeMap<DeviceId, 节点广播平台>,
+) -> Result<Vec<已配对节点>, DiscoveryError> {
+    配对
+        .into_iter()
+        .map(|(标识, 名称)| {
+            let 公钥 = PublicKey::from_bytes(&标识).map_err(|错误| {
+                LanPairingError::DeviceStorage(io::Error::new(io::ErrorKind::InvalidData, 错误))
+            })?;
+            let 平台 = 广播平台.remove(&标识);
+            Ok(已配对节点 {
+                device_id: 公钥.to_string(),
+                name: 名称,
+                status: if 平台.is_some() {
+                    节点观测::Online
+                } else {
+                    节点观测::NotObserved
+                },
+                advertised: 平台,
+            })
+        })
+        .collect()
+}
+
+async fn 观测已配对节点(
+    端点: &LanPairingEndpoint,
+    信任: &Arc<DeviceTrustStore>,
+    地址: IpAddr,
+) -> Result<BTreeMap<DeviceId, 节点广播平台>, DiscoveryError> {
+    let 已配对 = 读取配对设备(信任)
+        .await?
+        .into_iter()
+        .map(|(标识, _)| 标识)
+        .collect::<BTreeSet<_>>();
+    let mut 在线 = BTreeMap::new();
+    if 已配对.is_empty() {
+        return Ok(在线);
+    }
+    let 发现 = LanDiscovery::browse(端点, &[地址])?;
+    let mut 已尝试 = BTreeMap::<DeviceId, BTreeSet<SocketAddr>>::new();
+    let 观测 = tokio::time::timeout(Duration::from_secs(8), async {
+        while 在线.len() < 已配对.len() {
+            let DiscoveryEvent::Candidate(候选) = 发现.next_event().await? else {
+                continue;
+            };
+            let 标识 = *候选.key.as_bytes();
+            if 候选.pairing_open || !已配对.contains(&标识) || 在线.contains_key(&标识) {
+                continue;
+            }
+            let 已尝试地址 = 已尝试.entry(标识).or_default();
+            for 对端地址 in 候选.addresses {
+                if 已尝试地址.len() >= MAX_ADDRESSES {
+                    break;
+                }
+                if !已尝试地址.insert(对端地址) {
+                    continue;
+                }
+                let 认证 = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    端点.connect_trusted(信任.clone(), 候选.key, 对端地址),
+                )
+                .await;
+                match 认证 {
+                    Ok(Ok(连接)) => {
+                        连接
+                            .connection
+                            .close(0u8.into(), b"device observation complete");
+                        在线.insert(
+                            标识,
+                            节点广播平台 {
+                                os: 候选.os,
+                                architecture: 候选.architecture,
+                            },
+                        );
+                        break;
+                    }
+                    Ok(Err(错误 @ LanPairingError::DeviceStorage(_))) => return Err(错误.into()),
+                    _ => {}
+                }
+            }
+        }
+        Ok::<(), DiscoveryError>(())
+    })
+    .await;
+    if let Ok(结果) = 观测 {
+        结果?;
+    }
+    Ok(在线)
 }
 
 pub struct LanDiscovery {
@@ -338,6 +492,34 @@ mod tests {
     use super::*;
     use iroh::SecretKey;
     use std::time::Duration;
+
+    #[test]
+    fn 节点列表以当前配对和本机命名为准() {
+        let 在线 = SecretKey::from_bytes(&[17; 32]).public();
+        let 未观测 = SecretKey::from_bytes(&[19; 32]).public();
+        let 已解除 = SecretKey::from_bytes(&[23; 32]).public();
+        let 平台 = || 节点广播平台 {
+            os: "linux".into(),
+            architecture: "x86_64".into(),
+        };
+        let 节点 = 构造已配对节点(
+            vec![
+                (*在线.as_bytes(), "本机命名".into()),
+                (*未观测.as_bytes(), "未观测设备".into()),
+            ],
+            BTreeMap::from([(*在线.as_bytes(), 平台()), (*已解除.as_bytes(), 平台())]),
+        )
+        .unwrap();
+        let 输出 = serde_json::to_value(节点).unwrap();
+        assert_eq!(
+            输出,
+            serde_json::json!([
+                {"deviceId":在线.to_string(),"name":"本机命名","status":"online",
+                 "advertised":{"os":"linux","architecture":"x86_64"}},
+                {"deviceId":未观测.to_string(),"name":"未观测设备","status":"notObserved"}
+            ])
+        );
+    }
 
     #[tokio::test]
     async fn 未授权接口拒绝发现且回环候选可用于握手() {
