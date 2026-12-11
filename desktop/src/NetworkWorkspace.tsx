@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
+import { 读取远端任务记录, type 远端任务, type 远端任务页 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
 type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
@@ -19,8 +20,6 @@ type Project = {
 };
 type Session = { id: string; title?: string; observation: string };
 type SessionPage = { project: string; sessions: Session[]; nextCursor: string | null };
-type Task = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
-type TaskPage = { sessionId: string; tasks: Task[]; nextCursor: string | null };
 type Output = { output: { text: string; nextOffset: number | null } };
 type ActivityKind = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
   | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
@@ -55,7 +54,7 @@ function projectName(project: Project) {
   return project.project.toLowerCase() === "wowtype" ? "WowType" : project.project;
 }
 
-const inFlight = (task: Task) => task.state === "accepted" || task.state === "running";
+const inFlight = (task: 远端任务) => task.state === "accepted" || task.state === "running";
 
 export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null;
@@ -67,7 +66,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const [session, setSession] = useState<Session | null>(null);
   const [提权说明, 显示提权说明] = useState<Session | null>(null);
   const 提权界面 = elevationPresentation(selection?.executionOs, elevation);
-  const [tasks, setTasks] = useState<TaskPage | null>(null);
+  const [tasks, setTasks] = useState<远端任务[] | null>(null);
   const [output, setOutput] = useState<{ requestId: string; text: string; nextOffset: number | null } | null>(null);
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -82,10 +81,11 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const turnRetry = useRef<{ key: string; id: string } | null>(null);
   const sessionLoad = useRef(0);
   const taskLoad = useRef(0);
+  const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [activityUnavailable, setActivityUnavailable] = useState(false);
-  const task = tasks?.tasks.find(inFlight);
-  const activityRequest = task?.requestId ?? tasks?.tasks.find(item => item.outputAvailable)?.requestId;
+  const task = tasks?.find(inFlight);
+  const activityRequest = task?.requestId ?? tasks?.filter(item => item.outputAvailable).at(-1)?.requestId;
   const isExecuting = !!task;
 
   function showError(error: unknown) {
@@ -148,16 +148,24 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     let timer: number | undefined;
     async function poll(project: Project, id: string) {
       const generation = ++taskLoad.current;
+      const 仍在观察 = () => active && generation === taskLoad.current;
+      const 读页 = (cursor: string | null) =>
+        query<远端任务页>(project.device, { operation: "tasks", project: project.project, sessionId: id, cursor });
       try {
-        const page = await query<TaskPage>(project.device, { operation: "tasks", project: project.project, sessionId: id, cursor: null });
-        if (!active || generation !== taskLoad.current) return;
-        setTasks(page);
+        const 本次记录 = await 读取远端任务记录(任务记录.current, 读页, 仍在观察);
+        if (!本次记录 || !仍在观察()) return;
+        任务记录.current = 本次记录;
+        const { 任务: 本次任务 } = 本次记录;
+        setTasks(本次任务);
         setTaskRefreshFailed(false);
-        setPendingTurn(value => value?.sessionId === id && page.tasks.some(task => task.requestId === value.requestId) ? null : value);
+        setPendingTurn(value => value?.sessionId === id && 本次任务.some(task => task.requestId === value.requestId) ? null : value);
       } catch {
-        if (active && generation === taskLoad.current) setTaskRefreshFailed(true);
+        if (仍在观察()) {
+          任务记录.current = null;
+          setTaskRefreshFailed(true);
+        }
       } finally {
-        if (active && generation === taskLoad.current) timer = window.setTimeout(() => void poll(project, id), 2500);
+        if (仍在观察()) timer = window.setTimeout(() => void poll(project, id), 2500);
       }
     }
     void poll(selection, session.id);
@@ -197,6 +205,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   }, [visible, selection, session, activityRequest, isExecuting]);
 
   function selectSession(value: Session | null) {
+    if (session === value) return;
+    ++taskLoad.current;
+    任务记录.current = null;
     setSession(value);
     setTimeline(null);
     setActivityUnavailable(false);
@@ -234,7 +245,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     setSessionRefresh(value => value + 1);
   }
 
-  async function send(project: Project, selected: Session, text: string, turn: Task | undefined) {
+  async function send(project: Project, selected: Session, text: string, turn: 远端任务 | undefined) {
     const operation = turn ? "steer" : "run";
     const key = JSON.stringify([project.device.deviceId, project.project, selected.id, operation, turn?.turnId, text]);
     const requestId = turnRetry.current?.key === key ? turnRetry.current.id : crypto.randomUUID();
@@ -250,7 +261,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     setSessionRefresh(value => value + 1);
   }
 
-  async function stop(project: Project, selected: Session, turn: Task) {
+  async function stop(project: Project, selected: Session, turn: 远端任务) {
     const receipt = await query<{ task: { state: string } }>(project.device, {
       operation: "cancel", project: project.project, sessionId: selected.id,
       requestId: crypto.randomUUID(), turnId: turn.turnId,
@@ -323,8 +334,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
           </p>}
           {taskRefreshFailed && <p role="status">{t.statusUnavailable}</p>}
           {!taskRefreshFailed && awaitingDispatch && <p role="status">{t.states.accepted}</p>}
-          {!taskRefreshFailed && tasks && tasks.tasks.length === 0 && !awaitingDispatch && <p>{t.noTasks}</p>}
-          {tasks && <ul className="network-tasks">{tasks.tasks.map(item => {
+          {!taskRefreshFailed && tasks && tasks.length === 0 && !awaitingDispatch && <p>{t.noTasks}</p>}
+          {tasks && <ul className="network-tasks">{tasks.map(item => {
             const state = item.turnStatus ?? item.state;
             return <li key={item.requestId}>
               <span>{t.states[state as keyof Labels["states"]] ?? t.states.outcomeUnknown}</span>
@@ -354,7 +365,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
       </div>
       {selection?.canRun && session && <form className="composer" onSubmit={event => {
         event.preventDefault();
-        if (containsComposingInput(event.currentTarget) || !prompt.trim() || awaitingDispatch
+        if (containsComposingInput(event.currentTarget) || !prompt.trim() || !tasks || awaitingDispatch
             || taskRefreshFailed || task && !canSteer) return;
         void act(() => send(selection, session, prompt.trim(), task));
       }}>

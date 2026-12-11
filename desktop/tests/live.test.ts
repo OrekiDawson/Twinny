@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { updateLive, type LiveEvent } from "../src/live.ts";
+import { updateLive, 读取远端任务记录, type LiveEvent, type 远端任务页 } from "../src/live.ts";
 
 test("renders incremental output and preserves failed and approval states", () => {
   const labels = { running: "running", approval: "approval not handled", completed: "completed", failed: "failed", interrupted: "interrupted" };
@@ -24,4 +24,58 @@ test("repeated reconnect events update one status and preserve pending approval"
   const approval = { ...waiting, status: labels.approval };
   assert.equal(updateLive(approval, event, labels), approval);
   assert.equal(updateLive(waiting, { ...event, kind: "terminal", text: "interrupted" }, labels).status, labels.interrupted);
+});
+
+test("远端任务第九轮可见，轮询复用已结束页但更新活动轮次", async () => {
+  const 请求: (string | null)[] = [];
+  const 首批 = Array.from({ length: 8 }, (_, 索引) => ({
+    requestId: String(索引 + 1), state: "completed", turnId: String(索引 + 1), turnStatus: "completed", outputAvailable: true,
+  }));
+  let 已完成 = false;
+  async function 读页(游标: string | null): Promise<远端任务页> {
+    请求.push(游标);
+    if (游标 === null) return { sessionId: "远端", tasks: 首批, nextCursor: "8" };
+    assert.equal(游标, "8");
+    return { sessionId: "远端", tasks: [{
+      requestId: "9", state: 已完成 ? "completed" : "running", turnId: "当前轮次",
+      turnStatus: 已完成 ? "completed" : null, outputAvailable: 已完成,
+    }], nextCursor: null };
+  }
+  const 首次结果 = await 读取远端任务记录(null, 读页, () => true);
+  assert.deepEqual(请求, [null, "8"]);
+  assert.equal(首次结果?.任务.find(任务 => 任务.state === "running")?.turnId, "当前轮次");
+
+  已完成 = true;
+  const 后续结果 = await 读取远端任务记录(首次结果, 读页, () => true);
+  assert.deepEqual(请求, [null, "8", "8"]);
+  assert.equal(后续结果?.任务.length, 9);
+  assert.equal(后续结果?.任务.at(-1)?.turnStatus, "completed");
+});
+
+test("离开远端会话时停止分页，循环游标也会结束查询", async () => {
+  let 正在观察 = true;
+  const 读页 = async (): Promise<远端任务页> => {
+    正在观察 = false;
+    return { sessionId: "远端", tasks: [], nextCursor: "不前进" };
+  };
+  assert.equal(await 读取远端任务记录(null, 读页, () => 正在观察), null);
+  await assert.rejects(
+    读取远端任务记录(null, 读页, () => true),
+    错误 => 错误 === "unexpected",
+  );
+});
+
+test("早期回执终态未知时仍复用后续已结束页", async () => {
+  const 请求: (string | null)[] = [];
+  const 回执 = (requestId: string, state: string) => ({ requestId, state, turnId: null, turnStatus: null, outputAvailable: false });
+  async function 读页(游标: string | null): Promise<远端任务页> {
+    请求.push(游标);
+    if (游标 === null) return { sessionId: "远端", tasks: [回执("旧任务", "outcomeUnknown")], nextCursor: "旧任务" };
+    if (游标 === "旧任务") return { sessionId: "远端", tasks: [回执("已完成", "completed")], nextCursor: "已完成" };
+    return { sessionId: "远端", tasks: [回执("当前任务", "running")], nextCursor: null };
+  }
+  const 首次结果 = await 读取远端任务记录(null, 读页, () => true);
+  const 后续结果 = await 读取远端任务记录(首次结果, 读页, () => true);
+  assert.deepEqual(请求, [null, "旧任务", "已完成", null, "已完成"]);
+  assert.deepEqual(后续结果?.任务, 首次结果?.任务);
 });
