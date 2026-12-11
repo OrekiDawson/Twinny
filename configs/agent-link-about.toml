@@ -18,3 +18,7 @@ accepted = ["OpenSSL"]
 
 [unicode-ident]
 accepted = ["Unicode-DFS-2016"]
+
+# Windows 原生文件系统依赖，许可证与例外均随 crate 提供。
+[winx]
+accepted = ["Apache-2.0 WITH LLVM-exception"]
