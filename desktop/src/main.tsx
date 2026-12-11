@@ -26,7 +26,7 @@ import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
-import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, type DesktopPlatform } from "./platformUx";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, 去重项目路径, type DesktopPlatform } from "./platformUx";
 import { ElevationSetupDialog } from "./NativeSudoDiagnostics";
 import "./style.css";
 
@@ -836,7 +836,7 @@ function App() {
 
   function rememberProject(directory: string) {
     const 配置域 = 当前配置域.current;
-    const 新项目列表 = [directory, ...当前项目列表.current.filter(path => path !== directory)];
+    const 新项目列表 = 去重项目路径([directory, ...当前项目列表.current], platform);
     当前项目列表.current = 新项目列表;
     setProjects(新项目列表);
     if (配置域) 保存项目列表(配置域, 新项目列表);
@@ -1005,10 +1005,13 @@ function App() {
         setCanSend(value.can_send);
         setIntegratedTitleBar(value.integrated_title_bar);
         setWorkbenchMenu(value.workbench_menu);
-        setPlatform(desktopPlatform(value.platform));
+        const 当前平台 = desktopPlatform(value.platform);
+        setPlatform(当前平台);
         const 待保存项目 = 当前项目列表.current;
         当前配置域.current = value.profile;
-        当前项目列表.current = [...new Set([...待保存项目, ...读取项目列表(value.profile, desktopPlatform(value.platform)), ...value.imported_projects])];
+        当前项目列表.current = 去重项目路径(
+          [...待保存项目, ...读取项目列表(value.profile, 当前平台), ...value.imported_projects], 当前平台,
+        );
         setProjects(当前项目列表.current);
         if (待保存项目.length) 保存项目列表(value.profile, 当前项目列表.current);
       },

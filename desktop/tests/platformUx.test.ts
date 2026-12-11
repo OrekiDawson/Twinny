@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { absoluteProjectPath, desktopPlatform, elevationPresentation, integratedMenuShortcut, orderConfirmation, sessionPermissionModes } from "../src/platformUx.ts";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, integratedMenuShortcut, orderConfirmation, sessionPermissionModes, 去重项目路径 } from "../src/platformUx.ts";
 
 test("confirmation order matches the host policy in DOM order", () => {
   for (const os of ["windows", "linux"]) {
@@ -35,4 +35,13 @@ test("最近项目只接纳真实路径格式", () => {
   assert.equal(absoluteProjectPath(String.raw`\\?\C:\项目\WowType`, "windows"), true);
   assert.equal(absoluteProjectPath("/home/user/WowType", "linux"), true);
   assert.equal(absoluteProjectPath("new-project", "linux"), false);
+});
+
+test("最近项目合并同一 Windows 本地路径并保留当前项目的路径", () => {
+  const 工作树 = "\\\\?\\C:\\项目\\WowType";
+  const 别名 = "c:/项目/WowType";
+  const 其他项目 = "C:/项目/wowtype";
+  const 特殊路径 = "\\\\?\\C:\\项目\\WowType.";
+  assert.deepEqual(去重项目路径([工作树, 别名, 其他项目, 特殊路径], "windows"), [工作树, 其他项目, 特殊路径]);
+  assert.deepEqual(去重项目路径(["/项目/WowType", "/项目/wowtype", "/项目/WowType"], "linux"), ["/项目/WowType", "/项目/wowtype"]);
 });
