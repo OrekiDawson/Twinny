@@ -43,6 +43,7 @@ const 会话页大小: usize = 3;
     deny_unknown_fields
 )]
 pub enum RemoteQuery {
+    Projects,
     Sessions {
         project: String,
         cursor: Option<String>,
@@ -98,8 +99,9 @@ pub enum RemoteQuery {
 }
 
 impl RemoteQuery {
-    fn target(&self) -> (&str, Option<&str>) {
-        match self {
+    fn target(&self) -> Option<(&str, Option<&str>)> {
+        Some(match self {
+            Self::Projects => return None,
             Self::Sessions { project, cursor } => (project, cursor.as_deref()),
             Self::Session {
                 project,
@@ -144,7 +146,7 @@ impl RemoteQuery {
                 request_id,
                 ..
             } => (project, Some(request_id)),
-        }
+        })
     }
 
     fn task_session(&self) -> Option<&str> {
@@ -373,7 +375,20 @@ impl RemoteProject {
     }
 
     async fn dispatch(self: &Arc<Self>, peer: &VerifiedPeer, request: RemoteQuery) -> QueryReply {
-        let (project, id) = request.target();
+        let Some((project, id)) = request.target() else {
+            if !self.获准(peer, DeviceCapability::SessionsRead).await {
+                return QueryReply::AccessDenied;
+            }
+            let can_create = self.创建回执.is_some() && self.获准(peer, DeviceCapability::AgentsSpawn).await;
+            let can_run = self.运行宿主.is_some() && self.获准(peer, DeviceCapability::TasksRun).await;
+            if !self.获准(peer, DeviceCapability::SessionsRead).await {
+                return QueryReply::AccessDenied;
+            }
+            return QueryReply::Completed(serde_json::json!({
+                "project": self.project, "canCreate": can_create, "canRun": can_run,
+                "runtimeSelection": self.运行组合,
+            }));
+        };
         if !合法项目标识(project) || project != self.project {
             return QueryReply::AccessDenied;
         }
@@ -646,14 +661,13 @@ pub async fn query(
     peer: &VerifiedPeer,
     request: &RemoteQuery,
 ) -> Result<QueryReply, RemoteQueryError> {
-    let (project, id) = request.target();
-    if !合法项目标识(project) {
-        return Err(RemoteQueryError::InvalidRequest);
-    }
-    let id = id
-        .map(规范会话标识)
-        .transpose()
-        .map_err(|_| RemoteQueryError::InvalidRequest)?;
+    let target = request.target().map(|(project, id)| {
+        if !合法项目标识(project) {
+            return Err(RemoteQueryError::InvalidRequest);
+        }
+        let id = id.map(规范会话标识).transpose().map_err(|_| RemoteQueryError::InvalidRequest)?;
+        Ok((project, id))
+    }).transpose()?;
     if !request.合法参数() {
         return Err(RemoteQueryError::InvalidRequest);
     }
@@ -675,6 +689,15 @@ pub async fn query(
         let reply = serde_json::from_slice::<QueryReply>(&response)
             .map_err(|_| RemoteQueryError::InvalidRequest)?;
         if let QueryReply::Completed(result) = &reply {
+            let Some((project, id)) = target else {
+                return if result["project"].as_str().is_some_and(合法项目标识)
+                    && result["canCreate"].is_boolean() && result["canRun"].is_boolean()
+                {
+                    Ok(reply)
+                } else {
+                    Err(RemoteQueryError::InvalidRequest)
+                };
+            };
             if matches!(request, RemoteQuery::Sessions { .. }) {
                 return if 核对会话列表(result, project, id.as_deref()) {
                     Ok(reply)

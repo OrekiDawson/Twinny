@@ -1986,6 +1986,21 @@ impl Kody服务 {
         &self,
         工作树: &Path,
     ) -> Result<Vec<(String, String)>, Kody执行错误> {
+        let 目录 = 工作树.to_owned();
+        let 有Git = tokio::task::spawn_blocking(move || {
+            for 父目录 in 目录.ancestors() {
+                match std::fs::symlink_metadata(父目录.join(".git")) {
+                    Ok(_) => return Ok(true),
+                    Err(错误) if 错误.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(错误) => return Err(错误),
+                }
+            }
+            Ok(false)
+        }).await.map_err(|_| Kody执行错误::输出无效("Git 工作树"))?
+            .map_err(|_| Kody执行错误::输出无效("Git 工作树"))?;
+        if !有Git {
+            return Ok(Vec::new());
+        }
         match self
             .运行文本(
                 &self.git程序,

@@ -311,3 +311,66 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
+
+.network-workspace .conversation-stream {
+  display: grid;
+  align-content: start;
+  gap: 0.75rem;
+}
+
+.network-actions,
+.network-tasks li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.network-tasks {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.network-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-panel + section,
+.subagent-panel + .review-content {
+  margin-block-start: var(--space-4);
+  border-block-start: 1px solid var(--outline-variant);
+  padding-block-start: var(--space-4);
+}
+
+.subagent-list {
+  display: grid;
+  list-style: none;
+  padding: 0;
+  gap: var(--space-3);
+}
+
+.subagent-list > li {
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-menu);
+  padding: var(--space-3);
+}
+
+.subagent-list p {
+  margin-block: var(--space-1);
+}
+
+@media (max-width: 999px) {
+  .kody-panel:not([data-review-open]) {
+    position: static;
+    width: min(32%, 300px);
+  }
+}
+
+@media (max-width: 600px) {
+  .kody-panel:not([data-review-open]) {
+    width: min(36%, 160px);
+  }
+}

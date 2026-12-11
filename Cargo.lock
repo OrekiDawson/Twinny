@@ -3256,6 +3256,7 @@ dependencies = [
  "cap-std",
  "dirs",
  "getrandom 0.3.4",
+ "if-addrs",
  "iroh",
  "mdns-sd",
  "nix 0.30.1",

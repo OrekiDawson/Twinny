@@ -6,8 +6,10 @@ mod approval;
 mod attachments;
 mod launch_intent;
 mod native_menu;
+mod network;
 mod retry;
 mod session_resume;
+mod subagents;
 mod window_chrome;
 mod window_layout;
 mod desktop_lifecycle;
@@ -65,11 +67,30 @@ async fn kody_appearance(
 
 #[tauri::command]
 async fn project_repositories(
-    workspace: String, service: tauri::State<'_, Kody服务>,
+    workspace: String, window: tauri::WebviewWindow, service: tauri::State<'_, Kody服务>,
 ) -> Result<Vec<(String, String)>, &'static str> {
-    let directory = personal_workspace::核验工作目录(&PathBuf::from(workspace))
-        .map_err(|_| "invalid_target")?;
-    service.工作树GitHub仓库(&directory).await.map_err(|_| "repository_unavailable")
+    attachments::check_window(&window)?;
+    let directory = tokio::task::spawn_blocking(move || {
+        personal_workspace::核验工作目录(&PathBuf::from(workspace))
+    }).await.map_err(|_| "invalid_target")?.map_err(|_| "invalid_target")?;
+    match service.工作树GitHub仓库(&directory).await {
+        Ok(repositories) => Ok(repositories),
+        Err(error) => {
+            if let Ok(directory) = window.path().app_log_dir() {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let result = std::fs::create_dir_all(&directory).and_then(|()| {
+                        let mut log = std::fs::OpenOptions::new().append(true).create(true)
+                            .open(directory.join("kody.log"))?;
+                        let time = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                        writeln!(log, "{time} Kody Git remote lookup: {error}")
+                    });
+                    if result.is_err() { eprintln!("Kody Git remote lookup: {error}"); }
+                });
+            }
+            Err("repository_unavailable")
+        }
+    }
 }
 
 #[tauri::command]
@@ -281,6 +302,7 @@ struct SessionHistory {
     executable_plan: Option<计划执行目标>,
     planning: bool,
     entries: Vec<HistoryEntry>,
+    subagent_events: Vec<subagents::SubagentEvent>,
 }
 
 #[derive(serde::Serialize)]
@@ -441,10 +463,12 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
     if id != expected_id { return Err("invalid_response"); }
     let turns = thread.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
     let mut entries = Vec::new();
+    let mut subagent_events = Vec::new();
     let 最近成功 = turns.iter().rposition(twinny_core::codex::重试状态::已完成模型响应);
     for (位置, turn) in turns.iter().enumerate() {
         if let Some(items) = turn.get("items").and_then(Value::as_array) {
             for item in items {
+                subagent_events.extend(subagents::events(item, id));
                 let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
                 let text = match kind {
                     "userMessage" => 用户消息文本(item),
@@ -477,7 +501,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
         id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
         recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false,
         can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None,
-        executable_plan: plan_interaction::最新可执行计划(thread, expected_id), planning: false, entries,
+        executable_plan: plan_interaction::最新可执行计划(thread, expected_id), planning: false, entries, subagent_events,
     })
 }
 
@@ -615,13 +639,24 @@ struct LiveEvent {
     approval: Option<审批展示>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<PlanProgress>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    subagents: Vec<subagents::SubagentEvent>,
 }
 
 fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<LiveEvent> {
     if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id) { return None; }
     let method = event.get("method").and_then(Value::as_str)?;
     if let Some(plan) = plan_interaction::匹配计划进度(event, thread_id, turn_id) {
-        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind: "plan_progress", item_id: None, text: None, approval: None, plan: Some(plan) });
+        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind: "plan_progress", item_id: None, text: None, approval: None, plan: Some(plan), subagents: Vec::new() });
+    }
+    if matches!(method, "item/started" | "item/completed")
+        && event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id)
+    {
+        let subagents = subagents::events(event.pointer("/params/item")?, thread_id);
+        if !subagents.is_empty() {
+            return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(),
+                kind: "subagents", item_id: None, text: None, approval: None, plan: None, subagents });
+        }
     }
     let (kind, item_id, text) = match method {
         "item/agentMessage/delta" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id) =>
@@ -635,7 +670,7 @@ fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<Li
         },
         _ => return None,
     };
-    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None, plan: None })
+    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None, plan: None, subagents: Vec::new() })
 }
 
 fn is_approval(value: &Value) -> bool {
@@ -952,7 +987,7 @@ async fn 运行已绑定轮次(
     lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
     let (_登记, mut 中断请求) = 中断.登记(id, &turn_id)?;
     let 通知 = |kind, approval| emit(LiveEvent {
-        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval, plan: None
+        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval, plan: None, subagents: Vec::new()
     });
     通知("running", None);
     let mut 已结束 = false;
@@ -1801,7 +1836,7 @@ fn main() {
             #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, network::paired_devices, network::agent_query, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

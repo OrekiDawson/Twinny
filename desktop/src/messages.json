@@ -1,5 +1,66 @@
 {
   "en-US": {
+    "subagentPanel": {
+      "sidebar": "Session details",
+      "title": "Subagents",
+      "empty": "No subagents in this session.",
+      "device": "This device",
+      "unknown": "Status unavailable",
+      "statuses": {
+        "pendingInit": "Starting",
+        "running": "Running",
+        "interrupted": "Stopped",
+        "completed": "Completed",
+        "errored": "Failed",
+        "shutdown": "Closed",
+        "notFound": "Unavailable"
+      }
+    },
+    "networkWorkspace": {
+      "title": "Network projects",
+      "connecting": "Finding projects on paired devices…",
+      "noDevices": "There are no paired devices.",
+      "unavailable": "Some paired devices did not share a project or could not be reached.",
+      "reconnect": "Reconnect",
+      "noSessions": "This project has no shared sessions.",
+      "noTasks": "No tasks in this session.",
+      "sessionName": "Session name",
+      "create": "New remote session",
+      "more": "Load more",
+      "result": "View result",
+      "taskPrompt": "What should this agent do?",
+      "stop": "Stop task",
+      "steer": "Steer",
+      "send": "Send task",
+      "statusUnavailable": "Live status unavailable. Waiting to reconnect…",
+      "states": {
+        "accepted": "Accepted by device",
+        "running": "Running",
+        "completed": "Completed",
+        "interrupted": "Stopped",
+        "failed": "Failed",
+        "runtimeUnsupported": "Runtime unsupported",
+        "commandSandboxUnavailable": "Command sandbox unavailable",
+        "rejected": "Rejected by device",
+        "outcomeUnknown": "Result unconfirmed"
+      },
+      "errors": {
+        "trust_unavailable": "Could not read paired devices.",
+        "device_not_paired": "This device is no longer paired.",
+        "peer_unavailable": "The paired device could not be reached.",
+        "request_unconfirmed": "The device did not confirm the request.",
+        "accessDenied": "This account is not authorized for the requested project operation.",
+        "runtimeUnavailable": "The device’s execution engine is unavailable.",
+        "runtimeUnsupported": "The device’s execution engine cannot perform this operation.",
+        "timedOut": "The device did not reply in time.",
+        "outcomeUnknown": "The result is unconfirmed. Check the session state before retrying.",
+        "requestConflict": "The request conflicts with an existing task.",
+        "capacityExceeded": "The remote executor is full. Try again when it has capacity.",
+        "resultUnavailable": "The result is unavailable.",
+        "rejected": "The device rejected the action.",
+        "unexpected": "The remote operation could not be completed."
+      }
+    },
     "loadingLocalSettings": "Loading local settings…",
     "returnToWorkbench": "Back to workbench",
     "about": {
@@ -407,6 +468,7 @@
     "reviewRepository": "PR target repository",
     "reviewRepositoryChoose": "Select a remote repository",
     "reviewRepositoryUnavailable": "Couldn’t read this project’s Git remotes.",
+    "reviewNoRepository": "This project has no GitHub remote.",
     "reviewRepositoryNone": "This project has no GitHub remotes.",
     "reviewOpenProject": "Open a project to view Kody reviews.",
     "openSettings": "Open settings",
@@ -461,6 +523,67 @@
     "projectDefaultUnavailable": "The default project location is unavailable. Choose a project location."
   },
   "zh-CN": {
+    "subagentPanel": {
+      "sidebar": "会话详情",
+      "title": "子 Agent",
+      "empty": "此会话没有子 Agent。",
+      "device": "本机",
+      "unknown": "状态暂不可用",
+      "statuses": {
+        "pendingInit": "启动中",
+        "running": "执行中",
+        "interrupted": "已停止",
+        "completed": "已完成",
+        "errored": "执行失败",
+        "shutdown": "已关闭",
+        "notFound": "暂不可用"
+      }
+    },
+    "networkWorkspace": {
+      "title": "联网项目",
+      "connecting": "正在查找已配对设备上的项目…",
+      "noDevices": "没有已配对设备。",
+      "unavailable": "部分设备暂时无法连接或未共享项目。",
+      "reconnect": "重新连接",
+      "noSessions": "这个项目没有共享会话。",
+      "noTasks": "此会话暂无任务。",
+      "sessionName": "会话名称",
+      "create": "新建远程会话",
+      "more": "加载更多",
+      "result": "查看结果",
+      "taskPrompt": "这个 Agent 要做什么？",
+      "stop": "停止任务",
+      "steer": "插话",
+      "send": "发送任务",
+      "statusUnavailable": "实时状态暂不可用，正在等待重连…",
+      "states": {
+        "accepted": "设备已受理",
+        "running": "执行中",
+        "completed": "已完成",
+        "interrupted": "已停止",
+        "failed": "执行失败",
+        "runtimeUnsupported": "运行时不支持",
+        "commandSandboxUnavailable": "命令沙箱不可用",
+        "rejected": "设备已拒绝",
+        "outcomeUnknown": "结果未确认"
+      },
+      "errors": {
+        "trust_unavailable": "无法读取配对设备。",
+        "device_not_paired": "此设备已解除配对。",
+        "peer_unavailable": "无法连接已配对设备。",
+        "request_unconfirmed": "设备尚未确认请求。",
+        "accessDenied": "没有执行这项项目操作的权限。",
+        "runtimeUnavailable": "设备上的执行引擎不可用。",
+        "runtimeUnsupported": "设备上的执行引擎不支持这项操作。",
+        "timedOut": "等待设备响应超时。",
+        "outcomeUnknown": "设备未确认结果，请先检查会话状态。",
+        "requestConflict": "请求和已有任务冲突。",
+        "capacityExceeded": "远程执行容量已满，请在有空闲后重试。",
+        "resultUnavailable": "执行结果暂不可用。",
+        "rejected": "设备拒绝了这项操作。",
+        "unexpected": "远程操作未能完成。"
+      }
+    },
     "loadingLocalSettings": "正在读取本地设置…",
     "returnToWorkbench": "返回工作台",
     "about": {
@@ -868,6 +991,7 @@
     "reviewRepository": "拉取请求目标仓库",
     "reviewRepositoryChoose": "选择远端仓库",
     "reviewRepositoryUnavailable": "无法读取此项目的 Git 远端。",
+    "reviewNoRepository": "此项目未配置 GitHub 远端。",
     "reviewRepositoryNone": "此项目没有 GitHub 远端。",
     "reviewOpenProject": "打开项目后可查看 Kody 审查。",
     "openSettings": "打开设置",

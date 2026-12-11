@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
-import { updateLive, type LiveEvent, type LiveApproval, type LiveState } from "./live";
+import { updateLive, type LiveEvent, type LiveApproval, type LiveState, type SubagentEvent } from "./live";
 import { reviewField } from "./review";
 import { SettingsPage, settingsPages, type SettingsPage as SettingsCategory } from "./SettingsPage";
 import { settingsPaint, settingsTiming } from "./settingsTiming";
@@ -18,6 +18,8 @@ import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
 import { ProjectActions } from "./ProjectActions";
 import { AssistantWorkspace } from "./AssistantWorkspace";
+import { NetworkWorkspace } from "./NetworkWorkspace";
+import { SubagentPanel } from "./SubagentPanel";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
@@ -43,6 +45,7 @@ type RunningTurn = {
   started: boolean;
   live: LiveState;
   planProgress: PlanProgress | null;
+  subagents: SubagentEvent[];
   stopRequested: boolean;
   stopFailed: boolean;
   stopUnavailable: boolean;
@@ -53,7 +56,7 @@ type RunningTurn = {
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
   can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
-  planning: boolean; executable_plan: PlanTarget | null;
+  planning: boolean; executable_plan: PlanTarget | null; subagent_events?: SubagentEvent[];
   entries: { kind: string; text: string; plan_target?: PlanTarget; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 function readSettingsRoute(): SettingsCategory | null {
   const path = location.hash;
@@ -184,7 +187,7 @@ function App() {
   const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
   const [窄窗口, 设置窄窗口] = useState(() => window.matchMedia("(max-width: 720px)").matches);
   const [navigationVisible, setNavigationVisible] = useState(!窄窗口);
-  const [reviewVisible, setReviewVisible] = useState(() => window.matchMedia("(min-width: 1000px)").matches);
+  const [reviewVisible, setReviewVisible] = useState(false);
   useEffect(() => {
     const 导航断点 = window.matchMedia("(max-width: 720px)");
     const 审查断点 = window.matchMedia("(min-width: 1000px)");
@@ -233,6 +236,8 @@ function App() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
+  const [networkOpen, setNetworkOpen] = useState(false);
+  const [networkSidebar, setNetworkSidebar] = useState<HTMLDivElement | null>(null);
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
@@ -500,7 +505,7 @@ function App() {
     setLive({ status: "", items: {} });
     runningTurns.current.set(chat.id, {
       chat, scope: 新聊天范围 ?? scope, preview: text, turnId: null, started: false, live: { status: "", items: {} }, planProgress: null,
-      stopRequested: false, stopFailed: false, stopUnavailable: false,
+      subagents: [], stopRequested: false, stopFailed: false, stopUnavailable: false,
       approval: null, approvalSubmitting: false, approvalFailed: false,
     });
     setRunningVersion(version => version + 1);
@@ -525,6 +530,7 @@ function App() {
           next.turnId = event.turn_id;
         }
         if (event.kind === "plan_progress" && event.plan) next.planProgress = event.plan;
+        if (event.subagents?.length) next.subagents = [...current.subagents, ...event.subagents];
         if (event.kind === "approval" && event.approval) {
           next.approval = event.approval;
           next.approvalFailed = false;
@@ -718,6 +724,7 @@ function App() {
   }
 
   function openScope(target: ChatScope, 保留草稿 = false, 读取列表 = true) {
+    setNetworkOpen(false);
     clearChat(保留草稿);
     setSearchVisible(false);
     setSearch("");
@@ -735,6 +742,7 @@ function App() {
 
   function showNewChat() {
     if (busy) return;
+    setNetworkOpen(false);
     clearChat();
     setScope(null);
     setSessionError(null);
@@ -865,7 +873,7 @@ function App() {
 
   useEffect(() => {
     setReviewLookupFailed(null);
-    if (!project) { setReviewTarget(null); return; }
+    if (!project || !reviewVisible || networkOpen) { setReviewTarget(null); return; }
     let active = true;
     invoke<ProjectRepositories>("project_repositories", { workspace: project }).then(items => {
       if (active) setReviewTarget({ project, repositories: items });
@@ -875,7 +883,7 @@ function App() {
       setReviewLookupFailed(project);
     });
     return () => { active = false; };
-  }, [project, scope]);
+  }, [project, reviewVisible, networkOpen]);
 
   useEffect(() => {
     let active = true;
@@ -1001,7 +1009,6 @@ function App() {
     {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
     {modelProblem && <p className="workbench-alert" role="status">{t.composerModel[modelProblem]}</p>}
     {goalProblem && <p className="workbench-alert" role="status">{t.goalControl[goalProblem]}</p>}
-    {project && reviewLookupFailed === project && <p className="workbench-alert" role="alert">{t.reviewRepositoryUnavailable}</p>}
     <main className="workbench">
       <aside id="workspace-navigation" className="workspace-navigation" data-collapsed={!navigationVisible || undefined}>
         <div className="workspace-navigation-scroll" hidden={!navigationVisible}>
@@ -1015,6 +1022,14 @@ function App() {
             <Icon name="assistant" filled={scope?.mode === "personalAssistant"} />
             <span className="button-label">{t.personalAssistant}</span>
           </button>
+          <button type="button" className="navigation-item icon-label" aria-current={networkOpen ? "page" : undefined}
+            onClick={() => {
+              setNetworkOpen(value => !value);
+              if (窄窗口) setNavigationVisible(false);
+            }}>
+            <Icon name="project" filled={networkOpen} /><span className="button-label">{t.networkWorkspace.title}</span>
+          </button>
+          <div ref={setNetworkSidebar} hidden={!networkOpen} />
           <div className="workspace-heading">
             <h2>{t.projects}</h2>
             <button className="quiet-button workbench-icon" aria-label={t.addProject} title={t.addProject}
@@ -1029,12 +1044,12 @@ function App() {
               disabled={busy} onClick={() => openScope({ mode: "project", directory })}>
               <Icon name="project" filled={project === directory} /><span className="button-label">{projectName(directory)}</span>
             </button>
-            {project === directory && !!repositories?.length &&
+            {project === directory && !networkOpen &&
               <ProjectActions label={t.projectActions.replace("{project}", projectName(directory))}
                 reviewLabel={t.review} reviewVisible={reviewVisible} onReview={toggleProjectReview} />}
           </li>)}</ul>}
         </nav>
-        {scope && (!assistantHome || searchVisible || archived) && <div className="chat-navigation">
+        {!networkOpen && scope && (!assistantHome || searchVisible || archived) && <div className="chat-navigation">
           <div className="workspace-heading">
             <h2>{t.sessions}</h2>
             <div className="navigation-actions">
@@ -1081,7 +1096,8 @@ function App() {
           </button>
         </div>
       </aside>
-      <section className="conversation" aria-label={t.sessions} inert={窄窗口 && navigationVisible}>
+      <NetworkWorkspace labels={t.networkWorkspace} visible={networkOpen} sidebar={networkSidebar} />
+      <section className="conversation" hidden={networkOpen} aria-label={t.sessions} inert={networkOpen || 窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
           sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={busy}
@@ -1169,15 +1185,28 @@ function App() {
           </Composer>
         </div>}
       </section>
-      {project && !!repositories?.length && <aside className="kody-panel" id="kody-panel" ref={reviewPanel}
-        aria-label={t.review} tabIndex={-1} hidden={!reviewVisible}>
+      {!networkOpen && (history || project && reviewVisible) && <aside className="kody-panel" id="kody-panel" ref={reviewPanel}
+        aria-label={t.subagentPanel.sidebar} tabIndex={-1} data-review-open={reviewVisible || undefined}>
         <div className="kody-panel-content">
-          <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
-            <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} visible={reviewVisible} close={() => {
+          {history && <SubagentPanel key={history.id} labels={t.subagentPanel}
+            history={history.subagent_events ?? []} live={visibleTurn?.subagents ?? []} />}
+          {project && reviewVisible && (repositories?.length ? <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
+            <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} visible close={() => {
               setReviewVisible(false);
               navigationTrigger.current?.focus();
             }} />
-          </Suspense>
+          </Suspense> : <section>
+            <div className="review-heading">
+              <h2>{t.review}</h2>
+              <button type="button" className="quiet-button" onClick={() => {
+                setReviewVisible(false);
+                navigationTrigger.current?.focus();
+              }}>{t.closeReview}</button>
+            </div>
+            {reviewLookupFailed === project ? <p role="alert">{t.reviewRepositoryUnavailable}</p>
+              : repositories ? <p>{t.reviewNoRepository}</p>
+                : <p role="status">{t.reviewLoading}</p>}
+          </section>)}
         </div>
       </aside>}
     </main>

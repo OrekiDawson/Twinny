@@ -42,14 +42,13 @@ pub async fn 查询聊天列表(
     .map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
-        let mut params = json!({"limit": 50, "cursor": cursor});
+        let mut params = json!({"limit": 50, "cursor": cursor, "sourceKinds": ["cli", "vscode", "exec", "appServer", "unknown"]});
         if let Some(term) = search.filter(|term| !term.is_empty()) {
             params["searchTerm"] = json!(term);
         }
         if archived { params["archived"] = json!(true); }
         if let Some(cwd) = cwd {
             params["cwd"] = json!(cwd);
-            params["sourceKinds"] = json!(["cli", "vscode", "appServer"]);
             params["modelProviders"] = json!([]);
         }
         let response = process.request(2, "thread/list", params).await.map_err(|_| "request_failed")?;
@@ -59,6 +58,11 @@ pub async fn 查询聊天列表(
         return Err("cleanup_failed");
     }
     result
+}
+
+pub(crate) fn is_subagent(thread: &Value) -> bool {
+    thread["threadSource"] == "subagent"
+        || thread.pointer("/source/subAgent").is_some()
 }
 
 fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {
@@ -75,6 +79,7 @@ fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {
     };
     let sessions = data
         .iter()
+        .filter(|item| !is_subagent(item))
         .map(|item| {
             let id = item
                 .get("id")
@@ -112,7 +117,8 @@ mod tests {
     fn parses_rpc_envelope_and_rejects_errors() {
         let sessions = parse_sessions(json!({"result": {"data": [
             {"id": "real-id", "preview": "hello", "status": {"type": "idle"}},
-            {"id": "other", "name":"branch", "preview":"original"}
+            {"id": "other", "name":"branch", "preview":"original", "forkedFromId": "real-id"},
+            {"id": "child", "source": {"subAgent": {"thread_spawn": {"parent_thread_id": "real-id", "depth": 1}}}}
         ]}}))
         .unwrap();
         assert_eq!(sessions.sessions.len(), 2);

@@ -9,6 +9,8 @@ mod agent_creation_receipts;
 pub mod agent_device_identity;
 #[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_discovery;
+#[cfg(all(feature = "agent-link-lan", any(windows, unix)))]
+pub mod agent_lan_client;
 #[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_pairing;
 #[cfg(feature = "agent-link-lan")]
