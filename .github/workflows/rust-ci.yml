@@ -194,11 +194,12 @@ jobs:
           test "$(dpkg-deb --field "$deb" Architecture)" = amd64
           dpkg-deb --extract "$deb" "$stage/root"
           runtime="$stage/root/usr/lib/Twinny/runtime"
-          test -x "$stage/root/usr/bin/twinny-desktop"
-          test -x "$runtime/bin/codex-exec-server"
-          test -x "$runtime/bin/codex-code-mode-host"
-          test -x "$runtime/codex-resources/bwrap"
-          test -x "$runtime/codex-path/rg"
+          for binary in "$stage/root/usr/bin/twinny-desktop" "$runtime/bin/codex" \
+            "$runtime/bin/codex-exec-server" "$runtime/bin/codex-code-mode-host" \
+            "$runtime/codex-resources/bwrap" "$runtime/codex-path/rg"; do
+            test -f "$binary"
+            test -x "$binary"
+          done
           cmp "$runtime/LICENSE" "$stage/LICENSE"
           cmp "$runtime/NOTICE" "$stage/NOTICE"
           cmp "$stage/root/usr/lib/Twinny/licenses/Twinny-LICENSE" LICENSE
