@@ -102,9 +102,7 @@ impl 运行域 {
         let mut 沙箱初始化失败 = false;
         #[cfg(windows)]
         if 指定引擎.is_none()
-            && [内嵌运行时.as_path(), 受管运行时.as_path()]
-                .iter()
-                .any(|根| 根.join("bin/codex.exe").is_file())
+            && 选择引擎程序(&内嵌运行时, &受管运行时, None).is_ok()
             && let Err(错误) = 初始化受限沙箱配置(&引擎配置目录)
         {
             use std::io::Write;
@@ -146,21 +144,27 @@ impl 运行域 {
         if self.沙箱初始化失败 {
             return Err("project_sandbox_not_ready");
         }
-        if let Some(指定路径) = &self.指定引擎 {
-            return 指定路径
-                .is_file()
-                .then(|| 指定路径.to_owned())
-                .ok_or("engine_unavailable");
-        }
-        let 文件名 = if cfg!(windows) { "codex.exe" } else { "codex" };
-        [
-            self.内嵌运行时.join("bin").join(文件名),
-            self.受管运行时.join("bin").join(文件名),
-        ]
+        选择引擎程序(&self.内嵌运行时, &self.受管运行时, self.指定引擎.as_deref())
+    }
+}
+
+fn 选择引擎程序(
+    内嵌运行时: &Path,
+    受管运行时: &Path,
+    指定引擎: Option<&Path>,
+) -> Result<PathBuf, &'static str> {
+    if let Some(指定路径) = 指定引擎 {
+        return 指定路径
+            .is_file()
+            .then(|| 指定路径.to_owned())
+            .ok_or("engine_unavailable");
+    }
+    let 文件名 = if cfg!(windows) { "codex.exe" } else { "codex" };
+    [内嵌运行时, 受管运行时]
         .into_iter()
+        .map(|运行时| 运行时.join("bin").join(文件名))
         .find(|路径| 路径.is_file())
         .ok_or("engine_unavailable")
-    }
 }
 
 pub(crate) fn 读取有效启动配置域(
@@ -244,9 +248,9 @@ fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
         .create_new(true)
         .write(true)
         .open(&暂存)?;
-    // Windows 安装包固定携带支持 MXC 的运行时，工作区权限仍由引擎回执确认。
+    // 交由固定版本的 Codex 按宿主能力和系统策略选择沙箱。
     let 写入 = 文件
-        .write_all(b"[windows]\nsandbox = \"mxc\"\n")
+        .write_all(b"[features]\nprefer_mxc = true\n")
         .and_then(|()| 文件.sync_all());
     drop(文件);
     let 发布 = 写入.and_then(|()| {
@@ -311,6 +315,31 @@ mod tests {
         fs::remove_dir_all(目录).unwrap();
     }
 
+    #[test]
+    fn 引擎默认优先内嵌而缺失时使用受管运行时() {
+        let 根 = std::env::temp_dir().join(format!("twinny-engine-{}", std::process::id()));
+        let 内嵌 = 根.join("bundled");
+        let 受管 = 根.join("managed");
+        let 文件名 = if cfg!(windows) { "codex.exe" } else { "codex" };
+        let 内嵌程序 = 内嵌.join("bin").join(文件名);
+        let 受管程序 = 受管.join("bin").join(文件名);
+        let 指定程序 = 根.join(文件名);
+        assert!(选择引擎程序(&内嵌, &受管, None).is_err());
+        fs::create_dir_all(受管程序.parent().unwrap()).unwrap();
+        fs::write(&受管程序, []).unwrap();
+        assert_eq!(选择引擎程序(&内嵌, &受管, None).unwrap(), 受管程序);
+        fs::create_dir_all(内嵌程序.parent().unwrap()).unwrap();
+        fs::write(&内嵌程序, []).unwrap();
+        assert_eq!(选择引擎程序(&内嵌, &受管, None).unwrap(), 内嵌程序);
+        assert!(选择引擎程序(&内嵌, &受管, Some(&指定程序)).is_err());
+        fs::write(&指定程序, []).unwrap();
+        assert_eq!(
+            选择引擎程序(&内嵌, &受管, Some(&指定程序)).unwrap(),
+            指定程序
+        );
+        fs::remove_dir_all(根).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn 受限沙箱初始化保留显式配置() {
@@ -320,7 +349,7 @@ mod tests {
         初始化受限沙箱配置(&目录).unwrap();
         assert_eq!(
             fs::read_to_string(&配置).unwrap(),
-            "[windows]\nsandbox = \"mxc\"\n"
+            "[features]\nprefer_mxc = true\n"
         );
         fs::write(&配置, "[windows]\nsandbox = \"elevated\"\n").unwrap();
         初始化受限沙箱配置(&目录).unwrap();
