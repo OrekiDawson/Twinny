@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
     sync::{Mutex, Semaphore, mpsc, watch},
-    time::{Instant, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 
 use crate::{
@@ -220,6 +220,11 @@ struct 活动任务 {
 
 type 历史范围 = (DeviceId, String);
 
+struct 历史快照 {
+    记录: Vec<回执>,
+    活动请求: Option<String>,
+}
+
 #[derive(Default)]
 struct 任务槽 {
     历史快照: HashMap<历史范围, Weak<()>>,
@@ -267,6 +272,7 @@ impl 任务槽 {
 pub(crate) struct 运行宿主 {
     文件: Arc<回执文件>,
     活动: Mutex<任务槽>,
+    历史读盘额度: Arc<Semaphore>,
     停止: watch::Sender<bool>,
     锁额度: Arc<Semaphore>,
 }
@@ -282,6 +288,7 @@ impl 运行宿主 {
                 2 * 1024 * 1024,
             )?),
             活动: Mutex::default(),
+            历史读盘额度: Arc::new(Semaphore::new(1)),
             停止,
             锁额度: Arc::new(Semaphore::new(1)),
         })
@@ -431,24 +438,23 @@ impl 运行宿主 {
     ) -> QueryReply {
         let 范围 = (对端, 会话);
         let mut 快照 = None;
+        let 截止 = Instant::now() + 操作时限;
         // 目标任务在读盘期间结束或启动时重读一次。
         for _ in 0..2 {
-            let 标记 = self.活动.lock().await.标记历史快照(&范围);
-            let 文件 = self.文件.clone();
-            let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
-                let (_锁, 记录) = 文件.加锁读取::<回执>()?;
-                Ok(记录)
-            })
-            .await;
-            let Ok(Ok(记录)) = 记录 else {
-                return QueryReply::RuntimeUnavailable;
-            };
-            if let Ok(活动) = self.活动.lock().await.核对历史快照(&范围, &标记) {
-                快照 = Some((记录, 活动));
-                break;
+            match timeout_at(截止, self.读取历史快照(&范围)).await {
+                Ok(Ok(Some(结果))) => {
+                    快照 = Some(结果);
+                    break;
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(错误)) => return 错误,
+                Err(_) => return QueryReply::TimedOut,
             }
         }
-        let Some((记录, 活动)) = 快照 else {
+        let Some(历史快照 {
+            记录, 活动请求
+        }) = 快照
+        else {
             return QueryReply::TimedOut;
         };
         let (对端, 会话) = 范围;
@@ -464,7 +470,7 @@ impl 运行宿主 {
             .by_ref()
             .take(任务页大小)
             .map(|项| {
-                let 是否活动 = 活动.as_deref() == Some(项.身份.请求.as_str());
+                let 是否活动 = 活动请求.as_deref() == Some(项.身份.请求.as_str());
                 摘要任务(项.身份.请求, 项.状态, 是否活动)
             })
             .collect::<Vec<_>>();
@@ -479,6 +485,33 @@ impl 运行宿主 {
             Ok(结果) => QueryReply::Completed(结果),
             Err(_) => QueryReply::RuntimeUnavailable,
         }
+    }
+
+    async fn 读取历史快照(
+        &self,
+        范围: &历史范围,
+    ) -> Result<Option<历史快照>, QueryReply> {
+        let 许可 = self
+            .历史读盘额度
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| QueryReply::RuntimeUnavailable)?;
+        let 标记 = self.活动.lock().await.标记历史快照(范围);
+        let 文件 = self.文件.clone();
+        let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            // 放弃等待的请求也必须等实际读盘结束才让出许可。
+            let _许可 = 许可;
+            let (_锁, 记录) = 文件.加锁读取::<回执>()?;
+            Ok(记录)
+        })
+        .await
+        .map_err(|_| QueryReply::RuntimeUnavailable)?
+        .map_err(|_| QueryReply::RuntimeUnavailable)?;
+        let 活动 = self.活动.lock().await.核对历史快照(范围, &标记);
+        Ok(活动.ok().map(|活动请求| 历史快照 {
+            记录, 活动请求
+        }))
     }
 
     pub(crate) async fn 结果(&self, 身份: 操作身份, 偏移: u64) -> QueryReply {
@@ -1577,6 +1610,33 @@ mod tests {
         drop(新标记);
         槽.标记历史快照(&(对端, "下一会话".into()));
         assert!(!槽.历史快照.contains_key(&范围));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 等待历史读盘额度不会占用活动锁且有时限() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-lan-history-read-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 宿主 = 运行宿主::打开(&目录, b"history-read").unwrap();
+        let 许可 = 宿主.历史读盘额度.try_acquire().unwrap();
+        {
+            let 查询 = 宿主.历史([1; 32], "会话".into(), None);
+            tokio::pin!(查询);
+            tokio::select! {
+                biased;
+                _ = &mut 查询 => panic!("读盘额度用完时应异步等待"),
+                _ = tokio::task::yield_now() => {}
+            }
+            assert!(宿主.活动.try_lock().is_ok());
+            assert_eq!(查询.await, QueryReply::TimedOut);
+        }
+        drop(许可);
+        drop(宿主);
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[test]
