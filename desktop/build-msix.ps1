@@ -6,6 +6,7 @@ param(
     [ValidateRange(0, 65534)][int]$PrereleaseSequence = 0,
     [version]$PreviousVersion,
     [string]$MakeAppx,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$LanReceiverSha256,
     [string]$SigningThumbprint,
     [switch]$UnsignedCandidate
 )
@@ -66,8 +67,24 @@ if (!$UnsignedCandidate) {
 }
 if (Test-Path -LiteralPath (Join-Path $Stage 'AppxManifest.xml')) { throw '暂存目录已包含 AppxManifest.xml。' }
 if (Test-Path -LiteralPath $Output) { throw '输出文件已存在。' }
-$unexpected = @(Get-ChildItem -LiteralPath $Stage -Force | Where-Object { $_.PSIsContainer -or $_.Name -ne 'twinny-desktop.exe' -or $_.LinkType })
-if ($unexpected.Count -gt 0) { throw '候选暂存目录仅允许包含独立 GUI 构建。' }
+$allowedFiles = @('twinny-desktop.exe')
+if ($LanReceiverSha256) { $allowedFiles += 'twinny-agent-link.exe' }
+$unexpected = @(Get-ChildItem -LiteralPath $Stage -Force |
+    Where-Object { $_.PSIsContainer -or $_.Name -notin $allowedFiles -or $_.LinkType })
+if ($unexpected.Count -gt 0) { throw '候选暂存目录存在未登记文件或链接。' }
+if ($LanReceiverSha256) {
+    $receiver = Join-Path $Stage 'twinny-agent-link.exe'
+    if (!(Test-Path -LiteralPath $receiver -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $receiver -Algorithm SHA256).Hash -ine $LanReceiverSha256) {
+        throw '局域网接收服务缺失或 SHA-256 不匹配。'
+    }
+    $receiverVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($receiver)
+    if ($receiverVersion.ProductName -cne 'Twinny' -or
+        $receiverVersion.OriginalFilename -cne 'twinny-agent-link.exe' -or
+        !$receiverVersion.FileVersion -or !$receiverVersion.FileDescription) {
+        throw '局域网接收服务缺少 Twinny 正式版本资源。'
+    }
+}
 $relativeOutput = [IO.Path]::GetRelativePath($Stage, $Output)
 if (![IO.Path]::IsPathRooted($relativeOutput) -and !$relativeOutput.StartsWith('..\')) {
     throw '输出文件须位于暂存目录之外。'
