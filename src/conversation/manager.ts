@@ -1160,7 +1160,7 @@ interface ActiveTurn {
   stopPending?: boolean;
   stopTargetTurnId?: string;
   preserveQueueOnStop?: boolean;
-  中断确认后继续队列?: boolean;
+  终态后继续队列?: boolean;
   advanceQueueOnStop?: boolean;
   recoveryGoalHoldReason?: string;
   goalPausedBeforeTurnCompleted?: boolean;
@@ -6570,7 +6570,7 @@ export class ConversationManager {
           }
         } catch (error) {
           errors.push(`临时会话 [${side.sideId}]：${toErrorMessage(error)}`);
-          if (主任务等待附件 && side.stopPending) side.中断确认后继续队列 = true;
+          if (主任务等待附件 && side.stopPending) side.终态后继续队列 = true;
         }
       }
       if (errors.length > 0) throw new Error([...outcomes, ...errors, "队列已保留"].join("；"));
@@ -7728,7 +7728,7 @@ export class ConversationManager {
 
   private async startPendingBatch(state: ConversationState, context: MessageContext): Promise<void> {
     while (!state.active && state.suspendedActiveTurns.length === 0 && state.pendingBatch.length > 0) {
-      if ([...state.sideTurns.values()].some(临时会话 => 临时会话.中断确认后继续队列)) return;
+      if ([...state.sideTurns.values()].some(临时会话 => 临时会话.终态后继续队列)) return;
       const first = state.pendingBatch[0]!;
       if (first.control || first.program) {
         state.pendingBatch.shift();
@@ -10873,7 +10873,7 @@ export class ConversationManager {
     this.关闭附件授权(active);
     this.stopAgentCardTimer(active);
     await this.unsubscribeSideThreadBestEffort(active);
-    if (active.中断确认后继续队列 && active.completedStatus === "interrupted") {
+    if (active.终态后继续队列) {
       await this.startPendingBatch(state, active.context);
     }
   }

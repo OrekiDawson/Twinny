@@ -17916,11 +17916,13 @@ describe("ConversationManager", () => {
   });
 
   it.each([
-    [null, false],
-    ["/stop", false],
-    ["/stop all", false],
-    ["/stop all", true]
-  ] as const)("恢复已持久化的 Goal 时校验授权等待期间的取消（%s，临时会话 %s）", async (停止命令, 有临时会话) => {
+    [null, []],
+    ["/stop", []],
+    ["/stop all", []],
+    ["/stop all", ["interrupted"]],
+    ["/stop all", ["interrupted", "completed"]],
+    ["/stop all", ["completed", "interrupted"]]
+  ] as const)("恢复已持久化的 Goal 时校验授权等待期间的取消（%s，临时轮次终态 %j）", async (停止命令, 临时轮次终态) => {
     const row = conversationRecord({ codexThreadId: "thread_recovered" });
     const record = larkMessageRecord({
       larkMessageId: "m_goal",
@@ -17946,14 +17948,22 @@ describe("ConversationManager", () => {
     const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
     const 待授权 = deferred<typeof 句柄>();
     const 授权 = vi.fn(async () => 句柄).mockImplementationOnce(() => 待授权.promise);
-    const 临时轮次 = deferred<CodexTurnResult>();
+    const 临时轮次 = 临时轮次终态.map(() => deferred<CodexTurnResult>());
+    const 临时会话编号 = new Map<string, number>();
     const codex = createCodex({
+      forkThread: vi.fn(async ({ threadId: 线程 }) => {
+        const 编号 = 临时会话编号.size;
+        const threadId = `${线程}_fork_${编号}`;
+        临时会话编号.set(threadId, 编号);
+        return { threadId };
+      }),
       startTurn: vi.fn(async ({ threadId: 线程, onTurnStarted: 轮次开始 }) => {
         await 轮次开始?.("side_or_next_turn");
-        return 线程.endsWith("_fork") ? 临时轮次.promise : completed(线程, "side_or_next_turn");
+        const 编号 = 临时会话编号.get(线程);
+        return 编号 === undefined ? completed(线程, "side_or_next_turn") : 临时轮次[编号]!.promise;
       }),
       resumeGoal: vi.fn(async ({ threadId: 线程, onTurnStarted: 轮次开始 }) => {
-        expect(授权).toHaveBeenCalledTimes(有临时会话 ? 2 : 1);
+        expect(授权).toHaveBeenCalledTimes(临时轮次.length + 1);
         if (停止命令 === "/stop all") {
           await 轮次开始?.("goal_after_attachment_authorization");
           return completed(线程, "goal_after_attachment_authorization");
@@ -17976,9 +17986,9 @@ describe("ConversationManager", () => {
       goalUpdatedAt: 1
     });
     await waitForExpect(() => expect(授权).toHaveBeenCalledTimes(1));
-    if (有临时会话) {
-      manager.submitIncoming(message("side_during_attachment_authorization", "/side inspect"));
-      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
+    for (const 编号 of 临时轮次.keys()) {
+      manager.submitIncoming(message(`side_during_attachment_authorization_${编号}`, "/side inspect"));
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(编号 + 1));
     }
     if (停止命令) {
       if (停止命令 === "/stop all") {
@@ -17991,8 +18001,8 @@ describe("ConversationManager", () => {
       ));
       expect(codex.pauseThreadGoal).not.toHaveBeenCalled();
       expect(codex.resumeGoal).not.toHaveBeenCalled();
-      expect(codex.startTurn).toHaveBeenCalledTimes(有临时会话 ? 1 : 0);
-      expect(codex.interruptTurn).toHaveBeenCalledTimes(有临时会话 ? 1 : 0);
+      expect(codex.startTurn).toHaveBeenCalledTimes(临时轮次.length);
+      expect(codex.interruptTurn).toHaveBeenCalledTimes(临时轮次.length);
       expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_goal"]);
     }
     待授权.resolve(句柄);
@@ -18006,17 +18016,17 @@ describe("ConversationManager", () => {
     );
     if (停止命令 === "/stop all") {
       await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_goal"]));
-      if (有临时会话) {
+      if (临时轮次.length > 0) {
         await waitForDelay();
-        expect(codex.startTurn).toHaveBeenCalledOnce();
-        expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
-        临时轮次.resolve(completed("thread_recovered_fork", "side_or_next_turn", "interrupted"));
-        await waitForExpect(() => expect(repository.markLarkMessagesInterrupted).toHaveBeenCalledWith(["side_during_attachment_authorization"]));
-        await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(2));
-        expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
-        return;
       }
-      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
+      for (const [编号, 终态] of 临时轮次终态.entries()) {
+        expect(codex.startTurn).toHaveBeenCalledTimes(临时轮次.length);
+        expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+        临时轮次[编号]!.resolve(completed(`thread_recovered_fork_${编号}`, "side_or_next_turn", 终态));
+        const 保存终态 = 终态 === "interrupted" ? repository.markLarkMessagesInterrupted : repository.markLarkMessagesCompleted;
+        await waitForExpect(() => expect(保存终态).toHaveBeenCalledWith([`side_during_attachment_authorization_${编号}`]));
+      }
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(临时轮次.length + 1));
       expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
       return;
     }
