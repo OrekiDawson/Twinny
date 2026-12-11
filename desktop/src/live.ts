@@ -7,29 +7,36 @@ export type LiveState = { status: string; items: Record<string, string> };
 
 export type 远端任务 = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 export type 远端任务页 = { sessionId: string; tasks: 远端任务[]; nextCursor: string | null };
-type 远端任务记录 = { 已结束页: Map<string | null, 远端任务页>; 任务: 远端任务[] };
+type 远端任务记录 = { 页: Map<string | null, 远端任务页>; 历史轮询位置: number; 任务: 远端任务[] };
 const 远端任务终态 = new Set(["completed", "runtimeUnsupported", "commandSandboxUnavailable", "rejected"]);
 const 远端任务最多页数 = 32; // 宿主最多保存 256 条回执，每页最多八条。
+
+export function 远端任务进行中(任务: 远端任务) {
+  return 任务.state === "accepted" || 任务.state === "running";
+}
 
 export async function 读取远端任务记录(
   上次: 远端任务记录 | null,
   读页: (游标: string | null) => Promise<远端任务页>,
   仍在观察: () => boolean,
 ): Promise<远端任务记录 | null> {
-  const 已结束页: 远端任务记录["已结束页"] = new Map();
+  const 页缓存: 远端任务记录["页"] = new Map();
   const 任务: 远端任务[] = [];
-  const 已请求游标 = new Set<string | null>();
+  const 待复核历史页 = [...(上次?.页 ?? [])].filter(([, 页]) =>
+    页.nextCursor && !页.tasks.some(远端任务进行中)
+    && 页.tasks.some(回执 => !远端任务终态.has(回执.state)));
+  const 历史位置 = (上次?.历史轮询位置 ?? 0) % Math.max(1, 待复核历史页.length);
+  const 历史游标 = 待复核历史页[历史位置]?.[0];
   let 游标: string | null = null;
   while (仍在观察()) {
-    if (已请求游标.size >= 远端任务最多页数 || 已请求游标.has(游标)) throw "unexpected";
-    已请求游标.add(游标);
-    const 页: 远端任务页 = 上次?.已结束页.get(游标) ?? await 读页(游标);
+    if (页缓存.size >= 远端任务最多页数 || 页缓存.has(游标)) throw "unexpected";
+    const 上次页 = 上次?.页.get(游标);
+    const 页: 远端任务页 = 上次页?.nextCursor && !上次页.tasks.some(远端任务进行中) && 游标 !== 历史游标
+      ? 上次页 : await 读页(游标);
     if (!仍在观察()) return null;
+    页缓存.set(游标, 页);
     任务.push(...页.tasks);
-    if (!页.nextCursor) return { 已结束页, 任务 };
-    if (页.tasks.every(回执 => 远端任务终态.has(回执.state))) {
-      已结束页.set(游标, 页);
-    }
+    if (!页.nextCursor) return { 页: 页缓存, 历史轮询位置: 历史游标 === undefined ? 0 : 历史位置 + 1, 任务 };
     游标 = 页.nextCursor;
   }
   return null;

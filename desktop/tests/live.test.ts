@@ -65,17 +65,20 @@ test("离开远端会话时停止分页，循环游标也会结束查询", async
   );
 });
 
-test("早期回执终态未知时仍复用后续已结束页", async () => {
+test("轮流复核未知历史，每次仍查询末页的活动轮次", async () => {
   const 请求: (string | null)[] = [];
-  const 回执 = (requestId: string, state: string) => ({ requestId, state, turnId: null, turnStatus: null, outputAvailable: false });
+  const 回执 = (编号: string, 状态: string) => ({ requestId: 编号, state: 状态, turnId: null, turnStatus: null, outputAvailable: false });
   async function 读页(游标: string | null): Promise<远端任务页> {
     请求.push(游标);
-    if (游标 === null) return { sessionId: "远端", tasks: [回执("旧任务", "outcomeUnknown")], nextCursor: "旧任务" };
-    if (游标 === "旧任务") return { sessionId: "远端", tasks: [回执("已完成", "completed")], nextCursor: "已完成" };
+    if (游标 === null) return { sessionId: "远端", tasks: [回执("旧任务一", "outcomeUnknown")], nextCursor: "旧任务一" };
+    if (游标 === "旧任务一") return { sessionId: "远端", tasks: [回执("旧任务二", "outcomeUnknown")], nextCursor: "旧任务二" };
+    if (游标 === "旧任务二") return { sessionId: "远端", tasks: [回执("已完成", "completed")], nextCursor: "已完成" };
     return { sessionId: "远端", tasks: [回执("当前任务", "running")], nextCursor: null };
   }
   const 首次结果 = await 读取远端任务记录(null, 读页, () => true);
   const 后续结果 = await 读取远端任务记录(首次结果, 读页, () => true);
-  assert.deepEqual(请求, [null, "旧任务", "已完成", null, "已完成"]);
+  const 第三次结果 = await 读取远端任务记录(后续结果, 读页, () => true);
+  assert.deepEqual(请求, [null, "旧任务一", "旧任务二", "已完成", null, "已完成", "旧任务一", "已完成"]);
   assert.deepEqual(后续结果?.任务, 首次结果?.任务);
+  assert.deepEqual(第三次结果?.任务, 首次结果?.任务);
 });

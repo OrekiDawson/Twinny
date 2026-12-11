@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 读取远端任务记录, type 远端任务, type 远端任务页 } from "./live";
+import { 读取远端任务记录, 远端任务进行中, type 远端任务, type 远端任务页 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
 type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
@@ -54,8 +54,6 @@ function projectName(project: Project) {
   return project.project.toLowerCase() === "wowtype" ? "WowType" : project.project;
 }
 
-const inFlight = (task: 远端任务) => task.state === "accepted" || task.state === "running";
-
 export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null;
 }) {
@@ -84,7 +82,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
   const [timeline, setTimeline] = useState<Timeline | null>(null);
   const [activityUnavailable, setActivityUnavailable] = useState(false);
-  const task = tasks?.find(inFlight);
+  const task = tasks?.find(远端任务进行中);
   const activityRequest = task?.requestId ?? tasks?.filter(item => item.outputAvailable).at(-1)?.requestId;
   const isExecuting = !!task;
 
@@ -149,8 +147,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     async function poll(project: Project, id: string) {
       const generation = ++taskLoad.current;
       const 仍在观察 = () => active && generation === taskLoad.current;
-      const 读页 = (cursor: string | null) =>
-        query<远端任务页>(project.device, { operation: "tasks", project: project.project, sessionId: id, cursor });
+      const 读页 = (游标: string | null) =>
+        query<远端任务页>(project.device, { operation: "tasks", project: project.project, sessionId: id, cursor: 游标 });
       try {
         const 本次记录 = await 读取远端任务记录(任务记录.current, 读页, 仍在观察);
         if (!本次记录 || !仍在观察()) return;
