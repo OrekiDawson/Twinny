@@ -2,7 +2,7 @@
 
 ## 安装与运行模型
 
-Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trust Win32。Windows 管理只读安装位置，配置、授权、会话、数据库、日志和可独立更新的官方 Codex 及工具链放在适当的用户可写目录，沿用用户已选的 TWINNY_HOME 和配置域。支持 Unicode、空格路径及普通用户运行。便携 ZIP、7z 支持用户自选位置、独立可写目录和主实例互斥，不混用安装版数据。以前的用户级安装位置和安装向导作为迁移入口使用。
+Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trust Win32。Windows 管理只读安装位置，配置、授权、会话、数据库、日志和可独立更新的官方 Codex 及工具链放在适当的用户可写目录，默认采用 Twinny 独立用户配置根（%APPDATA%\Twinny，MSIX 按实际用户可写路径映射）及独立数据目录，沿用用户显式选定的独立 TWINNY_HOME 和配置域，内部 CODEX_HOME 不默认指向外部 Codex。支持 Unicode、空格路径及普通用户运行。便携 ZIP、7z 支持用户自选位置、独立可写目录和主实例互斥，不混用安装版数据。以前的用户级安装位置和安装向导作为迁移入口使用。
 
 使用稳定 Package Identity、Publisher、应用 ID、图标和 App Execution Alias。开机自启的用户选择和各渠道验收见[平台规范](acceptance/platform-matrix.md#长期规范跨平台运行打包与验收)。升级保留选择，卸载清理自身注册。支持 twinny CLI/TUI、必要 Daemon、自启、托盘、关窗后继续、无黑框和显式退出。同一用户的新旧应用不重复启动服务。验收 GUI、CLI、TUI、Daemon、Codex App Server、ACP、Kody、远程 Agent Network、官方运行时独立更新及数据持久性。是否修改单实例、自启或别名按真实安装行为核验。
 

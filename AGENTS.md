@@ -12,6 +12,8 @@
 
 - 发行包内嵌官方 Codex CLI/App Server 与获准再分发的 Kodus CLI，作为独立受管运行时按平台固定版本、完整性校验、升级及回滚；Codex 是开发执行引擎，Kodus 是独立审查工具，不内嵌 Kodus 服务端。若 Kodus 需要 Node.js，仅随其隔离私有运行时交付，不要求用户安装 Node/npm，不恢复 Twinny 自有 Node Sidecar。Twinny 自有代码保持 MIT，第三方按实际发行版本保留独立许可证、NOTICE、归属及适用义务，生成依赖清单；未确认再分发权的产物不得打包，不以 MIT 覆盖第三方代码。Git 和 GitHub CLI（gh）不随 Twinny 安装包再分发，通过系统检测与官方安装渠道独立安装。
 
+- Twinny 为独立应用，Codex 仅作为受管执行引擎。默认使用 Twinny 独立配置、数据与运行时，不共享外部 Codex 配置或进程，只允许显式授权导入，详见[配置与认证](docs/policies/供应商认证与安全规则.md#长期规范codex-环境配置与认证)。
+
 ## 开发与代码
 
 - 复用可验证的现有代码。先核对依赖的许可、版本与目标环境。真实改动及时提交，简体中文提交信息，Git 索引文本统一 LF。写入限定于所属工作树，保全其他 Agent、用户文件和历史。节奏、并发及整点交付见 [开发与协作](docs/policies/development.md)。
@@ -21,7 +23,7 @@
 - 优先在原生活动 Turn 完成安全且已授权的工作。Goal 用于持久目标及合法恢复，保留原 Thread、累计计时和有效成果。运行时能力、用户授权与高风险操作分别核对。未知副作用先只读核验，仅隔离受影响会话，并保留安全中断。
 - 保护凭据与作用域。跨设备、跨 Provider 或备份的数据外发按明确授权；维护人员权限、高风险操作和费用沿用现有边界。详见 [Provider 和安全](docs/policies/供应商认证与安全规则.md)。
 
-- 在现有三种普通权限之外提供明确的管理员（root）会话模式；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
+- 只提供只读、工作区访问、完全访问（当前用户）和管理员（root）四种会话权限，默认由 Twinny 自身决定，禁止跟随外部 Codex 设置；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
 
 ## 测试与真实验收
 
