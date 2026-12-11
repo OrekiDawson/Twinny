@@ -252,12 +252,12 @@ impl 运行宿主 {
                 let _ = 控制终态.send((项.身份, 状态::Rejected));
             }
             drop(控制终态);
-            let 结果 = if matches!(写入.await, Ok(Ok(()))) {
-                结果
-            } else {
-                状态::OutcomeUnknown
-            };
-            let _ = 宿主.更新(&本次, 结果).await;
+            if let Err(错误) = 宿主.保存任务终态(&本次, 结果, 写入).await {
+                eprintln!(
+                    "Agent Link task receipt persistence failed: {:?}",
+                    错误.kind()
+                );
+            }
             *宿主.活动.lock().await = None;
             完成.send_replace(true);
         });
@@ -477,6 +477,19 @@ impl 运行宿主 {
         })
         .await
         .map_err(io::Error::other)?
+    }
+
+    async fn 保存任务终态(
+        &self,
+        任务: &操作身份,
+        终态: 状态,
+        控制回执写入: tokio::task::JoinHandle<io::Result<()>>,
+    ) -> io::Result<()> {
+        let 控制结果 = 控制回执写入
+            .await
+            .unwrap_or_else(|错误| Err(io::Error::other(错误)));
+        self.更新(任务, 终态).await?;
+        控制结果
     }
 
     async fn 批量写入控制回执状态(
@@ -1087,7 +1100,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 控制回执持久化重试失败会返回写入错误() {
+    async fn 控制回执持久化失败仍保留任务终态和正文() {
         let mut 随机 = [0; 16];
         getrandom::fill(&mut 随机).unwrap();
         let 目录 = std::env::temp_dir().join(format!(
@@ -1096,21 +1109,46 @@ mod tests {
         ));
         std::fs::create_dir(&目录).unwrap();
         let 宿主 = 运行宿主::打开(&目录, b"receipt-write").unwrap();
-        let 身份 = 操作身份 {
+        let 任务 = 操作身份 {
             对端: [1; 32],
             会话: "session".into(),
-            请求: "control".into(),
+            请求: "task".into(),
         };
+        let 控制 = 操作身份 {
+            请求: "control".into(),
+            ..任务.clone()
+        };
+        assert!(matches!(
+            宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
+            Ok(None)
+        ));
         let (发送, 接收) = mpsc::unbounded_channel();
         发送
-            .send((身份.clone(), 状态::Steered("turn".into())))
+            .send((控制.clone(), 状态::Steered("turn".into())))
             .unwrap();
         drop(发送);
-        let 错误 = 运行宿主::批量写入控制回执状态(宿主.文件.clone(), 接收)
+        let 写入 = tokio::spawn(运行宿主::批量写入控制回执状态(
+            宿主.文件.clone(),
+            接收,
+        ));
+        let 错误 = 宿主
+            .保存任务终态(
+                &任务,
+                状态::Completed(json!({"turnId": "turn", "status": "completed", "text": "正文"})),
+                写入,
+            )
             .await
             .unwrap_err();
         assert_eq!(错误.kind(), io::ErrorKind::NotFound);
-        assert_eq!(宿主.查询(身份).await, QueryReply::AccessDenied);
+        assert_eq!(宿主.查询(控制).await, QueryReply::AccessDenied);
+        let QueryReply::Completed(任务状态) = 宿主.查询(任务.clone()).await else {
+            panic!("缺少任务终态");
+        };
+        assert_eq!(任务状态["task"]["state"], "completed");
+        let QueryReply::Completed(正文) = 宿主.结果(任务, 0).await else {
+            panic!("缺少任务结果");
+        };
+        assert_eq!(正文["output"]["text"], "正文");
         drop(宿主);
         std::fs::remove_dir_all(目录).unwrap();
     }
