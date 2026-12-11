@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
+import { elevationPresentation } from "./platformUx";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
+type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
 type Peer = { deviceId: string; name: string };
 type Project = {
   device: Peer;
@@ -12,6 +14,7 @@ type Project = {
   canCreate: boolean;
   canRun: boolean;
   activityAvailable?: boolean;
+  executionOs?: string;
   runtimeSelection: { provider: string; model: string; reasoningEffort: string } | null;
 };
 type Session = { id: string; title?: string; observation: string };
@@ -54,12 +57,16 @@ function projectName(project: Project) {
 
 const inFlight = (task: Task) => task.state === "accepted" || task.state === "running";
 
-export function NetworkWorkspace({ labels: t, visible, sidebar }: { labels: Labels; visible: boolean; sidebar: HTMLElement | null }) {
+export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
+  labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null;
+}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [connections, setConnections] = useState({ pending: true, paired: 0, unavailable: 0, failed: false });
   const [selection, setSelection] = useState<Project | null>(null);
   const [sessions, setSessions] = useState<SessionPage | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [提权说明, 显示提权说明] = useState<Session | null>(null);
+  const 提权界面 = elevationPresentation(selection?.executionOs, elevation);
   const [tasks, setTasks] = useState<TaskPage | null>(null);
   const [output, setOutput] = useState<{ requestId: string; text: string; nextOffset: number | null } | null>(null);
   const [title, setTitle] = useState("");
@@ -305,7 +312,15 @@ export function NetworkWorkspace({ labels: t, visible, sidebar }: { labels: Labe
           {sessions?.sessions.length === 0 && !session && <p>{t.noSessions}</p>}
         </>}
         {session && selection && <>
-          <h2 title={session.id}>{session.title || session.id}</h2>
+          <div className="workspace-heading">
+            <h2 title={session.id}>{session.title || session.id}</h2>
+            {selection.canRun && <button type="button" className="quiet-button"
+              aria-expanded={提权说明 === session}
+              onClick={() => 显示提权说明(提权说明 === session ? null : session)}>{提权界面.label}</button>}
+          </div>
+          {提权说明 === session && <p role="status">
+            {提权界面.setup === "unknown" ? elevation.unknownHost + " " : ""}{elevation.remoteSetup}
+          </p>}
           {taskRefreshFailed && <p role="status">{t.statusUnavailable}</p>}
           {!taskRefreshFailed && awaitingDispatch && <p role="status">{t.states.accepted}</p>}
           {!taskRefreshFailed && tasks && tasks.tasks.length === 0 && !awaitingDispatch && <p>{t.noTasks}</p>}

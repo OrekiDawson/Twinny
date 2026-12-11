@@ -145,7 +145,7 @@
     "desktop/src/NativeSudoDiagnostics.tsx": "桌面原生 Sudo 配置状态与确认界面",
     "desktop/src/NetworkSettings.tsx": "桌面设备与局域网设置界面",
     "desktop/src/NetworkWorkspace.tsx": "桌面远端会话和设备状态界面",
-    "desktop/src/SourceControl.tsx": "桌面源代码管理界面",
+    "desktop/src/SourceControl.tsx": "桌面 GitHub 工作台界面",
     "desktop/src/SubagentPanel.tsx": "桌面子 Agent 运行状态界面",
     "desktop/src/SettingsPage.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/SessionPlan.tsx": "桌面界面展示与 Tauri 交互边界",

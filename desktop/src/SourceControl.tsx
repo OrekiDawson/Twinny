@@ -137,6 +137,7 @@ export function SourceControl({ directory, labels }: { directory: string | null;
           </>}
           <details onToggle={event => setToolsOpen(event.currentTarget.open)}>
             <summary>{labels.tools}</summary>
+            <p>{labels.localAvailable}</p>
             <p>Git · <span dir="auto">{data.git?.version ?? labels.notInstalled}</span></p>
             <p>GitHub CLI · <span dir="auto">{github === "unknown" ? labels.authUnknown
               : github ? github.gh?.version ?? labels.notInstalled : labels.checkingAuth}</span></p>

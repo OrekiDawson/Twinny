@@ -26,7 +26,8 @@ import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
-import { desktopPlatform, type DesktopPlatform } from "./platformUx";
+import { desktopPlatform, elevationPresentation, sessionPermissionModes, type DesktopPlatform } from "./platformUx";
+import { ElevationSetupDialog } from "./NativeSudoDiagnostics";
 import "./style.css";
 
 const ReviewPanel = lazy(() => import("./ReviewPanel"));
@@ -189,6 +190,7 @@ function QuitConfirmation({ labels, dismiss }: { labels: Labels; dismiss: () => 
 function App() {
   const [canSend, setCanSend] = useState(false);
   const [platform, setPlatform] = useState<DesktopPlatform>("other");
+  const [授权引导, 显示授权引导] = useState(false);
   const [quitConfirmation, setQuitConfirmation] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsCategory | null>(readSettingsRoute);
   const settingsReturn = useRef<HTMLElement | null>(null);
@@ -1047,18 +1049,18 @@ function App() {
       setModelProblem(null);
     }} />;
 
-  const 权限选项 = [
-    { value: "readOnly", label: t.sessionPermission.readOnly },
-    { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
-    { value: "fullAccess", label: t.sessionPermission.fullAccess },
-    { value: "administrator", label: t.sessionPermission.administratorUnavailable, disabled: true },
-  ];
+  const 提权界面 = elevationPresentation(platform, t.sessionPermission.elevation);
+  const 权限选项 = sessionPermissionModes.map(权限 => ({
+    value: 权限,
+    label: 权限 === "administrator" ? 提权界面.label : t.sessionPermission[权限],
+  }));
   const draftPermissionControl = scope?.mode !== "personalAssistant" && <SettingsSelect
     id="draft-session-permission" label={t.sessionPermission.title} value={draftPermission ?? appearance?.newChatPermission ?? ""}
     disabled={!canSend || busy}
     options={权限选项}
     onChange={value => {
-      if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
+      if (value === "administrator") 显示授权引导(true);
+      else if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
     }} />;
 
   const firstComposer = <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
@@ -1116,7 +1118,7 @@ function App() {
               setNetworkOpen(value => !value);
               if (窄窗口) setNavigationVisible(false);
             }}>
-            <Icon name="project" filled={networkOpen} /><span className="button-label">{t.networkWorkspace.title}</span>
+            <Icon name="devices" /><span className="button-label">{t.networkWorkspace.title}</span>
           </button>
           <button type="button" className="navigation-item icon-label" aria-current={sourceOpen ? "page" : undefined}
             onClick={() => {
@@ -1124,7 +1126,7 @@ function App() {
               setSourceOpen(open => !open);
               if (窄窗口) setNavigationVisible(false);
             }}>
-            <Icon name="project" filled={sourceOpen} /><span className="button-label">{t.sourceControl.title}</span>
+            <Icon name="github" /><span className="button-label">{t.sourceControl.title}</span>
           </button>
           <div ref={setNetworkSidebar} hidden={!networkOpen} />
           <div className="workspace-heading">
@@ -1194,7 +1196,8 @@ function App() {
           </button>
         </div>
       </aside>
-      <NetworkWorkspace labels={t.networkWorkspace} visible={networkOpen} sidebar={networkSidebar} />
+      <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
+        visible={networkOpen} sidebar={networkSidebar} />
       {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl} />}
       <section className="conversation" hidden={networkOpen || sourceOpen} aria-label={t.sessions} inert={networkOpen || sourceOpen || 窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
@@ -1288,6 +1291,7 @@ function App() {
                   disabled={visiblePermissionApplying}
                   options={权限选项}
                   onChange={value => {
+                    if (value === "administrator") { 显示授权引导(true); return; }
                     if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
                     if (runningTurns.current.has(history.id)) {
                       if (value === history.permission) pendingPermissions.current.delete(history.id);
@@ -1334,6 +1338,8 @@ function App() {
       {settingsPage && <SettingsPage page={settingsPage} selectPage={routeToSettings} close={returnToWorkbench}
         appearance={appearance} unavailable={unavailable} labels={t} platform={platform} />}
     </div>
+    {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
+      sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
   </div></PlatformUX.Provider>;
 }

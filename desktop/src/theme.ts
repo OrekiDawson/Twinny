@@ -6,7 +6,7 @@ import messages from "./messages.json";
 export type ThemePreference = "system" | "light" | "dark";
 export type Locale = keyof typeof messages;
 export type LanguagePreference = "system" | Locale;
-export type SessionPermission = "workspaceWrite" | "readOnly" | "fullAccess";
+export type SessionPermission = Exclude<import("./platformUx").SessionPermissionMode, "administrator">;
 export type ThemeState = {
   preference: ThemePreference;
   defaultPreference: ThemePreference;

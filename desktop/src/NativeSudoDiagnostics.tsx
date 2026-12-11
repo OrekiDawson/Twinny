@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useId, useRef, useState } from "react";
 import { DialogActions, showConfirmation } from "./DialogActions";
 import type messages from "./messages.json";
+import type { elevationPresentation } from "./platformUx";
 
 type Labels = typeof messages["en-US"]["nativeSudo"];
 type State = keyof Labels["states"];
@@ -66,4 +67,35 @@ export function NativeSudoDiagnostics({ labels }: { labels: Labels }) {
         dismiss={{ label: labels.cancel, disabled: configuring, run: () => dialog.current?.close() }} />
     </dialog>
   </div>;
+}
+
+type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
+
+export function ElevationSetupDialog({ presentation, labels, sudoLabels, dismiss }: {
+  presentation: ReturnType<typeof elevationPresentation>; labels: ElevationLabels;
+  sudoLabels: Labels; dismiss: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const [tools, setTools] = useState<"checking" | "available" | "missing">("checking");
+  useEffect(() => showConfirmation(dialog.current), []);
+  useEffect(() => {
+    if (presentation.setup !== "unix") return;
+    let current = true;
+    void invoke<boolean>("unix_elevation_tools_available").then(
+      available => { if (current) setTools(available ? "available" : "missing"); },
+      () => { if (current) setTools("missing"); },
+    );
+    return () => { current = false; };
+  }, [presentation.setup]);
+  return <dialog className="project-picker-dialog" ref={dialog} aria-labelledby={title} onClose={dismiss}>
+    <h2 id={title}>{presentation.label}</h2>
+    <p>{labels.selectedPermission}</p>
+    {presentation.setup === "windowsSudo" ? <>
+      <NativeSudoDiagnostics labels={sudoLabels} />
+      <p>{labels.bridgeMissing}</p>
+    </> : <p role="status">{presentation.setup === "unknown" ? labels.unknownHost
+      : tools === "checking" ? labels.checking : tools === "available" ? labels.bridgeMissing : labels.toolsMissing}</p>}
+    <DialogActions dangerous focusDismiss dismiss={{ label: labels.close, run: () => dialog.current?.close() }} />
+  </dialog>;
 }

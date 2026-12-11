@@ -1,3 +1,38 @@
+#[tauri::command]
+pub async fn unix_elevation_tools_available(
+    window: tauri::WebviewWindow,
+) -> Result<bool, &'static str> {
+    crate::attachments::check_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let 工具: &[&str] = if cfg!(target_os = "macos") {
+                &["sudo"]
+            } else {
+                &["pkexec", "sudo"]
+            };
+            std::env::var_os("PATH").is_some_and(|路径| {
+                std::env::split_paths(&路径)
+                    .filter(|目录| 目录.is_absolute())
+                    .any(|目录| {
+                        工具.iter().any(|程序| {
+                            目录.join(程序).metadata().is_ok_and(|属性| {
+                                属性.is_file() && 属性.permissions().mode() & 0o111 != 0
+                            })
+                        })
+                    })
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    })
+    .await
+    .map_err(|_| "elevation_detection_failed")
+}
+
 #[cfg(windows)]
 #[derive(serde::Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

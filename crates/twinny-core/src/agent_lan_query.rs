@@ -401,6 +401,7 @@ impl RemoteProject {
             return QueryReply::Completed(serde_json::json!({
                 "project": self.project, "canCreate": can_create, "canRun": can_run, "activityAvailable": can_run,
                 "runtimeSelection": self.运行组合,
+                "executionOs": std::env::consts::OS,
             }));
         };
         if !合法项目标识(project) || project != self.project {
