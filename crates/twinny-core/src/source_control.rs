@@ -17,10 +17,15 @@ use crate::process::ProcessSpec;
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     git: Option<Tool>,
-    gh: Option<Tool>,
-    github_authenticated: Option<bool>,
     repository: Option<Repository>,
     repository_error: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubState {
+    gh: Option<Tool>,
+    authenticated: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -44,10 +49,26 @@ struct Change {
 }
 
 pub async fn snapshot(directory: &Path) -> Snapshot {
-    let (git, gh) = tokio::join!(tool("git", directory), tool("gh", directory));
-    let authenticated = async {
-        let gh = gh.as_ref()?;
-        run(
+    let git = tool("git", directory).await;
+    let result = match &git {
+        Some(git) => repository(&git.path, directory).await,
+        None => Ok(None),
+    };
+    let (repository, repository_error) = match result {
+        Ok(value) => (value, None),
+        Err(error) => (None, Some(error)),
+    };
+    Snapshot {
+        git,
+        repository,
+        repository_error,
+    }
+}
+
+pub async fn github_state(directory: &Path) -> GitHubState {
+    let gh = tool("gh", directory).await;
+    let authenticated = match &gh {
+        Some(gh) => run(
             &gh.path,
             directory,
             ["auth", "status", "--hostname", "github.com"],
@@ -55,26 +76,10 @@ pub async fn snapshot(directory: &Path) -> Snapshot {
         )
         .await
         .ok()
-        .map(|(exit, _)| exit.success())
+        .map(|(exit, _)| exit.success()),
+        None => None,
     };
-    let repository = async {
-        match &git {
-            Some(git) => repository(&git.path, directory).await,
-            None => Ok(None),
-        }
-    };
-    let (github_authenticated, result) = tokio::join!(authenticated, repository);
-    let (repository, repository_error) = match result {
-        Ok(value) => (value, None),
-        Err(error) => (None, Some(error)),
-    };
-    Snapshot {
-        git,
-        gh,
-        github_authenticated,
-        repository,
-        repository_error,
-    }
+    GitHubState { gh, authenticated }
 }
 
 #[derive(serde::Deserialize)]

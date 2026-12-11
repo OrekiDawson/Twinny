@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use twinny_core::source_control::{self as git, ChangeAction, Snapshot};
+use twinny_core::source_control::{self as git, ChangeAction, GitHubState, Snapshot};
 
 async fn project(window: &tauri::WebviewWindow, directory: String) -> Result<PathBuf, &'static str> {
     crate::attachments::check_window(window)?;
@@ -18,6 +18,14 @@ pub async fn source_snapshot(
     directory: String,
 ) -> Result<Snapshot, &'static str> {
     Ok(git::snapshot(&project(&window, directory).await?).await)
+}
+
+#[tauri::command]
+pub async fn source_github(
+    window: tauri::WebviewWindow,
+    directory: String,
+) -> Result<GitHubState, &'static str> {
+    Ok(git::github_state(&project(&window, directory).await?).await)
 }
 
 #[tauri::command]

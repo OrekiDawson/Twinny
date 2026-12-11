@@ -8,15 +8,16 @@ type Tool = { version: string; path: string };
 type FileChange = { path: string; from: string | null; index: string; worktree: string };
 type Snapshot = {
   git: Tool | null;
-  gh: Tool | null;
-  githubAuthenticated: boolean | null;
   repository: { branch: string; files: FileChange[] } | null;
   repositoryError: string | null;
 };
+type GitHubState = { gh: Tool | null; authenticated: boolean | null };
 type Action = { kind: "stage" | "unstage"; path: string } | { kind: "commit"; message: string };
 
 export function SourceControl({ directory, labels }: { directory: string | null; labels: Labels }) {
   const [data, setData] = useState<Snapshot | null>(null);
+  const [github, setGitHub] = useState<GitHubState | "unknown" | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [failure, setFailure] = useState<"unavailable" | "actionFailed" | "diffFailed" | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -35,6 +36,18 @@ export function SourceControl({ directory, labels }: { directory: string | null;
     }).finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
   }, [directory, refresh]);
+
+  useEffect(() => {
+    if (!directory || !toolsOpen) return;
+    let active = true;
+    setGitHub(null);
+    void invoke<GitHubState>("source_github", { directory }).then(snapshot => {
+      if (active) setGitHub(snapshot);
+    }, () => {
+      if (active) setGitHub("unknown");
+    });
+    return () => { active = false; };
+  }, [directory, refresh, toolsOpen]);
 
   async function showDiff(path: string, staged: boolean) {
     if (!directory || pending.current) return;
@@ -122,12 +135,13 @@ export function SourceControl({ directory, labels }: { directory: string | null;
               {diff.text ? <pre className="source-diff" dir="auto">{diff.text}</pre> : <p>{labels.noDiff}</p>}
             </section>}
           </>}
-          <details>
+          <details onToggle={event => setToolsOpen(event.currentTarget.open)}>
             <summary>{labels.tools}</summary>
             <p>Git · <span dir="auto">{data.git?.version ?? labels.notInstalled}</span></p>
-            <p>GitHub CLI · <span dir="auto">{data.gh?.version ?? labels.notInstalled}</span></p>
-            {data.gh && <p role="status">{data.githubAuthenticated === null ? labels.authUnknown
-              : data.githubAuthenticated ? labels.authenticated : labels.notAuthenticated}</p>}
+            <p>GitHub CLI · <span dir="auto">{github === "unknown" ? labels.authUnknown
+              : github ? github.gh?.version ?? labels.notInstalled : labels.checkingAuth}</span></p>
+            {github && github !== "unknown" && github.gh && <p role="status">{github.authenticated === null ? labels.authUnknown
+              : github.authenticated ? labels.authenticated : labels.notAuthenticated}</p>}
           </details>
         </>}
       </div>

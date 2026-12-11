@@ -22,6 +22,7 @@
       "notInstalled": "Unavailable",
       "authenticated": "GitHub authorization verified.",
       "notAuthenticated": "GitHub authorization was not confirmed.",
+      "checkingAuth": "Checking availability…",
       "authUnknown": "GitHub authorization check unavailable.",
       "actionFailed": "Git couldn’t complete the action. Check the current changes before retrying.",
       "diffFailed": "Couldn’t read this file’s changes."
@@ -628,6 +629,7 @@
       "notInstalled": "不可用",
       "authenticated": "已核实 GitHub 授权。",
       "notAuthenticated": "未能确认 GitHub 授权。",
+      "checkingAuth": "正在检测…",
       "authUnknown": "暂时无法核实 GitHub 授权。",
       "actionFailed": "Git 未能完成操作，请先检查当前改动再重试。",
       "diffFailed": "无法读取此文件的改动。"
