@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
 use tauri::Manager;
 use twinny_core::codex::app_server::{AppServerError, AppServerEvent, AppServerProcess};
 use twinny_core::codex::model_catalog::ModelChoice;
@@ -50,12 +49,8 @@ pub(crate) async fn reconnect_session(
     if id.trim().is_empty() || id.len() > 256 {
         return Err("invalid_session");
     }
-    #[cfg(windows)]
-    let lifecycle = app.state::<crate::windows_lifecycle::生命周期>();
-    #[cfg(windows)]
+    let lifecycle = app.state::<crate::desktop_lifecycle::生命周期>();
     let _command = lifecycle.接收命令()?;
-    #[cfg(not(windows))]
-    let _ = app;
     let lease = registry.begin(&id)?;
     if running.0.lock().await.contains_key(&id) {
         return Err("turn_busy");

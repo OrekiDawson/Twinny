@@ -1,13 +1,20 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{io, time::Duration};
+use std::time::Duration;
 
+#[cfg(windows)]
+use std::io;
+#[cfg(windows)]
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
+#[cfg(windows)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager};
+#[cfg(windows)]
+use tauri::{Window, WindowEvent};
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use crate::活动聊天;
 
+#[cfg(windows)]
 const 托盘: &str = "twinny-tray";
 const 并发上限: u32 = 64;
 
@@ -48,6 +55,7 @@ impl 生命周期 {
     }
 }
 
+#[cfg(windows)]
 pub fn 安装托盘(
     app: &AppHandle,
     文案: &serde_json::Value,
@@ -106,6 +114,7 @@ pub(crate) fn 恢复工作台(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
 pub fn 窗口关闭(窗口: &Window, 事件: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = 事件
         && 窗口.label() == "main"
@@ -117,6 +126,7 @@ pub fn 窗口关闭(窗口: &Window, 事件: &WindowEvent) {
     }
 }
 
+#[cfg(windows)]
 pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
     match 编号 {
         "tray-quit" => 请求退出(app),
@@ -129,7 +139,7 @@ pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
     }
 }
 
-fn 请求退出(app: &AppHandle) {
+pub(crate) fn 请求退出(app: &AppHandle) {
     let 状态 = app.state::<生命周期>();
     if 状态.正在退出() {
         return;
@@ -144,7 +154,7 @@ fn 请求退出(app: &AppHandle) {
     恢复工作台(app);
     if app.get_webview_window("main").is_none()
         || app
-            .emit_to("main", "twinny:native-menu", "tray-quit-confirm")
+            .emit_to("main", "twinny:native-menu", "quit-confirm")
             .is_err()
     {
         状态.确认中.store(false, Ordering::Release);

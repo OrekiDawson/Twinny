@@ -10,8 +10,7 @@ mod retry;
 mod session_resume;
 mod window_chrome;
 mod window_layout;
-#[cfg(windows)]
-mod windows_lifecycle;
+mod desktop_lifecycle;
 
 use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
 
@@ -188,15 +187,16 @@ fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>) -> Deskto
 }
 
 #[tauri::command]
+fn request_quit(window: tauri::WebviewWindow) -> Result<(), &'static str> {
+    attachments::check_window(&window)?;
+    desktop_lifecycle::请求退出(window.app_handle());
+    Ok(())
+}
+
+#[tauri::command]
 fn respond_to_quit(window: tauri::WebviewWindow, accepted: bool) -> Result<(), &'static str> {
     attachments::check_window(&window)?;
-    #[cfg(windows)]
-    return windows_lifecycle::提交退出确认(window.app_handle(), accepted);
-    #[cfg(not(windows))]
-    {
-        let _ = accepted;
-        Err("quit_confirmation_unavailable")
-    }
+    desktop_lifecycle::提交退出确认(window.app_handle(), accepted)
 }
 
 #[tauri::command]
@@ -242,12 +242,8 @@ async fn manage_goal(
 ) -> Result<Option<GoalSnapshot>, &'static str> {
     attachments::check_window(&window)?;
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
-    #[cfg(windows)]
-    let lifecycle = app.state::<windows_lifecycle::生命周期>();
-    #[cfg(windows)]
+    let lifecycle = app.state::<desktop_lifecycle::生命周期>();
     let _command = lifecycle.接收命令()?;
-    #[cfg(not(windows))]
-    let _ = app;
     let _lease = registry.begin(&id)?;
     let mut 线程 = running.0.lock().await.remove(&id).ok_or("goal_writer_unavailable")?;
     let 编号 = 线程.请求编号;
@@ -757,9 +753,9 @@ impl 活动线程 {
             参数["collaborationMode"] = plan_interaction::官方协作模式(草稿.plan, &模型.model, 模型.effort.as_deref());
         }
         租约.mark_unknown()?;
-        let mut 历史 = tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
+        let mut 历史 = 运行已绑定轮次(
             &mut self.进程, 租约, 聊天, 参数, 编号 + 2, 中断, Some(审批), 回调,
-        )).await.unwrap_or(Err("result_unknown"))?;
+        ).await?;
         self.计划模式 = 草稿.plan;
         历史.planning = self.计划模式;
         历史.model_selection_applied = 选定.map(|选定| 历史.model_settings.as_ref().is_some_and(|实际| {
@@ -844,12 +840,8 @@ async fn send_turn(
         return Err("invalid_input");
     }
     let text = attachments.prepare(&draft.text, &draft.attachment_ids)?;
-    #[cfg(windows)]
-    let 生命周期 = app.state::<windows_lifecycle::生命周期>();
-    #[cfg(windows)]
+    let 生命周期 = app.state::<desktop_lifecycle::生命周期>();
     let _命令名额 = 生命周期.接收命令()?;
-    #[cfg(not(windows))]
-    let _ = app;
     let 租约 = registry.begin(&id)?;
     let mut 线程 = 运行时.0.lock().await.remove(&id).ok_or("resume_guard_unavailable")?;
     if let Some(现行权限) = 线程.助理权限 {
@@ -864,15 +856,18 @@ async fn send_turn(
     let 发送 = |事件| { let _ = on_event.send(事件); };
     let result = {
         let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, &draft, &发送);
-        #[cfg(windows)]
-        { tokio::select! { 结果 = 轮次 => 结果, _ = 生命周期.等待退出() => Err("result_unknown") } }
-        #[cfg(not(windows))]
-        { 轮次.await }
+        tokio::select! {
+            结果 = 轮次 => 结果,
+            _ = 生命周期.等待退出() => Err("result_unknown"),
+        }
     };
 
     match result {
         Ok(mut 历史) => {
-            租约.complete()?;
+            if let Err(错误) = 租约.complete() {
+                线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+                return Err(错误);
+            }
             历史.can_send = true;
             运行时.0.lock().await.insert(id, 线程);
             Ok(历史)
@@ -902,7 +897,7 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
     let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
     let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
         .await.map_err(|_| "engine_unavailable")?;
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
+    let resumed = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
         lease.mark_unknown()?;
         process.request_with_event_handler(2, "thread/resume", json!({"threadId": id}), |event| {
@@ -913,8 +908,12 @@ async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emi
                 _ => Ok(None),
             }
         }).await.map_err(|_| "result_unknown")?;
-        运行已绑定轮次(&mut process, &lease, &id, turn_start_params(&id, &text), 3, &轮次中断::default(), None, emit).await
+        Ok(())
     }).await.unwrap_or(Err("result_unknown"));
+    let result = match resumed {
+        Ok(()) => 运行已绑定轮次(&mut process, &lease, &id, turn_start_params(&id, &text), 3, &轮次中断::default(), None, emit).await,
+        Err(error) => Err(error),
+    };
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     if result.is_ok() { lease.complete()?; }
     result
@@ -931,7 +930,7 @@ async fn 运行已绑定轮次(
     let mut early = Vec::new();
     let mut early_bytes = 0usize;
     let mut approval = false;
-    let response = process.request_with_event_handler(编号, "turn/start", params, |event| {
+    let start = process.request_with_event_handler(编号, "turn/start", params, |event| {
         match event {
             AppServerEvent::ServerRequest(value) => {
                 approval = is_approval(&value);
@@ -944,7 +943,10 @@ async fn 运行已绑定轮次(
             },
             _ => Ok(None),
         }
-    }).await.map_err(|_| if approval { "approval_unhandled" } else { "result_unknown" })?;
+    });
+    let response = tokio::time::timeout(Duration::from_secs(30), start)
+        .await.map_err(|_| "result_unknown")?
+        .map_err(|_| if approval { "approval_unhandled" } else { "result_unknown" })?;
     let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
     if turn_id.is_empty() { return Err("result_unknown"); }
     lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
@@ -1028,7 +1030,9 @@ async fn 运行已绑定轮次(
     }
     drop(待决策);
     let 历史编号 = if 已处理中断 { 编号 + 2 } else { 编号 + 1 };
-    let response = process.request(历史编号, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+    let response = tokio::time::timeout(Duration::from_secs(30),
+        process.request(历史编号, "thread/read", json!({"threadId": id, "includeTurns": true})),
+    ).await.map_err(|_| "result_unknown")?.map_err(|_| "result_unknown")?;
     let preserve_draft = retain_unexecuted_draft(response.pointer("/result/thread"), &turn_id);
     let mut history = parse_history(response, id).map_err(|_| "result_unknown")?;
     history.preserve_draft = preserve_draft;
@@ -1164,12 +1168,8 @@ async fn new_chat(
     运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle,
 ) -> Result<SessionHistory, &'static str> {
     attachments::check_window(&window)?;
-    #[cfg(windows)]
-    let 生命周期 = app.state::<windows_lifecycle::生命周期>();
-    #[cfg(windows)]
+    let 生命周期 = app.state::<desktop_lifecycle::生命周期>();
     let _命令名额 = 生命周期.接收命令()?;
-    #[cfg(not(windows))]
-    let _ = app;
     let (目录, 助理权限) = 准备聊天范围(scope).await?;
     let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, model.as_ref()).await?;
     历史.can_send = true;
@@ -1765,9 +1765,8 @@ fn main() {
     };
     let 应用 = tauri::Builder::default()
         .manage(launch_intent::启动队列::default())
-        .manage(window_chrome::WindowChrome::default());
-    #[cfg(windows)]
-    let 应用 = 应用.manage(windows_lifecycle::生命周期::default());
+        .manage(window_chrome::WindowChrome::default())
+        .manage(desktop_lifecycle::生命周期::default());
     应用
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -1800,9 +1799,9 @@ fn main() {
             appearance::window_event(窗口, 事件);
             attachments::window_event(窗口, 事件);
             #[cfg(windows)]
-            windows_lifecycle::窗口关闭(窗口, 事件);
+            desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

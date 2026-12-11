@@ -3,6 +3,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const SETTINGS: &str = "settings";
 const ABOUT: &str = "about";
+const QUIT: &str = "quit";
 const OPEN_PROJECT: &str = "open-project";
 const MENU_EVENT: &str = "twinny:native-menu";
 
@@ -20,7 +21,7 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
             .ok_or_else(|| std::io::Error::other("missing native menu label"))
     };
     #[cfg(windows)]
-    crate::windows_lifecycle::安装托盘(app, &messages[locale])?;
+    crate::desktop_lifecycle::安装托盘(app, &messages[locale])?;
     if uses_workbench_menu(&app.state::<crate::window_chrome::WindowChrome>()) {
         return Ok(());
     }
@@ -31,9 +32,14 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
     let about = MenuItemBuilder::with_id(ABOUT, label("about")?).build(app)?;
+    let quit = MenuItemBuilder::with_id(QUIT, label("quit")?)
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
     if !cfg!(target_os = "macos") {
         let file = SubmenuBuilder::new(app, label("file")?)
             .items(&[&open_project, &settings])
+            .separator()
+            .item(&quit)
             .build()?;
         let help = SubmenuBuilder::new(app, label("help")?)
             .item(&about)
@@ -48,7 +54,7 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
         .item(&settings)
         .separator()
         .hide_with_text(label("hide")?)
-        .quit_with_text(label("quit")?)
+        .item(&quit)
         .build()?;
     let file = SubmenuBuilder::new(app, label("file")?)
         .item(&open_project)
@@ -83,7 +89,11 @@ pub fn install(app: &AppHandle, locale: &str) -> Result<(), Box<dyn std::error::
 pub fn dispatch(app: &AppHandle, id: &str) {
     #[cfg(windows)]
     if id.starts_with("tray-") {
-        crate::windows_lifecycle::处理托盘命令(app, id);
+        crate::desktop_lifecycle::处理托盘命令(app, id);
+        return;
+    }
+    if id == QUIT {
+        crate::desktop_lifecycle::请求退出(app);
         return;
     }
     if !matches!(id, SETTINGS | OPEN_PROJECT | ABOUT) {

@@ -161,7 +161,7 @@ pub fn 取得启动入口() -> std::io::Result<Option<主实例启动>> {
 fn 提交启动请求(应用: &AppHandle, 参数: 启动参数) -> bool {
     let 队列 = 应用.state::<启动队列>();
     if 应用
-        .state::<crate::windows_lifecycle::生命周期>()
+        .state::<crate::desktop_lifecycle::生命周期>()
         .正在退出()
     {
         return false;
@@ -181,7 +181,7 @@ fn 提交启动请求(应用: &AppHandle, 参数: 启动参数) -> bool {
         }
     }
     if 队列.主窗就绪.load(Ordering::Acquire) {
-        crate::windows_lifecycle::恢复工作台(应用);
+        crate::desktop_lifecycle::恢复工作台(应用);
         let _ = 应用.emit_to("main", "twinny:launch-target", ());
     }
     true

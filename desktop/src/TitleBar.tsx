@@ -42,8 +42,8 @@ export function useTitleBarLayout(enabled: boolean) {
   return { drag, maximize };
 }
 
-export function TitleBarMenu({ labels, openProject, openSettings, about }: {
-  labels: Labels["nativeMenu"]; openProject: () => void; openSettings: () => void; about: () => void;
+export function TitleBarMenu({ labels, openProject, openSettings, quit, about }: {
+  labels: Labels["nativeMenu"]; openProject: () => void; openSettings: () => void; quit: () => void; about: () => void;
 }) {
   const [open, setOpen] = useState<Menu | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -51,8 +51,8 @@ export function TitleBarMenu({ labels, openProject, openSettings, about }: {
   const file = useRef<HTMLButtonElement>(null);
   const help = useRef<HTMLButtonElement>(null);
   const panelId = useId();
-  const actions = useRef({ openProject, openSettings });
-  actions.current = { openProject, openSettings };
+  const actions = useRef({ openProject, openSettings, quit });
+  actions.current = { openProject, openSettings, quit };
 
   useEffect(() => {
     function dismiss(event: PointerEvent) {
@@ -81,7 +81,8 @@ export function TitleBarMenu({ labels, openProject, openSettings, about }: {
     if (open) panel.current?.querySelector("button")?.focus();
   }, [open]);
   const menuItems = { file: [{ label: labels.openProject, run: openProject },
-    { label: labels.settings, run: openSettings }], help: [{ label: labels.about, run: about }] };
+    { label: labels.settings, run: openSettings },
+    { label: labels.quit, run: quit }], help: [{ label: labels.about, run: about }] };
   const triggers = { file, help };
   function close() {
     if (open) triggers[open].current?.focus();

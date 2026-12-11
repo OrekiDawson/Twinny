@@ -18,6 +18,7 @@ export function integratedMenuShortcut(event: Pick<KeyboardEvent, "key" | "altKe
   }
   if (event.ctrlKey && !event.altKey) {
     if (key === "o") return "openProject";
+    if (key === "q") return "quit";
     if (key === ",") return "openSettings";
   }
   return null;

@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
-import { updateLive, type LiveEvent, type LiveApproval } from "./live";
+import { updateLive, type LiveEvent, type LiveApproval, type LiveState } from "./live";
 import { reviewField } from "./review";
 import { SettingsPage, settingsPages, type SettingsPage as SettingsCategory } from "./SettingsPage";
 import { settingsPaint, settingsTiming } from "./settingsTiming";
@@ -35,6 +35,21 @@ type ChatPage = { sessions: ChatSummary[]; next_cursor: string | null };
 type DraftAttachment = { id: number; name: string; path: string };
 type PlanTarget = { threadId: string; turnId: string; itemId: string };
 type TurnDraft = { text: string; attachmentIds: number[]; model: ModelChoice | null; plan: boolean; executePlan: PlanTarget | null };
+type RunningTurn = {
+  chat: History;
+  scope: ChatScope | null;
+  preview: string;
+  turnId: string | null;
+  started: boolean;
+  live: LiveState;
+  planProgress: PlanProgress | null;
+  stopRequested: boolean;
+  stopFailed: boolean;
+  stopUnavailable: boolean;
+  approval: LiveApproval | null;
+  approvalSubmitting: boolean;
+  approvalFailed: boolean;
+};
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
   can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
@@ -261,38 +276,55 @@ function App() {
   const [prompt, setPrompt] = useState("");
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const modelTrigger = useRef<HTMLButtonElement>(null);
-  const 待核验发送 = useRef<{ 聊天: string; draft: TurnDraft } | null>(null);
+  const 待核验发送 = useRef(new Map<string, TurnDraft>());
+  const selectedChat = useRef<string | null>(null);
   const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<AttachmentError | null>(null);
   const [attaching, setAttaching] = useState(false);
   const pendingAttachment = useRef(false);
   const composerSurface = useRef<HTMLDivElement>(null);
   const [turnError, setTurnError] = useState<"sendUnavailable" | "assistantPermissionChanged" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
-  const 活动轮次引用 = useRef<string | null>(null);
-  const [活动轮次, 设置活动轮次] = useState<string | null>(null);
-  const [停止已请求, 设置停止已请求] = useState(false);
-  const [停止失败, 设置停止失败] = useState(false);
-  const [停止不可重试, 设置停止不可重试] = useState(false);
-  const [待审批, 设置待审批] = useState<LiveApproval | null>(null);
-  const [提交审批中, 设置提交审批中] = useState(false);
-  const [审批失败, 设置审批失败] = useState(false);
+  const runningTurns = useRef(new Map<string, RunningTurn>());
+  const [, setRunningVersion] = useState(0);
+  const visibleTurn = history && runningTurns.current.get(history.id);
+  const 活动轮次 = visibleTurn?.turnId ?? null;
+  const 停止已请求 = visibleTurn?.stopRequested ?? false;
+  const 停止失败 = visibleTurn?.stopFailed ?? false;
+  const 停止不可重试 = visibleTurn?.stopUnavailable ?? false;
+  const 待审批 = visibleTurn?.approval ?? null;
+  const 提交审批中 = visibleTurn?.approvalSubmitting ?? false;
+  const 审批失败 = visibleTurn?.approvalFailed ?? false;
   const 审批区 = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (待审批) 审批区.current?.scrollIntoView({ block: "nearest" });
   }, [待审批]);
-  const [live, setLive] = useState<{status: string; items: Record<string, string>}>({ status: "", items: {} });
+  const [lastLive, setLive] = useState<LiveState>({ status: "", items: {} });
+  const live = visibleTurn?.live ?? lastLive;
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [goalMode, setGoalMode] = useState(false);
   const [planMode, setPlanMode] = useState(false);
-  const [planProgress, setPlanProgress] = useState<PlanProgress | null>(null);
+  const [lastPlanProgress, setPlanProgress] = useState<PlanProgress | null>(null);
+  const planProgress = visibleTurn ? visibleTurn.planProgress : lastPlanProgress;
   const [planProblem, setPlanProblem] = useState<"unavailable" | "changed" | null>(null);
   const [goalSaving, setGoalSaving] = useState(false);
   const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | "readTimedOut" | "writerUnavailable" | null>(null);
   const goalSavingRef = useRef(false);
   const goalRequest = useRef(0);
-  const busy = opening || loadingSessions || picking || attaching || goalSaving;
+  const busy = opening || loadingSessions || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
+  const composerBusy = busy || !!visibleTurn;
+  const sessionRows = [...(sessions ?? [])];
+  if (scope && !archived && !query) {
+    for (const turn of runningTurns.current.values()) {
+      const sameScope = scope.mode === "project"
+        ? turn.scope?.mode === "project" && turn.scope.directory === scope.directory
+        : turn.scope?.mode === "personalAssistant";
+      if (sameScope && !sessionRows.some(chat => chat.id === turn.chat.id)) {
+        sessionRows.unshift({ id: turn.chat.id, preview: turn.preview, status: null });
+      }
+    }
+  }
   function reportAttachmentError(error: unknown) {
     setAttachmentError(error === "attachmentLimit" || error === "attachmentTooLarge" ||
       error === "attachmentUnsupported" ? error : "attachmentUnavailable");
@@ -409,108 +441,117 @@ function App() {
     if (!history || opening) return;
     setOpening(true);
     try {
-      const 发送 = 待核验发送.current;
-      const draft = 发送?.聊天 === history.id ? 发送.draft : null;
+      const draft = 待核验发送.current.get(history.id) ?? null;
       const 已核验 = await invoke<History>("recover_turn", { id: history.id, draft });
       if (draft && 已核验.recovered_draft_matches) {
         setPrompt(草稿 => 草稿 === draft.text ? "" : 草稿);
         discardDraftAttachments(draft.attachmentIds);
       }
-      待核验发送.current = null;
+      待核验发送.current.delete(history.id);
       setHistory(已核验);
       setTurnError(null);
     }
     catch { setTurnError("turnUnknown"); }
     finally { setOpening(false); }
   }
-  function 设置可停止轮次(轮次: string | null) {
-    活动轮次引用.current = 轮次;
-    设置活动轮次(轮次);
+  function updateRunningTurn(id: string, update: (turn: RunningTurn) => RunningTurn) {
+    const turn = runningTurns.current.get(id);
+    if (!turn) return;
+    runningTurns.current.set(id, update(turn));
+    setRunningVersion(version => version + 1);
   }
 
   async function 停止当前轮次(聊天: string, 轮次: string) {
-    if (活动轮次引用.current !== 轮次 || 停止已请求) return;
-    设置停止失败(false);
-    设置停止已请求(true);
+    const turn = runningTurns.current.get(聊天);
+    if (turn?.turnId !== 轮次 || turn.stopRequested) return;
+    updateRunningTurn(聊天, current => ({ ...current, stopFailed: false, stopRequested: true }));
     try {
       await invoke("interrupt_turn", { id: 聊天, turnId: 轮次 });
     } catch {
-      if (活动轮次引用.current === 轮次) {
-        设置停止已请求(false);
-        设置停止失败(true);
-      }
+      updateRunningTurn(聊天, current => current.turnId === 轮次
+        ? { ...current, stopRequested: false, stopFailed: true } : current);
     }
   }
 
   async function 提交审批(决定: "accept" | "decline" | "cancel") {
-    if (!history || !活动轮次 || !待审批 || 提交审批中) return;
-    const 目标轮次 = 活动轮次;
-    设置审批失败(false);
-    设置提交审批中(true);
+    if (!history) return;
+    const id = history.id;
+    const turn = runningTurns.current.get(id);
+    if (!turn?.turnId || !turn.approval || turn.approvalSubmitting) return;
+    const turnId = turn.turnId;
+    const requestId = turn.approval.request_id;
+    updateRunningTurn(id, current => ({ ...current, approvalFailed: false, approvalSubmitting: true }));
     try {
-      await invoke("respond_to_approval", {
-        id: history.id, turnId: 目标轮次, requestId: 待审批.request_id, decision: 决定,
-      });
+      await invoke("respond_to_approval", { id, turnId, requestId, decision: 决定 });
     } catch {
-      if (活动轮次引用.current === 目标轮次) {
-        设置审批失败(true);
-        设置提交审批中(false);
-      }
+      updateRunningTurn(id, current => current.turnId === turnId && current.approval?.request_id === requestId
+        ? { ...current, approvalFailed: true, approvalSubmitting: false } : current);
     }
   }
 
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: PlanTarget | null = null) {
-    if (!chat.can_send || !text.trim() || opening || pendingAttachment.current) return;
+    if (!chat.can_send || !text.trim() || runningTurns.current.has(chat.id) || pendingAttachment.current) return;
     const draft: TurnDraft = { text, attachmentIds: executePlan ? [] : draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection,
       plan: !executePlan && planMode, executePlan };
     setPlanProgress(null);
     setPlanProblem(null);
-    setOpening(true);
     setModelProblem(null);
     setTurnError(null);
     setLive({ status: "", items: {} });
-    设置停止已请求(false);
-    设置停止失败(false);
-    设置停止不可重试(false);
-    设置待审批(null);
-    设置提交审批中(false);
-    设置审批失败(false);
+    runningTurns.current.set(chat.id, {
+      chat, scope: 新聊天范围 ?? scope, preview: text, turnId: null, started: false, live: { status: "", items: {} }, planProgress: null,
+      stopRequested: false, stopFailed: false, stopUnavailable: false,
+      approval: null, approvalSubmitting: false, approvalFailed: false,
+    });
+    setRunningVersion(version => version + 1);
+
     const onEvent = new Channel<LiveEvent>();
     let activeTurn = "";
-    onEvent.onmessage = (event) => {
-      if (event.thread_id !== chat.id) return;
-      if (event.kind === "running") {
+    let settled = false;
+    onEvent.onmessage = event => {
+      if (settled || event.thread_id !== chat.id) return;
+      if (event.kind === "running" && !activeTurn) {
         activeTurn = event.turn_id;
-        设置可停止轮次(activeTurn);
-        if (executePlan) setPlanMode(false);
+        if (executePlan && selectedChat.current === chat.id) setPlanMode(false);
       }
       if (!activeTurn || event.turn_id !== activeTurn) return;
-      if (event.kind === "plan_progress" && event.plan) setPlanProgress(event.plan);
-      if (event.kind === "approval" && event.approval) {
-        设置待审批(event.approval);
-        设置审批失败(false);
-      }
-      if (event.kind === "terminal" || event.kind === "approval_resolved") {
-        设置待审批(null);
-        设置提交审批中(false);
-        设置审批失败(false);
-      }
-      if (event.kind === "terminal") {
-        设置可停止轮次(null);
-        设置停止已请求(false);
-        设置停止失败(false);
-      } else if (event.kind === "interrupt_rejected") {
-        设置停止不可重试(true);
-        设置停止已请求(false);
-        设置停止失败(true);
-      }
-      setLive(previous => updateLive(previous, event, { running: "turnRunning", approval: "approvalPending", completed: "", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }));
+      updateRunningTurn(chat.id, current => {
+        const next = {
+          ...current,
+          live: updateLive(current.live, event, { running: "turnRunning", approval: "approvalPending", completed: "", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }),
+        };
+        if (event.kind === "running") {
+          next.started = true;
+          next.turnId = event.turn_id;
+        }
+        if (event.kind === "plan_progress" && event.plan) next.planProgress = event.plan;
+        if (event.kind === "approval" && event.approval) {
+          next.approval = event.approval;
+          next.approvalFailed = false;
+        }
+        if (event.kind === "terminal" || event.kind === "approval_resolved") {
+          next.approval = null;
+          next.approvalSubmitting = false;
+          next.approvalFailed = false;
+        }
+        if (event.kind === "terminal") {
+          next.turnId = null;
+          next.stopRequested = false;
+          next.stopFailed = false;
+        } else if (event.kind === "interrupt_rejected") {
+          next.stopUnavailable = true;
+          next.stopRequested = false;
+          next.stopFailed = true;
+        }
+        return next;
+      });
     };
     try {
       const updated = await invoke<History>("send_turn", { id: chat.id, draft, onEvent });
+      if (selectedChat.current !== chat.id) return;
       setHistory(updated);
       setPlanMode(updated.planning);
-      if (updated.executable_plan) setPlanProgress(null);
+      setPlanProgress(updated.executable_plan ? null : runningTurns.current.get(chat.id)?.planProgress ?? null);
       if (updated.model_selection_applied === false) setModelProblem("unconfirmed");
       if (draft.model && updated.model_settings) setModelOverride(null);
       void refreshGoal(chat.id);
@@ -518,12 +559,14 @@ function App() {
         setPrompt(current => current === text ? "" : current);
         discardDraftAttachments(draft.attachmentIds);
       }
-      setLive(previous => ({ ...previous, items: {},
-        status: previous.status === "turnExecutionFailed" && updated.entries.at(-1)?.problem ? "" : previous.status,
-      }));
+      const status = runningTurns.current.get(chat.id)?.live.status ?? "";
+      setLive({ items: {}, status: status === "turnExecutionFailed" && updated.entries.at(-1)?.problem ? "" : status });
       if (新聊天范围) void refreshSessions(新聊天范围, null, "", false);
       else if (scope && !archived) void refreshSessions(scope);
     } catch (error) {
+      const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
+      if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current.set(chat.id, draft);
+      if (selectedChat.current !== chat.id) return;
       if (error === "plan_unavailable" || error === "plan_changed") {
         setPlanProblem(error === "plan_changed" ? "changed" : "unavailable");
         return;
@@ -536,20 +579,16 @@ function App() {
         reportAttachmentError(error);
         return;
       }
-      const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
-      if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current = { 聊天: chat.id, draft };
-      setLive(previous => ({ ...previous, status: "" }));
+      setLive({ status: "", items: {} });
       setTurnError(状态);
-    }
-    finally {
-      设置可停止轮次(null);
-      设置停止已请求(false);
-      设置待审批(null);
-      设置提交审批中(false);
-      setOpening(false);
+    } finally {
+      settled = true;
+      runningTurns.current.delete(chat.id);
+      setRunningVersion(version => version + 1);
     }
   }
   async function openSession(id: string) {
+    selectedChat.current = id;
     setPlanMode(false); setPlanProgress(null); setPlanProblem(null);
     setResumeProblem(null);
     setResumeTarget(null);
@@ -558,16 +597,19 @@ function App() {
     setModelProblem(null);
     goalRequest.current++; setGoal(null); setGoalState("idle");
     if (history?.id !== id) {
-      setPrompt("");
+      setPrompt(待核验发送.current.get(id)?.text ?? "");
       discardDraftAttachments(draftAttachments.map(file => file.id));
       setAttachmentError(null);
-      待核验发送.current = null;
     }
     setHistory(null);
     setHistoryError(false);
     setTurnError(null);
-    设置停止失败(false);
     setLive({ status: "", items: {} });
+    const visible = runningTurns.current.get(id);
+    if (visible) {
+      setHistory(visible.chat);
+      return;
+    }
     setOpening(true);
     try {
       const state = await invoke<string>("turn_state", { id });
@@ -594,6 +636,7 @@ function App() {
         setResumeTarget(reconnected.target);
         return;
       }
+      selectedChat.current = reconnected.history.id;
       setHistory(current => current?.id === id ? reconnected.history : current);
       setPlanMode(reconnected.history.planning);
       if (reconnected.branch_title) {
@@ -630,7 +673,7 @@ function App() {
     setGoalProblem(null);
     setModelProblem(null);
     ++goalRequest.current;
-    待核验发送.current = null;
+    selectedChat.current = null;
     setHistory(null);
     setHistoryError(false);
     if (!保留草稿) {
@@ -639,7 +682,6 @@ function App() {
       setAttachmentError(null);
     }
     setTurnError(null);
-    设置停止失败(false);
     setLive({ status: "", items: {} });
     setGoal(null);
     setGoalState("idle");
@@ -735,11 +777,12 @@ function App() {
       }
       const chat = await invoke<History>("new_chat", { scope: target, model: modelSelection });
       openScope(target, true, false);
+      selectedChat.current = chat.id;
       setHistory(chat);
       if (goalMode) {
         await saveDraftGoal(chat.id, prompt);
         void refreshSessions(target, null, "", false);
-      } else await sendTurn(chat, prompt, target);
+      } else void sendTurn(chat, prompt, target);
     } catch (error) {
       if (error === "modelListUnavailable" || error === "modelSelectionChanged") {
         setModelProblem(error === "modelListUnavailable" ? "unavailable" : "changed");
@@ -782,7 +825,7 @@ function App() {
   }
 
   async function openLaunchTarget() {
-    if (busy || 活动轮次引用.current || 启动目标正在打开.current) return;
+    if (busy || 活动轮次 || 启动目标正在打开.current) return;
     启动目标正在打开.current = true;
     setPicking(true);
     try {
@@ -866,7 +909,7 @@ function App() {
       if (!active) return;
       if (event.payload === "about") menuActions.current.openSettings("about");
       if (event.payload === "settings" || event.payload === "tray-settings") menuActions.current.openSettings();
-      if (event.payload === "tray-quit-confirm") setQuitConfirmation(true);
+      if (event.payload === "quit-confirm") setQuitConfirmation(true);
       if (event.payload === "open-project") void menuActions.current.pickProject();
       if (event.payload === "tray-new") menuActions.current.showNewChat();
       if (event.payload === "tray-assistant") menuActions.current.showAssistant();
@@ -914,7 +957,7 @@ function App() {
   const modelScope = scope ?? (destination.startsWith("project:") ?
     { mode: "project" as const, directory: destination.slice("project:".length) } : null);
   const modelControl = <ComposerModel key={modelContext}
-    labels={t.composerModel} disabled={busy || !(history?.can_send ?? canSend)} active={!!history}
+    labels={t.composerModel} disabled={composerBusy || !(history?.can_send ?? canSend)} active={!!history}
     selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}
     effective={history?.model_settings ?? null}
     load={() => invoke<ModelCatalog>("composer_models", { id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot })}
@@ -945,7 +988,9 @@ function App() {
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
       </button>
       {workbenchMenu && <TitleBarMenu labels={t.nativeMenu} openProject={() => void pickProject()}
-        openSettings={openSettings} about={() => openSettings("about")} />}
+        openSettings={openSettings}
+        quit={() => void invoke("request_quit").catch(() => setMenuError("menuFailed"))}
+        about={() => openSettings("about")} />}
       {integratedTitleBar && <span className="workbench-drag-region" ref={titleBar.drag} aria-hidden="true" />}
       {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
         maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
@@ -1012,14 +1057,16 @@ function App() {
               placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
             <button className="quiet-button workbench-icon" title={t.search} aria-label={t.search} disabled={busy}><Icon name="search" /></button>
           </form>
-          {sessions?.length === 0 && (!history || archived || query) && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
-          {sessions && sessions.length > 0 && <ul className="chat-list">{sessions.map(chat => <li key={chat.id}>
+          {sessions && sessionRows.length === 0 && (!history || archived || query) && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
+          {sessionRows.length > 0 && <ul className="chat-list">{sessionRows.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
               title={chat.preview || t.sessionUntitled}
               disabled={busy} onClick={() => {
                 if (窄窗口) setNavigationVisible(false);
                 void openSession(chat.id);
-              }}>{chat.preview || t.sessionUntitled}</button>
+              }}>{chat.preview || t.sessionUntitled}
+                {runningTurns.current.has(chat.id) && <span className="sr-only"> {t.turnRunning}</span>}
+              </button>
           </li>)}</ul>}
           {loadingSessions && <p className="navigation-status" role="status">{t.sessionLoading}</p>}
           {sessionError && <button className="quiet-button icon-label" disabled={busy} onClick={() => void refreshSessions(scope)}><Icon name="refresh" />{t.refresh}</button>}
@@ -1037,7 +1084,7 @@ function App() {
       <section className="conversation" aria-label={t.sessions} inert={窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
-          sessions={query || archived ? null : sessions} loading={loadingSessions} busy={busy}
+          sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={busy}
           onOpen={id => void openSession(id)}
           onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
           : !history && !historyError && <div className="workspace-empty">
@@ -1058,8 +1105,8 @@ function App() {
               {!entry.problem && entry.kind !== "plan" && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
               {entry.kind !== "plan" && entry.text && <p className="message">{entry.text}</p>}
               {entry.kind === "plan" && <SessionPlan labels={t.planControl} text={entry.text}
-                revise={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !busy && !turnError ? choosePlanMode : undefined}
-                execute={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !busy && !turnError && !goalMode && goal?.status !== "active"
+                revise={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !composerBusy && !turnError ? choosePlanMode : undefined}
+                execute={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !composerBusy && !turnError && !goalMode && goal?.status !== "active"
                   ? () => void sendTurn(history, t.planControl.executionPrompt, undefined, entry.plan_target) : undefined} />}
               {entry.problem && <ProviderFailure problem={entry.problem} labels={t.providerFailure} disabled={busy}
                 settings={index === history.entries.length - 1 ? () => void openSettings() : undefined}
@@ -1098,14 +1145,14 @@ function App() {
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
           </div>
           {goal && <SessionGoalBar key={history.id} goal={goal} labels={t} locale={locale}
-            disabled={busy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
+            disabled={composerBusy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
             refresh={() => void refreshGoal(history.id)}
             change={change => void changeGoal(history.id, change)} />}
           {!goal && goalState === "error" && <div className="goal-load-error">
             <span role="status">{t.goalFailed}</span>
             <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
           </div>}
-          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={history.can_send} attachments={attachmentControls}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
             reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
               run: () => void reconnectChat(),
               action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
